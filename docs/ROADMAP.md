@@ -6,3 +6,6 @@
 5. Design partner validation and external AI integration.
 6. Commercial readiness: provider terms, pricing validation, privacy, payments and security review.
 7. Full-stack and mobile expansion only after evidence of demand.
+
+## V0.2 quality sprint
+See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.
