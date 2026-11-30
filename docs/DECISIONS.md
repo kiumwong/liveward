@@ -1,0 +1,9 @@
+# Decision register
+- D001: Liveward is the provisional brand; no domain purchase yet.
+- D002: Cloudflare Workers, D1, Workers AI; free-first; no paid upgrade without explicit approval.
+- D003: Plain HTML/CSS/JS pilot rather than React initially. Revisit after validation.
+- D004: Founder-only mutations; shared secret is temporary. Runtime secret stays encrypted in Cloudflare.
+- D005: GitHub PRs and credential-free CI; production main only; preview builds disabled pending isolated resources.
+- D006: Native Workers Static Assets on subsequent Wrangler deployment replaces initial embedded asset upload; validate this migration before enabling continuous deployment.
+- D007: Existing D1 schema already applied manually; migration uses CREATE IF NOT EXISTS. Never reset production. Review future migrations separately.
+- Open: billing read access, model eligibility/quality, browser acceptance, commercial terms, domain and trademark clearance.

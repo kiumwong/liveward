@@ -34,7 +34,13 @@ export default {
         if(!row) return new Response("Website not found",{status:404,headers:base});
         return new Response(row.html,{headers:{...base,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":SITE_CSP,"X-Robots-Tag":"noindex, nofollow"}});
       }
-      if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
+      if(!url.pathname.startsWith("/api/")) {
+        const response=await env.ASSETS.fetch(req);
+        const headers=new Headers(response.headers);
+        for(const [key,value] of Object.entries(base))headers.set(key,value);
+        headers.set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+        return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+      }
       if(!authorized(req,env)) return json({error:"Pilot authorization required"},401);
       if(req.method!=="POST") return json({error:"Method not allowed"},405);
       let body;

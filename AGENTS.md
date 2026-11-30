@@ -1,3 +1,8 @@
-# Liveward development instructions
-Mission: bring any vision to life through a single creation and managed deployment experience.
-Prioritize the founder-only static publishing vertical slice before public signup, full-stack code execution, billing or integrations. Keep extra spending at zero; obtain founder approval before enabling paid plans or new services. Never commit credentials. Use small reviewed changes, document assumptions, and run tests before claiming completion. AI provider calls must stay server-side and replaceable. Treat generated/imported code as untrusted: no arbitrary execution, restrict published content with sandbox CSP, and keep editing APIs authenticated. Do not onboard external users before tenant isolation, abuse controls, safe separate content origins, deletion controls, security review and commercial terms validation.
+# Liveward agent instructions
+Mission: bring any vision to life through creation and managed deployment. Read docs/BRD-PRD.md, MVP.md, ARCHITECTURE.md, ROADMAP.md, DECISIONS.md and DEPLOYMENT.md before changes. Keep scope founder-only static pilot until release gates are met.
+
+- Use feature branches and PRs; do not push directly to main or deploy unreviewed changes. Founder approves production release, paid services and destructive migrations.
+- Run npm run check before claiming completion; disclose unrun tests and live verification. Keep tests credential-free and mock inference. No production calls that consume AI quota in CI.
+- Never expose, rotate, replace or commit production secrets. Do not log prompts, HTML or tokens. Keep production database and preview/local data separate. Do not automatically run remote migrations.
+- Treat all imported/generated code as untrusted. Keep API auth fail-closed, strict sandbox/CSP, size and quota guards. Do not onboard customers before origin/tenant isolation and security/legal review.
+- Update requirements, acceptance tests, roadmap and decisions when behavior changes. Keep free-tier budget; no paid upgrade or new billed resources without founder approval. Report uncertainty, rollback plan and operational impact in every release PR.

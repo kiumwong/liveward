@@ -1,13 +1,19 @@
-# Founder deployment (Cloudflare)
-Prerequisites: free Cloudflare account, Node 20+ and Git, access to this repository. No paid OpenAI API is required. Do not paste tokens in chat or commit them.
-1. Clone repository, check out the approved branch, run npm install and npm test.
-2. Run npx wrangler login and authorize in your browser.
-3. Run npx wrangler d1 create liveward. Replace the all-zero database_id in wrangler.jsonc with the actual database UUID (not a secret).
-4. Run npx wrangler d1 migrations apply liveward --remote. Review the target account before confirming.
-5. Run npm run deploy. This creates a Worker with static assets and Workers AI binding. Confirm you are on the free plan; don't activate a paid plan.
-6. Run npx wrangler secret put PILOT_TOKEN. Enter a strong random secret of at least 32 characters from a password manager. Keep it private.
-7. Open the workers.dev URL from Wrangler. Check /api/health configured=true. In the studio enter the token, generate or import a website, preview, publish, open the returned /s/ URL in a private browser window, then test unpublish. No live URL has been verified yet.
-8. Optional after verification: connect the repo in Workers Builds, choose main as production branch, use root directory / and deploy command npx wrangler deploy. Ensure the real D1 UUID is committed and the Worker name matches. Avoid automatic deployments until review is complete.
-References: https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/get-started/ ; https://developers.cloudflare.com/workers-ai/models/qwen2.5-coder-32b-instruct/ ; https://developers.cloudflare.com/workers/ci-cd/builds/
-## Local development
-Set up D1 UUID, run npx wrangler d1 migrations apply liveward --local, create a local .dev.vars file with PILOT_TOKEN (never commit it), then npm run dev. Workers AI may require remote binding configuration; sample/import/preview/publish can be tested without AI. Test real model integration only after configuring Cloudflare. This pilot does not run scripts in generated websites.
+# Deployment runbook
+## Current production
+Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.
+
+## Local checks
+Node 22: npm test; npm run check. Install Wrangler with npm install for local development. Use a distinct local .dev.vars and local D1 only. Run npx wrangler d1 migrations apply liveward --local, then npm run dev. Do not run remote migrations in CI or previews.
+
+## Production migration / continuous delivery
+1. Review foundation PR and require passing CI. Founder approves merge. Confirm free plan and eligible model in Cloudflare dashboard. Record current deployed version for rollback.
+2. In existing liveward Worker > Settings > Builds connect GitHub (only kiumwong/liveward). Production branch main; root /; build command npm run check; deploy command npx wrangler deploy. Disable non-production builds. Do not create a duplicate Worker or use Pages.
+3. Runtime PILOT_TOKEN already exists; do not set it as a build variable. Confirm Cloudflare preserves dashboard secrets on deployment; wrangler config keep_vars=true protects dashboard vars (not a substitute for verifying secret bindings).
+4. Initial connection may trigger deployment. Verify root and static assets, GET /api/health (configured=true), unauthorized POST /api/publish returns 401, then founder manually tests AI and publish/read/unpublish. Never run AI calls automatically in CI. If failure, disable builds and roll back to previous Worker deployment in Cloudflare dashboard; rollback does not restore database contents.
+5. For future changes: feature branch -> PR -> CI -> founder review -> main -> Workers Builds -> smoke check. Do not enable a second deployer. Migrations are separately approved and backward compatible; first migration is idempotent.
+
+## Smoke check
+Run npm run smoke -- https://liveward.liveward-studio.workers.dev/ after a deployment. No token needed. It checks health, asset routes and unauthorized publishing; it does not prove AI inference or authorized publishing. Founder must test those privately.
+
+## Budget
+No paid service or plan changes; use available free quotas, monitor usage in dashboard. Billing access not verified. References: https://developers.cloudflare.com/workers/ci-cd/builds/ ; https://developers.cloudflare.com/workers/configuration/secrets/ ; https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/
