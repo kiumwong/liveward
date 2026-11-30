@@ -12,3 +12,6 @@ Authenticated accounts and tenant-scoped projects, immutable revisions, validati
 
 ## Release gates
 Review source; run automated tests; validate cloud bindings and secret presence without reading values; verify HTTPS, generation, preview, publish, read and unpublish. No claims of success based only on deployment API response. Protect production data, maintain zero incremental spend, record actual limitations and decisions.
+
+## V0.2 quality sprint
+See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.
