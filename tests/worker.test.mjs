@@ -1,0 +1,13 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker,{extractHtml,validHtml} from "../src/worker.mjs";
+const html="<!doctype html><html><body><h1>Hello</h1></body></html>";
+const secret="a".repeat(40);
+const call=(path,body,env={},token=secret)=>worker.fetch(new Request("https://liveward.example"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify(body)}),{PILOT_TOKEN:secret,...env});
+test("validates complete documents and strips code fences",()=>{assert.equal(validHtml(html),true);assert.equal(validHtml("<h1>Hi</h1>"),false);assert.equal(extractHtml("\x60\x60\x60html\n"+html+"\n\x60\x60\x60"),html);assert.throws(()=>extractHtml("not html"));});
+test("write API fails closed without token",async()=>{const res=await call("/api/publish",{html},{},"bad");assert.equal(res.status,401);});
+test("invalid HTML fails before database write",async()=>{const res=await call("/api/publish",{html:"<h1>hi</h1>"});assert.equal(res.status,400);});
+test("publish persists HTML and returns URL",async()=>{let saved;const DB={prepare(sql){assert.match(sql,/INSERT INTO sites/);return{bind(...args){saved=args;return{run:async()=>({success:true})}}}}};const res=await call("/api/publish",{title:"Test",html},{DB});assert.equal(res.status,201);const result=await res.json();assert.equal(saved[2],html);assert.equal(result.url,"https://liveward.example/s/"+saved[0]);});
+test("published HTML is sandboxed by response headers",async()=>{const DB={prepare(){return{bind(){return{first:async()=>({html})}}}}};const res=await worker.fetch(new Request("https://liveward.example/s/12345678-1234-1234-1234-123456789abc"),{DB});assert.equal(res.status,200);assert.match(res.headers.get("Content-Security-Policy"),/sandbox; default-src 'none'/);assert.equal(await res.text(),html);});
+test("generation returns model HTML with quota guard",async()=>{const DB={prepare(){return{bind(){return{first:async()=>({count:1})}}}}};const AI={run:async()=>({response:html})};const res=await call("/api/generate",{prompt:"Portfolio"},{DB,AI});assert.equal(res.status,200);assert.equal((await res.json()).html,html);});
+test("quota exhaustion prevents model execution",async()=>{const DB={prepare(){return{bind(){return{first:async()=>null}}}}};const res=await call("/api/generate",{prompt:"Portfolio"},{DB,AI:{run(){throw Error("must not run")}}});assert.equal(res.status,429);});
