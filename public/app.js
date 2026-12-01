@@ -4,6 +4,7 @@ const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
 let html = embedArtwork(SAMPLE),
   busy = false;
+let references = [];
 function render() {
   $("preview").srcdoc = previewDocument(html);
   if ($("code").value !== html) $("code").value = html;
@@ -25,6 +26,7 @@ function setBusy(v) {
     "artwork",
     "insertArtwork",
     "model",
+    "referenceKind", "referenceUrl", "referenceFile", "referenceConsent", "addReference", "clearReferences", "exportReferences",
   ])
     $(id).disabled = v;
 }
@@ -96,6 +98,7 @@ async function generate(refine) {
     const data = await api("generate", {
       prompt,
       model: $("model").value,
+      references,
       ...(refine ? { html } : {}),
     });
     html = data.html;
@@ -266,3 +269,42 @@ $("imageUpload").onchange = async () => {
     setBusy(false);
   }
 };
+
+function renderReferences(){
+  const list=$("referenceList");
+  list.replaceChildren();
+  for(const e of references){
+    const p=document.createElement("p");
+    p.textContent=e.kind+" · "+e.source+" · "+(e.revision?e.revision.slice(0,12):e.digest?.slice(0,12))+" · "+(e.license??"license not verified")+" · "+e.policy;
+    list.append(p);
+  }
+  if(!references.length)list.textContent="No references selected.";
+}
+$("addReference").onclick=async()=>{
+  if(busy)return;
+  if(references.length>=3)return status("Clear references before adding more than three.");
+  if(!$("referenceConsent").checked)return status("Confirm permission to analyze this reference.");
+  const kind=$("referenceKind").value;
+  const url=$("referenceUrl").value.trim();
+  const file=$("referenceFile").files[0];
+  setBusy(true);status("Analyzing reference…");
+  try{
+    const input={kind,url,authorized:true};
+    if(kind!=="repository"){
+      if(!file||file.size>100000)throw Error("Choose a local HTML or REA JSON file under 100 KB.");
+      const contents=await file.text();
+      if(kind==="website")input.html=contents;else input.summary=JSON.parse(contents);
+    }
+    const data=await api("references",input);
+    references=[...references,data.evidence];renderReferences();
+    $("referenceFile").value="";$("referenceConsent").checked=false;
+    status("Reference analyzed. Its bounded observations will inform the next generation.");
+  }catch(e){status(e.message);}finally{setBusy(false);}
+};
+$("clearReferences").onclick=()=>{references=[];renderReferences();status("References cleared.");};
+$("exportReferences").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({schemaVersion:1,notice:"Analysis inputs only; not proof of authorship, licensing or code reuse. Client-held, not signed.",references},null,2)],{type:"application/json"}));
+  a.download="liveward-reference-manifest.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+renderReferences();

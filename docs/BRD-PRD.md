@@ -21,3 +21,7 @@ Review source; run automated tests; validate cloud bindings and secret presence 
 ## V0.2 quality sprint
 
 See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.
+
+## V0.3 reference intelligence
+
+See [V0.3 scope and acceptance](V0.3.md). Create from authorized website snapshots, public GitHub repository metadata, and local REA summaries; normalize evidence, preserve source identifiers, and ground generation in bounded observations. This release does not crawl arbitrary websites, reuse external code, run REA remotely, or execute customer applications. Next: visual analysis, licensed composition, project persistence and isolated browser evaluation.
