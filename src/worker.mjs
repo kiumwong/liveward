@@ -1,5 +1,5 @@
 import {CONTENT_CSP} from "../public/design.js";
-import {chooseModel,generationMessages,generateText} from "./generation.mjs";
+import {chooseModel,generationMessages,generateText,GenerationError} from "./generation.mjs";
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
 const SITE_CSP = "sandbox; "+CONTENT_CSP+"; frame-ancestors 'none'";
@@ -28,7 +28,7 @@ function authorized(req,env) {
 export default {
   async fetch(req,env) {
     const url=new URL(req.url);
-    if(url.pathname==="/api/health" && req.method==="GET") return json({status:"ok",version:"0.2.0",configured:!!(env.AI&&env.DB&&env.PILOT_TOKEN?.length>=32)});
+    if(url.pathname==="/api/health" && req.method==="GET") return json({status:"ok",version:"0.2.1",configured:!!(env.AI&&env.DB&&env.PILOT_TOKEN?.length>=32)});
     const site=url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
     try {
       if(site && req.method==="GET") {
@@ -57,11 +57,18 @@ export default {
         // Atomic daily pilot quota. Failed model calls also consume a slot.
         const day=new Date().toISOString().slice(0,10);
         const quota=await env.DB.prepare("INSERT INTO generation_quota(day,count) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1 WHERE count<10 RETURNING count").bind(day).first();
-        if(!quota)return json({error:"Daily pilot generation limit reached"},429);
-        const messages=generationMessages(body.prompt,body.html);
-        let html;
-        try {html=extractHtml(await generateText(env.AI,model,messages));}catch{return json({error:"AI generation failed or returned incomplete HTML. Try a smaller request or another model."},502);}
-        return json({html,model:model.id});
+        if(!quota)return json({error:"Daily pilot generation limit reached. Resets at midnight UTC.",code:"pilot_limit",attemptsRemaining:0},429);
+        const messages=generationMessages(body.prompt,body.html,model);
+        try{
+          const result=await generateText(env.AI,model,messages);
+          if(!validHtml(result.html))throw new GenerationError("incomplete_html","The model did not return a complete website.",502,result.metrics);
+          return json({html:result.html,model:model.id,metrics:result.metrics,attemptsRemaining:Math.max(0,10-quota.count)});
+        }catch(error){
+          const e=error instanceof GenerationError?error:new GenerationError("generation_error","Website generation failed.");
+          // Only fixed diagnostic codes; never log user prompts, raw provider data or secrets.
+          console.warn("Liveward generation",model.id,e.code);
+          return json({error:e.message,code:e.code,model:model.id,metrics:e.metrics,attemptsRemaining:Math.max(0,10-quota.count)},e.status);
+        }
       }
       if(url.pathname==="/api/publish"){
         if(!validHtml(body.html)) return json({error:"Supply a complete HTML document under 160000 characters"},400);
