@@ -38,13 +38,12 @@
             placeholder="Describe your business, audience, goals, desired features and style…"
           ></textarea>
           <hr />
-          <strong>2. Website inspiration (first link required)</strong>
+          <strong>2. Website inspiration (highly recommended)</strong>
           <p class="hint">
-            Add one website you like to guide the design. Add up to two more if you want. Your
-            project description comes first; inspiration informs an original design.
+            Share up to three websites you like for more tailored results. Your description comes first; inspiration informs an original design. You can also generate without links.
           </p>
           <label for="referenceUrl">Website link</label>
-          <input id="referenceUrl" type="url" maxlength="500" placeholder="https://linear.app" />
+          <input id="referenceUrl" type="text" inputmode="url" maxlength="500" placeholder="https://your-favorite-website.com" />
           <label
             ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
             to use this page as design inspiration.</label
@@ -53,8 +52,7 @@
           <button id="clearReferences">Clear inspiration</button>
           <div id="referenceList" class="hint" aria-live="polite"></div>
           <p class="hint">
-            Pilot supports selected public websites. Analysis uses available HTML, not a full visual
-            rendering; some pages may be unavailable.
+            Use any publicly accessible HTTPS website. Analysis uses available HTML and CSS; blocked, private, or dynamic pages may have limited results.
           </p>
           <label for="model">AI model</label
           ><select id="model">
@@ -64,7 +62,7 @@
             <option value="gpt">GPT-OSS 120B</option>
           </select>
           <p id="creationHint" class="hint" aria-live="polite">
-            Describe your project and add one inspiration website to begin.
+            Describe your project to begin. Inspiration is highly recommended.
           </p>
           <button id="generate" class="primary" disabled>Generate website</button
           ><button id="refine">Refine current website</button>
