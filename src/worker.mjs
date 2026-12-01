@@ -1,5 +1,5 @@
 import {
-  analyzeReference,
+  inspectInspirationLink,
   validateEvidence,
   evidenceContext,
   ReferenceError,
@@ -116,7 +116,11 @@ export default {
         return json({ error: "Invalid request" }, 400);
       if (url.pathname === "/api/references") {
         try {
-          return json({ evidence: await analyzeReference(body) });
+          if (body.authorized !== true || typeof body.url !== "string")
+            return json({ error: "Provide a public website link and confirm permission." }, 400);
+          if (Object.keys(body).some((key) => !["url", "authorized"].includes(key)))
+            return json({ error: "Only website inspiration links are accepted." }, 400);
+          return json({ evidence: await inspectInspirationLink(body.url) });
         } catch (e) {
           if (e instanceof ReferenceError) return json({ error: e.message }, e.status);
           throw e;
@@ -126,6 +130,8 @@ export default {
         let references;
         try {
           references = validateEvidence(body.references ?? []);
+          if (references.some((e) => e.kind !== "website"))
+            return json({ error: "Only website inspiration references are accepted." }, 400);
         } catch (e) {
           if (e instanceof ReferenceError) return json({ error: e.message }, 400);
           throw e;

@@ -12,4 +12,4 @@ See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster ima
 
 ## V0.3 reference intelligence
 
-See [V0.3 scope and acceptance](V0.3.md). Create from authorized website snapshots, public GitHub repository metadata, and local REA summaries; normalize evidence, preserve source identifiers, and ground generation in bounded observations. This release does not crawl arbitrary websites, reuse external code, run REA remotely, or execute customer applications. Next: visual analysis, licensed composition, project persistence and isolated browser evaluation.
+See [V0.3 scope and acceptance](V0.3.md). User experience: optional website inspiration links only. Internal GitHub and REA analysis stay behind the scenes. Initial curated public site analysis is bounded and read-only; full website coverage and automated internal research require further isolation and validation.
