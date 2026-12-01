@@ -2,6 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { extractHtml, validHtml } from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
+const inspiration = [
+  {
+    schemaVersion: 1,
+    kind: "website",
+    source: "https://linear.app/",
+    digest: "a".repeat(64),
+    observations: { counts: { nav: 1 } },
+  },
+];
 const secret = "a".repeat(40);
 const call = (path, body, env = {}, token = secret) =>
   worker.fetch(
@@ -74,7 +83,11 @@ test("generation returns model HTML with quota guard", async () => {
     },
   };
   const AI = { run: async () => ({ response: html }) };
-  const res = await call("/api/generate", { prompt: "Portfolio" }, { DB, AI });
+  const res = await call(
+    "/api/generate",
+    { prompt: "Portfolio", references: inspiration },
+    { DB, AI },
+  );
   assert.equal(res.status, 200);
   assert.equal((await res.json()).html, html);
 });
@@ -90,7 +103,7 @@ test("quota exhaustion prevents model execution", async () => {
   };
   const res = await call(
     "/api/generate",
-    { prompt: "Portfolio" },
+    { prompt: "Portfolio", references: inspiration },
     {
       DB,
       AI: {
@@ -160,7 +173,11 @@ test("studio policy permits inline CSS and data images for sandboxed preview", a
   assert.match(c, /script-src 'self';/);
 });
 test("unknown model is rejected before quota or inference", async () => {
-  const r = await call("/api/generate", { prompt: "Test", model: "arbitrary-model" });
+  const r = await call("/api/generate", {
+    prompt: "Test",
+    references: inspiration,
+    model: "arbitrary-model",
+  });
   assert.equal(r.status, 400);
 });
 test("alternate model uses allowlisted ID and supports chat completion response", async () => {
@@ -180,7 +197,11 @@ test("alternate model uses allowlisted ID and supports chat completion response"
       return { choices: [{ message: { content: html } }] };
     },
   };
-  const r = await call("/api/generate", { prompt: "Test", model: "gpt" }, { DB, AI });
+  const r = await call(
+    "/api/generate",
+    { prompt: "Test", references: inspiration, model: "gpt" },
+    { DB, AI },
+  );
   assert.equal(r.status, 200);
   assert.equal((await r.json()).model, "@cf/openai/gpt-oss-120b");
 });
@@ -199,7 +220,7 @@ test("generated artwork is embedded before returning", async () => {
       response: '<!doctype html><html><body><img src="liveward-asset:botanical"></body></html>',
     }),
   };
-  const r = await call("/api/generate", { prompt: "Test" }, { DB, AI });
+  const r = await call("/api/generate", { prompt: "Test", references: inspiration }, { DB, AI });
   assert.equal(r.status, 200);
   assert.match((await r.json()).html, /data:image\/svg\+xml,/);
 });
@@ -215,7 +236,7 @@ test("generation returns measured metrics and remaining attempts", async () => {
     },
   };
   const AI = { run: async () => ({ response: html, usage: { total_tokens: 400, neurons: 20 } }) };
-  const r = await call("/api/generate", { prompt: "test" }, { DB, AI });
+  const r = await call("/api/generate", { prompt: "test", references: inspiration }, { DB, AI });
   const data = await r.json();
   assert.equal(r.status, 200);
   assert.equal(data.metrics.totalTokens, 400);
@@ -238,7 +259,11 @@ test("truncation response keeps metrics, code and quota count", async () => {
       usage: { total_tokens: 8000 },
     }),
   };
-  const r = await call("/api/generate", { prompt: "test", model: "glm" }, { DB, AI });
+  const r = await call(
+    "/api/generate",
+    { prompt: "test", references: inspiration, model: "glm" },
+    { DB, AI },
+  );
   const data = await r.json();
   assert.equal(r.status, 502);
   assert.equal(data.code, "truncated");

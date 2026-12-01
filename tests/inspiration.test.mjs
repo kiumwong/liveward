@@ -70,3 +70,62 @@ test("reference API rejects internal provider inputs and missing consent", async
     assert.equal(r.status, 400);
   }
 });
+
+test("new generation requires summary and at least one inspiration before quota or AI", async () => {
+  const secret = "x".repeat(40);
+  const reference = {
+    schemaVersion: 1,
+    kind: "website",
+    source: "https://linear.app/",
+    digest: "a".repeat(64),
+    observations: { counts: { nav: 1 } },
+  };
+  const call = (body, env = {}) =>
+    worker.fetch(
+      new Request("https://liveward.example/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+        body: JSON.stringify(body),
+      }),
+      { PILOT_TOKEN: secret, ...env },
+    );
+  const missing = await call({ prompt: "Create a shop" });
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).code, "inspiration_required");
+  assert.equal((await call({ prompt: "  ", references: [reference] })).status, 400);
+  const DB = {
+    prepare() {
+      return {
+        bind() {
+          return { first: async () => ({ count: 1 }) };
+        },
+      };
+    },
+  };
+  const AI = { run: async () => ({ response: "<!doctype html><html><body>OK</body></html>" }) };
+  assert.equal(
+    (await call({ prompt: "Create a shop", references: [reference] }, { DB, AI })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await call(
+        {
+          prompt: "Create a shop",
+          references: [reference, { ...reference, source: "https://stripe.com/" }],
+        },
+        { DB, AI },
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await call(
+        { prompt: "Change color", html: "<!doctype html><html><body>OK</body></html>" },
+        { DB, AI },
+      )
+    ).status,
+    200,
+  );
+});
