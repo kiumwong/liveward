@@ -1,11 +1,15 @@
 # Deployment runbook
+
 ## Current production
+
 Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.
 
 ## Local checks
+
 Node 22: npm test; npm run check. Install Wrangler with npm install for local development. Use a distinct local .dev.vars and local D1 only. Run npx wrangler d1 migrations apply liveward --local, then npm run dev. Do not run remote migrations in CI or previews.
 
 ## Production migration / continuous delivery
+
 1. Review foundation PR and require passing CI. Founder approves merge. Confirm free plan and eligible model in Cloudflare dashboard. Record current deployed version for rollback.
 2. In existing liveward Worker > Settings > Builds connect GitHub (only kiumwong/liveward). Production branch main; root /; build command npm run check; deploy command npx wrangler deploy. Disable non-production builds. Do not create a duplicate Worker or use Pages.
 3. Runtime PILOT_TOKEN already exists; do not set it as a build variable. Confirm Cloudflare preserves dashboard secrets on deployment; wrangler config keep_vars=true protects dashboard vars (not a substitute for verifying secret bindings).
@@ -13,10 +17,13 @@ Node 22: npm test; npm run check. Install Wrangler with npm install for local de
 5. For future changes: feature branch -> PR -> CI -> founder review -> main -> Workers Builds -> smoke check. Do not enable a second deployer. Migrations are separately approved and backward compatible; first migration is idempotent.
 
 ## Smoke check
+
 Run npm run smoke -- https://liveward.liveward-studio.workers.dev/ after a deployment. No token needed. It checks health, asset routes and unauthorized publishing; it does not prove AI inference or authorized publishing. Founder must test those privately.
 
 ## Budget
+
 No paid service or plan changes; use available free quotas, monitor usage in dashboard. Billing access not verified. References: https://developers.cloudflare.com/workers/ci-cd/builds/ ; https://developers.cloudflare.com/workers/configuration/secrets/ ; https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/
 
 ## Code quality
+
 Use `npm ci` with the committed lockfile, `npm run lint:fix`, `npm run format`, and `npm run check` before commits. CI installs dependencies and checks formatting, lint, syntax and tests before merge. Cloudflare Builds already invokes `npm run check` before deploying. No paid tooling or runtime dependency is required.

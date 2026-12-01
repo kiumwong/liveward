@@ -1,12 +1,15 @@
 # Liveward
+
 Bring your vision to life.
 
 Founder-only static website creation and publishing pilot.
 
 ## Development
+
 Node 22 recommended. Run `npm test` (no dependencies needed), then `npm install` and `npm run dev` for local Worker development. Never use production secrets in local tests.
 
 ## Documentation
+
 - [Product requirements summary](docs/BRD-PRD.md)
 - [MVP acceptance](docs/MVP.md)
 - [Architecture](docs/ARCHITECTURE.md)
