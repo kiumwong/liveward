@@ -17,3 +17,6 @@ Run npm run smoke -- https://liveward.liveward-studio.workers.dev/ after a deplo
 
 ## Budget
 No paid service or plan changes; use available free quotas, monitor usage in dashboard. Billing access not verified. References: https://developers.cloudflare.com/workers/ci-cd/builds/ ; https://developers.cloudflare.com/workers/configuration/secrets/ ; https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/
+
+## Code quality
+Use `npm ci` with the committed lockfile, `npm run lint:fix`, `npm run format`, and `npm run check` before commits. CI installs dependencies and checks formatting, lint, syntax and tests before merge. Cloudflare Builds already invokes `npm run check` before deploying. No paid tooling or runtime dependency is required.

@@ -16,3 +16,7 @@ Node 22 recommended. Run `npm test` (no dependencies needed), then `npm install`
 - [Agent instructions](AGENTS.md)
 
 Production: https://liveward.liveward-studio.workers.dev/ . Source changes go through pull requests. The pilot is not ready for unrestricted customer signup.
+
+## Code quality
+
+Before committing changes, run `npm ci`, `npm run format`, `npm run lint`, and `npm run check`. Use `npm run lint:fix` for supported automatic fixes. See `AGENTS.md` for repository standards.
