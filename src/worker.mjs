@@ -1,3 +1,9 @@
+import {
+  inspectInspirationLink,
+  validateEvidence,
+  evidenceContext,
+  ReferenceError,
+} from "./references.mjs";
 import { CONTENT_CSP } from "../public/design.js";
 import { chooseModel, generationMessages, generateText, GenerationError } from "./generation.mjs";
 const MAX_HTML = 160000;
@@ -67,7 +73,7 @@ export default {
     if (url.pathname === "/api/health" && req.method === "GET")
       return json({
         status: "ok",
-        version: "0.2.1",
+        version: "0.3.0",
         configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
       });
     const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
@@ -108,7 +114,28 @@ export default {
       }
       if (!body || typeof body !== "object" || Array.isArray(body))
         return json({ error: "Invalid request" }, 400);
+      if (url.pathname === "/api/references") {
+        try {
+          if (body.authorized !== true || typeof body.url !== "string")
+            return json({ error: "Provide a public website link and confirm permission." }, 400);
+          if (Object.keys(body).some((key) => !["url", "authorized"].includes(key)))
+            return json({ error: "Only website inspiration links are accepted." }, 400);
+          return json({ evidence: await inspectInspirationLink(body.url) });
+        } catch (e) {
+          if (e instanceof ReferenceError) return json({ error: e.message }, e.status);
+          throw e;
+        }
+      }
       if (url.pathname === "/api/generate") {
+        let references;
+        try {
+          references = validateEvidence(body.references ?? []);
+          if (references.some((e) => e.kind !== "website"))
+            return json({ error: "Only website inspiration references are accepted." }, 400);
+        } catch (e) {
+          if (e instanceof ReferenceError) return json({ error: e.message }, 400);
+          throw e;
+        }
         if (
           typeof body.prompt !== "string" ||
           !body.prompt.trim() ||
@@ -146,7 +173,12 @@ export default {
             },
             429,
           );
-        const messages = generationMessages(body.prompt, body.html, model);
+        const messages = generationMessages(
+          body.prompt,
+          body.html,
+          model,
+          evidenceContext(references),
+        );
         try {
           const result = await generateText(env.AI, model, messages);
           if (!validHtml(result.html))

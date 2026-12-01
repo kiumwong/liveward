@@ -29,20 +29,51 @@
           </p>
           <label for="title">Project name</label
           ><input id="title" value="Sunday Studio" maxlength="120" /><label for="prompt"
-            >What do you want to create?</label
+            >1. What do you want to create? (required)</label
           ><textarea
             id="prompt"
+            required
             rows="6"
             maxlength="4000"
-            placeholder="A beautiful portfolio for a photographer…"
-          ></textarea
-          ><label for="model">AI model</label
+            placeholder="Describe your business, audience, goals, desired features and style…"
+          ></textarea>
+          <hr />
+          <strong>2. Website inspiration (highly recommended)</strong>
+          <p class="hint">
+            Share up to three websites you admire. Your selected websites help shape the layout,
+            colors, typography, visual style and overall outcome of your creation. Your vision comes
+            first. You can also generate without links.
+          </p>
+          <label for="referenceUrl">Website link</label>
+          <input
+            id="referenceUrl"
+            type="text"
+            inputmode="url"
+            maxlength="500"
+            placeholder="https://your-favorite-website.com"
+          />
+          <label
+            ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
+            to use this page as design inspiration.</label
+          >
+          <button id="addReference">Add first inspiration</button>
+          <button id="clearReferences">Clear inspiration</button>
+          <div id="referenceList" class="hint" aria-live="polite"></div>
+          <p class="hint">
+            Use any publicly accessible HTTPS website. Analysis uses available HTML and CSS;
+            blocked, private, or dynamic pages may have limited results.
+          </p>
+          <label for="model">AI model</label
           ><select id="model">
             <option value="auto">Default · Qwen Coder</option>
             <option value="qwen">Qwen 2.5 Coder</option>
             <option value="glm">GLM 4.7 Flash</option>
-            <option value="gpt">GPT-OSS 120B</option></select
-          ><button id="generate" class="primary">Generate website</button
+            <option value="gpt">GPT-OSS 120B</option>
+          </select>
+          <p id="creationHint" class="hint" aria-live="polite">
+            Describe your project to begin. Inspiration is highly recommended.
+          </p>
+          <button id="generate" class="primary" disabled>Generate website</button
           ><button id="refine">Refine current website</button>
           <hr />
           <label class="upload" for="import">Import HTML</label
