@@ -46,14 +46,15 @@ function complete(v) {
     /<\/html>\s*$/i.test(v)
   );
 }
-async function api(path, body) {
+async function api(path, body, onProgress) {
   const token = $("token").value.trim();
   if (!token) throw new Error("Enter the founder pilot token first.");
   const res = await fetch("/api/" + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...(onProgress ? {Accept:"application/x-ndjson"} : {}) },
     body: JSON.stringify(body),
   });
+  if (onProgress && res.headers.get("content-type")?.includes("application/x-ndjson")) return readProgress(res,onProgress);
   let data;
   try {
     data = await res.json();
@@ -66,6 +67,67 @@ async function api(path, body) {
     throw e;
   }
   return data;
+}
+
+async function readProgress(response,onProgress){
+  if(!response.body)throw Error("The activity stream was unavailable.");
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer="",total=0,result=null;
+  function line(value){
+    if(!value.trim())return;
+    const event=JSON.parse(value);
+    if(result)throw Error("Unexpected activity after the final result.");
+    if(event.type==="progress"&&typeof event.message==="string")onProgress(event.message);
+    else if(event.type==="result"&&Number.isInteger(event.status)&&event.data&&typeof event.data==="object")result=event;
+    else throw Error("Unexpected activity stream response.");
+  }
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      total+=value.byteLength;
+      if(total>1200000)throw Error("The activity stream exceeded its size limit.");
+      buffer+=decoder.decode(value,{stream:true});
+      let index;
+      while((index=buffer.indexOf("\n"))>=0){line(buffer.slice(0,index));buffer=buffer.slice(index+1);}
+    }
+    buffer+=decoder.decode();
+    line(buffer);
+  }catch{
+    await reader.cancel().catch(()=>{});
+    throw Error("Activity stream interrupted. No automatic retry was made.");
+  }finally{reader.releaseLock();}
+  if(!result)throw Error("Connection ended before completion. No automatic retry was made.");
+  if(result.status>=400){
+    const e=new Error(result.data.error||"Request failed");
+    e.details=result.data;
+    throw e;
+  }
+  return result.data;
+}
+let activityStarted=0,activityTimer=null;
+function activity(message){
+  const item=document.createElement("li");
+  item.textContent=Math.floor((Date.now()-activityStarted)/1000)+"s · "+message;
+  $("activityLog").append(item);
+}
+function startActivity(title){
+  $("activityPanel").hidden=false;
+  $("activityTitle").textContent=title;
+  $("activityLog").replaceChildren();
+  $("activityState").textContent="In progress";
+  $("activityProgress").hidden=false;
+  activityStarted=Date.now();
+  const tick=()=>{$("activityTime").textContent=Math.floor((Date.now()-activityStarted)/1000)+"s elapsed";};
+  tick();activityTimer=setInterval(tick,1000);
+  activity("Request submitted.");
+}
+function endActivity(success,message){
+  clearInterval(activityTimer);
+  $("activityTime").textContent=Math.floor((Date.now()-activityStarted)/1000)+"s elapsed";
+  $("activityState").textContent=success?"Complete":"Failed";
+  $("activityProgress").hidden=true;
+  activity(message);
 }
 function showMetrics(data) {
   const m = data?.metrics;
@@ -90,34 +152,25 @@ async function generate(refine) {
   if (!prompt) return status("Describe your idea or the changes you want.");
   setBusy(true);
   showMetrics(null);
-  const started = Date.now();
-  const selected = $("model").selectedOptions[0].textContent;
-  const tick = () =>
-    status(
-      "Generating with " +
-        selected +
-        "… " +
-        Math.floor((Date.now() - started) / 1000) +
-        "s elapsed",
-    );
-  tick();
-  const timer = setInterval(tick, 1000);
+  startActivity(refine ? "Refining website" : "Generating website");
+  status("Generating…");
   try {
     const data = await api("generate", {
       prompt,
       model: $("model").value,
       references,
       ...(refine ? { html } : {}),
-    });
+    },activity);
     html = data.html;
     render();
     showMetrics(data);
     status("Website generated with " + data.model + ". Review before publishing.");
+    endActivity(true,"Preview updated. Review your website.");
   } catch (e) {
     showMetrics(e.details);
     status(e.message + " Your previous draft is unchanged.");
+    endActivity(false,e.message+" Your previous draft is unchanged.");
   } finally {
-    clearInterval(timer);
     setBusy(false);
   }
 }
@@ -163,9 +216,10 @@ $("publish").onclick = async () => {
   if (!complete(html)) return status("Complete the HTML document first.");
   if (!confirm("Publish this website to a public URL? Anyone with the link can view it.")) return;
   setBusy(true);
+  startActivity("Publishing website");
   status("Publishing…");
   try {
-    const result = await api("publish", { html, title: $("title").value });
+    const result = await api("publish", { html, title: $("title").value },activity);
     const a = document.createElement("a");
     a.href = result.url;
     a.target = "_blank";
@@ -187,8 +241,10 @@ $("publish").onclick = async () => {
     };
     $("published").replaceChildren(a, remove);
     status("Published. Open the link to verify.");
+    endActivity(true,"Public link available. Open it to verify.");
   } catch (e) {
     status(e.message);
+    endActivity(false,e.message+" Check the release before retrying if the connection was interrupted.");
   } finally {
     setBusy(false);
   }
@@ -212,7 +268,7 @@ render();
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
-    $("health").textContent = r.configured ? "Pilot service ready" : "Cloud setup required";
+    $("health").textContent = r.configured ? "Pilot ready · v" + (r.version ?? "unknown") : "Cloud setup required";
   })
   .catch(() => {
     $("health").textContent = "Cloud service unavailable";

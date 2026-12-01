@@ -67,13 +67,12 @@ function authorized(req, env) {
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
 }
-export default {
-  async fetch(req, env) {
+async function handle(req, env, progress = () => {}) {
     const url = new URL(req.url);
     if (url.pathname === "/api/health" && req.method === "GET")
       return json({
         status: "ok",
-        version: "0.3.1",
+        version: "0.3.2",
         configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
       });
     const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
@@ -127,6 +126,7 @@ export default {
         }
       }
       if (url.pathname === "/api/generate") {
+        progress("validate", "Checking your project requirements and inspiration.");
         let references;
         try {
           references = validateEvidence(body.references ?? []);
@@ -157,6 +157,7 @@ export default {
             },
             400,
           );
+        progress("quota", "Checking available generation quota.");
         // Atomic daily pilot quota. Failed model calls also consume a slot.
         const day = new Date().toISOString().slice(0, 10);
         const quota = await env.DB.prepare(
@@ -173,6 +174,7 @@ export default {
             },
             429,
           );
+        progress("prepare", references.length ? "Preparing design guidance from "+references.length+" inspiration website(s)." : "Preparing design guidance from your project description.");
         const messages = generationMessages(
           body.prompt,
           body.html,
@@ -180,7 +182,8 @@ export default {
           evidenceContext(references),
         );
         try {
-          const result = await generateText(env.AI, model, messages);
+          progress("generate", "Generating website with "+model.label+".");
+          const result = await generateText(env.AI, model, messages, () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."));
           if (!validHtml(result.html))
             throw new GenerationError(
               "incomplete_html",
@@ -188,6 +191,7 @@ export default {
               502,
               result.metrics,
             );
+          progress("ready", "Complete HTML validated. Preparing preview.");
           return json({
             html: result.html,
             model: model.id,
@@ -214,13 +218,17 @@ export default {
         }
       }
       if (url.pathname === "/api/publish") {
+        progress("validate", "Checking the website document before publishing.");
         if (!validHtml(body.html))
           return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
         const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "Untitled";
         const id = crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO sites(id,title,html) VALUES(?,?,?)")
+        progress("save", "Saving the website release to storage.");
+        const saved = await env.DB.prepare("INSERT INTO sites(id,title,html) VALUES(?,?,?)")
           .bind(id, title || "Untitled", body.html)
           .run();
+        if (!saved?.success) return json({ error: "Website storage did not confirm the release." }, 503);
+        progress("release", "Website saved. Preparing its public link.");
         return json({ id, url: url.origin + "/s/" + id }, 201);
       }
       if (url.pathname === "/api/unpublish") {
@@ -234,5 +242,40 @@ export default {
       console.error("Liveward request failed", error?.name);
       return json({ error: "Service unavailable. Check configuration or quota." }, 503);
     }
-  },
+}
+
+const STREAM_TYPE = "application/x-ndjson";
+function streamOperation(req,env){
+  const encoder=new TextEncoder();
+  let disconnected=false;
+  const stream=new ReadableStream({
+    start(controller){
+      const send=(event)=>{
+        if(disconnected)return;
+        try{controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));}catch{disconnected=true;}
+      };
+      const progress=(stage,message)=>send({type:"progress",stage,message});
+      void (async()=>{
+        try{
+          const response=await handle(req,env,progress);
+          const data=await response.json();
+          send({type:"result",status:response.status,data});
+        }catch{
+          send({type:"result",status:503,data:{error:"Service unavailable. Check configuration or quota."}});
+        }finally{
+          if(!disconnected)controller.close();
+        }
+      })();
+    },
+    cancel(){disconnected=true;},
+  });
+  return new Response(stream,{headers:{...base,"Content-Type":STREAM_TYPE+"; charset=utf-8","X-Accel-Buffering":"no"}});
+}
+export default {
+  async fetch(req,env){
+    const path=new URL(req.url).pathname;
+    if(req.method==="POST"&&["/api/generate","/api/publish"].includes(path)&&req.headers.get("Accept")===STREAM_TYPE&&authorized(req,env))
+      return streamOperation(req,env);
+    return handle(req,env);
+  }
 };
