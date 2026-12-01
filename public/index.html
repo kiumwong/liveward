@@ -54,10 +54,12 @@
           />
           <label
             ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
-            to use this page as design inspiration.</label
+            to use the websites I add as design inspiration.</label
           >
-          <button id="addReference">Add first inspiration</button>
-          <button id="clearReferences">Clear inspiration</button>
+          <button id="addReference" type="button">Add inspiration</button>
+          <p id="referenceStatus" class="hint" role="status" aria-live="polite"></p>
+          <p id="referenceCount" class="hint">0 of 3 websites added</p>
+          <button id="clearReferences" type="button">Clear inspiration</button>
           <div id="referenceList" class="hint" aria-live="polite"></div>
           <p class="hint">
             Use any publicly accessible HTTPS website. Analysis uses available HTML and CSS;
