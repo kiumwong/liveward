@@ -52,7 +52,7 @@ function studio() {
       if (url === "/api/health") return Response.json({ configured: true });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
-      if (body.url.includes("blocked"))
+      if (body.url?.includes("blocked"))
         return Response.json({ error: "Website unavailable" }, { status: 422 });
       if (url === "/api/references")
         return Response.json({ evidence: { kind: "website", source: body.url } });

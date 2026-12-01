@@ -111,6 +111,14 @@
               ><button id="mobile" aria-pressed="false">Mobile</button>
             </div>
           </div>
+          <section id="activityPanel" class="activity-panel" aria-label="Live activity" hidden>
+            <div class="activity-heading">
+              <strong id="activityTitle">Activity</strong
+              ><span id="activityState" role="status"></span><span id="activityTime"></span>
+            </div>
+            <progress id="activityProgress" aria-label="Operation in progress"></progress>
+            <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
+          </section>
           <div id="viewport">
             <iframe
               id="preview"

@@ -116,7 +116,7 @@ export function extractDocument(raw) {
     );
   return html;
 }
-export async function generateText(provider, model, messages) {
+export async function generateText(provider, model, messages, onOutput = () => {}) {
   const start = Date.now();
   let result;
   try {
@@ -124,6 +124,7 @@ export async function generateText(provider, model, messages) {
   } catch (e) {
     throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
   }
+  onOutput();
   const metrics = usageMetrics(result, Date.now() - start);
   const choice = result?.choices?.[0];
   const finish = choice?.finish_reason ?? result?.finish_reason;
