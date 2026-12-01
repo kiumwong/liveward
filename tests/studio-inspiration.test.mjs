@@ -45,6 +45,7 @@ function studio() {
   };
   const requests = [];
   const context = {
+    crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,

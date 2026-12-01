@@ -5,6 +5,7 @@ const SAMPLE =
 let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
+const studioSession = crypto.randomUUID();
 function render() {
   $("preview").srcdoc = previewDocument(html);
   if ($("code").value !== html) $("code").value = html;
@@ -54,6 +55,7 @@ async function api(path, body, onProgress) {
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + token,
+      "X-Liveward-Session": studioSession,
       ...(onProgress ? { Accept: "application/x-ndjson" } : {}),
     },
     body: JSON.stringify(body),

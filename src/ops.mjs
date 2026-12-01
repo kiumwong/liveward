@@ -1,0 +1,77 @@
+// Metrics are founder-only and contain no prompts, HTML, URLs, IPs or account identities.
+const deliverySnapshot = {
+  asOf: "2026-12-01T20:57:09Z",
+  scope: "Six Cloudflare production builds returned since Nov 30 UTC; GitHub merge timestamps.",
+  releases: [
+    { version: "Foundation", merged: "2026-11-30T02:41:05Z", deployed: "2026-11-30T02:41:37.593Z", pr: 2 },
+    { version: "0.2.0", merged: "2026-11-30T19:32:12Z", deployed: "2026-11-30T19:32:48.163Z", pr: 3 },
+    { version: "0.2.1", merged: "2026-12-01T14:15:40Z", deployed: "2026-12-01T14:16:15.351Z", pr: 4 },
+    { version: "Code quality", merged: "2026-12-01T20:11:55Z", deployed: "2026-12-01T20:12:59.091Z", pr: 5 },
+    { version: "0.3.0", merged: "2026-12-01T20:15:05Z", deployed: "2026-12-01T20:16:09.098Z", pr: 7 },
+    { version: "0.3.1", merged: "2026-12-01T20:25:27Z", deployed: "2026-12-01T20:26:36.342Z", pr: 12 },
+  ],
+  knownIncident: { reported: "2026-12-01T20:21:47Z", remediationDeployed: "2026-12-01T20:26:36.342Z", affectedPR: 7, fixPR: 12, serviceRestorationVerified: false },
+  completeIncidentInventory: false,
+};
+const median = (values) => {
+  if (!values.length) return null;
+  const a = [...values].sort((x,y)=>x-y);
+  const i = Math.floor(a.length/2);
+  return a.length % 2 ? a[i] : (a[i-1]+a[i])/2;
+};
+export function deliveryMetrics() {
+  const releases=deliverySnapshot.releases;
+  return {
+    ...deliverySnapshot,
+    deployments:releases.length,
+    mergeToDeployMedianSeconds:median(releases.map(r=>(Date.parse(r.deployed)-Date.parse(r.merged))/1000)),
+    // One confirmed incident-related release, not a complete incident register.
+    knownChangeFailures:1,
+    knownReworkDeployments:1,
+    reportToFixSeconds:(Date.parse(deliverySnapshot.knownIncident.remediationDeployed)-Date.parse(deliverySnapshot.knownIncident.reported))/1000,
+    changeLeadTime:null,
+    changeFailureRate:null,
+    failedDeploymentRecoveryTime:null,
+    deploymentReworkRate:null,
+  };
+}
+const validSession = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+export function studioSession(req) {
+  const session=req.headers.get("X-Liveward-Session");
+  return session && validSession.test(session) ? session.toLowerCase() : null;
+}
+const number=(v,max=1e9)=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=max?v:null;
+const allowedOperations=["generate","refine","references","publish","unpublish"];
+const models=["@cf/qwen/qwen2.5-coder-32b-instruct","@cf/zai-org/glm-4.7-flash","@cf/openai/gpt-oss-120b"];
+export async function recordMetric(db,event){
+  if(!allowedOperations.includes(event.operation)||!validSession.test(event.session??""))return false;
+  try {
+    const m=event.metrics??{};
+    const result=await db.prepare("INSERT INTO operation_metrics(day,session_id,operation,status,duration_ms,model,reference_count,inference,input_tokens,output_tokens,total_tokens,neurons) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(new Date().toISOString().slice(0,10),event.session,event.operation,event.status,Math.round(Math.min(3600000,Math.max(0,event.duration))),models.includes(event.model)?event.model:null,number(event.referenceCount,3),event.inference?1:0,number(m.inputTokens),number(m.outputTokens),number(m.totalTokens),number(m.neurons))
+      .run();
+    return result?.success===true;
+  } catch { return false; } // Missing migration or unavailable telemetry must not break operations.
+}
+export async function readOps(db,days=7){
+  if(![7,30].includes(days))throw Error("Invalid period");
+  const now=new Date(),start=new Date(now);
+  start.setUTCDate(start.getUTCDate()-days+1);
+  const day=start.toISOString().slice(0,10);
+  const quota=await db.prepare("SELECT day,count FROM generation_quota WHERE day>=? ORDER BY day").bind(day).all();
+  const sites=await db.prepare("SELECT COUNT(*) AS count FROM sites").first();
+  const usage=quota.results??[];
+  let telemetry=null;
+  try {
+    const rows=await db.prepare("SELECT operation,model,COUNT(*) AS requests,SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes,AVG(duration_ms) AS avg_ms,SUM(inference) AS inference_attempts,SUM(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 ELSE 0 END) AS neuron_samples,SUM(neurons) AS neurons,SUM(total_tokens) AS tokens,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(CASE WHEN inference=1 AND reference_count>0 THEN 1 ELSE 0 END) AS guided_attempts FROM operation_metrics WHERE day>=? GROUP BY operation,model ORDER BY operation,model").bind(day).all();
+    const sessions=await db.prepare("SELECT COUNT(DISTINCT session_id) AS active_sessions,COUNT(*) AS events,MIN(day) AS first_day FROM operation_metrics WHERE day>=?").bind(day).first();
+    const daily=await db.prepare("SELECT day,SUM(neurons) AS neurons,COUNT(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 END) AS neuron_samples FROM operation_metrics WHERE day>=? AND inference=1 GROUP BY day ORDER BY day").bind(day).all();
+    telemetry={rows:rows.results??[],sessions,daily:daily.results??[]};
+  } catch { /* Missing telemetry migration is reported, not zero. */ }
+  const attempts=usage.reduce((n,r)=>n+Number(r.count),0);
+  const today=usage.find(r=>r.day===now.toISOString().slice(0,10))?.count??0;
+  const observed=telemetry?.rows.filter(r=>r.inference_attempts>0)??[];
+  const samples=observed.reduce((n,r)=>n+Number(r.neuron_samples??0),0);
+  const neurons=samples?observed.reduce((n,r)=>n+Number(r.neurons??0),0):null;
+  return {asOf:now.toISOString(),days,product:{attempts,today,remaining:Math.max(0,10-today),activeSites:sites?.count??null,daily:usage,uniqueUsers:null,telemetry},delivery:deliveryMetrics(),cost:{actualBilledUsd:null,additionalCommittedUsd:0,neuronSamples:samples,reportedNeurons:neurons,grossEquivalentUsd:neurons===null?null:neurons*0.011/1000,freeDailyNeurons:10000,rateUsdPer1000:0.011,coverageNote:"Gross value of reported Studio inference only, before free allowance; not an invoice, account-wide consumption, or cost for unreported calls."}};
+}

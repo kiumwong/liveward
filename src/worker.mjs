@@ -1,3 +1,4 @@
+import { readOps, recordMetric, studioSession } from "./ops.mjs";
 import {
   inspectInspirationLink,
   validateEvidence,
@@ -67,12 +68,12 @@ function authorized(req, env) {
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
 }
-async function handle(req, env, progress = () => {}) {
+async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.3.2",
+      version: "0.4.0",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
@@ -113,6 +114,10 @@ async function handle(req, env, progress = () => {}) {
     }
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ error: "Invalid request" }, 400);
+    if (url.pathname === "/api/metrics") {
+      if (body.days !== 7 && body.days !== 30) return json({error:"Select a 7- or 30-day window."},400);
+      return json(await readOps(env.DB,body.days));
+    }
     if (url.pathname === "/api/references") {
       try {
         if (body.authorized !== true || typeof body.url !== "string")
@@ -176,6 +181,7 @@ async function handle(req, env, progress = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      observe({operation:body.html?"refine":"generate",model:model.id,referenceCount:references.length,inference:true});
       const messages = generationMessages(
         body.prompt,
         body.html,
@@ -248,6 +254,21 @@ async function handle(req, env, progress = () => {}) {
   }
 }
 
+async function trackedHandle(req,env,progress){
+  const operation=new URL(req.url).pathname.slice(5);
+  const session=studioSession(req);
+  const tracked=req.method==="POST"&&session&&authorized(req,env)&&["generate","references","publish","unpublish"].includes(operation);
+  if(!tracked)return handle(req,env,progress);
+  const start=Date.now();
+  const context={session,operation,inference:false};
+  const response=await handle(req,env,progress,(data)=>Object.assign(context,data));
+  try{
+    const data=await response.clone().json();
+    await recordMetric(env.DB,{...context,status:response.status,duration:Date.now()-start,metrics:data.metrics});
+  }catch{/* Telemetry is best effort. */}
+  return response;
+}
+
 const STREAM_TYPE = "application/x-ndjson";
 function streamOperation(req, env) {
   const encoder = new TextEncoder();
@@ -265,7 +286,7 @@ function streamOperation(req, env) {
       const progress = (stage, message) => send({ type: "progress", stage, message });
       void (async () => {
         try {
-          const response = await handle(req, env, progress);
+          const response = await trackedHandle(req, env, progress);
           const data = await response.json();
           send({ type: "result", status: response.status, data });
         } catch {
@@ -301,6 +322,6 @@ export default {
       authorized(req, env)
     )
       return streamOperation(req, env);
-    return handle(req, env);
+    return trackedHandle(req, env);
   },
 };
