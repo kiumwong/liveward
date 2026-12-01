@@ -9,12 +9,25 @@ function complete(v){return typeof v==="string"&&v.length<=160000&&/^\s*(?:<!doc
 async function api(path,body){
   const token=$("token").value.trim();if(!token)throw new Error("Enter the founder pilot token first.");
   const res=await fetch("/api/"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify(body)});
-  const data=await res.json();if(!res.ok)throw new Error(data.error||"Request failed");return data;
+  let data;try{data=await res.json();}catch{throw new Error("The server returned an unexpected response (HTTP "+res.status+").");}if(!res.ok){const e=new Error(data.error||"Request failed");e.details=data;throw e;}return data;
+}
+function showMetrics(data){
+  const m=data?.metrics;const parts=[];
+  if(m){if(m.totalTokens!=null)parts.push(m.totalTokens.toLocaleString()+" tokens");else if(m.inputTokens!=null||m.outputTokens!=null)parts.push("Input "+(m.inputTokens??"unknown")+", output "+(m.outputTokens??"unknown"));
+    if(m.neurons!=null)parts.push(m.neurons.toFixed(1)+" neurons");else parts.push("Neuron usage not reported");
+    if(m.elapsedMs!=null)parts.push((m.elapsedMs/1000).toFixed(1)+"s");}
+  if(data?.attemptsRemaining!=null)parts.push(data.attemptsRemaining+" pilot attempts left today (UTC)");
+  $("metrics").textContent=parts.join(" · ");
 }
 async function generate(refine){
   if(busy)return;const prompt=$("prompt").value.trim();if(!prompt)return status("Describe your idea or the changes you want.");
-  setBusy(true);status("Generating your website…");
-  try{const data=await api("generate",{prompt,model:$("model").value,...(refine?{html}:{})});html=data.html;render();status("Website generated with "+data.model+". Review before publishing.");}catch(e){status(e.message);}finally{setBusy(false);}
+  setBusy(true);showMetrics(null);const started=Date.now();
+  const selected=$("model").selectedOptions[0].textContent;
+  const tick=()=>status("Generating with "+selected+"… "+Math.floor((Date.now()-started)/1000)+"s elapsed");
+  tick();const timer=setInterval(tick,1000);
+  try{const data=await api("generate",{prompt,model:$("model").value,...(refine?{html}:{})});html=data.html;render();showMetrics(data);status("Website generated with "+data.model+". Review before publishing.");}
+  catch(e){showMetrics(e.details);status(e.message+" Your previous draft is unchanged.");}
+  finally{clearInterval(timer);setBusy(false);}
 }
 $("generate").onclick=()=>generate(false);$("refine").onclick=()=>generate(true);
 $("sample").onclick=()=>{html=embedArtwork(SAMPLE);render();status("Sample loaded.");};
