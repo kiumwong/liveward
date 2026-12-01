@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Liveward | Founder dashboard</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/ops.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="/">liveward<span>.</span></a
+      ><a class="muted" href="/">Back to Studio</a><span class="muted">Founder operations</span>
+    </header>
+    <main>
+      <section class="intro">
+        <div class="eyebrow">PRODUCT OPERATIONS</div>
+        <h1>Founder dashboard</h1>
+        <p>Delivery performance, AI cost and product adoption in one place.</p>
+      </section>
+      <section class="ops-auth">
+        <label for="opsToken">Pilot access token</label
+        ><input
+          id="opsToken"
+          type="password"
+          autocomplete="off"
+          placeholder="Founder access only"
+        /><label for="opsDays">Product reporting window (UTC)</label
+        ><select id="opsDays">
+          <option value="7">Last 7 calendar days</option>
+          <option value="30">Last 30 calendar days</option></select
+        ><button class="primary" id="opsRefresh">Load / refresh metrics</button>
+        <p class="hint" id="opsStatus" role="status">
+          Metrics require founder authentication. Token is not saved.
+        </p>
+      </section>
+      <section id="opsContent" hidden>
+        <p id="opsFreshness" class="hint"></p>
+        <h2>Product &amp; usage</h2>
+        <div id="opsProduct" class="ops-grid"></div>
+        <h3>Daily generation attempts</h3>
+        <div id="opsDaily" class="ops-bars"></div>
+        <h2>Delivery performance (DORA)</h2>
+        <p id="opsDeliveryScope" class="hint"></p>
+        <div id="opsDelivery" class="ops-grid"></div>
+        <h3>Production release history</h3>
+        <div class="ops-table" id="opsReleases"></div>
+        <h2>Cost &amp; AI economics</h2>
+        <div id="opsCost" class="ops-grid"></div>
+        <p id="opsCostNote" class="hint"></p>
+        <h3>Model and operation performance</h3>
+        <div class="ops-table" id="opsModels"></div>
+        <p id="opsTelemetryNote" class="hint"></p>
+        <h2>External sources</h2>
+        <p>
+          <a href="https://github.com/kiumwong/liveward/pulls">GitHub pull requests</a> ·
+          <a href="https://github.com/kiumwong/liveward/actions">CI runs</a> ·
+          <a href="https://dash.cloudflare.com/">Cloudflare usage and billing</a>
+        </p>
+      </section>
+    </main>
+  </body>
+</html>
