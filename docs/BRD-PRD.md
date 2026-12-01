@@ -1,17 +1,23 @@
 # Liveward — combined BRD/PRD implementation summary
+
 Based on the founding product blueprint v0.1 (November 29, 2026); this is an engineering summary, not a verbatim copy of the 16-page original.
 
 ## Business
+
 Vision: turn imagination into functioning, maintainable digital products. Target: nontechnical founders and creators who struggle to move AI prototypes into production. Differentiation hypothesis: interoperability, ownership/export, safe releases and managed operation rather than just code generation. Subscription economics and willingness to pay remain unvalidated. No paid infrastructure without founder approval. Interview 15–20 prospects and recruit 10 design partners after safety gates. Benchmark time to live, cost, export, recovery and retained use against alternatives. North Star: monthly active published projects; proposed pilot targets: first publish >=60%, median time <=10 minutes, publishing success >=95%, 30-day retention >=40%, willingness to pay >=30%. Targets are hypotheses.
 
 ## Product
+
 Founder pilot: describe/import standalone HTML, edit and preview it, generate/refine with an eligible AI model, publish to HTTPS and unpublish. Maintain previous draft on generation failure. Explicitly warn before public publishing. Export source. Reject unsupported full-stack capabilities. Current release has no persistent draft projects or rollback UI. See MVP.md for acceptance criteria.
 
 ## Future customer requirements
+
 Authenticated accounts and tenant-scoped projects, immutable revisions, validation, release approval, rollback, export/deletion, audit trail, quotas, clear errors, abuse review, separate public content origin, custom domains, provider-neutral AI adapter, managed dynamic backends, external assistant integrations and subscriptions. Full-stack/mobile are deferred. No arbitrary code execution in current pilot. No public signup before security review, isolation, terms, privacy and takedown process.
 
 ## Release gates
+
 Review source; run automated tests; validate cloud bindings and secret presence without reading values; verify HTTPS, generation, preview, publish, read and unpublish. No claims of success based only on deployment API response. Protect production data, maintain zero incremental spend, record actual limitations and decisions.
 
 ## V0.2 quality sprint
+
 See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.

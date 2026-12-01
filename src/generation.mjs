@@ -1,57 +1,137 @@
-import {DESIGN_BRIEF,embedArtwork} from "../public/design.js";
-export const MODELS=Object.freeze({
-  qwen:{id:"@cf/qwen/qwen2.5-coder-32b-instruct",label:"Qwen 2.5 Coder",max:6144,style:"code"},
-  glm:{id:"@cf/zai-org/glm-4.7-flash",label:"GLM 4.7 Flash",max:8192,style:"concise"},
-  gpt:{id:"@cf/openai/gpt-oss-120b",label:"GPT-OSS 120B",max:8192,style:"concise"}
+import { DESIGN_BRIEF, embedArtwork } from "../public/design.js";
+export const MODELS = Object.freeze({
+  qwen: {
+    id: "@cf/qwen/qwen2.5-coder-32b-instruct",
+    label: "Qwen 2.5 Coder",
+    max: 6144,
+    style: "code",
+  },
+  glm: { id: "@cf/zai-org/glm-4.7-flash", label: "GLM 4.7 Flash", max: 8192, style: "concise" },
+  gpt: { id: "@cf/openai/gpt-oss-120b", label: "GPT-OSS 120B", max: 8192, style: "concise" },
 });
-export function chooseModel(key,configured){
-  if(key!==undefined&&key!=="auto"){if(typeof key!=="string"||!Object.hasOwn(MODELS,key))return null;return MODELS[key];}
-  return Object.values(MODELS).find(m=>m.id===configured)||MODELS.qwen;
+export function chooseModel(key, configured) {
+  if (key !== undefined && key !== "auto") {
+    if (typeof key !== "string" || !Object.hasOwn(MODELS, key)) return null;
+    return MODELS[key];
+  }
+  return Object.values(MODELS).find((m) => m.id === configured) || MODELS.qwen;
 }
-export function generationMessages(prompt,html,model=MODELS.qwen){
-  const extra=model.style==="concise"?" Keep reasoning brief. Prioritize a complete document over additional sections. Target 2500–4000 tokens of final HTML; compact CSS and reusable classes.":" Keep CSS compact and finish the entire document before adding optional details.";
-  return [{role:"system",content:DESIGN_BRIEF+extra},{role:"user",content:prompt+(html?"\n\nExisting HTML to revise:\n"+html:"")}];
+export function generationMessages(prompt, html, model = MODELS.qwen) {
+  const extra =
+    model.style === "concise"
+      ? " Keep reasoning brief. Prioritize a complete document over additional sections. Target 2500–4000 tokens of final HTML; compact CSS and reusable classes."
+      : " Keep CSS compact and finish the entire document before adding optional details.";
+  return [
+    { role: "system", content: DESIGN_BRIEF + extra },
+    { role: "user", content: prompt + (html ? "\n\nExisting HTML to revise:\n" + html : "") },
+  ];
 }
-export function inferenceOptions(model,messages){
-  return {messages,max_tokens:model.max};
+export function inferenceOptions(model, messages) {
+  return { messages, max_tokens: model.max };
 }
-const numberOrNull=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:null;
-export function usageMetrics(result,elapsedMs){
-  const u=result?.usage??{};
-  return {inputTokens:numberOrNull(u.prompt_tokens??u.input_tokens),outputTokens:numberOrNull(u.completion_tokens??u.output_tokens),totalTokens:numberOrNull(u.total_tokens),neurons:numberOrNull(u.neurons),elapsedMs:Math.max(0,Math.round(elapsedMs))};
+const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+export function usageMetrics(result, elapsedMs) {
+  const u = result?.usage ?? {};
+  return {
+    inputTokens: numberOrNull(u.prompt_tokens ?? u.input_tokens),
+    outputTokens: numberOrNull(u.completion_tokens ?? u.output_tokens),
+    totalTokens: numberOrNull(u.total_tokens),
+    neurons: numberOrNull(u.neurons),
+    elapsedMs: Math.max(0, Math.round(elapsedMs)),
+  };
 }
-export class GenerationError extends Error{
-  constructor(code,message,status=502,metrics=null){super(message);this.code=code;this.status=status;this.metrics=metrics;}
+export class GenerationError extends Error {
+  constructor(code, message, status = 502, metrics = null) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.metrics = metrics;
+  }
 }
-export function classifyProviderError(error,metrics){
-  const status=Number(error?.status??error?.statusCode);
-  const message=String(error?.message??"").toLowerCase();
-  if(status===429||/quota|rate.limit|neurons.*limit/.test(message))return new GenerationError("provider_limit","Cloudflare AI quota or rate limit reached. Try later; no automatic retry.",429,metrics);
-  if(status===408||status===504||/timeout|timed out/.test(message))return new GenerationError("provider_timeout","The selected model timed out. Try a shorter prompt or another model.",504,metrics);
-  if(status===401||status===403||/not authorized|permission|not available|model not found|billing/.test(message))return new GenerationError("model_unavailable","The selected model is unavailable to this account. Try Qwen or check Cloudflare access.",503,metrics);
-  return new GenerationError("provider_error","The AI provider could not complete this request. Try another model or retry later.",502,metrics);
+export function classifyProviderError(error, metrics) {
+  const status = Number(error?.status ?? error?.statusCode);
+  const message = String(error?.message ?? "").toLowerCase();
+  if (status === 429 || /quota|rate.limit|neurons.*limit/.test(message))
+    return new GenerationError(
+      "provider_limit",
+      "Cloudflare AI quota or rate limit reached. Try later; no automatic retry.",
+      429,
+      metrics,
+    );
+  if (status === 408 || status === 504 || /timeout|timed out/.test(message))
+    return new GenerationError(
+      "provider_timeout",
+      "The selected model timed out. Try a shorter prompt or another model.",
+      504,
+      metrics,
+    );
+  if (
+    status === 401 ||
+    status === 403 ||
+    /not authorized|permission|not available|model not found|billing/.test(message)
+  )
+    return new GenerationError(
+      "model_unavailable",
+      "The selected model is unavailable to this account. Try Qwen or check Cloudflare access.",
+      503,
+      metrics,
+    );
+  return new GenerationError(
+    "provider_error",
+    "The AI provider could not complete this request. Try another model or retry later.",
+    502,
+    metrics,
+  );
 }
-export function extractDocument(raw){
-  if(typeof raw!=="string"||!raw.trim())throw new GenerationError("empty_output","The selected model returned no website content.");
+export function extractDocument(raw) {
+  if (typeof raw !== "string" || !raw.trim())
+    throw new GenerationError("empty_output", "The selected model returned no website content.");
   // Only extract a single complete HTML document, ignoring wrapper prose/fences.
-  const starts=[...raw.matchAll(/(?:<!doctype html\s*>\s*)?<html(?:\s[^>]*)?>/gi)];
-  const ends=[...raw.matchAll(/<\/html\s*>/gi)];
-  if(starts.length!==1||ends.length!==1||ends[0].index<starts[0].index)throw new GenerationError("incomplete_html","The selected model returned incomplete or ambiguous HTML. Try fewer sections or another model.");
-  const html=embedArtwork(raw.slice(starts[0].index,ends[0].index+ends[0][0].length));
-  if(html.length>160000)throw new GenerationError("document_limit","The generated website exceeds the pilot document size limit.");
+  const starts = [...raw.matchAll(/(?:<!doctype html\s*>\s*)?<html(?:\s[^>]*)?>/gi)];
+  const ends = [...raw.matchAll(/<\/html\s*>/gi)];
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].index < starts[0].index)
+    throw new GenerationError(
+      "incomplete_html",
+      "The selected model returned incomplete or ambiguous HTML. Try fewer sections or another model.",
+    );
+  const html = embedArtwork(raw.slice(starts[0].index, ends[0].index + ends[0][0].length));
+  if (html.length > 160000)
+    throw new GenerationError(
+      "document_limit",
+      "The generated website exceeds the pilot document size limit.",
+    );
   return html;
 }
-export async function generateText(provider,model,messages){
-  const start=Date.now();
+export async function generateText(provider, model, messages) {
+  const start = Date.now();
   let result;
-  try{result=await provider.run(model.id,inferenceOptions(model,messages));}
-  catch(e){throw classifyProviderError(e,usageMetrics(null,Date.now()-start));}
-  const metrics=usageMetrics(result,Date.now()-start);
-  const choice=result?.choices?.[0];
-  const finish=choice?.finish_reason??result?.finish_reason;
-  if(["length","max_tokens","max_output_tokens"].includes(finish))throw new GenerationError("truncated","The model reached its output token limit. Try a shorter website prompt or another model.",502,metrics);
-  if(finish==="content_filter"||choice?.message?.refusal)throw new GenerationError("model_refusal","The selected model declined this request. Revise the prompt.",422,metrics);
-  const raw=choice?.message?.content??result?.response??result?.output_text;
-  try{return {html:extractDocument(raw),metrics};}
-  catch(e){if(e instanceof GenerationError)e.metrics=metrics;throw e;}
+  try {
+    result = await provider.run(model.id, inferenceOptions(model, messages));
+  } catch (e) {
+    throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
+  }
+  const metrics = usageMetrics(result, Date.now() - start);
+  const choice = result?.choices?.[0];
+  const finish = choice?.finish_reason ?? result?.finish_reason;
+  if (["length", "max_tokens", "max_output_tokens"].includes(finish))
+    throw new GenerationError(
+      "truncated",
+      "The model reached its output token limit. Try a shorter website prompt or another model.",
+      502,
+      metrics,
+    );
+  if (finish === "content_filter" || choice?.message?.refusal)
+    throw new GenerationError(
+      "model_refusal",
+      "The selected model declined this request. Revise the prompt.",
+      422,
+      metrics,
+    );
+  const raw = choice?.message?.content ?? result?.response ?? result?.output_text;
+  try {
+    return { html: extractDocument(raw), metrics };
+  } catch (e) {
+    if (e instanceof GenerationError) e.metrics = metrics;
+    throw e;
+  }
 }

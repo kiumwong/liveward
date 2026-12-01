@@ -1,66 +1,268 @@
-import {previewDocument,embedArtwork} from "/design.js";
-const $=id=>document.getElementById(id);
-const SAMPLE='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
-let html=embedArtwork(SAMPLE), busy=false, publishedId=null;
-function render(){ $("preview").srcdoc=previewDocument(html); if($("code").value!==html)$("code").value=html; }
-function status(message){$("status").textContent=message;}
-function setBusy(v){busy=v;for(const id of ["generate","refine","publish","import","sample","download","code","imageUpload","artwork","insertArtwork","model"])$(id).disabled=v;}
-function complete(v){return typeof v==="string"&&v.length<=160000&&/^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(v)&&/<\/html>\s*$/i.test(v);}
-async function api(path,body){
-  const token=$("token").value.trim();if(!token)throw new Error("Enter the founder pilot token first.");
-  const res=await fetch("/api/"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify(body)});
-  let data;try{data=await res.json();}catch{throw new Error("The server returned an unexpected response (HTTP "+res.status+").");}if(!res.ok){const e=new Error(data.error||"Request failed");e.details=data;throw e;}return data;
+import { previewDocument, embedArtwork } from "/design.js";
+const $ = (id) => document.getElementById(id);
+const SAMPLE =
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
+let html = embedArtwork(SAMPLE),
+  busy = false;
+function render() {
+  $("preview").srcdoc = previewDocument(html);
+  if ($("code").value !== html) $("code").value = html;
 }
-function showMetrics(data){
-  const m=data?.metrics;const parts=[];
-  if(m){if(m.totalTokens!=null)parts.push(m.totalTokens.toLocaleString()+" tokens");else if(m.inputTokens!=null||m.outputTokens!=null)parts.push("Input "+(m.inputTokens??"unknown")+", output "+(m.outputTokens??"unknown"));
-    if(m.neurons!=null)parts.push(m.neurons.toFixed(1)+" neurons");else parts.push("Neuron usage not reported");
-    if(m.elapsedMs!=null)parts.push((m.elapsedMs/1000).toFixed(1)+"s");}
-  if(data?.attemptsRemaining!=null)parts.push(data.attemptsRemaining+" pilot attempts left today (UTC)");
-  $("metrics").textContent=parts.join(" · ");
+function status(message) {
+  $("status").textContent = message;
 }
-async function generate(refine){
-  if(busy)return;const prompt=$("prompt").value.trim();if(!prompt)return status("Describe your idea or the changes you want.");
-  setBusy(true);showMetrics(null);const started=Date.now();
-  const selected=$("model").selectedOptions[0].textContent;
-  const tick=()=>status("Generating with "+selected+"… "+Math.floor((Date.now()-started)/1000)+"s elapsed");
-  tick();const timer=setInterval(tick,1000);
-  try{const data=await api("generate",{prompt,model:$("model").value,...(refine?{html}:{})});html=data.html;render();showMetrics(data);status("Website generated with "+data.model+". Review before publishing.");}
-  catch(e){showMetrics(e.details);status(e.message+" Your previous draft is unchanged.");}
-  finally{clearInterval(timer);setBusy(false);}
+function setBusy(v) {
+  busy = v;
+  for (const id of [
+    "generate",
+    "refine",
+    "publish",
+    "import",
+    "sample",
+    "download",
+    "code",
+    "imageUpload",
+    "artwork",
+    "insertArtwork",
+    "model",
+  ])
+    $(id).disabled = v;
 }
-$("generate").onclick=()=>generate(false);$("refine").onclick=()=>generate(true);
-$("sample").onclick=()=>{html=embedArtwork(SAMPLE);render();status("Sample loaded.");};
-$("code").oninput=()=>{html=$("code").value;$("preview").srcdoc=previewDocument(html);};
-$("import").onchange=async()=>{const file=$("import").files[0];if(!file)return;if(file.size>160000){status("HTML file exceeds the pilot limit.");return;}try{const value=await file.text();if(!complete(value))throw new Error("Choose a complete standalone HTML document.");html=value;render();status("HTML imported.");}catch(e){status(e.message);}finally{$("import").value="";}};
-$("download").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([html],{type:"text/html"}));a.download="liveward-website.html";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
-$("publish").onclick=async()=>{if(busy)return;if(!complete(html))return status("Complete the HTML document first.");if(!confirm("Publish this website to a public URL? Anyone with the link can view it."))return;setBusy(true);status("Publishing…");try{const result=await api("publish",{html,title:$("title").value});publishedId=result.id;const a=document.createElement("a");a.href=result.url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=result.url;const remove=document.createElement("button");remove.textContent="Unpublish this release";remove.onclick=async()=>{if(!confirm("Remove this public website?"))return;remove.disabled=true;try{await api("unpublish",{id:result.id});$("published").replaceChildren();status("Release unpublished.");}catch(e){status(e.message);remove.disabled=false;}};$("published").replaceChildren(a,remove);status("Published. Open the link to verify.");}catch(e){status(e.message);}finally{setBusy(false);}};
-function tab(code){$("code").hidden=!code;$("preview").hidden=code;$("showCode").setAttribute("aria-pressed",String(code));$("showPreview").setAttribute("aria-pressed",String(!code));}
-$("showCode").onclick=()=>tab(true);$("showPreview").onclick=()=>tab(false);
-function mobile(on){$("preview").classList.toggle("mobile",on);$("mobile").setAttribute("aria-pressed",String(on));$("desktop").setAttribute("aria-pressed",String(!on));}
-$("mobile").onclick=()=>mobile(true);$("desktop").onclick=()=>mobile(false);
-render();fetch("/api/health").then(r=>r.json()).then(r=>{$("health").textContent=r.configured?"Pilot service ready":"Cloud setup required";}).catch(()=>{$("health").textContent="Cloud service unavailable";});
-
-function insertImage(src,alt){
-  if(!complete(html))throw Error("Complete the HTML document first.");
-  const escaped=alt.replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-  if(!/<\/body\s*>/i.test(html))throw Error("Add a closing body tag first.");
-  const next=html.replace(/<\/body\s*>/i,'<figure style="max-width:1120px;margin:48px auto;padding:0 24px"><img alt="'+escaped+'" src="'+src+'" style="display:block;width:100%;height:auto;object-fit:cover"></figure></body>');
-  if(!complete(next))throw Error("Image would exceed the 160 KB document limit. Remove another asset first.");
-  html=next;render();
+function complete(v) {
+  return (
+    typeof v === "string" &&
+    v.length <= 160000 &&
+    /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(v) &&
+    /<\/html>\s*$/i.test(v)
+  );
 }
-$("insertArtwork").onclick=()=>{try{insertImage(embedArtwork("liveward-asset:"+$("artwork").value),$("artwork").value+" illustration");status("Original artwork inserted near the end of the page. Edit HTML to reposition.");}catch(e){status(e.message);}};
-$("imageUpload").onchange=async()=>{
-  const file=$("imageUpload").files[0];if(!file)return;
+async function api(path, body) {
+  const token = $("token").value.trim();
+  if (!token) throw new Error("Enter the founder pilot token first.");
+  const res = await fetch("/api/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify(body),
+  });
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error("The server returned an unexpected response (HTTP " + res.status + ").");
+  }
+  if (!res.ok) {
+    const e = new Error(data.error || "Request failed");
+    e.details = data;
+    throw e;
+  }
+  return data;
+}
+function showMetrics(data) {
+  const m = data?.metrics;
+  const parts = [];
+  if (m) {
+    if (m.totalTokens != null) parts.push(m.totalTokens.toLocaleString() + " tokens");
+    else if (m.inputTokens != null || m.outputTokens != null)
+      parts.push(
+        "Input " + (m.inputTokens ?? "unknown") + ", output " + (m.outputTokens ?? "unknown"),
+      );
+    if (m.neurons != null) parts.push(m.neurons.toFixed(1) + " neurons");
+    else parts.push("Neuron usage not reported");
+    if (m.elapsedMs != null) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
+  }
+  if (data?.attemptsRemaining != null)
+    parts.push(data.attemptsRemaining + " pilot attempts left today (UTC)");
+  $("metrics").textContent = parts.join(" · ");
+}
+async function generate(refine) {
+  if (busy) return;
+  const prompt = $("prompt").value.trim();
+  if (!prompt) return status("Describe your idea or the changes you want.");
   setBusy(true);
-  try{
-    if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>8000000)throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-    const bitmap=await createImageBitmap(file);const canvas=document.createElement("canvas");
-    const scale=Math.min(1,1000/Math.max(bitmap.width,bitmap.height));
-    canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-    const ctx=canvas.getContext("2d");ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
-    const src=canvas.toDataURL("image/webp",.72);
-    if(!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))throw Error("Image conversion failed.");
-    insertImage(src,file.name.replace(/\.[^.]+$/,""));status("Image compressed and embedded locally. Edit HTML to reposition.");
-  }catch(e){status(e.message);}finally{$("imageUpload").value="";setBusy(false);}
+  showMetrics(null);
+  const started = Date.now();
+  const selected = $("model").selectedOptions[0].textContent;
+  const tick = () =>
+    status(
+      "Generating with " +
+        selected +
+        "… " +
+        Math.floor((Date.now() - started) / 1000) +
+        "s elapsed",
+    );
+  tick();
+  const timer = setInterval(tick, 1000);
+  try {
+    const data = await api("generate", {
+      prompt,
+      model: $("model").value,
+      ...(refine ? { html } : {}),
+    });
+    html = data.html;
+    render();
+    showMetrics(data);
+    status("Website generated with " + data.model + ". Review before publishing.");
+  } catch (e) {
+    showMetrics(e.details);
+    status(e.message + " Your previous draft is unchanged.");
+  } finally {
+    clearInterval(timer);
+    setBusy(false);
+  }
+}
+$("generate").onclick = () => generate(false);
+$("refine").onclick = () => generate(true);
+$("sample").onclick = () => {
+  html = embedArtwork(SAMPLE);
+  render();
+  status("Sample loaded.");
+};
+$("code").oninput = () => {
+  html = $("code").value;
+  $("preview").srcdoc = previewDocument(html);
+};
+$("import").onchange = async () => {
+  const file = $("import").files[0];
+  if (!file) return;
+  if (file.size > 160000) {
+    status("HTML file exceeds the pilot limit.");
+    return;
+  }
+  try {
+    const value = await file.text();
+    if (!complete(value)) throw new Error("Choose a complete standalone HTML document.");
+    html = value;
+    render();
+    status("HTML imported.");
+  } catch (e) {
+    status(e.message);
+  } finally {
+    $("import").value = "";
+  }
+};
+$("download").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.download = "liveward-website.html";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("publish").onclick = async () => {
+  if (busy) return;
+  if (!complete(html)) return status("Complete the HTML document first.");
+  if (!confirm("Publish this website to a public URL? Anyone with the link can view it.")) return;
+  setBusy(true);
+  status("Publishing…");
+  try {
+    const result = await api("publish", { html, title: $("title").value });
+    const a = document.createElement("a");
+    a.href = result.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = result.url;
+    const remove = document.createElement("button");
+    remove.textContent = "Unpublish this release";
+    remove.onclick = async () => {
+      if (!confirm("Remove this public website?")) return;
+      remove.disabled = true;
+      try {
+        await api("unpublish", { id: result.id });
+        $("published").replaceChildren();
+        status("Release unpublished.");
+      } catch (e) {
+        status(e.message);
+        remove.disabled = false;
+      }
+    };
+    $("published").replaceChildren(a, remove);
+    status("Published. Open the link to verify.");
+  } catch (e) {
+    status(e.message);
+  } finally {
+    setBusy(false);
+  }
+};
+function tab(code) {
+  $("code").hidden = !code;
+  $("preview").hidden = code;
+  $("showCode").setAttribute("aria-pressed", String(code));
+  $("showPreview").setAttribute("aria-pressed", String(!code));
+}
+$("showCode").onclick = () => tab(true);
+$("showPreview").onclick = () => tab(false);
+function mobile(on) {
+  $("preview").classList.toggle("mobile", on);
+  $("mobile").setAttribute("aria-pressed", String(on));
+  $("desktop").setAttribute("aria-pressed", String(!on));
+}
+$("mobile").onclick = () => mobile(true);
+$("desktop").onclick = () => mobile(false);
+render();
+fetch("/api/health")
+  .then((r) => r.json())
+  .then((r) => {
+    $("health").textContent = r.configured ? "Pilot service ready" : "Cloud setup required";
+  })
+  .catch(() => {
+    $("health").textContent = "Cloud service unavailable";
+  });
+
+function insertImage(src, alt) {
+  if (!complete(html)) throw Error("Complete the HTML document first.");
+  const escaped = alt
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  if (!/<\/body\s*>/i.test(html)) throw Error("Add a closing body tag first.");
+  const next = html.replace(
+    /<\/body\s*>/i,
+    '<figure style="max-width:1120px;margin:48px auto;padding:0 24px"><img alt="' +
+      escaped +
+      '" src="' +
+      src +
+      '" style="display:block;width:100%;height:auto;object-fit:cover"></figure></body>',
+  );
+  if (!complete(next))
+    throw Error("Image would exceed the 160 KB document limit. Remove another asset first.");
+  html = next;
+  render();
+}
+$("insertArtwork").onclick = () => {
+  try {
+    insertImage(
+      embedArtwork("liveward-asset:" + $("artwork").value),
+      $("artwork").value + " illustration",
+    );
+    status("Original artwork inserted near the end of the page. Edit HTML to reposition.");
+  } catch (e) {
+    status(e.message);
+  }
+};
+$("imageUpload").onchange = async () => {
+  const file = $("imageUpload").files[0];
+  if (!file) return;
+  setBusy(true);
+  try {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8000000)
+      throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const src = canvas.toDataURL("image/webp", 0.72);
+    if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))
+      throw Error("Image conversion failed.");
+    insertImage(src, file.name.replace(/\.[^.]+$/, ""));
+    status("Image compressed and embedded locally. Edit HTML to reposition.");
+  } catch (e) {
+    status(e.message);
+  } finally {
+    $("imageUpload").value = "";
+    setBusy(false);
+  }
 };
