@@ -281,8 +281,8 @@ function updateCreationReady() {
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
     : !references.length
-      ? "Ready to generate. Adding inspiration is highly recommended."
-      : "Ready to generate. Additional inspiration is optional.";
+      ? "Ready to generate. Add inspiration to influence the design and outcome."
+      : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
@@ -326,7 +326,7 @@ $("addReference").onclick = async () => {
     renderReferences();
     $("referenceUrl").value = "";
     $("referenceConsent").checked = false;
-    status("Inspiration added. Generate your website when ready.");
+    status("Inspiration added. It will help shape your generated website.");
   } catch (e) {
     status(e.message);
   } finally {
