@@ -12,6 +12,9 @@ function render() {
 function status(message) {
   $("status").textContent = message;
 }
+function referenceStatus(message) {
+  $("referenceStatus").textContent = message;
+}
 function setBusy(v) {
   busy = v;
   for (const id of [
@@ -32,6 +35,7 @@ function setBusy(v) {
     "clearReferences",
   ])
     $(id).disabled = v;
+  for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
   updateCreationReady();
 }
 function complete(v) {
@@ -287,6 +291,8 @@ function updateCreationReady() {
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
   $("addReference").disabled = busy || references.length >= 3;
+  $("referenceUrl").disabled = busy || references.length >= 3;
+  $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 $("prompt").addEventListener("input", updateCreationReady);
 function renderReferences() {
@@ -298,10 +304,13 @@ function renderReferences() {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
+    remove.disabled = busy;
+    remove.setAttribute("aria-label", "Remove inspiration " + e.source);
     remove.onclick = () => {
       if (busy) return;
       references = references.filter((_, i) => i !== index);
       renderReferences();
+      referenceStatus("Website removed. You can add another.");
     };
     list.append(p, remove);
   }
@@ -309,33 +318,50 @@ function renderReferences() {
     list.textContent = "No inspiration yet — add a website for more tailored design.";
   updateCreationReady();
 }
-$("addReference").onclick = async () => {
+async function addInspiration() {
   if (busy) return;
-  if (references.length >= 3) return status("Add up to three inspiration websites.");
-  if (!$("referenceConsent").checked) return status("Confirm permission to use the reference.");
+  if (references.length >= 3) return referenceStatus("You can add up to three websites.");
+  if (!$("referenceConsent").checked) {
+    referenceStatus("Confirm permission to use your selected websites.");
+    $("referenceConsent").focus();
+    return;
+  }
   const entered = $("referenceUrl").value.trim();
   const url = entered && !/^[a-z][a-z0-9+.-]*:\/\//i.test(entered) ? "https://" + entered : entered;
-  if (!url) return status("Enter a website link.");
+  if (!url) {
+    referenceStatus("Enter another website link.");
+    $("referenceUrl").focus();
+    return;
+  }
   setBusy(true);
-  status("Analyzing website inspiration…");
+  referenceStatus("Analyzing website inspiration…");
   try {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source))
-      return status("This website is already added.");
+      return referenceStatus("This website is already added. Try a different link.");
     references = [...references, data.evidence];
-    renderReferences();
     $("referenceUrl").value = "";
-    $("referenceConsent").checked = false;
-    status("Inspiration added. It will help shape your generated website.");
+    // Confirmation applies to the inspiration websites selected in this session.
+    renderReferences();
+    referenceStatus(references.length === 3 ? "All three websites added." : "Website added. Enter another link to add more inspiration.");
   } catch (e) {
-    status(e.message);
+    referenceStatus(e.message + " Previously added websites are unchanged.");
   } finally {
     setBusy(false);
+    if (references.length < 3) $("referenceUrl").focus();
   }
-};
+}
+$("addReference").onclick = addInspiration;
+$("referenceUrl").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void addInspiration();
+  }
+});
 $("clearReferences").onclick = () => {
   references = [];
   renderReferences();
-  status("Inspiration cleared.");
+  $("referenceConsent").checked = false;
+  referenceStatus("Inspiration cleared.");
 };
 renderReferences();
