@@ -147,14 +147,6 @@ export default {
             { error: "Existing HTML must be a complete document under 160000 characters" },
             400,
           );
-        if (body.html == null && references.length === 0)
-          return json(
-            {
-              error: "Add at least one analyzed website inspiration before creating a website.",
-              code: "inspiration_required",
-            },
-            400,
-          );
         const model = chooseModel(body.model, env.AI_MODEL);
         if (!model) return json({ error: "Unsupported model" }, 400);
         if (body.html && body.html.length > 48000)

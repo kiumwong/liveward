@@ -84,8 +84,6 @@ async function generate(refine) {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
-  if (!refine && !references.length)
-    return status("Add one inspiration website before generating.");
   setBusy(true);
   showMetrics(null);
   const started = Date.now();
@@ -278,16 +276,16 @@ $("imageUpload").onchange = async () => {
 
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
-  $("generate").disabled = busy || !hasSummary || !references.length;
+  $("generate").disabled = busy || !hasSummary;
   $("refine").disabled = busy || !hasSummary;
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
     : !references.length
-      ? "Add your first inspiration website to generate."
+      ? "Ready to generate. Adding inspiration is highly recommended."
       : "Ready to generate. Additional inspiration is optional.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
-    : "Add first inspiration (required)";
+    : "Add inspiration (recommended)";
   $("addReference").disabled = busy || references.length >= 3;
 }
 $("prompt").addEventListener("input", updateCreationReady);
@@ -307,14 +305,16 @@ function renderReferences() {
     };
     list.append(p, remove);
   }
-  if (!references.length) list.textContent = "First inspiration link required.";
+  if (!references.length)
+    list.textContent = "No inspiration yet — add a website for more tailored design.";
   updateCreationReady();
 }
 $("addReference").onclick = async () => {
   if (busy) return;
   if (references.length >= 3) return status("Add up to three inspiration websites.");
   if (!$("referenceConsent").checked) return status("Confirm permission to use the reference.");
-  const url = $("referenceUrl").value.trim();
+  const entered = $("referenceUrl").value.trim();
+  const url = entered && !/^[a-z][a-z0-9+.-]*:\/\//i.test(entered) ? "https://" + entered : entered;
   if (!url) return status("Enter a website link.");
   setBusy(true);
   status("Analyzing website inspiration…");

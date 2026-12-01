@@ -81,6 +81,26 @@ const TECH = [
   "recharts",
 ];
 const MAX_SNAPSHOT = 100000;
+const DESIGN_SIGNALS = [
+  "flex",
+  "grid",
+  "responsive-media",
+  "fluid-type",
+  "rounded",
+  "shadow",
+  "gradient",
+  "sticky",
+  "animation",
+  "serif",
+  "sans-serif",
+  "monospace",
+  "large-type",
+  "generous-spacing",
+  "columns",
+  "video",
+  "svg",
+  "external-css",
+];
 export class ReferenceError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -109,10 +129,11 @@ export function websiteSource(value) {
     !u.hostname.includes(".") ||
     /^[\d.]+$/.test(u.hostname) ||
     u.hostname.includes(":") ||
-    /\.(local|internal|localhost|test|invalid)$/i.test(u.hostname)
+    /\.(local|internal|localhost|test|invalid|onion|home|lan|arpa)$/i.test(u.hostname) ||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/i.test(u.hostname)
   )
     fail("Use a public HTTPS website reference.");
-  // A label only. Never fetched by the Worker. Do not retain query or fragment.
+  // Canonical reference URL. Do not retain query or fragment.
   return u.origin + u.pathname;
 }
 export function repoSource(value) {
@@ -163,6 +184,7 @@ function safeObservations(o) {
     colors,
     technologies,
     language: LANGUAGES.includes(o.language) ? o.language : null,
+    design: Array.isArray(o.design) ? DESIGN_SIGNALS.filter((v) => o.design.includes(v)) : [],
   };
 }
 export function validateEvidence(value) {
@@ -205,7 +227,7 @@ export function validateEvidence(value) {
     };
   });
 }
-export async function inspectSnapshot(url, html) {
+export async function inspectSnapshot(url, html, externalCss = "") {
   const source = websiteSource(url);
   if (typeof html !== "string" || !html.trim() || html.length > MAX_SNAPSHOT)
     fail("Choose an authorized HTML snapshot under 100,000 characters.");
@@ -216,16 +238,25 @@ export async function inspectSnapshot(url, html) {
   const counts = {};
   for (const tag of TAGS)
     counts[tag] = [...markup.matchAll(new RegExp("<" + tag + "(?=\\s|/?>)", "gi"))].length;
-  const css = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)]
-    .map((m) => m[1])
-    .join("\n");
+  const css =
+    [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)].map((m) => m[1]).join("\n") +
+    "\n" +
+    [...markup.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
+      .map((m) => m[1] ?? m[2])
+      .join("\n") +
+    "\n" +
+    externalCss;
+  const design = designSignals(css, markup, Boolean(externalCss));
   const colors = [
     ...new Set((css.match(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b/gi) || []).map((c) => c.toLowerCase())),
   ].slice(0, 8);
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([html, externalCss])),
+  );
   const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
   return validateEvidence([
-    { schemaVersion: 1, kind: "website", source, digest, observations: { counts, colors } },
+    { schemaVersion: 1, kind: "website", source, digest, observations: { counts, colors, design } },
   ])[0];
 }
 async function githubJson(fetcher, path, optional = false) {
@@ -367,69 +398,212 @@ export function evidenceContext(evidence) {
   }));
 }
 
-// Founder pilot: exact known public origins only. Do not relax to arbitrary hosts
-// without a separately isolated egress service and DNS/redirect safeguards.
-export const INSPIRATION_ORIGINS = Object.freeze([
-  "https://example.com",
-  "https://linear.app",
-  "https://stripe.com",
-  "https://www.apple.com",
-  "https://www.airbnb.com",
-  "https://www.notion.com",
-  "https://www.figma.com",
-  "https://www.shopify.com",
-  "https://www.awwwards.com",
-  "https://www.webflow.com",
-  "https://webflow.com",
-]);
-export async function inspectInspirationLink(value, fetcher = fetch) {
-  const source = websiteSource(value);
-  const u = new URL(source);
-  if (!INSPIRATION_ORIGINS.includes(u.origin))
-    fail(
-      "This website is not supported in the current pilot. Try another public inspiration website.",
+// Static CSS observations, not computed styles or a screenshot. No selector or arbitrary text enters the model.
+function designSignals(css, markup, external) {
+  const patterns = {
+    flex: /display\s*:\s*(?:inline-)?flex\b/i,
+    grid: /display\s*:\s*(?:inline-)?grid\b/i,
+    "responsive-media": /@media\b/i,
+    "fluid-type": /font-size\s*:\s*clamp\(/i,
+    rounded: /border-radius\s*:\s*[1-9]/i,
+    shadow: /box-shadow\s*:\s*(?!none\b)/i,
+    gradient: /(?:linear|radial)-gradient\(/i,
+    sticky: /position\s*:\s*(?:sticky|fixed)\b/i,
+    animation: /@keyframes\b|animation\s*:/i,
+    serif: /font-family\s*:[^;{}]*(?:\bGeorgia\b|\bTimes\b|(?<!sans-)\bserif\b)/i,
+    "sans-serif": /font-family\s*:[^;{}]*(?:sans-serif|system-ui|Arial)/i,
+    monospace: /font-family\s*:[^;{}]*monospace/i,
+    "large-type": /font-size\s*:\s*(?:[4-9]\d|[1-9]\d{2})px\b/i,
+    "generous-spacing": /(?:padding|gap|margin)\s*:\s*(?:[4-9]\d|[1-9]\d{2})px\b/i,
+    columns: /grid-template-columns\s*:|column-count\s*:/i,
+  };
+  const result = Object.entries(patterns)
+    .filter(([, pattern]) => pattern.test(css))
+    .map(([key]) => key);
+  if (/<video\b/i.test(markup)) result.push("video");
+  if (/<svg\b/i.test(markup)) result.push("svg");
+  if (external) result.push("external-css");
+  return result;
+}
+
+// Public DNS preflight for founder-only pilot. A/AAAA validation is not IP pinning:
+// Worker fetch resolves independently. Do not attach private-network bindings or open to tenants.
+export function publicAddress(value) {
+  if (typeof value !== "string") return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
+    const parts = value.split(".").map(Number);
+    if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    const [a, b, c] = parts;
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)
     );
-  // Queries/fragments are discarded by websiteSource; no incoming headers, cookies, auth or redirect.
-  let response;
+  }
+  // Conservative global unicast subset; reject mapped, local, transition and special ranges.
+  if (!/^[23][a-f0-9]{3}:/i.test(value) || /^(?:2001|2002|3fff):/i.test(value)) return false;
   try {
-    response = await fetcher(source, {
-      method: "GET",
-      headers: { Accept: "text/html", "User-Agent": "Liveward-Inspiration-Pilot" },
-      redirect: "error",
-      signal: AbortSignal.timeout(8000),
-    });
+    new URL("https://[" + value + "]/");
+    return true;
   } catch {
-    fail(
-      "Could not read this website. Use its final public HTTPS address or try another site.",
-      502,
-    );
+    return false;
   }
-  if (!response.ok || !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
-    await response.body?.cancel();
-    fail("This website did not return accessible HTML. Try another public page.", 422);
-  }
+}
+async function boundedText(response, max, signal) {
   if (!response.body) fail("The website returned an empty page.", 422);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let html = "";
+  const reader = response.body.getReader(),
+    decoder = new TextDecoder();
+  let bytes = 0,
+    text = "";
   try {
     while (true) {
+      if (signal?.aborted) fail("Website analysis timed out.", 502);
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > 524288) {
+      if (bytes > max) {
         await reader.cancel();
-        fail("This page is too large for the current inspiration pilot.", 422);
+        fail("This page is too large for inspiration analysis.", 422);
       }
-      html += decoder.decode(value, { stream: true });
+      text += decoder.decode(value, { stream: true });
     }
-    html += decoder.decode();
+    return text + decoder.decode();
   } catch (e) {
     if (e instanceof ReferenceError) throw e;
-    fail("Website analysis was interrupted. Try another page.", 502);
+    fail("Website analysis was interrupted.", 502);
   }
-  // Use a bounded prefix for the existing static analyzer. Digest covers the analyzed prefix only.
-  const evidence = await inspectSnapshot(source, html.slice(0, MAX_SNAPSHOT));
-  return evidence;
+}
+export async function verifyPublicDns(
+  hostname,
+  fetcher = fetch,
+  signal = AbortSignal.timeout(8000),
+) {
+  const results = await Promise.all(
+    ["A", "AAAA"].map(async (type) => {
+      const query =
+        "https://cloudflare-dns.com/dns-query?name=" +
+        encodeURIComponent(hostname) +
+        "&type=" +
+        type;
+      const r = await fetcher(query, {
+        headers: { Accept: "application/dns-json" },
+        redirect: "error",
+        signal,
+      });
+      if (!r.ok) fail("Could not verify the website's public DNS.", 422);
+      const data = JSON.parse(await boundedText(r, 32768, signal));
+      if (data.Status !== 0 || data.TC === true)
+        fail("Could not verify the website's public DNS.", 422);
+      return Array.isArray(data.Answer) ? data.Answer : [];
+    }),
+  ).catch((e) => {
+    if (e instanceof ReferenceError) throw e;
+    fail("Could not verify the website's public DNS.", 422);
+  });
+  const answers = results.flat();
+  const addresses = answers.filter((a) => a.type === 1 || a.type === 28);
+  if (!addresses.length || addresses.length > 64 || addresses.some((a) => !publicAddress(a.data)))
+    fail("Only publicly reachable websites can be used.", 422);
+  for (const answer of answers.filter((a) => a.type === 5))
+    websiteSource("https://" + String(answer.data).replace(/\.$/, ""));
+}
+function isLocalService(url) {
+  const host = new URL(url).hostname;
+  return (
+    host === "liveward.liveward-studio.workers.dev" ||
+    host === "cloudflare-dns.com" ||
+    host === "api.cloudflare.com"
+  );
+}
+async function fetchPublicPage(start, fetcher, signal, cache, { css = false } = {}) {
+  let url = websiteSource(start);
+  const origin = new URL(url).origin,
+    seen = new Set();
+  for (let hop = 0; hop <= 3; hop++) {
+    const u = new URL(url);
+    if (isLocalService(url) || seen.has(url) || (css && u.origin !== origin))
+      fail("Unsafe or unsupported website redirect.", 422);
+    seen.add(url);
+    if (!cache.has(u.hostname)) {
+      await verifyPublicDns(u.hostname, fetcher, signal);
+      cache.add(u.hostname);
+    }
+    let response;
+    try {
+      response = await fetcher(url, {
+        method: "GET",
+        headers: {
+          Accept: css ? "text/css" : "text/html",
+          "User-Agent": "Liveward-Inspiration-Pilot",
+        },
+        redirect: "manual",
+        signal,
+      });
+    } catch {
+      fail("Could not read this public website. Try another link.", 502);
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+      if (!location || hop === 3) fail("Too many or invalid website redirects.", 422);
+      try {
+        url = websiteSource(new URL(location, url).href);
+      } catch {
+        fail("Unsafe or unsupported website redirect.", 422);
+      }
+      continue;
+    }
+    const mime = response.headers.get("content-type") ?? "";
+    if (!response.ok || !(css ? /^text\/css(?:;|$)/i : /^text\/html(?:;|$)/i).test(mime)) {
+      await response.body?.cancel();
+      fail(
+        "This website did not return accessible " +
+          (css ? "CSS." : "HTML. Try another public page."),
+        422,
+      );
+    }
+    return { url, text: await boundedText(response, css ? 131072 : 524288, signal) };
+  }
+  fail("Too many website redirects.", 422);
+}
+function stylesheetLinks(html, url) {
+  const out = [];
+  for (const tag of html.matchAll(/<link\b[^>]*>/gi)) {
+    const rel = tag[0].match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    if (!rel || !(rel[1] ?? rel[2] ?? rel[3]).split(/\s+/).includes("stylesheet")) continue;
+    const href = tag[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    if (!href) continue;
+    try {
+      const next = websiteSource(new URL(href[1] ?? href[2] ?? href[3], url).href);
+      if (new URL(next).origin === new URL(url).origin && !out.includes(next)) out.push(next);
+    } catch {
+      /* Ignore unsupported stylesheet locations. */
+    }
+    if (out.length === 2) break;
+  }
+  return out;
+}
+export async function inspectInspirationLink(value, fetcher = fetch) {
+  const source = websiteSource(value);
+  const signal = AbortSignal.timeout(12000),
+    cache = new Set();
+  const page = await fetchPublicPage(source, fetcher, signal, cache);
+  const html = page.text.slice(0, MAX_SNAPSHOT);
+  const styles = [];
+  for (const href of stylesheetLinks(html, page.url)) {
+    try {
+      const css = await fetchPublicPage(href, fetcher, signal, cache, { css: true });
+      styles.push(css.text.slice(0, 65536));
+    } catch {
+      /* Optional stylesheet evidence can be unavailable. */
+    }
+  }
+  return inspectSnapshot(page.url, html, styles.join("\n"));
 }
