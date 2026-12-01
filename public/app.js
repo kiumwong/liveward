@@ -32,6 +32,7 @@ function setBusy(v) {
     "clearReferences",
   ])
     $(id).disabled = v;
+  updateCreationReady();
 }
 function complete(v) {
   return (
@@ -83,6 +84,7 @@ async function generate(refine) {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
+  if (!refine && !references.length) return status("Add one inspiration website before generating.");
   setBusy(true);
   showMetrics(null);
   const started = Date.now();
@@ -273,15 +275,29 @@ $("imageUpload").onchange = async () => {
   }
 };
 
+function updateCreationReady() {
+  const hasSummary = Boolean($("prompt").value.trim());
+  $("generate").disabled = busy || !hasSummary || !references.length;
+  $("refine").disabled = busy || !hasSummary;
+  $("creationHint").textContent = !hasSummary ? "Describe your project first." : !references.length ? "Add your first inspiration website to generate." : "Ready to generate. Additional inspiration is optional.";
+  $("addReference").textContent = references.length ? "Add another (optional)" : "Add first inspiration (required)";
+  $("addReference").disabled = busy || references.length >= 3;
+}
+$("prompt").addEventListener("input", updateCreationReady);
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
-  for (const e of references) {
+  for (const [index, e] of references.entries()) {
     const p = document.createElement("p");
-    p.textContent = e.source + " · Ready";
-    list.append(p);
+    p.textContent = (index === 0 ? "Primary: " : "Additional: ") + e.source + " · Ready";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.onclick = () => { if (busy) return; references = references.filter((_, i) => i !== index); renderReferences(); };
+    list.append(p, remove);
   }
-  if (!references.length) list.textContent = "No inspiration added.";
+  if (!references.length) list.textContent = "First inspiration link required.";
+  updateCreationReady();
 }
 $("addReference").onclick = async () => {
   if (busy) return;

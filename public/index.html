@@ -29,25 +29,19 @@
           </p>
           <label for="title">Project name</label
           ><input id="title" value="Sunday Studio" maxlength="120" /><label for="prompt"
-            >What do you want to create?</label
+            >1. What do you want to create? (required)</label
           ><textarea
             id="prompt"
+            required
             rows="6"
             maxlength="4000"
-            placeholder="A beautiful portfolio for a photographer…"
+            placeholder="Describe your business, audience, goals, desired features and style…"
           ></textarea
-          ><label for="model">AI model</label
-          ><select id="model">
-            <option value="auto">Default · Qwen Coder</option>
-            <option value="qwen">Qwen 2.5 Coder</option>
-            <option value="glm">GLM 4.7 Flash</option>
-            <option value="gpt">GPT-OSS 120B</option>
-          </select>
+          >
           <hr />
-          <strong>Website inspiration (optional)</strong>
+          <strong>2. Website inspiration (first link required)</strong>
           <p class="hint">
-            Add up to three public website links. Liveward uses their layout and design patterns to
-            create an original website for you.
+            Add one website you like to guide the design. Add up to two more if you want. Your project description comes first; inspiration informs an original design.
           </p>
           <label for="referenceUrl">Website link</label>
           <input id="referenceUrl" type="url" maxlength="500" placeholder="https://linear.app" />
@@ -55,14 +49,22 @@
             ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
             to use this page as design inspiration.</label
           >
-          <button id="addReference">Add inspiration</button>
+          <button id="addReference">Add first inspiration</button>
           <button id="clearReferences">Clear inspiration</button>
           <div id="referenceList" class="hint" aria-live="polite"></div>
           <p class="hint">
             Pilot supports selected public websites. Analysis uses available HTML, not a full visual
             rendering; some pages may be unavailable.
           </p>
-          <button id="generate" class="primary">Generate website</button
+          <label for="model">AI model</label
+          ><select id="model">
+            <option value="auto">Default · Qwen Coder</option>
+            <option value="qwen">Qwen 2.5 Coder</option>
+            <option value="glm">GLM 4.7 Flash</option>
+            <option value="gpt">GPT-OSS 120B</option>
+          </select>
+          <p id="creationHint" class="hint" aria-live="polite">Describe your project and add one inspiration website to begin.</p>
+          <button id="generate" class="primary" disabled>Generate website</button
           ><button id="refine">Refine current website</button>
           <hr />
           <label class="upload" for="import">Import HTML</label

@@ -31,4 +31,6 @@ See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster ima
 
 ## V0.3 reference intelligence
 
-See [V0.3 scope and acceptance](V0.3.md). User experience: optional website inspiration links only. Internal GitHub and REA analysis stay behind the scenes. Initial curated public site analysis is bounded and read-only; full website coverage and automated internal research require further isolation and validation.
+See [V0.3 scope and acceptance](V0.3.md). User experience: required project summary first, then one required analyzed website inspiration link and up to two optional additional links. Internal GitHub and REA analysis stay behind the scenes. Initial curated public site analysis is bounded and read-only; full website coverage and automated internal research require further isolation and validation.
+
+New creation requires both inputs before AI quota is consumed. The user description takes precedence over inspiration. Existing HTML refinement does not require a new link. Reference records remain client-held and are not authenticated attestations.
