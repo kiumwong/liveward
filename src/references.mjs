@@ -192,7 +192,7 @@ export function validateEvidence(value) {
       kind,
       provider:
         kind === "website"
-          ? "snapshot-heuristics"
+          ? "html-heuristics"
           : kind === "repository"
             ? "github-public-api"
             : "rea-local-import",
@@ -365,4 +365,67 @@ export function evidenceContext(evidence) {
     observations: e.observations,
     usage: "original-design-only",
   }));
+}
+
+
+// Founder pilot: exact known public origins only. Do not relax to arbitrary hosts
+// without a separately isolated egress service and DNS/redirect safeguards.
+export const INSPIRATION_ORIGINS = Object.freeze([
+  "https://example.com",
+  "https://linear.app",
+  "https://stripe.com",
+  "https://www.apple.com",
+  "https://www.airbnb.com",
+  "https://www.notion.com",
+  "https://www.figma.com",
+  "https://www.shopify.com",
+  "https://www.awwwards.com",
+  "https://www.webflow.com",
+  "https://webflow.com",
+]);
+export async function inspectInspirationLink(value, fetcher = fetch) {
+  const source = websiteSource(value);
+  const u = new URL(source);
+  if (!INSPIRATION_ORIGINS.includes(u.origin))
+    fail("This website is not supported in the current pilot. Try another public inspiration website.");
+  // Queries/fragments are discarded by websiteSource; no incoming headers, cookies, auth or redirect.
+  let response;
+  try {
+    response = await fetcher(source, {
+      method: "GET",
+      headers: { Accept: "text/html", "User-Agent": "Liveward-Inspiration-Pilot" },
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    fail("Could not read this website. Use its final public HTTPS address or try another site.", 502);
+  }
+  if (!response.ok || !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    await response.body?.cancel();
+    fail("This website did not return accessible HTML. Try another public page.", 422);
+  }
+  if (!response.body) fail("The website returned an empty page.", 422);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let html = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 524288) {
+        await reader.cancel();
+        fail("This page is too large for the current inspiration pilot.", 422);
+      }
+      html += decoder.decode(value, { stream: true });
+    }
+    html += decoder.decode();
+  } catch (e) {
+    if (e instanceof ReferenceError) throw e;
+    fail("Website analysis was interrupted. Try another page.", 502);
+  }
+  // Use a bounded prefix for the existing static analyzer. Digest covers the analyzed prefix only.
+  const evidence = await inspectSnapshot(source, html.slice(0, MAX_SNAPSHOT));
+  return evidence;
 }

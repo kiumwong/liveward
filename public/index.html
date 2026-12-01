@@ -44,34 +44,15 @@
             <option value="gpt">GPT-OSS 120B</option>
           </select>
           <hr />
-          <strong>Reference intelligence</strong>
-          <p class="hint">
-            Add up to three references. Only authorized snapshots and public repositories. No code
-            is copied or executed.
-          </p>
-          <label for="referenceKind">Reference type</label>
-          <select id="referenceKind">
-            <option value="website">Website snapshot</option>
-            <option value="repository">Public GitHub repository</option>
-            <option value="rea">Local REA summary</option>
-          </select>
-          <label for="referenceUrl">Reference URL (website or GitHub)</label>
-          <input id="referenceUrl" type="url" maxlength="500" placeholder="https://example.com" />
-          <label for="referenceFile">Authorized HTML snapshot or REA summary JSON</label>
-          <input id="referenceFile" type="file" accept=".html,.htm,.json" />
-          <label
-            ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
-            to analyze this material and submit it to Liveward.</label
-          >
-          <button id="addReference">Analyze reference</button>
-          <button id="clearReferences">Clear references</button>
-          <button id="exportReferences">Export reference manifest</button>
+          <strong>Website inspiration (optional)</strong>
+          <p class="hint">Add up to three public website links. Liveward uses their layout and design patterns to create an original website for you.</p>
+          <label for="referenceUrl">Website link</label>
+          <input id="referenceUrl" type="url" maxlength="500" placeholder="https://linear.app" />
+          <label><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission to use this page as design inspiration.</label>
+          <button id="addReference">Add inspiration</button>
+          <button id="clearReferences">Clear inspiration</button>
           <div id="referenceList" class="hint" aria-live="polite"></div>
-          <p class="hint">
-            Website URLs are labels only; upload a saved HTML page. Repository inspection uses
-            public GitHub metadata. References stay in this tab; only bounded observations are sent
-            to the AI.
-          </p>
+          <p class="hint">Pilot supports selected public websites. Analysis uses available HTML, not a full visual rendering; some pages may be unavailable.</p>
           <button id="generate" class="primary">Generate website</button
           ><button id="refine">Refine current website</button>
           <hr />

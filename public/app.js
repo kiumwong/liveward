@@ -26,13 +26,10 @@ function setBusy(v) {
     "artwork",
     "insertArtwork",
     "model",
-    "referenceKind",
     "referenceUrl",
-    "referenceFile",
     "referenceConsent",
     "addReference",
     "clearReferences",
-    "exportReferences",
   ])
     $(id).disabled = v;
 }
@@ -281,45 +278,28 @@ function renderReferences() {
   list.replaceChildren();
   for (const e of references) {
     const p = document.createElement("p");
-    p.textContent =
-      e.kind +
-      " · " +
-      e.source +
-      " · " +
-      (e.revision ? e.revision.slice(0, 12) : e.digest?.slice(0, 12)) +
-      " · " +
-      (e.license ?? "license not verified") +
-      " · " +
-      e.policy;
+    p.textContent = e.source + " · Ready";
     list.append(p);
   }
-  if (!references.length) list.textContent = "No references selected.";
+  if (!references.length) list.textContent = "No inspiration added.";
 }
 $("addReference").onclick = async () => {
   if (busy) return;
-  if (references.length >= 3) return status("Clear references before adding more than three.");
-  if (!$("referenceConsent").checked)
-    return status("Confirm permission to analyze this reference.");
-  const kind = $("referenceKind").value;
+  if (references.length >= 3) return status("Add up to three inspiration websites.");
+  if (!$("referenceConsent").checked) return status("Confirm permission to use the reference.");
   const url = $("referenceUrl").value.trim();
-  const file = $("referenceFile").files[0];
+  if (!url) return status("Enter a website link.");
   setBusy(true);
-  status("Analyzing reference…");
+  status("Analyzing website inspiration…");
   try {
-    const input = { kind, url, authorized: true };
-    if (kind !== "repository") {
-      if (!file || file.size > 100000)
-        throw Error("Choose a local HTML or REA JSON file under 100 KB.");
-      const contents = await file.text();
-      if (kind === "website") input.html = contents;
-      else input.summary = JSON.parse(contents);
-    }
-    const data = await api("references", input);
+    const data = await api("references", { url, authorized: true });
+    if (references.some((e) => e.source === data.evidence.source))
+      return status("This website is already added.");
     references = [...references, data.evidence];
     renderReferences();
-    $("referenceFile").value = "";
+    $("referenceUrl").value = "";
     $("referenceConsent").checked = false;
-    status("Reference analyzed. Its bounded observations will inform the next generation.");
+    status("Inspiration added. Generate your website when ready.");
   } catch (e) {
     status(e.message);
   } finally {
@@ -329,29 +309,6 @@ $("addReference").onclick = async () => {
 $("clearReferences").onclick = () => {
   references = [];
   renderReferences();
-  status("References cleared.");
-};
-$("exportReferences").onclick = () => {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob(
-      [
-        JSON.stringify(
-          {
-            schemaVersion: 1,
-            notice:
-              "Analysis inputs only; not proof of authorship, licensing or code reuse. Client-held, not signed.",
-            references,
-          },
-          null,
-          2,
-        ),
-      ],
-      { type: "application/json" },
-    ),
-  );
-  a.download = "liveward-reference-manifest.json";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  status("Inspiration cleared.");
 };
 renderReferences();
