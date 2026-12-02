@@ -424,7 +424,7 @@ async function addInspiration() {
     return;
   }
   setBusy(true);
-  referenceStatus("Analyzing website inspiration…");
+  referenceStatus("Verifying public DNS and analyzing website inspiration…");
   try {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source))
