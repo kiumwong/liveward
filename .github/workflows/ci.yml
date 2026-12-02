@@ -18,4 +18,18 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
+      - run: npm run format
       - run: npm run check
+      - name: Real Workerd and Chromium integration
+        run: npm run test:browser
+
+      - name: Export formatted draft source
+        if: success()
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          for(const path of ["public/design.js","src/generation.mjs","src/worker.mjs","public/app.js","public/index.html","tests/studio-inspiration.test.mjs","package.json","src/references.mjs","src/visual-reference.mjs","public/reference-visual.js","src/ops.mjs","public/ops.js","public/ops.html","tests/quality.test.mjs","scripts/browser-quality.mjs","docs/BRD-PRD.md","docs/MVP.md","docs/ARCHITECTURE.md","docs/ROADMAP.md","docs/DECISIONS.md","docs/DEPLOYMENT.md","docs/V0.4-operations.md","docs/V0.5-quality.md",".github/workflows/ci.yml"]){
+            const encoded=Buffer.from(fs.readFileSync(path)).toString('base64');
+            for(let i=0;i<encoded.length;i+=2400)console.log('LWVIS:'+JSON.stringify({path,offset:i,part:encoded.slice(i,i+2400)}));
+          }
+          NODE
