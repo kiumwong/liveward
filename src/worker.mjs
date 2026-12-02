@@ -1,4 +1,4 @@
-import { readOps, recordMetric, studioSession } from "./ops.mjs";
+import { readOps, recordMetric, recordReferenceMetric, studioSession } from "./ops.mjs";
 import {
   inspectInspirationLink,
   validateEvidence,
@@ -73,7 +73,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.4.0",
+      version: "0.4.1",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
@@ -122,12 +122,28 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/references") {
       try {
         if (body.authorized !== true || typeof body.url !== "string")
-          return json({ error: "Provide a public website link and confirm permission." }, 400);
+          return json(
+            {
+              error: "Provide a public website link and confirm permission.",
+              code: "invalid_reference",
+            },
+            400,
+          );
         if (Object.keys(body).some((key) => !["url", "authorized"].includes(key)))
           return json({ error: "Only website inspiration links are accepted." }, 400);
-        return json({ evidence: await inspectInspirationLink(body.url) });
+        const stats = { dnsAttempts: 0, fallbackUsed: false, fallbackResolved: false };
+        observe(stats);
+        const evidence = await inspectInspirationLink(body.url, fetch, (event) => {
+          if (event.attempt) {
+            stats.dnsAttempts += 1;
+            if (event.provider === "google") stats.fallbackUsed = true;
+          }
+          if (event.resolved === "google") stats.fallbackResolved = true;
+          observe(stats);
+        });
+        return json({ evidence });
       } catch (e) {
-        if (e instanceof ReferenceError) return json({ error: e.message }, e.status);
+        if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
       }
     }
@@ -274,12 +290,15 @@ async function trackedHandle(req, env, progress) {
   const response = await handle(req, env, progress, (data) => Object.assign(context, data));
   try {
     const data = await response.clone().json();
-    await recordMetric(env.DB, {
+    const event = {
       ...context,
       status: response.status,
       duration: Date.now() - start,
       metrics: data.metrics,
-    });
+      code: data.code,
+    };
+    await recordMetric(env.DB, event);
+    if (operation === "references") await recordReferenceMetric(env.DB, event);
   } catch {
     /* Telemetry is best effort. */
   }
