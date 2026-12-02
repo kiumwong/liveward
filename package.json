@@ -1,6 +1,6 @@
 {
   "name": "liveward",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,8 @@
     "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
     "lint": "eslint src public tests scripts eslint.config.js --max-warnings 0",
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
-    "rea:summary": "node scripts/rea-summary.mjs"
+    "rea:summary": "node scripts/rea-summary.mjs",
+    "test:browser": "node scripts/browser-quality.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0",

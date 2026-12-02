@@ -160,6 +160,66 @@ function render(data) {
   $("opsReferenceNote").textContent = rr
     ? "Reference metrics begin with V0.4.1 instrumentation. No historical backfill."
     : "Reference telemetry migration required before metrics are available.";
+  const q = p.quality,
+    qr = q ?? [];
+  grid("opsQuality", [
+    [
+      "Checked outputs",
+      q ? fmt(sum(qr, "requests")) : "Not measured",
+      "Generation and publish repair passes.",
+    ],
+    [
+      "Outputs requiring adjustment",
+      q ? fmt(sum(qr, "adjusted")) : "Not measured",
+      "Common static resource or navigation repairs.",
+    ],
+    [
+      "Image adjustments",
+      q ? fmt(sum(qr, "images")) : "Not measured",
+      "Includes removed srcsets and substituted illustrations; not measured broken image rate.",
+    ],
+    [
+      "Browser-measured references",
+      q ? fmt(sum(qr, "visual_references")) : "Not measured",
+      "Reference measurements used in completed generation/refinement outputs.",
+    ],
+    [
+      "Visual quality score",
+      "Not measured",
+      "Human screenshot scoring target ≥8/10; no fabricated scores.",
+    ],
+    [
+      "Live CSP violation rate",
+      "Not measured",
+      "Local browser fixture tests are not production monitoring.",
+    ],
+  ]);
+  table(
+    "opsQualityRows",
+    [
+      "Operation",
+      "Checked",
+      "Adjusted",
+      "Images",
+      "Navigation",
+      "Embeds",
+      "Styles",
+      "Visual references",
+    ],
+    qr.map((r) => [
+      r.operation,
+      fmt(r.requests),
+      fmt(r.adjusted),
+      fmt(r.images),
+      fmt(r.navigation),
+      fmt(r.embeds),
+      fmt(r.styles),
+      fmt(r.visual_references),
+    ]),
+  );
+  $("opsQualityNote").textContent = q
+    ? "Quality telemetry records server repair outcomes, not live rendered screenshots."
+    : "Awaiting additive quality telemetry migration.";
   $("opsDeliveryScope").textContent =
     "Snapshot as of " +
     new Date(d.asOf).toLocaleString() +
