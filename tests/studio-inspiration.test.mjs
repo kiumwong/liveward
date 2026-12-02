@@ -49,6 +49,8 @@ function studio() {
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
+    repairDocument: (html) => ({html,report:{total:0}}),
+    repairSummary: () => "Checked",
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       const body = JSON.parse(options.body);

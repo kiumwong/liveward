@@ -90,7 +90,8 @@
             <option>landscape</option>
             <option>architecture</option>
             <option>abstract</option>
-            <option>product</option></select
+            <option>product</option>
+            <option>culinary</option></select
           ><button id="insertArtwork">Insert illustration</button>
           <p class="hint">
             Images are embedded locally, not uploaded to a third party. Document limit: 160 KB.
@@ -120,6 +121,7 @@
             <progress id="activityProgress" aria-label="Operation in progress"></progress>
             <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
           </section>
+          <section class="activity-panel" aria-label="Rendering diagnostics"><strong>Rendering diagnostics</strong><p id="qualityReport" class="hint" role="status"></p></section>
           <div id="viewport">
             <iframe
               id="preview"

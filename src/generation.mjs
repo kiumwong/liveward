@@ -1,4 +1,4 @@
-import { DESIGN_BRIEF, embedArtwork } from "../public/design.js";
+import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js";
 export const MODELS = Object.freeze({
   qwen: {
     id: "@cf/qwen/qwen2.5-coder-32b-instruct",
@@ -144,7 +144,9 @@ export async function generateText(provider, model, messages, onOutput = () => {
     );
   const raw = choice?.message?.content ?? result?.response ?? result?.output_text;
   try {
-    return { html: extractDocument(raw), metrics };
+    const repaired=repairDocument(extractDocument(raw));
+    if(repaired.html.length>160000)throw new GenerationError("document_limit","Repaired document exceeds the pilot size limit.",502,metrics);
+    return {html:repaired.html,metrics,quality:repaired.report};
   } catch (e) {
     if (e instanceof GenerationError) e.metrics = metrics;
     throw e;
