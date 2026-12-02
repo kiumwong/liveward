@@ -145,19 +145,6 @@ export function referenceStage(code, success) {
   if (code === "page_too_large") return "analysis";
   return "fetch";
 }
-// SHA-256 of a hostname only, never the URL. Hostnames are founder-typed
-// public site names; the hash lets repeated failures for one site be grouped
-// in private telemetry without storing the hostname itself.
-export async function hostHashForUrl(value) {
-  try {
-    const hostname = new URL(value).hostname.toLowerCase();
-    if (!hostname) return null;
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hostname));
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  } catch {
-    return null;
-  }
-}
 export async function recordReferenceMetric(db, event) {
   if (event.operation !== "references" || !validSession.test(event.session ?? "")) return false;
   const success = event.status >= 200 && event.status < 300;
@@ -171,16 +158,14 @@ export async function recordReferenceMetric(db, event) {
   const dnsAttempts = Math.min(12, Math.max(0, Math.trunc(event.dnsAttempts ?? 0)));
   const fallbackUsed = event.fallbackUsed ? 1 : 0;
   const fallbackResolved = event.fallbackResolved ? 1 : 0;
-  // Additive 0005 telemetry (host hash, timestamp, session, stage, DNS kind).
-  // The extended columns exist only after migration 0005 is applied, which
-  // needs founder approval and is never automatic. Try the extended insert
-  // first; if the table has no such columns the statement fails and the
-  // legacy insert still records the core outcome, so unapplied migrations
-  // never lose telemetry or break analysis.
-  const hostHash =
-    typeof event.hostHash === "string" && /^[a-f0-9]{64}$/.test(event.hostHash)
-      ? event.hostHash
-      : null;
+  // Additive 0005 telemetry (analysis stage and DNS failure kind only).
+  // Both columns are allowlisted enums derived from the outcome code and
+  // the DNS failure kind — no host, session or timestamp identifiers are
+  // stored. The extended columns exist only after migration 0005 is
+  // applied, which needs founder approval and is never automatic. Try the
+  // extended insert first; if the table has no such columns the statement
+  // fails and the legacy insert still records the core outcome, so
+  // unapplied migrations never lose telemetry or break analysis.
   const dnsKind =
     typeof event.dnsKind === "string" &&
     ["dns_transport", "dns_bad_status", "dns_mixed_nxdomain"].includes(event.dnsKind)
@@ -189,7 +174,7 @@ export async function recordReferenceMetric(db, event) {
   try {
     const result = await db
       .prepare(
-        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,host_hash,created_at,session_id,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?)",
       )
       .bind(
         day,
@@ -198,9 +183,6 @@ export async function recordReferenceMetric(db, event) {
         dnsAttempts,
         fallbackUsed,
         fallbackResolved,
-        hostHash,
-        new Date().toISOString(),
-        event.session,
         typeof event.stage === "string" && event.stage
           ? event.stage.slice(0, 32)
           : referenceStage(reason, success),
@@ -211,6 +193,10 @@ export async function recordReferenceMetric(db, event) {
   } catch (e) {
     // Fall back only when the 0005 columns are missing; any other failure
     // must not risk a second write for the same reference operation.
+    // Verified against a local miniflare D1 instance (table from migration
+    // 0003 only): the error is
+    // "D1_ERROR: table reference_metrics has no column named stage: SQLITE_ERROR",
+    // which this pattern matches.
     if (!/no (?:such )?column/i.test(String(e?.message ?? e))) return false;
   }
   try {
@@ -297,7 +283,7 @@ export async function readOps(db, days = 7) {
   try {
     const rows = await db
       .prepare(
-        "SELECT operation,model,COUNT(*) AS requests,SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes,AVG(duration_ms) AS avg_ms,SUM(inference) AS inference_attempts,SUM(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 ELSE 0 END) AS neuron_samples,SUM(neurons) AS neurons,SUM(total_tokens) AS tokens,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(CASE WHEN inference=1 AND reference_count>0 THEN 1 ELSE 0 END) AS guided_attempts FROM operation_metrics WHERE day>=? GROUP BY operation,model ORDER BY operation,model",
+        "SELECT operation,model,COUNT(*) AS requests,SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes,AVG(duration_ms) AS avg_ms,SUM(inference) AS inference_attempts,SUM(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 ELSE 0 END) AS neuron_samples,SUM(neurons) AS neurons,SUM(total_tokens) AS tokens,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(CASE WHEN inference=1 AND reference_count>0 THEN 1 ELSE 0 END) AS guided_attempts,SUM(CASE WHEN inference=1 THEN reference_count ELSE 0 END) AS references_requested FROM operation_metrics WHERE day>=? GROUP BY operation,model ORDER BY operation,model",
       )
       .bind(day)
       .all();
@@ -313,7 +299,18 @@ export async function readOps(db, days = 7) {
       )
       .bind(day)
       .all();
-    telemetry = { rows: rows.results ?? [], sessions, daily: daily.results ?? [] };
+    telemetry = {
+      rows: rows.results ?? [],
+      sessions,
+      daily: daily.results ?? [],
+      // References requested on instrumented inference attempts
+      // (post-validation reference_count). Distinct from the visual
+      // references counted in completed outputs by quality telemetry.
+      references_requested: (rows.results ?? []).reduce(
+        (n, r) => n + Number(r.references_requested ?? 0),
+        0,
+      ),
+    };
   } catch {
     /* Missing telemetry migration is reported, not zero. */
   }

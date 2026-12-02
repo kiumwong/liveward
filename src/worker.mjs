@@ -1,5 +1,4 @@
 import {
-  hostHashForUrl,
   readOps,
   recordMetric,
   recordReferenceMetric,
@@ -142,7 +141,6 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           dnsAttempts: 0,
           fallbackUsed: false,
           fallbackResolved: false,
-          hostHash: await hostHashForUrl(body.url),
         };
         observe(stats);
         let projection;
@@ -161,7 +159,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           },
           (snapshot) => {
             projection = snapshot;
-            projectionStatus = "measured";
+            // The server constructed a projection; actual measurement
+            // happens in the client and may fail, so this is "available",
+            // not "measured".
+            projectionStatus = "available";
           },
           () => {
             projectionStatus = "unavailable";
@@ -339,16 +340,15 @@ async function trackedHandle(req, env, progress) {
     };
     await recordMetric(env.DB, event);
     if (operation === "references") await recordReferenceMetric(env.DB, event);
-    // Every generate/refine attempt gets a quality row, including failures:
-    // a failed attempt has no repair report, so record zeroed counts. Before
-    // this, failed attempts left no row at all, which made missing rows
-    // indistinguishable from missing telemetry. Publish keeps its existing
-    // rule (a row only when a repair report exists).
-    if (
-      ["generate", "refine"].includes(event.operation) ||
-      (event.operation === "publish" && data.quality)
-    )
-      await recordQualityMetric(env.DB, { ...event, quality: data.quality ?? {} });
+    // A quality row is recorded only when a repair report exists, i.e. a
+    // completed repair pass: generate/refine successes carry one, and a
+    // publish 422 quality_gate carries one. Validation failures (400),
+    // quota failures (429 pilot_limit) and generation failures produce no
+    // report, so they leave no row. Attempts are counted separately from
+    // operation_metrics (see the Generation attempts card), so a zero
+    // repair-pass count must never be read as a clean render.
+    if (["generate", "refine", "publish"].includes(event.operation) && data.quality)
+      await recordQualityMetric(env.DB, { ...event, quality: data.quality });
   } catch {
     /* Telemetry is best effort. */
   }

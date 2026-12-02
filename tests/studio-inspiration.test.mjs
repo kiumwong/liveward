@@ -44,25 +44,49 @@ function studio() {
     return elements.get(id);
   };
   const requests = [];
+  // What the stubbed client-side projection measurement returns; null by
+  // default (measurement failed), set per test with setAnalyzeProjection.
+  let projectionResult = null;
   const context = {
     crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
+    // Browsers provide URL globally; the VM context does not, and app.js
+    // canonicalizes reference URLs with it.
+    URL,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
-    analyzeProjection: async () => null,
+    analyzeProjection: async () => projectionResult,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
-      if (body.url?.includes("blocked"))
-        return Response.json({ error: "Website unavailable" }, { status: 422 });
       if (url === "/api/references") {
+        // ?fail=timeout reports a different reason than ?fail=unavailable so
+        // a repeat failure for the same page can be told apart; "redirect"
+        // simulates a redirect to a different final evidence source;
+        // "longerror" returns an over-long reason for the shortfall cap.
+        if (body.url?.includes("fail=timeout"))
+          return Response.json({ error: "Website timed out" }, { status: 422 });
+        if (body.url?.includes("blocked") || body.url?.includes("fail=unavailable"))
+          return Response.json({ error: "Website unavailable" }, { status: 422 });
+        if (body.url?.includes("longerror"))
+          return Response.json({ error: "E".repeat(2000) }, { status: 422 });
+        if (body.url?.includes("redirect"))
+          return Response.json({
+            evidence: { kind: "website", source: "https://example.com/final-page" },
+          });
         if (body.url?.includes("noprojection"))
           return Response.json({
             evidence: { kind: "website", source: body.url },
             projectionStatus: "unavailable",
+          });
+        if (body.url?.includes("projection"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url },
+            projectionStatus: "available",
+            projection: "<!doctype html><html><body>Projection</body></html>",
           });
         return Response.json({ evidence: { kind: "website", source: body.url } });
       }
@@ -78,6 +102,9 @@ function studio() {
   return {
     get,
     requests,
+    setAnalyzeProjection: (value) => {
+      projectionResult = value;
+    },
     add: async (url) => {
       get("referenceUrl").value = url;
       await get("addReference").onclick();
@@ -135,6 +162,146 @@ test("Studio marks a reference whose projection was unavailable as signals only"
   const s = studio();
   s.get("referenceConsent").checked = true;
   await s.add("https://noprojection.example.com");
+  const listed = s
+    .get("referenceList")
+    .children.map((c) => c.textContent)
+    .join(" ");
+  assert.match(listed, /Source signals only — browser layout not measured/);
+  assert.doesNotMatch(listed, /Browser layout measured/);
+});
+test("Studio clears a failed inspiration when a retry succeeds for the canonical URL", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  // Query, trailing-slash and fragment variants of the same page fail first.
+  await s.add("https://example.com/page/?fail=unavailable&utm=x");
+  await s.add("https://example.com/other/?fail=unavailable");
+  await s.add("https://example.com/page#fail=unavailable");
+  const listed = () =>
+    s
+      .get("referenceList")
+      .children.map((c) => c.textContent)
+      .join(" ");
+  assert.match(
+    listed(),
+    /Could not add https:\/\/example\.com\/page\/\?fail=unavailable&utm=x: Website unavailable/,
+  );
+  assert.match(
+    listed(),
+    /Could not add https:\/\/example\.com\/other\/\?fail=unavailable: Website unavailable/,
+  );
+  assert.equal((listed().match(/Could not add/g) ?? []).length, 2);
+  await s.add("https://example.com/page");
+  assert.doesNotMatch(listed(), /Could not add https:\/\/example\.com\/page/);
+  assert.match(listed(), /Could not add https:\/\/example\.com\/other/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+  await s.add("https://example.com/other/");
+  assert.doesNotMatch(listed(), /Could not add/);
+  assert.equal(s.get("referenceCount").textContent, "2 of 3 websites added");
+});
+test("Studio clears a failed inspiration when a retry redirects to a different final source", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://redirect.example.com/?fail=unavailable");
+  const listed = () =>
+    s
+      .get("referenceList")
+      .children.map((c) => c.textContent)
+      .join(" ");
+  assert.match(listed(), /Could not add https:\/\/redirect\.example\.com\/\?fail=unavailable/);
+  await s.add("https://redirect.example.com");
+  assert.doesNotMatch(listed(), /Could not add/);
+  assert.match(listed(), /Primary: https:\/\/example\.com\/final-page/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+});
+test("Studio clears a failure recorded under the final source after a redirecting retry", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/final-page?fail=unavailable");
+  const listed = () =>
+    s
+      .get("referenceList")
+      .children.map((c) => c.textContent)
+      .join(" ");
+  assert.match(listed(), /Could not add https:\/\/example\.com\/final-page\?fail=unavailable/);
+  await s.add("https://redirect.example.com");
+  assert.doesNotMatch(listed(), /Could not add/);
+  assert.match(listed(), /Primary: https:\/\/example\.com\/final-page/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+});
+test("Studio clears a stale failure when a duplicate add succeeds", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://dup.example.com");
+  await s.add("https://dup.example.com/?fail=unavailable");
+  const listed = () =>
+    s
+      .get("referenceList")
+      .children.map((c) => c.textContent)
+      .join(" ");
+  assert.match(listed(), /Could not add https:\/\/dup\.example\.com\/\?fail=unavailable/);
+  await s.add("https://dup.example.com");
+  assert.match(s.get("referenceStatus").textContent, /already added/);
+  assert.doesNotMatch(listed(), /Could not add/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+});
+test("Studio updates a repeat failure with the latest reason instead of keeping the first", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://blocked.example.com");
+  await s.add("https://blocked.example.com/?fail=timeout");
+  const listed = s
+    .get("referenceList")
+    .children.map((c) => c.textContent)
+    .join(" ");
+  assert.equal((listed.match(/Could not add/g) ?? []).length, 1);
+  assert.match(listed, /Could not add https:\/\/blocked\.example\.com: Website timed out/);
+  assert.doesNotMatch(listed, /Website unavailable/);
+  assert.equal(s.get("referenceCount").textContent, "0 of 3 websites added");
+});
+test("Studio keeps at most three failed inspirations, dropping the oldest", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://blocked1.example.com");
+  await s.add("https://blocked2.example.com");
+  await s.add("https://blocked3.example.com");
+  await s.add("https://blocked4.example.com");
+  const listed = s
+    .get("referenceList")
+    .children.map((c) => c.textContent)
+    .join(" ");
+  assert.equal((listed.match(/Could not add/g) ?? []).length, 3);
+  assert.doesNotMatch(listed, /blocked1/);
+  assert.match(listed, /blocked2/);
+  assert.match(listed, /blocked3/);
+  assert.match(listed, /blocked4/);
+});
+test("Studio caps the generation shortfall when a failure reason is very long", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://longerror.example.com");
+  await s.get("generate").onclick();
+  const text = s.get("status").textContent;
+  assert.match(text, /Generated with 0 of 1 inspiration website\(s\)/);
+  assert.doesNotMatch(text, /E{2000}/);
+  assert.doesNotMatch(text, /E{121}/);
+  assert.ok(text.length <= 600, "shortfall stays capped: " + text.length);
+});
+test("Studio labels an available projection as measured only when client measurement returns visuals", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  s.setAnalyzeProjection({ method: "static-browser-projection", desktop: {}, mobile: {} });
+  await s.add("https://projection.example.com");
+  const listed = s
+    .get("referenceList")
+    .children.map((c) => c.textContent)
+    .join(" ");
+  assert.match(listed, /Browser layout measured/);
+  assert.doesNotMatch(listed, /Source signals only/);
+});
+test("Studio labels an available projection as signals-only when client measurement fails", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://projection.example.com");
   const listed = s
     .get("referenceList")
     .children.map((c) => c.textContent)

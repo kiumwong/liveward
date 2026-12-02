@@ -432,6 +432,81 @@ function designSignals(css, markup, external) {
 
 // Public DNS preflight for founder-only pilot. A/AAAA validation is not IP pinning:
 // Worker fetch resolves independently. Do not attach private-network bindings or open to tenants.
+// IANA IPv6 special-purpose ranges inside global unicast (2000::/3) that
+// must never be treated as a public destination. Source: IANA "IPv6
+// Special-Purpose Address Space" registry,
+// https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
+// (accessed 2026-12-02; registry last updated 2025-10-09). Rejected here
+// are the entries marked Globally Reachable=False, plus the Teredo and
+// 6to4 transition ranges (Global value N/A in the registry): Teredo
+// 2001::/32 (RFC 4380), benchmarking 2001:2::/48 (RFC 5180), ORCHID
+// 2001:10::/28 (RFC 4843, deprecated 2014-03), documentation
+// 2001:db8::/32 (RFC 3849) and 3fff::/20 (RFC 9637), and 6to4 2002::/16
+// (RFC 3056). Deliberately NOT rejected: registry entries inside
+// 2000::/3 marked Globally Reachable=True — ORCHIDv2 2001:20::/28
+// (RFC 7343), AMT 2001:3::/32 (RFC 7450), AS112-v6 2001:4:112::/48
+// (RFC 7535), Drone Remote ID DETs 2001:30::/28 (RFC 9374), the
+// 2001:1::/128 anycast addresses (RFC 7723, RFC 8155, RFC 9665) and
+// Direct Delegation AS112 2620:4f:8000::/48 (RFC 7534) — and the
+// unallocated remainder of the 2001::/23 IETF Protocol Assignments block,
+// whose Globally Reachable=False is qualified by registry footnote [1]
+// ("unless allowed by a more specific allocation") and which is a
+// container for future protocol assignments, not a host range. Real
+// provider space such as 2001:4860::/32 (Google) must resolve.
+const IPV6_SPECIAL_RANGES = [
+  { prefix: [0x20, 0x01, 0x00, 0x00], bits: 32 },
+  { prefix: [0x20, 0x01, 0x00, 0x02, 0x00, 0x00], bits: 48 },
+  { prefix: [0x20, 0x01, 0x00, 0x10], bits: 28 },
+  { prefix: [0x20, 0x01, 0x0d, 0xb8], bits: 32 },
+  { prefix: [0x20, 0x02], bits: 16 },
+  { prefix: [0x3f, 0xff, 0x00], bits: 20 },
+];
+function matchesPrefix(bytes, prefix, bits) {
+  const full = Math.floor(bits / 8);
+  for (let i = 0; i < full; i++) if (bytes[i] !== prefix[i]) return false;
+  const rest = bits % 8;
+  if (rest === 0) return true;
+  const mask = (0xff << (8 - rest)) & 0xff;
+  return (bytes[full] & mask) === (prefix[full] & mask);
+}
+// Parse an IPv6 address into its 16 bytes, normalizing :: compression
+// and embedded IPv4 (e.g. ::ffff:93.184.216.34). Returns null for
+// malformed input: more than one "::", a group over four hex digits, a
+// non-hex group, the wrong group count, or an invalid embedded quad.
+function parseIpv6(value) {
+  if (typeof value !== "string" || value.includes("%")) return null;
+  let text = value;
+  if (text.includes(".")) {
+    const match = text.match(/^(.*:)?((?:\d{1,3}\.){3}\d{1,3})$/);
+    if (!match) return null;
+    const octets = match[2].split(".").map(Number);
+    if (octets.some((n) => n > 255)) return null;
+    text =
+      (match[1] ?? "") +
+      ((octets[0] << 8) | octets[1]).toString(16) +
+      ":" +
+      ((octets[2] << 8) | octets[3]).toString(16);
+  }
+  const compression = text.indexOf("::");
+  if (compression !== -1 && text.indexOf("::", compression + 2) !== -1) return null;
+  let groups;
+  if (compression !== -1) {
+    const left = text.slice(0, compression) ? text.slice(0, compression).split(":") : [];
+    const right = text.slice(compression + 2) ? text.slice(compression + 2).split(":") : [];
+    if (left.length + right.length > 7) return null;
+    groups = [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  } else {
+    groups = text.split(":");
+    if (groups.length !== 8) return null;
+  }
+  const bytes = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null;
+    const n = parseInt(group, 16);
+    bytes.push(n >> 8, n & 0xff);
+  }
+  return bytes;
+}
 export function publicAddress(value) {
   if (typeof value !== "string") return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
@@ -452,25 +527,13 @@ export function publicAddress(value) {
     );
   }
   // Global unicast only (2000::/3). Within it, reject only the IANA
-  // special-purpose ranges (RFC 9637, RFC 3849): documentation 2001:db8::/32
-  // and 3fff::/20, Teredo 2001::/32, benchmarking 2001:2::/48 and ORCHID
-  // 2001:10::/28, plus 6to4 2002::/16. Real provider space such as
-  // 2001:4860::/32 (Google) must resolve; previously every 2001::/16
-  // address was rejected. Mapped, local and transition ranges never reach
-  // this branch: they fall outside 2000::/3.
-  if (!/^[23][a-f0-9]{3}:/i.test(value)) return false;
-  if (
-    /^(?:2001:(?:0?db8:|(?::|0+:)|0*2:(?::|0+:)|0*1[0-9a-f]:)|2002:|3fff:(?::|0*[0-9a-f]{1,3}:))/i.test(
-      value,
-    )
-  )
-    return false;
-  try {
-    new URL("https://[" + value + "]/");
-    return true;
-  } catch {
-    return false;
-  }
+  // special-purpose ranges in IPV6_SPECIAL_RANGES above. Mapped, local
+  // and transition ranges never reach this branch: they fall outside
+  // 2000::/3. Real provider space such as 2001:4860::/32 (Google) must
+  // resolve; previously every 2001::/16 address was rejected.
+  const bytes = parseIpv6(value);
+  if (!bytes || (bytes[0] & 0xe0) !== 0x20) return false;
+  return !IPV6_SPECIAL_RANGES.some((range) => matchesPrefix(bytes, range.prefix, range.bits));
 }
 async function boundedText(response, max, signal) {
   if (!response.body) fail("The website returned an empty page.", 422);
@@ -596,14 +659,26 @@ export async function verifyPublicDns(
   signal = AbortSignal.timeout(8000),
   observe = () => {},
 ) {
-  // Either family resolving to public addresses is sufficient. A NOERROR
-  // answer in one family must not be vetoed by an NXDOMAIN or a failure in
-  // the other: single-stack hosts (IPv4-only or IPv6-only) are common, and
-  // the V0.4.1 requirement was that NOERROR with no records in one family
-  // is accepted when the other has public records. Never fall back from an
-  // observed unsafe address. The last observed DNS failure kind is reported
-  // via observe() and on the thrown error so telemetry can distinguish
-  // transport failures, bad resolver statuses and mixed NXDOMAIN.
+  // Fail-closed same-resolver family verification (V0.4.1). Both
+  // families must COMPLETE in the same attempt — a definitive,
+  // well-formed resolver answer (Status 0 or 3) — for the check to pass.
+  // The Worker fetch resolves independently and is not pinned to the
+  // verified address, so accepting one family's public addresses while
+  // the other family failed or returned NXDOMAIN would let the fetch
+  // resolve to an address DNS verification never saw. Never fall back
+  // from an observed unsafe address. A transport failure, timeout,
+  // malformed answer or bad resolver status in either family is
+  // incomplete: retry the next attempt, and if none remain throw 503
+  // dns_unavailable with the last observed kind. One family NOERROR
+  // with public addresses and the other NOERROR with no records (NODATA)
+  // is success, as is both families NOERROR with addresses. One family
+  // NOERROR and the other NXDOMAIN is a conflict: the families disagree
+  // about whether the name exists, so retry under the bounded deadline
+  // and, if still conflicting, throw 503 dns_unavailable with kind
+  // dns_mixed_nxdomain. Do not fetch in any of these failure cases.
+  // The last observed DNS failure kind is reported via observe() and on
+  // the thrown error so telemetry can distinguish transport failures,
+  // bad resolver statuses and mixed NXDOMAIN.
   const providers = [DNS_PROVIDERS[0], DNS_PROVIDERS[1], DNS_PROVIDERS[0]];
   let lastKind = null;
   for (let attempt = 1; attempt <= providers.length; attempt++) {
@@ -619,27 +694,33 @@ export async function verifyPublicDns(
     for (const r of pair)
       if (r.status === "rejected" && DNS_KINDS.includes(r.reason?.kind)) lastKind = r.reason.kind;
     const fulfilled = pair.filter((r) => r.status === "fulfilled").map((r) => r.value);
-    const resolved = fulfilled.filter((v) => v.status === 0 && v.addresses.length > 0);
-    if (resolved.length) {
-      const addresses = resolved.flatMap((v) => v.addresses);
-      if (addresses.length > 64) throw unsafeDns();
-      observe({ resolved: provider.id });
-      return;
-    }
-    if (fulfilled.length === 2 && fulfilled.every((v) => v.status === 3))
+    // Incomplete: either family failed, timed out or answered malformed.
+    // Never pass on a single family's answer; retry the next attempt.
+    if (fulfilled.length < 2) continue;
+    if (fulfilled.every((v) => v.status === 3))
       fail(
         "This domain does not exist in public DNS. Check the website address.",
         422,
         "dns_not_found",
       );
-    if (fulfilled.length === 2 && fulfilled.every((v) => v.status === 0))
+    if (fulfilled.every((v) => v.status === 0 && v.addresses.length === 0))
       fail(
         "This domain has no public IPv4 or IPv6 address. Try another website.",
         422,
         "dns_no_address",
       );
-    if (fulfilled.some((v) => v.status === 3) && fulfilled.some((v) => v.status === 0))
+    if (fulfilled.some((v) => v.status === 3)) {
+      // Mixed NXDOMAIN: one family says the name does not exist while
+      // the other is NOERROR (with or without addresses). Conflict:
+      // retry, and fail unavailable if it persists. Do not fetch.
       lastKind = "dns_mixed_nxdomain";
+      continue;
+    }
+    const addresses = fulfilled.flatMap((v) => v.addresses);
+    if (addresses.length === 0) continue;
+    if (addresses.length > 64) throw unsafeDns();
+    observe({ resolved: provider.id });
+    return;
   }
   if (signal.aborted)
     fail("Website analysis timed out. Try again or use another page.", 504, "reference_timeout");

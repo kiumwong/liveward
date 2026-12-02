@@ -51,14 +51,22 @@ Root causes, ordered:
 1. `access_blocked` (8/24): target sites return 401/403/429 to the Worker
    fetch, which sends only `Accept` plus a `Liveward-Inspiration-Pilot`
    user agent from Cloudflare datacenter egress. DNS resolved first-try and
-   failures were fast (9–200 ms): bot mitigation, not timeouts. Not fixable
-   by server-fetch tweaks alone; the robust fix is browser-based fetching
-   (Cloudflare Browser Rendering), which needs a founder decision (see below).
+   failures were fast (9–200 ms): the pattern is consistent with bot
+   mitigation, not timeouts — but HTTP 401/403/429 distinguish outcomes,
+   they do not prove bot mitigation. Not fixable by server-fetch tweaks
+   alone; a candidate fix is browser-based fetching (Cloudflare Browser
+   Rendering), not a guaranteed bypass, which needs a founder decision
+   (see below).
 2. `dns_unavailable` burst (10/24): 10 byte-identical rows, `duration_ms=0`
    exactly, 3 DNS attempts each, all from one session that later got a 200.
    A real 6-query DoH sequence cannot complete in under 0.5 ms, so these
-   threw before or without normal network I/O. Mechanism unresolved; DNS
-   succeeded 14/14 after the burst. Not an ongoing 53% DNS failure rate.
+   threw before or without normal network I/O. The burst was linked to the
+   unsupported `redirect:error` mode under the May 2025 compatibility date
+   and addressed by V0.4.2 (PR #19), with founder confirmation — it is not
+   an active recurrence or an unresolved mechanism. DNS succeeded 14/14
+   after the burst. Not an ongoing 53% DNS failure rate. The new telemetry
+   (stage and DNS kind) exists to diagnose any recurrence, not to prove
+   the cause.
 3. IPv6 bug: `publicAddress()` rejected all of `2001::/16`, so any
    Google-hosted reference URL failed with 422. Explains 0 of the 19
    observed failures (zero `unsafe_dns` rows) but is a real false positive.
@@ -69,33 +77,49 @@ Root causes, ordered:
    and generation then proceeded with fewer references and no indication;
    projection failure was fully silent (no telemetry, label flip only).
 6. `queryDns` collapsed at least six distinct DoH failure causes into one
-   `dns_unavailable` code with no logging — why the burst is undiagnosable.
+   `dns_unavailable` code with no logging — so a recurrence would still be
+   hard to diagnose from the old telemetry.
 
 ### What this PR does
 
 - IPv6: precise special-range blocklist (documentation `2001:db8::/32` and
   `3fff::/20`, Teredo `2001::/32`, benchmarking `2001:2::/48`, ORCHID
-  `2001:10::/28`, 6to4 `2002::/16`); real provider space such as
-  `2001:4860::/32` (Google) now resolves.
-- DNS: succeed when either family resolves with public addresses; distinct
-  failure kinds (`dns_transport`, `dns_bad_status`, `dns_mixed_nxdomain`)
-  recorded in telemetry and on the thrown error, all still reported as 503
+  `2001:10::/28`, 6to4 `2002::/16`), classified against the live IANA IPv6
+  Special-Purpose Address Registry (accessed 2026-12-02, registry updated
+  2025-10-09); real provider space such as `2001:4860::/32` (Google) now
+  resolves. ORCHIDv2 `2001:20::/28`, AMT, AS112 and Drone DETs pass per the
+  registry's Global=True; `2001::/23` is deliberately not blanket-rejected.
+- DNS: succeed only when both families complete in the same attempt and at
+  least one resolves with public addresses; a failure or NXDOMAIN in the
+  other family is incomplete/conflicting, never a pass; distinct failure
+  kinds (`dns_transport`, `dns_bad_status`, `dns_mixed_nxdomain`) recorded
+  in telemetry and on the thrown error, all still reported as 503
   `dns_unavailable`; unparseable CNAME aliases are retryable DNS failures,
   while genuinely local/private aliases stay `unsafe_dns`; the
   never-incrementing attempt counter is fixed.
 - 429 split from 401/403: new `rate_limited` code (HTTP 429) telling the
   user to retry later; 401/403 stay `access_blocked`. No retry loop added.
 - Failure visibility: failed adds stay on the reference entry until dismissed
-  or added successfully; generation states "Generated with N of M inspiration
-  websites — [site] could not be analyzed: [reason]"; a reference whose
-  projection was unavailable is labelled "Source signals only — browser
-  layout not measured"; the API reports `projectionStatus`; failed
-  generate/refine attempts now leave a (zeroed) quality row so missing rows
-  are distinguishable from missing telemetry.
-- Telemetry: additive migration `0005_reference_telemetry.sql` (hostname
-  SHA-256, full timestamp, session id, stage, DNS failure kind). Written
-  conditionally — the Worker falls back to the original six columns when
-  0005 is unapplied. **Not applied to production; founder approval required.**
+  or added successfully, keyed by normalized identity (origin + pathname, no
+  query or fragment, trailing slash folded); a successful retry clears the
+  failure whether it matches the submitted URL or the final evidence source,
+  including on the duplicate-success path; a repeat failure updates the
+  stored reason to the latest one; at most 3 failed entries are kept
+  (oldest dropped) and the generation shortfall lists at most 3 failures,
+  capped in length. Projection: the API reports `projectionStatus`
+  "available" (a projection was constructed) or "unavailable"; the Studio
+  measures an available projection client-side and labels the reference
+  "Browser layout measured" only when measurement returns visuals,
+  otherwise "Source signals only — browser layout not measured";
+  "unavailable" (or no projection) is always signals-only, never measured.
+  Only attempts that produce a repair report leave a quality row;
+  validation, quota and generation failures leave no row, and attempts are
+  counted from operation_metrics instead.
+- Telemetry: additive migration `0005_reference_telemetry.sql` (analysis
+  stage and DNS failure kind only — no host, session or timestamp
+  identifiers). Written conditionally — the Worker falls back to the
+  original six columns when 0005 is unapplied. **Not applied to production;
+  founder approval required.**
 
 ### Cost
 
@@ -103,155 +127,37 @@ $0. No new bindings, resources, model calls or retries.
 
 ### Acceptance criteria
 
-- Mocked regression tests cover the IPv6 ranges, either-family DNS, the
+- Mocked regression tests cover the IPv6 ranges, fail-closed both-family DNS, the
   three DNS kinds, the CNAME cases, the 429 split and the telemetry
   fallback; `npm run check` passes.
 - Founder acceptance on real public sites, including at least one
   previously `access_blocked` site (expected to stay blocked until the
   browser decision) and one Google-hosted site (expected to succeed).
 - A recurrence of the DNS burst is diagnosable from the new columns
-  (timestamp, session, stage, DNS kind) instead of identical rows.
+  (stage, DNS kind) instead of identical rows.
 - `page_too_large` is unchanged: it is working as designed.
 
 ### Founder decisions pending (not blockers for this PR)
 
-1. Browser Rendering for bot-blocked sites: needs a new `browser` binding.
-   Fits the free tier (10 browser-minutes/day, roughly 60–120 checks) only
-   if audits stay short and run on publish/add, not per revision. Needs
-   founder approval plus billing verification.
+1. Browser Rendering for bot-blocked sites: a candidate fix, not a guaranteed
+   bypass. Needs a new `browser` binding. Fits the free tier
+   (10 browser-minutes/day, roughly 60–120 checks) only if audits stay short
+   and run on publish/add, not per revision. Needs founder approval plus
+   billing verification. (Implementation proposed in stacked PR #25.)
 2. Retry policy for 429 and transient DNS failures (extra subrequests).
 3. Applying migration 0005 to production D1.
 
-## (b) Per-section UX pattern extraction from the client-side projection
+## Future phases — proposed, not decided
 
-### What
-
-Extend the projection measurement (V0.5.0 already captures the section
-sequence) to classify each section and record typed per-section patterns:
-nav (link count bucket, sticky or not), hero (heading size/weight, CTA
-presence, media coverage), pricing (tier count), CTA (button prominence and
-placement), form (field count bucket), footer, testimonial and gallery.
-Each pattern is a bounded enum or number, validated the way `safeVisual`
-validates measurements today.
-
-### Why
-
-The model currently gets a flat section list plus aggregate measurements.
-Per-section patterns let it adopt the reference's composition — for example
-"pricing with three tiers, CTA above the fold" — without copying text,
-layout or assets, which is the REA-style evidence this system is built on.
-
-### Cost
-
-$0. Measurement runs in the browser against the existing inert projection;
-no new inference, bindings, requests or storage.
-
-### Acceptance criteria
-
-- New observations are typed (enums/numbers only) and pass the existing
-  allowlist validation; no section text, labels or URLs enter the model.
-- Generation uses per-section patterns as descriptive guidance only; the
-  user description still wins on conflict.
-- Unit tests cover the new measurements with mocked projections; the
-  browser integration gate covers desktop and mobile widths.
-
-## (c) Evidence-and-limitations surfacing in the Studio UI
-
-### What
-
-Complete item (D) from the failure-rate work: a per-reference evidence panel
-showing what was actually measured versus what fell back (DNS kind,
-rate-limited, projection unavailable) and what generation used (N of M,
-visual vs signals-only per reference); an ops-dashboard breakdown of
-reference outcomes by DNS kind once migration 0005 is applied.
-
-### Why
-
-A founder deciding whether to trust a generation needs to see which
-inspiration actually contributed and which silently dropped out. Silent
-degradation was one of the diagnosed failure modes; surfacing is the fix,
-and it is what makes the REA "stated limitations" philosophy visible to the
-user instead of only in code.
-
-### Cost
-
-$0. Reads the D1 tables that already exist (plus 0005 after approval);
-the dashboard is static and makes no new inference calls.
-
-### Acceptance criteria
-
-- Every failed add shows its reason persistently until dismissed or fixed.
-- Every generation states N of M and names the sites that could not be
-  analyzed, with reasons.
-- The ops dashboard distinguishes DNS failure kinds and projection
-  present/absent per generate once 0005 is applied.
-- No URLs, hostnames or raw error internals are shown beyond the typed
-  reason the user already sees.
-
-## (d) Network observations as typed signals
-
-### What
-
-Record bounded network facts from the existing server fetch as typed
-signals on the reference record: redirect hop count (0–3), HTML size
-bucket, number of same-origin stylesheets fetched (0–2), and whether the
-page was reached directly or via redirect. No new requests are made to
-collect them.
-
-### Why
-
-A redirect-heavy or stylesheet-heavy reference behaves differently from a
-direct single-file page; the model can weigh static signals accordingly,
-and the founder can see which references were "thin" (few signals) versus
-rich. This is the same evidence-with-limitations idea applied to the fetch
-itself.
-
-### Cost
-
-$0. Derived from the fetch the Worker already performs; no new inference,
-bindings or storage beyond a few integer fields.
-
-### Acceptance criteria
-
-- Signals are typed enums/numbers only, allowlisted before entering the
-  model; no URLs, hostnames or headers are recorded or sent.
-- Generation prompt text documents the signals as descriptive only.
-- Tests verify no provenance leaks into the model context.
-
-## (e) Optional screenshot-per-reference as vision input
-
-### What
-
-Capture a screenshot of each reference (via Browser Rendering or a
-screenshot service) and pass it to the model as vision input, in addition
-to — not instead of — the typed observations.
-
-### Why
-
-A screenshot carries layout, hierarchy and polish that typed measurements
-approximate. It is the closest step to what REA does with a real browser,
-and the most likely to improve visual fidelity for references whose
-structure is hard to describe in numbers.
-
-### Cost
-
-NOT $0 by default, and not to be assumed free. Browser Rendering's free
-tier is 10 browser-minutes/day; screenshot capture plus vision input also
-consumes Workers AI neurons (10,000 free neurons/day at $0.011 per 1,000
-thereafter, before any account-wide allowance). Viable at MVP scale only if
-strictly budgeted — for example one screenshot per added reference, never
-per revision — and only with founder approval and billing verification.
-Otherwise this item stays deferred.
-
-### Acceptance criteria
-
-- Founder-approved budget with a per-day cap, isolation review and quality
-  validation: vision input must measurably improve output over typed
-  signals alone on a small reference benchmark.
-- Screenshots are not stored beyond the request; no screenshot bytes enter
-  D1 or telemetry.
-- If the budget is exceeded, the system degrades to typed signals only and
-  says so in the Studio, per item (c).
+The following phases are proposed by Muse as independent-review input to
+RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23):
+(b) per-section UX pattern extraction from the client-side projection;
+(c) evidence-and-limitations surfacing in the Studio UI; (d) network
+observations as typed signals; (e) optional screenshot-per-reference as
+vision input. They are proposals for discussion in the RFC, not decisions
+and not part of this PR. No implementation authorization is implied; the
+Browser Rendering / screenshot items need founder approval plus billing
+verification. The full proposal text is posted as a comment on issue #23.
 
 ## Deferred (unchanged from docs/ROADMAP.md)
 

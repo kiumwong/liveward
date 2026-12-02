@@ -164,9 +164,9 @@ function render(data) {
     qr = q ?? [];
   grid("opsQuality", [
     [
-      "Checked outputs",
+      "Completed repair passes",
       q ? fmt(sum(qr, "requests")) : "Not measured",
-      "Generation and publish repair passes.",
+      "Only attempts that produced a repair report; validation, quota and generation failures are not counted here — see Generation attempts.",
     ],
     [
       "Outputs requiring adjustment",
@@ -179,9 +179,14 @@ function render(data) {
       "Includes removed srcsets and substituted illustrations; not measured broken image rate.",
     ],
     [
+      "References requested",
+      t ? fmt(t.references_requested) : "Not measured",
+      "References requested on instrumented inference attempts.",
+    ],
+    [
       "Browser-measured references",
       q ? fmt(sum(qr, "visual_references")) : "Not measured",
-      "Reference measurements used in completed generation/refinement outputs.",
+      "Counts visual references in completed outputs only; validation, quota and generation failures are not counted.",
     ],
     [
       "Visual quality score",
@@ -198,7 +203,7 @@ function render(data) {
     "opsQualityRows",
     [
       "Operation",
-      "Checked",
+      "Repair passes",
       "Adjusted",
       "Images",
       "Navigation",
@@ -218,7 +223,7 @@ function render(data) {
     ]),
   );
   $("opsQualityNote").textContent = q
-    ? "Quality telemetry records server repair outcomes, not live rendered screenshots."
+    ? "Quality telemetry counts completed repair passes only — attempts that produced a repair report. A zero repair count is not a clean-render signal. Server repair outcomes, not live rendered screenshots."
     : "Awaiting additive quality telemetry migration.";
   $("opsDeliveryScope").textContent =
     "Snapshot as of " +

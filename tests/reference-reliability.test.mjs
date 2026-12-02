@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { inspectInspirationLink, publicAddress, verifyPublicDns } from "../src/references.mjs";
-import { hostHashForUrl, recordReferenceMetric, referenceStage } from "../src/ops.mjs";
+import { recordReferenceMetric, referenceStage } from "../src/ops.mjs";
 import worker from "../src/worker.mjs";
 
 const answer = (url, ip4 = ["93.184.216.34"], ip6 = []) =>
@@ -110,15 +109,6 @@ test("rate-limited sites report a transient error telling the user to retry late
       return true;
     },
   );
-});
-
-test("hostname hash is stable, URL-free and null for unparseable input", async () => {
-  const hash = await hostHashForUrl("https://design.example.com/some/page?x=1");
-  assert.equal(hash, createHash("sha256").update("design.example.com").digest("hex"));
-  assert.equal(await hostHashForUrl("https://DESIGN.example.com/"), hash);
-  assert.notEqual(await hostHashForUrl("https://other.example.com/"), hash);
-  assert.doesNotMatch(hash, /design|example/);
-  assert.equal(await hostHashForUrl("not a url"), null);
 });
 
 test("reference stage is derived from the outcome code", () => {
@@ -231,7 +221,7 @@ async function withFetch(stub, run) {
   }
 }
 
-test("reference API records host hash and stage, and reports projection status", async () => {
+test("reference API records stage without host identifiers, and reports projection status", async () => {
   const db = capturingDb();
   const res = await withFetch(
     async (url) => (cf(url) || google(url) ? answer(url) : page()),
@@ -253,10 +243,10 @@ test("reference API records host hash and stage, and reports projection status",
   assert.equal(data.projection, undefined);
   const metric = db.statements.find((s) => s.sql.includes("INTO reference_metrics"));
   assert.ok(metric);
-  const hostHash = createHash("sha256").update("design.example.com").digest("hex");
-  assert.equal(metric.args[6], hostHash);
-  assert.equal(metric.args[8], SESSION);
-  assert.equal(metric.args[9], "success");
+  assert.equal(metric.args[1], "success");
+  assert.equal(metric.args[6], "success");
+  assert.equal(metric.args[7], null);
+  assert.equal(metric.args.length, 8);
   assert.doesNotMatch(JSON.stringify(metric.args), /design\.example/);
 });
 
@@ -281,12 +271,12 @@ test("failed reference API records the DNS failure kind in telemetry", async () 
   const metric = db.statements.find((s) => s.sql.includes("INTO reference_metrics"));
   assert.ok(metric);
   assert.equal(metric.args[1], "dns_unavailable");
-  assert.equal(metric.args[9], "dns");
-  assert.equal(metric.args[10], "dns_transport");
+  assert.equal(metric.args[6], "dns");
+  assert.equal(metric.args[7], "dns_transport");
 });
 
 const completeHtml = "<!doctype html><html><body><h1>Hello</h1></body></html>";
-test("quality rows are recorded for successful and failed generations", async () => {
+test("quality rows are recorded only for attempts with a repair report", async () => {
   const good = capturingDb();
   const AI = { run: async () => ({ response: completeHtml }) };
   const ok = await worker.fetch(
@@ -309,12 +299,10 @@ test("quality rows are recorded for successful and failed generations", async ()
   );
   assert.equal(failed.status, 502);
   const badQuality = bad.statements.filter((s) => s.sql.includes("INTO quality_metrics"));
-  assert.equal(badQuality.length, 1);
-  assert.equal(badQuality[0].args[2], 0); // failed attempt still represented
-  assert.deepEqual(badQuality[0].args.slice(3, 8), [0, 0, 0, 0, 0]);
+  assert.equal(badQuality.length, 0); // no repair report, so no quality row
 });
 
-test("recordReferenceMetric validates host hash and DNS kind before storing", async () => {
+test("recordReferenceMetric stores only allowlisted stage and DNS kind", async () => {
   let bound;
   const db = {
     prepare() {
@@ -333,11 +321,14 @@ test("recordReferenceMetric validates host hash and DNS kind before storing", as
       status: 503,
       duration: 12,
       code: "dns_unavailable",
+      // A host hash is no longer computed or stored; a stray hostHash
+      // field must be ignored, as must a DNS kind outside the allowlist.
       hostHash: "https://design.example.com",
       dnsKind: "dns_servfail",
     }),
     true,
   );
-  assert.equal(bound[6], null);
-  assert.equal(bound[10], null);
+  assert.equal(bound[6], "dns");
+  assert.equal(bound[7], null);
+  assert.doesNotMatch(JSON.stringify(bound), /design\.example/);
 });

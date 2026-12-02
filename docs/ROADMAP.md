@@ -34,4 +34,4 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 
 ## Reference system roadmap
 
-See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, either-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry), per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals and optional screenshots.
+See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, fail-closed both-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry). Future phases (per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals, optional screenshots) are proposed by Muse as independent-review input to RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23), not decided and not part of this PR.

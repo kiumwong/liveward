@@ -10,6 +10,47 @@ let references = [];
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
 let failedReferences = [];
+// At most one failed entry per attempted page (the 3-reference cap bounds
+// the list); the generation shortfall is capped so a long failure reason
+// cannot blow up the generation message.
+const MAX_FAILED_REFERENCES = 3;
+const SHORTFALL_MAX_LENGTH = 500;
+const SHORTFALL_MESSAGE_MAX_LENGTH = 120;
+// Normalized identity for a submitted or evidence URL: the same
+// normalization the server applies in websiteSource (origin + pathname,
+// no query or fragment), with a single trailing slash folded so
+// https://example.com/page/ and https://example.com/page are the same
+// page after a redirect. websiteSource itself keeps the slash, so this is
+// a client-side matching convenience only; the raw submitted URL is still
+// what is displayed. Returns null when the value is not a parseable URL.
+function canonicalReferenceIdentity(value) {
+  try {
+    const u = new URL(value);
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/$/, "") : u.pathname;
+    return u.origin + path;
+  } catch {
+    return null;
+  }
+}
+function clearFailedReferences(...values) {
+  const identities = new Set(values.map((v) => canonicalReferenceIdentity(v) ?? v));
+  failedReferences = failedReferences.filter((f) => !identities.has(f.identity ?? f.source));
+}
+// Record a failed add, keyed by normalized identity. A repeat failure for
+// the same page updates the stored reason to the latest one instead of
+// keeping the first (or adding a second entry), and the list is bounded to
+// MAX_FAILED_REFERENCES, dropping the oldest entry when exceeded.
+function recordFailedReference(url, message) {
+  const identity = canonicalReferenceIdentity(url) ?? url;
+  const existing = failedReferences.find((f) => (f.identity ?? f.source) === identity);
+  if (existing) {
+    existing.message = message;
+    return;
+  }
+  failedReferences = [...failedReferences, { source: url, message, identity }].slice(
+    -MAX_FAILED_REFERENCES,
+  );
+}
 const studioSession = crypto.randomUUID();
 function render(report = null) {
   const repaired = repairDocument(html);
@@ -447,18 +488,28 @@ function renderReferences() {
 }
 // How many inspiration websites the user tried to add versus how many were
 // actually used, for the generation output. Empty when nothing failed.
+// Lists at most MAX_FAILED_REFERENCES failures and caps the rendered string
+// so a long failure reason cannot blow up the generation message.
 function referenceShortfall() {
   if (!failedReferences.length) return "";
   const total = references.length + failedReferences.length;
-  return (
+  const listed = failedReferences.slice(0, MAX_FAILED_REFERENCES).map((f) => {
+    const message =
+      f.message.length > SHORTFALL_MESSAGE_MAX_LENGTH
+        ? f.message.slice(0, SHORTFALL_MESSAGE_MAX_LENGTH) + "…"
+        : f.message;
+    return f.source + " could not be analyzed: " + message;
+  });
+  let text =
     " Generated with " +
     references.length +
     " of " +
     total +
     " inspiration website(s) — " +
-    failedReferences.map((f) => f.source + " could not be analyzed: " + f.message).join("; ") +
-    "."
-  );
+    listed.join("; ") +
+    ".";
+  if (text.length > SHORTFALL_MAX_LENGTH) text = text.slice(0, SHORTFALL_MAX_LENGTH) + "…";
+  return text;
 }
 async function addInspiration() {
   if (busy) return;
@@ -479,8 +530,13 @@ async function addInspiration() {
   referenceStatus("Verifying public DNS and analyzing website inspiration…");
   try {
     const data = await api("references", { url, authorized: true });
-    if (references.some((e) => e.source === data.evidence.source))
+    if (references.some((e) => e.source === data.evidence.source)) {
+      // A retry that lands on an already-added reference still clears the
+      // stale failure for that page before reporting the duplicate.
+      clearFailedReferences(url, data.evidence.source);
+      renderReferences();
       return referenceStatus("This website is already added. Try a different link.");
+    }
     if (data.projection) {
       referenceStatus("Measuring desktop and mobile reference layouts…");
       const visual = await analyzeProjection(data.projection);
@@ -492,11 +548,17 @@ async function addInspiration() {
         // entry instead of showing the reference as fully measured.
         data.evidence.projectionStatus = "signals-only";
       }
-    } else if (data.projectionStatus === "unavailable") {
+    } else {
+      // The API reported projectionStatus "unavailable" (or no projection
+      // was supplied at all): source signals only, never measured. A
+      // missing or failed projection must never be displayed as measured.
       data.evidence.projectionStatus = "signals-only";
     }
     references = [...references, data.evidence];
-    failedReferences = failedReferences.filter((f) => f.source !== data.evidence.source);
+    // Clear by both the submitted URL and the final evidence source, so a
+    // redirect (or query/fragment/trailing-slash normalization) does not
+    // leave a stale failure behind after a successful retry.
+    clearFailedReferences(url, data.evidence.source);
     $("referenceUrl").value = "";
     // Confirmation applies to the inspiration websites selected in this session.
     renderReferences();
@@ -508,8 +570,7 @@ async function addInspiration() {
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
     // status line, so generation later states how many sites were used.
-    if (!failedReferences.some((f) => f.source === url))
-      failedReferences = [...failedReferences, { source: url, message: e.message }];
+    recordFailedReference(url, e.message);
     renderReferences();
     referenceStatus(e.message + " Previously added websites are unchanged.");
   } finally {

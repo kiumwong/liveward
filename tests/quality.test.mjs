@@ -98,3 +98,51 @@ test("quality telemetry contains counts only", async () => {
   assert.equal(bound.at(-1), 2);
   assert.doesNotMatch(JSON.stringify(bound), /private|12345678/);
 });
+
+test("quality telemetry only records repair-pass operations, failed passes included", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return { run: async () => ({ success: true }) };
+        },
+      };
+    },
+  };
+  // The writer itself refuses operations that never produce a repair
+  // report; the worker gates the call on a report being present.
+  assert.equal(
+    await recordQualityMetric(db, {
+      session: "12345678-1234-4123-8123-123456789abc",
+      operation: "references",
+      status: 200,
+      quality: { images: 1 },
+    }),
+    false,
+  );
+  let bound;
+  const capturing = {
+    prepare() {
+      return {
+        bind(...args) {
+          bound = args;
+          return { run: async () => ({ success: true }) };
+        },
+      };
+    },
+  };
+  // A failed publish with a repair report still records: the row marks a
+  // failed repair pass (success=0), never a clean render.
+  assert.equal(
+    await recordQualityMetric(capturing, {
+      session: "12345678-1234-4123-8123-123456789abc",
+      operation: "publish",
+      status: 422,
+      quality: { images: 0, unsupported: 1 },
+    }),
+    true,
+  );
+  assert.equal(bound[1], "publish");
+  assert.equal(bound[2], 0);
+  assert.equal(bound[7], 1);
+});
