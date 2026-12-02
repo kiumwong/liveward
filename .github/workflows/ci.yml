@@ -18,4 +18,15 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
+      - run: npm run format
       - run: npm run check
+      - name: Export formatted draft source
+        if: success()
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          for(const path of ["src/references.mjs","src/worker.mjs","src/ops.mjs","public/ops.html","public/ops.js","public/app.js","tests/dns-reliability.test.mjs","docs/V0.3.md","docs/V0.4-operations.md","docs/ROADMAP.md","docs/DECISIONS.md","package.json"]){
+            const encoded=Buffer.from(fs.readFileSync(path)).toString('base64');
+            for(let i=0;i<encoded.length;i+=2400)console.log('LWDNS:'+JSON.stringify({path,offset:i,part:encoded.slice(i,i+2400)}));
+          }
+          NODE

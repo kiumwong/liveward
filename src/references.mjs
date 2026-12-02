@@ -102,13 +102,14 @@ const DESIGN_SIGNALS = [
   "external-css",
 ];
 export class ReferenceError extends Error {
-  constructor(message, status = 400) {
+  constructor(message, status = 400, code = "invalid_reference") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
-function fail(message, status) {
-  throw new ReferenceError(message, status);
+function fail(message, status, code) {
+  throw new ReferenceError(message, status, code);
 }
 const count = (v) => (Number.isInteger(v) && v >= 0 && v <= 100000000 ? v : null);
 const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -442,7 +443,7 @@ export function publicAddress(value) {
       (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+      (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99))) ||
       (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
       (a === 203 && b === 0 && c === 113)
     );
@@ -464,75 +465,110 @@ async function boundedText(response, max, signal) {
     text = "";
   try {
     while (true) {
-      if (signal?.aborted) fail("Website analysis timed out.", 502);
+      if (signal?.aborted) fail("Website analysis timed out. Try again or use another page.", 504, "reference_timeout");
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > max) {
         await reader.cancel();
-        fail("This page is too large for inspiration analysis.", 422);
+        fail("This page is too large for inspiration analysis. Try a smaller page.", 422, "page_too_large");
       }
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
   } catch (e) {
     if (e instanceof ReferenceError) throw e;
-    fail("Website analysis was interrupted.", 502);
+    fail("Website analysis was interrupted. Try again.", 502, "fetch_failed");
   }
 }
-export async function verifyPublicDns(
-  hostname,
-  fetcher = fetch,
-  signal = AbortSignal.timeout(8000),
-) {
-  const results = await Promise.all(
-    ["A", "AAAA"].map(async (type) => {
-      const query =
-        "https://cloudflare-dns.com/dns-query?name=" +
-        encodeURIComponent(hostname) +
-        "&type=" +
-        type;
-      const r = await fetcher(query, {
-        headers: { Accept: "application/dns-json" },
-        redirect: "error",
-        signal,
-      });
-      if (!r.ok) fail("Could not verify the website's public DNS.", 422);
-      const data = JSON.parse(await boundedText(r, 32768, signal));
-      if (data.Status !== 0 || data.TC === true)
-        fail("Could not verify the website's public DNS.", 422);
-      return Array.isArray(data.Answer) ? data.Answer : [];
-    }),
-  ).catch((e) => {
-    if (e instanceof ReferenceError) throw e;
-    fail("Could not verify the website's public DNS.", 422);
-  });
-  const answers = results.flat();
-  const addresses = answers.filter((a) => a.type === 1 || a.type === 28);
-  if (!addresses.length || addresses.length > 64 || addresses.some((a) => !publicAddress(a.data)))
-    fail("Only publicly reachable websites can be used.", 422);
-  for (const answer of answers.filter((a) => a.type === 5))
-    websiteSource("https://" + String(answer.data).replace(/\.$/, ""));
+// Fixed public resolvers, no arbitrary resolver URL, no DNSSEC opt-out.
+const DNS_PROVIDERS = [
+  {id:"cloudflare", endpoint:"https://cloudflare-dns.com/dns-query"},
+  {id:"google", endpoint:"https://dns.google/resolve"},
+];
+const DNS_FAILURE = "dns_unavailable";
+function dnsUnavailable(){
+  return new ReferenceError("Public DNS verification is temporarily unavailable. Retry or try another website.",503,DNS_FAILURE);
+}
+function unsafeDns(){
+  return new ReferenceError("This website resolves to a private or restricted network address and cannot be analyzed.",422,"unsafe_dns");
+}
+async function queryDns(provider,hostname,type,fetcher,signal){
+  try{
+    const query=provider.endpoint+"?name="+encodeURIComponent(hostname)+"&type="+type;
+    const r=await fetcher(query,{headers:{Accept:"application/dns-json"},redirect:"error",signal});
+    if(!r.ok){await r.body?.cancel();throw dnsUnavailable();}
+    const data=JSON.parse(await boundedText(r,32768,signal));
+    if(!plain(data)||!Number.isInteger(data.Status))throw dnsUnavailable();
+    const answers=data.Answer??[];
+    if(!Array.isArray(answers)||answers.length>128)throw dnsUnavailable();
+    let addresses=[];
+    for(const answer of answers){
+      if(!plain(answer)||!Number.isInteger(answer.type))throw dnsUnavailable();
+      if(answer.type===1||answer.type===28){
+        if(!publicAddress(answer.data))throw unsafeDns();
+        if((answer.type===1)!==/^\d+\.\d+\.\d+\.\d+$/.test(answer.data))throw dnsUnavailable();
+        addresses.push(answer.data);
+      }
+      if(answer.type===5){
+        try {
+          const alias=String(answer.data).replace(/\.$/,"");
+          if(!/^[a-z0-9.-]+$/i.test(alias)||isLocalService(websiteSource("https://"+alias)))throw unsafeDns();
+        }catch{throw unsafeDns();}
+      }
+    }
+    if(data.TC===true||![0,3].includes(data.Status))throw dnsUnavailable();
+    if(data.Status===3&&addresses.length)throw dnsUnavailable();
+    return {status:data.Status,addresses};
+  }catch(e){
+    if(e instanceof ReferenceError&&e.code==="unsafe_dns")throw e;
+    throw dnsUnavailable();
+  }
+}
+export async function verifyPublicDns(hostname,fetcher=fetch,signal=AbortSignal.timeout(8000),observe=()=>{}){
+  // Each attempt must validate BOTH families on the same resolver. NOERROR with
+  // no answer in one family is valid. Never fall back from an observed unsafe address.
+  for(const provider of [DNS_PROVIDERS[0],DNS_PROVIDERS[1],DNS_PROVIDERS[0]]){
+    if(signal.aborted)break;
+    observe({attempt:1,provider:provider.id});
+    const attemptSignal=AbortSignal.any([signal,AbortSignal.timeout(2200)]);
+    const pair=await Promise.allSettled(["A","AAAA"].map(type=>queryDns(provider,hostname,type,fetcher,attemptSignal)));
+    const unsafe=pair.find(r=>r.status==="rejected"&&r.reason?.code==="unsafe_dns");
+    if(unsafe)throw unsafe.reason;
+    if(pair.some(r=>r.status==="rejected"))continue;
+    const [a,aaaa]=pair.map(r=>r.value);
+    if(a.status===3&&aaaa.status===3)fail("This domain does not exist in public DNS. Check the website address.",422,"dns_not_found");
+    if(a.status!==0||aaaa.status!==0)continue; // Conflicting NXDOMAIN and NOERROR.
+    const addresses=[...a.addresses,...aaaa.addresses];
+    if(!addresses.length)fail("This domain has no public IPv4 or IPv6 address. Try another website.",422,"dns_no_address");
+    if(addresses.length>64)throw unsafeDns();
+    observe({resolved:provider.id});
+    return;
+  }
+  if(signal.aborted)fail("Website analysis timed out. Try again or use another page.",504,"reference_timeout");
+  throw dnsUnavailable();
 }
 function isLocalService(url) {
   const host = new URL(url).hostname;
   return (
     host === "liveward.liveward-studio.workers.dev" ||
     host === "cloudflare-dns.com" ||
+    host === "dns.google" ||
+    host === "one.one.one.one" ||
     host === "api.cloudflare.com"
   );
 }
-async function fetchPublicPage(start, fetcher, signal, cache, { css = false } = {}) {
+async function fetchPublicPage(start, fetcher, signal, cache, { css = false, observe = () => {} } = {}) {
   let url = websiteSource(start);
   const origin = new URL(url).origin,
     seen = new Set();
   for (let hop = 0; hop <= 3; hop++) {
     const u = new URL(url);
     if (isLocalService(url) || seen.has(url) || (css && u.origin !== origin))
-      fail("Unsafe or unsupported website redirect.", 422);
+      fail("Unsafe or unsupported website redirect.", 422, "unsafe_redirect");
     seen.add(url);
     if (!cache.has(u.hostname)) {
-      await verifyPublicDns(u.hostname, fetcher, signal);
+      await verifyPublicDns(u.hostname, fetcher, signal, observe);
       cache.add(u.hostname);
     }
     let response;
@@ -547,12 +583,13 @@ async function fetchPublicPage(start, fetcher, signal, cache, { css = false } = 
         signal,
       });
     } catch {
-      fail("Could not read this public website. Try another link.", 502);
+      if (signal.aborted) fail("Website analysis timed out. Try again.", 504, "reference_timeout");
+      fail("Could not retrieve this public website. Try again or another link.", 502, "fetch_failed");
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       await response.body?.cancel();
-      if (!location || hop === 3) fail("Too many or invalid website redirects.", 422);
+      if (!location || hop === 3) fail("Too many or invalid website redirects. Use the final address.", 422, "redirect_limit");
       try {
         url = websiteSource(new URL(location, url).href);
       } catch {
@@ -561,17 +598,26 @@ async function fetchPublicPage(start, fetcher, signal, cache, { css = false } = 
       continue;
     }
     const mime = response.headers.get("content-type") ?? "";
+    if ([401,403,429].includes(response.status)) {
+      await response.body?.cancel();
+      fail("This website restricts automated access. Try another public page.", 422, "access_blocked");
+    }
+    if (response.status === 404) {
+      await response.body?.cancel();
+      fail("This website page was not found. Check the address.", 422, "page_not_found");
+    }
     if (!response.ok || !(css ? /^text\/css(?:;|$)/i : /^text\/html(?:;|$)/i).test(mime)) {
       await response.body?.cancel();
       fail(
         "This website did not return accessible " +
           (css ? "CSS." : "HTML. Try another public page."),
         422,
+        "non_html",
       );
     }
     return { url, text: await boundedText(response, css ? 131072 : 524288, signal) };
   }
-  fail("Too many website redirects.", 422);
+  fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
 function stylesheetLinks(html, url) {
   const out = [];
@@ -590,16 +636,16 @@ function stylesheetLinks(html, url) {
   }
   return out;
 }
-export async function inspectInspirationLink(value, fetcher = fetch) {
+export async function inspectInspirationLink(value, fetcher = fetch, observe = () => {}) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
-  const page = await fetchPublicPage(source, fetcher, signal, cache);
+  const page = await fetchPublicPage(source, fetcher, signal, cache, {observe});
   const html = page.text.slice(0, MAX_SNAPSHOT);
   const styles = [];
   for (const href of stylesheetLinks(html, page.url)) {
     try {
-      const css = await fetchPublicPage(href, fetcher, signal, cache, { css: true });
+      const css = await fetchPublicPage(href, fetcher, signal, cache, { css: true, observe });
       styles.push(css.text.slice(0, 65536));
     } catch {
       /* Optional stylesheet evidence can be unavailable. */

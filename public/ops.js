@@ -108,6 +108,18 @@ function render(data) {
     value.textContent = fmt(row.count);
     $("opsDaily").append(label, bar, value);
   }
+  const rr=p.referenceReliability;
+  const outcomes=rr??[],refTotal=sum(outcomes,"requests"),refSuccess=sum(outcomes.filter(r=>r.outcome==="success"),"requests");
+  grid("opsReference",[
+    ["Reference attempts",rr?fmt(refTotal):"Not measured","Completed instrumented reference requests."],
+    ["Reference success",pct(refSuccess,refTotal),rr?fmt(refSuccess)+" successes":"Awaiting telemetry migration."],
+    ["Reference failures",rr?fmt(refTotal-refSuccess):"Not measured","All unsuccessful reference requests."],
+    ["Average analysis time",refTotal?fmt(sum(outcomes,"duration_sum")/refTotal/1000)+" s":"Not measured","Includes failures and retries."],
+    ["Fallback used",rr?fmt(sum(outcomes,"fallback_used")):"Not measured","Requests that tried Google DNS."],
+    ["Fallback resolved",rr?fmt(sum(outcomes,"fallback_resolved")):"Not measured","Requests with a successful Google DNS lookup, not necessarily successful page retrieval."],
+  ]);
+  table("opsReferenceReasons",["Outcome","Requests","Avg duration","DNS pair attempts"],outcomes.map(r=>[r.outcome,fmt(r.requests),fmt(r.avg_ms/1000)+" s",fmt(r.dns_attempts)]));
+  $("opsReferenceNote").textContent=rr?"Reference metrics begin with V0.4.1 instrumentation. No historical backfill.":"Reference telemetry migration required before metrics are available.";
   $("opsDeliveryScope").textContent =
     "Snapshot as of " +
     new Date(d.asOf).toLocaleString() +

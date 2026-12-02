@@ -118,6 +118,23 @@ export async function recordMetric(db, event) {
     return false;
   } // Missing migration or unavailable telemetry must not break operations.
 }
+const referenceCodes=["invalid_reference","dns_unavailable","dns_not_found","dns_no_address","unsafe_dns","unsafe_redirect","reference_timeout","fetch_failed","access_blocked","page_not_found","non_html","page_too_large","redirect_limit"];
+export async function recordReferenceMetric(db,event){
+  if(event.operation!=="references"||!validSession.test(event.session??""))return false;
+  const success=event.status>=200&&event.status<300;
+  const reason=success?"success":referenceCodes.includes(event.code)?event.code:"other_failure";
+  try{
+    const result=await db.prepare("INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved) VALUES(?,?,?,?,?,?)")
+      .bind(new Date().toISOString().slice(0,10),reason,Math.round(Math.min(3600000,Math.max(0,event.duration))),Math.min(12,Math.max(0,Math.trunc(event.dnsAttempts??0))),event.fallbackUsed?1:0,event.fallbackResolved?1:0).run();
+    return result?.success===true;
+  }catch{return false;}
+}
+async function readReferenceMetrics(db,day){
+  try{
+    const result=await db.prepare("SELECT outcome,COUNT(*) AS requests,AVG(duration_ms) AS avg_ms,SUM(duration_ms) AS duration_sum,SUM(dns_attempts) AS dns_attempts,SUM(fallback_used) AS fallback_used,SUM(fallback_resolved) AS fallback_resolved FROM reference_metrics WHERE day>=? GROUP BY outcome ORDER BY outcome").bind(day).all();
+    return result.results??[];
+  }catch{return null;}
+}
 export async function readOps(db, days = 7) {
   if (![7, 30].includes(days)) throw Error("Invalid period");
   const now = new Date(),
@@ -170,6 +187,7 @@ export async function readOps(db, days = 7) {
       daily: usage,
       uniqueUsers: null,
       telemetry,
+      referenceReliability:await readReferenceMetrics(db,day),
     },
     delivery: deliveryMetrics(),
     cost: {
