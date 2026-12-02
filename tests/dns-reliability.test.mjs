@@ -209,7 +209,11 @@ test("legacy Workers fetch supports manual redirects and rejects DNS resolver re
   await verifyPublicDns("design.example.com", async (url, options) => {
     assert.equal(options.redirect, "manual");
     calls++;
-    if (cf(url)) return new Response(null, { status: 302, headers: { location: "https://untrusted.example.com/" } });
+    if (cf(url))
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://untrusted.example.com/" },
+      });
     assert.ok(google(url));
     return answer(url);
   });
