@@ -270,7 +270,7 @@ async function githubJson(fetcher, path, optional = false) {
         "User-Agent": "Liveward-founder-pilot",
         "X-GitHub-Api-Version": "2022-11-28",
       },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(8000),
     });
   } catch {
@@ -515,7 +515,7 @@ async function queryDns(provider, hostname, type, fetcher, signal) {
     const query = provider.endpoint + "?name=" + encodeURIComponent(hostname) + "&type=" + type;
     const r = await fetcher(query, {
       headers: { Accept: "application/dns-json" },
-      redirect: "error",
+      redirect: "manual",
       signal,
     });
     if (!r.ok) {

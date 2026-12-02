@@ -73,7 +73,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.4.1",
+      version: "0.4.2",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
