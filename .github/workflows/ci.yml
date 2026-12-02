@@ -21,4 +21,3 @@ jobs:
       - run: npm run check
       - name: Real Workerd and Chromium integration
         run: npm run test:browser
-
