@@ -721,6 +721,6 @@ export async function inspectInspirationLink(value, fetcher = fetch, observe = (
   }
   const externalCss=styles.join("\n");
   const evidence=await inspectSnapshot(page.url,html,externalCss);
-  if(onProjection){try{const snapshot=await projectReference(html,externalCss,typeof HTMLRewriter==="function"?HTMLRewriter:null);if(snapshot)onProjection(snapshot);}catch{/* static fallback */}}
+  if(onProjection){try{const snapshot=await projectReference(html,externalCss,globalThis.HTMLRewriter);if(snapshot)onProjection(snapshot);}catch{/* static fallback */}}
   return evidence;
 }
