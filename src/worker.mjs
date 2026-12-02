@@ -1,4 +1,4 @@
-import { readOps, recordMetric, recordReferenceMetric, studioSession } from "./ops.mjs";
+import { readOps, recordMetric, recordReferenceMetric, recordQualityMetric, studioSession } from "./ops.mjs";
 import {
   inspectInspirationLink,
   validateEvidence,
@@ -305,6 +305,7 @@ async function trackedHandle(req, env, progress) {
     };
     await recordMetric(env.DB, event);
     if (operation === "references") await recordReferenceMetric(env.DB, event);
+    if(["generate","refine","publish"].includes(event.operation)&&data.quality)await recordQualityMetric(env.DB,{...event,quality:data.quality});
   } catch {
     /* Telemetry is best effort. */
   }
