@@ -203,3 +203,19 @@ test("dashboard exposes separate reference outcomes while preserving quota aggre
   assert.equal(ops.product.activeSites, 1);
   assert.equal(ops.product.referenceReliability.length, 2);
 });
+
+test("legacy Workers fetch supports manual redirects and rejects DNS resolver redirects", async () => {
+  let calls = 0;
+  await verifyPublicDns("design.example.com", async (url, options) => {
+    assert.equal(options.redirect, "manual");
+    calls++;
+    if (cf(url))
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://untrusted.example.com/" },
+      });
+    assert.ok(google(url));
+    return answer(url);
+  });
+  assert.equal(calls, 4);
+});

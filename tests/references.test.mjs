@@ -60,7 +60,7 @@ test("GitHub adapter pins commit and reads metadata without sending credentials"
   ];
   const e = await inspectRepository("https://github.com/a/b", async (url, opts) => {
     calls.push(url);
-    assert.equal(opts.redirect, "error");
+    assert.equal(opts.redirect, "manual");
     assert.equal(opts.headers.Authorization, undefined);
     return Response.json(fixtures.shift());
   });
