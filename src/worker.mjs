@@ -1,11 +1,13 @@
 import {
   hostHashForUrl,
+  readBrowserBudget,
   readOps,
   recordMetric,
   recordReferenceMetric,
   recordQualityMetric,
   studioSession,
 } from "./ops.mjs";
+import { fetchRenderedHtml, launchBrowser } from "./browser-reference.mjs";
 import {
   inspectInspirationLink,
   validateEvidence,
@@ -147,6 +149,18 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         observe(stats);
         let projection;
         let projectionStatus = "unavailable";
+        // Browser fallback provider, only when the `browser` binding is
+        // configured. The binding is optional: without it the Worker-fetch
+        // path behaves exactly as before and bot-blocked sites fail with
+        // their typed error. The provider is constructed here (not inside
+        // references.mjs) so the fetch module never imports Puppeteer and
+        // unit tests can inject a fake provider instead.
+        const browserProvider = env.BROWSER
+          ? {
+              checkBudget: () => readBrowserBudget(env.DB),
+              fetchPage: (url) => fetchRenderedHtml(url, () => launchBrowser(env.BROWSER)),
+            }
+          : null;
         const evidence = await inspectInspirationLink(
           body.url,
           fetch,
@@ -157,6 +171,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             }
             if (event.resolved === "google") stats.fallbackResolved = true;
             if (event.dnsKind) stats.dnsKind = event.dnsKind;
+            if (event.browserUsed) stats.browserUsed = true;
+            if (event.browserSeconds) stats.browserSeconds = event.browserSeconds;
+            if (event.fetchMethod) stats.fetchMethod = event.fetchMethod;
+            if (event.browserFallback) stats.browserFallback = event.browserFallback;
             observe(stats);
           },
           (snapshot) => {
@@ -166,10 +184,24 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           () => {
             projectionStatus = "unavailable";
           },
+          browserProvider,
         );
-        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
+        return json({
+          evidence,
+          projectionStatus,
+          ...(stats.fetchMethod === "browser" ? { fetchMethod: "browser" } : {}),
+          ...(projection ? { projection } : {}),
+        });
       } catch (e) {
-        if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
+        if (e instanceof ReferenceError)
+          return json(
+            {
+              error: e.message,
+              code: e.code,
+              ...(e.browserFallback ? { browserFallback: e.browserFallback } : {}),
+            },
+            e.status,
+          );
         throw e;
       }
     }

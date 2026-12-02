@@ -214,9 +214,12 @@ test("reference metric falls back to legacy columns when migration 0005 is unapp
     code: "success",
   };
   assert.equal(await recordReferenceMetric(db, event), true);
-  assert.equal(statements.length, 2);
-  assert.equal(statements[1].args[1], "success");
-  assert.equal(statements[1].args.length, 6);
+  // Three tiers now: 0005 + browser seconds, then 0005 only, then legacy.
+  // Both telemetry tiers carry host_hash, so both throw here and the
+  // legacy insert (six columns) is the one that lands.
+  assert.equal(statements.length, 3);
+  assert.equal(statements[2].args[1], "success");
+  assert.equal(statements[2].args.length, 6);
 });
 test("reference metric does not retry the legacy insert for other write failures", async () => {
   const statements = [];

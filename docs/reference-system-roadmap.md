@@ -32,9 +32,15 @@ keeps the rest deferred.
   proprietary code, brands or assets.
 - Reference records are client-held and are not authenticated attestations.
 - No bypass: blocked, login-only, non-HTML, oversized or JavaScript-dependent
-  sites fail with a typed error instead of being worked around.
+  sites fail with a typed error instead of being worked around — except for
+  the one sanctioned fallback: a 401/403/429 from the Worker fetch may be
+  retried once in a headless browser (D011), still failing with the original
+  typed error when the browser also fails or the daily budget is gone.
 - DNS preflight is not IP pinning; Worker fetch resolves independently. The
-  system must not be opened to customers without isolated egress review.
+  browser path skips the DoH preflight (D012) because its fetch runs inside
+  Cloudflare's isolated browser session, not from the Worker's network; URL
+  validation still applies on both paths. The system must not be opened to
+  customers without isolated egress review.
 
 ## (a) Fix the failure rate — in progress (this PR)
 
@@ -113,12 +119,30 @@ $0. No new bindings, resources, model calls or retries.
   (timestamp, session, stage, DNS kind) instead of identical rows.
 - `page_too_large` is unchanged: it is working as designed.
 
+### Follow-up: browser fetch for bot-blocked sites (separate draft PR)
+
+The `access_blocked` bucket this PR does not fix is addressed by a
+stacked follow-up draft PR (branch `agent/muse/browser-reference-fetch`):
+a `browser` binding plus `@cloudflare/puppeteer`, used fallback-only —
+Worker fetch first, browser only on 401/403/429 — replacing only the fetch
+step, with the rendered HTML feeding the same projection/measurement
+pipeline. Daily cap 300 browser-seconds (half the 10-minute free tier),
+planning estimate 10 s per check, hard cap 15 s per check; actual seconds
+are recorded per check (additive migration 0006, not applied) and the
+budget fails closed while 0006 is unapplied. The DoH preflight is skipped
+for the browser path only (D012); URL validation still applies. No
+screenshots, no REA adapter, no component recognition — those belong to
+the wider V0.5.2 scope in RFC #23, which this PR does not implement.
+
 ### Founder decisions pending (not blockers for this PR)
 
-1. Browser Rendering for bot-blocked sites: needs a new `browser` binding.
-   Fits the free tier (10 browser-minutes/day, roughly 60–120 checks) only
-   if audits stay short and run on publish/add, not per revision. Needs
-   founder approval plus billing verification.
+1. Browser Rendering for bot-blocked sites: implemented as a fallback-only
+   fetch replacement in a follow-up draft PR (stacked on this one): Worker
+   fetch first, browser only on 401/403/429, 300 browser-seconds/day cap
+   (half the free tier), DNS preflight skipped for the browser path only
+   (D011–D013). Still needs founder approval plus billing verification
+   (Dashboard → Account → Plan: confirm Workers Free, no payment method on
+   file) and applying migration 0006 before the fallback can run.
 2. Retry policy for 429 and transient DNS failures (extra subrequests).
 3. Applying migration 0005 to production D1.
 

@@ -1,4 +1,8 @@
 // Metrics are founder-only and contain no prompts, HTML, URLs, IPs or account identities.
+import {
+  BROWSER_DAILY_CAP_SECONDS,
+  BROWSER_ESTIMATED_SECONDS_PER_CHECK,
+} from "./browser-reference.mjs";
 const deliverySnapshot = {
   asOf: "2026-12-01T20:57:09Z",
   scope: "Six Cloudflare production builds returned since Nov 30 UTC; GitHub merge timestamps.",
@@ -158,6 +162,34 @@ export async function hostHashForUrl(value) {
     return null;
   }
 }
+// Daily Browser Rendering budget, derived from the recorded actual seconds
+// in reference_metrics (migration 0006 adds the browser_seconds column).
+// Fails closed: when the column is missing (migration unapplied) or the
+// database is unavailable, the budget is unknown and no browser fetch may
+// run, so the free tier can never be exceeded by code that cannot see its
+// own spend. Callers distinguish "budget-exhausted" (spend known, cap
+// reached) from "budget-unknown" (spend unknowable) for the Studio note.
+export async function readBrowserBudget(db) {
+  const day = new Date().toISOString().slice(0, 10);
+  try {
+    const row = await db
+      .prepare("SELECT COALESCE(SUM(browser_seconds),0) AS used FROM reference_metrics WHERE day=?")
+      .bind(day)
+      .first();
+    const used = Math.max(0, Math.trunc(Number(row?.used) || 0));
+    const remaining = Math.max(0, BROWSER_DAILY_CAP_SECONDS - used);
+    if (remaining < BROWSER_ESTIMATED_SECONDS_PER_CHECK)
+      return {
+        usedSeconds: used,
+        remainingSeconds: remaining,
+        available: false,
+        reason: "budget-exhausted",
+      };
+    return { usedSeconds: used, remainingSeconds: remaining, available: true, reason: null };
+  } catch {
+    return { usedSeconds: null, remainingSeconds: 0, available: false, reason: "budget-unknown" };
+  }
+}
 export async function recordReferenceMetric(db, event) {
   if (event.operation !== "references" || !validSession.test(event.session ?? "")) return false;
   const success = event.status >= 200 && event.status < 300;
@@ -186,12 +218,34 @@ export async function recordReferenceMetric(db, event) {
     ["dns_transport", "dns_bad_status", "dns_mixed_nxdomain"].includes(event.dnsKind)
       ? event.dnsKind
       : null;
-  try {
-    const result = await db
-      .prepare(
-        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,host_hash,created_at,session_id,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-      )
-      .bind(
+  // Actual browser seconds spent on this reference (migration 0006 column).
+  // Only browser-fetched references set it; the Worker path leaves it null
+  // so the daily budget sum counts browser time only.
+  const browserSeconds =
+    typeof event.browserSeconds === "number" &&
+    Number.isFinite(event.browserSeconds) &&
+    event.browserSeconds >= 0 &&
+    event.browserSeconds <= 3600
+      ? Math.ceil(event.browserSeconds)
+      : null;
+  // A successful browser-fetched reference is its own stage, so the ops
+  // dashboard can tell browser recoveries apart from Worker-fetch success.
+  const stage =
+    success && event.browserUsed === true
+      ? "browser"
+      : typeof event.stage === "string" && event.stage
+        ? event.stage.slice(0, 32)
+        : referenceStage(reason, success);
+  // Three-tier insert, stepping down only on a missing-column error:
+  // 0005 columns + browser_seconds (0006), then 0005 columns, then the
+  // original six columns. Each migration is independently approvable, so a
+  // Worker running with 0005 applied but 0006 unapplied still records the
+  // 0005 telemetry instead of dropping to the legacy row, and a Worker with
+  // neither applied still records the core outcome.
+  const inserts = [
+    {
+      sql: "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,host_hash,created_at,session_id,stage,dns_kind,browser_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      args: [
         day,
         reason,
         duration,
@@ -201,29 +255,48 @@ export async function recordReferenceMetric(db, event) {
         hostHash,
         new Date().toISOString(),
         event.session,
-        typeof event.stage === "string" && event.stage
-          ? event.stage.slice(0, 32)
-          : referenceStage(reason, success),
+        stage,
         dnsKind,
-      )
-      .run();
-    return result?.success === true;
-  } catch (e) {
-    // Fall back only when the 0005 columns are missing; any other failure
-    // must not risk a second write for the same reference operation.
-    if (!/no (?:such )?column/i.test(String(e?.message ?? e))) return false;
+        browserSeconds,
+      ],
+    },
+    {
+      sql: "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,host_hash,created_at,session_id,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      args: [
+        day,
+        reason,
+        duration,
+        dnsAttempts,
+        fallbackUsed,
+        fallbackResolved,
+        hostHash,
+        new Date().toISOString(),
+        event.session,
+        stage,
+        dnsKind,
+      ],
+    },
+    {
+      sql: "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved) VALUES(?,?,?,?,?,?)",
+      args: [day, reason, duration, dnsAttempts, fallbackUsed, fallbackResolved],
+    },
+  ];
+  for (const [index, insert] of inserts.entries()) {
+    try {
+      const result = await db
+        .prepare(insert.sql)
+        .bind(...insert.args)
+        .run();
+      return result?.success === true;
+    } catch (e) {
+      // Step down only when columns are missing; any other failure must
+      // not risk a second write for the same reference operation. The last
+      // tier has no new columns, so any failure there ends the attempt.
+      if (index === inserts.length - 1 || !/no (?:such )?column/i.test(String(e?.message ?? e)))
+        return false;
+    }
   }
-  try {
-    const result = await db
-      .prepare(
-        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved) VALUES(?,?,?,?,?,?)",
-      )
-      .bind(day, reason, duration, dnsAttempts, fallbackUsed, fallbackResolved)
-      .run();
-    return result?.success === true;
-  } catch {
-    return false;
-  }
+  return false;
 }
 async function readReferenceMetrics(db, day) {
   try {

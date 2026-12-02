@@ -10,6 +10,9 @@
   "ai": {
     "binding": "AI",
   },
+  "browser": {
+    "binding": "BROWSER",
+  },
   "vars": {
     "AI_MODEL": "@cf/qwen/qwen2.5-coder-32b-instruct",
   },

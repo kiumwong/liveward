@@ -34,4 +34,4 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 
 ## Reference system roadmap
 
-See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, either-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry), per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals and optional screenshots.
+See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, either-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry), browser-fetch fallback for bot-blocked sites (Worker fetch first, browser only on 401/403/429, 300 browser-seconds/day cap), per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals and optional screenshots.

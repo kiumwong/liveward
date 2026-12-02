@@ -774,11 +774,55 @@ export async function inspectInspirationLink(
   observe = () => {},
   onProjection,
   onProjectionError,
+  browserProvider = null,
 ) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
-  const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  // Fallback-only browser path (see src/browser-reference.mjs): the Worker
+  // fetch runs first. Only a bot-block (401/403) or rate-limit (429) failure
+  // reaches the browser, and only when the daily budget allows. The browser
+  // replaces only the fetch step: its rendered HTML flows through the same
+  // stylesheet, snapshot and projection continuation below, and the DNS
+  // preflight is skipped for it (D012) because the fetch happens inside
+  // Cloudflare's isolated browser session, not from the Worker's network.
+  // Any other failure, an exhausted or unknown budget, or a browser failure
+  // rethrows the original Worker-fetch error, annotated with
+  // `browserFallback` so the Studio can say why no browser retry happened.
+  let page;
+  let browserSeconds = 0;
+  try {
+    page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  } catch (e) {
+    if (
+      !(e instanceof ReferenceError) ||
+      !["access_blocked", "rate_limited"].includes(e.code) ||
+      !browserProvider
+    )
+      throw e;
+    let budget;
+    try {
+      budget = await browserProvider.checkBudget();
+    } catch {
+      budget = { available: false, reason: "budget-unknown" };
+    }
+    if (!budget?.available) {
+      e.browserFallback =
+        budget?.reason === "budget-exhausted" ? "budget-exhausted" : "budget-unknown";
+      observe({ browserFallback: e.browserFallback });
+      throw e;
+    }
+    try {
+      const rendered = await browserProvider.fetchPage(source);
+      page = { url: rendered.finalUrl ?? source, text: rendered.html };
+      browserSeconds = rendered.browserSeconds ?? 0;
+      observe({ browserUsed: true, browserSeconds, fetchMethod: "browser" });
+    } catch {
+      e.browserFallback = "browser-failed";
+      observe({ browserFallback: "browser-failed" });
+      throw e;
+    }
+  }
   const html = page.text.slice(0, MAX_SNAPSHOT);
   const styles = [];
   for (const href of stylesheetLinks(html, page.url)) {

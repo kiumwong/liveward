@@ -411,7 +411,8 @@ function renderReferences() {
         ? " · Browser layout measured"
         : e.projectionStatus === "signals-only"
           ? " · Source signals only — browser layout not measured"
-          : " · Source signals ready");
+          : " · Source signals ready") +
+      (e.fetchMethod === "browser" ? " · Analyzed in browser" : "");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -495,23 +496,37 @@ async function addInspiration() {
     } else if (data.projectionStatus === "unavailable") {
       data.evidence.projectionStatus = "signals-only";
     }
+    if (data.fetchMethod === "browser") data.evidence.fetchMethod = "browser";
     references = [...references, data.evidence];
     failedReferences = failedReferences.filter((f) => f.source !== data.evidence.source);
     $("referenceUrl").value = "";
     // Confirmation applies to the inspiration websites selected in this session.
     renderReferences();
     referenceStatus(
-      references.length === 3
+      (references.length === 3
         ? "All three websites added."
-        : "Website added. Enter another link to add more inspiration.",
+        : "Website added. Enter another link to add more inspiration.") +
+        (data.fetchMethod === "browser"
+          ? " Analyzed in a browser after the site blocked automated access."
+          : ""),
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
     // status line, so generation later states how many sites were used.
+    // When a browser retry was considered, say why it did not happen (or
+    // that it also failed) so an exhausted budget is visible, not silent.
+    const fallbackNote =
+      e.details?.browserFallback === "budget-exhausted"
+        ? " The daily browser budget is used up — try again tomorrow or try another page."
+        : e.details?.browserFallback === "budget-unknown"
+          ? " Browser fallback is not available yet — the site still blocks automated access."
+          : e.details?.browserFallback === "browser-failed"
+            ? " A browser retry also failed for this site."
+            : "";
     if (!failedReferences.some((f) => f.source === url))
       failedReferences = [...failedReferences, { source: url, message: e.message }];
     renderReferences();
-    referenceStatus(e.message + " Previously added websites are unchanged.");
+    referenceStatus(e.message + fallbackNote + " Previously added websites are unchanged.");
   } finally {
     setBusy(false);
     if (references.length < 3) $("referenceUrl").focus();
