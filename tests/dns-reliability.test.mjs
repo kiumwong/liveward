@@ -30,30 +30,35 @@ test("Cloudflare transient failure falls back to Google and analyzes site", asyn
   assert.equal(result.kind, "website");
   assert.deepEqual(events, [
     { attempt: 1, provider: "cloudflare" },
-    { attempt: 1, provider: "google" },
+    { attempt: 2, provider: "google" },
     { resolved: "google" },
   ]);
   assert.equal(calls.filter(google).length, 2);
 });
-test("both valid families are required but empty A or AAAA is allowed", async () => {
+test("one resolving family is enough; the other may be empty, NXDOMAIN or failing", async () => {
   for (const [a, aaaa] of [
     [["93.184.216.34"], []],
     [[], ["2606:4700:4700::1111"]],
   ])
     await verifyPublicDns("design.example.com", (url) => answer(url, a, aaaa));
+  // A resolves while AAAA fails outright: the site is analyzed, not rejected.
   let page = false;
-  await assert.rejects(
-    inspectInspirationLink("https://design.example.com", async (url) => {
-      if (cf(url) || google(url))
-        return new URL(url).searchParams.get("type") === "AAAA"
-          ? new Response("", { status: 503 })
-          : answer(url);
-      page = true;
-      return html();
-    }),
-    (e) => e.code === "dns_unavailable",
+  const result = await inspectInspirationLink("https://design.example.com", async (url) => {
+    if (cf(url) || google(url))
+      return new URL(url).searchParams.get("type") === "AAAA"
+        ? new Response("", { status: 503 })
+        : answer(url);
+    page = true;
+    return html();
+  });
+  assert.equal(result.kind, "website");
+  assert.equal(page, true);
+  // A NXDOMAIN while AAAA resolves is the same single-stack case in reverse.
+  await verifyPublicDns("design.example.com", (url) =>
+    new URL(url).searchParams.get("type") === "A"
+      ? Response.json({ Status: 3 })
+      : answer(url, [], ["2606:4700:4700::1111"]),
   );
-  assert.equal(page, false);
 });
 test("observed private address prevents fallback even when other family fails", async () => {
   let fallback = false;
@@ -137,16 +142,17 @@ test("redirect destination is revalidated using fallback and unsafe redirect can
   );
   assert.ok(!calls.includes("https://other.example.com/"));
 });
-test("reference errors distinguish blocked pages and missing pages", async () => {
+test("reference errors distinguish blocked pages, rate limits and missing pages", async () => {
   for (const [status, code] of [
     [403, "access_blocked"],
+    [429, "rate_limited"],
     [404, "page_not_found"],
   ])
     await assert.rejects(
       inspectInspirationLink("https://design.example.com", async (url) =>
         cf(url) ? answer(url) : new Response("", { status }),
       ),
-      (e) => e.code === code,
+      (e) => e.code === code && (code !== "rate_limited" || e.status === 429),
     );
 });
 test("reference metric stores only allowlisted outcomes and numeric counts", async () => {
@@ -172,11 +178,68 @@ test("reference metric stores only allowlisted outcomes and numeric counts", asy
     url: "https://private.example.com",
   };
   assert.equal(await recordReferenceMetric(db, event), true);
-  assert.deepEqual(bound.slice(1), ["unsafe_dns", 1500, 2, 1, 0]);
-  assert.doesNotMatch(JSON.stringify(bound), /private\.example|12345678/);
+  // Extended 0005 columns: day, outcome, duration, attempts and fallback
+  // flags first, then host hash (none supplied), ISO timestamp, session,
+  // stage and DNS kind. The session is stored by design; the URL never is.
+  assert.deepEqual(bound.slice(1, 6), ["unsafe_dns", 1500, 2, 1, 0]);
+  assert.equal(bound[6], null);
+  assert.match(bound[7], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  assert.equal(bound[8], event.session);
+  assert.equal(bound[9], "dns");
+  assert.equal(bound[10], null);
+  assert.doesNotMatch(JSON.stringify(bound), /private\.example/);
   await recordReferenceMetric(db, { ...event, code: "raw private hostname" });
   assert.equal(bound[1], "other_failure");
   assert.equal(await recordReferenceMetric({}, event), false);
+});
+test("reference metric falls back to legacy columns when migration 0005 is unapplied", async () => {
+  const statements = [];
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          statements.push({ sql, args });
+          if (sql.includes("host_hash"))
+            throw Error("table reference_metrics has no column named host_hash");
+          return { run: async () => ({ success: true }) };
+        },
+      };
+    },
+  };
+  const event = {
+    operation: "references",
+    session: "12345678-1234-4123-8123-123456789abc",
+    status: 200,
+    duration: 100,
+    code: "success",
+  };
+  assert.equal(await recordReferenceMetric(db, event), true);
+  assert.equal(statements.length, 2);
+  assert.equal(statements[1].args[1], "success");
+  assert.equal(statements[1].args.length, 6);
+});
+test("reference metric does not retry the legacy insert for other write failures", async () => {
+  const statements = [];
+  const db = {
+    prepare() {
+      return {
+        bind(...args) {
+          statements.push(args);
+          throw Error("D1 is unavailable");
+        },
+      };
+    },
+  };
+  assert.equal(
+    await recordReferenceMetric(db, {
+      operation: "references",
+      session: "12345678-1234-4123-8123-123456789abc",
+      status: 200,
+      duration: 100,
+    }),
+    false,
+  );
+  assert.equal(statements.length, 1);
 });
 test("dashboard exposes separate reference outcomes while preserving quota aggregates", async () => {
   const db = {

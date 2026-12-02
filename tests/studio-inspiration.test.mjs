@@ -58,8 +58,14 @@ function studio() {
       requests.push({ url, body });
       if (body.url?.includes("blocked"))
         return Response.json({ error: "Website unavailable" }, { status: 422 });
-      if (url === "/api/references")
+      if (url === "/api/references") {
+        if (body.url?.includes("noprojection"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url },
+            projectionStatus: "unavailable",
+          });
         return Response.json({ evidence: { kind: "website", source: body.url } });
+      }
       return Response.json({ html: "<!doctype html><html><body>OK</body></html>", model: "mock" });
     },
     setInterval: () => 1,
@@ -102,6 +108,39 @@ test("Studio adds three inspirations with one permission confirmation", async ()
   s.get("clearReferences").onclick();
   assert.equal(s.get("referenceCount").textContent, "0 of 3 websites added");
   assert.equal(s.get("referenceConsent").checked, false);
+});
+test("Studio keeps a failed inspiration visible and states the shortfall on generate", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://first.example.com");
+  await s.add("https://blocked.example.com");
+  const listed = () =>
+    s
+      .get("referenceList")
+      .children.map((c) => c.textContent)
+      .join(" ");
+  assert.match(listed(), /Could not add https:\/\/blocked\.example\.com: Website unavailable/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+  await s.get("generate").onclick();
+  assert.match(
+    s.get("status").textContent,
+    /Generated with 1 of 2 inspiration website\(s\) — https:\/\/blocked\.example\.com could not be analyzed: Website unavailable/,
+  );
+  const dismiss = s.get("referenceList").children.find((c) => c.textContent === "Dismiss");
+  dismiss.onclick();
+  assert.doesNotMatch(listed(), /Could not add/);
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+});
+test("Studio marks a reference whose projection was unavailable as signals only", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://noprojection.example.com");
+  const listed = s
+    .get("referenceList")
+    .children.map((c) => c.textContent)
+    .join(" ");
+  assert.match(listed, /Source signals only — browser layout not measured/);
+  assert.doesNotMatch(listed, /Browser layout measured/);
 });
 test("Studio shows local feedback for consent, duplicate and failed second site", async () => {
   const s = studio();

@@ -128,11 +128,36 @@ const referenceCodes = [
   "reference_timeout",
   "fetch_failed",
   "access_blocked",
+  "rate_limited",
   "page_not_found",
   "non_html",
   "page_too_large",
   "redirect_limit",
 ];
+// Which stage of reference analysis an outcome belongs to. Used for the
+// additive 0005 telemetry columns; derived from the outcome code so older
+// callers that do not set a stage still record one.
+export function referenceStage(code, success) {
+  if (success) return "success";
+  if (["dns_unavailable", "dns_not_found", "dns_no_address", "unsafe_dns"].includes(code))
+    return "dns";
+  if (code === "invalid_reference") return "validation";
+  if (code === "page_too_large") return "analysis";
+  return "fetch";
+}
+// SHA-256 of a hostname only, never the URL. Hostnames are founder-typed
+// public site names; the hash lets repeated failures for one site be grouped
+// in private telemetry without storing the hostname itself.
+export async function hostHashForUrl(value) {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    if (!hostname) return null;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hostname));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
 export async function recordReferenceMetric(db, event) {
   if (event.operation !== "references" || !validSession.test(event.session ?? "")) return false;
   const success = event.status >= 200 && event.status < 300;
@@ -141,19 +166,59 @@ export async function recordReferenceMetric(db, event) {
     : referenceCodes.includes(event.code)
       ? event.code
       : "other_failure";
+  const day = new Date().toISOString().slice(0, 10);
+  const duration = Math.round(Math.min(3600000, Math.max(0, event.duration)));
+  const dnsAttempts = Math.min(12, Math.max(0, Math.trunc(event.dnsAttempts ?? 0)));
+  const fallbackUsed = event.fallbackUsed ? 1 : 0;
+  const fallbackResolved = event.fallbackResolved ? 1 : 0;
+  // Additive 0005 telemetry (host hash, timestamp, session, stage, DNS kind).
+  // The extended columns exist only after migration 0005 is applied, which
+  // needs founder approval and is never automatic. Try the extended insert
+  // first; if the table has no such columns the statement fails and the
+  // legacy insert still records the core outcome, so unapplied migrations
+  // never lose telemetry or break analysis.
+  const hostHash =
+    typeof event.hostHash === "string" && /^[a-f0-9]{64}$/.test(event.hostHash)
+      ? event.hostHash
+      : null;
+  const dnsKind =
+    typeof event.dnsKind === "string" &&
+    ["dns_transport", "dns_bad_status", "dns_mixed_nxdomain"].includes(event.dnsKind)
+      ? event.dnsKind
+      : null;
+  try {
+    const result = await db
+      .prepare(
+        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,host_hash,created_at,session_id,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        day,
+        reason,
+        duration,
+        dnsAttempts,
+        fallbackUsed,
+        fallbackResolved,
+        hostHash,
+        new Date().toISOString(),
+        event.session,
+        typeof event.stage === "string" && event.stage
+          ? event.stage.slice(0, 32)
+          : referenceStage(reason, success),
+        dnsKind,
+      )
+      .run();
+    return result?.success === true;
+  } catch (e) {
+    // Fall back only when the 0005 columns are missing; any other failure
+    // must not risk a second write for the same reference operation.
+    if (!/no (?:such )?column/i.test(String(e?.message ?? e))) return false;
+  }
   try {
     const result = await db
       .prepare(
         "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved) VALUES(?,?,?,?,?,?)",
       )
-      .bind(
-        new Date().toISOString().slice(0, 10),
-        reason,
-        Math.round(Math.min(3600000, Math.max(0, event.duration))),
-        Math.min(12, Math.max(0, Math.trunc(event.dnsAttempts ?? 0))),
-        event.fallbackUsed ? 1 : 0,
-        event.fallbackResolved ? 1 : 0,
-      )
+      .bind(day, reason, duration, dnsAttempts, fallbackUsed, fallbackResolved)
       .run();
     return result?.success === true;
   } catch {

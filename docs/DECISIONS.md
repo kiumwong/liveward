@@ -7,6 +7,9 @@
 - D005: GitHub PRs and credential-free CI; production main only; preview builds disabled pending isolated resources.
 - D006: Native Workers Static Assets on subsequent Wrangler deployment replaces initial embedded asset upload; validate this migration before enabling continuous deployment.
 - D007: Existing D1 schema already applied manually; migration uses CREATE IF NOT EXISTS. Never reset production. Review future migrations separately.
+- D008: Reference DNS succeeds when either the A or the AAAA family resolves with public addresses; a NOERROR answer in one family is not vetoed by NXDOMAIN or failure in the other. DNS failures are distinguished as transport, bad resolver status or mixed NXDOMAIN, all still reported outwardly as 503 `dns_unavailable`. An unparseable CNAME alias is a retryable DNS failure; only genuinely local/private aliases are `unsafe_dns`.
+- D009: HTTP 429 from a reference site is a transient `rate_limited` error (HTTP 429, retry later), separate from the permanent 422 `access_blocked` for 401/403. No automatic retry loop; retry policy is a founder decision. Browser Rendering as the robust fix for bot-blocked sites needs a new `browser` binding plus founder approval and billing verification.
+- D010: Additive migration 0005 adds hostname SHA-256, timestamp, session, stage and DNS-kind columns to `reference_metrics`; the Worker writes them only when the columns exist and otherwise falls back to the original columns. Migration 0005 is not applied to production in this change; applying it needs founder approval.
 - Open: billing read access, model eligibility/quality, browser acceptance, commercial terms, domain and trademark clearance.
 
 ## V0.2 quality sprint

@@ -1,4 +1,5 @@
 import {
+  hostHashForUrl,
   readOps,
   recordMetric,
   recordReferenceMetric,
@@ -137,9 +138,15 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           );
         if (Object.keys(body).some((key) => !["url", "authorized"].includes(key)))
           return json({ error: "Only website inspiration links are accepted." }, 400);
-        const stats = { dnsAttempts: 0, fallbackUsed: false, fallbackResolved: false };
+        const stats = {
+          dnsAttempts: 0,
+          fallbackUsed: false,
+          fallbackResolved: false,
+          hostHash: await hostHashForUrl(body.url),
+        };
         observe(stats);
         let projection;
+        let projectionStatus = "unavailable";
         const evidence = await inspectInspirationLink(
           body.url,
           fetch,
@@ -149,13 +156,18 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
               if (event.provider === "google") stats.fallbackUsed = true;
             }
             if (event.resolved === "google") stats.fallbackResolved = true;
+            if (event.dnsKind) stats.dnsKind = event.dnsKind;
             observe(stats);
           },
           (snapshot) => {
             projection = snapshot;
+            projectionStatus = "measured";
+          },
+          () => {
+            projectionStatus = "unavailable";
           },
         );
-        return json({ evidence, ...(projection ? { projection } : {}) });
+        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -327,8 +339,16 @@ async function trackedHandle(req, env, progress) {
     };
     await recordMetric(env.DB, event);
     if (operation === "references") await recordReferenceMetric(env.DB, event);
-    if (["generate", "refine", "publish"].includes(event.operation) && data.quality)
-      await recordQualityMetric(env.DB, { ...event, quality: data.quality });
+    // Every generate/refine attempt gets a quality row, including failures:
+    // a failed attempt has no repair report, so record zeroed counts. Before
+    // this, failed attempts left no row at all, which made missing rows
+    // indistinguishable from missing telemetry. Publish keeps its existing
+    // rule (a row only when a repair report exists).
+    if (
+      ["generate", "refine"].includes(event.operation) ||
+      (event.operation === "publish" && data.quality)
+    )
+      await recordQualityMetric(env.DB, { ...event, quality: data.quality ?? {} });
   } catch {
     /* Telemetry is best effort. */
   }

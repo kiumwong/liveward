@@ -451,8 +451,20 @@ export function publicAddress(value) {
       (a === 203 && b === 0 && c === 113)
     );
   }
-  // Conservative global unicast subset; reject mapped, local, transition and special ranges.
-  if (!/^[23][a-f0-9]{3}:/i.test(value) || /^(?:2001|2002|3fff):/i.test(value)) return false;
+  // Global unicast only (2000::/3). Within it, reject only the IANA
+  // special-purpose ranges (RFC 9637, RFC 3849): documentation 2001:db8::/32
+  // and 3fff::/20, Teredo 2001::/32, benchmarking 2001:2::/48 and ORCHID
+  // 2001:10::/28, plus 6to4 2002::/16. Real provider space such as
+  // 2001:4860::/32 (Google) must resolve; previously every 2001::/16
+  // address was rejected. Mapped, local and transition ranges never reach
+  // this branch: they fall outside 2000::/3.
+  if (!/^[23][a-f0-9]{3}:/i.test(value)) return false;
+  if (
+    /^(?:2001:(?:0?db8:|(?::|0+:)|0*2:(?::|0+:)|0*1[0-9a-f]:)|2002:|3fff:(?::|0*[0-9a-f]{1,3}:))/i.test(
+      value,
+    )
+  )
+    return false;
   try {
     new URL("https://[" + value + "]/");
     return true;
@@ -499,12 +511,22 @@ const DNS_PROVIDERS = [
   { id: "google", endpoint: "https://dns.google/resolve" },
 ];
 const DNS_FAILURE = "dns_unavailable";
-function dnsUnavailable() {
-  return new ReferenceError(
+// Distinct DNS failure kinds. All are reported outwardly as 503
+// `dns_unavailable`, but the kind is recorded in metrics (and on the thrown
+// error) so a burst of failures can be diagnosed instead of collapsing six
+// different causes into one code. Never log hostnames or URLs.
+const DNS_KINDS = ["dns_transport", "dns_bad_status", "dns_mixed_nxdomain"];
+function dnsFailure(kind) {
+  const error = new ReferenceError(
     "Public DNS verification is temporarily unavailable. Retry or try another website.",
     503,
     DNS_FAILURE,
   );
+  error.kind = kind;
+  return error;
+}
+function dnsUnavailable() {
+  return dnsFailure("dns_transport");
 }
 function unsafeDns() {
   return new ReferenceError(
@@ -523,36 +545,48 @@ async function queryDns(provider, hostname, type, fetcher, signal) {
     });
     if (!r.ok) {
       await r.body?.cancel();
-      throw dnsUnavailable();
+      throw dnsFailure("dns_transport");
     }
     const data = JSON.parse(await boundedText(r, 32768, signal));
-    if (!plain(data) || !Number.isInteger(data.Status)) throw dnsUnavailable();
+    if (!plain(data) || !Number.isInteger(data.Status)) throw dnsFailure("dns_transport");
     const answers = data.Answer ?? [];
-    if (!Array.isArray(answers) || answers.length > 128) throw dnsUnavailable();
+    if (!Array.isArray(answers) || answers.length > 128) throw dnsFailure("dns_transport");
     let addresses = [];
     for (const answer of answers) {
-      if (!plain(answer) || !Number.isInteger(answer.type)) throw dnsUnavailable();
+      if (!plain(answer) || !Number.isInteger(answer.type)) throw dnsFailure("dns_transport");
       if (answer.type === 1 || answer.type === 28) {
         if (!publicAddress(answer.data)) throw unsafeDns();
         if ((answer.type === 1) !== /^\d+\.\d+\.\d+\.\d+$/.test(answer.data))
-          throw dnsUnavailable();
+          throw dnsFailure("dns_transport");
         addresses.push(answer.data);
       }
       if (answer.type === 5) {
-        try {
-          const alias = String(answer.data).replace(/\.$/, "");
-          if (!/^[a-z0-9.-]+$/i.test(alias) || isLocalService(websiteSource("https://" + alias)))
-            throw unsafeDns();
-        } catch {
+        // A CNAME alias that is itself a restricted or local name is unsafe.
+        // An alias that merely cannot be parsed is a malformed answer, not
+        // evidence of a private destination: report it as a retryable DNS
+        // failure instead of a permanent "private or restricted" verdict.
+        const alias = String(answer.data).replace(/\.$/, "");
+        if (!/^[a-z0-9.-]+$/i.test(alias)) throw dnsFailure("dns_transport");
+        if (
+          /^[\d.]+$/.test(alias) ||
+          /\.(local|internal|localhost|test|invalid|onion|home|lan|arpa)$/i.test(alias) ||
+          !alias.includes(".")
+        )
           throw unsafeDns();
+        try {
+          if (isLocalService(websiteSource("https://" + alias))) throw unsafeDns();
+        } catch (e) {
+          if (e instanceof ReferenceError && e.code === "unsafe_dns") throw e;
+          throw dnsFailure("dns_transport");
         }
       }
     }
-    if (data.TC === true || ![0, 3].includes(data.Status)) throw dnsUnavailable();
-    if (data.Status === 3 && addresses.length) throw dnsUnavailable();
+    if (data.TC === true || ![0, 3].includes(data.Status)) throw dnsFailure("dns_bad_status");
+    if (data.Status === 3 && addresses.length) throw dnsFailure("dns_bad_status");
     return { status: data.Status, addresses };
   } catch (e) {
     if (e instanceof ReferenceError && e.code === "unsafe_dns") throw e;
+    if (e instanceof ReferenceError && e.code === DNS_FAILURE) throw e;
     throw dnsUnavailable();
   }
 }
@@ -562,40 +596,59 @@ export async function verifyPublicDns(
   signal = AbortSignal.timeout(8000),
   observe = () => {},
 ) {
-  // Each attempt must validate BOTH families on the same resolver. NOERROR with
-  // no answer in one family is valid. Never fall back from an observed unsafe address.
-  for (const provider of [DNS_PROVIDERS[0], DNS_PROVIDERS[1], DNS_PROVIDERS[0]]) {
+  // Either family resolving to public addresses is sufficient. A NOERROR
+  // answer in one family must not be vetoed by an NXDOMAIN or a failure in
+  // the other: single-stack hosts (IPv4-only or IPv6-only) are common, and
+  // the V0.4.1 requirement was that NOERROR with no records in one family
+  // is accepted when the other has public records. Never fall back from an
+  // observed unsafe address. The last observed DNS failure kind is reported
+  // via observe() and on the thrown error so telemetry can distinguish
+  // transport failures, bad resolver statuses and mixed NXDOMAIN.
+  const providers = [DNS_PROVIDERS[0], DNS_PROVIDERS[1], DNS_PROVIDERS[0]];
+  let lastKind = null;
+  for (let attempt = 1; attempt <= providers.length; attempt++) {
+    const provider = providers[attempt - 1];
     if (signal.aborted) break;
-    observe({ attempt: 1, provider: provider.id });
+    observe({ attempt, provider: provider.id });
     const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(2200)]);
     const pair = await Promise.allSettled(
       ["A", "AAAA"].map((type) => queryDns(provider, hostname, type, fetcher, attemptSignal)),
     );
     const unsafe = pair.find((r) => r.status === "rejected" && r.reason?.code === "unsafe_dns");
     if (unsafe) throw unsafe.reason;
-    if (pair.some((r) => r.status === "rejected")) continue;
-    const [a, aaaa] = pair.map((r) => r.value);
-    if (a.status === 3 && aaaa.status === 3)
+    for (const r of pair)
+      if (r.status === "rejected" && DNS_KINDS.includes(r.reason?.kind)) lastKind = r.reason.kind;
+    const fulfilled = pair.filter((r) => r.status === "fulfilled").map((r) => r.value);
+    const resolved = fulfilled.filter((v) => v.status === 0 && v.addresses.length > 0);
+    if (resolved.length) {
+      const addresses = resolved.flatMap((v) => v.addresses);
+      if (addresses.length > 64) throw unsafeDns();
+      observe({ resolved: provider.id });
+      return;
+    }
+    if (fulfilled.length === 2 && fulfilled.every((v) => v.status === 3))
       fail(
         "This domain does not exist in public DNS. Check the website address.",
         422,
         "dns_not_found",
       );
-    if (a.status !== 0 || aaaa.status !== 0) continue; // Conflicting NXDOMAIN and NOERROR.
-    const addresses = [...a.addresses, ...aaaa.addresses];
-    if (!addresses.length)
+    if (fulfilled.length === 2 && fulfilled.every((v) => v.status === 0))
       fail(
         "This domain has no public IPv4 or IPv6 address. Try another website.",
         422,
         "dns_no_address",
       );
-    if (addresses.length > 64) throw unsafeDns();
-    observe({ resolved: provider.id });
-    return;
+    if (fulfilled.some((v) => v.status === 3) && fulfilled.some((v) => v.status === 0))
+      lastKind = "dns_mixed_nxdomain";
   }
   if (signal.aborted)
     fail("Website analysis timed out. Try again or use another page.", 504, "reference_timeout");
-  throw dnsUnavailable();
+  const error = dnsUnavailable();
+  if (lastKind) {
+    error.kind = lastKind;
+    observe({ dnsKind: lastKind });
+  }
+  throw error;
 }
 function isLocalService(url) {
   const host = new URL(url).hostname;
@@ -662,7 +715,18 @@ async function fetchPublicPage(
       continue;
     }
     const mime = response.headers.get("content-type") ?? "";
-    if ([401, 403, 429].includes(response.status)) {
+    if (response.status === 429) {
+      // A rate limit is transient, not a permanent access block: report it
+      // separately so the Studio can tell the user to retry later. No
+      // automatic retry is attempted; retry policy is a founder decision.
+      await response.body?.cancel();
+      fail(
+        "This website is rate-limiting automated access right now. Try again later or try another public page.",
+        429,
+        "rate_limited",
+      );
+    }
+    if ([401, 403].includes(response.status)) {
       await response.body?.cancel();
       fail(
         "This website restricts automated access. Try another public page.",
@@ -709,6 +773,7 @@ export async function inspectInspirationLink(
   fetcher = fetch,
   observe = () => {},
   onProjection,
+  onProjectionError,
 ) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
@@ -730,8 +795,12 @@ export async function inspectInspirationLink(
     try {
       const snapshot = await projectReference(html, externalCss, globalThis.HTMLRewriter);
       if (snapshot) onProjection(snapshot);
+      // A missing projection is not an analysis failure, but it must not be
+      // silent either: report it so the Studio can say the reference uses
+      // source signals only instead of implying a measured layout.
+      else if (onProjectionError) onProjectionError("projection-unavailable");
     } catch {
-      /* static fallback */
+      if (onProjectionError) onProjectionError("projection-unavailable");
     }
   }
   return evidence;

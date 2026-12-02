@@ -6,6 +6,10 @@ const SAMPLE =
 let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
+// Websites that could not be analyzed. They stay visible in the reference
+// list (with the failure reason) until dismissed or added successfully, so a
+// failed add is not lost after the transient status line changes.
+let failedReferences = [];
 const studioSession = crypto.randomUUID();
 function render(report = null) {
   const repaired = repairDocument(html);
@@ -196,8 +200,14 @@ async function generate(refine) {
     html = data.html;
     render(data.quality);
     showMetrics(data);
-    status("Website generated with " + data.model + ". Review before publishing.");
-    endActivity(true, "Preview updated. Review your website.");
+    status(
+      "Website generated with " +
+        data.model +
+        "." +
+        referenceShortfall() +
+        " Review before publishing.",
+    );
+    endActivity(true, "Preview updated. Review your website." + referenceShortfall());
   } catch (e) {
     showMetrics(e.details);
     status(e.message + " Your previous draft is unchanged.");
@@ -397,7 +407,11 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
-      (e.observations?.visual ? " · Browser layout measured" : " · Source signals ready");
+      (e.observations?.visual
+        ? " · Browser layout measured"
+        : e.projectionStatus === "signals-only"
+          ? " · Source signals only — browser layout not measured"
+          : " · Source signals ready");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -411,9 +425,40 @@ function renderReferences() {
     };
     list.append(p, remove);
   }
-  if (!references.length)
+  for (const failed of failedReferences) {
+    const p = document.createElement("p");
+    p.textContent = "Could not add " + failed.source + ": " + failed.message;
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.textContent = "Dismiss";
+    dismiss.disabled = busy;
+    dismiss.setAttribute("aria-label", "Dismiss failed inspiration " + failed.source);
+    dismiss.onclick = () => {
+      if (busy) return;
+      failedReferences = failedReferences.filter((f) => f !== failed);
+      renderReferences();
+      referenceStatus("Failed website dismissed.");
+    };
+    list.append(p, dismiss);
+  }
+  if (!references.length && !failedReferences.length)
     list.textContent = "No inspiration yet — add a website for more tailored design.";
   updateCreationReady();
+}
+// How many inspiration websites the user tried to add versus how many were
+// actually used, for the generation output. Empty when nothing failed.
+function referenceShortfall() {
+  if (!failedReferences.length) return "";
+  const total = references.length + failedReferences.length;
+  return (
+    " Generated with " +
+    references.length +
+    " of " +
+    total +
+    " inspiration website(s) — " +
+    failedReferences.map((f) => f.source + " could not be analyzed: " + f.message).join("; ") +
+    "."
+  );
 }
 async function addInspiration() {
   if (busy) return;
@@ -439,9 +484,19 @@ async function addInspiration() {
     if (data.projection) {
       referenceStatus("Measuring desktop and mobile reference layouts…");
       const visual = await analyzeProjection(data.projection);
-      if (visual) data.evidence.observations = { ...data.evidence.observations, visual };
+      if (visual) {
+        data.evidence.observations = { ...data.evidence.observations, visual };
+        data.evidence.projectionStatus = "measured";
+      } else {
+        // The browser measurement fell back to static signals; say so on the
+        // entry instead of showing the reference as fully measured.
+        data.evidence.projectionStatus = "signals-only";
+      }
+    } else if (data.projectionStatus === "unavailable") {
+      data.evidence.projectionStatus = "signals-only";
     }
     references = [...references, data.evidence];
+    failedReferences = failedReferences.filter((f) => f.source !== data.evidence.source);
     $("referenceUrl").value = "";
     // Confirmation applies to the inspiration websites selected in this session.
     renderReferences();
@@ -451,6 +506,11 @@ async function addInspiration() {
         : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
+    // Keep the failure on the reference entry, not only in the transient
+    // status line, so generation later states how many sites were used.
+    if (!failedReferences.some((f) => f.source === url))
+      failedReferences = [...failedReferences, { source: url, message: e.message }];
+    renderReferences();
     referenceStatus(e.message + " Previously added websites are unchanged.");
   } finally {
     setBusy(false);
@@ -466,6 +526,7 @@ $("referenceUrl").addEventListener("keydown", (event) => {
 });
 $("clearReferences").onclick = () => {
   references = [];
+  failedReferences = [];
   renderReferences();
   $("referenceConsent").checked = false;
   referenceStatus("Inspiration cleared.");
