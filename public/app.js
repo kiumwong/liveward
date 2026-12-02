@@ -1,4 +1,5 @@
-import { previewDocument, embedArtwork } from "/design.js";
+import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
+import { analyzeProjection } from "/reference-visual.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -6,8 +7,10 @@ let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
 const studioSession = crypto.randomUUID();
-function render() {
-  $("preview").srcdoc = previewDocument(html);
+function render(report = null) {
+  const repaired = repairDocument(html);
+  $("qualityReport").textContent = repairSummary(report ?? repaired.report);
+  $("preview").srcdoc = previewDocument(repaired.html);
   if ($("code").value !== html) $("code").value = html;
 }
 function status(message) {
@@ -191,7 +194,7 @@ async function generate(refine) {
       activity,
     );
     html = data.html;
-    render();
+    render(data.quality);
     showMetrics(data);
     status("Website generated with " + data.model + ". Review before publishing.");
     endActivity(true, "Preview updated. Review your website.");
@@ -212,7 +215,7 @@ $("sample").onclick = () => {
 };
 $("code").oninput = () => {
   html = $("code").value;
-  $("preview").srcdoc = previewDocument(html);
+  render();
 };
 $("import").onchange = async () => {
   const file = $("import").files[0];
@@ -249,6 +252,7 @@ $("publish").onclick = async () => {
   status("Publishing…");
   try {
     const result = await api("publish", { html, title: $("title").value }, activity);
+    if (result.quality?.total) $("qualityReport").textContent = repairSummary(result.quality);
     const a = document.createElement("a");
     a.href = result.url;
     a.target = "_blank";
@@ -390,7 +394,10 @@ function renderReferences() {
   list.replaceChildren();
   for (const [index, e] of references.entries()) {
     const p = document.createElement("p");
-    p.textContent = (index === 0 ? "Primary: " : "Additional: ") + e.source + " · Ready";
+    p.textContent =
+      (index === 0 ? "Primary: " : "Additional: ") +
+      e.source +
+      (e.observations?.visual ? " · Browser layout measured" : " · Source signals ready");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -429,6 +436,11 @@ async function addInspiration() {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source))
       return referenceStatus("This website is already added. Try a different link.");
+    if (data.projection) {
+      referenceStatus("Measuring desktop and mobile reference layouts…");
+      const visual = await analyzeProjection(data.projection);
+      if (visual) data.evidence.observations = { ...data.evidence.observations, visual };
+    }
     references = [...references, data.evidence];
     $("referenceUrl").value = "";
     // Confirmation applies to the inspiration websites selected in this session.

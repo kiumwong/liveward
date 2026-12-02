@@ -1,11 +1,17 @@
-import { readOps, recordMetric, recordReferenceMetric, studioSession } from "./ops.mjs";
+import {
+  readOps,
+  recordMetric,
+  recordReferenceMetric,
+  recordQualityMetric,
+  studioSession,
+} from "./ops.mjs";
 import {
   inspectInspirationLink,
   validateEvidence,
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { CONTENT_CSP } from "../public/design.js";
+import { CONTENT_CSP, repairDocument } from "../public/design.js";
 import { chooseModel, generationMessages, generateText, GenerationError } from "./generation.mjs";
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -73,7 +79,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.4.2",
+      version: "0.5.0",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
@@ -133,15 +139,23 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           return json({ error: "Only website inspiration links are accepted." }, 400);
         const stats = { dnsAttempts: 0, fallbackUsed: false, fallbackResolved: false };
         observe(stats);
-        const evidence = await inspectInspirationLink(body.url, fetch, (event) => {
-          if (event.attempt) {
-            stats.dnsAttempts += 1;
-            if (event.provider === "google") stats.fallbackUsed = true;
-          }
-          if (event.resolved === "google") stats.fallbackResolved = true;
-          observe(stats);
-        });
-        return json({ evidence });
+        let projection;
+        const evidence = await inspectInspirationLink(
+          body.url,
+          fetch,
+          (event) => {
+            if (event.attempt) {
+              stats.dnsAttempts += 1;
+              if (event.provider === "google") stats.fallbackUsed = true;
+            }
+            if (event.resolved === "google") stats.fallbackResolved = true;
+            observe(stats);
+          },
+          (snapshot) => {
+            projection = snapshot;
+          },
+        );
+        return json({ evidence, ...(projection ? { projection } : {}) });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -203,6 +217,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         model: model.id,
         referenceCount: references.length,
         inference: true,
+        visualReferences: references.filter((e) => e.observations.visual).length,
       });
       const messages = generationMessages(
         body.prompt,
@@ -223,10 +238,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             result.metrics,
           );
         progress("ready", "Complete HTML validated. Preparing preview.");
+        if (result.quality.total)
+          progress("repair", "Adjusted unsupported resources for the secure preview.");
         return json({
           html: result.html,
           model: model.id,
           metrics: result.metrics,
+          quality: result.quality,
           attemptsRemaining: Math.max(0, 10 - quota.count),
         });
       } catch (error) {
@@ -252,16 +270,26 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("validate", "Checking the website document before publishing.");
       if (!validHtml(body.html))
         return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
+      const repaired = repairDocument(body.html);
+      if (!validHtml(repaired.html) || repaired.report.unsupported)
+        return json(
+          {
+            error: "Review unsupported content and document size before publishing.",
+            code: "quality_gate",
+            quality: repaired.report,
+          },
+          422,
+        );
       const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "Untitled";
       const id = crypto.randomUUID();
       progress("save", "Saving the website release to storage.");
       const saved = await env.DB.prepare("INSERT INTO sites(id,title,html) VALUES(?,?,?)")
-        .bind(id, title || "Untitled", body.html)
+        .bind(id, title || "Untitled", repaired.html)
         .run();
       if (!saved?.success)
         return json({ error: "Website storage did not confirm the release." }, 503);
       progress("release", "Website saved. Preparing its public link.");
-      return json({ id, url: url.origin + "/s/" + id }, 201);
+      return json({ id, url: url.origin + "/s/" + id, quality: repaired.report }, 201);
     }
     if (url.pathname === "/api/unpublish") {
       if (typeof body.id !== "string" || !/^([0-9a-f-]{36})$/.test(body.id))
@@ -299,6 +327,8 @@ async function trackedHandle(req, env, progress) {
     };
     await recordMetric(env.DB, event);
     if (operation === "references") await recordReferenceMetric(env.DB, event);
+    if (["generate", "refine", "publish"].includes(event.operation) && data.quality)
+      await recordQualityMetric(env.DB, { ...event, quality: data.quality });
   } catch {
     /* Telemetry is best effort. */
   }

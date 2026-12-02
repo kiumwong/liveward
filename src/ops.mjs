@@ -173,6 +173,49 @@ async function readReferenceMetrics(db, day) {
     return null;
   }
 }
+export async function recordQualityMetric(db, event) {
+  if (
+    !["generate", "refine", "publish"].includes(event.operation) ||
+    !validSession.test(event.session ?? "")
+  )
+    return false;
+  const q = event.quality ?? {};
+  const bounded = (v, max = 10000) => Math.round(number(v, max) ?? 0);
+  try {
+    const r = await db
+      .prepare(
+        "INSERT INTO quality_metrics(day,operation,success,images,navigation,embeds,styles,unsupported,visual_references) VALUES(?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        new Date().toISOString().slice(0, 10),
+        event.operation,
+        event.status >= 200 && event.status < 300 ? 1 : 0,
+        bounded(q.images),
+        bounded(q.navigation),
+        bounded(q.embeds),
+        bounded(q.styles),
+        bounded(q.unsupported),
+        bounded(event.visualReferences, 3),
+      )
+      .run();
+    return r?.success === true;
+  } catch {
+    return false;
+  }
+}
+async function readQuality(db, day) {
+  try {
+    const r = await db
+      .prepare(
+        "SELECT operation,COUNT(*) AS requests,SUM(success) AS successes,SUM(images) AS images,SUM(navigation) AS navigation,SUM(embeds) AS embeds,SUM(styles) AS styles,SUM(unsupported) AS unsupported,SUM(visual_references) AS visual_references,SUM(CASE WHEN images+navigation+embeds+styles+unsupported>0 THEN 1 ELSE 0 END) AS adjusted FROM quality_metrics WHERE day>=? GROUP BY operation",
+      )
+      .bind(day)
+      .all();
+    return r.results ?? [];
+  } catch {
+    return null;
+  }
+}
 export async function readOps(db, days = 7) {
   if (![7, 30].includes(days)) throw Error("Invalid period");
   const now = new Date(),
@@ -226,6 +269,7 @@ export async function readOps(db, days = 7) {
       uniqueUsers: null,
       telemetry,
       referenceReliability: await readReferenceMetrics(db, day),
+      quality: await readQuality(db, day),
     },
     delivery: deliveryMetrics(),
     cost: {

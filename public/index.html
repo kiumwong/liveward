@@ -63,8 +63,9 @@
           <button id="clearReferences" type="button">Clear inspiration</button>
           <div id="referenceList" class="hint" aria-live="polite"></div>
           <p class="hint">
-            Use any publicly accessible HTTPS website. Analysis uses available HTML and CSS;
-            blocked, private, or dynamic pages may have limited results.
+            Use any publicly accessible HTTPS website. Liveward measures an isolated static layout
+            at desktop and mobile sizes when available. JavaScript-only pages, remote media and
+            fonts may have limited results.
           </p>
           <label for="model">AI model</label
           ><select id="model">
@@ -90,7 +91,8 @@
             <option>landscape</option>
             <option>architecture</option>
             <option>abstract</option>
-            <option>product</option></select
+            <option>product</option>
+            <option>culinary</option></select
           ><button id="insertArtwork">Insert illustration</button>
           <p class="hint">
             Images are embedded locally, not uploaded to a third party. Document limit: 160 KB.
@@ -119,6 +121,10 @@
             </div>
             <progress id="activityProgress" aria-label="Operation in progress"></progress>
             <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
+          </section>
+          <section class="activity-panel" aria-label="Rendering diagnostics">
+            <strong>Rendering diagnostics</strong>
+            <p id="qualityReport" class="hint" role="status"></p>
           </section>
           <div id="viewport">
             <iframe

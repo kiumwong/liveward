@@ -19,3 +19,5 @@ jobs:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Real Workerd and Chromium integration
+        run: npm run test:browser

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
-  /^import[^\n]+\n/,
+  /^import[^\n]+\n/gm,
   "",
 );
 const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -49,6 +49,9 @@ function studio() {
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
+    repairDocument: (html) => ({ html, report: { total: 0 } }),
+    repairSummary: () => "Checked",
+    analyzeProjection: async () => null,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       const body = JSON.parse(options.body);
