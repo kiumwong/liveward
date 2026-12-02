@@ -133,6 +133,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           return json({ error: "Only website inspiration links are accepted." }, 400);
         const stats = { dnsAttempts: 0, fallbackUsed: false, fallbackResolved: false };
         observe(stats);
+        let projection;
         const evidence = await inspectInspirationLink(body.url, fetch, (event) => {
           if (event.attempt) {
             stats.dnsAttempts += 1;
@@ -140,8 +141,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           }
           if (event.resolved === "google") stats.fallbackResolved = true;
           observe(stats);
-        });
-        return json({ evidence });
+        }, (snapshot) => { projection = snapshot; });
+        return json({ evidence, ...(projection ? { projection } : {}) });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -203,6 +204,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         model: model.id,
         referenceCount: references.length,
         inference: true,
+        visualReferences:references.filter(e=>e.observations.visual).length,
       });
       const messages = generationMessages(
         body.prompt,

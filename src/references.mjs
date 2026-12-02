@@ -1,3 +1,4 @@
+import { safeVisual, projectReference } from "./visual-reference.mjs";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA1 = /^[a-f0-9]{40}$/i;
@@ -186,6 +187,7 @@ function safeObservations(o) {
     technologies,
     language: LANGUAGES.includes(o.language) ? o.language : null,
     design: Array.isArray(o.design) ? DESIGN_SIGNALS.filter((v) => o.design.includes(v)) : [],
+    ...(safeVisual(o.visual) ? { visual: safeVisual(o.visual) } : {}),
   };
 }
 export function validateEvidence(value) {
@@ -392,7 +394,8 @@ export async function analyzeReference(input, providers = {}) {
 }
 export function evidenceContext(evidence) {
   // No URLs, prose, repository code, source maps, personal data or license claims enter the model.
-  return evidence.map((e) => ({
+  return evidence.map((e, index) => ({
+    priority: index === 0 ? "primary" : "supporting",
     kind: e.kind,
     observations: e.observations,
     usage: "original-design-only",
@@ -701,7 +704,7 @@ function stylesheetLinks(html, url) {
   }
   return out;
 }
-export async function inspectInspirationLink(value, fetcher = fetch, observe = () => {}) {
+export async function inspectInspirationLink(value, fetcher = fetch, observe = () => {}, onProjection) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
@@ -716,5 +719,8 @@ export async function inspectInspirationLink(value, fetcher = fetch, observe = (
       /* Optional stylesheet evidence can be unavailable. */
     }
   }
-  return inspectSnapshot(page.url, html, styles.join("\n"));
+  const externalCss=styles.join("\n");
+  const evidence=await inspectSnapshot(page.url,html,externalCss);
+  if(onProjection){try{const snapshot=await projectReference(html,externalCss,typeof HTMLRewriter==="function"?HTMLRewriter:null);if(snapshot)onProjection(snapshot);}catch{/* static fallback */}}
+  return evidence;
 }
