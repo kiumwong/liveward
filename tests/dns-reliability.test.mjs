@@ -175,6 +175,13 @@ test("publicAddress rejects every IANA special-purpose range in 2000::/3 (CIDR, 
     "3fff::1", // documentation /20
     "3fff:0f00::1",
     "3fff:0fff::1",
+    // Unallocated remainder inside 2001::/23 (Globally Reachable=False
+    // unless a more-specific allocation allows it).
+    "2001:100::1",
+    "2001:2:1::1", // just outside benchmarking /48, still inside /23
+    "2001:40::1", // just outside Drone DETs /28
+    "2001:1ff::1", // top of 2001::/23
+    "2001:4:113::1", // just outside AS112-v6 /48
   ];
   for (const address of rejected) assert.equal(publicAddress(address), false, address);
   const accepted = [
@@ -184,16 +191,20 @@ test("publicAddress rejects every IANA special-purpose range in 2000::/3 (CIDR, 
     "2a00:1450:4001::1",
     // Registry entries inside 2000::/3 marked Globally Reachable=True.
     "2001:20::1", // ORCHIDv2 2001:20::/28
+    "2001:2f::1", // top of ORCHIDv2 /28
     "2001:3::1", // AMT 2001:3::/32
     "2001:4:112::1", // AS112-v6 2001:4:112::/48
+    "2001:4:112:ffff::1", // inside AS112-v6 /48
     "2001:30::1", // Drone Remote ID DETs 2001:30::/28
+    "2001:3f::1", // top of Drone DETs /28
     "2001:1::1", // Port Control Protocol anycast
+    "2001:1::2", // Traversal Using Relays around NAT anycast
+    "2001:1::3", // DNS-SD Service Registration Protocol anycast
     "2620:4f:8000::1", // Direct Delegation AS112 Service
     // Just outside the rejected ranges.
-    "2001:2:1::1",
-    "2001:100::1",
     "3fff:f000::1",
     "2003::1",
+    "2001:200::1", // just outside 2001::/23
   ];
   for (const address of accepted) assert.equal(publicAddress(address), true, address);
   // Non-global ranges never pass, including mapped and embedded forms.
@@ -223,6 +234,34 @@ test("publicAddress rejects every IANA special-purpose range in 2000::/3 (CIDR, 
     "2001:db8::1/64",
   ])
     assert.equal(publicAddress(address), false, address);
+});
+test("publicAddress applies longest-prefix classification inside 2001::/23", () => {
+  // The 2001::/23 parent is Globally Reachable=False unless a
+  // more-specific allocation allows it (IANA footnote [1]). A
+  // more-specific Globally Reachable=True allocation wins over the
+  // parent denial; the unallocated remainder does not.
+  for (const address of [
+    "2001:100::1", // unallocated remainder
+    "2001:2:1::1", // remainder just outside benchmarking /48
+    "2001:40::1", // remainder just outside Drone DETs /28
+    "2001:1ff::1", // top of 2001::/23
+    "2001:4:113::1", // remainder just outside AS112-v6 /48
+    "2001::1", // Teredo /32 still denied, not treated as an allocation
+  ])
+    assert.equal(publicAddress(address), false, address);
+  for (const address of [
+    "2001:20::1", // ORCHIDv2 2001:20::/28
+    "2001:2f::1", // top of ORCHIDv2 /28
+    "2001:3::1", // AMT 2001:3::/32
+    "2001:4:112::1", // AS112-v6 2001:4:112::/48
+    "2001:30::1", // Drone DETs 2001:30::/28
+    "2001:1::1", // PCP anycast /128
+    "2001:1::2", // TURN anycast /128
+    "2001:1::3", // DNS-SD anycast /128
+    "2001:200::1", // just outside 2001::/23
+    "2001:4860::1", // ordinary provider space (Google)
+  ])
+    assert.equal(publicAddress(address), true, address);
 });
 test("observed private address prevents fallback even when other family fails", async () => {
   let fallback = false;

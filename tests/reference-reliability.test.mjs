@@ -36,9 +36,12 @@ test("publicAddress accepts real provider IPv6 and rejects only special ranges",
     "3fff:0f00::1",
   ];
   for (const address of rejected) assert.equal(publicAddress(address), false, address);
-  // Addresses just outside those ranges stay usable.
-  for (const address of ["2001:20::1", "2001:2:1::1", "2001:100::1", "3fff:f000::1"])
+  // Globally Reachable=True allocations inside 2001::/23 stay usable.
+  for (const address of ["2001:20::1", "3fff:f000::1"])
     assert.equal(publicAddress(address), true, address);
+  // Unallocated remainder inside 2001::/23 is not globally reachable.
+  for (const address of ["2001:2:1::1", "2001:100::1"])
+    assert.equal(publicAddress(address), false, address);
   // Existing private, loopback and mapped ranges still fail closed.
   for (const address of [
     "10.0.0.1",

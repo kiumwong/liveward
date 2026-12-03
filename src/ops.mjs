@@ -134,6 +134,10 @@ const referenceCodes = [
   "page_too_large",
   "redirect_limit",
 ];
+// Documented stage enum for the additive 0005 telemetry columns (see
+// migrations/0005_reference_telemetry.sql). Only these values may be
+// stored; anything else falls back to the stage derived from the outcome.
+const REFERENCE_STAGES = ["success", "dns", "validation", "analysis", "fetch"];
 // Which stage of reference analysis an outcome belongs to. Used for the
 // additive 0005 telemetry columns; derived from the outcome code so older
 // callers that do not set a stage still record one.
@@ -183,9 +187,7 @@ export async function recordReferenceMetric(db, event) {
         dnsAttempts,
         fallbackUsed,
         fallbackResolved,
-        typeof event.stage === "string" && event.stage
-          ? event.stage.slice(0, 32)
-          : referenceStage(reason, success),
+        REFERENCE_STAGES.includes(event.stage) ? event.stage : referenceStage(reason, success),
         dnsKind,
       )
       .run();

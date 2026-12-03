@@ -219,6 +219,50 @@ test("recordReferenceMetric writes stage and dns_kind, never host or session ide
   ]);
 });
 
+test("recordReferenceMetric falls back to the derived stage for an unexpected stage value", async () => {
+  const statements = [];
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          statements.push({ sql, args });
+          return { run: async () => ({ success: true }) };
+        },
+      };
+    },
+  };
+  assert.equal(
+    await recordReferenceMetric(db, {
+      operation: "references",
+      session: SESSION,
+      status: 503,
+      duration: 12,
+      code: "dns_unavailable",
+      dnsKind: "dns_transport",
+      stage: "not-a-stage",
+    }),
+    true,
+  );
+  assert.equal(statements.length, 1);
+  // An unexpected stage must never be stored; the derived stage is used.
+  assert.equal(statements[0].args[6], "dns");
+  // A valid enum stage is stored as given.
+  assert.equal(
+    await recordReferenceMetric(db, {
+      operation: "references",
+      session: SESSION,
+      status: 503,
+      duration: 12,
+      code: "dns_unavailable",
+      dnsKind: "dns_transport",
+      stage: "fetch",
+    }),
+    true,
+  );
+  assert.equal(statements.length, 2);
+  assert.equal(statements[1].args[6], "fetch");
+});
+
 test("recordReferenceMetric falls back to the legacy insert on a genuine missing-column error", async () => {
   const statements = [];
   const db = {

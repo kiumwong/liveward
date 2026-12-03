@@ -432,27 +432,44 @@ function designSignals(css, markup, external) {
 
 // Public DNS preflight for founder-only pilot. A/AAAA validation is not IP pinning:
 // Worker fetch resolves independently. Do not attach private-network bindings or open to tenants.
-// IANA IPv6 special-purpose ranges inside global unicast (2000::/3) that
-// must never be treated as a public destination. Source: IANA "IPv6
+// IPv6 classification is longest-prefix against the IANA "IPv6
 // Special-Purpose Address Space" registry,
 // https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
-// (accessed 2026-12-02; registry last updated 2025-10-09). Rejected here
-// are the entries marked Globally Reachable=False, plus the Teredo and
-// 6to4 transition ranges (Global value N/A in the registry): Teredo
-// 2001::/32 (RFC 4380), benchmarking 2001:2::/48 (RFC 5180), ORCHID
+// (accessed 2026-12-03; registry last updated 2025-10-09). The parent
+// 2001::/23 IETF Protocol Assignments block is marked Globally
+// Reachable=False, qualified by footnote [1] ("unless allowed by a more
+// specific allocation"): the unallocated remainder is NOT globally
+// reachable, and only a more-specific allocation marked Globally
+// Reachable=True is treated as public. Those allocations are the
+// 2001:1::1/128, 2001:1::2/128 and 2001:1::3/128 anycast addresses
+// (RFC 7723, RFC 8155, RFC 9665), AMT 2001:3::/32 (RFC 7450), AS112-v6
+// 2001:4:112::/48 (RFC 7535), ORCHIDv2 2001:20::/28 (RFC 7343) and Drone
+// Remote ID DETs 2001:30::/28 (RFC 9374), plus Direct Delegation AS112
+// 2620:4f:8000::/48 (RFC 7534) outside 2001::/23. Denied outright, even
+// where they sit inside 2001::/23: Teredo 2001::/32 (RFC 4380, Global
+// value N/A), benchmarking 2001:2::/48 (RFC 5180, False), ORCHID
 // 2001:10::/28 (RFC 4843, deprecated 2014-03), documentation
-// 2001:db8::/32 (RFC 3849) and 3fff::/20 (RFC 9637), and 6to4 2002::/16
-// (RFC 3056). Deliberately NOT rejected: registry entries inside
-// 2000::/3 marked Globally Reachable=True — ORCHIDv2 2001:20::/28
-// (RFC 7343), AMT 2001:3::/32 (RFC 7450), AS112-v6 2001:4:112::/48
-// (RFC 7535), Drone Remote ID DETs 2001:30::/28 (RFC 9374), the
-// 2001:1::/128 anycast addresses (RFC 7723, RFC 8155, RFC 9665) and
-// Direct Delegation AS112 2620:4f:8000::/48 (RFC 7534) — and the
-// unallocated remainder of the 2001::/23 IETF Protocol Assignments block,
-// whose Globally Reachable=False is qualified by registry footnote [1]
-// ("unless allowed by a more specific allocation") and which is a
-// container for future protocol assignments, not a host range. Real
-// provider space such as 2001:4860::/32 (Google) must resolve.
+// 2001:db8::/32 (RFC 3849, False) and 3fff::/20 (RFC 9637, False), and
+// 6to4 2002::/16 (RFC 3056, N/A). Real provider space such as
+// 2001:4860::/32 (Google) must resolve.
+const IPV6_GLOBAL_RANGES = [
+  // 2001:1::1/128 Port Control Protocol anycast (RFC 7723).
+  { prefix: [0x20, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01], bits: 128 },
+  // 2001:1::2/128 Traversal Using Relays around NAT anycast (RFC 8155).
+  { prefix: [0x20, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02], bits: 128 },
+  // 2001:1::3/128 DNS-SD Service Registration Protocol anycast (RFC 9665).
+  { prefix: [0x20, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03], bits: 128 },
+  // 2001:3::/32 AMT (RFC 7450).
+  { prefix: [0x20, 0x01, 0x00, 0x03], bits: 32 },
+  // 2001:4:112::/48 AS112-v6 (RFC 7535).
+  { prefix: [0x20, 0x01, 0x00, 0x04, 0x01, 0x12], bits: 48 },
+  // 2001:20::/28 ORCHIDv2 (RFC 7343).
+  { prefix: [0x20, 0x01, 0x00, 0x20], bits: 28 },
+  // 2001:30::/28 Drone Remote ID DETs (RFC 9374).
+  { prefix: [0x20, 0x01, 0x00, 0x30], bits: 28 },
+  // 2620:4f:8000::/48 Direct Delegation AS112 Service (RFC 7534).
+  { prefix: [0x26, 0x20, 0x00, 0x4f, 0x80, 0x00], bits: 48 },
+];
 const IPV6_SPECIAL_RANGES = [
   { prefix: [0x20, 0x01, 0x00, 0x00], bits: 32 },
   { prefix: [0x20, 0x01, 0x00, 0x02, 0x00, 0x00], bits: 48 },
@@ -460,6 +477,8 @@ const IPV6_SPECIAL_RANGES = [
   { prefix: [0x20, 0x01, 0x0d, 0xb8], bits: 32 },
   { prefix: [0x20, 0x02], bits: 16 },
   { prefix: [0x3f, 0xff, 0x00], bits: 20 },
+  // 2001::/23 parent: the unallocated remainder is not globally reachable.
+  { prefix: [0x20, 0x01, 0x00], bits: 23 },
 ];
 function matchesPrefix(bytes, prefix, bits) {
   const full = Math.floor(bits / 8);
@@ -526,13 +545,17 @@ export function publicAddress(value) {
       (a === 203 && b === 0 && c === 113)
     );
   }
-  // Global unicast only (2000::/3). Within it, reject only the IANA
-  // special-purpose ranges in IPV6_SPECIAL_RANGES above. Mapped, local
-  // and transition ranges never reach this branch: they fall outside
+  // Global unicast only (2000::/3). Longest-prefix classification: a
+  // more-specific Globally Reachable=True allocation in
+  // IPV6_GLOBAL_RANGES wins over the 2001::/23 parent denial; anything
+  // else inside a special-purpose range is rejected. Mapped, local and
+  // transition ranges never reach this branch: they fall outside
   // 2000::/3. Real provider space such as 2001:4860::/32 (Google) must
   // resolve; previously every 2001::/16 address was rejected.
   const bytes = parseIpv6(value);
   if (!bytes || (bytes[0] & 0xe0) !== 0x20) return false;
+  if (IPV6_GLOBAL_RANGES.some((range) => matchesPrefix(bytes, range.prefix, range.bits)))
+    return true;
   return !IPV6_SPECIAL_RANGES.some((range) => matchesPrefix(bytes, range.prefix, range.bits));
 }
 async function boundedText(response, max, signal) {

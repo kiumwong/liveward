@@ -85,10 +85,12 @@ Root causes, ordered:
 - IPv6: precise special-range blocklist (documentation `2001:db8::/32` and
   `3fff::/20`, Teredo `2001::/32`, benchmarking `2001:2::/48`, ORCHID
   `2001:10::/28`, 6to4 `2002::/16`), classified against the live IANA IPv6
-  Special-Purpose Address Registry (accessed 2026-12-02, registry updated
+  Special-Purpose Address Registry (accessed 2026-12-03, registry updated
   2025-10-09); real provider space such as `2001:4860::/32` (Google) now
   resolves. ORCHIDv2 `2001:20::/28`, AMT, AS112 and Drone DETs pass per the
-  registry's Global=True; `2001::/23` is deliberately not blanket-rejected.
+  registry's Global=True; the unallocated remainder of `2001::/23` is
+  rejected (Globally Reachable=False unless a more-specific allocation
+  allows it).
 - DNS: succeed only when both families complete in the same attempt and at
   least one resolves with public addresses; a failure or NXDOMAIN in the
   other family is incomplete/conflicting, never a pass; distinct failure
