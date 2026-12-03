@@ -1,0 +1,47 @@
+-- Additive reference telemetry; apply only after founder approval.
+-- Adds two allowlisted diagnostic columns to reference_metrics, and
+-- nothing else: analysis stage and DNS failure kind. No host, session,
+-- timestamp or other identifier is stored in this table.
+--   stage: derived from the outcome code ("success", "dns",
+--     "validation", "analysis" or "fetch"; see referenceStage in
+--     src/ops.mjs). Existing rows keep NULL for the new columns.
+--   dns_kind: DNS failure kind, one of "dns_transport",
+--     "dns_bad_status" or "dns_mixed_nxdomain", NULL for outcomes that
+--     are not DNS failures.
+-- The Worker writes these columns only when they exist and falls back to
+-- the original six columns otherwise.
+--
+-- Apply-once semantics: wrangler appends an INSERT into d1_migrations
+-- (recording this file's name) after the statements below, so the file is
+-- recorded as applied only when the whole apply succeeds. Re-running
+-- `wrangler d1 migrations apply` skips an applied migration and is safe
+-- to retry after a failed apply that left nothing applied.
+--
+-- Atomicity: a failed apply is rolled back per wrangler's own
+-- `d1 migrations apply` help text ("this migration will be rolled
+-- back"). Verified for the local path with the installed wrangler
+-- 4.170.0: `apply --local` runs the file's statements through D1
+-- `db.batch()`, and a throwaway local miniflare D1 check confirmed a
+-- batch containing a failing second ALTER leaves the first ALTER
+-- unapplied. The remote path was NOT verifiable from the installed
+-- wrangler source: it sends the whole multi-statement SQL to the D1
+-- REST `query` endpoint, and no transaction wrapper could be confirmed
+-- there, so a remote partial apply (first ALTER committed, second
+-- failed) cannot be ruled out. Do not assume remote atomicity.
+--
+-- Recovery after a failed apply: inspect the table before retrying:
+--   wrangler d1 execute liveward --local --command "PRAGMA table_info(reference_metrics)"
+-- (add --remote for the remote database, only with founder approval).
+-- If no new column is present, the apply left nothing applied and it is
+-- safe to re-run `wrangler d1 migrations apply`. If one column is
+-- already present (a partial remote apply), apply only the missing ALTER
+-- individually, e.g.:
+--   ALTER TABLE reference_metrics ADD COLUMN dns_kind TEXT;
+-- and then record the migration as applied with the same INSERT wrangler
+-- appends, instead of re-running the file (re-running would fail with a
+-- duplicate-column error on the column that is already present):
+--   INSERT INTO d1_migrations (name) VALUES ('0005_reference_telemetry.sql');
+-- The migration is recorded in d1_migrations only on success, so an
+-- unrecorded file always needs this check before it is retried.
+ALTER TABLE reference_metrics ADD COLUMN stage TEXT;
+ALTER TABLE reference_metrics ADD COLUMN dns_kind TEXT;

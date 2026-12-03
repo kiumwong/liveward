@@ -137,9 +137,14 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           );
         if (Object.keys(body).some((key) => !["url", "authorized"].includes(key)))
           return json({ error: "Only website inspiration links are accepted." }, 400);
-        const stats = { dnsAttempts: 0, fallbackUsed: false, fallbackResolved: false };
+        const stats = {
+          dnsAttempts: 0,
+          fallbackUsed: false,
+          fallbackResolved: false,
+        };
         observe(stats);
         let projection;
+        let projectionStatus = "unavailable";
         const evidence = await inspectInspirationLink(
           body.url,
           fetch,
@@ -149,13 +154,21 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
               if (event.provider === "google") stats.fallbackUsed = true;
             }
             if (event.resolved === "google") stats.fallbackResolved = true;
+            if (event.dnsKind) stats.dnsKind = event.dnsKind;
             observe(stats);
           },
           (snapshot) => {
             projection = snapshot;
+            // The server constructed a projection; actual measurement
+            // happens in the client and may fail, so this is "available",
+            // not "measured".
+            projectionStatus = "available";
+          },
+          () => {
+            projectionStatus = "unavailable";
           },
         );
-        return json({ evidence, ...(projection ? { projection } : {}) });
+        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -327,6 +340,13 @@ async function trackedHandle(req, env, progress) {
     };
     await recordMetric(env.DB, event);
     if (operation === "references") await recordReferenceMetric(env.DB, event);
+    // A quality row is recorded only when a repair report exists, i.e. a
+    // completed repair pass: generate/refine successes carry one, and a
+    // publish 422 quality_gate carries one. Validation failures (400),
+    // quota failures (429 pilot_limit) and generation failures produce no
+    // report, so they leave no row. Attempts are counted separately from
+    // operation_metrics (see the Generation attempts card), so a zero
+    // repair-pass count must never be read as a clean render.
     if (["generate", "refine", "publish"].includes(event.operation) && data.quality)
       await recordQualityMetric(env.DB, { ...event, quality: data.quality });
   } catch {
