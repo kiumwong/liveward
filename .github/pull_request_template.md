@@ -1,6 +1,10 @@
 ## Summary
 
-- Authoring contributor / agent:
+- Accountable delivery owner:
+- Authoring contributor(s) / implementation owner:
+- Independent reviewer (not an author):
+- Founder authorization link:
+- Task status / handoff (if applicable):
 - Related issue / PR:
 - Scope and user outcome:
 - Base branch / dependent PRs:
@@ -33,8 +37,13 @@ Evidence / CI links, test counts, failures or checks not run:
 
 ## Review and release
 
-- [ ] Independent review completed; blocking findings resolved.
+- [ ] Named non-author independently reviewed the exact current head and intended base; blocking findings resolved.
+- Independent reviewer / disposition / review link:
+- Reviewed head SHA / base:
+- [ ] No author self-approval; mixed authorship has uninvolved reviewer or explicit founder review.
 - [ ] Required CI passed on the current head commit.
-- [ ] Founder explicitly approved this release and any remote migration / paid changes.
+- [ ] Release is within founder-approved scope (standing merge authorization or specific approval link).
+- [ ] Separately gated actions have explicit approval, or are not included.
+- Merge owner / post-merge verification:
 
 Do not merge until these release gates are met. Main triggers production deployment. Update the PR with actual deployment and verification status after the approved release.
