@@ -6,6 +6,10 @@ Current runtime: Worker serves trusted static studio assets, API and sandboxed p
 
 Public content is restricted by CSP and sandbox, but shares a hostname with the pilot. Separate public serving origin and tenant isolation are mandatory before onboarding customers. Preview environments must use separate database and secrets; preview builds are disabled until that is implemented.
 
+## Browser rendering (candidate, not deployed)
+
+No browser binding exists in production and no cloud browser service is enabled. Browser Rendering is a candidate architecture for bot-blocked reference sites only, not a deployed component: feasibility is researched under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04, conditional GO to Gate B, awaiting ChatGPT review). The draft implementation in PR #25 is held unchanged pending feasibility acceptance and must not be treated as the deployed architecture. Activation, migration 0006, and any paid change each need separate founder approval.
+
 ## V0.2 quality sprint
 
 See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.
@@ -16,7 +20,7 @@ See [V0.3 scope and acceptance](V0.3.md). User experience: required project summ
 
 New creation requires a project summary; inspiration is optional and strongly recommended. The user description takes precedence over inspiration. Existing HTML refinement does not require a new link. Reference records remain client-held and are not authenticated attestations.
 
-Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work.
+Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work; browser feasibility research is underway under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04), with no activation, binding, or cloud execution authorized.
 
 ## V0.4 founder operations
 
@@ -24,4 +28,4 @@ See [dashboard scope and metric definitions](V0.4-operations.md). Private D1-bac
 
 ## V0.4.3 / V0.5.0 visual quality
 
-See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation; feasibility research follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27). No new paid resources or automatic production migrations.

@@ -36,7 +36,7 @@ keeps the rest deferred.
 - DNS preflight is not IP pinning; Worker fetch resolves independently. The
   system must not be opened to customers without isolated egress review.
 
-## (a) Fix the failure rate — in progress (this PR)
+## (a) Fix the failure rate — merged (PR #24, 2026-12-03)
 
 ### Diagnosis (production D1 `liveward`, 2026-12-02 only, founder pilot)
 
@@ -80,7 +80,7 @@ Root causes, ordered:
    `dns_unavailable` code with no logging — so a recurrence would still be
    hard to diagnose from the old telemetry.
 
-### What this PR does
+### What PR #24 did
 
 - IPv6: precise special-range blocklist (documentation `2001:db8::/32` and
   `3fff::/20`, Teredo `2001::/32`, benchmarking `2001:2::/48`, ORCHID
@@ -129,6 +129,8 @@ $0. No new bindings, resources, model calls or retries.
 
 ### Acceptance criteria
 
+Status 2026-12-03: merged as PR #24 (merge commit `eb3f5bf6`) after ChatGPT's written approval and exact-head CI including the browser gate. Founder acceptance on real public sites (including at least one previously `access_blocked` site, expected to stay blocked until the browser decision, and one Google-hosted site, expected to succeed) is still pending and is not claimed here.
+
 - Mocked regression tests cover the IPv6 ranges, fail-closed both-family DNS, the
   three DNS kinds, the CNAME cases, the 429 split and the telemetry
   fallback; `npm run check` passes.
@@ -139,15 +141,38 @@ $0. No new bindings, resources, model calls or retries.
   (stage, DNS kind) instead of identical rows.
 - `page_too_large` is unchanged: it is working as designed.
 
-### Founder decisions pending (not blockers for this PR)
+### Founder decisions pending (not blockers for PR #24)
 
 1. Browser Rendering for bot-blocked sites: a candidate fix, not a guaranteed
-   bypass. Needs a new `browser` binding. Fits the free tier
-   (10 browser-minutes/day, roughly 60–120 checks) only if audits stay short
-   and run on publish/add, not per revision. Needs founder approval plus
-   billing verification. (Implementation proposed in stacked PR #25.)
-2. Retry policy for 429 and transient DNS failures (extra subrequests).
-3. Applying migration 0005 to production D1.
+   bypass. Needs a new `browser` binding, founder approval and billing
+   verification. Feasibility is now governed by the gated plan in
+   [issue #27](https://github.com/kiumwong/liveward/issues/27): Gate A evidence
+   posted 2026-12-04 (conditional GO to Gate B, local/offline only, awaiting
+   ChatGPT's independent review); Gate B local POC only after Gate A review;
+   Gate C cloud pilot NOT authorized; Gate D PR #25 rebase/redesign only after
+   feasibility acceptance. No fixed number of checks is assumed to fit the
+   free tier: the 300-second/day internal cap in the Gate A design is a
+   proposed target, not proof, and the account plan is unverified (a manual
+   dashboard check is required before any cloud step). (Implementation
+   proposed in draft PR #25, held unchanged pending feasibility acceptance.)
+2. Retry policy for 429 and transient DNS failures (extra subrequests) — still
+   an open founder decision.
+3. Applying migration 0005 to production D1 — still pending and separately
+   gated. PR #24 merged without it; the Worker falls back to the original
+   six columns while it is unapplied.
+
+## Browser feasibility gates — issue #27 (canonical plan)
+
+[Issue #27](https://github.com/kiumwong/liveward/issues/27) is the single
+canonical feasibility plan. ChatGPT is the accountable engineering DRI; Muse
+leads execution; the founder retains product acceptance and approval of
+production activation, remote migrations, or spending changes. Additional
+spend: $0. Gate A (research/design) evidence is posted there as
+[comment 7403522812](https://github.com/kiumwong/liveward/issues/27#issuecomment-7403522812)
+(2026-12-04): conditional GO to Gate B, local/offline only, with five
+checkable conditions — it is not a go for the browser path, and Gate B cannot
+prove Cloudflare platform guarantees or whether Browser Run fixes the eBay 403. Gate B is a separate draft PR after Gate A review; Gate C is not
+authorized; Gate D follows feasibility acceptance only.
 
 ## Future phases — proposed, not decided
 
@@ -157,13 +182,16 @@ RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23):
 (c) evidence-and-limitations surfacing in the Studio UI; (d) network
 observations as typed signals; (e) optional screenshot-per-reference as
 vision input. They are proposals for discussion in the RFC, not decisions
-and not part of this PR. No implementation authorization is implied; the
-Browser Rendering / screenshot items need founder approval plus billing
-verification. The full proposal text is posted as a comment on issue #23.
+and not part of PR #24. V0.5.3 reference intelligence is an approved phase
+in the RFC-001 order, but the contents of (b)–(e) remain proposals. No
+implementation authorization is implied; the Browser Rendering / screenshot
+items need founder approval plus billing verification, and browser
+feasibility follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27). The full proposal text is posted as a comment on issue #23.
 
 ## Deferred (unchanged from docs/ROADMAP.md)
 
 Full live-browser capture, screenshots and photoreal licensed assets remain
 deferred pending isolation, quota and quality validation. No new paid
 resources or automatic production migrations. Browser Rendering as a
-bot-block workaround is decision 1 under item (a), not a commitment.
+bot-block workaround is decision 1 under item (a), not a commitment;
+feasibility follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27).

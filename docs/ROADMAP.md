@@ -1,5 +1,11 @@
 # Roadmap
 
+## Approved plan (2026-12-03)
+
+Founder decision ([issue #23, comment 7381703891](https://github.com/kiumwong/liveward/issues/23#issuecomment-7381703891)): RFC-001 phase order approved — V0.5.1 benchmark/QA → V0.5.2 composition/assets → V0.5.3 reference intelligence → V0.6 workspace → V0.7 editing → V0.8 readiness. V0.5.1 plus a maximum six-generation pilot is authorized at $0 within existing free quota; benchmark retention 30 days; second rater not designated (founder scores independently). Browser feasibility research is docs-only under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27): Gate A evidence posted 2026-12-04 (conditional GO to Gate B, awaiting ChatGPT review); Gate B local POC only after Gate A review; Gate C cloud pilot NOT authorized; Gate D PR #25 rebase/redesign only after feasibility acceptance. PR #24 merged 2026-12-03 (merge commit `eb3f5bf6`); PR #25 stays draft, unchanged, pending feasibility acceptance. Migrations 0005 and 0006 are NOT applied and separately gated.
+
+The numbered list below is the earlier roadmap; sequencing now follows the approved phase order above.
+
 1. Foundation: reviewed source, deterministic validation, documented deployment and secret handling.
 2. Founder acceptance: verify live health, desktop/mobile preview, one generation, publish/read/unpublish and error handling.
 3. Persistent projects, revision history, approval and rollback.
@@ -20,7 +26,7 @@ See [V0.3 scope and acceptance](V0.3.md). User experience: required project summ
 
 New creation requires a project summary; inspiration is optional and strongly recommended. The user description takes precedence over inspiration. Existing HTML refinement does not require a new link. Reference records remain client-held and are not authenticated attestations.
 
-Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work.
+Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work; browser feasibility research is underway under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04), with no activation, binding, or cloud execution authorized.
 
 ## V0.4 founder operations
 
@@ -30,8 +36,8 @@ V0.4.1: multi-provider public DNS verification, bounded retry, typed reference e
 
 ## V0.4.3 / V0.5.0 visual quality
 
-See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation; feasibility research follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27). No new paid resources or automatic production migrations.
 
 ## Reference system roadmap
 
-See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, fail-closed both-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry). Future phases (per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals, optional screenshots) are proposed by Muse as independent-review input to RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23), not decided and not part of this PR.
+See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, fail-closed both-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry), merged as PR #24 (merge commit `eb3f5bf6`, 2026-12-03). Future phases (per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals, optional screenshots) are proposed by Muse as independent-review input to RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23), not decided; browser feasibility for those phases follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27).

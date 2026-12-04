@@ -21,6 +21,10 @@ A founder can create or import a static website, preview it, refine with AI, and
 
 Customer auth, persistent project management, release history and rollback, custom domains, cross-origin customer hosting, dynamic app code, payments, MCP and monitoring. The private pilot is not a public SaaS.
 
+## Approved scope (2026-12-03)
+
+Founder decision ([issue #23, comment 7381703891](https://github.com/kiumwong/liveward/issues/23#issuecomment-7381703891)): RFC-001 phase order approved (V0.5.1 benchmark/QA → V0.5.2 composition/assets → V0.5.3 reference intelligence → V0.6 workspace → V0.7 editing → V0.8 readiness). Authorized now: V0.5.1 plus a maximum six-generation pilot at $0 within existing free quota, benchmark retention 30 days. Browser feasibility is research-only under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) — no activation, no cloud browser execution, no paid changes. Later phases, browser activation, remote migrations, and quota increases each need separate founder approval.
+
 ## Decisions
 
 Use dependency-light HTML/CSS/JS initially rather than React for speed; revisit once the vertical slice is proven. Cloudflare Worker serves static UI and API; D1 persists published HTML. Use a configurable model binding. No R2 needed for text-only MVP. Do not activate paid resources without approval.
@@ -35,8 +39,8 @@ See [V0.3 scope and acceptance](V0.3.md). User experience: required project summ
 
 New creation requires a project summary; inspiration is optional and strongly recommended. The user description takes precedence over inspiration. Existing HTML refinement does not require a new link. Reference records remain client-held and are not authenticated attestations.
 
-Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work.
+Broad public HTTPS reference support uses public DNS preflight, revalidated redirects and bounded same-origin stylesheet analysis. DNS preflight is not IP pinning; this remains a founder-only pilot and must not be opened to customers without isolated egress review. Full browser rendering remains future work; browser feasibility research is underway under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04), with no activation, binding, or cloud execution authorized.
 
 ## V0.4.3 / V0.5.0 visual quality
 
-See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation; feasibility research follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27). No new paid resources or automatic production migrations.
