@@ -1,0 +1,144 @@
+{
+  "accountId": "3ebd6e1ef3ec9a510212708e40c49302",
+  "attempts": [
+    {
+      "condition": "unguided",
+      "id": "B01",
+      "modelKey": "qwen"
+    },
+    {
+      "condition": "guided",
+      "id": "B02",
+      "modelKey": "qwen"
+    },
+    {
+      "condition": "unguided",
+      "id": "B03",
+      "modelKey": "gemma"
+    },
+    {
+      "condition": "guided",
+      "id": "B04",
+      "modelKey": "gemma"
+    },
+    {
+      "condition": "unguided",
+      "id": "B05",
+      "modelKey": "qwen38"
+    },
+    {
+      "condition": "guided",
+      "id": "B06",
+      "modelKey": "qwen38"
+    },
+    {
+      "condition": "unguided",
+      "id": "B07",
+      "modelKey": "gptoss"
+    },
+    {
+      "condition": "guided",
+      "id": "B08",
+      "modelKey": "gptoss"
+    }
+  ],
+  "candidateBuildSha": "TBD - the reviewed #33 candidate build SHA",
+  "costBounds": {
+    "gemma": {
+      "inputNeuronsPerToken": "TBD",
+      "maxInputTokens": "TBD",
+      "maxNeurons": "TBD",
+      "maxOutputTokens": "TBD",
+      "maxReasoningTokens": 0,
+      "outputNeuronsPerToken": "TBD",
+      "rateCheckedAt": "TBD",
+      "rateSource": "TBD"
+    },
+    "gptoss": {
+      "inputNeuronsPerToken": "TBD",
+      "maxInputTokens": "TBD",
+      "maxNeurons": "TBD",
+      "maxOutputTokens": 8192,
+      "maxReasoningTokens": 0,
+      "outputNeuronsPerToken": "TBD",
+      "rateCheckedAt": "TBD",
+      "rateSource": "TBD"
+    },
+    "qwen": {
+      "inputNeuronsPerToken": "TBD - verify against published Cloudflare pricing at freeze",
+      "maxInputTokens": "TBD - prompt + system + reference context + provider overhead",
+      "maxNeurons": "TBD - recomputed by the runner at preflight",
+      "maxOutputTokens": 6144,
+      "maxReasoningTokens": 0,
+      "outputNeuronsPerToken": "TBD - verify against published Cloudflare pricing at freeze",
+      "rateCheckedAt": "TBD - UTC timestamp",
+      "rateSource": "TBD - published pricing URL + access date"
+    },
+    "qwen38": {
+      "inputNeuronsPerToken": "TBD",
+      "maxInputTokens": "TBD",
+      "maxNeurons": "TBD",
+      "maxOutputTokens": "TBD",
+      "maxReasoningTokens": 0,
+      "outputNeuronsPerToken": "TBD",
+      "rateCheckedAt": "TBD",
+      "rateSource": "TBD"
+    }
+  },
+  "dailyAttemptCeiling": 8,
+  "environment": "TBD - filled by `runner.mjs freeze --record-environment` (commit, Node, lockfile hash, Chrome, fonts)",
+  "models": [
+    {
+      "id": "@cf/qwen/qwen2.5-coder-32b-instruct",
+      "key": "qwen",
+      "label": "Qwen 2.5 Coder 32B",
+      "role": "control",
+      "settings": {
+        "maxTokens": 6144,
+        "style": "code"
+      }
+    },
+    {
+      "id": "TBD - verify exact ID in #33",
+      "key": "gemma",
+      "label": "Gemma 4 26B",
+      "role": "challenger",
+      "settings": {
+        "maxTokens": "TBD - verify in #33",
+        "style": "concise"
+      }
+    },
+    {
+      "id": "TBD - verify exact ID in #33",
+      "key": "qwen38",
+      "label": "Qwen 3.8 27B",
+      "role": "challenger",
+      "settings": {
+        "maxTokens": "TBD - verify in #33",
+        "style": "concise"
+      }
+    },
+    {
+      "id": "@cf/openai/gpt-oss-120b",
+      "key": "gptoss",
+      "label": "GPT-OSS 120B",
+      "role": "challenger",
+      "settings": {
+        "maxTokens": 8192,
+        "style": "concise"
+      }
+    }
+  ],
+  "operator": "kiumwong (founder)",
+  "orderSeed": "fixed-order-v1",
+  "prompt": "Create a luxurious modern Japanese restaurant website for a fictional restaurant called Kinu. Include a full-width hero, signature dishes, a menu with sample prices, opening hours, location/contact and a reservation section. Use elegant typography, a sophisticated dark palette and responsive desktop/mobile layouts. Use only original or permitted assets, readable accessible text, working section navigation and no fabricated live booking backend.",
+  "protocolCommit": "a5f82e9e3fc079885a605e1f7bc5981dc36a9b5f",
+  "referenceFixture": {
+    "evidence": "TBD - bounded descriptive evidence captured at freeze, never copied code",
+    "evidenceHash": "TBD - sha256 of the canonical evidence JSON, pinned at freeze",
+    "identity": "TBD - authorized synthetic/owner-controlled Kinu fixture identity",
+    "permission": "owner-controlled synthetic fixture; no third-party site"
+  },
+  "retentionOwner": "kiumwong (founder)",
+  "runId": "pilot-2026-12-04"
+}
