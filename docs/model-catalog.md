@@ -61,9 +61,10 @@ covers `maxReasoningTokens` (= `max`); non-reasoning models record 0.
 
 Worst case at the caps (10,000-token input estimate): Qwen 3.8 is the most
 expensive at ~2,793 neurons per attempt (2,383 output + 409 input);
-Gemma 4 is ~315. The 10-attempt daily app limit stays inside the 10,000
-free daily neuron allowance for every model at the caps except a full day of
-max-output Qwen 3.8 attempts — the benchmark manifest must use the
+Gemma 4 is ~315. A full day of 10 max-cost attempts stays inside the 10,000
+free daily neuron allowance for most models, but not for three: Qwen 3.8
+(~27,930/day), Llama 3.3 (~19,450/day), and Qwen 2.5 Coder (~11,590/day) —
+the benchmark control itself. The benchmark manifest must use the
 per-model bound, never a typical-use estimate.
 
 ## Known limits
