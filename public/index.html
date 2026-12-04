@@ -69,10 +69,23 @@
           </p>
           <label for="model">AI model</label
           ><select id="model">
-            <option value="auto">Default · Qwen Coder</option>
-            <option value="qwen">Qwen 2.5 Coder</option>
-            <option value="glm">GLM 4.7 Flash</option>
-            <option value="gpt">GPT-OSS 120B</option>
+            <option value="auto">Default · Gemma 4 (Recommended)</option>
+            <optgroup label="Benchmark models">
+              <option value="gemma">Gemma 4 26B</option>
+              <option value="qwen">Qwen 2.5 Coder</option>
+              <option value="qwen38">Qwen 3.8 27B</option>
+              <option value="gpt">GPT-OSS 120B</option>
+            </optgroup>
+            <optgroup label="More free models">
+              <option value="gpt20">GPT-OSS 20B</option>
+              <option value="glm">GLM 4.7 Flash</option>
+              <option value="llama33">Llama 3.3 70B</option>
+              <option value="llama32">Llama 3.2 11B Vision</option>
+              <option value="llama4">Llama 4 Scout</option>
+              <option value="mistral">Mistral Small 3.1 24B</option>
+              <option value="granite">Granite 4.0 H Micro</option>
+              <option value="sealion">Gemma SEA-LION 27B</option>
+            </optgroup>
           </select>
           <p id="creationHint" class="hint" aria-live="polite">
             Describe your project to begin. Inspiration is highly recommended.
