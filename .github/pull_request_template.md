@@ -25,6 +25,18 @@ Describe what changed, why, and how to reproduce the intended behavior. Include 
 
 Evidence / CI links, test counts, failures or checks not run:
 
+## UX and design acceptance (required for customer-facing releases)
+
+- Customer-facing change? Yes / No (reason if not applicable):
+- Design owner and independent design reviewer:
+- Reviewed design revision / implementation head and base:
+- User journey and acceptance criteria:
+- Desktop/mobile, keyboard/accessibility, error and recovery evidence:
+- Independent UX/design disposition and review link:
+- Blocking findings resolved / limitations:
+
+Non-author reviewer confirms applicability and acceptance; do not release customer-facing changes without independent UX/design acceptance. Re-review material revisions.
+
 ## Operational impact
 
 - Incremental cost and quota impact:
