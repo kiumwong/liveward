@@ -385,6 +385,10 @@ function insertImage(src, alt) {
   render();
 }
 $("insertArtwork").onclick = () => {
+  if (!$("artwork").value) {
+    status("Choose an artwork first.");
+    return;
+  }
   try {
     insertImage(
       embedArtwork("liveward-asset:" + $("artwork").value),
@@ -437,9 +441,11 @@ function updateCreationReady() {
     : "Add inspiration (recommended)";
   $("addReference").disabled = busy || references.length >= 3;
   $("referenceUrl").disabled = busy || references.length >= 3;
+  $("insertArtwork").disabled = busy || !$("artwork").value;
   $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 $("prompt").addEventListener("input", updateCreationReady);
+$("artwork").addEventListener("change", updateCreationReady);
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();

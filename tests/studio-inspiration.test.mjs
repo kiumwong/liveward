@@ -326,3 +326,45 @@ test("Studio shows local feedback for consent, duplicate and failed second site"
   await s.add("https://second.example.com");
   assert.equal(s.get("referenceCount").textContent, "2 of 3 websites added");
 });
+
+test("Studio leaves artwork unchosen by default and disables Insert illustration", () => {
+  assert.match(
+    markup,
+    /<select id="artwork">\s*<option value="" selected>Match my brief<\/option>\s*<option>botanical<\/option>/,
+  );
+  const s = studio();
+  assert.equal(s.get("insertArtwork").disabled, true);
+  s.get("artwork").value = "culinary";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, false);
+  s.get("artwork").value = "";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, true);
+});
+test("Studio asks to choose an artwork instead of inserting nothing", () => {
+  const s = studio();
+  const before = s.get("code").value;
+  s.get("insertArtwork").onclick();
+  assert.equal(s.get("status").textContent, "Choose an artwork first.");
+  assert.equal(s.get("code").value, before);
+  s.get("artwork").value = "culinary";
+  s.get("artwork").listeners.change();
+  s.get("insertArtwork").onclick();
+  assert.equal(
+    s.get("status").textContent,
+    "Original artwork inserted near the end of the page. Edit HTML to reposition.",
+  );
+  assert.match(s.get("code").value, /culinary illustration/);
+});
+test("Studio keeps Insert illustration disabled while busy", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  s.get("referenceUrl").value = "https://example.com";
+  s.get("artwork").value = "architecture";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, false);
+  const pending = s.get("addReference").onclick();
+  assert.equal(s.get("insertArtwork").disabled, true);
+  await pending;
+  assert.equal(s.get("insertArtwork").disabled, false);
+});
