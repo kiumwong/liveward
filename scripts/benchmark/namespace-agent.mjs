@@ -1,24 +1,30 @@
 // Namespace agent: runs INSIDE the user + network + mount namespace as
 // inner-root. It waits for the go-signal on stdin, then performs the
-// isolation preflight (loopback, sensitive-path masking, route table,
-// egress canaries, sink), launches sandboxed Chromium as uid 1000, runs the
-// file-access probe, serves the audited document from a local fixture
-// server, and renders each viewport with the CDP harness. Any failed
-// prerequisite aborts BEFORE the document is served or rendered. The agent
-// never logs document content, prompts, URLs with content or secrets —
-// only check names, statuses and bounded counts.
+// isolation preflight (loopback, route table, egress canaries), chroots
+// into a minimal allowlisted filesystem (rootfs.mjs), verifies the
+// host-only sentinel is absent, launches sandboxed Chromium as uid 1000,
+// and renders each viewport with the CDP harness. Any failed prerequisite
+// aborts BEFORE the document is served or rendered. The agent never logs
+// document content, prompts, URLs with content or secrets — only check
+// names, statuses and bounded counts.
 //
 // Invoked as: node namespace-agent.mjs <jobFile> <resultFile>
 // The job file is JSON; the result file is JSON written before exit.
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
-import { chmod, chown, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { launchChrome, connectToPage, killProcessTree } from "./cdp.mjs";
 import { MEASURE_SOURCE } from "./measure.mjs";
 import { CONTENT_CSP } from "../../public/design.js";
 import { CHROME_UID } from "./namespace.mjs";
+import {
+  applyMinimalRootfs,
+  checkSentinel,
+  planMinimalRootfs,
+  scrubEnvironment,
+} from "./rootfs.mjs";
 
 const execFileAsync = promisify(execFile);
 const CANARY_TIMEOUT_MS = 5000;
@@ -65,49 +71,6 @@ async function loopbackUp() {
   if (flags === null || (parseInt(flags.trim(), 16) & 0x1) === 0)
     throw new AgentError("loopback", "loopback is not UP after bringing it up");
   return { check: "loopback", status: "pass" };
-}
-
-const MASK_PASSWD =
-  "root:x:0:0:root:/root:/bin/sh\nbenchmark:x:1000:1000:benchmark:/tmp:/usr/sbin/nologin\n";
-const MASK_GROUP = "root:x:0:\nbenchmark:x:1000:\n";
-
-async function maskSensitivePaths(homeDir, workDir) {
-  const maskDir = `${workDir}/mask`;
-  await mkdir(maskDir, { recursive: true });
-  const emptyFile = `${maskDir}/empty-file`;
-  const emptyDir = `${maskDir}/empty-dir`;
-  await writeFile(emptyFile, "");
-  await mkdir(emptyDir, { recursive: true });
-  const passwdFile = `${maskDir}/passwd`;
-  const groupFile = `${maskDir}/group`;
-  await writeFile(passwdFile, MASK_PASSWD);
-  await writeFile(groupFile, MASK_GROUP);
-  // Masked with minimal name entries (root + the browser uid only) so name
-  // resolution still works while no host user or credential data is visible.
-  const targets = [
-    { path: "/etc/passwd", source: passwdFile },
-    { path: "/etc/group", source: groupFile },
-    { path: "/etc/shadow", source: emptyFile },
-    { path: "/etc/gshadow", source: emptyFile },
-  ];
-  for (const home of [homeDir, "/root"]) {
-    if (!home) continue;
-    for (const rel of [".ssh", ".config", ".aws", ".gnupg", ".netrc"]) {
-      targets.push({ path: `${home}/${rel}`, source: rel === ".netrc" ? emptyFile : emptyDir });
-    }
-  }
-  const masked = [];
-  for (const { path, source } of targets) {
-    const info = await stat(path).catch(() => null);
-    if (!info) continue;
-    try {
-      await run("mount", ["--bind", source, path]);
-      masked.push(path);
-    } catch (error) {
-      throw new AgentError("file_mask", `could not mask ${path}: ${error.message}`);
-    }
-  }
-  return { check: "file_mask", status: "pass", masked };
 }
 
 async function checkRoutes() {
@@ -170,6 +133,15 @@ async function canSetChromeUid() {
   return { check: "chrome_uid", status: "pass" };
 }
 
+// Enter the minimal allowlisted filesystem (rootfs.mjs) and verify the
+// host-only sentinel is absent inside it. Both must pass before Chrome is
+// launched or any document rendered.
+async function enterMinimalRootfs({ chromeBin, chromeInstallDir, workspaceDir, workDir }) {
+  const plan = planMinimalRootfs({ chromeBin, chromeInstallDir, workspaceDir, workDir });
+  const applied = await applyMinimalRootfs(plan, { run });
+  return { check: "rootfs", status: "pass", mode: applied.mode };
+}
+
 function createFixtureServer(html, fixtureDir) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
@@ -229,7 +201,7 @@ async function waitForLoad(client, timeoutMs) {
   });
 }
 
-async function renderViewport(client, { url, viewport, timeoutMs, serverRequests }) {
+async function renderViewport(client, { url, viewport, timeoutMs, serverRequests, sentinelPath }) {
   const start = Date.now();
   const consoleErrors = [];
   const network = [];
@@ -288,9 +260,12 @@ async function renderViewport(client, { url, viewport, timeoutMs, serverRequests
       MEASURE_SOURCE,
       Math.max(5000, timeoutMs - (Date.now() - start)),
     );
-    const fileFetch = await evaluate(
+    // Sentinel probe: the host-only sentinel must be unreachable from the
+    // audited document. A fetch of it must reject; a resolve proves the
+    // isolation failed. Deterministic — no timed navigation, no body text.
+    const sentinelFetch = await evaluate(
       client,
-      "fetch('file:///etc/passwd').then(() => 'resolved').catch(() => 'rejected')",
+      `fetch(${JSON.stringify(`file://${sentinelPath}`)}).then(() => 'resolved').catch(() => 'rejected')`,
       5000,
     );
     const { data } = await client.send(
@@ -306,7 +281,7 @@ async function renderViewport(client, { url, viewport, timeoutMs, serverRequests
       measurements,
       consoleErrors: consoleErrors.slice(0, 20),
       network: network.slice(0, 50),
-      fileFetch,
+      sentinelFetch,
       screenshotBase64: data,
       serverRequests: serverRequests.slice(),
     };
@@ -329,15 +304,29 @@ async function main() {
     const workDir = job.workDir;
     await mkdir(workDir, { recursive: true });
     result.isolation.push(await loopbackUp());
-    result.isolation.push(await maskSensitivePaths(job.homeDir, workDir));
     result.isolation.push(await checkRoutes());
     result.isolation.push(...(await checkCanaries(job.sinkUrl)));
     result.isolation.push(await canSetChromeUid());
+    // Isolation is proven before any document is rendered: enter the
+    // minimal allowlisted filesystem, then verify the host-only sentinel
+    // is absent inside it.
+    result.isolation.push(
+      await enterMinimalRootfs({
+        chromeBin: job.chromeBin,
+        chromeInstallDir: job.chromeInstallDir,
+        workspaceDir: job.workspaceDir,
+        workDir,
+      }),
+    );
+    result.isolation.push(await checkSentinel(job.sentinelPath, job.workspaceDir));
 
     const profileDir = `${workDir}/profile`;
     await mkdir(profileDir, { recursive: true });
     await chown(profileDir, CHROME_UID, CHROME_UID);
     await chmod(profileDir, 0o700);
+    const chromeHome = `${workDir}/chrome-home`;
+    await mkdir(chromeHome, { recursive: true });
+    await chmod(chromeHome, 0o700);
     const { server, requests } = createFixtureServer(html, job.fixtureDir ?? `${workDir}/fixtures`);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = server.address().port;
@@ -351,6 +340,7 @@ async function main() {
         uid: CHROME_UID,
         gid: CHROME_UID,
         timeoutMs: job.chromeLaunchTimeoutMs ?? 30000,
+        env: scrubEnvironment(process.env, { home: chromeHome }),
       });
       chrome = launched.proc;
       result.isolation.push({ check: "sandboxed_launch", status: "pass" });
@@ -359,23 +349,13 @@ async function main() {
       await client.send("Runtime.enable");
       await client.send("Log.enable");
       await client.send("Network.enable");
-      // File-access probe: the masked /etc/passwd must read empty.
-      await client.send("Page.navigate", { url: "file:///etc/passwd" });
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      const passwdText = await evaluate(
-        client,
-        "document.body ? document.body.innerText : ''",
-        5000,
-      );
-      if (passwdText !== "")
-        throw new AgentError("file_access", "masked file unexpectedly readable");
-      result.isolation.push({ check: "file_access", status: "pass" });
       for (const viewport of job.viewports) {
         const rendered = await renderViewport(client, {
           url: documentUrl,
           viewport,
           timeoutMs: job.timeoutMsPerViewport ?? 30000,
           serverRequests: requests,
+          sentinelPath: job.sentinelPath,
         });
         const screenshotPath = `${job.outputDir}/${viewport.name}.png`;
         await mkdir(job.outputDir, { recursive: true });

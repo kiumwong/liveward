@@ -70,6 +70,21 @@ test("validation rejects unknown model ids and over-large ceilings", () => {
   assert.throws(() => validateManifest(longPrompt, TEST_REGISTRY), /exceeds 4000/);
 });
 
+test("validation requires the reasoning allowance and the adapter cap to fit the bound", () => {
+  const noReasoning = makeManifest();
+  delete noReasoning.costBounds.qwen.maxReasoningTokens;
+  assert.throws(() => validateManifest(noReasoning, TEST_REGISTRY), /maxReasoningTokens/);
+  const capTooBig = makeManifest();
+  capTooBig.models[0].settings.maxTokens = 8192;
+  assert.throws(
+    () => validateManifest(capTooBig, TEST_REGISTRY),
+    /exceeds the frozen cost bound output cap/,
+  );
+  const fitting = makeManifest();
+  fitting.models[0].settings.maxTokens = 4096;
+  assert.equal(validateManifest(fitting, TEST_REGISTRY), fitting);
+});
+
 test("validation rejects unfinished TBD placeholders", () => {
   const tbd = makeManifest();
   tbd.candidateBuildSha = "TBD - the reviewed build";

@@ -22,6 +22,7 @@
 // doing anything, so strategy B has no race.
 import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { scrubEnvironment } from "./rootfs.mjs";
 
 // The kernel rejects multi-extent uid/gid maps (multiple lines) from a
 // writer that is not privileged in the initial user namespace; a single
@@ -80,7 +81,7 @@ async function parentWriteMaps(pid) {
   await writeProcFile(pid, "gid_map", `0 0 ${UID_RANGE}\n`);
 }
 
-function spawnAgent(agentPath, jobFile, resultFile, unshareArgs) {
+function spawnAgent(agentPath, jobFile, resultFile, unshareArgs, home) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "unshare",
@@ -88,6 +89,10 @@ function spawnAgent(agentPath, jobFile, resultFile, unshareArgs) {
       {
         stdio: ["pipe", "pipe", "pipe"],
         detached: true,
+        // Credential-free child environment: the agent inherits only the
+        // allowlisted names, so no host credential can leak into the
+        // namespace (finding 3).
+        env: scrubEnvironment(process.env, { home }),
       },
     );
     let stderr = "";
@@ -132,18 +137,21 @@ function sendGo(child) {
 // Launch the namespace agent for a job. Returns { child, mode } where mode
 // is the strategy that succeeded ("direct-map", "parent-map" or "subuid").
 // The caller owns the child process (wait for the result file, enforce the
-// timeout, kill the tree on failure).
-export async function launchNamespaceAgent({ agentPath, jobFile, resultFile }) {
+// timeout, kill the tree on failure). `home` is the scratch HOME for the
+// agent's scrubbed environment (a directory inside the run work directory).
+export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, home }) {
   const baseArgs = ["--user", "--net", "--mount"];
   const errors = [];
 
   // Strategy A: direct multi-uid map (real root).
   try {
-    const { child } = await spawnAgent(agentPath, jobFile, resultFile, [
-      ...baseArgs,
-      `--map-users=0,0,${UID_RANGE}`,
-      `--map-groups=0,0,${UID_RANGE}`,
-    ]);
+    const { child } = await spawnAgent(
+      agentPath,
+      jobFile,
+      resultFile,
+      [...baseArgs, `--map-users=0,0,${UID_RANGE}`, `--map-groups=0,0,${UID_RANGE}`],
+      home,
+    );
     await sendGo(child);
     return { child, mode: "direct-map" };
   } catch (error) {
@@ -152,7 +160,7 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile }) {
 
   // Strategy B: parent-written map (root inside a user namespace).
   try {
-    const { child } = await spawnAgent(agentPath, jobFile, resultFile, baseArgs);
+    const { child } = await spawnAgent(agentPath, jobFile, resultFile, baseArgs, home);
     await parentWriteMaps(child.pid);
     await sendGo(child);
     return { child, mode: "parent-map" };
@@ -167,11 +175,17 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile }) {
     const range = await subuidRange();
     if (!range) throw new Error("no subuid range for the current user");
     if (range.count < UID_RANGE) throw new Error("subuid range too small");
-    const { child } = await spawnAgent(agentPath, jobFile, resultFile, [
-      ...baseArgs,
-      `--map-users=0,${range.start},${UID_RANGE}`,
-      `--map-groups=0,${range.start},${UID_RANGE}`,
-    ]);
+    const { child } = await spawnAgent(
+      agentPath,
+      jobFile,
+      resultFile,
+      [
+        ...baseArgs,
+        `--map-users=0,${range.start},${UID_RANGE}`,
+        `--map-groups=0,${range.start},${UID_RANGE}`,
+      ],
+      home,
+    );
     await sendGo(child);
     return { child, mode: "subuid" };
   } catch (error) {

@@ -38,13 +38,25 @@ export function checkAllowance({ quotaToday, dailyAttemptCeiling, attemptsPlanne
 // table in the frozen manifest and the model's maximum allowed token bounds.
 // Inputs are the model's maximum input tokens (prompt + system + reference
 // context + provider overhead) and maximum output tokens (the model's cap).
-// `rates` must name its source and check date; any missing rate stops the
-// attempt. The bound is multiplied by SAFETY_MARGIN and rounded up.
-export function costBound({ modelKey, maxInputTokens, maxOutputTokens, rates }) {
+// `maxReasoningTokens` is the billed reasoning allowance for reasoning
+// models (charged at the output rate); it is 0 for non-reasoning models and
+// must be a verified value for reasoning models (#33) — a bound that omits
+// it understates the charge. `rates` must name its source and check date;
+// any missing rate stops the attempt. The bound is multiplied by
+// SAFETY_MARGIN and rounded up.
+export function costBound({
+  modelKey,
+  maxInputTokens,
+  maxOutputTokens,
+  maxReasoningTokens = 0,
+  rates,
+}) {
   if (!Number.isInteger(maxInputTokens) || maxInputTokens <= 0)
     throw new GuardError("cost_unknown", `max input tokens unknown for ${modelKey}`);
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens <= 0)
     throw new GuardError("cost_unknown", `max output tokens unknown for ${modelKey}`);
+  if (!Number.isInteger(maxReasoningTokens) || maxReasoningTokens < 0)
+    throw new GuardError("cost_unknown", `max reasoning tokens unknown for ${modelKey}`);
   if (!rates || typeof rates !== "object")
     throw new GuardError("cost_unknown", `published rates missing for ${modelKey}`);
   const { inputNeuronsPerToken, outputNeuronsPerToken, source, checkedAt } = rates;
@@ -54,11 +66,14 @@ export function costBound({ modelKey, maxInputTokens, maxOutputTokens, rates }) 
     throw new GuardError("cost_unknown", `output neuron rate unknown for ${modelKey}`);
   if (typeof source !== "string" || !source || typeof checkedAt !== "string" || !checkedAt)
     throw new GuardError("cost_unknown", `rate source/date missing for ${modelKey}`);
-  const raw = maxInputTokens * inputNeuronsPerToken + maxOutputTokens * outputNeuronsPerToken;
+  const raw =
+    maxInputTokens * inputNeuronsPerToken +
+    (maxOutputTokens + maxReasoningTokens) * outputNeuronsPerToken;
   return {
     modelKey,
     maxInputTokens,
     maxOutputTokens,
+    maxReasoningTokens,
     rawNeurons: raw,
     maxNeurons: Math.ceil(raw * SAFETY_MARGIN),
     safetyMargin: SAFETY_MARGIN,

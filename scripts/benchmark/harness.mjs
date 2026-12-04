@@ -7,14 +7,23 @@
 // prompts, reference URLs or secrets.
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
-import { networkInterfaces } from "node:os";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { networkInterfaces, tmpdir } from "node:os";
+import { chmod, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { previewDocument } from "../../public/design.js";
 import { MAX_DOCUMENT_BYTES, VIEWPORTS } from "./manifest.mjs";
 import { launchNamespaceAgent, killNamespaceTree } from "./namespace.mjs";
 import { recordEnvironment } from "./environment.mjs";
+import { chromeInstallDir, resolveChromeBinary } from "./cdp.mjs";
+import { SENTINEL_PREFIX } from "./rootfs.mjs";
+import {
+  assertPathWithinWorkspace,
+  assertWorkspaceOutsideRepo,
+  ensurePrivateDir,
+  tightenArtifacts,
+  writePrivateFile,
+} from "./workspace.mjs";
 
 const AGENT_PATH = join(dirname(fileURLToPath(import.meta.url)), "namespace-agent.mjs");
 
@@ -78,7 +87,8 @@ export function analyzeViewport(rendered) {
     },
     requests: analyzeRequests(rendered),
   };
-  if (rendered.fileFetch && rendered.fileFetch !== "rejected") checks.requests.status = "fail";
+  if (rendered.sentinelFetch && rendered.sentinelFetch !== "rejected")
+    checks.requests.status = "fail";
   return checks;
 }
 
@@ -176,6 +186,14 @@ async function waitForResult(resultFile, child, timeoutMs) {
 // Audit one document. `html` is the repaired HTML (or previewDocument()
 // output for the preview stage). `workspaceDir` is the restricted local
 // benchmark workspace (outside Git). Returns the bounded audit report.
+//
+// Isolation is proven before any document is rendered: the harness creates
+// a host-only sentinel (verified to exist before the agent starts), resolves
+// the real Chrome binary, and the agent chroots into a minimal allowlisted
+// filesystem and verifies the sentinel is absent inside it. Artifact paths
+// are validated to stay inside the workspace before writing, and finished
+// artifacts are tightened to private permissions (0o600 files, 0o700
+// directories) once the agent has exited.
 export async function auditDocument({
   html,
   stage,
@@ -185,7 +203,6 @@ export async function auditDocument({
   viewports = VIEWPORTS,
   timeoutMsPerViewport = 30000,
   chromeLaunchTimeoutMs = 30000,
-  homeDir = process.env.HOME ?? null,
 } = {}) {
   if (typeof html !== "string" || !html)
     throw new HarnessError("invalid_document", "a non-empty HTML document is required");
@@ -198,44 +215,81 @@ export async function auditDocument({
     throw new HarnessError("invalid_document", `unknown document stage ${stage}`);
   if (!workspaceDir)
     throw new HarnessError("invalid_workspace", "a workspace directory is required");
+  const workspace = assertWorkspaceOutsideRepo(workspaceDir);
+  // Resolve the real Chrome binary before anything is rendered: a launcher
+  // script or a missing binary fails closed here, deterministically.
+  let resolvedChromeBin;
+  try {
+    resolvedChromeBin = await resolveChromeBinary(
+      chromeBin ?? process.env.CHROME_BIN ?? "google-chrome",
+    );
+  } catch (error) {
+    throw new HarnessError("chrome_not_found", error.message);
+  }
   const runId = randomUUID();
-  const runDir = join(workspaceDir, runId);
+  const runDir = join(workspace, runId);
   const outputDir = join(runDir, "screenshots");
   const workDir = join(runDir, "work");
+  for (const path of [runDir, outputDir, workDir]) await assertPathWithinWorkspace(workspace, path);
+  await ensurePrivateDir(runDir, 0o700);
+  // The namespace agent runs under a mapped uid that may not own the
+  // workspace, so the directories it writes to (screenshots, work) are
+  // world-writable — but only under the 0o700 run directory, so they are
+  // reachable only through the private parent. Finished artifacts are
+  // tightened to 0o600 / 0o700 once the agent has exited (see below).
   await mkdir(outputDir, { recursive: true });
   await mkdir(workDir, { recursive: true });
-  // The namespace agent runs under a mapped uid that may not own the
-  // workspace, so the directories it writes to (screenshots, work, result)
-  // are world-writable. The workspace itself is restricted local storage
-  // (operator's machine, never Git or shared), and the run directory is
-  // created fresh per run.
   await Promise.all([chmod(outputDir, 0o777), chmod(workDir, 0o777)]);
   const htmlPath = join(runDir, "document.html");
-  await writeFile(htmlPath, html);
+  await assertPathWithinWorkspace(workspace, htmlPath);
+  await writePrivateFile(htmlPath, html);
   const jobFile = join(runDir, "job.json");
   const resultFile = join(workDir, "agent-result.json");
-  const environment = await recordEnvironment({ chromeBin });
+  await assertPathWithinWorkspace(workspace, jobFile);
+  await assertPathWithinWorkspace(workspace, resultFile);
+  // Host-only sentinel: created on the host (outside the workspace and
+  // outside every allowlisted path) and verified to exist before the agent
+  // starts, so the agent's absence check cannot pass vacuously. The
+  // sentinel content is a random token that never enters any report.
+  const sentinelPath = join(tmpdir(), `${SENTINEL_PREFIX}${randomUUID()}.txt`);
+  await writePrivateFile(sentinelPath, `liveward-bench-sentinel:${randomUUID()}`);
+  await stat(sentinelPath);
+  const environment = await recordEnvironment({ chromeBin: resolvedChromeBin });
   const sink = createSink();
   const sinkUrl = await sink.start();
   const job = {
     htmlPath,
     stage,
     viewports,
-    chromeBin: chromeBin ?? process.env.CHROME_BIN ?? "google-chrome",
+    chromeBin: resolvedChromeBin,
+    chromeInstallDir: chromeInstallDir(resolvedChromeBin),
+    workspaceDir: workspace,
+    sentinelPath,
     outputDir,
     workDir,
     fixtureDir: join(workDir, "fixtures"),
     sinkUrl,
     timeoutMsPerViewport,
     chromeLaunchTimeoutMs,
-    homeDir,
   };
   await mkdir(job.fixtureDir, { recursive: true });
-  await writeFile(jobFile, JSON.stringify(job));
+  await writePrivateFile(jobFile, JSON.stringify(job));
   const startedAt = Date.now();
   let child = null;
+  const artifactPaths = [
+    { path: htmlPath, isDirectory: false },
+    { path: jobFile, isDirectory: false },
+    { path: resultFile, isDirectory: false },
+    { path: outputDir, isDirectory: true },
+    { path: workDir, isDirectory: true },
+  ];
   try {
-    const launched = await launchNamespaceAgent({ agentPath: AGENT_PATH, jobFile, resultFile });
+    const launched = await launchNamespaceAgent({
+      agentPath: AGENT_PATH,
+      jobFile,
+      resultFile,
+      home: workDir,
+    });
     child = launched.child;
     const overallTimeout = viewports.length * timeoutMsPerViewport + 90000;
     const agentResult = await waitForResult(resultFile, child, overallTimeout);
@@ -269,10 +323,21 @@ export async function auditDocument({
       durationMs: Date.now() - startedAt,
       createdAtUtc: new Date().toISOString(),
     };
+    // Tighten finished artifacts now that the agent has exited: the
+    // screenshots and the agent result become operator-private.
+    for (const rendered of agentResult.viewports ?? []) {
+      if (rendered.screenshotPath)
+        artifactPaths.push({ path: rendered.screenshotPath, isDirectory: false });
+    }
+    report.permissions = await tightenArtifacts(artifactPaths);
     return report;
   } finally {
     sink.close();
     if (child) killNamespaceTree(child);
+    // Best-effort tightening on the failure path too; the sentinel is
+    // removed so it cannot leak into a later run.
+    await tightenArtifacts(artifactPaths).catch(() => {});
+    await rm(sentinelPath, { force: true });
   }
 }
 

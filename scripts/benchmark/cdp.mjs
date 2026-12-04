@@ -7,6 +7,7 @@
 // enforces that; a violation is a hard error, not a fallback.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 
 export const FORBIDDEN_CHROME_FLAGS = Object.freeze([
   "--no-sandbox",
@@ -26,6 +27,63 @@ export function assertSandboxedArgs(args) {
   }
 }
 
+// Resolve the configured Chrome path to the real browser binary. The
+// system `google-chrome` is a launcher script; the harness must run the
+// actual binary (so the rootfs allowlist can bind-mount its install
+// directory) and must fail closed with a deterministic error when no real
+// binary exists, instead of timing out on a spawn that can never succeed.
+async function isElfBinary(path) {
+  try {
+    const file = await readFile(path);
+    return (
+      file.length >= 4 &&
+      file[0] === 0x7f &&
+      file[1] === 0x45 &&
+      file[2] === 0x4c &&
+      file[3] === 0x46
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function findElf(candidates) {
+  for (const candidate of candidates) {
+    if (candidate && (await isElfBinary(candidate))) return candidate;
+  }
+  return null;
+}
+
+export async function resolveChromeBinary(chromeBin) {
+  const given = typeof chromeBin === "string" && chromeBin ? chromeBin : "google-chrome";
+  const candidates = [];
+  if (given.includes("/")) {
+    candidates.push(resolve(given));
+    const dir = dirname(resolve(given));
+    candidates.push(join(dir, "chrome"));
+    candidates.push(join(dir, "chrome-headless-shell"));
+  } else {
+    const pathDirs = (process.env.PATH ?? "/usr/bin:/bin").split(":");
+    for (const dir of pathDirs) {
+      candidates.push(join(dir, given));
+      candidates.push(join(dir, "chrome"));
+      candidates.push(join(dir, "chrome-headless-shell"));
+    }
+  }
+  candidates.push("/opt/google/chrome/chrome");
+  candidates.push("/usr/lib/chromium/chrome");
+  candidates.push("/usr/lib/chromium-browser/chrome");
+  const resolved = await findElf(candidates);
+  if (resolved) return resolved;
+  throw new Error(
+    `Chrome binary not found for ${given}; set CHROME_BIN to the real browser binary`,
+  );
+}
+
+export function chromeInstallDir(chromeBin) {
+  return dirname(chromeBin);
+}
+
 export const BASE_CHROME_ARGS = Object.freeze([
   "--headless=new",
   "--no-first-run",
@@ -43,12 +101,13 @@ export const BASE_CHROME_ARGS = Object.freeze([
   "--disable-features=Translate,AutofillServerCommunication",
 ]);
 
-async function waitForFile(path, timeoutMs) {
+async function waitForFile(path, timeoutMs, isCancelled = () => false) {
   const start = Date.now();
   for (;;) {
     try {
       return await readFile(path, "utf8");
     } catch {
+      if (isCancelled()) throw new Error(`cancelled waiting for ${path}`);
       if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${path}`);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
@@ -57,14 +116,19 @@ async function waitForFile(path, timeoutMs) {
 
 // Launch sandboxed Chrome and wait for its DevTools port. `uid`/`gid` let
 // the namespace agent drop privileges for the browser process (the agent
-// itself runs as inner-root so it can bring loopback up). Returns the child
-// process and the DevTools HTTP port.
+// itself runs as inner-root so it can bring loopback up). `env` is the
+// child environment (the namespace agent passes a scrubbed one). A spawn
+// failure (missing binary, bad uid) or a fast exit rejects immediately with
+// a deterministic error instead of waiting out the port timeout, so the
+// unavailable-Chromium path is fast and deterministic in every environment.
+// Returns the child process and the DevTools HTTP port.
 export async function launchChrome({
   chromeBin,
   userDataDir,
   uid,
   gid,
   extraArgs = [],
+  env,
   timeoutMs = 30000,
 } = {}) {
   const args = [
@@ -79,19 +143,43 @@ export async function launchChrome({
     uid,
     gid,
     detached: true,
+    ...(env ? { env } : {}),
   });
   let stderr = "";
   proc.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
   });
-  const portText = await waitForFile(`${userDataDir}/DevToolsActivePort`, timeoutMs).catch(
-    (error) => {
-      killProcessTree(proc);
-      throw new Error(
-        `Chrome did not start a DevTools port: ${error.message} ${stderr.slice(-500)}`,
+  let cancelled = false;
+  let onError;
+  let onExit;
+  const spawnFailure = new Promise((_, reject) => {
+    onError = (error) => {
+      cancelled = true;
+      reject(new Error(`Chrome failed to start: ${error.message}`));
+    };
+    onExit = (code) => {
+      cancelled = true;
+      reject(
+        new Error(`Chrome exited ${code} before starting a DevTools port: ${stderr.slice(-500)}`),
       );
-    },
-  );
+    };
+    proc.on("error", onError);
+    proc.on("exit", onExit);
+  });
+  let portText;
+  try {
+    portText = await Promise.race([
+      waitForFile(`${userDataDir}/DevToolsActivePort`, timeoutMs, () => cancelled),
+      spawnFailure,
+    ]);
+  } catch (error) {
+    cancelled = true;
+    killProcessTree(proc);
+    throw new Error(`Chrome did not start a DevTools port: ${error.message} ${stderr.slice(-500)}`);
+  } finally {
+    proc.off("error", onError);
+    proc.off("exit", onExit);
+  }
   const port = Number(portText.split("\n")[0]);
   if (!Number.isInteger(port) || port <= 0) {
     killProcessTree(proc);

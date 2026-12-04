@@ -38,6 +38,7 @@ test("costBound applies the safety margin and refuses unknown rates", () => {
   assert.equal(bound.rawNeurons, 4000 * 0.5 + 6144 * 1);
   assert.equal(bound.maxNeurons, Math.ceil((4000 * 0.5 + 6144 * 1) * SAFETY_MARGIN));
   assert.equal(bound.safetyMargin, SAFETY_MARGIN);
+  assert.equal(bound.maxReasoningTokens, 0);
   assert.throws(
     () =>
       costBound({
@@ -61,6 +62,37 @@ test("costBound applies the safety margin and refuses unknown rates", () => {
   assert.throws(
     () => costBound({ modelKey: "qwen", maxInputTokens: 0, maxOutputTokens: 6144, rates: RATES }),
     /max input tokens unknown/,
+  );
+});
+
+test("costBound charges billed reasoning tokens at the output rate", () => {
+  const without = costBound({
+    modelKey: "gptoss",
+    maxInputTokens: 4000,
+    maxOutputTokens: 8192,
+    maxReasoningTokens: 0,
+    rates: RATES,
+  });
+  const withReasoning = costBound({
+    modelKey: "gptoss",
+    maxInputTokens: 4000,
+    maxOutputTokens: 8192,
+    maxReasoningTokens: 2000,
+    rates: RATES,
+  });
+  assert.equal(withReasoning.rawNeurons, without.rawNeurons + 2000 * 1);
+  assert.equal(withReasoning.maxReasoningTokens, 2000);
+  assert.ok(withReasoning.maxNeurons > without.maxNeurons);
+  assert.throws(
+    () =>
+      costBound({
+        modelKey: "gptoss",
+        maxInputTokens: 4000,
+        maxOutputTokens: 8192,
+        maxReasoningTokens: -1,
+        rates: RATES,
+      }),
+    /max reasoning tokens unknown/,
   );
 });
 

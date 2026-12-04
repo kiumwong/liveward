@@ -66,6 +66,7 @@ export function testCostBounds() {
       modelKey: key,
       maxInputTokens: 4000,
       maxOutputTokens: model.max,
+      maxReasoningTokens: 0,
       rates: {
         inputNeuronsPerToken: 0.5,
         outputNeuronsPerToken: 1,
@@ -76,6 +77,7 @@ export function testCostBounds() {
     bounds[key] = {
       maxInputTokens: 4000,
       maxOutputTokens: model.max,
+      maxReasoningTokens: 0,
       inputNeuronsPerToken: 0.5,
       outputNeuronsPerToken: 1,
       rateSource: "https://example.com/pricing",

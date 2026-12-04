@@ -10,10 +10,14 @@ import {
   assertWorkspaceOutsideRepo,
   checkDashboardFreshness,
   checkGuidedEvidence,
+  estimateInputTokens,
   loadManifest,
   runAttempt,
   runPreflight,
+  validateAdapterLimits,
 } from "../scripts/benchmark/runner.mjs";
+import { readReservations } from "../scripts/benchmark/ledger.mjs";
+import { costBound } from "../scripts/benchmark/guards.mjs";
 import {
   TOKEN,
   cloudflareIdentityRoutes,
@@ -246,16 +250,16 @@ test("runAttempt records a failed attempt without retrying", async (t) => {
   assert.equal(saved.failure.code, "provider_limit");
 });
 
-test("runAttempt refuses live inference in CI and on environment change", async (t) => {
+test("runAttempt refuses live inference in CI but permits the mocked offline path", async (t) => {
   const dir = await tempDir(t);
   const manifest = frozenManifest();
   const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 }));
-  const provider = { run: async () => ({ response: VALID_HTML }) };
   const auditFn = async () => ({ repaired: {}, preview: {} });
   const env = async () => testEnvironment();
   const previousCi = process.env.CI;
   process.env.CI = "true";
   try {
+    // Live path (no injected provider): refused in CI before any dispatch.
     await assert.rejects(
       () =>
         runAttempt({
@@ -265,33 +269,49 @@ test("runAttempt refuses live inference in CI and on environment change", async 
           fetchImpl,
           token: TOKEN,
           dashboard: DASHBOARD,
-          provider,
           auditFn,
           environmentFn: env,
           nowMs: NOW,
         }),
       /not permitted in CI/,
     );
+    // Mocked path (injected provider): permitted in CI, completes offline.
+    const provider = { run: async () => ({ response: VALID_HTML }) };
+    const record = await runAttempt({
+      manifest,
+      attemptId: "B01",
+      workspaceDir: dir,
+      fetchImpl,
+      token: TOKEN,
+      dashboard: DASHBOARD,
+      provider,
+      auditFn,
+      environmentFn: env,
+      nowMs: NOW,
+    });
+    assert.equal(record.status, "completed");
+    assert.equal(record.costReconciliation.withinBound, true);
+    // The mocked path still enforces the environment check in CI.
+    await assert.rejects(
+      () =>
+        runAttempt({
+          manifest,
+          attemptId: "B02",
+          workspaceDir: dir,
+          fetchImpl,
+          token: TOKEN,
+          dashboard: DASHBOARD,
+          provider,
+          auditFn,
+          environmentFn: async () => testEnvironment({ commit: "different-commit" }),
+          nowMs: NOW,
+        }),
+      /environment changed/,
+    );
   } finally {
     if (previousCi === undefined) delete process.env.CI;
     else process.env.CI = previousCi;
   }
-  await assert.rejects(
-    () =>
-      runAttempt({
-        manifest,
-        attemptId: "B01",
-        workspaceDir: dir,
-        fetchImpl,
-        token: TOKEN,
-        dashboard: DASHBOARD,
-        provider,
-        auditFn,
-        environmentFn: async () => testEnvironment({ commit: "different-commit" }),
-        nowMs: NOW,
-      }),
-    /environment changed/,
-  );
 });
 
 test("runAttempt requires frozen guided evidence for guided attempts", async (t) => {
@@ -320,5 +340,176 @@ test("runAttempt requires frozen guided evidence for guided attempts", async (t)
         nowMs: NOW,
       }),
     /nonempty reference evidence/,
+  );
+});
+
+test("validateAdapterLimits refuses an adapter cap above the bound output cap", async () => {
+  const manifest = frozenManifest();
+  // The adapter would send 8192 tokens for qwen while the bound allows 6144.
+  manifest.models[0].settings.maxTokens = 8192;
+  await assert.rejects(
+    () =>
+      runPreflight({
+        manifest,
+        fetchImpl: mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 })),
+        token: TOKEN,
+        dashboard: DASHBOARD,
+        nowMs: NOW,
+      }),
+    /adapter output cap/,
+  );
+  assert.throws(() => validateAdapterLimits(manifest), /adapter output cap/);
+});
+
+test("validateAdapterLimits refuses assembled inputs over the input bound", async () => {
+  const manifest = frozenManifest();
+  // A long prompt pushes the conservative input estimate over the 4000-token bound.
+  manifest.prompt = "Create a website. " + "x".repeat(20000);
+  assert.ok(estimateInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
+  assert.throws(() => validateAdapterLimits(manifest), /input_exceeds_bound|assembled input/);
+});
+
+test("validateAdapterLimits refuses a bound that omits the reasoning allowance", async () => {
+  const base = makeManifest();
+  // gptoss carries a 500-token reasoning allowance, but the frozen bound
+  // was computed as if it were 0: the recompute must catch the mismatch.
+  const withoutReasoning = costBound({
+    modelKey: "gptoss",
+    maxInputTokens: 4000,
+    maxOutputTokens: 8192,
+    maxReasoningTokens: 0,
+    rates: {
+      inputNeuronsPerToken: 0.5,
+      outputNeuronsPerToken: 1,
+      source: "https://example.com/pricing",
+      checkedAt: "2026-12-04T00:00:00.000Z",
+    },
+  });
+  base.costBounds.gptoss.maxReasoningTokens = 500;
+  base.costBounds.gptoss.maxNeurons = withoutReasoning.maxNeurons;
+  const manifest = freezeManifest(base, TEST_REGISTRY);
+  assert.throws(() => validateAdapterLimits(manifest), /does not match recomputed bound/);
+  await assert.rejects(
+    () =>
+      runPreflight({
+        manifest,
+        fetchImpl: mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 })),
+        token: TOKEN,
+        dashboard: DASHBOARD,
+        nowMs: NOW,
+      }),
+    /does not match recomputed bound/,
+  );
+});
+
+test("validateAdapterLimits returns the validated limits for a fitting manifest", () => {
+  const limits = validateAdapterLimits(frozenManifest());
+  assert.equal(limits.qwen.adapterMaxTokens, 6144);
+  assert.equal(limits.qwen.maxOutputTokens, 6144);
+  assert.equal(limits.qwen.maxReasoningTokens, 0);
+  assert.ok(limits.qwen.estimatedInputTokensGuided >= limits.qwen.estimatedInputTokensUnguided);
+  assert.ok(limits.qwen.estimatedInputTokensGuided + 64 <= limits.qwen.maxInputTokens);
+});
+
+test("runAttempt reconciles actual usage against the bound and flags an overrun", async (t) => {
+  const dir = await tempDir(t);
+  const manifest = frozenManifest();
+  const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 }));
+  // The mock provider reports usage above the frozen bound.
+  const provider = {
+    run: async () => ({
+      response: VALID_HTML,
+      usage: { prompt_tokens: 99999, completion_tokens: 99999, neurons: 999999 },
+    }),
+  };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  const record = await runAttempt({
+    manifest,
+    attemptId: "B01",
+    workspaceDir: dir,
+    fetchImpl,
+    token: TOKEN,
+    dashboard: DASHBOARD,
+    provider,
+    auditFn,
+    environmentFn: async () => testEnvironment(),
+    nowMs: NOW,
+  });
+  assert.equal(record.status, "completed");
+  assert.equal(record.costReconciliation.withinBound, false);
+  assert.equal(record.costViolation.code, "cost_overrun");
+  assert.equal(record.costReconciliation.neurons, 999999);
+  const reservations = await readReservations({ workspaceDir: dir, runId: manifest.runId });
+  assert.equal(reservations.length, 1);
+  assert.equal(reservations[0].state, "completed");
+  assert.equal(reservations[0].actualNeurons, 999999);
+});
+
+test("runAttempt reserves atomically: concurrent starts for one attempt, one wins", async (t) => {
+  const dir = await tempDir(t);
+  const manifest = frozenManifest();
+  const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 }));
+  const provider = { run: async () => ({ response: VALID_HTML }) };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  const env = async () => testEnvironment();
+  const attempt = () =>
+    runAttempt({
+      manifest,
+      attemptId: "B01",
+      workspaceDir: dir,
+      fetchImpl,
+      token: TOKEN,
+      dashboard: DASHBOARD,
+      provider,
+      auditFn,
+      environmentFn: env,
+      nowMs: NOW,
+    });
+  const results = await Promise.allSettled([attempt(), attempt()]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(results.filter((r) => r.status === "rejected").length, 1);
+  const reason = results.find((r) => r.status === "rejected").reason;
+  assert.match(reason.message, /already recorded|already has a reservation/);
+  const reservations = await readReservations({ workspaceDir: dir, runId: manifest.runId });
+  assert.equal(reservations.length, 1);
+  assert.equal(reservations[0].attemptId, "B01");
+});
+
+test("runAttempt refuses a second distinct attempt when the allowance is exhausted", async (t) => {
+  const dir = await tempDir(t);
+  const manifest = frozenManifest();
+  const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 7 }));
+  const provider = { run: async () => ({ response: VALID_HTML }) };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  const env = async () => testEnvironment();
+  const first = await runAttempt({
+    manifest,
+    attemptId: "B01",
+    workspaceDir: dir,
+    fetchImpl,
+    token: TOKEN,
+    dashboard: DASHBOARD,
+    provider,
+    auditFn,
+    environmentFn: env,
+    nowMs: NOW,
+  });
+  assert.equal(first.status, "completed");
+  // D1 says 7 used of 8; the ledger holds B01, so nothing remains.
+  await assert.rejects(
+    () =>
+      runAttempt({
+        manifest,
+        attemptId: "B02",
+        workspaceDir: dir,
+        fetchImpl,
+        token: TOKEN,
+        dashboard: DASHBOARD,
+        provider,
+        auditFn,
+        environmentFn: env,
+        nowMs: NOW,
+      }),
+    /daily attempts remain/,
   );
 });

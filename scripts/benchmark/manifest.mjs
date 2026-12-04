@@ -140,6 +140,20 @@ export function validateManifest(manifest, registry = null) {
     // inputs and must equal the frozen maxNeurons; any mismatch stops the run.
     requireNonNegativeInteger(bound.maxInputTokens, `costBounds.${model.key}.maxInputTokens`);
     requireNonNegativeInteger(bound.maxOutputTokens, `costBounds.${model.key}.maxOutputTokens`);
+    // The billed reasoning allowance for reasoning models, charged at the
+    // output rate. It must be a verified value for reasoning models (#33);
+    // a bound that omits it understates the charge.
+    requireNonNegativeInteger(
+      bound.maxReasoningTokens,
+      `costBounds.${model.key}.maxReasoningTokens`,
+    );
+    // The output cap the adapter actually sends (model.settings.maxTokens)
+    // must fit the cap the bound was computed from. A larger adapter cap
+    // could be charged beyond the bound.
+    if (model.settings.maxTokens > bound.maxOutputTokens)
+      throw new ManifestError(
+        `model.settings.maxTokens for ${model.key} exceeds the frozen cost bound output cap`,
+      );
     if (typeof bound.inputNeuronsPerToken !== "number" || bound.inputNeuronsPerToken < 0)
       throw new ManifestError(`costBounds.${model.key}.inputNeuronsPerToken must be a number`);
     if (typeof bound.outputNeuronsPerToken !== "number" || bound.outputNeuronsPerToken < 0)

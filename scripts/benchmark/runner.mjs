@@ -16,10 +16,28 @@
 //   attempt           Execute ONE frozen-manifest attempt (live inference).
 //   audit             Offline harness audit of a local HTML file (no inference).
 //
-// Live inference is refused when CI=true. No retries: a failed attempt is
-// recorded as failed and never replaced. No production writes: the runner
-// never calls /api/publish, never writes to D1 (read-only quota SELECT
-// only) and never touches the Worker.
+// Attempt accounting (ChatGPT PR #34 review finding 1): every attempt is
+// reserved in a durable operator-controlled ledger BEFORE dispatch. The
+// reservation is atomic (O_EXCL), counts as consumed from the moment it
+// exists — including across restart and after an interrupted dispatch — and
+// is reconciled against fresh D1 usage at reserve time. Runner calls never
+// increment D1, so the ledger is the only record of runner usage.
+//
+// Cost bounds (finding 2): preflight validates that the output cap the
+// adapter actually sends fits the cap the bound was computed from, that the
+// complete assembled inputs (guided and unguided) fit the input bound, and
+// that the bound includes the billed reasoning allowance. After the attempt,
+// the actual usage is reconciled against the bound and any overrun is
+// recorded as a cost violation.
+//
+// Live inference is refused when CI=true and the provider is live. An
+// injected (mocked) provider runs the offline attempt path, which is
+// permitted in CI: it makes no network call and no inference. The CLI never
+// injects a provider, so the CLI path is always live and always refused in
+// CI. No retries: a failed attempt is recorded as failed and never
+// replaced. No production writes: the runner never calls /api/publish,
+// never writes to D1 (read-only quota SELECT only) and never touches the
+// Worker.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { generateText, generationMessages, MODELS } from "../../src/generation.mjs";
@@ -33,6 +51,14 @@ import { environmentDiff, recordEnvironment, sha256Hex } from "./environment.mjs
 import { GuardError } from "./guards.mjs";
 import { IdentityError } from "./identity.mjs";
 import { HarnessError } from "./harness.mjs";
+import { LedgerError, markDispatched, reserveAttempt, settleReservation } from "./ledger.mjs";
+import {
+  assertPathWithinWorkspace,
+  assertWorkspaceOutsideRepo,
+  ensurePrivateDir,
+} from "./workspace.mjs";
+
+export { assertWorkspaceOutsideRepo };
 
 export class RunnerError extends Error {
   constructor(code, message) {
@@ -43,6 +69,13 @@ export class RunnerError extends Error {
 }
 
 const DASHBOARD_FRESHNESS_MS = 60 * 60 * 1000;
+
+// Allowance for provider-side request wrapping (message framing, system
+// wrappers) inside the input bound. The provider's exact tokenizer is
+// internal, so the assembled-input estimate below is a conservative bound,
+// not a measurement; the post-hoc usage reconciliation catches real
+// overruns.
+export const PROVIDER_INPUT_OVERHEAD_TOKENS = 64;
 
 export function checkDashboardFreshness(checkedAtIso, nowMs = Date.now()) {
   const checkedAt = Date.parse(checkedAtIso);
@@ -56,17 +89,6 @@ export function checkDashboardFreshness(checkedAtIso, nowMs = Date.now()) {
       "dashboard verification is older than 60 minutes; re-verify before the attempt",
     );
   return { checkedAt: checkedAtIso, ageMs: nowMs - checkedAt };
-}
-
-export function assertWorkspaceOutsideRepo(workspaceDir) {
-  const workspace = resolve(workspaceDir);
-  const repo = resolve(process.cwd());
-  if (workspace === repo || workspace.startsWith(repo + "/"))
-    throw new RunnerError(
-      "workspace_in_repo",
-      "the benchmark workspace must be outside the repository (restricted local storage)",
-    );
-  return workspace;
 }
 
 export async function loadManifest(path, registry = MODELS) {
@@ -116,6 +138,94 @@ export function checkGuidedEvidence(manifest) {
   return evidenceContext(validated);
 }
 
+// Conservative input-token estimate for the assembled request: ~3
+// characters per token plus per-message framing. Code and JSON can be
+// denser than prose, so 3 chars/token is a conservative lower bound for
+// the token count — the estimate is an upper bound on the chargeable input
+// size, not a measurement of the provider's internal tokenizer.
+export function estimateInputTokens(messages) {
+  if (!Array.isArray(messages))
+    throw new RunnerError("input_estimate", "messages must be an array");
+  let total = 0;
+  for (const message of messages) {
+    const content = typeof message?.content === "string" ? message.content : "";
+    total += Math.ceil(content.length / 3) + 8;
+  }
+  return total;
+}
+
+function modelSpecFor(manifest, modelKey) {
+  const model = manifest.models.find((entry) => entry.key === modelKey);
+  if (!model) throw new RunnerError("model_unknown", `model ${modelKey} is not in the manifest`);
+  return {
+    id: model.id,
+    label: model.label ?? model.key,
+    max: model.settings.maxTokens,
+    style: model.settings.style ?? "code",
+  };
+}
+
+// Validate that the request the adapter will actually send fits the frozen
+// cost bound: the output cap sent to the provider must not exceed the cap
+// the bound was computed from; the complete assembled inputs (guided and
+// unguided) must fit the input bound including the provider overhead
+// allowance; and the bound must include the billed reasoning allowance.
+// Returns the per-model validated limits for the preflight record.
+export function validateAdapterLimits(manifest) {
+  const guidedReferences = checkGuidedEvidence(manifest);
+  const limits = {};
+  for (const model of manifest.models) {
+    const bound = manifest.costBounds[model.key];
+    if (!bound) throw new RunnerError("cost_unknown", `cost bound missing for ${model.key}`);
+    const spec = modelSpecFor(manifest, model.key);
+    if (spec.max > bound.maxOutputTokens)
+      throw new RunnerError(
+        "adapter_cap_exceeds_bound",
+        `adapter output cap for ${model.key} (${spec.max} tokens) exceeds the frozen ` +
+          `cost bound output cap (${bound.maxOutputTokens} tokens)`,
+      );
+    const unguided = generationMessages(manifest.prompt, null, spec, []);
+    const guided = generationMessages(manifest.prompt, null, spec, guidedReferences);
+    const estimatedUnguided = estimateInputTokens(unguided);
+    const estimatedGuided = estimateInputTokens(guided);
+    const estimated = Math.max(estimatedUnguided, estimatedGuided);
+    if (estimated + PROVIDER_INPUT_OVERHEAD_TOKENS > bound.maxInputTokens)
+      throw new RunnerError(
+        "input_exceeds_bound",
+        `assembled input for ${model.key} is estimated at ${estimated} tokens ` +
+          `(+ ${PROVIDER_INPUT_OVERHEAD_TOKENS} provider overhead) over the frozen ` +
+          `input bound of ${bound.maxInputTokens} tokens`,
+      );
+    const recomputed = costBound({
+      modelKey: model.key,
+      maxInputTokens: bound.maxInputTokens,
+      maxOutputTokens: bound.maxOutputTokens,
+      maxReasoningTokens: bound.maxReasoningTokens ?? 0,
+      rates: {
+        inputNeuronsPerToken: bound.inputNeuronsPerToken,
+        outputNeuronsPerToken: bound.outputNeuronsPerToken,
+        source: bound.rateSource,
+        checkedAt: bound.rateCheckedAt,
+      },
+    });
+    if (recomputed.maxNeurons !== bound.maxNeurons)
+      throw new RunnerError(
+        "cost_mismatch",
+        `frozen cost bound for ${model.key} (${bound.maxNeurons}) does not match recomputed bound (${recomputed.maxNeurons})`,
+      );
+    limits[model.key] = {
+      adapterMaxTokens: spec.max,
+      estimatedInputTokensUnguided: estimatedUnguided,
+      estimatedInputTokensGuided: estimatedGuided,
+      maxInputTokens: bound.maxInputTokens,
+      maxOutputTokens: bound.maxOutputTokens,
+      maxReasoningTokens: bound.maxReasoningTokens ?? 0,
+      maxNeurons: bound.maxNeurons,
+    };
+  }
+  return limits;
+}
+
 export async function runPreflight({
   manifest,
   fetchImpl = fetch,
@@ -134,26 +244,24 @@ export async function runPreflight({
     throw new RunnerError("dashboard_unknown", "Cloudflare dashboard account plan is required");
   if (!Number.isFinite(dashboard.remainingNeurons) || dashboard.remainingNeurons < 0)
     throw new RunnerError("dashboard_unknown", "remaining free neuron allowance is unknown");
+  const adapterLimits = validateAdapterLimits(manifest);
   const bounds = {};
   for (const model of manifest.models) {
-    const frozenBound = manifest.costBounds[model.key];
-    const recomputed = costBound({
-      modelKey: model.key,
-      maxInputTokens: frozenBound.maxInputTokens,
-      maxOutputTokens: frozenBound.maxOutputTokens,
-      rates: {
-        inputNeuronsPerToken: frozenBound.inputNeuronsPerToken,
-        outputNeuronsPerToken: frozenBound.outputNeuronsPerToken,
-        source: frozenBound.rateSource,
-        checkedAt: frozenBound.rateCheckedAt,
-      },
-    });
-    if (recomputed.maxNeurons !== frozenBound.maxNeurons)
-      throw new RunnerError(
-        "cost_mismatch",
-        `frozen cost bound for ${model.key} (${frozenBound.maxNeurons}) does not match recomputed bound (${recomputed.maxNeurons})`,
-      );
-    bounds[model.key] = enforceCostBound(recomputed, dashboard.remainingNeurons);
+    bounds[model.key] = enforceCostBound(
+      costBound({
+        modelKey: model.key,
+        maxInputTokens: manifest.costBounds[model.key].maxInputTokens,
+        maxOutputTokens: manifest.costBounds[model.key].maxOutputTokens,
+        maxReasoningTokens: manifest.costBounds[model.key].maxReasoningTokens ?? 0,
+        rates: {
+          inputNeuronsPerToken: manifest.costBounds[model.key].inputNeuronsPerToken,
+          outputNeuronsPerToken: manifest.costBounds[model.key].outputNeuronsPerToken,
+          source: manifest.costBounds[model.key].rateSource,
+          checkedAt: manifest.costBounds[model.key].rateCheckedAt,
+        },
+      }),
+      dashboard.remainingNeurons,
+    );
   }
   return {
     identity: {
@@ -161,6 +269,7 @@ export async function runPreflight({
       accountName: identity.accountName,
       tokenFingerprint: identity.tokenFingerprint,
       verifiedAtUtc: identity.verifiedAtUtc,
+      quotaToday: identity.quotaToday,
     },
     allowance,
     dashboard: {
@@ -168,6 +277,7 @@ export async function runPreflight({
       ...dashboardCheck,
       remainingNeurons: dashboard.remainingNeurons,
     },
+    adapterLimits,
     bounds,
     checkedAtUtc: new Date(nowMs).toISOString(),
   };
@@ -195,7 +305,12 @@ export async function runAttempt({
   environmentFn = recordEnvironment,
   nowMs = Date.now(),
 } = {}) {
-  if (process.env.CI)
+  // The provider kind decides the CI gate: an injected provider is the
+  // offline mocked attempt path (no network, no inference) and is permitted
+  // in CI; the live provider is constructed here and is always refused in
+  // CI. The CLI never injects a provider, so the CLI path is always live.
+  const providerKind = provider ? "mock" : "live";
+  if (process.env.CI && providerKind === "live")
     throw new RunnerError("ci_inference", "live inference is not permitted in CI");
   if (!isFrozen(manifest))
     throw new RunnerError("manifest_not_frozen", "the manifest must be frozen");
@@ -205,7 +320,10 @@ export async function runAttempt({
     throw new RunnerError("attempt_unknown", `attempt ${attemptId} is not in the manifest`);
   const model = manifest.models.find((entry) => entry.key === attempt.modelKey);
   const { dir, recordPath, htmlPath } = attemptPaths(workspace, manifest.runId, attemptId);
-  await mkdir(dir, { recursive: true });
+  await assertPathWithinWorkspace(workspace, dir);
+  await assertPathWithinWorkspace(workspace, recordPath);
+  await assertPathWithinWorkspace(workspace, htmlPath);
+  await ensurePrivateDir(dir, 0o700);
   if (await readFile(recordPath, "utf8").catch(() => null))
     throw new RunnerError(
       "attempt_recorded",
@@ -220,13 +338,29 @@ export async function runAttempt({
         "establish a new baseline before running",
     );
   const preflight = await runPreflight({ manifest, fetchImpl, token, dashboard, nowMs });
+  // Atomic reservation BEFORE dispatch: exactly one process wins a
+  // concurrent start, and an interrupted dispatch stays consumed.
+  const bound = preflight.bounds[model.key];
+  let reservation;
+  try {
+    reservation = await reserveAttempt({
+      workspaceDir: workspace,
+      runId: manifest.runId,
+      attemptId,
+      modelKey: model.key,
+      condition: attempt.condition,
+      maxNeurons: bound.maxNeurons,
+      dailyAttemptCeiling: manifest.dailyAttemptCeiling,
+      quotaToday: preflight.identity.quotaToday,
+      dashboardRemainingNeurons: dashboard.remainingNeurons,
+      nowMs,
+    });
+  } catch (error) {
+    if (error instanceof LedgerError) throw new RunnerError(error.code, error.message);
+    throw error;
+  }
   const references = attempt.condition === "guided" ? checkGuidedEvidence(manifest) : [];
-  const modelSpec = {
-    id: model.id,
-    label: model.label ?? model.key,
-    max: model.settings.maxTokens,
-    style: model.settings.style ?? "code",
-  };
+  const modelSpec = modelSpecFor(manifest, model.key);
   const startedAt = Date.now();
   const record = {
     attemptId,
@@ -244,9 +378,38 @@ export async function runAttempt({
     identity: preflight.identity,
     environment,
     preflightCheckedAtUtc: preflight.checkedAtUtc,
+    reservation: {
+      state: reservation.state,
+      maxNeurons: reservation.maxNeurons,
+      reservedAtUtc: reservation.reservedAtUtc,
+    },
+    costReconciliation: null,
+    costViolation: null,
     createdAtUtc: new Date(nowMs).toISOString(),
   };
+  const settle = async (status) => {
+    try {
+      await settleReservation({
+        workspaceDir: workspace,
+        runId: manifest.runId,
+        attemptId,
+        status,
+        actualNeurons: record.metrics?.neurons ?? null,
+        actualInputTokens: record.metrics?.inputTokens ?? null,
+        actualOutputTokens: record.metrics?.outputTokens ?? null,
+        nowMs: Date.now(),
+      });
+    } catch {
+      // The ledger settle must never mask the attempt outcome.
+    }
+  };
   try {
+    await markDispatched({
+      workspaceDir: workspace,
+      runId: manifest.runId,
+      attemptId,
+      nowMs: Date.now(),
+    });
     const activeProvider =
       provider ?? createWorkersAiProvider({ fetchImpl, token, accountId: manifest.accountId });
     const messages = generationMessages(manifest.prompt, null, modelSpec, references);
@@ -255,7 +418,37 @@ export async function runAttempt({
     record.repairReport = result.quality;
     record.htmlSha256 = sha256Hex(result.html);
     record.htmlBytes = Buffer.byteLength(result.html, "utf8");
-    await writeFile(htmlPath, result.html);
+    await writeFile(htmlPath, result.html, { mode: 0o600 });
+    // Post-hoc cost reconciliation: the actual billed usage is compared
+    // against the frozen bound. An overrun is recorded as a cost violation
+    // on the attempt (the attempt is already billed; the violation blocks
+    // nothing retroactively, but it is visible and the ledger keeps the
+    // bound held).
+    const frozenBound = manifest.costBounds[model.key];
+    const actual = {
+      inputTokens: record.metrics.inputTokens,
+      outputTokens: record.metrics.outputTokens,
+      neurons: record.metrics.neurons,
+    };
+    const withinBound =
+      (actual.inputTokens === null || actual.inputTokens <= frozenBound.maxInputTokens) &&
+      (actual.outputTokens === null || actual.outputTokens <= frozenBound.maxOutputTokens) &&
+      (actual.neurons === null || actual.neurons <= frozenBound.maxNeurons);
+    record.costReconciliation = {
+      withinBound,
+      ...actual,
+      maxInputTokens: frozenBound.maxInputTokens,
+      maxOutputTokens: frozenBound.maxOutputTokens,
+      maxNeurons: frozenBound.maxNeurons,
+    };
+    if (!withinBound)
+      record.costViolation = {
+        code: "cost_overrun",
+        message:
+          `actual usage ${JSON.stringify(actual)} exceeds the frozen bound ` +
+          `(${frozenBound.maxInputTokens} in / ${frozenBound.maxOutputTokens} out / ` +
+          `${frozenBound.maxNeurons} neurons) for ${model.key}`,
+      };
     record.audit = await auditFn({
       html: result.html,
       repairCounts: result.quality,
@@ -270,10 +463,12 @@ export async function runAttempt({
       message: String(error?.message ?? error).slice(0, 300),
     };
     record.elapsedMs = Date.now() - startedAt;
-    await writeFile(recordPath, JSON.stringify(record, null, 2));
+    await writeFile(recordPath, JSON.stringify(record, null, 2), { mode: 0o600 });
+    await settle("failed");
     throw error;
   }
-  await writeFile(recordPath, JSON.stringify(record, null, 2));
+  await writeFile(recordPath, JSON.stringify(record, null, 2), { mode: 0o600 });
+  await settle("completed");
   return record;
 }
 
@@ -312,6 +507,10 @@ async function main() {
           commit: args.commit,
         });
       }
+      // Adapter limits are validated at freeze time too, so a manifest
+      // whose assembled inputs or adapter cap cannot fit its own bound is
+      // refused before it can be frozen.
+      validateAdapterLimits(parsed);
       const frozen = freezeManifest(parsed, MODELS);
       await mkdir(dirname(resolve(args.out)), { recursive: true });
       await writeFile(args.out, JSON.stringify(frozen, null, 2));
@@ -351,6 +550,8 @@ async function main() {
         status: record.status,
         metrics: record.metrics,
         repairReport: record.repairReport,
+        costReconciliation: record.costReconciliation,
+        costViolation: record.costViolation,
       });
       return;
     }
@@ -375,7 +576,8 @@ async function main() {
       error instanceof RunnerError ||
       error instanceof GuardError ||
       error instanceof IdentityError ||
-      error instanceof HarnessError
+      error instanceof HarnessError ||
+      error instanceof LedgerError
     ) {
       console.error(`${error.name} [${error.code ?? ""}]: ${error.message}`);
     } else {

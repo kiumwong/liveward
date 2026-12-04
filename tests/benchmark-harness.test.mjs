@@ -24,7 +24,7 @@ function rendered(overrides = {}) {
     consoleErrors: [],
     network: [{ url: "http://127.0.0.1:9/document", blocked: false }],
     serverRequests: [{ method: "GET", url: "/document" }],
-    fileFetch: "rejected",
+    sentinelFetch: "rejected",
     ...overrides,
   };
 }
@@ -55,7 +55,7 @@ test("analyzeViewport fails closed on defects and unexpected requests", () => {
       consoleErrors: [{ source: "security", text: "CSP violation" }],
       network: [{ url: "https://example.com/evil.png", blocked: false }],
       serverRequests: [{ method: "GET", url: "/unexpected" }],
-      fileFetch: "resolved",
+      sentinelFetch: "resolved",
     }),
   );
   assert.equal(checks.overflow.status, "fail");
@@ -115,6 +115,37 @@ test("auditDocument refuses oversize documents, bad stages and repo workspaces",
     () => auditDocument({ html: "<html></html>", stage: "repaired" }),
     /workspace directory is required/,
   );
+});
+
+test("auditDocument blocks deterministically when Chrome is unavailable", async (t) => {
+  // Deterministic in every environment: a Chrome binary that cannot exist
+  // fails closed fast (no binary lookup, no skip, no port timeout). The
+  // failure surfaces as a launch/isolation error and produces no audit
+  // report — never a silent pass.
+  const workspace = await mkdtemp(join(tmpdir(), "liveward-bench-block-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const start = Date.now();
+  await assert.rejects(
+    () =>
+      auditDocument({
+        html: fixtureById("clean").html,
+        stage: "repaired",
+        chromeBin: join(workspace, "no-such-chrome"),
+        workspaceDir: workspace,
+        viewports: [{ name: "desktop", width: 1440, height: 900 }],
+        chromeLaunchTimeoutMs: 8000,
+      }),
+    (error) => {
+      assert.equal(error.name, "HarnessError");
+      assert.match(
+        error.message,
+        /Chrome (binary not found|did not start|failed to start)|namespace|prerequisite|loopback/i,
+      );
+      return true;
+    },
+  );
+  // Fast failure: well under the 8s launch timeout.
+  assert.ok(Date.now() - start < 5000, `block took ${Date.now() - start}ms`);
 });
 
 test("auditDocument blocks when sandboxed Chrome is unavailable", async (t) => {
