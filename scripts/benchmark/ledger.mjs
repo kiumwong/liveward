@@ -21,7 +21,8 @@
 // for the UTC day (never released downward: a failed or interrupted attempt
 // may still have been billed). Only non-identifying aggregates leave the
 // workspace; the ledger itself stays in the restricted workspace.
-import { readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { assertPathWithinWorkspace, ensurePrivateDir } from "./workspace.mjs";
 
@@ -49,6 +50,78 @@ function reservationPath(workspaceDir, runId, attemptId) {
   return join(reservationsDir(workspaceDir, runId), `${attemptId}.json`);
 }
 
+// Only a genuinely absent directory denotes an empty ledger. A failed read
+// (permissions, ENOTDIR, IO) must never restore the free allowance.
+async function readNames(dir) {
+  try {
+    return await readdir(dir);
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw new LedgerError("ledger_unreadable", "cannot read benchmark ledger directory");
+  }
+}
+
+function assertIdentifier(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value))
+    throw new LedgerError("ledger_identifier", "invalid ledger identifier");
+}
+
+// A directory creation is atomic across processes on the operator's local
+// filesystem. Keep the lock across reconciliation AND exclusive reservation,
+// not merely the final per-cell write. A crashed owner leaves a lock that
+// fails closed; never guess that another process is dead and steal its lock.
+async function withWorkspaceLock(workspaceDir, action) {
+  await ensurePrivateDir(workspaceDir);
+  const lock = join(workspaceDir, ".ledger-lock");
+  await assertPathWithinWorkspace(workspaceDir, lock);
+  for (let i = 0; ; i++) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (i >= 100)
+        throw new LedgerError("ledger_locked", "ledger locked; verify operator recovery first");
+      await delay(20);
+    }
+  }
+  try {
+    return await action();
+  } finally {
+    await rmdir(lock);
+  }
+}
+
+// One frozen pilot per restricted workspace. This prevents a second run ID
+// from bypassing the shared day allowance. Other accounts/workspaces and
+// production usage still require operator-side coordination.
+async function claimWorkspaceRun(workspaceDir, runId) {
+  const marker = join(workspaceDir, ".ledger-run");
+  await assertPathWithinWorkspace(workspaceDir, marker);
+  let owner;
+  try {
+    owner = await readFile(marker, "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT")
+      throw new LedgerError("ledger_unreadable", "cannot read workspace run marker");
+    // A pre-marker workspace may already contain a different pilot.
+    for (const entry of await readdir(workspaceDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === runId || entry.name === ".ledger-lock")
+        continue;
+      const other = join(workspaceDir, entry.name);
+      if (
+        (await readNames(join(other, "ledger", "reservations"))).length ||
+        (await readNames(join(other, "attempts"))).length
+      )
+        throw new LedgerError("ledger_run_conflict", "workspace contains a different pilot");
+    }
+    await writeFile(marker, runId, { flag: "wx", mode: 0o600 });
+    return;
+  }
+  if (owner !== runId)
+    throw new LedgerError("ledger_run_conflict", "workspace belongs to a different pilot");
+}
+
 async function writeJsonAtomic(path, value) {
   const tempPath = `${path}.tmp-${process.pid}-${Date.now()}`;
   await writeFile(tempPath, JSON.stringify(value, null, 2), { mode: 0o600 });
@@ -65,20 +138,37 @@ async function readReservationFile(path) {
       `reservation file ${path} is unreadable: ${error.message}`,
     );
   }
-  if (!parsed || typeof parsed !== "object" || typeof parsed.attemptId !== "string")
-    throw new LedgerError("ledger_corrupt", `reservation file ${path} is not a reservation`);
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    typeof parsed.attemptId !== "string" ||
+    typeof parsed.runId !== "string" ||
+    !["reserved", "dispatched", "completed", "failed"].includes(parsed.state) ||
+    !Number.isFinite(parsed.maxNeurons) ||
+    parsed.maxNeurons <= 0 ||
+    typeof parsed.utcDay !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(parsed.utcDay)
+  )
+    throw new LedgerError("ledger_corrupt", "invalid reservation metadata");
   return parsed;
 }
 
 // All reservation files for a run, in attempt order. A corrupt file fails
 // closed: an unreadable ledger must block the run, never be ignored.
 export async function readReservations({ workspaceDir, runId }) {
+  assertIdentifier(runId);
   const dir = reservationsDir(workspaceDir, runId);
-  const names = await readdir(dir).catch(() => []);
+  await assertPathWithinWorkspace(workspaceDir, dir);
+  const names = await readNames(dir);
   const reservations = [];
   for (const name of names.sort()) {
     if (!name.endsWith(".json") || name.includes(".tmp-")) continue;
-    reservations.push(await readReservationFile(join(dir, name)));
+    const path = join(dir, name);
+    await assertPathWithinWorkspace(workspaceDir, path);
+    const entry = await readReservationFile(path);
+    if (entry.runId !== runId || name !== `${entry.attemptId}.json`)
+      throw new LedgerError("ledger_corrupt", "reservation identity mismatch");
+    reservations.push(entry);
   }
   return reservations;
 }
@@ -87,18 +177,20 @@ export async function readReservations({ workspaceDir, runId }) {
 // crash-after-record case). An unreadable record still counts as consumed.
 async function readAttemptRecordIds({ workspaceDir, runId, nowMs = Date.now() }) {
   const dir = join(workspaceDir, runId, "attempts");
-  const names = await readdir(dir).catch(() => []);
+  await assertPathWithinWorkspace(workspaceDir, dir);
+  const names = await readNames(dir);
   const records = [];
   for (const name of names.sort()) {
     if (!name.endsWith(".json")) continue;
     const attemptId = name.slice(0, -".json".length);
     const path = join(dir, name);
+    await assertPathWithinWorkspace(workspaceDir, path);
     let day = utcDayOf(nowMs);
     try {
       const parsed = JSON.parse(await readFile(path, "utf8"));
       if (typeof parsed?.createdAtUtc === "string") day = parsed.createdAtUtc.slice(0, 10);
     } catch {
-      // Unreadable record: count it as consumed today (conservative).
+      throw new LedgerError("ledger_corrupt", "attempt record is unreadable");
     }
     records.push({ attemptId, utcDay: day, readable: true });
   }
@@ -139,7 +231,7 @@ export async function reconcileLedger({
     ...todayRecordIds,
   ]);
   const reservedNeuronsToday = todayReservations.reduce(
-    (sum, entry) => sum + (Number.isFinite(entry.maxNeurons) ? entry.maxNeurons : 0),
+    (sum, entry) => sum + entry.maxNeurons,
     0,
   );
   return {
@@ -151,7 +243,9 @@ export async function reconcileLedger({
     totalConsumedToday: quotaToday + consumedIds.size,
     remainingAttempts: Math.max(0, dailyAttemptCeiling - quotaToday - consumedIds.size),
     reservedNeuronsToday,
-    remainingNeurons: Math.max(0, dashboardRemainingNeurons - reservedNeuronsToday),
+    remainingNeurons: unreservedRecords.length
+      ? 0
+      : Math.max(0, dashboardRemainingNeurons - reservedNeuronsToday),
     reservations: todayReservations.map((entry) => ({
       attemptId: entry.attemptId,
       state: entry.state,
@@ -164,7 +258,16 @@ export async function reconcileLedger({
 // created with O_EXCL, so exactly one process wins a concurrent start; the
 // loser gets attempt_reserved. Allowance and cost are checked against the
 // reconciled ledger (fresh D1 quota + every reservation + every record).
-export async function reserveAttempt({
+export async function reserveAttempt(args) {
+  assertIdentifier(args.runId);
+  assertIdentifier(args.attemptId);
+  return withWorkspaceLock(args.workspaceDir, async () => {
+    await claimWorkspaceRun(args.workspaceDir, args.runId);
+    return reserveUnderLock(args);
+  });
+}
+
+async function reserveUnderLock({
   workspaceDir,
   runId,
   attemptId,
@@ -176,11 +279,11 @@ export async function reserveAttempt({
   dashboardRemainingNeurons,
   nowMs = Date.now(),
 }) {
-  if (!Number.isFinite(maxNeurons) || maxNeurons < 0)
+  if (!Number.isFinite(maxNeurons) || maxNeurons <= 0)
     throw new LedgerError("cost_unknown", `cost bound unknown for ${attemptId}`);
   const dir = reservationsDir(workspaceDir, runId);
-  await ensurePrivateDir(dir, 0o700);
   await assertPathWithinWorkspace(workspaceDir, dir);
+  await ensurePrivateDir(dir, 0o700);
   const summary = await reconcileLedger({
     workspaceDir,
     runId,
@@ -189,6 +292,17 @@ export async function reserveAttempt({
     dashboardRemainingNeurons,
     nowMs,
   });
+  // Check identity independently of the UTC day, including older records.
+  const existing = await readReservations({ workspaceDir, runId });
+  const records = await readAttemptRecordIds({ workspaceDir, runId, nowMs });
+  if (
+    existing.some((entry) => entry.attemptId === attemptId) ||
+    records.some((entry) => entry.attemptId === attemptId)
+  )
+    throw new LedgerError(
+      "attempt_reserved",
+      `attempt ${attemptId} already has a reservation or record`,
+    );
   if (summary.remainingAttempts < 1)
     throw new LedgerError(
       "allowance_insufficient",
@@ -196,6 +310,8 @@ export async function reserveAttempt({
         `(D1 ${quotaToday} + ledger ${summary.ledgerToday} + records ${summary.recordedToday}); ` +
         `attempt ${attemptId} not reserved`,
     );
+  if (summary.unreservedRecords.length)
+    throw new LedgerError("cost_unknown", "pre-ledger attempt has no conservative cost bound");
   if (summary.remainingNeurons < maxNeurons)
     throw new LedgerError(
       "cost_exceeds_allowance",
