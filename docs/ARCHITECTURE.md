@@ -8,7 +8,7 @@ Public content is restricted by CSP and sandbox, but shares a hostname with the 
 
 ## Browser rendering (candidate, not deployed)
 
-No browser binding exists in production and no cloud browser service is enabled. Browser Rendering is a candidate architecture for bot-blocked reference sites only, not a deployed component: feasibility is researched under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04, conditional GO to Gate B, awaiting ChatGPT review). The draft implementation in PR #25 is held unchanged pending feasibility acceptance and must not be treated as the deployed architecture. Activation, migration 0006, and any paid change each need separate founder approval.
+No browser binding exists in production and no cloud browser service is enabled. Browser Rendering is a candidate architecture for bot-blocked reference sites only, not a deployed component: feasibility is researched under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) (Gate A evidence posted 2026-12-04: Muse's report recommends a conditional GO to Gate B, local/offline only; ChatGPT's independent review requested changes, so Gate B has NOT started). The draft implementation in PR #25 is held unchanged pending feasibility acceptance and must not be treated as the deployed architecture. Activation, migration 0006, and any paid change each need separate founder approval.
 
 ## V0.2 quality sprint
 
