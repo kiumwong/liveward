@@ -1,0 +1,209 @@
+// Namespace launcher for the offline audit harness.
+//
+// The harness renders untrusted documents in a sandboxed Chromium process
+// inside an OS user + network + mount namespace. The browser itself must run
+// as a NON-root uid (Chrome refuses to run sandboxed as root), so the
+// namespace needs TWO mapped uids: inner 0 (the agent, which brings loopback
+// up and masks sensitive paths) and inner 1000 (the browser). Three
+// strategies provide that mapping, tried in order; the first that works is
+// recorded, and if none works the launcher reports the prerequisite failure
+// so the harness blocks instead of weakening the isolation:
+//
+//   A. Direct multi-uid map (real root): unshare --map-users=0,0,1
+//      --map-users=1000,1000,1 ... — root writes uid_map directly.
+//   B. Parent-written map (root inside a user namespace, e.g. a rootless
+//      container): spawn `unshare --user --net --mount` unmapped, the parent
+//      writes uid_map/gid_map for the child, then sends the go-signal.
+//   C. Subuid map (unprivileged user with /etc/subuid entries, e.g. GitHub
+//      Actions): unshare --map-users with outer uids taken from the user's
+//      subuid range.
+//
+// The agent (namespace-agent.mjs) waits on stdin for the go-signal before
+// doing anything, so strategy B has no race.
+import { spawn } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+
+// The kernel rejects multi-extent uid/gid maps (multiple lines) from a
+// writer that is not privileged in the initial user namespace; a single
+// contiguous range is accepted. So every strategy maps inner 0..1000 to one
+// contiguous outer range, giving the agent inner-root and the browser inner
+// uid 1000 from a single extent.
+export const AGENT_UID = 0;
+export const CHROME_UID = 1000;
+const UID_RANGE = CHROME_UID + 1;
+
+// Environment findings (verified 2026-12-04 in a nested-userns dev sandbox;
+// see docs/V0.5.1-harness.md): a uid/gid map written by the PARENT process
+// changes the child's uid to 0 but does NOT grant it any capabilities
+// (capsh shows "Current: =", bounding set full) — not even after a re-exec —
+// so `ip link set lo up` and bind-mounts fail with EPERM and the agent fails
+// closed at the loopback check, by design. Capabilities are only granted
+// when the map is written by the process itself (unshare --map-root-user,
+// single uid only) or via newuidmap (strategy A), which needs /etc/subuid
+// entries. Strategy A is therefore the primary path and the full isolated
+// run is proven by CI (GitHub Actions, subuid configured), not in a sandbox
+// that lacks subuid entries.
+
+export class NamespaceError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "NamespaceError";
+    this.code = code;
+  }
+}
+
+function subuidRange() {
+  return readFile("/etc/subuid", "utf8")
+    .then((text) => {
+      const user = process.env.USER || process.env.LOGNAME || "";
+      for (const line of text.split("\n")) {
+        const [name, start, count] = line.split(":");
+        if (name === user || name === String(process.getuid())) {
+          return { start: Number(start), count: Number(count) };
+        }
+      }
+      return null;
+    })
+    .catch(() => null);
+}
+
+async function writeProcFile(pid, name, content) {
+  await writeFile(`/proc/${pid}/${name}`, content, "utf8");
+}
+
+// Strategy B: write the child's uid/gid maps from the parent. The parent
+// must hold CAP_SETUID in its own user namespace (true for root, including
+// root inside a container user namespace).
+async function parentWriteMaps(pid) {
+  await writeProcFile(pid, "setgroups", "deny");
+  await writeProcFile(pid, "uid_map", `0 0 ${UID_RANGE}\n`);
+  await writeProcFile(pid, "gid_map", `0 0 ${UID_RANGE}\n`);
+}
+
+function spawnAgent(agentPath, jobFile, resultFile, unshareArgs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "unshare",
+      [...unshareArgs, process.execPath, agentPath, jobFile, resultFile],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: true,
+      },
+    );
+    let stderr = "";
+    let settled = false;
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", (error) => {
+      if (!settled) {
+        settled = true;
+        reject(new NamespaceError("spawn_failed", error.message));
+      }
+    });
+    child.on("exit", (code) => {
+      if (!settled && code !== 0 && code !== null) {
+        settled = true;
+        reject(
+          new NamespaceError("agent_exit", `namespace agent exited ${code}: ${stderr.slice(-500)}`),
+        );
+      }
+    });
+    // Give unshare a short window to fail fast (bad map, missing binary).
+    // If the child is still alive after the window, the namespace is up.
+    setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve({ child, stderr: () => stderr });
+      }
+    }, 500).unref();
+  });
+}
+
+function sendGo(child) {
+  return new Promise((resolve, reject) => {
+    child.stdin.write("go\n", (error) => {
+      if (error) reject(new NamespaceError("spawn_failed", `go-signal failed: ${error.message}`));
+      else resolve();
+    });
+  });
+}
+
+// Launch the namespace agent for a job. Returns { child, mode } where mode
+// is the strategy that succeeded ("direct-map", "parent-map" or "subuid").
+// The caller owns the child process (wait for the result file, enforce the
+// timeout, kill the tree on failure).
+export async function launchNamespaceAgent({ agentPath, jobFile, resultFile }) {
+  const baseArgs = ["--user", "--net", "--mount"];
+  const errors = [];
+
+  // Strategy A: direct multi-uid map (real root).
+  try {
+    const { child } = await spawnAgent(agentPath, jobFile, resultFile, [
+      ...baseArgs,
+      `--map-users=0,0,${UID_RANGE}`,
+      `--map-groups=0,0,${UID_RANGE}`,
+    ]);
+    await sendGo(child);
+    return { child, mode: "direct-map" };
+  } catch (error) {
+    errors.push(`direct-map: ${error.message}`);
+  }
+
+  // Strategy B: parent-written map (root inside a user namespace).
+  try {
+    const { child } = await spawnAgent(agentPath, jobFile, resultFile, baseArgs);
+    await parentWriteMaps(child.pid);
+    await sendGo(child);
+    return { child, mode: "parent-map" };
+  } catch (error) {
+    errors.push(`parent-map: ${error.message}`);
+  }
+
+  // Strategy C: subuid map (unprivileged user with /etc/subuid entries).
+  // The whole inner range maps to one contiguous outer range starting at
+  // the user's subuid allocation.
+  try {
+    const range = await subuidRange();
+    if (!range) throw new Error("no subuid range for the current user");
+    if (range.count < UID_RANGE) throw new Error("subuid range too small");
+    const { child } = await spawnAgent(agentPath, jobFile, resultFile, [
+      ...baseArgs,
+      `--map-users=0,${range.start},${UID_RANGE}`,
+      `--map-groups=0,${range.start},${UID_RANGE}`,
+    ]);
+    await sendGo(child);
+    return { child, mode: "subuid" };
+  } catch (error) {
+    errors.push(`subuid: ${error.message}`);
+  }
+
+  throw new NamespaceError(
+    "namespace_unavailable",
+    `could not create a user+network+mount namespace with a mapped browser uid. ${errors.join("; ")}`,
+  );
+}
+
+export function killNamespaceTree(child) {
+  if (!child || child.killed) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* already gone */
+    }
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }, 2000).unref();
+}
