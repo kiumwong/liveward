@@ -12,7 +12,13 @@ import {
   ReferenceError,
 } from "./references.mjs";
 import { CONTENT_CSP, repairDocument } from "../public/design.js";
-import { chooseModel, generationMessages, generateText, GenerationError } from "./generation.mjs";
+import {
+  chooseModel,
+  dispatchBound,
+  generationMessages,
+  generateText,
+  GenerationError,
+} from "./generation.mjs";
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
 const SITE_CSP = "sandbox; " + CONTENT_CSP + "; frame-ancestors 'none'";
@@ -73,6 +79,36 @@ function authorized(req, env) {
     env.PILOT_TOKEN.length >= 32 &&
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
+}
+// The two rows are updated in one SQLite statement, never in separate writes.
+export async function reserveGeneration(db, day, neurons) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
+    throw Error("Invalid reservation");
+  if (neurons > 10000) return null;
+  // Prefix sorts before calendar dates, preserving existing date-range metrics.
+  // An old-format day with attempts but no reservation history fails closed.
+  const key = "!neurons:" + day;
+  const result = await db
+    .prepare(
+      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND 9 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND 10000-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+    )
+    .bind(day, key, neurons)
+    .all();
+  if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
+  if (result.results.length === 0) return null;
+  const attempt = result.results.find((row) => row.day === day);
+  const bound = result.results.find((row) => row.day === key);
+  if (
+    result.results.length !== 2 ||
+    !Number.isSafeInteger(attempt?.count) ||
+    attempt.count < 1 ||
+    attempt.count > 10 ||
+    !Number.isSafeInteger(bound?.count) ||
+    bound.count < neurons ||
+    bound.count > 10000
+  )
+    throw Error("Invalid quota reservation");
+  return attempt;
 }
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
@@ -211,29 +247,38 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           },
           400,
         );
-      progress("quota", "Checking available generation quota.");
-      // Atomic daily pilot quota. Failed model calls also consume a slot.
-      const day = new Date().toISOString().slice(0, 10);
-      const quota = await env.DB.prepare(
-        "INSERT INTO generation_quota(day,count) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1 WHERE count<10 RETURNING count",
-      )
-        .bind(day)
-        .first();
-      if (!quota)
-        return json(
-          {
-            error: "Daily pilot generation limit reached. Resets at midnight UTC.",
-            code: "pilot_limit",
-            attemptsRemaining: 0,
-          },
-          429,
-        );
       progress(
         "prepare",
         references.length
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      const messages = generationMessages(
+        body.prompt,
+        body.html,
+        model,
+        evidenceContext(references),
+      );
+      let neurons;
+      try {
+        neurons = dispatchBound(model, messages);
+      } catch (error) {
+        if (error instanceof GenerationError)
+          return json({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+      progress("quota", "Checking available generation quota.");
+      const day = new Date().toISOString().slice(0, 10);
+      const quota = await reserveGeneration(env.DB, day, neurons);
+      if (!quota)
+        return json(
+          {
+            error: "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
+            code: "pilot_limit",
+            attemptsRemaining: 0,
+          },
+          429,
+        );
       observe({
         operation: body.html ? "refine" : "generate",
         model: model.id,
@@ -241,12 +286,6 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         inference: true,
         visualReferences: references.filter((e) => e.observations.visual).length,
       });
-      const messages = generationMessages(
-        body.prompt,
-        body.html,
-        model,
-        evidenceContext(references),
-      );
       try {
         progress("generate", "Generating website with " + model.label + ".");
         const result = await generateText(env.AI, model, messages, () =>
