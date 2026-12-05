@@ -144,6 +144,26 @@ test("health reports configured bindings", async () => {
   assert.equal(data.configured, true);
   assert.ok(!JSON.stringify(data).includes(secret));
 });
+test("health exposes only the serving version ID and package release", async () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const request = new Request("https://liveward.example/api/health");
+  const env = { DB: {}, AI: {}, PILOT_TOKEN: secret };
+  const r = await worker.fetch(request, {
+    ...env,
+    CF_VERSION_METADATA: { id, tag: secret, timestamp: secret },
+  });
+  assert.deepEqual(await r.json(), {
+    status: "ok",
+    version: "0.5.1",
+    buildId: id,
+    configured: true,
+  });
+  assert.equal(r.headers.get("Cache-Control"), "no-store");
+  for (const metadata of [undefined, {}, { id: secret }]) {
+    const res = await worker.fetch(request, { ...env, CF_VERSION_METADATA: metadata });
+    assert.equal((await res.json()).buildId, null);
+  }
+});
 test("studio asset response retains security policy", async () => {
   const r = await worker.fetch(new Request("https://liveward.example/"), {
     ASSETS: {
