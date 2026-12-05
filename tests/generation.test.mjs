@@ -5,6 +5,7 @@ import {
   generateText,
   extractDocument,
   generationMessages,
+  inferenceOptions,
   usageMetrics,
 } from "../src/generation.mjs";
 const html = "<!doctype html><html><body>OK</body></html>";
@@ -23,6 +24,53 @@ test("extracts complete document from prose and markdown", () =>
 test("rejects missing and ambiguous documents", () => {
   assert.throws(() => extractDocument("<html><body>partial"), { code: "incomplete_html" });
   assert.throws(() => extractDocument(html + html), { code: "incomplete_html" });
+});
+test("reasoning-off models disable thinking at dispatch; others send no toggle", () => {
+  // Regression test for the 2026-12-05 GLM truncation failures: both GLM
+  // attempts consumed exactly 8192 output tokens and failed with
+  // finish_reason "length" because reasoning shared the output cap. GLM and
+  // Gemma expose the documented chat_template_kwargs.enable_thinking field
+  // (reasoning default-on but not mandatory), so dispatch disables it and
+  // the cap is spent on the document. GPT-OSS cannot disable reasoning
+  // ("Reasoning cannot be disabled" in its schema) and Qwen does not
+  // reason, so neither sends the field.
+  for (const key of ["glm", "gemma"]) {
+    const opts = inferenceOptions(MODELS[key], []);
+    assert.equal(opts.max_tokens, 8192);
+    assert.deepEqual(opts.chat_template_kwargs, { enable_thinking: false });
+  }
+  for (const key of ["gpt", "qwen"]) {
+    const opts = inferenceOptions(MODELS[key], []);
+    assert.equal(opts.max_tokens, MODELS[key].max);
+    assert.equal("chat_template_kwargs" in opts, false);
+  }
+  // The toggle is copied: mutating a dispatched options object must not
+  // change the frozen registry for later dispatches.
+  const opts = inferenceOptions(MODELS.glm, []);
+  opts.chat_template_kwargs.enable_thinking = true;
+  assert.deepEqual(MODELS.glm.chatTemplateKwargs, { enable_thinking: false });
+  assert.deepEqual(inferenceOptions(MODELS.glm, []).chat_template_kwargs, {
+    enable_thinking: false,
+  });
+});
+test("GLM dispatch carries the reasoning-off toggle on a successful generation", async () => {
+  let seen;
+  const r = await generateText(
+    {
+      run: async (id, opts) => {
+        seen = opts;
+        return {
+          choices: [{ finish_reason: "stop", message: { content: html } }],
+          usage: { prompt_tokens: 1289, completion_tokens: 3200, total_tokens: 4489 },
+        };
+      },
+    },
+    MODELS.glm,
+    [],
+  );
+  assert.equal(r.html, html);
+  assert.deepEqual(seen.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(seen.max_tokens, 8192);
 });
 test("truncation detected using actual provider finish reason", async () => {
   await assert.rejects(

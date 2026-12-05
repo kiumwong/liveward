@@ -32,11 +32,30 @@ test("auto follows actual configuration and fails closed for unknown IDs", () =>
 
 test("cost bounds reject missing, invalid and negative estimates", () => {
   assert.equal(maxNeurons(MODELS.gemma, 10000), 315);
-  assert.throws(() => maxNeurons(MODELS.gemma, undefined), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, null), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, NaN), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, -1), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, 0), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, Infinity), RangeError);
-  assert.throws(() => maxNeurons(MODELS.gemma, 0.5), RangeError);
+  assert.equal(maxNeurons(MODELS.glm, 10000), 354);
+  for (const model of [MODELS.gemma, MODELS.glm]) {
+    assert.throws(() => maxNeurons(model, undefined), RangeError);
+    assert.throws(() => maxNeurons(model, null), RangeError);
+    assert.throws(() => maxNeurons(model, NaN), RangeError);
+    assert.throws(() => maxNeurons(model, -1), RangeError);
+    assert.throws(() => maxNeurons(model, 0), RangeError);
+    assert.throws(() => maxNeurons(model, Infinity), RangeError);
+    assert.throws(() => maxNeurons(model, 0.5), RangeError);
+  }
+});
+
+test("reasoning-off toggle is declared only where the provider supports it", () => {
+  // GLM and Gemma expose the documented chat_template_kwargs.enable_thinking
+  // field (reasoning default-on, not mandatory). GPT-OSS reasoning is
+  // mandatory and Qwen does not reason, so neither declares the field.
+  assert.deepEqual(MODELS.glm.chatTemplateKwargs, { enable_thinking: false });
+  assert.deepEqual(MODELS.gemma.chatTemplateKwargs, { enable_thinking: false });
+  assert.equal("chatTemplateKwargs" in MODELS.gpt, false);
+  assert.equal("chatTemplateKwargs" in MODELS.qwen, false);
+  // The toggle changes no cost bound: caps are unchanged, so the worst-case
+  // neuron bounds stay within the 10,000/day free allowance at 10 attempts.
+  assert.equal(MODELS.glm.max, 8192);
+  assert.equal(MODELS.gemma.max, 8192);
+  assert.equal(maxNeurons(MODELS.glm, 10000) * 10 < 10000, true);
+  assert.equal(maxNeurons(MODELS.gemma, 10000) * 10 < 10000, true);
 });

@@ -7,6 +7,19 @@ import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js"
 //   cap covers reasoning tokens too: reasoning is billed as output tokens, so
 //   maxReasoningTokens equals max (worst case) and no separate reasoning flag
 //   is sent (V0.2.1: no undocumented reasoning flags).
+// - chatTemplateKwargs: documented provider schema field, sent only when the
+//   model supports it. GLM 4.7 Flash and Gemma 4 26B expose
+//   chat_template_kwargs.enable_thinking (default true, reasoning not
+//   mandatory); both are sent enable_thinking: false so the output cap is
+//   spent on the document instead of unbounded reasoning. This is the fix for
+//   the 2026-12-05 GLM truncation failures: both GLM attempts consumed
+//   exactly 8192 output tokens and failed with finish_reason "length" after
+//   ~90s, on inputs of ~1,260 tokens — the prompt was not too long, the
+//   reasoning ate the cap. GPT-OSS 120B has no such toggle (its schema says
+//   "Reasoning cannot be disabled"); Qwen 2.5 Coder does not reason.
+//   maxReasoningTokens stays at the worst case (max) for cost bounding even
+//   where thinking is disabled at dispatch — the bound stays conservative
+//   and the benchmark harness template needs no change.
 // - neuronsPerMTokens / usdPerMTokens: published rates (pricing page,
 //   updated 2026-11-18). Used by maxNeurons() for conservative cost bounds.
 // - style: "concise" (compact final-document instructions) for reasoning
@@ -21,6 +34,7 @@ export const MODELS = Object.freeze({
     contextWindow: 256000,
     reasoning: true,
     maxReasoningTokens: 8192,
+    chatTemplateKwargs: { enable_thinking: false },
     neuronsPerMTokens: { input: 9091, output: 27273 },
     usdPerMTokens: { input: 0.1, output: 0.3 },
   },
@@ -54,6 +68,7 @@ export const MODELS = Object.freeze({
     contextWindow: 131072,
     reasoning: true,
     maxReasoningTokens: 8192,
+    chatTemplateKwargs: { enable_thinking: false },
     neuronsPerMTokens: { input: 5500, output: 36400 },
     usdPerMTokens: { input: 0.06, output: 0.4 },
   },
@@ -122,7 +137,11 @@ export function generationMessages(prompt, html, model = DEFAULT_MODEL, referenc
   ];
 }
 export function inferenceOptions(model, messages) {
-  return { messages, max_tokens: model.max };
+  const options = { messages, max_tokens: model.max };
+  // Only models that declare the documented provider field get it, and the
+  // object is copied so a caller cannot mutate the frozen registry.
+  if (model.chatTemplateKwargs) options.chat_template_kwargs = { ...model.chatTemplateKwargs };
+  return options;
 }
 const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 export function usageMetrics(result, elapsedMs) {
