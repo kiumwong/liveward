@@ -11,6 +11,7 @@ import {
   checkDashboardFreshness,
   checkGuidedEvidence,
   estimateInputTokens,
+  PROVIDER_INPUT_OVERHEAD_TOKENS,
   loadManifest,
   runAttempt,
   runPreflight,
@@ -363,7 +364,7 @@ test("validateAdapterLimits refuses an adapter cap above the bound output cap", 
 
 test("validateAdapterLimits refuses assembled inputs over the input bound", async () => {
   const manifest = frozenManifest();
-  // A long prompt pushes the conservative input estimate over the 4000-token bound.
+  // A long prompt pushes the conservative input estimate over the 16000-token bound.
   manifest.prompt = "Create a website. " + "x".repeat(20000);
   assert.ok(estimateInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
   assert.throws(() => validateAdapterLimits(manifest), /input_exceeds_bound|assembled input/);
@@ -375,7 +376,7 @@ test("validateAdapterLimits refuses a bound that omits the reasoning allowance",
   // was computed as if it were 0: the recompute must catch the mismatch.
   const withoutReasoning = costBound({
     modelKey: "gptoss",
-    maxInputTokens: 4000,
+    maxInputTokens: 16000,
     maxOutputTokens: 8192,
     maxReasoningTokens: 0,
     rates: {
@@ -408,7 +409,7 @@ test("validateAdapterLimits returns the validated limits for a fitting manifest"
   assert.equal(limits.qwen.maxOutputTokens, 6144);
   assert.equal(limits.qwen.maxReasoningTokens, 0);
   assert.ok(limits.qwen.estimatedInputTokensGuided >= limits.qwen.estimatedInputTokensUnguided);
-  assert.ok(limits.qwen.estimatedInputTokensGuided + 64 <= limits.qwen.maxInputTokens);
+  assert.ok(limits.qwen.estimatedInputTokensGuided + PROVIDER_INPUT_OVERHEAD_TOKENS <= limits.qwen.maxInputTokens);
 });
 
 test("runAttempt reconciles actual usage against the bound and flags an overrun", async (t) => {
@@ -512,4 +513,31 @@ test("runAttempt refuses a second distinct attempt when the allowance is exhaust
       }),
     /daily attempts remain/,
   );
+});
+
+test("serialized input estimation covers dense code, Unicode and JSON framing", () => {
+  const messages = [{ role: "user", content: '漢字🦊\\n{"x":"y"}'.repeat(50) }];
+  assert.equal(
+    estimateInputTokens(messages),
+    new TextEncoder().encode(JSON.stringify(messages)).byteLength,
+  );
+  assert.ok(estimateInputTokens(messages) > messages[0].content.length);
+  assert.throws(() => estimateInputTokens([{ role: "user", content: [] }]), /string roles/);
+  assert.throws(() => estimateInputTokens([]), /string roles/);
+});
+
+test("runPreflight refuses a paid or unknown plan before dispatch", async () => {
+  for (const plan of ["Paid", "unknown", ""]) {
+    await assert.rejects(
+      () =>
+        runPreflight({
+          manifest: frozenManifest(),
+          fetchImpl: mockCloudflareFetch(cloudflareIdentityRoutes()),
+          token: TOKEN,
+          dashboard: { ...DASHBOARD, plan },
+          nowMs: NOW,
+        }),
+      /verified Workers Free plan/,
+    );
+  }
 });
