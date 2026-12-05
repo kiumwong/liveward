@@ -60,6 +60,7 @@ function studio() {
     analyzeProjection: async () => projectionResult,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
+      if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
       if (url === "/api/references") {
@@ -98,6 +99,7 @@ function studio() {
   get("token").value = "test-token";
   get("prompt").value = "Build a shop";
   get("model").selectedOptions = [{ textContent: "Mock" }];
+  get("model").options = [{ textContent: "Default" }];
   vm.runInNewContext(source, context);
   return {
     get,

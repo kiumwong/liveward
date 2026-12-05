@@ -120,8 +120,9 @@ test("auditDocument refuses oversize documents, bad stages and repo workspaces",
 test("auditDocument blocks deterministically when Chrome is unavailable", async (t) => {
   // Deterministic in every environment: a Chrome binary that cannot exist
   // fails closed fast (no binary lookup, no skip, no port timeout). The
-  // failure surfaces as a launch/isolation error and produces no audit
-  // report — never a silent pass.
+  // search is hermetic (no host fallbacks) so a CI runner's preinstalled
+  // Chrome can never satisfy the negative case. The failure surfaces as a
+  // launch/isolation error and produces no audit report — never a silent pass.
   const workspace = await mkdtemp(join(tmpdir(), "liveward-bench-block-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const start = Date.now();
@@ -131,6 +132,7 @@ test("auditDocument blocks deterministically when Chrome is unavailable", async 
         html: fixtureById("clean").html,
         stage: "repaired",
         chromeBin: join(workspace, "no-such-chrome"),
+        chromeSearchOptions: { allowFallbacks: false, searchPath: workspace },
         workspaceDir: workspace,
         viewports: [{ name: "desktop", width: 1440, height: 900 }],
         chromeLaunchTimeoutMs: 8000,
@@ -148,7 +150,7 @@ test("auditDocument blocks deterministically when Chrome is unavailable", async 
   assert.ok(Date.now() - start < 5000, `block took ${Date.now() - start}ms`);
 });
 
-test("auditDocument blocks when sandboxed Chrome is unavailable", async (t) => {
+test("auditDocument with a real Chrome binary either audits or fails closed", async (t) => {
   const candidates = [
     process.env.CHROME_BIN,
     "/home/hatch/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
@@ -171,29 +173,42 @@ test("auditDocument blocks when sandboxed Chrome is unavailable", async (t) => {
   }
   const workspace = await mkdtemp(join(tmpdir(), "liveward-bench-block-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  // In this sandbox the namespace agent cannot gain the capabilities it
-  // needs (a parent-written uid map changes the uid but grants no caps, and
-  // no subuid entries exist for newuidmap), so the harness must fail closed
-  // with a launch/isolation error and produce no audit report — never a
-  // silent pass. The failure surfaces at the loopback prerequisite here; on
-  // a machine where the namespace starts, it surfaces at the Chrome launch.
-  await assert.rejects(
-    () =>
-      auditDocument({
-        html: fixtureById("clean").html,
-        stage: "repaired",
-        chromeBin,
-        workspaceDir: workspace,
-        viewports: [{ name: "desktop", width: 1440, height: 900 }],
-        chromeLaunchTimeoutMs: 8000,
-      }),
-    (error) => {
-      assert.equal(error.name, "HarnessError");
-      assert.match(
-        error.message,
-        /Chrome did not start|No usable sandbox|namespace|prerequisite|loopback/i,
-      );
-      return true;
-    },
-  );
+  // The outcome depends on the environment: where the namespace agent
+  // cannot gain the capabilities it needs (this sandbox: a parent-written
+  // uid map changes the uid but grants no caps, and no subuid entries exist
+  // for newuidmap), the harness must fail closed with a launch/isolation
+  // error and produce no audit report. Where the isolated path works (CI,
+  // subuid configured), the audit succeeds and returns a real report. Both
+  // outcomes are valid; a hang or a silent pass is not. This test asserts
+  // exactly that — never a silent pass — and the E2E fixture gate is the
+  // proof the success path works.
+  const start = Date.now();
+  let report = null;
+  let failure = null;
+  try {
+    report = await auditDocument({
+      html: fixtureById("clean").html,
+      stage: "repaired",
+      chromeBin,
+      workspaceDir: workspace,
+      viewports: [{ name: "desktop", width: 1440, height: 900 }],
+      chromeLaunchTimeoutMs: 8000,
+    });
+  } catch (error) {
+    failure = error;
+  }
+  assert.ok(Date.now() - start < 60000, "audit completed within the timeout");
+  if (report) {
+    assert.equal(report.stage, "repaired");
+    assert.equal(report.viewports.length, 1);
+    assert.equal(report.viewports[0].width, 1440);
+    assert.equal(report.sourceHash, sourceHash(fixtureById("clean").html));
+    assert.ok(["direct-map", "parent-map", "subuid"].includes(report.isolation.mode));
+  } else {
+    assert.equal(failure.name, "HarnessError");
+    assert.match(
+      failure.message,
+      /Chrome did not start|No usable sandbox|namespace|prerequisite|loopback/i,
+    );
+  }
 });

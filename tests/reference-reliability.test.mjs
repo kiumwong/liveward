@@ -196,7 +196,16 @@ function capturingDb() {
           return {
             run: async () => ({ success: true }),
             first: async () => ({ count: 1 }),
-            all: async () => ({ results: [] }),
+            all: async () =>
+              sql.includes("WITH previous")
+                ? {
+                    success: true,
+                    results: [
+                      { day: args[0], count: 1 },
+                      { day: args[1], count: args[2] },
+                    ],
+                  }
+                : { results: [] },
           };
         },
       };

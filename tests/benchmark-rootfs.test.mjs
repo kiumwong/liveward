@@ -1,19 +1,25 @@
 // Tests for the minimal allowlisted filesystem, the scrubbed child
 // environment and the sentinel check (finding 3 of ChatGPT's PR #34
 // review). The plan and the environment scrub are pure and fully tested
-// here; the chroot application is tested with stubbed host commands (the
-// real namespace path is proven by CI, not in this sandbox).
+// here; the chroot is done by the `chroot(1)` command (process.chroot does
+// not exist in modern Node) and is proven by the subprocess test below,
+// which runs real Node inside a real chroot built by buildMinimalRootfs.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
-  applyMinimalRootfs,
+  buildMinimalRootfs,
   checkSentinel,
+  chrootArgv,
   planMinimalRootfs,
   scrubEnvironment,
 } from "../scripts/benchmark/rootfs.mjs";
+
+const ROOTFS_PATH = fileURLToPath(new URL("../scripts/benchmark/rootfs.mjs", import.meta.url));
 
 async function tempDir(t) {
   const dir = await mkdtemp(join(tmpdir(), "liveward-bench-rootfs-"));
@@ -124,7 +130,46 @@ test("planMinimalRootfs refuses a Chrome binary outside its install directory", 
   );
 });
 
-test("applyMinimalRootfs mounts before chroot and fails closed on a mount failure", async (t) => {
+test("planMinimalRootfs allows a Node binary under $HOME but refuses a directory there", async (t) => {
+  const dir = await tempDir(t);
+  const workspace = join(dir, "workspace");
+  const work = join(workspace, "run-1", "work");
+  await mkdir(work, { recursive: true });
+  const chromeDir = join(dir, "chrome-install");
+  await mkdir(chromeDir, { recursive: true });
+  // A single-file bind-mount exposes exactly that file, so an operator
+  // Node installed under $HOME (nvm, a downloaded tarball) is allowed.
+  // (The file need not exist: planMinimalRootfs only records the mount;
+  // buildMinimalRootfs fails closed on a missing binary.)
+  const home = process.env.HOME ?? "/home/operator";
+  const nodeUnderHome = join(home, "bin", "node");
+  const plan = planMinimalRootfs({
+    chromeBin: join(chromeDir, "chrome"),
+    chromeInstallDir: chromeDir,
+    workspaceDir: workspace,
+    workDir: work,
+    nodeBin: nodeUnderHome,
+  });
+  assert.equal(
+    plan.mounts.some((m) => m.kind === "file" && m.source === nodeUnderHome),
+    true,
+  );
+  // A directory mount under $HOME is still refused (it could leak the
+  // whole home directory, including credentials; /home is a credential
+  // path, so the credential check fires first).
+  assert.throws(
+    () =>
+      planMinimalRootfs({
+        chromeBin: join(chromeDir, "chrome"),
+        chromeInstallDir: chromeDir,
+        workspaceDir: join(home, "benchmark-workspace"),
+        workDir: join(home, "benchmark-workspace", "run-1", "work"),
+      }),
+    /overlaps credential path/,
+  );
+});
+
+test("buildMinimalRootfs mounts the plan and fails closed on a mount failure", async (t) => {
   const dir = await tempDir(t);
   const workspace = join(dir, "workspace");
   const work = join(workspace, "run-1", "work");
@@ -141,37 +186,60 @@ test("applyMinimalRootfs mounts before chroot and fails closed on a mount failur
   const run = async (command, args) => {
     calls.push(`${command} ${args.join(" ")}`);
   };
-  const chroot = () => calls.push("chroot(.)");
-  const chdir = (target) => calls.push(`chdir(${target})`);
-  const applied = await applyMinimalRootfs(plan, { run, chroot, chdir });
-  assert.equal(applied.mode, "chroot");
-  const chrootIndex = calls.indexOf("chroot(.)");
-  assert.ok(chrootIndex > 0);
-  // Every mount happens before the chroot; nothing is mounted afterwards.
-  assert.ok(
-    calls.slice(0, chrootIndex).some((call) => call.includes("--bind") && call.includes(chromeDir)),
-  );
-  assert.ok(calls.slice(0, chrootIndex).some((call) => call.includes("-t tmpfs tmpfs")));
-  assert.ok(calls.slice(0, chrootIndex).some((call) => call.includes("-o remount,ro,bind")));
-  assert.equal(
-    calls.slice(chrootIndex + 1).some((call) => call.startsWith("mount ")),
-    false,
-  );
-  assert.equal(calls[chrootIndex - 1].startsWith("chdir("), true);
-  // A failing mount aborts before the chroot.
+  const built = await buildMinimalRootfs(plan, { run });
+  assert.equal(built.mode, "chroot");
+  assert.equal(built.rootfsDir, join(work, "rootfs"));
+  // Every bind mount happens, including the read-only remount; the
+  // virtual filesystems and device nodes are mounted too.
+  assert.ok(calls.some((call) => call.includes("--bind") && call.includes(chromeDir)));
+  assert.ok(calls.some((call) => call.includes("-t tmpfs tmpfs")));
+  assert.ok(calls.some((call) => call.includes("-o remount,ro,bind")));
+  assert.ok(calls.some((call) => call.includes("--bind") && call.includes("/dev/null")));
+  // A failing bind mount aborts the build (fail closed).
   const failingRun = async (command, args) => {
     calls.push(`FAIL ${command} ${args.join(" ")}`);
     throw new Error("mount: permission denied");
   };
-  const callsBefore = calls.length;
-  await assert.rejects(
-    () => applyMinimalRootfs(plan, { run: failingRun, chroot, chdir }),
-    /permission denied/,
+  await assert.rejects(() => buildMinimalRootfs(plan, { run: failingRun }), /permission denied/);
+  // A failing /proc or /sys mount is recorded as skipped, not fatal:
+  // some restricted environments deny fresh proc/sysfs mounts, and the
+  // chroot + sentinel proof does not depend on them. Chrome's launch is
+  // the arbiter if it needs /proc.
+  const procFailingRun = async (command, args) => {
+    calls.push(`${command} ${args.join(" ")}`);
+    if (args.includes("proc") || args.includes("sysfs"))
+      throw new Error("mount: permission denied");
+  };
+  const builtSkipped = await buildMinimalRootfs(plan, { run: procFailingRun });
+  const byKind = new Map(builtSkipped.specialMounts.map((m) => [m.kind, m.status]));
+  assert.equal(byKind.get("proc"), "skipped");
+  assert.equal(byKind.get("sysfs"), "skipped");
+  assert.equal(byKind.get("tmpfs"), "mounted");
+});
+
+test("chrootArgv builds the re-exec command for the inner agent", () => {
+  assert.deepEqual(
+    chrootArgv({
+      rootfsDir: "/work/rootfs",
+      nodeBin: "/usr/bin/node",
+      script: "/work/agent/scripts/benchmark/namespace-agent.mjs",
+      args: ["/work/job.json", "/work/result.json", "--inside"],
+    }),
+    [
+      "chroot",
+      "/work/rootfs",
+      "/usr/bin/node",
+      "/work/agent/scripts/benchmark/namespace-agent.mjs",
+      "/work/job.json",
+      "/work/result.json",
+      "--inside",
+    ],
   );
-  assert.equal(
-    calls.slice(callsBefore).some((call) => call === "chroot(.)"),
-    false,
+  assert.throws(
+    () => chrootArgv({ rootfsDir: "", nodeBin: "/usr/bin/node", script: "x" }),
+    /rootfs/,
   );
+  assert.throws(() => chrootArgv({ rootfsDir: "/r", nodeBin: "", script: "x" }), /Node binary/);
 });
 
 test("checkSentinel requires the sentinel to be absent and outside the workspace", async (t) => {
@@ -193,4 +261,108 @@ test("checkSentinel requires the sentinel to be absent and outside the workspace
   await writeFile(inside, "liveward-bench-sentinel:abc");
   await assert.rejects(() => checkSentinel(inside, workspace), /outside the benchmark workspace/);
   await assert.rejects(() => checkSentinel("", workspace), /no sentinel path/);
+});
+
+// The chroot mechanism, proven with the real `chroot(1)` command and real
+// Node — no stub, no process.chroot (which does not exist in modern Node).
+// The probe builds a rootfs with buildMinimalRootfs, bind-mounts the Node
+// binary, re-execs a tiny inner script inside the new root, and the inner
+// script proves the chroot by finding the host-only sentinel absent and
+// the synthetic /etc/passwd present. The probe runs inside
+// `unshare --user --mount --pid --fork --map-root-user` so its mounts are
+// private to the probe's namespace and it has the capabilities to mount
+// and chroot. If unshare itself is unavailable, the test skips (CI, with
+// subuid configured, is the proving ground for the full E2E gate).
+const CHROOT_PROBE_SOURCE = `
+import { mkdtemp, mkdir, writeFile, readFile, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { planMinimalRootfs, buildMinimalRootfs } from "__ROOTFS_PATH__";
+const run = promisify(execFile);
+console.log("PROBE_START");
+const dir = await mkdtemp(join(tmpdir(), "liveward-bench-chroot-"));
+const workspace = join(dir, "workspace");
+const work = join(workspace, "run-1", "work");
+await mkdir(work, { recursive: true });
+const chromeDir = join(dir, "chrome-install");
+await mkdir(chromeDir, { recursive: true });
+const sentinel = join(dir, "liveward-bench-sentinel-probe.txt");
+await writeFile(sentinel, "liveward-bench-sentinel:probe");
+const nodeBin = await realpath(process.execPath);
+const plan = planMinimalRootfs({
+  chromeBin: join(chromeDir, "chrome"),
+  chromeInstallDir: chromeDir,
+  workspaceDir: workspace,
+  workDir: work,
+  nodeBin,
+});
+await buildMinimalRootfs(plan, { run });
+const innerPath = join(work, "inner.mjs");
+await writeFile(innerPath, [
+  'import { stat, readFile, writeFile } from "node:fs/promises";',
+  "const [sentinelPath, markerPath] = process.argv.slice(2);",
+  "let sentinelVisible = true;",
+  'try { await stat(sentinelPath); } catch (e) { if (e.code === "ENOENT") sentinelVisible = false; }',
+  'const passwd = await readFile("/etc/passwd", "utf8").catch(() => "");',
+  "await writeFile(markerPath, JSON.stringify({ sentinelVisible, passwdHasBenchmark: passwd.includes(\\"benchmark:x:1000\\") }));",
+  'console.log("INNER", JSON.stringify({ sentinelVisible }));',
+  "",
+].join("\\n"));
+const marker = join(work, "marker.json");
+const child = spawn("chroot", [plan.rootfsDir, nodeBin, innerPath, sentinel, marker], {
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let stderr = "";
+child.stderr.on("data", (chunk) => {
+  stderr += chunk.toString();
+});
+const code = await new Promise((resolve) => {
+  child.on("error", () => resolve(1));
+  child.on("exit", (exitCode) => resolve(exitCode ?? 1));
+});
+if (code !== 0) {
+  console.log("CHROOT_EXIT", code, stderr.slice(0, 300));
+  process.exit(2);
+}
+const result = JSON.parse(await readFile(marker, "utf8"));
+if (!result.sentinelVisible && result.passwdHasBenchmark) {
+  console.log("CHROOT_PROVEN");
+  process.exit(0);
+}
+console.log("CHROOT_NOT_PROVEN", JSON.stringify(result));
+process.exit(3);
+`;
+
+test("the chroot(1) command re-execs Node inside the new root", async (t) => {
+  const dir = await tempDir(t);
+  const probePath = join(dir, "chroot-probe.mjs");
+  await writeFile(probePath, CHROOT_PROBE_SOURCE.replaceAll("__ROOTFS_PATH__", ROOTFS_PATH));
+  const child = spawn(
+    "unshare",
+    ["--user", "--mount", "--pid", "--fork", "--map-root-user", process.execPath, probePath],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString();
+  });
+  const code = await new Promise((resolve) => {
+    child.on("error", () => resolve(null));
+    child.on("exit", (exitCode) => resolve(exitCode));
+  });
+  // If unshare itself could not run (or the probe never started), skip:
+  // the mechanism is then unproven here, not disproven, and CI is the
+  // proving ground.
+  if (code === null || !stdout.includes("PROBE_START")) {
+    t.skip(`unshare/probe unavailable (code ${code}): ${stderr.slice(0, 200)}`);
+    return;
+  }
+  assert.equal(code, 0, `chroot probe failed: ${stdout} ${stderr}`);
+  assert.match(stdout, /CHROOT_PROVEN/);
 });

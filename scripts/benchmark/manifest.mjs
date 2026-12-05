@@ -28,6 +28,46 @@ export const PROPOSED_PROMPT =
 
 export const BLIND_IDS = Object.freeze(["B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08"]);
 
+// Verified Qwen 3.8 27B evidence (#33; DEFERRED from production).
+// Qwen 3.8 is not in the shipped MODELS registry (src/generation.mjs), so
+// the benchmark registry is the shipped registry PLUS this entry. Source:
+// docs/model-catalog.md release matrix + the #33 model inventory (account
+// catalog + Workers AI pricing page, updated 2026-11-18): ctx 262,144,
+// reasoning default xhigh (not mandatory), $0.45/$3.20 per M in/out,
+// 40,909/290,909 neurons per M in/out, output cap 8,192 tokens. The
+// benchmark may LIST Qwen 3.8, but the runner refuses to RUN it
+// (model.status must be "deferred") until its adapter, eligibility and
+// bounds are separately verified — see runner.mjs runAttempt.
+export const DEFERRED_MODEL_EVIDENCE = Object.freeze({
+  qwen38: Object.freeze({
+    id: "@cf/qwen/qwen3.8-27b",
+    label: "Qwen 3.8 27B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 262144,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+    neuronsPerMTokens: Object.freeze({ input: 40909, output: 290909 }),
+    usdPerMTokens: Object.freeze({ input: 0.45, output: 3.2 }),
+    source: "docs/model-catalog.md; #33 model inventory (pricing 2026-11-18)",
+  }),
+});
+
+// Resolve a model id against the benchmark registry: the shipped registry
+// passed in, plus the deferred-evidence table. Returns { entry, status }
+// where status is "supported" for shipped models and "deferred" for the
+// Qwen 3.8 evidence entry, or null when the id is in neither.
+export function resolveModelEvidence(modelId, registry = null) {
+  if (registry) {
+    const entry = Object.values(registry).find((candidate) => candidate.id === modelId);
+    if (entry) return { entry, status: "supported" };
+  }
+  for (const entry of Object.values(DEFERRED_MODEL_EVIDENCE)) {
+    if (entry.id === modelId) return { entry, status: "deferred" };
+  }
+  return null;
+}
+
 export class ManifestError extends Error {
   constructor(message) {
     super(message);
@@ -104,10 +144,45 @@ export function validateManifest(manifest, registry = null) {
     requireString(model.role, "model.role");
     if (!["control", "challenger"].includes(model.role))
       throw new ManifestError("model.role must be control or challenger");
+    // Run status: "supported" models may run; "deferred" models are listed
+    // but the runner refuses them (Qwen 3.8, pending separate verification).
+    if (!["supported", "deferred"].includes(model.status))
+      throw new ManifestError("model.status must be supported or deferred");
+    // The context window the input + output caps must fit inside (P1-2).
+    requireNonNegativeInteger(model.contextWindow, "model.contextWindow");
+    if (model.contextWindow <= 0)
+      throw new ManifestError("model.contextWindow must be a positive integer");
     if (!isPlainObject(model.settings)) throw new ManifestError("model.settings is required");
     requireNonNegativeInteger(model.settings.maxTokens, "model.settings.maxTokens");
-    if (registry && !Object.values(registry).some((entry) => entry.id === model.id))
+    // The id must be in the shipped registry or the deferred-evidence
+    // table (when a registry is passed — isFrozen calls this without one
+    // and only checks structure); when the registry declares contextWindow
+    // / reasoning / maxReasoningTokens, the manifest must match them
+    // exactly. A deferred id must carry status "deferred"; every other id
+    // must be "supported".
+    const resolved = resolveModelEvidence(model.id, registry);
+    if (registry && !resolved)
       throw new ManifestError(`model id ${model.id} is not in the reviewed registry`);
+    if (resolved && model.status !== resolved.status)
+      throw new ManifestError(
+        `model ${model.key} (${model.id}) has status ${model.status} but the reviewed ` +
+          `registry requires ${resolved.status}`,
+      );
+    const entry = resolved?.entry;
+    if (
+      resolved &&
+      typeof entry.contextWindow === "number" &&
+      model.contextWindow !== entry.contextWindow
+    )
+      throw new ManifestError(
+        `model.contextWindow for ${model.key} (${model.contextWindow}) does not match ` +
+          `the reviewed registry (${entry.contextWindow})`,
+      );
+    if (resolved && typeof entry.max === "number" && model.settings.maxTokens > entry.max)
+      throw new ManifestError(
+        `model.settings.maxTokens for ${model.key} (${model.settings.maxTokens}) exceeds ` +
+          `the reviewed registry cap (${entry.max})`,
+      );
   }
   if (manifest.models.filter((m) => m.role === "control").length !== 1)
     throw new ManifestError("exactly one model must be the control");
@@ -140,13 +215,43 @@ export function validateManifest(manifest, registry = null) {
     // inputs and must equal the frozen maxNeurons; any mismatch stops the run.
     requireNonNegativeInteger(bound.maxInputTokens, `costBounds.${model.key}.maxInputTokens`);
     requireNonNegativeInteger(bound.maxOutputTokens, `costBounds.${model.key}.maxOutputTokens`);
-    // The billed reasoning allowance for reasoning models, charged at the
-    // output rate. It must be a verified value for reasoning models (#33);
-    // a bound that omits it understates the charge.
+    // The billed reasoning allowance for reasoning models, as the worst-case
+    // share INSIDE the output cap (guards.mjs costBound). It must be a
+    // verified value: when the reviewed registry declares it, the bound must
+    // match exactly — a reasoning model with 0 here understates the charge
+    // (P1-1), and a value above the output cap double-counts (guards.mjs).
     requireNonNegativeInteger(
       bound.maxReasoningTokens,
       `costBounds.${model.key}.maxReasoningTokens`,
     );
+    if (bound.maxReasoningTokens > bound.maxOutputTokens)
+      throw new ManifestError(
+        `costBounds.${model.key}.maxReasoningTokens exceeds the frozen cost bound output cap`,
+      );
+    const resolved = resolveModelEvidence(model.id, registry);
+    if (resolved && typeof resolved.entry.maxReasoningTokens === "number") {
+      if (bound.maxReasoningTokens !== resolved.entry.maxReasoningTokens)
+        throw new ManifestError(
+          `costBounds.${model.key}.maxReasoningTokens (${bound.maxReasoningTokens}) does not ` +
+            `match the reviewed registry (${resolved.entry.maxReasoningTokens})`,
+        );
+    }
+    if (resolved && resolved.entry.reasoning === true && bound.maxReasoningTokens <= 0)
+      throw new ManifestError(
+        `costBounds.${model.key}.maxReasoningTokens must be a verified non-zero value ` +
+          `for a reasoning model`,
+      );
+    if (resolved && resolved.entry.reasoning === false && bound.maxReasoningTokens !== 0)
+      throw new ManifestError(
+        `costBounds.${model.key}.maxReasoningTokens must be 0 for a non-reasoning model`,
+      );
+    // The frozen input + output caps must fit the model's context window
+    // (P1-2); the runner re-checks the assembled inputs at preflight.
+    if (bound.maxInputTokens + bound.maxOutputTokens > model.contextWindow)
+      throw new ManifestError(
+        `cost bounds for ${model.key} (${bound.maxInputTokens} in + ` +
+          `${bound.maxOutputTokens} out) exceed the context window (${model.contextWindow})`,
+      );
     // The output cap the adapter actually sends (model.settings.maxTokens)
     // must fit the cap the bound was computed from. A larger adapter cap
     // could be charged beyond the bound.

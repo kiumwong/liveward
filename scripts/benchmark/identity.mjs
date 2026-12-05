@@ -43,6 +43,34 @@ function todayUtc() {
   return new Date().toISOString().slice(0, 10);
 }
 
+// Read-only D1 generation_quota count for today (the app's recorded
+// attempts). Exported so the runner can re-read it immediately before a
+// reservation: the preflight snapshot can go stale while another process
+// reserves, so the reserve-time value — not the preflight one — is what
+// the ledger reconciles against (ledger.mjs header: "the caller re-reads
+// it before every reservation"). Returns { quotaToday, day }.
+export async function readQuotaToday({
+  fetchImpl = fetch,
+  token,
+  accountId = LIVEWARD_ACCOUNT_ID,
+  databaseId = LIVEWARD_D1_DATABASE_ID,
+} = {}) {
+  if (typeof token !== "string" || token.length < 10)
+    throw new IdentityError("a Cloudflare credential is required (CLOUDFLARE_API_TOKEN)");
+  const day = todayUtc();
+  const rows = await d1Query(
+    fetchImpl,
+    token,
+    accountId,
+    databaseId,
+    `SELECT day, count FROM generation_quota WHERE day = '${day}'`,
+  );
+  const quotaToday = rows.length ? Number(rows[0].count) : 0;
+  if (!Number.isFinite(quotaToday) || quotaToday < 0)
+    throw new IdentityError("could not read today's app generation quota");
+  return { quotaToday, day };
+}
+
 async function apiGet(fetchImpl, token, path) {
   const res = await fetchImpl(`${CLOUDFLARE_API_BASE}${path}`, {
     method: "GET",
@@ -104,16 +132,7 @@ export async function verifyIdentity({
   }
   const account = await apiGet(fetchImpl, token, `/accounts/${accountId}`);
   if (account?.id !== accountId) throw new IdentityError(`account mismatch: expected ${accountId}`);
-  const rows = await d1Query(
-    fetchImpl,
-    token,
-    accountId,
-    databaseId,
-    `SELECT day, count FROM generation_quota WHERE day = '${todayUtc()}'`,
-  );
-  const quotaToday = rows.length ? Number(rows[0].count) : 0;
-  if (!Number.isFinite(quotaToday) || quotaToday < 0)
-    throw new IdentityError("could not read today's app generation quota");
+  const { quotaToday } = await readQuotaToday({ fetchImpl, token, accountId, databaseId });
   return {
     identity: "operator-cloudflare-credential",
     accountId,

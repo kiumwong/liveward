@@ -65,7 +65,12 @@ test("costBound applies the safety margin and refuses unknown rates", () => {
   );
 });
 
-test("costBound charges billed reasoning tokens at the output rate", () => {
+test("costBound counts reasoning inside the output cap, not on top of it", () => {
+  // The output cap is the TOTAL cap the adapter sends (max_tokens):
+  // reasoning tokens are billed as output tokens and are already inside
+  // it, so a reasoning allowance must not change the bound. Charging
+  // cap + reasoning would double-count the same tokens (production's
+  // maxNeurons() charges the cap once).
   const without = costBound({
     modelKey: "gptoss",
     maxInputTokens: 4000,
@@ -77,12 +82,25 @@ test("costBound charges billed reasoning tokens at the output rate", () => {
     modelKey: "gptoss",
     maxInputTokens: 4000,
     maxOutputTokens: 8192,
-    maxReasoningTokens: 2000,
+    maxReasoningTokens: 8192,
     rates: RATES,
   });
-  assert.equal(withReasoning.rawNeurons, without.rawNeurons + 2000 * 1);
-  assert.equal(withReasoning.maxReasoningTokens, 2000);
-  assert.ok(withReasoning.maxNeurons > without.maxNeurons);
+  assert.equal(withReasoning.rawNeurons, without.rawNeurons);
+  assert.equal(withReasoning.maxNeurons, without.maxNeurons);
+  assert.equal(withReasoning.maxReasoningTokens, 8192);
+  // A reasoning allowance above the output cap is refused: reasoning is
+  // inside the cap, never on top of it.
+  assert.throws(
+    () =>
+      costBound({
+        modelKey: "gptoss",
+        maxInputTokens: 4000,
+        maxOutputTokens: 8192,
+        maxReasoningTokens: 8193,
+        rates: RATES,
+      }),
+    /exceed the output cap/,
+  );
   assert.throws(
     () =>
       costBound({

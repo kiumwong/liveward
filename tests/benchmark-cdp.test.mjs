@@ -28,12 +28,20 @@ test("resolveChromeBinary accepts a real binary and follows a launcher script", 
   const script = join(install, "google-chrome");
   await writeFile(script, '#!/bin/sh\nexec ./chrome "$@"\n');
   assert.equal(await resolveChromeBinary(script), real);
-  // A missing binary fails closed with a deterministic error.
+  // A missing binary fails closed with a deterministic error. The search
+  // is hermetic (no host fallbacks, empty search path) so a Chrome
+  // installed on the machine — e.g. a CI runner's google-chrome — can
+  // never satisfy the negative case.
+  const hermetic = { allowFallbacks: false, searchPath: dir };
   await assert.rejects(
-    () => resolveChromeBinary(join(dir, "no-such-chrome")),
+    () => resolveChromeBinary(join(dir, "no-such-chrome"), hermetic),
     /Chrome binary not found/,
   );
-  await assert.rejects(() => resolveChromeBinary(""), /Chrome binary not found/);
+  await assert.rejects(() => resolveChromeBinary("", hermetic), /Chrome binary not found/);
+  await assert.rejects(
+    () => resolveChromeBinary("google-chrome", hermetic),
+    /Chrome binary not found/,
+  );
 });
 
 test("launchChrome rejects fast on a missing binary instead of timing out", async (t) => {
@@ -51,6 +59,21 @@ test("launchChrome rejects fast on a missing binary instead of timing out", asyn
   );
   // Deterministic fast failure: well under the 30s port timeout.
   assert.ok(Date.now() - start < 5000, `launch took ${Date.now() - start}ms`);
+});
+
+test("resolveChromeBinary keeps host fallbacks by default", async (t) => {
+  // The production path (no options) still searches PATH and the
+  // hardcoded install paths, so a CI runner's preinstalled Chrome is
+  // found. This test only asserts the option exists and defaults on; it
+  // does not require a host Chrome to be present.
+  const dir = await tempDir(t);
+  const install = join(dir, "chrome-install");
+  await mkdir(install, { recursive: true });
+  const real = join(install, "chrome");
+  await writeFile(real, ELF);
+  // With fallbacks on, the binary is found through its own directory.
+  assert.equal(await resolveChromeBinary(real), real);
+  assert.equal(await resolveChromeBinary(real, { allowFallbacks: true }), real);
 });
 
 test("launchChrome refuses sandbox-disabling flags", async (t) => {

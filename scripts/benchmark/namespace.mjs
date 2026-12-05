@@ -9,8 +9,9 @@
 // recorded, and if none works the launcher reports the prerequisite failure
 // so the harness blocks instead of weakening the isolation:
 //
-//   A. Direct multi-uid map (real root): unshare --map-users=0,0,1
-//      --map-users=1000,1000,1 ... — root writes uid_map directly.
+//   A. Direct map (real root): unshare --map-users=0,0,1001
+//      --map-groups=0,0,1001 — one contiguous range mapping inner 0..1000
+//      to outer 0..1000; root writes uid_map directly.
 //   B. Parent-written map (root inside a user namespace, e.g. a rootless
 //      container): spawn `unshare --user --net --mount` unmapped, the parent
 //      writes uid_map/gid_map for the child, then sends the go-signal.
@@ -139,8 +140,14 @@ function sendGo(child) {
 // The caller owns the child process (wait for the result file, enforce the
 // timeout, kill the tree on failure). `home` is the scratch HOME for the
 // agent's scrubbed environment (a directory inside the run work directory).
+// --pid --fork gives the agent its own pid namespace, which the user
+// namespace owns: mounting a fresh /proc inside the rootfs requires a pid
+// namespace owned by the mounting user namespace (without it the proc
+// mount fails EPERM on any kernel). The agent becomes PID 1 in its pid
+// namespace; it is still in the launcher's process group, so
+// killNamespaceTree reaches it.
 export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, home }) {
-  const baseArgs = ["--user", "--net", "--mount"];
+  const baseArgs = ["--user", "--net", "--mount", "--pid", "--fork"];
   const errors = [];
 
   // Strategy A: direct multi-uid map (real root).

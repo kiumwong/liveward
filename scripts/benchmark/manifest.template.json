@@ -42,53 +42,54 @@
       "modelKey": "gptoss"
     }
   ],
-  "candidateBuildSha": "TBD - the reviewed #33 candidate build SHA",
+  "candidateBuildSha": "TBD - the reviewed candidate build SHA",
   "costBounds": {
     "gemma": {
-      "inputNeuronsPerToken": "TBD",
-      "maxInputTokens": "TBD",
-      "maxNeurons": "TBD",
-      "maxOutputTokens": "TBD",
-      "maxReasoningTokens": 0,
-      "outputNeuronsPerToken": "TBD",
-      "rateCheckedAt": "TBD",
-      "rateSource": "TBD"
+      "inputNeuronsPerToken": 0.009091,
+      "maxInputTokens": "TBD - byte-length bound of the assembled inputs, computed at freeze",
+      "maxNeurons": "TBD - recomputed by the runner at preflight",
+      "maxOutputTokens": 8192,
+      "maxReasoningTokens": 8192,
+      "outputNeuronsPerToken": 0.027273,
+      "rateCheckedAt": "TBD - UTC timestamp of the freeze-time rate re-verification",
+      "rateSource": "https://developers.cloudflare.com/workers-ai/platform/pricing/"
     },
     "gptoss": {
-      "inputNeuronsPerToken": "TBD",
-      "maxInputTokens": "TBD",
-      "maxNeurons": "TBD",
+      "inputNeuronsPerToken": 0.031818,
+      "maxInputTokens": "TBD - byte-length bound of the assembled inputs, computed at freeze",
+      "maxNeurons": "TBD - recomputed by the runner at preflight",
       "maxOutputTokens": 8192,
-      "maxReasoningTokens": 0,
-      "outputNeuronsPerToken": "TBD",
-      "rateCheckedAt": "TBD",
-      "rateSource": "TBD"
+      "maxReasoningTokens": 8192,
+      "outputNeuronsPerToken": 0.068182,
+      "rateCheckedAt": "TBD - UTC timestamp of the freeze-time rate re-verification",
+      "rateSource": "https://developers.cloudflare.com/workers-ai/platform/pricing/"
     },
     "qwen": {
-      "inputNeuronsPerToken": "TBD - verify against published Cloudflare pricing at freeze",
-      "maxInputTokens": "TBD - prompt + system + reference context + provider overhead",
+      "inputNeuronsPerToken": 0.06,
+      "maxInputTokens": "TBD - byte-length bound of the assembled inputs, computed at freeze",
       "maxNeurons": "TBD - recomputed by the runner at preflight",
       "maxOutputTokens": 6144,
       "maxReasoningTokens": 0,
-      "outputNeuronsPerToken": "TBD - verify against published Cloudflare pricing at freeze",
-      "rateCheckedAt": "TBD - UTC timestamp",
-      "rateSource": "TBD - published pricing URL + access date"
+      "outputNeuronsPerToken": 0.090909,
+      "rateCheckedAt": "TBD - UTC timestamp of the freeze-time rate re-verification",
+      "rateSource": "https://developers.cloudflare.com/workers-ai/platform/pricing/"
     },
     "qwen38": {
-      "inputNeuronsPerToken": "TBD",
-      "maxInputTokens": "TBD",
-      "maxNeurons": "TBD",
-      "maxOutputTokens": "TBD",
-      "maxReasoningTokens": 0,
-      "outputNeuronsPerToken": "TBD",
-      "rateCheckedAt": "TBD",
-      "rateSource": "TBD"
+      "inputNeuronsPerToken": 0.040909,
+      "maxInputTokens": "TBD - byte-length bound of the assembled inputs, computed at freeze",
+      "maxNeurons": "TBD - recomputed by the runner at preflight",
+      "maxOutputTokens": 8192,
+      "maxReasoningTokens": 8192,
+      "outputNeuronsPerToken": 0.290909,
+      "rateCheckedAt": "TBD - UTC timestamp of the freeze-time rate re-verification",
+      "rateSource": "https://developers.cloudflare.com/workers-ai/platform/pricing/"
     }
   },
   "dailyAttemptCeiling": 8,
   "environment": "TBD - filled by `runner.mjs freeze --record-environment` (commit, Node, lockfile hash, Chrome, fonts)",
   "models": [
     {
+      "contextWindow": 32768,
       "id": "@cf/qwen/qwen2.5-coder-32b-instruct",
       "key": "qwen",
       "label": "Qwen 2.5 Coder 32B",
@@ -96,29 +97,35 @@
       "settings": {
         "maxTokens": 6144,
         "style": "code"
-      }
+      },
+      "status": "supported"
     },
     {
-      "id": "TBD - verify exact ID in #33",
+      "contextWindow": 256000,
+      "id": "@cf/google/gemma-4-26b-a4b-it",
       "key": "gemma",
       "label": "Gemma 4 26B",
       "role": "challenger",
       "settings": {
-        "maxTokens": "TBD - verify in #33",
+        "maxTokens": 8192,
         "style": "concise"
-      }
+      },
+      "status": "supported"
     },
     {
-      "id": "TBD - verify exact ID in #33",
+      "contextWindow": 262144,
+      "id": "@cf/qwen/qwen3.8-27b",
       "key": "qwen38",
       "label": "Qwen 3.8 27B",
       "role": "challenger",
       "settings": {
-        "maxTokens": "TBD - verify in #33",
+        "maxTokens": 8192,
         "style": "concise"
-      }
+      },
+      "status": "deferred"
     },
     {
+      "contextWindow": 128000,
       "id": "@cf/openai/gpt-oss-120b",
       "key": "gptoss",
       "label": "GPT-OSS 120B",
@@ -126,13 +133,14 @@
       "settings": {
         "maxTokens": 8192,
         "style": "concise"
-      }
+      },
+      "status": "supported"
     }
   ],
   "operator": "kiumwong (founder)",
   "orderSeed": "fixed-order-v1",
   "prompt": "Create a luxurious modern Japanese restaurant website for a fictional restaurant called Kinu. Include a full-width hero, signature dishes, a menu with sample prices, opening hours, location/contact and a reservation section. Use elegant typography, a sophisticated dark palette and responsive desktop/mobile layouts. Use only original or permitted assets, readable accessible text, working section navigation and no fabricated live booking backend.",
-  "protocolCommit": "a5f82e9e3fc079885a605e1f7bc5981dc36a9b5f",
+  "protocolCommit": "bf9ea358d63a73e67b159ca89ccc5de75d8e19ec",
   "referenceFixture": {
     "evidence": "TBD - bounded descriptive evidence captured at freeze, never copied code",
     "evidenceHash": "TBD - sha256 of the canonical evidence JSON, pinned at freeze",
@@ -140,5 +148,5 @@
     "permission": "owner-controlled synthetic fixture; no third-party site"
   },
   "retentionOwner": "kiumwong (founder)",
-  "runId": "pilot-2026-12-04"
+  "runId": "pilot-2026-12-05"
 }

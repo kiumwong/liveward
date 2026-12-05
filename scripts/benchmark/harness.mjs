@@ -199,6 +199,7 @@ export async function auditDocument({
   stage,
   repairCounts = null,
   chromeBin,
+  chromeSearchOptions,
   workspaceDir,
   viewports = VIEWPORTS,
   timeoutMsPerViewport = 30000,
@@ -218,10 +219,14 @@ export async function auditDocument({
   const workspace = assertWorkspaceOutsideRepo(workspaceDir);
   // Resolve the real Chrome binary before anything is rendered: a launcher
   // script or a missing binary fails closed here, deterministically.
+  // chromeSearchOptions (e.g. { allowFallbacks: false }) is for tests that
+  // must prove the missing-binary path without a host Chrome satisfying it;
+  // production keeps the defaults (host fallbacks on).
   let resolvedChromeBin;
   try {
     resolvedChromeBin = await resolveChromeBinary(
       chromeBin ?? process.env.CHROME_BIN ?? "google-chrome",
+      chromeSearchOptions,
     );
   } catch (error) {
     throw new HarnessError("chrome_not_found", error.message);

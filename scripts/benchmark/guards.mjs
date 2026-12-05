@@ -38,12 +38,15 @@ export function checkAllowance({ quotaToday, dailyAttemptCeiling, attemptsPlanne
 // table in the frozen manifest and the model's maximum allowed token bounds.
 // Inputs are the model's maximum input tokens (prompt + system + reference
 // context + provider overhead) and maximum output tokens (the model's cap).
-// `maxReasoningTokens` is the billed reasoning allowance for reasoning
-// models (charged at the output rate); it is 0 for non-reasoning models and
-// must be a verified value for reasoning models (#33) — a bound that omits
-// it understates the charge. `rates` must name its source and check date;
-// any missing rate stops the attempt. The bound is multiplied by
-// SAFETY_MARGIN and rounded up.
+// The output cap is the TOTAL cap the adapter sends (max_tokens): for
+// reasoning models it covers reasoning tokens too, because reasoning is
+// billed as output tokens (production's maxNeurons() in src/generation.mjs
+// charges the cap once, not cap + reasoning). `maxReasoningTokens` is
+// therefore the worst-case reasoning SHARE inside that cap — it must be a
+// verified value for reasoning models (#33) and must not exceed the output
+// cap. Charging cap + reasoning would double-count the same tokens. `rates`
+// must name its source and check date; any missing rate stops the attempt.
+// The bound is multiplied by SAFETY_MARGIN and rounded up.
 export function costBound({
   modelKey,
   maxInputTokens,
@@ -57,6 +60,12 @@ export function costBound({
     throw new GuardError("cost_unknown", `max output tokens unknown for ${modelKey}`);
   if (!Number.isInteger(maxReasoningTokens) || maxReasoningTokens < 0)
     throw new GuardError("cost_unknown", `max reasoning tokens unknown for ${modelKey}`);
+  if (maxReasoningTokens > maxOutputTokens)
+    throw new GuardError(
+      "cost_unknown",
+      `max reasoning tokens (${maxReasoningTokens}) exceed the output cap ` +
+        `(${maxOutputTokens}) for ${modelKey}; reasoning is inside the cap, not on top of it`,
+    );
   if (!rates || typeof rates !== "object")
     throw new GuardError("cost_unknown", `published rates missing for ${modelKey}`);
   const { inputNeuronsPerToken, outputNeuronsPerToken, source, checkedAt } = rates;
@@ -66,9 +75,11 @@ export function costBound({
     throw new GuardError("cost_unknown", `output neuron rate unknown for ${modelKey}`);
   if (typeof source !== "string" || !source || typeof checkedAt !== "string" || !checkedAt)
     throw new GuardError("cost_unknown", `rate source/date missing for ${modelKey}`);
-  const raw =
-    maxInputTokens * inputNeuronsPerToken +
-    (maxOutputTokens + maxReasoningTokens) * outputNeuronsPerToken;
+  // The output term is the cap alone: reasoning tokens are billed as
+  // output tokens and are already inside the cap, so adding them would
+  // double-count. maxReasoningTokens is recorded (and validated against
+  // the registry at freeze) but does not change the bound.
+  const raw = maxInputTokens * inputNeuronsPerToken + maxOutputTokens * outputNeuronsPerToken;
   return {
     modelKey,
     maxInputTokens,

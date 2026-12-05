@@ -10,7 +10,7 @@ import {
   assertWorkspaceOutsideRepo,
   checkDashboardFreshness,
   checkGuidedEvidence,
-  estimateInputTokens,
+  boundInputTokens,
   loadManifest,
   runAttempt,
   runPreflight,
@@ -290,7 +290,8 @@ test("runAttempt refuses live inference in CI but permits the mocked offline pat
       nowMs: NOW,
     });
     assert.equal(record.status, "completed");
-    assert.equal(record.costReconciliation.withinBound, true);
+    assert.equal(record.costReconciliation.withinBound, null);
+    assert.equal(record.costReconciliation.usageMissing, true);
     // The mocked path still enforces the environment check in CI.
     await assert.rejects(
       () =>
@@ -363,36 +364,61 @@ test("validateAdapterLimits refuses an adapter cap above the bound output cap", 
 
 test("validateAdapterLimits refuses assembled inputs over the input bound", async () => {
   const manifest = frozenManifest();
-  // A long prompt pushes the conservative input estimate over the 4000-token bound.
+  // A long prompt pushes the byte-length input bound over the 4000-token bound.
   manifest.prompt = "Create a website. " + "x".repeat(20000);
-  assert.ok(estimateInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
+  assert.ok(boundInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
   assert.throws(() => validateAdapterLimits(manifest), /input_exceeds_bound|assembled input/);
 });
 
-test("validateAdapterLimits refuses a bound that omits the reasoning allowance", async () => {
+test("boundInputTokens cannot undercount dense content the chars/3 estimate misses", () => {
+  // Dense JSON/code: a token can be a single character, so chars/3
+  // undercounts. The byte-length bound is a proven upper bound (every
+  // token is at least one UTF-8 byte), so a manifest whose input bound
+  // sits between the two values is refused by the bound and would have
+  // been accepted by the old estimate.
+  const dense = [
+    { role: "user", content: JSON.stringify({ data: "x".repeat(5000), items: [1, 2, 3] }) },
+  ];
+  const charsPerThree = Math.ceil(dense[0].content.length / 3) + 8;
+  const bound = boundInputTokens(dense);
+  assert.ok(bound > charsPerThree, `bound ${bound} must exceed chars/3 ${charsPerThree}`);
+  const manifest = frozenManifest();
+  // Set every model's input bound between the old estimate and the true bound.
+  for (const key of Object.keys(manifest.costBounds)) {
+    manifest.costBounds[key].maxInputTokens = charsPerThree + 100;
+  }
+  // The dense prompt alone exceeds the (too-small) input bound.
+  manifest.prompt = dense[0].content;
+  assert.throws(
+    () => validateAdapterLimits(manifest),
+    (error) => error.code === "input_exceeds_bound",
+  );
+});
+
+test("validateManifest refuses a reasoning allowance that does not match the registry", () => {
+  // The registry declares gptoss a reasoning model with maxReasoningTokens
+  // 8192 (inside the 8192 output cap). A bound that records 0 understates
+  // the charge and is refused at freeze time — the recompute alone cannot
+  // catch it, because reasoning inside the cap does not change maxNeurons.
   const base = makeManifest();
-  // gptoss carries a 500-token reasoning allowance, but the frozen bound
-  // was computed as if it were 0: the recompute must catch the mismatch.
-  const withoutReasoning = costBound({
-    modelKey: "gptoss",
-    maxInputTokens: 4000,
-    maxOutputTokens: 8192,
-    maxReasoningTokens: 0,
-    rates: {
-      inputNeuronsPerToken: 0.5,
-      outputNeuronsPerToken: 1,
-      source: "https://example.com/pricing",
-      checkedAt: "2026-12-04T00:00:00.000Z",
-    },
-  });
-  base.costBounds.gptoss.maxReasoningTokens = 500;
-  base.costBounds.gptoss.maxNeurons = withoutReasoning.maxNeurons;
-  const manifest = freezeManifest(base, TEST_REGISTRY);
-  assert.throws(() => validateAdapterLimits(manifest), /does not match recomputed bound/);
+  base.costBounds.gptoss.maxReasoningTokens = 0;
+  assert.throws(() => freezeManifest(base, TEST_REGISTRY), /does not match the reviewed registry/);
+  const zeroForNonReasoning = makeManifest();
+  zeroForNonReasoning.costBounds.qwen.maxReasoningTokens = 100;
+  assert.throws(
+    () => freezeManifest(zeroForNonReasoning, TEST_REGISTRY),
+    /does not match the reviewed registry/,
+  );
+});
+
+test("validateAdapterLimits refuses a tampered frozen cost bound", async () => {
+  const tampered = frozenManifest();
+  tampered.costBounds.qwen.maxNeurons += 1;
+  assert.throws(() => validateAdapterLimits(tampered), /does not match recomputed bound/);
   await assert.rejects(
     () =>
       runPreflight({
-        manifest,
+        manifest: tampered,
         fetchImpl: mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 })),
         token: TOKEN,
         dashboard: DASHBOARD,
@@ -407,8 +433,35 @@ test("validateAdapterLimits returns the validated limits for a fitting manifest"
   assert.equal(limits.qwen.adapterMaxTokens, 6144);
   assert.equal(limits.qwen.maxOutputTokens, 6144);
   assert.equal(limits.qwen.maxReasoningTokens, 0);
-  assert.ok(limits.qwen.estimatedInputTokensGuided >= limits.qwen.estimatedInputTokensUnguided);
-  assert.ok(limits.qwen.estimatedInputTokensGuided + 64 <= limits.qwen.maxInputTokens);
+  assert.equal(limits.gemma.maxReasoningTokens, 8192);
+  assert.ok(limits.qwen.boundedInputTokensGuided >= limits.qwen.boundedInputTokensUnguided);
+  assert.ok(limits.qwen.boundedInputTokensGuided + 64 <= limits.qwen.maxInputTokens);
+});
+
+test("validateAdapterLimits refuses assembled inputs that exceed the context window", () => {
+  // A manifest whose frozen caps exceed the window is refused at freeze
+  // time: raising the input bound so in + out exceeds qwen's 32,768-token
+  // window trips the fit check.
+  const base = makeManifest();
+  base.costBounds.qwen.maxInputTokens = 30000;
+  base.costBounds.qwen.maxNeurons = costBound({
+    modelKey: "qwen",
+    maxInputTokens: 30000,
+    maxOutputTokens: 6144,
+    maxReasoningTokens: 0,
+    rates: {
+      inputNeuronsPerToken: 0.5,
+      outputNeuronsPerToken: 1,
+      source: "https://example.com/pricing",
+      checkedAt: "2026-12-04T00:00:00.000Z",
+    },
+  }).maxNeurons;
+  assert.throws(() => freezeManifest(base, TEST_REGISTRY), /exceed the context window/);
+  // And a manifest that passes freeze but whose assembled inputs exceed a
+  // window narrowed after freezing is refused at preflight.
+  const frozen = frozenManifest();
+  frozen.models[0].contextWindow = 5000;
+  assert.throws(() => validateAdapterLimits(frozen), /exceeds the context window/);
 });
 
 test("runAttempt reconciles actual usage against the bound and flags an overrun", async (t) => {
@@ -473,6 +526,126 @@ test("runAttempt reserves atomically: concurrent starts for one attempt, one win
   const reservations = await readReservations({ workspaceDir: dir, runId: manifest.runId });
   assert.equal(reservations.length, 1);
   assert.equal(reservations[0].attemptId, "B01");
+});
+
+test("runAttempt refuses a deferred model without substituting it", async (t) => {
+  const dir = await tempDir(t);
+  // The real Qwen 3.8 id (deferred from production) with status deferred:
+  // the manifest freezes (the id resolves through the deferred-evidence
+  // table) but the attempt cannot run.
+  const base = makeManifest();
+  base.models[2].id = "@cf/qwen/qwen3.8-27b";
+  base.models[2].status = "deferred";
+  base.costBounds.qwen38.inputNeuronsPerToken = 0.040909;
+  base.costBounds.qwen38.outputNeuronsPerToken = 0.290909;
+  base.costBounds.qwen38.maxNeurons = costBound({
+    modelKey: "qwen38",
+    maxInputTokens: 4000,
+    maxOutputTokens: 8192,
+    maxReasoningTokens: 8192,
+    rates: {
+      inputNeuronsPerToken: 0.040909,
+      outputNeuronsPerToken: 0.290909,
+      source: "https://example.com/pricing",
+      checkedAt: "2026-12-04T00:00:00.000Z",
+    },
+  }).maxNeurons;
+  const manifest = freezeManifest(base, TEST_REGISTRY);
+  const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 }));
+  const provider = { run: async () => ({ response: VALID_HTML }) };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  await assert.rejects(
+    () =>
+      runAttempt({
+        manifest,
+        attemptId: "B05",
+        workspaceDir: dir,
+        fetchImpl,
+        token: TOKEN,
+        dashboard: DASHBOARD,
+        provider,
+        auditFn,
+        environmentFn: async () => testEnvironment(),
+        nowMs: NOW,
+      }),
+    /deferred/,
+  );
+  // A deferred id with status "supported" cannot freeze at all.
+  const wrongStatus = makeManifest();
+  wrongStatus.models[2].id = "@cf/qwen/qwen3.8-27b";
+  wrongStatus.models[2].status = "supported";
+  assert.throws(() => freezeManifest(wrongStatus, TEST_REGISTRY), /requires deferred/);
+});
+
+test("runAttempt re-reads today's app usage immediately before reserving", async (t) => {
+  const dir = await tempDir(t);
+  const manifest = frozenManifest();
+  // The D1 count changes between preflight (3 used, allowance remains)
+  // and the reserve-time re-read (8 used, allowance exhausted): the
+  // reservation must use the fresh value and refuse.
+  let d1Calls = 0;
+  const fetchImpl = mockCloudflareFetch({
+    ...cloudflareIdentityRoutes({ quotaToday: 3 }),
+    "/d1/database/": {
+      status: 200,
+      body: () => {
+        d1Calls += 1;
+        const count = d1Calls === 1 ? 3 : 8;
+        return {
+          success: true,
+          result: [{ results: [{ day: "2026-12-04", count }], success: true }],
+        };
+      },
+    },
+  });
+  const provider = { run: async () => ({ response: VALID_HTML }) };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  await assert.rejects(
+    () =>
+      runAttempt({
+        manifest,
+        attemptId: "B01",
+        workspaceDir: dir,
+        fetchImpl,
+        token: TOKEN,
+        dashboard: DASHBOARD,
+        provider,
+        auditFn,
+        environmentFn: async () => testEnvironment(),
+        nowMs: NOW,
+      }),
+    /daily attempts remain/,
+  );
+  assert.equal(d1Calls, 2, "preflight read plus the reserve-time re-read");
+});
+
+test("runAttempt records within-bound usage when the provider reports it", async (t) => {
+  const dir = await tempDir(t);
+  const manifest = frozenManifest();
+  const fetchImpl = mockCloudflareFetch(cloudflareIdentityRoutes({ quotaToday: 3 }));
+  const provider = {
+    run: async () => ({
+      response: VALID_HTML,
+      usage: { prompt_tokens: 100, completion_tokens: 100, neurons: 500 },
+    }),
+  };
+  const auditFn = async () => ({ repaired: {}, preview: {} });
+  const record = await runAttempt({
+    manifest,
+    attemptId: "B01",
+    workspaceDir: dir,
+    fetchImpl,
+    token: TOKEN,
+    dashboard: DASHBOARD,
+    provider,
+    auditFn,
+    environmentFn: async () => testEnvironment(),
+    nowMs: NOW,
+  });
+  assert.equal(record.status, "completed");
+  assert.equal(record.costReconciliation.withinBound, true);
+  assert.equal(record.costReconciliation.usageMissing, false);
+  assert.equal(record.costViolation, null);
 });
 
 test("runAttempt refuses a second distinct attempt when the allowance is exhausted", async (t) => {

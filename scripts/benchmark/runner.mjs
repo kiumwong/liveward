@@ -25,10 +25,11 @@
 //
 // Cost bounds (finding 2): preflight validates that the output cap the
 // adapter actually sends fits the cap the bound was computed from, that the
-// complete assembled inputs (guided and unguided) fit the input bound, and
-// that the bound includes the billed reasoning allowance. After the attempt,
-// the actual usage is reconciled against the bound and any overrun is
-// recorded as a cost violation.
+// complete assembled inputs (guided and unguided) fit the input bound, that
+// the assembled inputs plus the output cap fit the model's context window,
+// and that the bound includes the billed reasoning allowance. After the
+// attempt, the actual usage is reconciled against the bound and any overrun
+// is recorded as a cost violation.
 //
 // Live inference is refused when CI=true and the provider is live. An
 // injected (mocked) provider runs the offline attempt path, which is
@@ -43,7 +44,7 @@ import { dirname, join, resolve } from "node:path";
 import { generateText, generationMessages, MODELS } from "../../src/generation.mjs";
 import { evidenceContext, validateEvidence } from "../../src/references.mjs";
 import { canonicalJson, freezeManifest, isFrozen, validateManifest } from "./manifest.mjs";
-import { verifyIdentity } from "./identity.mjs";
+import { verifyIdentity, readQuotaToday } from "./identity.mjs";
 import { checkAllowance, costBound, enforceCostBound } from "./guards.mjs";
 import { createWorkersAiProvider } from "./provider.mjs";
 import { auditStages } from "./harness.mjs";
@@ -72,10 +73,15 @@ const DASHBOARD_FRESHNESS_MS = 60 * 60 * 1000;
 
 // Allowance for provider-side request wrapping (message framing, system
 // wrappers) inside the input bound. The provider's exact tokenizer is
-// internal, so the assembled-input estimate below is a conservative bound,
-// not a measurement; the post-hoc usage reconciliation catches real
-// overruns.
+// internal, so the assembled-input bound below is a proven upper bound on
+// the token count, not a measurement; the post-hoc usage reconciliation
+// catches real overruns.
 export const PROVIDER_INPUT_OVERHEAD_TOKENS = 64;
+
+// TEMPLATE_INPUT_ALLOWANCE_BYTES mirrors production's dispatchBound
+// (src/generation.mjs): a conservative allowance for the template and
+// framing the provider adds around the serialized messages.
+export const TEMPLATE_INPUT_ALLOWANCE_BYTES = 1024;
 
 export function checkDashboardFreshness(checkedAtIso, nowMs = Date.now()) {
   const checkedAt = Date.parse(checkedAtIso);
@@ -138,20 +144,20 @@ export function checkGuidedEvidence(manifest) {
   return evidenceContext(validated);
 }
 
-// Conservative input-token estimate for the assembled request: ~3
-// characters per token plus per-message framing. Code and JSON can be
-// denser than prose, so 3 chars/token is a conservative lower bound for
-// the token count — the estimate is an upper bound on the chargeable input
-// size, not a measurement of the provider's internal tokenizer.
-export function estimateInputTokens(messages) {
-  if (!Array.isArray(messages))
-    throw new RunnerError("input_estimate", "messages must be an array");
-  let total = 0;
-  for (const message of messages) {
-    const content = typeof message?.content === "string" ? message.content : "";
-    total += Math.ceil(content.length / 3) + 8;
-  }
-  return total;
+// Proven upper bound on the input-token count for the assembled request:
+// the UTF-8 byte length of the JSON-serialized messages plus a 1,024-byte
+// template allowance (the same measure production's dispatchBound uses in
+// src/generation.mjs). The proof is that every token in the UTF-8 encoding
+// of the messages is at least one byte, so the token count cannot exceed
+// the byte count — no tokenizer, language or content density can make it
+// undercount. (The old chars/3 estimate could undercount dense JSON/code,
+// where a token can be a single character; this bound cannot.) The bound
+// is in tokens; it is compared against the frozen maxInputTokens, which
+// the operator sets from this same measure at freeze time.
+export function boundInputTokens(messages) {
+  if (!Array.isArray(messages)) throw new RunnerError("input_bound", "messages must be an array");
+  const bytes = new TextEncoder().encode(JSON.stringify(messages)).byteLength;
+  return bytes + TEMPLATE_INPUT_ALLOWANCE_BYTES;
 }
 
 function modelSpecFor(manifest, modelKey) {
@@ -169,7 +175,8 @@ function modelSpecFor(manifest, modelKey) {
 // cost bound: the output cap sent to the provider must not exceed the cap
 // the bound was computed from; the complete assembled inputs (guided and
 // unguided) must fit the input bound including the provider overhead
-// allowance; and the bound must include the billed reasoning allowance.
+// allowance; the assembled inputs plus the output cap must fit the model's
+// context window; and the bound must include the billed reasoning allowance.
 // Returns the per-model validated limits for the preflight record.
 export function validateAdapterLimits(manifest) {
   const guidedReferences = checkGuidedEvidence(manifest);
@@ -186,15 +193,24 @@ export function validateAdapterLimits(manifest) {
       );
     const unguided = generationMessages(manifest.prompt, null, spec, []);
     const guided = generationMessages(manifest.prompt, null, spec, guidedReferences);
-    const estimatedUnguided = estimateInputTokens(unguided);
-    const estimatedGuided = estimateInputTokens(guided);
-    const estimated = Math.max(estimatedUnguided, estimatedGuided);
-    if (estimated + PROVIDER_INPUT_OVERHEAD_TOKENS > bound.maxInputTokens)
+    const boundedUnguided = boundInputTokens(unguided);
+    const boundedGuided = boundInputTokens(guided);
+    const bounded = Math.max(boundedUnguided, boundedGuided);
+    if (bounded + PROVIDER_INPUT_OVERHEAD_TOKENS > bound.maxInputTokens)
       throw new RunnerError(
         "input_exceeds_bound",
-        `assembled input for ${model.key} is estimated at ${estimated} tokens ` +
+        `assembled input for ${model.key} is bounded at ${bounded} tokens ` +
           `(+ ${PROVIDER_INPUT_OVERHEAD_TOKENS} provider overhead) over the frozen ` +
           `input bound of ${bound.maxInputTokens} tokens`,
+      );
+    // Context window (P1-2): the assembled input bound plus the output cap
+    // the adapter will send must fit the model's context window.
+    if (bounded + PROVIDER_INPUT_OVERHEAD_TOKENS + spec.max > model.contextWindow)
+      throw new RunnerError(
+        "context_window",
+        `assembled input for ${model.key} (${bounded} tokens + ` +
+          `${PROVIDER_INPUT_OVERHEAD_TOKENS} overhead) plus the adapter output cap ` +
+          `(${spec.max} tokens) exceeds the context window (${model.contextWindow} tokens)`,
       );
     const recomputed = costBound({
       modelKey: model.key,
@@ -215,8 +231,8 @@ export function validateAdapterLimits(manifest) {
       );
     limits[model.key] = {
       adapterMaxTokens: spec.max,
-      estimatedInputTokensUnguided: estimatedUnguided,
-      estimatedInputTokensGuided: estimatedGuided,
+      boundedInputTokensUnguided: boundedUnguided,
+      boundedInputTokensGuided: boundedGuided,
       maxInputTokens: bound.maxInputTokens,
       maxOutputTokens: bound.maxOutputTokens,
       maxReasoningTokens: bound.maxReasoningTokens ?? 0,
@@ -319,6 +335,16 @@ export async function runAttempt({
   if (!attempt)
     throw new RunnerError("attempt_unknown", `attempt ${attemptId} is not in the manifest`);
   const model = manifest.models.find((entry) => entry.key === attempt.modelKey);
+  // A deferred model (Qwen 3.8, pending separately verified adapter,
+  // eligibility and bounds) may be listed in the manifest but must not
+  // run: fail closed before any preflight, reservation or dispatch, and
+  // never substitute another model or change the attempt count.
+  if (model?.status === "deferred")
+    throw new RunnerError(
+      "model_deferred",
+      `model ${model.key} (${model.id}) is deferred pending separately verified ` +
+        `adapter, eligibility and bounds; attempt ${attemptId} cannot run`,
+    );
   const { dir, recordPath, htmlPath } = attemptPaths(workspace, manifest.runId, attemptId);
   await assertPathWithinWorkspace(workspace, dir);
   await assertPathWithinWorkspace(workspace, recordPath);
@@ -338,6 +364,15 @@ export async function runAttempt({
         "establish a new baseline before running",
     );
   const preflight = await runPreflight({ manifest, fetchImpl, token, dashboard, nowMs });
+  // Re-read today's app usage immediately before the reservation: the
+  // preflight snapshot can go stale while another process reserves, so the
+  // reserve-time value is the one the ledger reconciles against. This is
+  // the just-in-time provider allowance check the ledger header requires.
+  const freshQuota = await readQuotaToday({
+    fetchImpl,
+    token,
+    accountId: manifest.accountId,
+  });
   // Atomic reservation BEFORE dispatch: exactly one process wins a
   // concurrent start, and an interrupted dispatch stays consumed.
   const bound = preflight.bounds[model.key];
@@ -351,7 +386,7 @@ export async function runAttempt({
       condition: attempt.condition,
       maxNeurons: bound.maxNeurons,
       dailyAttemptCeiling: manifest.dailyAttemptCeiling,
-      quotaToday: preflight.identity.quotaToday,
+      quotaToday: freshQuota.quotaToday,
       dashboardRemainingNeurons: dashboard.remainingNeurons,
       nowMs,
     });
@@ -423,25 +458,32 @@ export async function runAttempt({
     // against the frozen bound. An overrun is recorded as a cost violation
     // on the attempt (the attempt is already billed; the violation blocks
     // nothing retroactively, but it is visible and the ledger keeps the
-    // bound held).
+    // bound held). Missing usage is NOT treated as within bound: when any
+    // actual is null (e.g. the mocked offline path, which has no provider
+    // usage), withinBound is null and usageMissing is true, and no cost
+    // violation is recorded — unknown is not an overrun, and not a pass.
     const frozenBound = manifest.costBounds[model.key];
     const actual = {
       inputTokens: record.metrics.inputTokens,
       outputTokens: record.metrics.outputTokens,
       neurons: record.metrics.neurons,
     };
-    const withinBound =
-      (actual.inputTokens === null || actual.inputTokens <= frozenBound.maxInputTokens) &&
-      (actual.outputTokens === null || actual.outputTokens <= frozenBound.maxOutputTokens) &&
-      (actual.neurons === null || actual.neurons <= frozenBound.maxNeurons);
+    const usageMissing =
+      actual.inputTokens === null || actual.outputTokens === null || actual.neurons === null;
+    const withinBound = usageMissing
+      ? null
+      : actual.inputTokens <= frozenBound.maxInputTokens &&
+        actual.outputTokens <= frozenBound.maxOutputTokens &&
+        actual.neurons <= frozenBound.maxNeurons;
     record.costReconciliation = {
       withinBound,
+      usageMissing,
       ...actual,
       maxInputTokens: frozenBound.maxInputTokens,
       maxOutputTokens: frozenBound.maxOutputTokens,
       maxNeurons: frozenBound.maxNeurons,
     };
-    if (!withinBound)
+    if (withinBound === false)
       record.costViolation = {
         code: "cost_overrun",
         message:

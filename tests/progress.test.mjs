@@ -19,8 +19,16 @@ const request = (path, body, env = {}, token = secret) =>
 const quota = {
   prepare() {
     return {
-      bind() {
-        return { first: async () => ({ count: 1 }) };
+      bind(day, key, neurons) {
+        return {
+          all: async () => ({
+            success: true,
+            results: [
+              { day, count: 1 },
+              { day: key, count: neurons },
+            ],
+          }),
+        };
       },
     };
   },

@@ -78,7 +78,7 @@ test("validation requires the reasoning allowance and the adapter cap to fit the
   capTooBig.models[0].settings.maxTokens = 8192;
   assert.throws(
     () => validateManifest(capTooBig, TEST_REGISTRY),
-    /exceeds the frozen cost bound output cap/,
+    /exceeds the reviewed registry cap|exceeds the frozen cost bound output cap/,
   );
   const fitting = makeManifest();
   fitting.models[0].settings.maxTokens = 4096;
@@ -89,6 +89,66 @@ test("validation rejects unfinished TBD placeholders", () => {
   const tbd = makeManifest();
   tbd.candidateBuildSha = "TBD - the reviewed build";
   assert.throws(() => validateManifest(tbd, TEST_REGISTRY), /TBD placeholder/);
+});
+
+test("validation requires the model context window and run status", () => {
+  const noContext = makeManifest();
+  delete noContext.models[0].contextWindow;
+  assert.throws(() => validateManifest(noContext, TEST_REGISTRY), /contextWindow/);
+  const noStatus = makeManifest();
+  delete noStatus.models[0].status;
+  assert.throws(() => validateManifest(noStatus, TEST_REGISTRY), /status must be/);
+  const badStatus = makeManifest();
+  badStatus.models[0].status = "maybe";
+  assert.throws(() => validateManifest(badStatus, TEST_REGISTRY), /status must be/);
+  const wrongContext = makeManifest();
+  wrongContext.models[0].contextWindow = 999;
+  assert.throws(
+    () => validateManifest(wrongContext, TEST_REGISTRY),
+    /does not match the reviewed registry/,
+  );
+  const wrongMax = makeManifest();
+  wrongMax.models[0].settings.maxTokens = 8192;
+  assert.throws(
+    () => validateManifest(wrongMax, TEST_REGISTRY),
+    /exceeds the reviewed registry cap/,
+  );
+  // A smaller adapter cap than the registry max is legitimate (it only
+  // makes the bound more conservative).
+  const smallerCap = makeManifest();
+  smallerCap.models[0].settings.maxTokens = 4096;
+  assert.equal(validateManifest(smallerCap, TEST_REGISTRY), smallerCap);
+});
+
+test("validation accepts the real deferred Qwen 3.8 id only with status deferred", () => {
+  const deferred = makeManifest();
+  deferred.models[2].id = "@cf/qwen/qwen3.8-27b";
+  deferred.models[2].status = "deferred";
+  assert.equal(validateManifest(deferred, TEST_REGISTRY), deferred);
+  const supported = makeManifest();
+  supported.models[2].id = "@cf/qwen/qwen3.8-27b";
+  supported.models[2].status = "supported";
+  assert.throws(() => validateManifest(supported, TEST_REGISTRY), /requires deferred/);
+  const wrongReasoning = makeManifest();
+  wrongReasoning.models[2].id = "@cf/qwen/qwen3.8-27b";
+  wrongReasoning.models[2].status = "deferred";
+  wrongReasoning.costBounds.qwen38.maxReasoningTokens = 0;
+  assert.throws(
+    () => validateManifest(wrongReasoning, TEST_REGISTRY),
+    /does not match the reviewed registry/,
+  );
+});
+
+test("validation refuses frozen caps that exceed the context window", () => {
+  const tooBig = makeManifest();
+  tooBig.costBounds.qwen.maxInputTokens = 30000;
+  assert.throws(() => validateManifest(tooBig, TEST_REGISTRY), /exceed the context window/);
+  const reasoningOverCap = makeManifest();
+  reasoningOverCap.costBounds.gemma.maxReasoningTokens = 8193;
+  assert.throws(
+    () => validateManifest(reasoningOverCap, TEST_REGISTRY),
+    /exceeds the frozen cost bound output cap|does not match the reviewed registry/,
+  );
 });
 
 test("the shipped template is explicitly not freezable", async () => {

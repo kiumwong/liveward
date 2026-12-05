@@ -27,11 +27,6 @@ export function assertSandboxedArgs(args) {
   }
 }
 
-// Resolve the configured Chrome path to the real browser binary. The
-// system `google-chrome` is a launcher script; the harness must run the
-// actual binary (so the rootfs allowlist can bind-mount its install
-// directory) and must fail closed with a deterministic error when no real
-// binary exists, instead of timing out on a spawn that can never succeed.
 async function isElfBinary(path) {
   try {
     const file = await readFile(path);
@@ -54,7 +49,24 @@ async function findElf(candidates) {
   return null;
 }
 
-export async function resolveChromeBinary(chromeBin) {
+// Resolve the configured Chrome path to the real browser binary. The
+// system `google-chrome` is a launcher script; the harness must run the
+// actual binary (so the rootfs allowlist can bind-mount its install
+// directory) and must fail closed with a deterministic error when no real
+// binary exists, instead of timing out on a spawn that can never succeed.
+//
+// `options.allowFallbacks` (default true) controls the host fallbacks: the
+// hardcoded install paths (/opt/google/chrome, /usr/lib/chromium*) and the
+// PATH search. Production keeps the fallbacks (CI runners preinstall
+// google-chrome). Tests that assert "missing binary" MUST pass
+// `{ allowFallbacks: false, searchPath: <controlled dir> }`, so a host
+// Chrome can never satisfy the negative case — the old default made the
+// negative tests resolve to the CI runner's Chrome and fail. `searchPath`
+// overrides process.env.PATH for the PATH search (default: the real PATH).
+export async function resolveChromeBinary(
+  chromeBin,
+  { allowFallbacks = true, searchPath = process.env.PATH } = {},
+) {
   const given = typeof chromeBin === "string" && chromeBin ? chromeBin : "google-chrome";
   const candidates = [];
   if (given.includes("/")) {
@@ -62,17 +74,19 @@ export async function resolveChromeBinary(chromeBin) {
     const dir = dirname(resolve(given));
     candidates.push(join(dir, "chrome"));
     candidates.push(join(dir, "chrome-headless-shell"));
-  } else {
-    const pathDirs = (process.env.PATH ?? "/usr/bin:/bin").split(":");
+  } else if (allowFallbacks) {
+    const pathDirs = (searchPath ?? "/usr/bin:/bin").split(":");
     for (const dir of pathDirs) {
       candidates.push(join(dir, given));
       candidates.push(join(dir, "chrome"));
       candidates.push(join(dir, "chrome-headless-shell"));
     }
   }
-  candidates.push("/opt/google/chrome/chrome");
-  candidates.push("/usr/lib/chromium/chrome");
-  candidates.push("/usr/lib/chromium-browser/chrome");
+  if (allowFallbacks) {
+    candidates.push("/opt/google/chrome/chrome");
+    candidates.push("/usr/lib/chromium/chrome");
+    candidates.push("/usr/lib/chromium-browser/chrome");
+  }
   const resolved = await findElf(candidates);
   if (resolved) return resolved;
   throw new Error(

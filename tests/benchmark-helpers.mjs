@@ -4,16 +4,49 @@ import { canonicalJson } from "../scripts/benchmark/manifest.mjs";
 import { sha256Hex } from "../scripts/benchmark/environment.mjs";
 import { costBound } from "../scripts/benchmark/guards.mjs";
 
+// The test registry mirrors the shipped MODELS registry's shape, including
+// the contextWindow / reasoning / maxReasoningTokens metadata the manifest
+// validation matches against (real values, synthetic test ids). The qwen38
+// test id is NOT the deferred production id (@cf/qwen/qwen3.8-27b), so the
+// test qwen38 is "supported" here; the deferred-status rule is tested
+// separately with the real id.
 export const TEST_REGISTRY = Object.freeze({
   qwen: {
     id: "@cf/qwen/qwen2.5-coder-32b-instruct",
     label: "Qwen 2.5 Coder 32B",
     max: 6144,
     style: "code",
+    contextWindow: 32768,
+    reasoning: false,
+    maxReasoningTokens: 0,
   },
-  gemma: { id: "@cf/test/gemma-4-26b", label: "Gemma 4 26B", max: 8192, style: "concise" },
-  qwen38: { id: "@cf/test/qwen-3-8b", label: "Qwen 3.8 27B", max: 8192, style: "concise" },
-  gptoss: { id: "@cf/openai/gpt-oss-120b", label: "GPT-OSS 120B", max: 8192, style: "concise" },
+  gemma: {
+    id: "@cf/test/gemma-4-26b",
+    label: "Gemma 4 26B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 256000,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+  },
+  qwen38: {
+    id: "@cf/test/qwen-3-8b",
+    label: "Qwen 3.8 27B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 262144,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+  },
+  gptoss: {
+    id: "@cf/openai/gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 128000,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+  },
 });
 
 export function testEvidence() {
@@ -66,7 +99,7 @@ export function testCostBounds() {
       modelKey: key,
       maxInputTokens: 4000,
       maxOutputTokens: model.max,
-      maxReasoningTokens: 0,
+      maxReasoningTokens: model.maxReasoningTokens,
       rates: {
         inputNeuronsPerToken: 0.5,
         outputNeuronsPerToken: 1,
@@ -77,7 +110,7 @@ export function testCostBounds() {
     bounds[key] = {
       maxInputTokens: 4000,
       maxOutputTokens: model.max,
-      maxReasoningTokens: 0,
+      maxReasoningTokens: model.maxReasoningTokens,
       inputNeuronsPerToken: 0.5,
       outputNeuronsPerToken: 1,
       rateSource: "https://example.com/pricing",
@@ -106,6 +139,8 @@ export function makeManifest(overrides = {}) {
         id: TEST_REGISTRY.qwen.id,
         label: "Qwen",
         role: "control",
+        status: "supported",
+        contextWindow: TEST_REGISTRY.qwen.contextWindow,
         settings: { maxTokens: 6144, style: "code" },
       },
       {
@@ -113,6 +148,8 @@ export function makeManifest(overrides = {}) {
         id: TEST_REGISTRY.gemma.id,
         label: "Gemma",
         role: "challenger",
+        status: "supported",
+        contextWindow: TEST_REGISTRY.gemma.contextWindow,
         settings: { maxTokens: 8192, style: "concise" },
       },
       {
@@ -120,6 +157,8 @@ export function makeManifest(overrides = {}) {
         id: TEST_REGISTRY.qwen38.id,
         label: "Qwen38",
         role: "challenger",
+        status: "supported",
+        contextWindow: TEST_REGISTRY.qwen38.contextWindow,
         settings: { maxTokens: 8192, style: "concise" },
       },
       {
@@ -127,6 +166,8 @@ export function makeManifest(overrides = {}) {
         id: TEST_REGISTRY.gptoss.id,
         label: "GPT-OSS",
         role: "challenger",
+        status: "supported",
+        contextWindow: TEST_REGISTRY.gptoss.contextWindow,
         settings: { maxTokens: 8192, style: "concise" },
       },
     ],
