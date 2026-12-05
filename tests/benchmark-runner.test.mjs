@@ -11,6 +11,7 @@ import {
   checkDashboardFreshness,
   checkGuidedEvidence,
   boundInputTokens,
+  TEMPLATE_INPUT_ALLOWANCE_BYTES,
   loadManifest,
   runAttempt,
   runPreflight,
@@ -364,9 +365,9 @@ test("validateAdapterLimits refuses an adapter cap above the bound output cap", 
 
 test("validateAdapterLimits refuses assembled inputs over the input bound", async () => {
   const manifest = frozenManifest();
-  // A long prompt pushes the byte-length input bound over the 4000-token bound.
+  // A long prompt pushes the byte-length input bound over the 16000-token bound.
   manifest.prompt = "Create a website. " + "x".repeat(20000);
-  assert.ok(boundInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
+  assert.ok(boundInputTokens([{ role: "user", content: manifest.prompt }]) > 16000);
   assert.throws(() => validateAdapterLimits(manifest), /input_exceeds_bound|assembled input/);
 });
 
@@ -685,4 +686,31 @@ test("runAttempt refuses a second distinct attempt when the allowance is exhaust
       }),
     /daily attempts remain/,
   );
+});
+
+test("boundInputTokens covers dense code, Unicode and JSON framing", () => {
+  const messages = [{ role: "user", content: '漢字🦊\n{"x":"y"}'.repeat(50) }];
+  assert.equal(
+    boundInputTokens(messages),
+    new TextEncoder().encode(JSON.stringify(messages)).byteLength + TEMPLATE_INPUT_ALLOWANCE_BYTES,
+  );
+  assert.ok(boundInputTokens(messages) > messages[0].content.length);
+  assert.throws(() => boundInputTokens([{ role: "user", content: [] }]), /string roles/);
+  assert.throws(() => boundInputTokens([]), /string roles/);
+});
+
+test("runPreflight refuses a paid or unknown plan before dispatch", async () => {
+  for (const plan of ["Paid", "unknown", ""]) {
+    await assert.rejects(
+      () =>
+        runPreflight({
+          manifest: frozenManifest(),
+          fetchImpl: mockCloudflareFetch(cloudflareIdentityRoutes()),
+          token: TOKEN,
+          dashboard: { ...DASHBOARD, plan },
+          nowMs: NOW,
+        }),
+      /operator-confirmed Workers Free plan/,
+    );
+  }
 });

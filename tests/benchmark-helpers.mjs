@@ -93,11 +93,14 @@ export function testEnvironment(overrides = {}) {
 }
 
 export function testCostBounds() {
+  // Fixture input bounds are byte budgets, not token counts: the byte-length
+  // bound runs ~4x the old chars/3 fixture bound (16000 = 4x 4000). Real
+  // manifest bounds must be set from measured byte sizes at freeze time.
   const bounds = {};
   for (const [key, model] of Object.entries(TEST_REGISTRY)) {
     const computed = costBound({
       modelKey: key,
-      maxInputTokens: 4000,
+      maxInputTokens: 16000,
       maxOutputTokens: model.max,
       maxReasoningTokens: model.maxReasoningTokens,
       rates: {
@@ -108,7 +111,7 @@ export function testCostBounds() {
       },
     });
     bounds[key] = {
-      maxInputTokens: 4000,
+      maxInputTokens: 16000,
       maxOutputTokens: model.max,
       maxReasoningTokens: model.maxReasoningTokens,
       inputNeuronsPerToken: 0.5,

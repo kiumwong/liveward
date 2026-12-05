@@ -4,9 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  inspectWorkspaceLock,
   markDispatched,
   readReservations,
   reconcileLedger,
@@ -146,12 +147,9 @@ test("reconciliation counts competing D1 usage and pre-ledger records", async (t
   assert.equal(summary.recordedToday, 1);
   assert.deepEqual(summary.unreservedRecords, ["B09"]);
   assert.equal(summary.totalConsumedToday, 4);
-  // Competing usage between preflight and reserve shrinks the allowance.
-  await reserve(dir, "B01", { quotaToday: 3 });
-  await assert.rejects(
-    () => reserve(dir, "B02", { quotaToday: 7, dashboardRemainingNeurons: 1000000 }),
-    /daily attempts remain/,
-  );
+  // Without a reservation there is no known cost bound: never dispatch again.
+  assert.equal(summary.remainingNeurons, 0);
+  await assert.rejects(() => reserve(dir, "B01"), { code: "cost_unknown" });
 });
 
 test("cost reservations hold the bound against the dashboard allowance", async (t) => {
@@ -228,4 +226,119 @@ test("markDispatched and settleReservation enforce state order", async (t) => {
       }),
     /not open/,
   );
+});
+
+test("simultaneous distinct cells cannot both claim the last daily attempt", async (t) => {
+  const dir = await tempDir(t);
+  const results = await Promise.allSettled([
+    reserve(dir, "B01", { quotaToday: 7 }),
+    reserve(dir, "B02", { quotaToday: 7 }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(results.find((r) => r.status === "rejected").reason.code, "allowance_insufficient");
+});
+
+test("simultaneous distinct cells cannot both spend the last neuron balance", async (t) => {
+  const dir = await tempDir(t);
+  const results = await Promise.allSettled([
+    reserve(dir, "B01", { dashboardRemainingNeurons: 15000 }),
+    reserve(dir, "B02", { dashboardRemainingNeurons: 15000 }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(results.find((r) => r.status === "rejected").reason.code, "cost_exceeds_allowance");
+});
+
+test("a second run cannot bypass the workspace reservation ledger", async (t) => {
+  const dir = await tempDir(t);
+  await reserve(dir, "B01");
+  await assert.rejects(() => reserve(dir, "B01", { runId: "other-pilot" }), {
+    code: "ledger_run_conflict",
+  });
+});
+
+test("directory read failures cannot be treated as empty allowance", async (t) => {
+  const dir = await tempDir(t);
+  const parent = join(dir, RUN_ID, "ledger");
+  await mkdir(parent, { recursive: true });
+  await writeFile(join(parent, "reservations"), "not a directory");
+  await assert.rejects(() => readReservations({ workspaceDir: dir, runId: RUN_ID }), {
+    code: "ledger_unreadable",
+  });
+});
+
+test("a corrupt reservation bound fails closed instead of counting zero cost", async (t) => {
+  const dir = await tempDir(t);
+  const reservation = await reserve(dir, "B01");
+  await writeFile(
+    join(dir, RUN_ID, "ledger", "reservations", "B01.json"),
+    JSON.stringify({ ...reservation, maxNeurons: null }),
+  );
+  await assert.rejects(() => reserve(dir, "B02"), { code: "ledger_corrupt" });
+});
+
+test("a prior-day cell cannot be reserved again", async (t) => {
+  const dir = await tempDir(t);
+  await reserve(dir, "B01");
+  await assert.rejects(() => reserve(dir, "B01", { nowMs: NOW + 86400000 }), {
+    code: "attempt_reserved",
+  });
+});
+
+test("a legacy workspace cannot switch run IDs before marker creation", async (t) => {
+  const dir = await tempDir(t);
+  const attempts = join(dir, "old-run", "attempts");
+  await mkdir(attempts, { recursive: true });
+  await writeFile(join(attempts, "B01.json"), "{}");
+  await assert.rejects(() => reserve(dir, "B01"), { code: "ledger_run_conflict" });
+});
+
+test("a retained lock exposes owner evidence and never steals a live lock", async (t) => {
+  const dir = await tempDir(t);
+  const lock = join(dir, ".ledger-lock");
+  await mkdir(lock);
+  const owner = {
+    pid: process.pid,
+    hostname: hostname(),
+    acquiredAtUtc: new Date(NOW).toISOString(),
+  };
+  await writeFile(join(lock, "owner.json"), JSON.stringify(owner));
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "present" });
+  await assert.rejects(() => reserve(dir, "B01"), { code: "ledger_locked" });
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "present" });
+});
+
+test("missing or foreign lock owner evidence cannot authorize recovery", async (t) => {
+  const dir = await tempDir(t);
+  const lock = join(dir, ".ledger-lock");
+  await mkdir(lock);
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner: null, liveness: "unknown" });
+  const owner = {
+    pid: process.pid,
+    hostname: hostname() + "-other",
+    acquiredAtUtc: new Date(NOW).toISOString(),
+  };
+  await writeFile(join(lock, "owner.json"), JSON.stringify(owner));
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "unknown" });
+});
+
+test("inspectWorkspaceLock distinguishes an absent lock from one without evidence", async (t) => {
+  const dir = await tempDir(t);
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner: null, liveness: "absent" });
+  const lock = join(dir, ".ledger-lock");
+  await mkdir(lock);
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner: null, liveness: "unknown" });
+});
+
+test("both state transitions reject invalid run and attempt identifiers", async (t) => {
+  const dir = await tempDir(t);
+  for (const invalid of [
+    { runId: "../outside", attemptId: "B01" },
+    { runId: RUN_ID, attemptId: "../outside" },
+  ]) {
+    const args = { workspaceDir: dir, ...invalid };
+    await assert.rejects(() => markDispatched(args), { code: "ledger_identifier" });
+    await assert.rejects(() => settleReservation({ ...args, status: "failed" }), {
+      code: "ledger_identifier",
+    });
+  }
 });

@@ -153,9 +153,20 @@ export function checkGuidedEvidence(manifest) {
 // undercount. (The old chars/3 estimate could undercount dense JSON/code,
 // where a token can be a single character; this bound cannot.) The bound
 // is in tokens; it is compared against the frozen maxInputTokens, which
-// the operator sets from this same measure at freeze time.
+// the operator sets from this same measure at freeze time. The 1,024-byte
+// allowance is an engineering estimate for the provider-added template and
+// framing, not a verified per-model ceiling: live execution still requires
+// per-model tokenizer/template evidence that the frozen bound covers the
+// billed input. Malformed messages are refused, not estimated.
 export function boundInputTokens(messages) {
-  if (!Array.isArray(messages)) throw new RunnerError("input_bound", "messages must be an array");
+  if (
+    !Array.isArray(messages) ||
+    !messages.length ||
+    messages.some(
+      (message) => typeof message?.role !== "string" || typeof message?.content !== "string",
+    )
+  )
+    throw new RunnerError("input_bound", "messages must contain string roles and content");
   const bytes = new TextEncoder().encode(JSON.stringify(messages)).byteLength;
   return bytes + TEMPLATE_INPUT_ALLOWANCE_BYTES;
 }
@@ -256,8 +267,11 @@ export async function runPreflight({
     attemptsPlanned: 1,
   });
   const dashboardCheck = checkDashboardFreshness(dashboard.checkedAt, nowMs);
-  if (typeof dashboard.plan !== "string" || !dashboard.plan)
-    throw new RunnerError("dashboard_unknown", "Cloudflare dashboard account plan is required");
+  // The plan is operator-supplied (CLI --dashboard-plan), so this checks the
+  // operator's attestation that the account is on the Workers Free plan, not
+  // the account itself — the wording says so.
+  if (typeof dashboard.plan !== "string" || dashboard.plan.trim().toLowerCase() !== "free")
+    throw new RunnerError("dashboard_unknown", "operator-confirmed Workers Free plan is required");
   if (!Number.isFinite(dashboard.remainingNeurons) || dashboard.remainingNeurons < 0)
     throw new RunnerError("dashboard_unknown", "remaining free neuron allowance is unknown");
   const adapterLimits = validateAdapterLimits(manifest);
