@@ -82,6 +82,12 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       version: "0.5.0",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
+  if (url.pathname === "/api/model-default" && req.method === "GET") {
+    const model = chooseModel("auto", env.AI_MODEL);
+    return model
+      ? json({ id: model.id, label: model.label })
+      : json({ error: "Configured default unavailable" }, 503);
+  }
   const site = url.pathname.match(/^\/s\/([0-9a-f-]{36})$/);
   try {
     if (site && req.method === "GET") {
@@ -193,7 +199,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           400,
         );
       const model = chooseModel(body.model, env.AI_MODEL);
-      if (!model) return json({ error: "Unsupported model" }, 400);
+      if (!model)
+        return body.model === undefined || body.model === "auto"
+          ? json({ error: "Configured default unavailable" }, 503)
+          : json({ error: "Unsupported model" }, 400);
       if (body.html && body.html.length > 48000)
         return json(
           {
