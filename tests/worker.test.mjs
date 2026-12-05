@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { extractHtml, validHtml } from "../src/worker.mjs";
+import worker, { extractHtml, validHtml, reserveGeneration } from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
 const inspiration = [
   {
@@ -12,6 +12,12 @@ const inspiration = [
   },
 ];
 const secret = "a".repeat(40);
+function reservationResult(day, key, neurons, count) {
+  return {
+    success: true,
+    results: count ? [{ day, count }, { day: key, count: neurons }] : [],
+  };
+}
 const call = (path, body, env = {}, token = secret) =>
   worker.fetch(
     new Request("https://liveward.example" + path, {
@@ -76,8 +82,8 @@ test("generation returns model HTML with quota guard", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -96,7 +102,7 @@ test("quota exhaustion prevents model execution", async () => {
     prepare() {
       return {
         bind() {
-          return { first: async () => null };
+          return { all: async () => ({ success: true, results: [] }) };
         },
       };
     },
@@ -184,8 +190,8 @@ test("alternate model uses allowlisted ID and supports chat completion response"
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -209,8 +215,8 @@ test("generated artwork is embedded before returning", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -229,8 +235,8 @@ test("generation returns measured metrics and remaining attempts", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 3 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 3) };
         },
       };
     },
@@ -247,8 +253,8 @@ test("truncation response keeps metrics, code and quota count", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 4 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 4) };
         },
       };
     },
@@ -284,7 +290,9 @@ function capturingDb(quota = { count: 1 }) {
           return {
             run: async () => ({ success: true }),
             first: async () => quota,
-            all: async () => ({ results: [] }),
+            all: async () => sql.includes("WITH previous")
+              ? reservationResult(args[0], args[1], args[2], quota?.count)
+              : { results: [] },
           };
         },
       };
@@ -498,5 +506,55 @@ test("references API reports projection availability, never measured", async () 
     globalThis.fetch = originalFetch;
     if (originalRewriter === undefined) delete globalThis.HTMLRewriter;
     else globalThis.HTMLRewriter = originalRewriter;
+  }
+});
+
+test("configured default is truthful without exposing secrets", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "@cf/google/gemma-4-26b-a4b-it",
+    PILOT_TOKEN: secret,
+  });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).label, "Gemma 4 26B");
+});
+test("oversized full refinement is rejected before quota or dispatch", async () => {
+  const r = await call("/api/generate", {
+    model: "qwen",
+    prompt: "Test",
+    html: "<html><body>" + "x".repeat(40000) + "</body></html>",
+  });
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).code, "context_limit");
+});
+test("atomic reservation on a real SQLite database respects both counters", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY,count INTEGER NOT NULL)");
+    const db = {
+      prepare(sql) {
+        return {
+          bind(day, key, neurons) {
+            return { all: async () => ({
+              success: true,
+              results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
+            }) };
+          },
+        };
+      },
+    };
+    const day = "2026-12-05";
+    await reserveGeneration(db, day, 9000);
+    const pair = await Promise.all([
+      reserveGeneration(db, day, 600),
+      reserveGeneration(db, day, 600),
+    ]);
+    assert.equal(pair.filter(Boolean).length, 1);
+    assert.equal(sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count, 2);
+    assert.equal(sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day).count, 9600);
+    sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
+    assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
+  } finally {
+    sqlite.close();
   }
 });
