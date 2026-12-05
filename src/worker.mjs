@@ -1,3 +1,4 @@
+import packageInfo from "../package.json" with { type: "json" };
 import {
   readOps,
   recordMetric,
@@ -110,12 +111,20 @@ export async function reserveGeneration(db, day, neurons) {
     throw Error("Invalid quota reservation");
   return attempt;
 }
+function publicBuildId(metadata) {
+  const id = metadata?.id;
+  return typeof id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? id
+    : null;
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.0",
+      version: packageInfo.version,
+      buildId: publicBuildId(env.CF_VERSION_METADATA),
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
