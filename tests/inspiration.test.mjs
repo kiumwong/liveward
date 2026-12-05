@@ -151,7 +151,10 @@ test("description required; inspiration recommended and optional for creation an
           return {
             all: async () => ({
               success: true,
-              results: [{ day, count: 1 }, { day: key, count: neurons }],
+              results: [
+                { day, count: 1 },
+                { day: key, count: neurons },
+              ],
             }),
           };
         },
