@@ -20,7 +20,7 @@
 // reserved in a durable operator-controlled ledger BEFORE dispatch. The
 // reservation is atomic (O_EXCL), counts as consumed from the moment it
 // exists — including across restart and after an interrupted dispatch — and
-// is reconciled against fresh D1 usage at reserve time. Runner calls never
+// is reconciled against a D1 preflight snapshot. Runner calls never
 // increment D1, so the ledger is the only record of runner usage.
 //
 // Cost bounds (finding 2): preflight validates that the output cap the
@@ -75,7 +75,7 @@ const DASHBOARD_FRESHNESS_MS = 60 * 60 * 1000;
 // internal, so the assembled-input estimate below is a conservative bound,
 // not a measurement; the post-hoc usage reconciliation catches real
 // overruns.
-export const PROVIDER_INPUT_OVERHEAD_TOKENS = 64;
+export const PROVIDER_INPUT_OVERHEAD_TOKENS = 1024;
 
 export function checkDashboardFreshness(checkedAtIso, nowMs = Date.now()) {
   const checkedAt = Date.parse(checkedAtIso);
@@ -138,20 +138,22 @@ export function checkGuidedEvidence(manifest) {
   return evidenceContext(validated);
 }
 
-// Conservative input-token estimate for the assembled request: ~3
-// characters per token plus per-message framing. Code and JSON can be
-// denser than prose, so 3 chars/token is a conservative lower bound for
-// the token count — the estimate is an upper bound on the chargeable input
-// size, not a measurement of the provider's internal tokenizer.
+// Count UTF-8 bytes of the entire serialized message list, including roles
+// and JSON framing, rather than assuming a characters-per-token ratio.
+// This is deliberately pessimistic for byte-based tokenizers; the separate
+// provider template allowance is an engineering estimate, not a verified
+// universal tokenizer ceiling. Live execution still requires model-specific
+// evidence that the complete frozen bound covers billed input and reasoning.
 export function estimateInputTokens(messages) {
-  if (!Array.isArray(messages))
-    throw new RunnerError("input_estimate", "messages must be an array");
-  let total = 0;
-  for (const message of messages) {
-    const content = typeof message?.content === "string" ? message.content : "";
-    total += Math.ceil(content.length / 3) + 8;
-  }
-  return total;
+  if (
+    !Array.isArray(messages) ||
+    !messages.length ||
+    messages.some(
+      (message) => typeof message?.role !== "string" || typeof message?.content !== "string",
+    )
+  )
+    throw new RunnerError("input_estimate", "messages must contain string roles and content");
+  return new TextEncoder().encode(JSON.stringify(messages)).byteLength;
 }
 
 function modelSpecFor(manifest, modelKey) {
@@ -240,8 +242,8 @@ export async function runPreflight({
     attemptsPlanned: 1,
   });
   const dashboardCheck = checkDashboardFreshness(dashboard.checkedAt, nowMs);
-  if (typeof dashboard.plan !== "string" || !dashboard.plan)
-    throw new RunnerError("dashboard_unknown", "Cloudflare dashboard account plan is required");
+  if (typeof dashboard.plan !== "string" || dashboard.plan.trim().toLowerCase() !== "free")
+    throw new RunnerError("dashboard_unknown", "verified Workers Free plan is required");
   if (!Number.isFinite(dashboard.remainingNeurons) || dashboard.remainingNeurons < 0)
     throw new RunnerError("dashboard_unknown", "remaining free neuron allowance is unknown");
   const adapterLimits = validateAdapterLimits(manifest);
