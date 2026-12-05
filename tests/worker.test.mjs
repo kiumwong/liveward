@@ -15,7 +15,12 @@ const secret = "a".repeat(40);
 function reservationResult(day, key, neurons, count) {
   return {
     success: true,
-    results: count ? [{ day, count }, { day: key, count: neurons }] : [],
+    results: count
+      ? [
+          { day, count },
+          { day: key, count: neurons },
+        ]
+      : [],
   };
 }
 const call = (path, body, env = {}, token = secret) =>
@@ -290,9 +295,10 @@ function capturingDb(quota = { count: 1 }) {
           return {
             run: async () => ({ success: true }),
             first: async () => quota,
-            all: async () => sql.includes("WITH previous")
-              ? reservationResult(args[0], args[1], args[2], quota?.count)
-              : { results: [] },
+            all: async () =>
+              sql.includes("WITH previous")
+                ? reservationResult(args[0], args[1], args[2], quota?.count)
+                : { results: [] },
           };
         },
       };
@@ -535,10 +541,12 @@ test("atomic reservation on a real SQLite database respects both counters", asyn
       prepare(sql) {
         return {
           bind(day, key, neurons) {
-            return { all: async () => ({
-              success: true,
-              results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
-            }) };
+            return {
+              all: async () => ({
+                success: true,
+                results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
+              }),
+            };
           },
         };
       },
@@ -550,8 +558,14 @@ test("atomic reservation on a real SQLite database respects both counters", asyn
       reserveGeneration(db, day, 600),
     ]);
     assert.equal(pair.filter(Boolean).length, 1);
-    assert.equal(sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count, 2);
-    assert.equal(sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day).count, 9600);
+    assert.equal(
+      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count,
+      2,
+    );
+    assert.equal(
+      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day).count,
+      9600,
+    );
     sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
     assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
   } finally {
