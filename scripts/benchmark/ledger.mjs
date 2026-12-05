@@ -14,14 +14,16 @@
 // interrupted dispatch. State transitions (reserved -> dispatched ->
 // completed/failed) are atomic renames of the reservation file. The daily
 // accounting is:
-//   consumed = D1 quotaToday (app usage, read fresh at reserve time)
+//   consumed = D1 quotaToday (app usage snapshot from preflight)
 //            + ledger reservations for the UTC day (every state counts)
 //            + attempt records without a reservation (pre-ledger records)
 // and the cost accounting holds each reservation at its conservative bound
 // for the UTC day (never released downward: a failed or interrupted attempt
 // may still have been billed). Only non-identifying aggregates leave the
 // workspace; the ledger itself stays in the restricted workspace.
-import { mkdir, readFile, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { assertPathWithinWorkspace, ensurePrivateDir } from "./workspace.mjs";
@@ -66,29 +68,83 @@ function assertIdentifier(value) {
     throw new LedgerError("ledger_identifier", "invalid ledger identifier");
 }
 
-// A directory creation is atomic across processes on the operator's local
-// filesystem. Keep the lock across reconciliation AND exclusive reservation,
-// not merely the final per-cell write. A crashed owner leaves a lock that
-// fails closed; never guess that another process is dead and steal its lock.
+// A directory creation is atomic across local processes. Never steal a lock
+// based on age. Recovery requires positive operator confirmation of quiescence.
 async function withWorkspaceLock(workspaceDir, action) {
-  await ensurePrivateDir(workspaceDir);
+  await ensurePrivateDir(workspaceDir).catch(() => {
+    throw new LedgerError("ledger_unreadable", "cannot prepare ledger workspace");
+  });
   const lock = join(workspaceDir, ".ledger-lock");
-  await assertPathWithinWorkspace(workspaceDir, lock);
+  const ownerPath = join(lock, "owner.json");
+  await assertPathWithinWorkspace(workspaceDir, ownerPath);
   for (let i = 0; ; i++) {
     try {
       await mkdir(lock, { mode: 0o700 });
       break;
     } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
+      if (error?.code !== "EEXIST")
+        throw new LedgerError("ledger_unreadable", "cannot acquire ledger lock");
       if (i >= 100)
-        throw new LedgerError("ledger_locked", "ledger locked; verify operator recovery first");
+        throw new LedgerError("ledger_locked", "ledger locked; inspect owner before recovery");
       await delay(20);
     }
   }
   try {
+    await writeFile(
+      ownerPath,
+      JSON.stringify({
+        pid: process.pid,
+        hostname: hostname(),
+        acquiredAtUtc: new Date().toISOString(),
+      }),
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch {
+    throw new LedgerError("ledger_unreadable", "cannot record lock owner; lock retained");
+  }
+  let failed = false;
+  try {
     return await action();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await rmdir(lock);
+    try {
+      await unlink(ownerPath);
+      await rmdir(lock);
+    } catch {
+      // Preserve the original failure; a leftover lock blocks future reservations.
+      if (!failed) throw new LedgerError("ledger_unreadable", "cannot release ledger lock");
+    }
+  }
+}
+
+// Read-only evidence for manual recovery. A same-host missing PID is evidence,
+// not permission to remove a lock: PID namespaces and reuse remain possible.
+export async function inspectWorkspaceLock(workspaceDir) {
+  const lock = join(workspaceDir, ".ledger-lock");
+  const path = join(lock, "owner.json");
+  await assertPathWithinWorkspace(workspaceDir, path);
+  let owner;
+  try {
+    owner = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return { owner: null, liveness: "unknown" };
+  }
+  if (
+    !owner ||
+    !Number.isSafeInteger(owner.pid) ||
+    owner.pid <= 0 ||
+    typeof owner.hostname !== "string" ||
+    !Number.isFinite(Date.parse(owner.acquiredAtUtc))
+  )
+    return { owner: null, liveness: "unknown" };
+  if (owner.hostname !== hostname()) return { owner, liveness: "unknown" };
+  try {
+    process.kill(owner.pid, 0);
+    return { owner, liveness: "present" };
+  } catch (error) {
+    return { owner, liveness: error?.code === "ESRCH" ? "missing" : "unknown" };
   }
 }
 
@@ -105,7 +161,10 @@ async function claimWorkspaceRun(workspaceDir, runId) {
     if (error?.code !== "ENOENT")
       throw new LedgerError("ledger_unreadable", "cannot read workspace run marker");
     // A pre-marker workspace may already contain a different pilot.
-    for (const entry of await readdir(workspaceDir, { withFileTypes: true })) {
+    const entries = await readdir(workspaceDir, { withFileTypes: true }).catch(() => {
+      throw new LedgerError("ledger_unreadable", "cannot scan workspace for existing pilot");
+    });
+    for (const entry of entries) {
       if (!entry.isDirectory() || entry.name === runId || entry.name === ".ledger-lock")
         continue;
       const other = join(workspaceDir, entry.name);
@@ -115,7 +174,9 @@ async function claimWorkspaceRun(workspaceDir, runId) {
       )
         throw new LedgerError("ledger_run_conflict", "workspace contains a different pilot");
     }
-    await writeFile(marker, runId, { flag: "wx", mode: 0o600 });
+    const temp = marker + ".tmp-" + randomUUID();
+    await writeFile(temp, runId, { flag: "wx", mode: 0o600 });
+    await rename(temp, marker);
     return;
   }
   if (owner !== runId)
@@ -123,8 +184,8 @@ async function claimWorkspaceRun(workspaceDir, runId) {
 }
 
 async function writeJsonAtomic(path, value) {
-  const tempPath = `${path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tempPath, JSON.stringify(value, null, 2), { mode: 0o600 });
+  const tempPath = `${path}.tmp-${randomUUID()}`;
+  await writeFile(tempPath, JSON.stringify(value, null, 2), { flag: "wx", mode: 0o600 });
   await rename(tempPath, path);
 }
 
@@ -174,7 +235,7 @@ export async function readReservations({ workspaceDir, runId }) {
 }
 
 // Attempt ids that already have a record file (the pre-ledger path and the
-// crash-after-record case). An unreadable record still counts as consumed.
+// crash-after-record case). An unreadable record blocks dispatch.
 async function readAttemptRecordIds({ workspaceDir, runId, nowMs = Date.now() }) {
   const dir = join(workspaceDir, runId, "attempts");
   await assertPathWithinWorkspace(workspaceDir, dir);
@@ -197,9 +258,9 @@ async function readAttemptRecordIds({ workspaceDir, runId, nowMs = Date.now() })
   return records;
 }
 
-// Reconcile fresh account usage against the durable ledger. Fresh D1 usage
-// (competing app attempts) is an input, not a stored value: the caller
-// re-reads it before every reservation. Unresolved reservations
+// Reconcile the caller's D1 preflight snapshot against the durable ledger.
+// Other app usage between preflight and reservation is not serialized here.
+// Unresolved reservations
 // (reserved/dispatched) count as consumed, including across restart; settled
 // reservations keep their bound held for the UTC day.
 export async function reconcileLedger({
@@ -355,8 +416,13 @@ async function reserveUnderLock({
 // The rewrite is an atomic rename; a crash between reserve and dispatch
 // leaves the reservation "reserved", which still counts as consumed.
 export async function markDispatched({ workspaceDir, runId, attemptId, nowMs = Date.now() }) {
+  assertIdentifier(runId);
+  assertIdentifier(attemptId);
   const path = reservationPath(workspaceDir, runId, attemptId);
+  await assertPathWithinWorkspace(workspaceDir, path);
   const reservation = await readReservationFile(path);
+  if (reservation.runId !== runId || reservation.attemptId !== attemptId)
+    throw new LedgerError("ledger_corrupt", "reservation identity mismatch");
   if (reservation.state !== "reserved")
     throw new LedgerError(
       "reservation_state",
@@ -383,8 +449,13 @@ export async function settleReservation({
 }) {
   if (!["completed", "failed"].includes(status))
     throw new LedgerError("reservation_state", `cannot settle as ${status}`);
+  assertIdentifier(runId);
+  assertIdentifier(attemptId);
   const path = reservationPath(workspaceDir, runId, attemptId);
+  await assertPathWithinWorkspace(workspaceDir, path);
   const reservation = await readReservationFile(path);
+  if (reservation.runId !== runId || reservation.attemptId !== attemptId)
+    throw new LedgerError("ledger_corrupt", "reservation identity mismatch");
   if (!["reserved", "dispatched"].includes(reservation.state))
     throw new LedgerError(
       "reservation_state",
