@@ -3,6 +3,7 @@ import test from "node:test";
 import { runSmoke } from "../scripts/smoke.mjs";
 
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
+const buildId = "12345678-1234-1234-1234-123456789abc";
 
 function fixture(overrides = {}) {
   const calls = [];
@@ -10,7 +11,7 @@ function fixture(overrides = {}) {
     "/": new Response("Liveward"),
     "/style.css": new Response("--accent"),
     "/app.js": new Response("Pilot"),
-    "/api/health": Response.json({ status: "ok", configured: true, version: "0.5.0" }),
+    "/api/health": Response.json({ status: "ok", configured: true, version: "0.5.0", buildId }),
     "/api/model-default": Response.json({ id: gemma, label: "Gemma 4 26B" }),
     "/api/publish": new Response(null, { status: 401 }),
     ...overrides,
@@ -32,10 +33,11 @@ test("release smoke verifies exact model and version without writes", async () =
   const result = await runSmoke({
     expectedModel: gemma,
     expectedVersion: "0.5.0",
+    expectedBuildId: buildId,
     readOnly: true,
     fetchImpl,
   });
-  assert.deepEqual(result, { version: "0.5.0", model: gemma, readOnly: true });
+  assert.deepEqual(result, { version: "0.5.0", buildId, model: gemma, readOnly: true });
   assert.deepEqual(
     calls.map((call) => call.method),
     Array(5).fill("GET"),
@@ -85,4 +87,22 @@ test("insecure URL is rejected before dispatch", async () => {
   const { calls, fetchImpl } = fixture();
   await assert.rejects(runSmoke({ baseUrl: "http://example.com", fetchImpl }));
   assert.equal(calls.length, 0);
+});
+
+test("same-version stale builds and missing metadata fail before mutation", async () => {
+  for (const id of [undefined, null, "abcdef12-1234-1234-1234-123456789abc"]) {
+    const { calls, fetchImpl } = fixture({
+      "/api/health": Response.json({
+        status: "ok",
+        configured: true,
+        version: "0.5.0",
+        buildId: id,
+      }),
+    });
+    await assert.rejects(
+      runSmoke({ expectedVersion: "0.5.0", expectedBuildId: buildId, fetchImpl }),
+      /serving build ID mismatch/,
+    );
+    assert.ok(calls.every((call) => call.method === "GET"));
+  }
 });
