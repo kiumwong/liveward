@@ -9,7 +9,7 @@ configuration requests Gemma, but keep_vars preserves dashboard overrides.
 ## Dispatch protection
 
 A conservative byte-based estimate of the complete serialized messages plus
-1,024 tokens of template allowance is checked against the model context window
+1,024 bytes of template allowance is checked against the model context window
 and published input/output rates. Provider-specific tokenization, hidden
 reasoning accounting, and the template allowance require independent review.
 The app atomically reserves one attempt and the estimated upper neuron charge
@@ -31,3 +31,32 @@ content_filter, refusal and usage checks. Existing models retain their
 previous response adapters and explicit aliases. Gemma is eligible for
 Workers Free according to the provider's July 28, 2026 changelog, but this
 does not confirm the current account plan.
+
+## Model release matrix
+
+| Alias | Disposition |
+| --- | --- |
+| gemma | Release candidate; requires deployment and live default verification |
+| qwen | Existing supported model |
+| glm | Existing supported model |
+| gpt | Existing supported model |
+| qwen38 | Deferred pending model-specific release validation |
+| gpt20 | Deferred pending model-specific release validation |
+| llama33 | Deferred pending model-specific release validation |
+| llama32 | Deferred pending model-specific release validation |
+| llama4 | Deferred pending model-specific release validation |
+| mistral | Deferred pending model-specific release validation |
+| granite | Deferred pending model-specific release validation |
+| sealion | Deferred pending model-specific release validation |
+
+## Deployment checks
+
+Founder supplied dashboard evidence on December 5, 2026: Workers Free ($0)
+is the current plan. This is manual evidence, not API billing access or a
+measurement of remaining account-wide neurons. Do not upgrade the account.
+
+Check today's UTC quota for a legacy-day blackout before release. After
+qualified review and the existing main-triggered deployment, update the
+dashboard AI_MODEL override to the Gemma ID or remove the stale Qwen override.
+Verify health and the effective model-default endpoint. Restore Qwen and the
+previous deployment if needed. No live inference is required for these checks.
