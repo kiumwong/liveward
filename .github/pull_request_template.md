@@ -5,6 +5,8 @@
 - Independent reviewer (not an author):
 - Founder authorization link:
 - Task status / handoff (if applicable):
+- Risk tier and rationale (low / standard / high):
+- Next action / owner / blocker (if any):
 - Related issue / PR:
 - Scope and user outcome:
 - Base branch / dependent PRs:
@@ -24,6 +26,8 @@ Describe what changed, why, and how to reproduce the intended behavior. Include 
 - [ ] Reviewed security, privacy, accessibility, performance and licensing impact.
 
 Evidence / CI links, test counts, failures or checks not run:
+
+For high-risk changes, document threat/failure analysis, negative tests and rollback evidence. For low-risk changes, a concise diff-focused review is appropriate; all required checks and independent review still apply.
 
 ## UX and design acceptance (required for customer-facing releases)
 
@@ -57,5 +61,6 @@ Non-author reviewer confirms applicability and acceptance; do not release custom
 - [ ] Release is within founder-approved scope (standing merge authorization or specific approval link).
 - [ ] Separately gated actions have explicit approval, or are not included.
 - Merge owner / post-merge verification:
+- Delivery outcome / verification evidence / unresolved blockers:
 
 Do not merge until these release gates are met. Main triggers production deployment. Update the PR with actual deployment and verification status after the approved release.
