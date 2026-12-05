@@ -165,8 +165,7 @@ async function claimWorkspaceRun(workspaceDir, runId) {
       throw new LedgerError("ledger_unreadable", "cannot scan workspace for existing pilot");
     });
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name === runId || entry.name === ".ledger-lock")
-        continue;
+      if (!entry.isDirectory() || entry.name === runId || entry.name === ".ledger-lock") continue;
       const other = join(workspaceDir, entry.name);
       if (
         (await readNames(join(other, "ledger", "reservations"))).length ||
@@ -291,10 +290,7 @@ export async function reconcileLedger({
     ...todayReservations.map((entry) => entry.attemptId),
     ...todayRecordIds,
   ]);
-  const reservedNeuronsToday = todayReservations.reduce(
-    (sum, entry) => sum + entry.maxNeurons,
-    0,
-  );
+  const reservedNeuronsToday = todayReservations.reduce((sum, entry) => sum + entry.maxNeurons, 0);
   return {
     utcDay: day,
     quotaToday,
