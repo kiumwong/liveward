@@ -4,9 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  inspectWorkspaceLock,
   markDispatched,
   readReservations,
   reconcileLedger,
@@ -281,4 +282,55 @@ test("a prior-day cell cannot be reserved again", async (t) => {
   await assert.rejects(() => reserve(dir, "B01", { nowMs: NOW + 86400000 }), {
     code: "attempt_reserved",
   });
+});
+
+test("a legacy workspace cannot switch run IDs before marker creation", async (t) => {
+  const dir = await tempDir(t);
+  const attempts = join(dir, "old-run", "attempts");
+  await mkdir(attempts, { recursive: true });
+  await writeFile(join(attempts, "B01.json"), "{}");
+  await assert.rejects(() => reserve(dir, "B01"), { code: "ledger_run_conflict" });
+});
+
+test("a retained lock exposes owner evidence and never steals a live lock", async (t) => {
+  const dir = await tempDir(t);
+  const lock = join(dir, ".ledger-lock");
+  await mkdir(lock);
+  const owner = {
+    pid: process.pid,
+    hostname: hostname(),
+    acquiredAtUtc: new Date(NOW).toISOString(),
+  };
+  await writeFile(join(lock, "owner.json"), JSON.stringify(owner));
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "present" });
+  await assert.rejects(() => reserve(dir, "B01"), { code: "ledger_locked" });
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "present" });
+});
+
+test("missing or foreign lock owner evidence cannot authorize recovery", async (t) => {
+  const dir = await tempDir(t);
+  const lock = join(dir, ".ledger-lock");
+  await mkdir(lock);
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner: null, liveness: "unknown" });
+  const owner = {
+    pid: process.pid,
+    hostname: hostname() + "-other",
+    acquiredAtUtc: new Date(NOW).toISOString(),
+  };
+  await writeFile(join(lock, "owner.json"), JSON.stringify(owner));
+  assert.deepEqual(await inspectWorkspaceLock(dir), { owner, liveness: "unknown" });
+});
+
+test("both state transitions reject invalid run and attempt identifiers", async (t) => {
+  const dir = await tempDir(t);
+  for (const invalid of [
+    { runId: "../outside", attemptId: "B01" },
+    { runId: RUN_ID, attemptId: "../outside" },
+  ]) {
+    const args = { workspaceDir: dir, ...invalid };
+    await assert.rejects(() => markDispatched(args), { code: "ledger_identifier" });
+    await assert.rejects(() => settleReservation({ ...args, status: "failed" }), {
+      code: "ledger_identifier",
+    });
+  }
 });
