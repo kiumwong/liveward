@@ -109,11 +109,17 @@ test("model refusal distinguished from empty content", async () => {
 });
 
 test("Gemma chat contract rejects refusal, truncation, malformed output and unknown usage", async () => {
-  const good = { choices: [{ finish_reason: "stop", message: { content: html } }], usage: { prompt_tokens: 10, completion_tokens: 20 } };
+  const good = {
+    choices: [{ finish_reason: "stop", message: { content: html } }],
+    usage: { prompt_tokens: 10, completion_tokens: 20 },
+  };
   assert.equal((await generateText({ run: async () => good }, MODELS.gemma, [])).html, html);
   for (const [result, code] of [
     [{ choices: [{ finish_reason: "length", message: { content: html } }] }, "truncated"],
-    [{ choices: [{ finish_reason: "content_filter", message: { refusal: "refused" } }] }, "model_refusal"],
+    [
+      { choices: [{ finish_reason: "content_filter", message: { refusal: "refused" } }] },
+      "model_refusal",
+    ],
     [{ response: html }, "provider_contract"],
     [{ ...good, usage: undefined }, "usage_unknown"],
   ])
