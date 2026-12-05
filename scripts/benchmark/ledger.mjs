@@ -102,21 +102,24 @@ async function withWorkspaceLock(workspaceDir, action) {
   } catch {
     throw new LedgerError("ledger_unreadable", "cannot record lock owner; lock retained");
   }
+  let result;
   let failed = false;
+  let failure;
   try {
-    return await action();
+    result = await action();
   } catch (error) {
     failed = true;
-    throw error;
-  } finally {
-    try {
-      await unlink(ownerPath);
-      await rmdir(lock);
-    } catch {
-      // Preserve the original failure; a leftover lock blocks future reservations.
-      if (!failed) throw new LedgerError("ledger_unreadable", "cannot release ledger lock");
-    }
+    failure = error;
   }
+  try {
+    await unlink(ownerPath);
+    await rmdir(lock);
+  } catch {
+    // Preserve the original failure; a leftover lock blocks future reservations.
+    if (!failed) throw new LedgerError("ledger_unreadable", "cannot release ledger lock");
+  }
+  if (failed) throw failure;
+  return result;
 }
 
 // Read-only evidence for manual recovery. A same-host missing PID is evidence,
