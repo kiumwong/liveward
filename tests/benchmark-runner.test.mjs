@@ -366,7 +366,7 @@ test("validateAdapterLimits refuses assembled inputs over the input bound", asyn
   const manifest = frozenManifest();
   // A long prompt pushes the conservative input estimate over the 16000-token bound.
   manifest.prompt = "Create a website. " + "x".repeat(20000);
-  assert.ok(estimateInputTokens([{ role: "user", content: manifest.prompt }]) > 4000);
+  assert.ok(estimateInputTokens([{ role: "user", content: manifest.prompt }]) > 16000);
   assert.throws(() => validateAdapterLimits(manifest), /input_exceeds_bound|assembled input/);
 });
 
@@ -409,7 +409,10 @@ test("validateAdapterLimits returns the validated limits for a fitting manifest"
   assert.equal(limits.qwen.maxOutputTokens, 6144);
   assert.equal(limits.qwen.maxReasoningTokens, 0);
   assert.ok(limits.qwen.estimatedInputTokensGuided >= limits.qwen.estimatedInputTokensUnguided);
-  assert.ok(limits.qwen.estimatedInputTokensGuided + PROVIDER_INPUT_OVERHEAD_TOKENS <= limits.qwen.maxInputTokens);
+  assert.ok(
+    limits.qwen.estimatedInputTokensGuided + PROVIDER_INPUT_OVERHEAD_TOKENS <=
+      limits.qwen.maxInputTokens,
+  );
 });
 
 test("runAttempt reconciles actual usage against the bound and flags an overrun", async (t) => {
