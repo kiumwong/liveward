@@ -1,22 +1,103 @@
 import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js";
+// Central model registry (issue #33). Every entry is verified against the
+// live Workers AI account catalog and the published pricing page — see
+// docs/model-catalog.md for the per-model evidence and exclusions.
+// - id: exact Workers AI model ID as the API expects it.
+// - max: max_tokens output cap sent to the provider. For reasoning models the
+//   cap covers reasoning tokens too: reasoning is billed as output tokens, so
+//   maxReasoningTokens equals max (worst case) and no separate reasoning flag
+//   is sent (V0.2.1: no undocumented reasoning flags).
+// - neuronsPerMTokens / usdPerMTokens: published rates (pricing page,
+//   updated 2026-11-18). Used by maxNeurons() for conservative cost bounds.
+// - style: "concise" (compact final-document instructions) for reasoning
+//   models, "code" otherwise.
+// Keys are stable API aliases: existing qwen/glm/gpt keys keep working.
 export const MODELS = Object.freeze({
+  gemma: {
+    id: "@cf/google/gemma-4-26b-a4b-it",
+    label: "Gemma 4 26B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 256000,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+    neuronsPerMTokens: { input: 9091, output: 27273 },
+    usdPerMTokens: { input: 0.1, output: 0.3 },
+  },
   qwen: {
     id: "@cf/qwen/qwen2.5-coder-32b-instruct",
     label: "Qwen 2.5 Coder",
     max: 6144,
     style: "code",
+    contextWindow: 32768,
+    reasoning: false,
+    maxReasoningTokens: 0,
+    neuronsPerMTokens: { input: 60000, output: 90909 },
+    usdPerMTokens: { input: 0.66, output: 1.0 },
   },
-  glm: { id: "@cf/zai-org/glm-4.7-flash", label: "GLM 4.7 Flash", max: 8192, style: "concise" },
-  gpt: { id: "@cf/openai/gpt-oss-120b", label: "GPT-OSS 120B", max: 8192, style: "concise" },
+  gpt: {
+    id: "@cf/openai/gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    max: 8192,
+    style: "concise",
+    contextWindow: 128000,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+    neuronsPerMTokens: { input: 31818, output: 68182 },
+    usdPerMTokens: { input: 0.35, output: 0.75 },
+  },
+  glm: {
+    id: "@cf/zai-org/glm-4.7-flash",
+    label: "GLM 4.7 Flash",
+    max: 8192,
+    style: "concise",
+    contextWindow: 131072,
+    reasoning: true,
+    maxReasoningTokens: 8192,
+    neuronsPerMTokens: { input: 5500, output: 36400 },
+    usdPerMTokens: { input: 0.06, output: 0.4 },
+  },
 });
+export const DEFAULT_MODEL = MODELS.qwen;
 export function chooseModel(key, configured) {
   if (key !== undefined && key !== "auto") {
     if (typeof key !== "string" || !Object.hasOwn(MODELS, key)) return null;
     return MODELS[key];
   }
-  return Object.values(MODELS).find((m) => m.id === configured) || MODELS.qwen;
+  if (configured === undefined) return DEFAULT_MODEL;
+  return Object.values(MODELS).find((m) => m.id === configured) || null;
 }
-export function generationMessages(prompt, html, model = MODELS.qwen, references = []) {
+// Conservative worst-case neuron bound for one attempt: the caller-supplied
+// input token estimate (which must include system/reference context and
+// provider overhead) at the input rate, plus the full output cap at the
+// output rate. Reasoning tokens are billed as output tokens, so for
+// reasoning models the output term already covers maxReasoningTokens.
+export function maxNeurons(model, inputTokens) {
+  if (
+    !Object.values(MODELS).includes(model) ||
+    !Number.isSafeInteger(inputTokens) ||
+    inputTokens <= 0
+  )
+    throw new RangeError("Invalid model or input token bound");
+  const input = inputTokens;
+  return Math.ceil(
+    (input * model.neuronsPerMTokens.input + model.max * model.neuronsPerMTokens.output) / 1e6,
+  );
+}
+// Conservative byte-based input estimate plus a chat-template allowance.
+export function dispatchBound(model, messages) {
+  if (!Array.isArray(messages) || messages.length === 0)
+    throw new GenerationError("context_limit", "Invalid model input.", 400);
+  const input = new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
+  if (input + model.max > model.contextWindow)
+    throw new GenerationError(
+      "context_limit",
+      "Shorten the prompt or refinement for this model.",
+      400,
+    );
+  return maxNeurons(model, input);
+}
+export function generationMessages(prompt, html, model = DEFAULT_MODEL, references = []) {
   const extra =
     model.style === "concise"
       ? " Keep reasoning brief. Prioritize a complete document over additional sections. Target 2500–4000 tokens of final HTML; compact CSS and reusable classes."
@@ -86,7 +167,7 @@ export function classifyProviderError(error, metrics) {
   )
     return new GenerationError(
       "model_unavailable",
-      "The selected model is unavailable to this account. Try Qwen or check Cloudflare access.",
+      "The selected model is unavailable to this account. Try another model or check Cloudflare access.",
       503,
       metrics,
     );
@@ -142,7 +223,26 @@ export async function generateText(provider, model, messages, onOutput = () => {
       422,
       metrics,
     );
-  const raw = choice?.message?.content ?? result?.response ?? result?.output_text;
+  if (model === MODELS.gemma) {
+    if (!choice || finish !== "stop" || typeof choice.message?.content !== "string")
+      throw new GenerationError(
+        "provider_contract",
+        "Gemma returned an unsupported response.",
+        502,
+        metrics,
+      );
+    if (metrics.inputTokens === null || metrics.outputTokens === null)
+      throw new GenerationError(
+        "usage_unknown",
+        "Gemma returned incomplete usage information.",
+        502,
+        metrics,
+      );
+  }
+  const raw =
+    model === MODELS.gemma
+      ? choice.message.content
+      : (choice?.message?.content ?? result?.response ?? result?.output_text);
   try {
     const repaired = repairDocument(extractDocument(raw));
     if (repaired.html.length > 160000)

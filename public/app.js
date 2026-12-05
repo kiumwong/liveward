@@ -352,6 +352,17 @@ function mobile(on) {
 $("mobile").onclick = () => mobile(true);
 $("desktop").onclick = () => mobile(false);
 render();
+fetch("/api/model-default")
+  .then((r) => {
+    if (!r.ok) throw Error("Default unavailable");
+    return r.json();
+  })
+  .then((r) => {
+    $("model").options[0].textContent = "Default · " + r.label;
+  })
+  .catch(() => {
+    $("model").options[0].textContent = "Default · Unavailable";
+  });
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {

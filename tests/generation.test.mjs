@@ -64,7 +64,7 @@ test("model-specific request caps and chat output", async () => {
           assert.equal(opts.max_tokens, model.max);
           return {
             choices: [{ finish_reason: "stop", message: { content: html } }],
-            usage: { total_tokens: 123 },
+            usage: { prompt_tokens: 23, completion_tokens: 100, total_tokens: 123 },
           };
         },
       },
@@ -106,4 +106,22 @@ test("model refusal distinguished from empty content", async () => {
   await assert.rejects(generateText({ run: async () => ({ response: "" }) }, MODELS.qwen, []), {
     code: "empty_output",
   });
+});
+
+test("Gemma chat contract rejects refusal, truncation, malformed output and unknown usage", async () => {
+  const good = {
+    choices: [{ finish_reason: "stop", message: { content: html } }],
+    usage: { prompt_tokens: 10, completion_tokens: 20 },
+  };
+  assert.equal((await generateText({ run: async () => good }, MODELS.gemma, [])).html, html);
+  for (const [result, code] of [
+    [{ choices: [{ finish_reason: "length", message: { content: html } }] }, "truncated"],
+    [
+      { choices: [{ finish_reason: "content_filter", message: { refusal: "refused" } }] },
+      "model_refusal",
+    ],
+    [{ response: html }, "provider_contract"],
+    [{ ...good, usage: undefined }, "usage_unknown"],
+  ])
+    await assert.rejects(generateText({ run: async () => result }, MODELS.gemma, []), { code });
 });
