@@ -80,6 +80,15 @@ export function maxNeurons(model, inputTokens) {
     (input * model.neuronsPerMTokens.input + model.max * model.neuronsPerMTokens.output) / 1e6,
   );
 }
+// Conservative byte-based input estimate plus a chat-template allowance.
+export function dispatchBound(model, messages) {
+  if (!Array.isArray(messages) || messages.length === 0)
+    throw new GenerationError("context_limit", "Invalid model input.", 400);
+  const input = new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
+  if (input + model.max > model.contextWindow)
+    throw new GenerationError("context_limit", "Shorten the prompt or refinement for this model.", 400);
+  return maxNeurons(model, input);
+}
 export function generationMessages(prompt, html, model = DEFAULT_MODEL, references = []) {
   const extra =
     model.style === "concise"
