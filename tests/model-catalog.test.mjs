@@ -16,8 +16,9 @@ test("only the four approved aliases are exposed", () => {
     "granite",
     "sealion",
     "__proto__",
-  ])
+  ]) {
     assert.equal(chooseModel(key), null);
+  }
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const select = html.match(/<select id="model">([\s\S]*?)<\/select>/)[1];
   assert.deepEqual(
