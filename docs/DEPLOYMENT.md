@@ -18,7 +18,13 @@ Node 22: npm test; npm run check. Install Wrangler with npm install for local de
 
 ## Smoke check
 
-Run npm run smoke -- https://liveward.liveward-studio.workers.dev/ after a deployment. No token needed. It checks health, asset routes and unauthorized publishing; it does not prove AI inference or authorized publishing. Founder must test those privately.
+Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes, the effective default model endpoint and unauthorized publishing. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
+
+```sh
+npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.0
+```
+
+The example matches the current Gemma release configuration and the version still reported by the health endpoint. Update the expectations for subsequent releases. A mismatch, unavailable endpoint, or network error fails acceptance. The GET-only mode skips the unauthorized publishing check. Neither mode proves AI inference or authorized publishing; founder must test those privately. No AI quota is consumed by these smoke checks.
 
 ## Budget
 
