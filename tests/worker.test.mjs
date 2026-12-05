@@ -572,3 +572,31 @@ test("atomic reservation on a real SQLite database respects both counters", asyn
     sqlite.close();
   }
 });
+
+test("unsupported configured default returns 503", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "unsupported",
+  });
+  assert.equal(r.status, 503);
+});
+
+test("auto and omitted model dispatch the configured Gemma", async () => {
+  for (const model of [undefined, "auto"]) {
+    const DB = capturingDb();
+    let selected;
+    const AI = {
+      run: async (id) => {
+        selected = id;
+        return {
+          choices: [{ finish_reason: "stop", message: { content: html } }],
+          usage: { prompt_tokens: 10, completion_tokens: 20 },
+        };
+      },
+    };
+    const id = "@cf/google/gemma-4-26b-a4b-it";
+    const r = await call("/api/generate", { prompt: "Portfolio", model }, { DB, AI, AI_MODEL: id });
+    assert.equal(r.status, 200);
+    assert.equal(selected, id);
+    assert.equal((await r.json()).model, id);
+  }
+});
