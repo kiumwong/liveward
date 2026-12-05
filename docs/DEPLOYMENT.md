@@ -18,13 +18,17 @@ Node 22: npm test; npm run check. Install Wrangler with npm install for local de
 
 ## Smoke check
 
-Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes, the effective default model endpoint and unauthorized publishing. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
+Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, assets, the effective model and unauthorized publishing.
+
+For release acceptance, first verify the Cloudflare Workers Builds record matches the reviewed main commit and identify its active Worker version UUID. Use that UUID, not the deployment UUID, as the expected build ID:
 
 ```sh
-npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.0
+npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.1 --expected-build-id "$EXPECTED_WORKER_VERSION_ID"
 ```
 
-The example uses the configured Gemma model and the current hardcoded health version. The version check detects a different reported version, not a stale build sharing the same version. Exact build identity and version reconciliation are tracked in [#40](https://github.com/kiumwong/liveward/issues/40); verify the deployed build against the reviewed commit separately. Accepted flags are `--read-only`, `--expected-model`, and `--expected-version`, with at most one positional HTTPS URL. Unknown flags and extra positionals fail before network requests. Update the expectations for subsequent releases. A mismatch, unavailable endpoint, or network error fails acceptance. The GET-only mode skips the unauthorized publishing check. Neither mode proves AI inference or authorized publishing; founder must test those privately. No AI quota is consumed by these smoke checks.
+The example targets the proposed 0.5.1 release; use actual approved release values and set the expected UUID from the verified Cloudflare record. The package version is the source of the health version; the [version metadata binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/) supplies the serving Worker version ID. Only the opaque UUID is exposed; missing or invalid metadata returns null and exact-ID smoke acceptance fails. The semantic version alone cannot identify a specific build. A successful health request verifies the serving version for that request, not every request during gradual rollout or a Git commit mapping by itself.
+
+Accepted flags are `--read-only`, `--expected-model`, `--expected-version`, and `--expected-build-id`, with at most one positional HTTPS URL. Unknown flags and extra positionals fail before requests. A mismatch, unavailable endpoint, or network error fails acceptance. GET-only mode skips the unauthorized publishing check. Neither mode proves AI inference or authorized publishing; founder must test those privately. No AI quota is consumed.
 
 ## Budget
 
