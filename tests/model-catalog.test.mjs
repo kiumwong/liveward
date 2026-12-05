@@ -6,26 +6,20 @@ import { MODELS, DEFAULT_MODEL, chooseModel, maxNeurons } from "../src/generatio
 test("only the four approved aliases are exposed", () => {
   assert.deepEqual(Object.keys(MODELS).sort(), ["gemma", "glm", "gpt", "qwen"]);
   assert.equal(MODELS.gemma.id, "@cf/google/gemma-4-26b-a4b-it");
-  const deferred = [
-    "qwen38",
-    "gpt20",
-    "llama33",
-    "llama32",
-    "llama4",
-    "mistral",
-    "granite",
-    "sealion",
-  ];
-  for (const key of deferred) {
-    assert.equal(chooseModel(key), null);
-  }
+  assert.equal(chooseModel("qwen38"), null);
+  assert.equal(chooseModel("gpt20"), null);
+  assert.equal(chooseModel("llama33"), null);
+  assert.equal(chooseModel("llama32"), null);
+  assert.equal(chooseModel("llama4"), null);
+  assert.equal(chooseModel("mistral"), null);
+  assert.equal(chooseModel("granite"), null);
+  assert.equal(chooseModel("sealion"), null);
   assert.equal(chooseModel("__proto__"), null);
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const select = html.match(/<select id="model">([\s\S]*?)<\/select>/)[1];
-  assert.deepEqual(
-    [...select.matchAll(/<option value="([^"]+)">/g)].map((v) => v[1]).sort(),
-    ["auto", "gemma", "glm", "gpt", "qwen"],
-  );
+  const values = [...select.matchAll(/<option value="([^"]+)">/g)];
+  const keys = values.map((v) => v[1]).sort();
+  assert.deepEqual(keys, ["auto", "gemma", "glm", "gpt", "qwen"]);
 });
 
 test("auto follows actual configuration and fails closed for unknown IDs", () => {
@@ -38,7 +32,11 @@ test("auto follows actual configuration and fails closed for unknown IDs", () =>
 
 test("cost bounds reject missing, invalid and negative estimates", () => {
   assert.equal(maxNeurons(MODELS.gemma, 10000), 315);
-  for (const estimate of [undefined, null, NaN, -1, 0, Infinity, 0.5]) {
-    assert.throws(() => maxNeurons(MODELS.gemma, estimate), RangeError);
-  }
+  assert.throws(() => maxNeurons(MODELS.gemma, undefined), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, null), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, NaN), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, -1), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, 0), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, Infinity), RangeError);
+  assert.throws(() => maxNeurons(MODELS.gemma, 0.5), RangeError);
 });
