@@ -64,7 +64,7 @@ export function testCostBounds() {
   for (const [key, model] of Object.entries(TEST_REGISTRY)) {
     const computed = costBound({
       modelKey: key,
-      maxInputTokens: 4000,
+      maxInputTokens: 16000,
       maxOutputTokens: model.max,
       maxReasoningTokens: 0,
       rates: {
@@ -75,7 +75,7 @@ export function testCostBounds() {
       },
     });
     bounds[key] = {
-      maxInputTokens: 4000,
+      maxInputTokens: 16000,
       maxOutputTokens: model.max,
       maxReasoningTokens: 0,
       inputNeuronsPerToken: 0.5,
