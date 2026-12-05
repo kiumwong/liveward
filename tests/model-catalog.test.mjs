@@ -6,11 +6,24 @@ import { MODELS, DEFAULT_MODEL, chooseModel, maxNeurons } from "../src/generatio
 test("only the four approved aliases are exposed", () => {
   assert.deepEqual(Object.keys(MODELS).sort(), ["gemma", "glm", "gpt", "qwen"]);
   assert.equal(MODELS.gemma.id, "@cf/google/gemma-4-26b-a4b-it");
-  for (const key of ["qwen38", "gpt20", "llama33", "llama32", "llama4", "mistral", "granite", "sealion", "__proto__"])
+  for (const key of [
+    "qwen38",
+    "gpt20",
+    "llama33",
+    "llama32",
+    "llama4",
+    "mistral",
+    "granite",
+    "sealion",
+    "__proto__",
+  ])
     assert.equal(chooseModel(key), null);
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const select = html.match(/<select id="model">([\s\S]*?)<\/select>/)[1];
-  assert.deepEqual([...select.matchAll(/<option value="([^"]+)">/g)].map((v) => v[1]).sort(), ["auto", "gemma", "glm", "gpt", "qwen"]);
+  assert.deepEqual(
+    [...select.matchAll(/<option value="([^"]+)">/g)].map((v) => v[1]).sort(),
+    ["auto", "gemma", "glm", "gpt", "qwen"],
+  );
 });
 
 test("auto follows actual configuration and fails closed for unknown IDs", () => {
