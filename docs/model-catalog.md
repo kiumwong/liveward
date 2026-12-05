@@ -34,20 +34,20 @@ does not confirm the current account plan.
 
 ## Model release matrix
 
-| Alias | Disposition |
-| --- | --- |
-| gemma | Release candidate; requires deployment and live default verification |
-| qwen | Existing supported model |
-| glm | Existing supported model |
-| gpt | Existing supported model |
-| qwen38 | Deferred pending model-specific release validation |
-| gpt20 | Deferred pending model-specific release validation |
-| llama33 | Deferred pending model-specific release validation |
-| llama32 | Deferred pending model-specific release validation |
-| llama4 | Deferred pending model-specific release validation |
-| mistral | Deferred pending model-specific release validation |
-| granite | Deferred pending model-specific release validation |
-| sealion | Deferred pending model-specific release validation |
+| Alias   | Disposition                                                          |
+| ------- | -------------------------------------------------------------------- |
+| gemma   | Release candidate; requires deployment and live default verification |
+| qwen    | Existing supported model                                             |
+| glm     | Existing supported model                                             |
+| gpt     | Existing supported model                                             |
+| qwen38  | Deferred pending model-specific release validation                   |
+| gpt20   | Deferred pending model-specific release validation                   |
+| llama33 | Deferred pending model-specific release validation                   |
+| llama32 | Deferred pending model-specific release validation                   |
+| llama4  | Deferred pending model-specific release validation                   |
+| mistral | Deferred pending model-specific release validation                   |
+| granite | Deferred pending model-specific release validation                   |
+| sealion | Deferred pending model-specific release validation                   |
 
 ## Deployment checks
 
