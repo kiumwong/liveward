@@ -73,7 +73,11 @@ export function chooseModel(key, configured) {
 // output rate. Reasoning tokens are billed as output tokens, so for
 // reasoning models the output term already covers maxReasoningTokens.
 export function maxNeurons(model, inputTokens) {
-  if (!Object.values(MODELS).includes(model) || !Number.isSafeInteger(inputTokens) || inputTokens <= 0)
+  if (
+    !Object.values(MODELS).includes(model) ||
+    !Number.isSafeInteger(inputTokens) ||
+    inputTokens <= 0
+  )
     throw new RangeError("Invalid model or input token bound");
   const input = inputTokens;
   return Math.ceil(
@@ -86,7 +90,11 @@ export function dispatchBound(model, messages) {
     throw new GenerationError("context_limit", "Invalid model input.", 400);
   const input = new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
   if (input + model.max > model.contextWindow)
-    throw new GenerationError("context_limit", "Shorten the prompt or refinement for this model.", 400);
+    throw new GenerationError(
+      "context_limit",
+      "Shorten the prompt or refinement for this model.",
+      400,
+    );
   return maxNeurons(model, input);
 }
 export function generationMessages(prompt, html, model = DEFAULT_MODEL, references = []) {
@@ -217,9 +225,19 @@ export async function generateText(provider, model, messages, onOutput = () => {
     );
   if (model === MODELS.gemma) {
     if (!choice || finish !== "stop" || typeof choice.message?.content !== "string")
-      throw new GenerationError("provider_contract", "Gemma returned an unsupported response.", 502, metrics);
+      throw new GenerationError(
+        "provider_contract",
+        "Gemma returned an unsupported response.",
+        502,
+        metrics,
+      );
     if (metrics.inputTokens === null || metrics.outputTokens === null)
-      throw new GenerationError("usage_unknown", "Gemma returned incomplete usage information.", 502, metrics);
+      throw new GenerationError(
+        "usage_unknown",
+        "Gemma returned incomplete usage information.",
+        502,
+        metrics,
+      );
   }
   const raw =
     model === MODELS.gemma
