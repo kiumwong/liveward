@@ -4,7 +4,7 @@ Bring your vision to life.
 
 Founder-only static website creation and publishing pilot.
 
-Current status (2026-12-04): V0.5.0 is live in production. The founder approved the RFC-001 phase order (V0.5.1 → V0.8). The V0.5.1 benchmark is a four-model, eight-attempt screening at $0 within existing free quota (Qwen 2.5 Coder 32B control; Gemma 4 26B, Qwen 3.8 27B, GPT-OSS 120B challengers); protocol #28 merged 2026-12-04. Issue #33 (free model catalog, Gemma 4 intended default) is P0 to ship before the benchmark; no benchmark attempts have run yet. Browser rendering feasibility is research-only under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) — no activation, no cloud browser execution, no paid changes.
+Current status (2026-12-04): V0.5.0 is live in production. The founder approved the RFC-001 phase order (V0.5.1 → V0.8). The V0.5.1 benchmark is a four-model, eight-attempt screening at $0 within existing free quota (Qwen 2.5 Coder 32B control; Gemma 4 26B, Qwen 3.8 27B, GPT-OSS 120B challengers), authorized by the founder's latest direction ([issue #23, comment 7408231008](https://github.com/kiumwong/liveward/issues/23#issuecomment-7408231008), 2026-12-04: maximum eight screening attempts); protocol #28 merged 2026-12-04. Issue #33 (free model catalog, Gemma 4 intended default) is P0 to ship before the benchmark; no benchmark attempts have run yet. Browser rendering feasibility is research-only under the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27) — no activation, no cloud browser execution, no paid changes.
 
 ## Development
 
