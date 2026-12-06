@@ -82,6 +82,21 @@ const TECH = [
   "recharts",
 ];
 const MAX_SNAPSHOT = 100000;
+// Largest HTML page the Worker will buffer for inspiration analysis (2 MiB).
+// Wix-style pages carry a large <head> before <body>; the analysis window
+// stays at MAX_SNAPSHOT, so raising the fetch cap does not grow analysis cost.
+const MAX_PAGE_BYTES = 2097152;
+// Select the most informative window of a fetched page for analysis.
+// Wix-style pages put a large <head> (scripts, config) before <body>;
+// analyzing only the first 100,000 characters would miss the visible
+// content (product navigation, hero, images, gallery). Prefer a window
+// starting at <body>; fall back to the head when there is no body tag.
+export function selectSnapshot(text) {
+  if (typeof text !== "string") return "";
+  const bodyAt = text.search(/<body\b/i);
+  if (bodyAt >= 0) return text.slice(bodyAt, bodyAt + MAX_SNAPSHOT);
+  return text.slice(0, MAX_SNAPSHOT);
+}
 const DESIGN_SIGNALS = [
   "flex",
   "grid",
@@ -851,7 +866,7 @@ async function fetchPublicPage(
         "non_html",
       );
     }
-    return { url, text: await boundedText(response, css ? 131072 : 524288, signal) };
+    return { url, text: await boundedText(response, css ? 131072 : MAX_PAGE_BYTES, signal) };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -883,9 +898,11 @@ export async function inspectInspirationLink(
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
   const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
-  const html = page.text.slice(0, MAX_SNAPSHOT);
+  const html = selectSnapshot(page.text);
   const styles = [];
-  for (const href of stylesheetLinks(html, page.url)) {
+  // Stylesheet links live in <head>; read them from the full page, not the
+  // body window (which starts at <body> and contains no <link> tags).
+  for (const href of stylesheetLinks(page.text, page.url)) {
     try {
       const css = await fetchPublicPage(href, fetcher, signal, cache, { css: true, observe });
       styles.push(css.text.slice(0, 65536));
