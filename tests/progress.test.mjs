@@ -93,6 +93,11 @@ test("stream preserves errors and blocks unauthorized access", async () => {
   assert.equal(failed.at(-1).status, 502);
   assert.equal(failed.at(-1).data.code, "truncated");
   assert.ok(!failed.some((x) => x.stage === "ready"));
+  // The "checking generated HTML" stage must not fire on a truncated run:
+  // no complete HTML was produced to check, and announcing it first made
+  // the truncation error look like a validation failure (the founder's
+  // 2026-12-05 log showed the error surfacing at that stage).
+  assert.ok(!failed.some((x) => x.stage === "validate-output"));
 });
 test("publish reports completion only after confirmed storage", async () => {
   const db = (success) => ({
