@@ -1,8 +1,9 @@
 ## Summary
 
 - Accountable delivery owner:
-- Authoring contributor(s) / implementation owner:
-- Independent reviewer (not an author):
+- Authoring contributor(s) / implementation owner (ChatGPT, Muse, Dot or other):
+- Independent reviewer (qualified non-author; third agent for mixed authorship):
+- Assignment acknowledgment / development and test capability evidence (if newly assigned):
 - Founder authorization link:
 - Task status / handoff (if applicable):
 - Risk tier and rationale (low / standard / high):
@@ -56,7 +57,7 @@ Non-author reviewer confirms applicability and acceptance; do not release custom
 - [ ] Named non-author independently reviewed the exact current head and intended base; blocking findings resolved.
 - Independent reviewer / disposition / review link:
 - Reviewed head SHA / base:
-- [ ] No author self-approval; mixed authorship has uninvolved reviewer or explicit founder review.
+- [ ] No author self-approval (including another session of the same agent); mixed authorship has a qualified uninvolved reviewer or explicit founder review.
 - [ ] Required CI passed on the current head commit.
 - [ ] Release is within founder-approved scope (standing merge authorization or specific approval link).
 - [ ] Separately gated actions have explicit approval, or are not included.
