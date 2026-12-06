@@ -5,7 +5,7 @@
 - Status: four founder-reported published outputs; subjective evaluation pending
 - Purpose: compare real-world website design and user experience across models using the same brief and available inspiration.
 
-This is a founder-supplied qualitative product benchmark, separate from the [controlled V0.5.1 engineering benchmark](V0.5.1-benchmark.md). The founder explicitly requested recording this brief and the already-published result links in the repository. No raw generated HTML, screenshots, credentials or controlled-benchmark artifacts are committed. This is not a claim of affiliation with the referenced businesses.
+This is a founder-supplied qualitative product benchmark, separate from the [controlled V0.5.1 engineering benchmark](../V0.5.1-benchmark.md). The founder explicitly requested recording this brief and the already-published result links in the repository. No raw generated HTML, screenshots, credentials or controlled-benchmark artifacts are committed. This is not a claim of affiliation with the referenced businesses.
 
 ## Test inputs
 
@@ -37,7 +37,7 @@ Interpretation: Lady M was successfully added as the primary visual inspiration;
 3. **Qwen 2.5 Coder:** [Published result](https://liveward.liveward-studio.workers.dev/s/85d56f16-f9b9-4e4c-980d-eb5814040cb5)
 4. **GPT OSS 120B:** [Published result](https://liveward.liveward-studio.workers.dev/s/a25eea67-1097-4d57-870c-1db882a551f1)
 
-Links and model labels are founder-reported; availability, contents and model attribution have not been independently verified. The listed order is not a ranking. No unguided results or ratings were supplied.
+Links and model labels are founder-reported; Muse independently confirmed all four URLs returned HTTP 200 and plausible café content on December 6 (PR #53 review). Model attribution remains founder-reported; deep visual evaluation is pending. The listed order is not a ranking. No unguided results or ratings were supplied.
 
 ## Proposed subjective evaluation rubric
 
