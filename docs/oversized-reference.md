@@ -10,7 +10,8 @@ inert content and emits only bounded allowlisted tag markers, at most 100,000
 characters. Thus a long head does not hide later useful structure within the cap. If it does not, the size error directs the user to another page.
 Content-Length is not trusted as proof of delivered bytes. Cancellation starts
 when the stream crosses the cap; a transport chunk already delivered can cross
-the threshold, but only its bounded prefix is decoded.
+the threshold, but only its bounded prefix is decoded. A deadline also cancels
+a pending body read without waiting for the source to finish cancellation.
 
 Partial references are labeled in Studio and in typed generation evidence.
 This path deliberately does not infer typography, color, or measured layout.

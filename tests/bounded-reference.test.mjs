@@ -30,41 +30,46 @@ test("small and exact-cap delivered HTML take the unchanged path regardless of d
   }
 });
 
-test("chunked oversize stops at the byte cap, including split UTF-8, with no projection or stylesheet reads", async () => {
-  const head = '<link rel="stylesheet" href="/asset.css"><main><h1>Design</h1></main>';
-  const full = encode(head + "é".repeat(limit / 2));
-  let cancelled = false;
-  let pulls = 0;
-  const stream = new ReadableStream(
-    {
-      pull(controller) {
-        pulls++;
-        if (pulls === 1) controller.enqueue(full.slice(0, head.length + 1));
-        else if (pulls === 2) controller.enqueue(full.slice(head.length + 1));
-        else assert.fail("should not pull more after crossing the cap");
+test(
+  "chunked oversize stops at the byte cap, including split UTF-8, with no projection or stylesheet reads",
+  { timeout: 1000 },
+  async () => {
+    const head = '<link rel="stylesheet" href="/asset.css"><main><h1>Design</h1></main>';
+    const full = encode(head + "é".repeat(limit / 2));
+    let cancelled = false;
+    let pulls = 0;
+    const stream = new ReadableStream(
+      {
+        pull(controller) {
+          pulls++;
+          if (pulls === 1) controller.enqueue(full.slice(0, head.length + 1));
+          else if (pulls === 2) controller.enqueue(full.slice(head.length + 1));
+          else assert.fail("should not pull more after crossing the cap");
+        },
+        cancel() {
+          cancelled = true;
+          return new Promise(() => {});
+        },
       },
-      cancel() {
-        cancelled = true;
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  const result = await inspectInspirationLink(
-    source,
-    provider((url) => {
-      assert.equal(url, source);
-      return html(stream, { "content-length": "12" });
-    }),
-    undefined,
-    () => assert.fail("partial input must not reach the projection"),
-  );
-  assert.equal(cancelled, true);
-  assert.equal(pulls, 2);
-  assert.equal(result.coverage, "partial");
-  assert.equal(result.observations.counts.h1, 1);
-  assert.equal(evidenceContext(validateEvidence([result]))[0].coverage, "partial");
-  assert.doesNotMatch(JSON.stringify(result), /Design|asset\.css/);
-});
+      { highWaterMark: 0 },
+    );
+    const result = await inspectInspirationLink(
+      source,
+      provider((url) => {
+        assert.equal(url, source);
+        return html(stream, { "content-length": "12" });
+      }),
+      undefined,
+      () => assert.fail("partial input must not reach the projection"),
+    );
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
+    assert.equal(result.coverage, "partial");
+    assert.equal(result.observations.counts.h1, 1);
+    assert.equal(evidenceContext(validateEvidence([result]))[0].coverage, "partial");
+    assert.doesNotMatch(JSON.stringify(result), /Design|asset\.css/);
+  },
+);
 
 test("unusable, inert or truncated raw-text-only prefixes retain a clear size error", async () => {
   for (const start of ["", "<script><main>", "<!-- <main>", "<template><h1>"]) {
@@ -89,9 +94,8 @@ test("aborted response stays a timeout, not a successful partial result", async 
           new ReadableStream(
             {
               pull(controller) {
-                timeout.abort();
                 controller.enqueue(encode("<main>" + "x".repeat(limit)));
-                controller.close();
+                timeout.abort();
               },
             },
             { highWaterMark: 0 },
@@ -102,6 +106,38 @@ test("aborted response stays a timeout, not a successful partial result", async 
     (error) => error.code === "reference_timeout" && error.status === 504,
   );
 });
+
+test(
+  "the deadline cancels a stalled body read without waiting for source cleanup",
+  { timeout: 1000 },
+  async (t) => {
+    const timeout = new AbortController();
+    t.mock.method(AbortSignal, "timeout", () => timeout.signal);
+    let cancels = 0;
+    const stream = new ReadableStream(
+      {
+        pull() {
+          queueMicrotask(() => timeout.abort());
+          return new Promise(() => {});
+        },
+        cancel() {
+          cancels++;
+          return new Promise(() => {});
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    await assert.rejects(
+      inspectInspirationLink(
+        source,
+        provider(() => html(stream)),
+      ),
+      (error) => error.code === "reference_timeout" && error.status === 504,
+    );
+    assert.equal(cancels, 1);
+    assert.equal(stream.locked, false);
+  },
+);
 
 test("blocked responses and unsafe redirects never enter partial processing", async () => {
   for (const [response, code] of [

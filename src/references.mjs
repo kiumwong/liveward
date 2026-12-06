@@ -570,11 +570,19 @@ async function boundedText(response, max, signal, allowPartial = false) {
     decoder = new TextDecoder();
   let bytes = 0,
     text = "",
-    ended = false;
+    ended = false,
+    cancelling = false;
+  const cancelReader = () => {
+    if (ended || cancelling) return;
+    cancelling = true;
+    // Cancellation closes pending reads even if the source never settles cleanup.
+    void reader.cancel().catch(() => {});
+  };
   const checkTime = () => {
     if (signal?.aborted)
       fail("Website analysis timed out. Try again or use another page.", 504, "reference_timeout");
   };
+  signal?.addEventListener("abort", cancelReader, { once: true });
   try {
     while (true) {
       checkTime();
@@ -605,8 +613,8 @@ async function boundedText(response, max, signal, allowPartial = false) {
     if (e instanceof ReferenceError) throw e;
     fail("Website analysis was interrupted. Try again.", 502, "fetch_failed");
   } finally {
-    // Initiate cancellation without waiting for the source's cancellation promise.
-    if (!ended) void reader.cancel().catch(() => {});
+    signal?.removeEventListener("abort", cancelReader);
+    cancelReader();
     reader.releaseLock();
   }
 }
