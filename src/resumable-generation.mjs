@@ -7,8 +7,7 @@ const validId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.
 export function nextGenerationStep(job, quota, now) {
   if (!job || !Array.isArray(job.steps) || job.steps.length === 0 || job.steps.length > 100)
     return { status: "invalid_checkpoint" };
-  if (!["active", "cancelled", "expired"].includes(job.state))
-    return { status: "invalid_checkpoint" };
+  if (!["active", "cancelled", "expired"].includes(job.state)) return { status: "invalid_checkpoint" };
   if (job.state !== "active") return { status: job.state };
 
   const seen = new Set();
