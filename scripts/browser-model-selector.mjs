@@ -19,6 +19,7 @@ for (const name of [
   "reference-visual.js",
   "curated-photos.js",
   "curated-photos-data.js",
+  "ai-images.js",
 ]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }

@@ -12,6 +12,7 @@ import {
   ReferenceError,
 } from "./references.mjs";
 import { CONTENT_CSP, repairDocument } from "../public/design.js";
+import { resolveAiImages } from "../public/ai-images.js";
 import {
   chooseModel,
   dispatchBound,
@@ -37,6 +38,46 @@ export function validHtml(html) {
     /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(html) &&
     /<\/html>\s*$/i.test(html)
   );
+}
+
+// Merge the two repair passes in /api/generate (first pass with
+// deferSlotImages, final pass after the AI-image step). The final pass
+// re-lists already-embedded curated photos, so its curated.used count
+// is subtracted once to avoid double-counting; the first pass's
+// curated.unavailable records (for tags the first pass removed) are
+// restored, with their image count. Navigation/embed/style/unsupported
+// counts are summed (the final pass counts ~0 for already-fixed items).
+// aiImages is the AI-image record for the build.
+export function mergeRepairReports(first, second, aiImages) {
+  const firstCurated = first?.curated ?? { used: [], unavailable: [] };
+  const secondCurated = second?.curated ?? { used: [], unavailable: [] };
+  const seen = new Set();
+  const unavailable = [];
+  for (const u of [...firstCurated.unavailable, ...secondCurated.unavailable]) {
+    const key = u.industry + "." + u.slot + "." + u.reason;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unavailable.push(u);
+  }
+  // The final pass re-lists already-embedded curated photos, so its
+  // curated.used count is subtracted once. The first pass's unavailable
+  // count is already inside first.images (and the second pass's inside
+  // second.images), so no extra term is needed for the merged list —
+  // the two passes' unavailable entries are disjoint in practice (the
+  // first pass removes the tags it records).
+  const images = (first?.images ?? 0) + (second?.images ?? 0) - secondCurated.used.length;
+  const quality = {
+    images,
+    navigation: (first?.navigation ?? 0) + (second?.navigation ?? 0),
+    embeds: (first?.embeds ?? 0) + (second?.embeds ?? 0),
+    styles: (first?.styles ?? 0) + (second?.styles ?? 0),
+    unsupported: (first?.unsupported ?? 0) + (second?.unsupported ?? 0),
+    curated: { used: secondCurated.used, unavailable },
+    aiImages: aiImages ?? { used: [], unavailable: [] },
+  };
+  quality.total =
+    quality.images + quality.navigation + quality.embeds + quality.styles + quality.unsupported;
+  return quality;
 }
 export function extractHtml(raw) {
   if (typeof raw !== "string") throw new Error("Model returned no text");
@@ -288,8 +329,17 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       });
       try {
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(env.AI, model, messages, () =>
-          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+        const result = await generateText(
+          env.AI,
+          model,
+          messages,
+          () =>
+            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+          // Defer data-slot images: curated photos fill first inside
+          // repairDocument; the AI-image step (issue #43 second slice)
+          // fills the slots curated could not, then a final repair
+          // pass converts whatever remains to illustrations.
+          { deferSlotImages: true },
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -298,14 +348,31 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             502,
             result.metrics,
           );
+        progress("ai-images", "Generating images for photos with no licensed match.");
+        const ai = await resolveAiImages(result.html, {
+          runImage: (modelId, input) => env.AI.run(modelId, input),
+          reserveNeurons: async (neurons) => !!(await reserveGeneration(env.DB, day, neurons)),
+        });
+        const final = repairDocument(ai.html);
+        if (!validHtml(final.html))
+          throw new GenerationError(
+            "incomplete_html",
+            "The model did not return a complete website.",
+            502,
+            result.metrics,
+          );
+        const quality = mergeRepairReports(result.quality, final.report, {
+          used: ai.used,
+          unavailable: ai.unavailable,
+        });
         progress("ready", "Complete HTML validated. Preparing preview.");
-        if (result.quality.total)
+        if (quality.total)
           progress("repair", "Adjusted unsupported resources for the secure preview.");
         return json({
-          html: result.html,
+          html: final.html,
           model: model.id,
           metrics: result.metrics,
-          quality: result.quality,
+          quality,
           attemptsRemaining: Math.max(0, 10 - quota.count),
         });
       } catch (error) {

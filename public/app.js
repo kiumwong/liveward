@@ -1,5 +1,6 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
+import { stripAiImages } from "/ai-images.js";
 import { analyzeProjection } from "/reference-visual.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -68,6 +69,21 @@ function render(report = null) {
             curated.unavailable
               .map((u) => u.industry + " " + u.slot + " (" + u.reason + ")")
               .join(", ") +
+            "."
+          : "")
+      : "";
+  const aiImages = (report ?? repaired.report).aiImages;
+  $("aiImagesStatus").textContent =
+    aiImages && (aiImages.used.length || aiImages.unavailable.length)
+      ? (aiImages.used.length
+          ? "AI-generated images: " +
+            aiImages.used.map((u) => u.slot).join(", ") +
+            " (AI-generated, not real photos)."
+          : "") +
+        (aiImages.unavailable.length
+          ? (aiImages.used.length ? " " : "") +
+            "Not included: " +
+            aiImages.unavailable.map((u) => u.slot + " (" + u.reason + ")").join(", ") +
             "."
           : "")
       : "";
@@ -244,15 +260,19 @@ async function generate(refine) {
   startActivity(refine ? "Refining website" : "Generating website");
   status("Generating…");
   try {
-    // Curated photos are stripped to their slot markers before a refine, so
-    // the request stays under the 48,000-char refinement input cap; the
-    // Worker re-resolves the slots in the refined document. User uploads
-    // are left alone (the existing upload limit still applies to them).
+    // Curated photos and AI-generated images are stripped to their slot
+    // markers before a refine, so the request stays under the 48,000-char
+    // refinement input cap; the Worker re-resolves the slots in the
+    // refined document. User uploads are left alone (the existing upload
+    // limit still applies to them).
     const stripped = refine ? stripCuratedPhotos(html) : { html, stripped: [] };
-    if (stripped.stripped.length)
+    const aiStripped = refine
+      ? stripAiImages(stripped.html)
+      : { html: stripped.html, stripped: [] };
+    const setAside = stripped.stripped.length + aiStripped.stripped.length;
+    if (setAside)
       activity(
-        stripped.stripped.length +
-          " curated photo(s) set aside for refining; they return with the refined website.",
+        setAside + " photo(s) set aside for refining; they return with the refined website.",
       );
     const data = await api(
       "generate",
@@ -260,7 +280,7 @@ async function generate(refine) {
         prompt,
         model: $("model").value,
         references,
-        ...(refine ? { html: stripped.html } : {}),
+        ...(refine ? { html: aiStripped.html } : {}),
       },
       activity,
     );
