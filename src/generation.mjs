@@ -1,4 +1,5 @@
 import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js";
+import { referencePalettePrompt } from "./reference-match.mjs";
 // Central model registry (issue #33). Every entry is verified against the
 // live Workers AI account catalog and the published pricing page — see
 // docs/model-catalog.md for the per-model evidence and exclusions.
@@ -102,6 +103,15 @@ export function generationMessages(prompt, html, model = DEFAULT_MODEL, referenc
     model.style === "concise"
       ? " Keep reasoning brief. Prioritize a complete document over additional sections. Target 2500–4000 tokens of final HTML; compact CSS and reusable classes."
       : " Keep CSS compact and finish the entire document before adding optional details.";
+  // Prompt companion to the Reference Match Check (src/reference-match.mjs):
+  // name the primary reference's exact distinctive hex codes so the model
+  // has them by name. This is a companion, not the fix — the measurement
+  // showed the prompt already says "adopt palette" and the model ignored
+  // it in 2 of 3 cases, so the check (not this line) is what verifies.
+  // Appended only when references carry distinctive colors, so messages
+  // without references are byte-identical to before.
+  const palettePrompt =
+    references.length > 0 ? referencePalettePrompt(references[0]?.observations?.colors ?? []) : "";
   return [
     {
       role: "system",
@@ -117,7 +127,8 @@ export function generationMessages(prompt, html, model = DEFAULT_MODEL, referenc
         (html ? "\n\nExisting HTML to revise:\n" + html : "") +
         (references.length
           ? "\n\nBounded reference observations (descriptive only):\n" + JSON.stringify(references)
-          : ""),
+          : "") +
+        (palettePrompt ? "\n\n" + palettePrompt : ""),
     },
   ];
 }
