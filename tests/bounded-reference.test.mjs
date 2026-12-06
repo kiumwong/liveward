@@ -120,3 +120,37 @@ test("blocked responses and unsafe redirects never enter partial processing", as
     );
   }
 });
+
+test("late body within the original byte cap contributes structure, not fake markup", async () => {
+  const before =
+    '<html><head><!-- <body><h1>comment</h1> --><script>const v="<body><h1>fake</h1>";' +
+    "x".repeat(465000) +
+    '</script><style>body{x: "<main>"}</style></head>';
+  const after =
+    '<body data-example="> <h1>attribute</h1>"><template><template><h1>nested</h1></template></template>' +
+    "<header><nav></nav></header><main><section><h2>Visible</h2></section></main>" +
+    "<textarea><h1>not a heading</h1></textarea><!-- <article>truncated comment";
+  const result = await inspectInspirationLink(
+    source,
+    provider(() => html(before + after + "y".repeat(limit))),
+    undefined,
+    () => assert.fail("partial input must not reach projection"),
+  );
+  assert.equal(result.coverage, "partial");
+  for (const tag of ["header", "nav", "main", "section", "h2"])
+    assert.equal(result.observations.counts[tag], 1, tag);
+  assert.equal(result.observations.counts.h1, 0);
+  assert.equal(result.observations.counts.article, 0);
+  assert.deepEqual(result.observations.colors, []);
+  assert.doesNotMatch(JSON.stringify(result), /Visible|attribute|nested/);
+});
+
+test("a prefix ending inside the long head stays unusable", async () => {
+  await assert.rejects(
+    inspectInspirationLink(
+      source,
+      provider(() => html('<html><head><script>const v="<body><main>";' + "x".repeat(limit))),
+    ),
+    (error) => error.code === "page_too_large",
+  );
+});

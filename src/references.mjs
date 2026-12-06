@@ -1,3 +1,4 @@
+import { partialStructure } from "./partial-reference.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
@@ -901,16 +902,11 @@ export async function inspectInspirationLink(
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
   const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
-  const html = page.text.slice(0, MAX_SNAPSHOT);
   if (page.partial) {
-    // An incomplete document is never measured in a browser or used to
-    // discover more resources. Drop raw-text and inert regions, including
-    // their unterminated tails, before the existing static heuristic.
-    const markup = html.replace(
-      /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
-      "",
-    );
-    if (!/<(?:header|nav|main|section|article|h1|h2)(?:\s[^>]*)?>/i.test(markup))
+    // Scan only the retained prefix, but do not spend the analysis window
+    // on long raw-text/head content before the actual page structure.
+    const markup = partialStructure(page.text);
+    if (!markup)
       fail(
         "This page is too large and its first part offered no usable design evidence. Try a smaller page.",
         422,
@@ -920,6 +916,7 @@ export async function inspectInspirationLink(
     onProjectionError?.("partial-source");
     return { ...evidence, coverage: "partial" };
   }
+  const html = page.text.slice(0, MAX_SNAPSHOT);
   const styles = [];
   for (const href of stylesheetLinks(html, page.url)) {
     try {
