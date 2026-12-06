@@ -242,3 +242,92 @@ test("credits footer is honest about what is used and nothing else", () => {
   assert.doesNotMatch(footer, /florist|Vespa/i);
   assert.equal(curatedCreditsFooter([]), "");
 });
+
+test("resolver normalizes a model-emitted slot: existing src/dimensions/srcset are replaced, not duplicated", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="hero" data-subject="croissants and coffee" alt="Croissants and coffee" src="https://example.com/fake-hero.jpg" srcset="https://example.com/fake-hero.jpg 1200w" width="1200" height="800"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies" src="https://example.com/fake-cookies.jpg" width="900" height="600"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 2);
+  assert.equal(report.curated.unavailable.length, 0);
+  // The curated data URI is the ONLY src; the invented URL is gone.
+  assert.doesNotMatch(html, /example\.com\/fake/);
+  assert.doesNotMatch(html, /src="https?:/i);
+  assert.doesNotMatch(html, /srcset=/i);
+  // Each resolved img carries exactly one src and the curated dimensions.
+  const heroTag = html.match(/<img\b[^>]*data-slot="hero"[^>]*>/i)[0];
+  assert.equal((heroTag.match(/ src=/gi) ?? []).length, 1);
+  assert.match(heroTag, /src="data:image\/webp;base64,/);
+  assert.match(heroTag, /width="800"/);
+  assert.match(heroTag, /height="575"/);
+  const productTag = html.match(/<img\b[^>]*data-slot="product-1"[^>]*>/i)[0];
+  assert.equal((productTag.match(/ src=/gi) ?? []).length, 1);
+  assert.match(productTag, /width="600"/);
+  assert.match(productTag, /height="400"/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("refine strip preserves layout and semantic attributes, removing only the curated src and dimensions", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes, cupcakes and pastries.</p><img class="hero-photo rounded" id="heroImg" style="width:100%;border-radius:12px" loading="lazy" data-slot="hero" data-subject="croissants and coffee on a wooden counter" alt="Croissants and coffee"><img class="product-photo" data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"></body></html>';
+  const { html } = repairDocument(doc);
+  // The repaired doc keeps the model's attributes (the resolver only adds src/width/height).
+  const heroBefore = html.match(/<img\b[^>]*data-slot="hero"[^>]*>/i)[0];
+  assert.match(heroBefore, /class="hero-photo rounded"/);
+  const stripped = stripCuratedPhotos(html);
+  assert.equal(stripped.stripped.length, 2);
+  assert.doesNotMatch(stripped.html, /data:image\/webp;base64,/);
+  const heroAfter = stripped.html.match(/<img\b[^>]*data-slot="hero"[^>]*>/i)[0];
+  assert.match(heroAfter, /class="hero-photo rounded"/);
+  assert.match(heroAfter, /id="heroImg"/);
+  assert.match(heroAfter, /style="width:100%;border-radius:12px"/);
+  assert.match(heroAfter, /loading="lazy"/);
+  // data-subject is the model's own words, not the asset title.
+  assert.match(heroAfter, /data-subject="croissants and coffee on a wooden counter"/);
+  assert.doesNotMatch(heroAfter, /data-subject="Croissant Coffee"/);
+  // The curated src and derived dimensions are gone; alt stays.
+  assert.doesNotMatch(heroAfter, / src=/i);
+  assert.doesNotMatch(heroAfter, / width=/i);
+  assert.doesNotMatch(heroAfter, / height=/i);
+  assert.match(heroAfter, /alt="Croissants and coffee"/);
+  // Re-resolving the stripped document restores the photos.
+  const again = repairDocument(stripped.html);
+  assert.equal(again.report.curated.used.length, 2);
+});
+
+test("a duplicate slot is removed and reported, never illustrated", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="hero" data-subject="croissants and coffee" alt="Croissants and coffee"><img data-slot="hero" data-subject="croissants and coffee, second view" alt="Croissants and coffee again"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 2);
+  assert.deepEqual(
+    report.curated.used.map((u) => u.slot),
+    ["hero", "product-1"],
+  );
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "hero");
+  assert.equal(report.curated.unavailable[0].reason, "duplicate slot");
+  // The duplicate img is gone from the document — only one hero slot remains.
+  assert.equal((html.match(/data-slot="hero"/g) ?? []).length, 1);
+  // No illustration was substituted for the duplicate.
+  assert.doesNotMatch(html, /Croissants and coffee again/);
+  assert.match(repairSummary(report), /duplicate slot/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("licensing verification: every asset records its verified date and evidence URL", () => {
+  assert.equal(CURATED_CATALOG.rejected.length, 0);
+  assert.equal(CURATED_CATALOG.assets.length, 7);
+  for (const asset of CURATED_CATALOG.assets) {
+    assert.match(asset.verified, /^\d{4}-\d{2}-\d{2}$/, `${asset.id} verified date`);
+    assert.ok(
+      asset.evidenceUrl.startsWith("https://api.openverse.org/v1/images/"),
+      `${asset.id} evidence URL`,
+    );
+  }
+  // An asset without verification fails closed.
+  const good = CURATED_CATALOG.assets[0];
+  assert.match(validateCuratedAsset({ ...good, verified: "" }), /missing verified/);
+  assert.match(validateCuratedAsset({ ...good, evidenceUrl: "" }), /missing evidenceUrl/);
+  assert.match(validateCuratedAsset({ ...good, verified: "yesterday" }), /YYYY-MM-DD/);
+  assert.match(validateCuratedAsset({ ...good, evidenceUrl: "http://example.com/x" }), /https URL/);
+});

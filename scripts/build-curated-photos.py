@@ -90,6 +90,14 @@ def main():
             "licenseUrl": asset["license_url"],
             "attribution": asset["attribution"],
             "retrieved": prov["retrieved"],
+            # One-time license verification (founder decision, PR #51 comment
+            # 7455742384): the date the CC0 1.0 license was verified against
+            # the original provider/asset page or authoritative provider
+            # metadata, and the evidence URL (the Openverse API record).
+            # The catalog validator requires both; an asset without them is
+            # excluded, never used.
+            "verified": asset["verified"],
+            "evidenceUrl": asset["evidence_url"],
             "variants": variants,
         })
         print(f"{slot}: " + ", ".join(

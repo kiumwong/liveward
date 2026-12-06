@@ -22,6 +22,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"Croissant Coffee" by PICSELI is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/6e72baa1-752b-4233-b208-bb50f8c55275/",
     variants: [
       {
         width: 800,
@@ -57,6 +59,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"Homemade cookies" by freestocks.org is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/e3c2d26d-a96b-43cd-9c5b-d1d93458550b/",
     variants: [
       {
         width: 600,
@@ -84,6 +88,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"cake" by anasegota is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/bd10e54f-cf59-4fd7-9028-177c4781c3a9/",
     variants: [
       {
         width: 600,
@@ -111,6 +117,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"strawberry cupcake" by ani! is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/8c1afdf3-3763-46bf-8aa5-b699a65951fe/",
     variants: [
       {
         width: 600,
@@ -139,6 +147,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"Chez Mich\u00e8le flower shop Vespa" is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/b7f5209e-1fee-4ad6-8c51-ea8c5da4f16b/",
     variants: [
       {
         width: 800,
@@ -174,6 +184,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"Rotterdam Shops 14Oct05 - 1" by roland is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/4be2795f-6061-4208-862c-751f5ef05ed2/",
     variants: [
       {
         width: 600,
@@ -201,6 +213,8 @@ export const CURATED_PHOTO_DATA = [
     attribution:
       '"Bouquet Flowers" by Paulina Lohunko is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.',
     retrieved: "2026-12-05",
+    verified: "2026-12-06",
+    evidenceUrl: "https://api.openverse.org/v1/images/94a46fb0-545a-455e-9311-881a7ad685ad/",
     variants: [
       {
         width: 600,

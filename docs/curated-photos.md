@@ -24,12 +24,17 @@ Studio preview) resolves those slots:
 2. A deterministic preflight decides which photos fit the 160,000-char
    document cap (see below) and embeds them as
    `data:image/webp;base64,...` with `width`/`height` (no layout shift).
+   A model-emitted `src`/`width`/`height`/`srcset` on the slot is removed
+   first, so the curated photo is the only source on the tag (a leftover
+   `src="https://..."` would otherwise win over the appended data URI).
 3. A credits footer (`data-liveward-credits`) is appended, naming every
    photo used. It is replaced, not duplicated, on re-runs.
 4. A slot whose photo does not fit the budget is **omitted** and recorded
    in the repair report — never silently replaced by an illustration.
-   A slot with no matching industry is left for the existing illustration
-   fallback, so other sites are unchanged.
+   A duplicate slot (the same industry + slot twice) is likewise removed
+   and recorded with reason `duplicate slot`. A slot with no matching
+   industry is left for the existing illustration fallback, so other
+   sites are unchanged.
 
 Explicit illustration mode is preserved: the model can still ask for a
 `liveward-asset:*` illustration, and the Studio's "Free original
@@ -40,8 +45,11 @@ Refining a document that already contains curated photos works: the
 Studio strips the photo data URIs back to their slot markers before
 sending the refine request (staying under the 48,000-char refinement
 input cap), and the Worker re-resolves the slots in the refined
-document. If the model drops a marker, that photo is lost — a documented
-limitation, not a silent substitution.
+document. The strip removes only the curated `src` and the dimensions
+the resolver derived from it; every other attribute (`class`, `id`,
+`style`, `loading`, `data-slot`, `data-subject`, `alt`) is preserved,
+so the slot re-resolves to the same photo. If the model drops a marker,
+that photo is lost — a documented limitation, not a silent substitution.
 
 ## Catalog (CC0 1.0, all of it)
 
@@ -66,6 +74,51 @@ input/settings/version).
 
 CC0 requires no attribution, but Liveward credits every photo anyway
 (the footer names the title, creator or source, and the license).
+
+## Licensing verification (one-time, 2026-12-06)
+
+Per the founder's decision (PR #51 comment 7455742384), each of the 7
+bundled photographs was verified **once** against its Openverse API
+record — authoritative provider metadata — confirming license `cc0`,
+license version `1.0`, creator, foreign landing URL and direct URL all
+match the record. CC0 1.0 is a public-domain dedication: commercial
+use, modification and redistribution/bundling are permitted without
+restriction. No asset needed replacement; all 7 verified. The
+verification is recorded per asset in the catalog as `verified` (date)
+and `evidenceUrl` (the Openverse record); the catalog validator
+requires both, and an asset without them is excluded, never used.
+
+Where the original provider page renders its license, it was also
+checked: the Rawpixel page for the florist hero shows "Public Domain"
+with a "View CC0 license" link. StockSnap pages render a login form to
+a text fetcher (the license is confirmed via the Openverse record;
+StockSnap is a CC0-only provider). Flickr direct pages return 403 to a
+text fetcher and were not re-fetched — the Openverse record, which
+ingests Flickr's own license field, is the evidence for those four.
+
+Evidence URLs (one per asset, also in the catalog record):
+
+| Asset                                                       | Evidence                                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------- |
+| dessert-cafe hero ("Croissant Coffee", PICSELI)             | https://api.openverse.org/v1/images/6e72baa1-752b-4233-b208-bb50f8c55275/ |
+| dessert-cafe product-1 ("Homemade cookies", freestocks.org) | https://api.openverse.org/v1/images/e3c2d26d-a96b-43cd-9c5b-d1d93458550b/ |
+| dessert-cafe product-2 ("cake", anasegota)                  | https://api.openverse.org/v1/images/bd10e54f-cf59-4fd7-9028-177c4781c3a9/ |
+| dessert-cafe product-3 ("strawberry cupcake", ani!)         | https://api.openverse.org/v1/images/8c1afdf3-3763-46bf-8aa5-b699a65951fe/ |
+| florist hero ("Chez Michèle flower shop Vespa", Rawpixel)   | https://api.openverse.org/v1/images/b7f5209e-1fee-4ad6-8c51-ea8c5da4f16b/ |
+| florist product-1 ("Rotterdam Shops 14Oct05 - 1", roland)   | https://api.openverse.org/v1/images/4be2795f-6061-4208-862c-751f5ef05ed2/ |
+| florist product-2 ("Bouquet Flowers", Paulina Lohunko)      | https://api.openverse.org/v1/images/94a46fb0-545a-455e-9311-881a7ad685ad/ |
+
+This is a one-time record per asset, not a live check and not a
+per-generation review. Future sourcing uses preapproved
+provider-specific rules, machine-readable license metadata where
+available, automated eligibility and required attribution, cached
+provenance, and automatic fallback to another eligible photo when
+unknown or ambiguous; only exceptions and provider onboarding need
+human review. A provider allowlist alone is not sufficient — individual
+assets can have different rights, and provider terms and asset-level
+restrictions still apply. This PR does not build a live provider
+integration, and the future automated pipeline is not a release gate
+for this slice.
 
 ## Byte budget (measured)
 
@@ -118,9 +171,11 @@ any embed:
   slots, then spends the most bytes (largest variants), with a fixed
   tie-break — so the same document always plans the same way.
 - **Omission is honest:** a slot that does not fit is removed and
-  recorded as `unavailable` with reason `document size budget`; it
-  appears in the repair report, in `repairSummary`, and in the Studio's
-  curated status line. It is never replaced by an illustration.
+  recorded as `unavailable` with reason `document size budget`; a
+  duplicate slot is removed and recorded with reason `duplicate slot`.
+  Both appear in the repair report, in `repairSummary` (with the reason)
+  and in the Studio's curated status line (with the reason). Neither is
+  ever replaced by an illustration.
 - **Idempotency:** re-running repair on a repaired document replaces the
   footer and skips already-embedded slots, so generate → publish →
   preview never grows the document.

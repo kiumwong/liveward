@@ -64,8 +64,10 @@ function render(report = null) {
           : "") +
         (curated.unavailable.length
           ? (curated.used.length ? " " : "") +
-            "Not included (document size budget): " +
-            curated.unavailable.map((u) => u.industry + " " + u.slot).join(", ") +
+            "Not included: " +
+            curated.unavailable
+              .map((u) => u.industry + " " + u.slot + " (" + u.reason + ")")
+              .join(", ") +
             "."
           : "")
       : "";

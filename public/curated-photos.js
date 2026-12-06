@@ -12,6 +12,12 @@
 // Rules the code enforces:
 // - Only CC0 assets with a complete provenance record are usable. An asset
 //   without source/creator/license/attribution is excluded, never used.
+// - Every asset's license must have been verified once against the original
+//   provider/asset page or authoritative provider metadata (CC0 1.0,
+//   commercial use, modification and redistribution/bundling). The
+//   verification is recorded per asset as `verified` (date) + `evidenceUrl`
+//   (the metadata record); an asset without them is excluded, never used.
+//   This is a one-time record per asset, not a live check.
 // - A slot is filled only when its industry matches the site (dessert/cafe
 //   or florist) and the photo fits the document budget. Otherwise the slot
 //   is omitted and recorded — never silently replaced by cartoon art.
@@ -64,9 +70,13 @@ export function validateCuratedAsset(asset) {
     "licenseUrl",
     "attribution",
     "retrieved",
+    "verified",
+    "evidenceUrl",
   ]) {
     if (typeof asset[key] !== "string" || !asset[key]) return `missing ${key}`;
   }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asset.verified)) return "verified is not a YYYY-MM-DD date";
+  if (!asset.evidenceUrl.startsWith("https://")) return "evidenceUrl is not an https URL";
   if (asset.license !== "CC0") return `license is ${asset.license}, not CC0`;
   if (asset.licenseVersion !== "1.0") return `license version is ${asset.licenseVersion}`;
   if (!Object.hasOwn(CURATED_SLOT_ORDER, asset.industry)) return "unknown industry";
@@ -212,6 +222,24 @@ const attrValue = (tag, name) => {
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
 };
 
+// Remove the named attributes (with any leading whitespace) from an img
+// tag. The resolver uses this so a model-emitted src/width/height/srcset
+// never survives next to the curated values: in HTML the FIRST occurrence
+// of a duplicated attribute wins, so a leftover src="https://..." would
+// beat the appended data URI and the slot would show an external image
+// (or the illustration fallback) despite the report saying the photo was
+// used. The refine strip uses the same helper for src/width/height.
+function stripAttributes(tag, names) {
+  let out = tag;
+  for (const name of names) {
+    out = out.replace(
+      new RegExp("\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
+      "",
+    );
+  }
+  return out;
+}
+
 const isEmbeddedDataUri = (value) =>
   /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value);
 
@@ -233,6 +261,11 @@ function appendCreditsFooter(html, footer) {
 // - A slot is filled only when its industry matches and the photo fits the
 //   document budget (see planCuratedEmbeds). Otherwise the img is omitted
 //   and recorded as unavailable — never replaced by an illustration.
+// - A model-emitted src/width/height/srcset on a slot is removed before
+//   the curated values are set, so the photo is the only source on the tag.
+// - A duplicate slot (the same industry + slot twice) is removed and
+//   recorded as unavailable with reason "duplicate slot" — never left to
+//   fall through to the illustration fallback.
 // - A slot with no matching industry is left untouched, so the existing
 //   repair fallback (illustration by keyword) still applies to it.
 // - Already-embedded curated photos are recognised (by their data URI) and
@@ -281,14 +314,19 @@ export function resolveCuratedPhotos(input) {
   // First occurrence of each (industry, slot) wins; later duplicates are
   // omitted (the model inventing the same slot twice is a model error, and
   // the same photo twice would waste the budget). A slot already embedded
-  // above counts as taken, so a second copy of it is also omitted.
+  // above counts as taken, so a second copy of it is also omitted. The
+  // duplicate tag is REMOVED from the document, not just reported: left in
+  // place it would fall through to the illustration fallback in design.js,
+  // contradicting the "duplicate slot" report.
   const seen = new Set(alreadyUsed.map((a) => a.industry + "." + a.slot));
   const candidates = [];
+  const duplicateRemovals = [];
   for (const item of found) {
     if (!item.industry) continue;
     const key = item.industry + "." + item.slot;
     if (seen.has(key)) {
       unavailable.push({ industry: item.industry, slot: item.slot, reason: "duplicate slot" });
+      duplicateRemovals.push({ index: item.index, length: item.tag.length });
       continue;
     }
     const asset = curatedAsset(item.industry, item.slot);
@@ -305,6 +343,11 @@ export function resolveCuratedPhotos(input) {
     });
   }
   if (!candidates.length) {
+    // No slots to fill, but duplicate slots still have to go (see above):
+    // left in place they would fall through to the illustration fallback.
+    for (const dup of [...duplicateRemovals].sort((a, b) => b.index - a.index)) {
+      html = html.slice(0, dup.index) + html.slice(dup.index + dup.length);
+    }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
     return { html, used, unavailable };
   }
@@ -321,6 +364,9 @@ export function resolveCuratedPhotos(input) {
   const plan = planCuratedEmbeds(candidates, Math.max(0, budget));
   // Apply from the end of the document backwards so earlier indexes stay valid.
   const edits = [];
+  for (const dup of duplicateRemovals) {
+    edits.push({ index: dup.index, length: dup.length, replacement: "" });
+  }
   for (const candidate of candidates) {
     const variant = plan.get(candidate.key);
     if (!variant) {
@@ -342,7 +388,11 @@ export function resolveCuratedPhotos(input) {
       id: candidate.asset.id,
       title: candidate.asset.title,
     });
-    const replacement = candidate.item.tag.replace(
+    // Normalize first: drop any model-emitted src/width/height/srcset so
+    // the curated values are the only ones on the tag (a leftover
+    // src="https://..." would win over the appended data URI).
+    const cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
+    const replacement = cleaned.replace(
       /\s*\/?>$/,
       photoAttributes(candidate.asset, variant) + ">",
     );
@@ -360,6 +410,10 @@ export function resolveCuratedPhotos(input) {
 // Replace curated photo data URIs with their slot markers, so a refine
 // request stays under the 48,000-char refinement input cap and the Worker
 // re-resolves the slots after generation. User uploads are left alone.
+// Only the curated src and the dimensions the resolver derived from it
+// are removed; every other attribute (class, id, style, loading, the
+// data-slot/data-subject markers, alt) stays exactly as emitted, so the
+// slot re-resolves to the same photo after the refine.
 // Returns { html, stripped }.
 export function stripCuratedPhotos(input) {
   const stripped = [];
@@ -370,17 +424,8 @@ export function stripCuratedPhotos(input) {
     const hit = src ? dataUriToAsset.get(src) : undefined;
     if (!hit) return tag;
     const { asset } = hit;
-    const alt = attrValue(tag, "alt") || asset.title;
     stripped.push({ industry: asset.industry, slot: asset.slot, id: asset.id });
-    return (
-      '<img data-slot="' +
-      asset.slot +
-      '" data-subject="' +
-      escapeHtml(asset.title).replace(/"/g, "&quot;") +
-      '" alt="' +
-      escapeHtml(alt).replace(/"/g, "&quot;") +
-      '">'
-    );
+    return stripAttributes(tag, ["src", "width", "height"]);
   });
   return { html, stripped };
 }
