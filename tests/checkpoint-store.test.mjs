@@ -30,13 +30,13 @@ function fixture(t) {
   db.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
   const migration = new URL("../migrations/0006_generation_checkpoints.sql", import.meta.url);
   db.exec(readFileSync(migration, "utf8"));
+  const jobSql = "INSERT INTO generation_jobs(id,owner_id,state,expires_at,plan_json)";
+  const insertJob = db.prepare(jobSql + " VALUES (?,?,'active',?,'{}')");
+  const stepSql = "INSERT INTO generation_steps(job_id,id,position,max_neurons)";
+  const insertSteps = db.prepare(stepSql + " VALUES (?,'hero',0,1000),(?,'menu',1,1000)");
   for (const job of ["job", "other"]) {
-    db.prepare(
-      "INSERT INTO generation_jobs(id,owner_id,state,expires_at,plan_json) VALUES (?,?,'active',?,'{}')",
-    ).run(job, "owner", now + 10000);
-    db.prepare(
-      "INSERT INTO generation_steps(job_id,id,position,max_neurons) VALUES (?,'hero',0,1000),(?,'menu',1,1000)",
-    ).run(job, job);
+    insertJob.run(job, "owner", now + 10000);
+    insertSteps.run(job, job);
   }
   const adapter = {
     prepare: (sql) => ({
@@ -51,7 +51,7 @@ function fixture(t) {
   return { db, adapter };
 }
 
-test("claim atomically debits shared quota and rejects stale snapshots across jobs", async (t) => {
+test("atomic claim rejects stale snapshots across jobs", async (t) => {
   const { db, adapter } = fixture(t);
   const first = await claimCheckpoint(adapter, request, quota, now);
   assert.equal(first.token, "ticket-1");
@@ -61,10 +61,11 @@ test("claim atomically debits shared quota and rejects stale snapshots across jo
   const other = { ...request, jobId: "other", token: "ticket-2" };
   assert.equal(await claimCheckpoint(adapter, other, quota, now), null);
   assert.equal(await claimCheckpoint(adapter, request, quota, now), null);
-  assert.equal(db.prepare("SELECT revision FROM generation_jobs WHERE id='job'").get().revision, 1);
+  const job = db.prepare("SELECT revision FROM generation_jobs WHERE id='job'").get();
+  assert.equal(job.revision, 1);
 });
 
-test("claims require ordered work, owner, fresh evidence and correct model bound", async (t) => {
+test("claim requires order, owner, fresh evidence and model bound", async (t) => {
   const { db, adapter } = fixture(t);
   for (const r of [
     { ...request, stepId: "menu" },
@@ -79,7 +80,7 @@ test("claims require ordered work, owner, fresh evidence and correct model bound
   assert.equal(db.prepare("SELECT count(*) AS n FROM generation_quota").get().n, 0);
 });
 
-test("completion fences stale tickets and cancellation does not refund quota", async (t) => {
+test("completion fences tickets and cancellation retains quota", async (t) => {
   const { db, adapter } = fixture(t);
   const ticket = await claimCheckpoint(adapter, request, quota, now);
   const stale = { ...ticket, token: "bad" };
