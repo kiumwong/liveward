@@ -3,23 +3,19 @@ import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js"
 // live Workers AI account catalog and the published pricing page — see
 // docs/model-catalog.md for the per-model evidence and exclusions.
 // - id: exact Workers AI model ID as the API expects it.
-// - max: max_tokens output cap sent to the provider. For reasoning models the
-//   cap covers reasoning tokens too: reasoning is billed as output tokens, so
-//   maxReasoningTokens equals max (worst case) and no separate reasoning flag
-//   is sent (V0.2.1: no undocumented reasoning flags).
-// - chatTemplateKwargs: documented provider schema field, sent only when the
-//   model supports it. GLM 4.7 Flash and Gemma 4 26B expose
-//   chat_template_kwargs.enable_thinking (default true, reasoning not
-//   mandatory); both are sent enable_thinking: false so the output cap is
-//   spent on the document instead of unbounded reasoning. This is the fix for
-//   the 2026-12-05 GLM truncation failures: both GLM attempts consumed
-//   exactly 8192 output tokens and failed with finish_reason "length" after
-//   ~90s, on inputs of ~1,260 tokens — the prompt was not too long, the
-//   reasoning ate the cap. GPT-OSS 120B has no such toggle (its schema says
-//   "Reasoning cannot be disabled"); Qwen 2.5 Coder does not reason.
-//   maxReasoningTokens stays at the worst case (max) for cost bounding even
-//   where thinking is disabled at dispatch — the bound stays conservative
-//   and the benchmark harness template needs no change.
+// - max: the completion budget (output cap) for the model. For reasoning
+//   models the cap covers reasoning tokens too: reasoning is billed as output
+//   tokens, so maxReasoningTokens equals max (worst case).
+// - completionParam: only GLM declares it. The live provider schema marks
+//   max_tokens as deprecated in favor of max_completion_tokens ("An upper
+//   bound for the number of tokens that can be generated for a completion",
+//   no stated maximum), so GLM sends its budget under that name. Every other
+//   model keeps max_tokens. Reasoning is preserved for all models: no
+//   enable_thinking toggle is sent. The reasoning-off fix in draft head
+//   fd323b12 was reversed by founder direction (2026-12-05); this revision
+//   is GLM-only and keeps reasoning enabled. The live GLM schema has no
+//   reasoning-effort/token control, so there is no separate control to
+//   evaluate — reasoning stays fully enabled (the schema default).
 // - neuronsPerMTokens / usdPerMTokens: published rates (pricing page,
 //   updated 2026-11-18). Used by maxNeurons() for conservative cost bounds.
 // - style: "concise" (compact final-document instructions) for reasoning
@@ -34,7 +30,6 @@ export const MODELS = Object.freeze({
     contextWindow: 256000,
     reasoning: true,
     maxReasoningTokens: 8192,
-    chatTemplateKwargs: { enable_thinking: false },
     neuronsPerMTokens: { input: 9091, output: 27273 },
     usdPerMTokens: { input: 0.1, output: 0.3 },
   },
@@ -63,12 +58,12 @@ export const MODELS = Object.freeze({
   glm: {
     id: "@cf/zai-org/glm-4.7-flash",
     label: "GLM 4.7 Flash",
-    max: 8192,
+    max: 16384,
     style: "concise",
     contextWindow: 131072,
     reasoning: true,
-    maxReasoningTokens: 8192,
-    chatTemplateKwargs: { enable_thinking: false },
+    maxReasoningTokens: 16384,
+    completionParam: "max_completion_tokens",
     neuronsPerMTokens: { input: 5500, output: 36400 },
     usdPerMTokens: { input: 0.06, output: 0.4 },
   },
@@ -137,10 +132,13 @@ export function generationMessages(prompt, html, model = DEFAULT_MODEL, referenc
   ];
 }
 export function inferenceOptions(model, messages) {
-  const options = { messages, max_tokens: model.max };
-  // Only models that declare the documented provider field get it, and the
-  // object is copied so a caller cannot mutate the frozen registry.
-  if (model.chatTemplateKwargs) options.chat_template_kwargs = { ...model.chatTemplateKwargs };
+  // GLM sends its completion budget as the documented max_completion_tokens
+  // (the live provider schema deprecates max_tokens in favor of it).
+  // Every other model keeps max_tokens, byte-identical to main. No
+  // reasoning toggle is sent for any model: reasoning is preserved.
+  const options = { messages };
+  if (model.completionParam === "max_completion_tokens") options.max_completion_tokens = model.max;
+  else options.max_tokens = model.max;
   return options;
 }
 const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -224,7 +222,6 @@ export async function generateText(provider, model, messages, onOutput = () => {
   } catch (e) {
     throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
   }
-  onOutput();
   const metrics = usageMetrics(result, Date.now() - start);
   const choice = result?.choices?.[0];
   const finish = choice?.finish_reason ?? result?.finish_reason;
@@ -263,6 +260,12 @@ export async function generateText(provider, model, messages, onOutput = () => {
       ? choice.message.content
       : (choice?.message?.content ?? result?.response ?? result?.output_text);
   try {
+    // Only announce the "checking generated HTML" stage once the provider
+    // output has passed the finish/contract checks: a truncated run produced
+    // no complete HTML to check, and announcing the stage first made the
+    // truncation error look like it happened during validation (the
+    // founder's 2026-12-05 log showed exactly that).
+    onOutput();
     const repaired = repairDocument(extractDocument(raw));
     if (repaired.html.length > 160000)
       throw new GenerationError(

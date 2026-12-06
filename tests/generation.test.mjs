@@ -25,36 +25,29 @@ test("rejects missing and ambiguous documents", () => {
   assert.throws(() => extractDocument("<html><body>partial"), { code: "incomplete_html" });
   assert.throws(() => extractDocument(html + html), { code: "incomplete_html" });
 });
-test("reasoning-off models disable thinking at dispatch; others send no toggle", () => {
-  // Regression test for the 2026-12-05 GLM truncation failures: both GLM
-  // attempts consumed exactly 8192 output tokens and failed with
-  // finish_reason "length" because reasoning shared the output cap. GLM and
-  // Gemma expose the documented chat_template_kwargs.enable_thinking field
-  // (reasoning default-on but not mandatory), so dispatch disables it and
-  // the cap is spent on the document. GPT-OSS cannot disable reasoning
-  // ("Reasoning cannot be disabled" in its schema) and Qwen does not
-  // reason, so neither sends the field.
-  for (const key of ["glm", "gemma"]) {
-    const opts = inferenceOptions(MODELS[key], []);
-    assert.equal(opts.max_tokens, 8192);
-    assert.deepEqual(opts.chat_template_kwargs, { enable_thinking: false });
-  }
-  for (const key of ["gpt", "qwen"]) {
+test("GLM dispatches documented max_completion_tokens with reasoning enabled; others keep max_tokens", () => {
+  // Revision of the 2026-12-05 GLM fix: the founder reversed the
+  // reasoning-off toggle (draft head fd323b12), so reasoning is preserved
+  // and GLM gets a larger completion budget instead. The live provider
+  // schema marks max_tokens as deprecated in favor of max_completion_tokens
+  // ("An upper bound for the number of tokens that can be generated for a
+  // completion", no stated maximum), so GLM sends max_completion_tokens:
+  // 16384 and no max_tokens. No model sends a reasoning toggle. Gemma,
+  // GPT-OSS and Qwen are byte-identical to main: max_tokens at their caps.
+  const glm = inferenceOptions(MODELS.glm, []);
+  assert.equal(glm.max_completion_tokens, 16384);
+  assert.equal("max_tokens" in glm, false);
+  assert.equal("chat_template_kwargs" in glm, false);
+  for (const key of ["gemma", "gpt", "qwen"]) {
     const opts = inferenceOptions(MODELS[key], []);
     assert.equal(opts.max_tokens, MODELS[key].max);
+    assert.equal("max_completion_tokens" in opts, false);
     assert.equal("chat_template_kwargs" in opts, false);
   }
-  // The toggle is copied: mutating a dispatched options object must not
-  // change the frozen registry for later dispatches.
-  const opts = inferenceOptions(MODELS.glm, []);
-  opts.chat_template_kwargs.enable_thinking = true;
-  assert.deepEqual(MODELS.glm.chatTemplateKwargs, { enable_thinking: false });
-  assert.deepEqual(inferenceOptions(MODELS.glm, []).chat_template_kwargs, {
-    enable_thinking: false,
-  });
 });
-test("GLM dispatch carries the reasoning-off toggle on a successful generation", async () => {
+test("GLM dispatch carries max_completion_tokens on a successful generation", async () => {
   let seen;
+  let outputs = 0;
   const r = await generateText(
     {
       run: async (id, opts) => {
@@ -67,12 +60,19 @@ test("GLM dispatch carries the reasoning-off toggle on a successful generation",
     },
     MODELS.glm,
     [],
+    () => {
+      outputs += 1;
+    },
   );
   assert.equal(r.html, html);
-  assert.deepEqual(seen.chat_template_kwargs, { enable_thinking: false });
-  assert.equal(seen.max_tokens, 8192);
+  assert.equal(seen.max_completion_tokens, 16384);
+  assert.equal("max_tokens" in seen, false);
+  assert.equal("chat_template_kwargs" in seen, false);
+  // The "checking generated HTML" stage fires once, on a completed output.
+  assert.equal(outputs, 1);
 });
 test("truncation detected using actual provider finish reason", async () => {
+  let outputs = 0;
   await assert.rejects(
     generateText(
       {
@@ -88,9 +88,17 @@ test("truncation detected using actual provider finish reason", async () => {
       },
       MODELS.glm,
       [],
+      () => {
+        outputs += 1;
+      },
     ),
     (e) => e.code === "truncated" && e.metrics.neurons === 150.6894,
   );
+  // The "checking generated HTML" stage must not fire on a truncated run:
+  // no complete HTML was produced to check, and announcing the stage first
+  // made the truncation error look like a validation failure (the
+  // founder's 2026-12-05 log showed exactly that).
+  assert.equal(outputs, 0);
 });
 test("normalizes measured usage and preserves unknown metrics", () => {
   const m = usageMetrics(
@@ -109,7 +117,15 @@ test("model-specific request caps and chat output", async () => {
       {
         run: async (id, opts) => {
           assert.equal(id, model.id);
-          assert.equal(opts.max_tokens, model.max);
+          // GLM sends its budget as the documented max_completion_tokens;
+          // every other model keeps max_tokens.
+          if (model.completionParam === "max_completion_tokens") {
+            assert.equal(opts.max_completion_tokens, model.max);
+            assert.equal("max_tokens" in opts, false);
+          } else {
+            assert.equal(opts.max_tokens, model.max);
+            assert.equal("max_completion_tokens" in opts, false);
+          }
           return {
             choices: [{ finish_reason: "stop", message: { content: html } }],
             usage: { prompt_tokens: 23, completion_tokens: 100, total_tokens: 123 },
