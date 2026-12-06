@@ -45,7 +45,10 @@ test("quota evidence fails closed on unknown, stale or invalid values", () => {
 });
 
 test("distinguishes impossible work and exhausted attempt allowance", () => {
-  assert.equal(nextGenerationStep(job(pending("hero", 10001)), quota, now).status, "split_required");
+  assert.equal(
+    nextGenerationStep(job(pending("hero", 10001)), quota, now).status,
+    "split_required",
+  );
   assert.equal(
     nextGenerationStep(job(pending("hero")), { ...quota, availableAttempts: 0 }, now).status,
     "paused_quota",
