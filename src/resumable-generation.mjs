@@ -5,9 +5,12 @@ const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const validId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 
 export function nextGenerationStep(job, quota, now) {
-  if (!job || !Array.isArray(job.steps) || job.steps.length === 0 || job.steps.length > 100)
+  if (!job || !Array.isArray(job.steps) || job.steps.length === 0 || job.steps.length > 100) {
     return { status: "invalid_checkpoint" };
-  if (!["active", "cancelled", "expired"].includes(job.state)) return { status: "invalid_checkpoint" };
+  }
+  if (!["active", "cancelled", "expired"].includes(job.state)) {
+    return { status: "invalid_checkpoint" };
+  }
   if (job.state !== "active") return { status: job.state };
 
   const seen = new Set();
@@ -31,8 +34,9 @@ export function nextGenerationStep(job, quota, now) {
     }
   }
   if (!next) return { status: "ready_for_validation" };
-  if (next.state === "uncertain" || next.state === "running")
+  if (next.state === "uncertain" || next.state === "running") {
     return { status: "reconciliation_required", stepId: next.id };
+  }
 
   // Values come from a trusted quota adapter, never the browser or model.
   // availableNeurons must already exclude outstanding reservations and headroom.
@@ -47,9 +51,11 @@ export function nextGenerationStep(job, quota, now) {
     !validCount(quota.availableAttempts)
   )
     return { status: "quota_unverified" };
-  if (next.maxNeurons > quota.dailyCeiling)
+  if (next.maxNeurons > quota.dailyCeiling) {
     return { status: "split_required", stepId: next.id };
-  if (quota.availableAttempts === 0 || next.maxNeurons > quota.availableNeurons)
+  }
+  if (quota.availableAttempts === 0 || next.maxNeurons > quota.availableNeurons) {
     return { status: "paused_quota", stepId: next.id };
+  }
   return { status: "reservation_required", stepId: next.id, maxNeurons: next.maxNeurons };
 }
