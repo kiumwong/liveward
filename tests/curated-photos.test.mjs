@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   CURATED_CATALOG,
   MAX_DOCUMENT_CHARS,
+  curatedSubjectMatches,
   detectCuratedIndustry,
   planCuratedEmbeds,
   stripCuratedPhotos,
@@ -330,4 +331,73 @@ test("licensing verification: every asset records its verified date and evidence
   assert.match(validateCuratedAsset({ ...good, evidenceUrl: "" }), /missing evidenceUrl/);
   assert.match(validateCuratedAsset({ ...good, verified: "yesterday" }), /YYYY-MM-DD/);
   assert.match(validateCuratedAsset({ ...good, evidenceUrl: "http://example.com/x" }), /https URL/);
+});
+
+test("subject match: a slot naming a different specific product is a mismatch", () => {
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.equal(curatedSubjectMatches("homemade cookies", cookie), true);
+  assert.equal(curatedSubjectMatches("Homemade Cookies", cookie), true);
+  assert.equal(curatedSubjectMatches("matcha cream puff", cookie), false);
+  assert.equal(curatedSubjectMatches("tiramisu", cookie), false);
+  // No declared subject makes no specific claim, so there is nothing to
+  // contradict — the photo is a fair illustration of the slot's industry.
+  assert.equal(curatedSubjectMatches("", cookie), true);
+  assert.equal(curatedSubjectMatches("   ", cookie), true);
+  const hero = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.hero");
+  assert.equal(curatedSubjectMatches("croissants and coffee on a wooden counter", hero), true);
+  assert.equal(curatedSubjectMatches("chocolate fountain", hero), false);
+  const cake = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-2");
+  assert.equal(curatedSubjectMatches("chocolate cake", cake), true);
+  assert.equal(curatedSubjectMatches("tiramisu", cake), false);
+  const bouquet = CURATED_CATALOG.assets.find((a) => a.id === "florist.product-2");
+  assert.equal(curatedSubjectMatches("pink bouquet", bouquet), true);
+  assert.equal(curatedSubjectMatches("pink roses", bouquet), false);
+});
+
+test("a mismatched specific pastry is omitted and reported, never shown as a match", () => {
+  // ChatGPT's re-review case: a café product-1 labelled "matcha cream
+  // puff" must not render the bundled cookie photo with that false
+  // label and report success.
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title><style>body{margin:0}</style></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes, cupcakes and pastries baked every morning.</p><img data-slot="hero" data-subject="croissants and coffee on a wooden counter" alt="Croissants and coffee"><img data-slot="product-1" data-subject="matcha cream puff" alt="Matcha cream puff"><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"><img data-slot="product-3" data-subject="strawberry cupcake" alt="Strawberry cupcake"></body></html>';
+  const { html, report } = repairDocument(doc);
+  // The three matching slots still fill; the mismatched one does not.
+  assert.equal(report.curated.used.length, 3);
+  assert.deepEqual(
+    report.curated.used.map((u) => u.slot),
+    ["hero", "product-2", "product-3"],
+  );
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "product-1");
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  // The false label is gone: the mismatched img is removed, not left to
+  // fall through to an illustration, and the cookie photo is not embedded.
+  assert.doesNotMatch(html, /Matcha cream puff/);
+  assert.doesNotMatch(html, /data-slot="product-1"/);
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.ok(!html.includes(cookie.variants[0].base64.slice(0, 60)), "cookie photo not embedded");
+  assert.doesNotMatch(html, /Homemade cookies/);
+  assert.match(repairSummary(report), /subject mismatch/);
+  assert.match(repairSummary(report), /Photos not included: dessert-cafe product-1/);
+  // Accurate alt: the slots that ARE filled keep alts that describe the
+  // photo actually rendered.
+  const cakeTag = html.match(/<img\b[^>]*data-slot="product-2"[^>]*>/i)[0];
+  assert.match(cakeTag, /alt="Chocolate cake"/);
+  assert.match(cakeTag, /src="data:image\/webp;base64,/);
+  const cupcakeTag = html.match(/<img\b[^>]*data-slot="product-3"[^>]*>/i)[0];
+  assert.match(cupcakeTag, /alt="Strawberry cupcake"/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("a mismatched slot does not block a later matching slot with the same key", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" data-subject="matcha cream puff" alt="Matcha cream puff"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 1);
+  assert.equal(report.curated.used[0].slot, "product-1");
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  assert.equal((html.match(/data-slot="product-1"/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /Matcha cream puff/);
+  assert.match(html, /alt="Homemade cookies"/);
 });

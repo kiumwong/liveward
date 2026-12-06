@@ -32,9 +32,15 @@ Studio preview) resolves those slots:
 4. A slot whose photo does not fit the budget is **omitted** and recorded
    in the repair report — never silently replaced by an illustration.
    A duplicate slot (the same industry + slot twice) is likewise removed
-   and recorded with reason `duplicate slot`. A slot with no matching
-   industry is left for the existing illustration fallback, so other
-   sites are unchanged.
+   and recorded with reason `duplicate slot`. A slot whose declared
+   subject names a specific product the photo does not show is likewise
+   removed and recorded with reason `subject mismatch` — the resolver
+   matches the slot's `data-subject` + `alt` against what the photo
+   actually depicts (keywords per asset in `curated-photos.js`), so a
+   café product-1 labelled "matcha cream puff" never renders the cookie
+   photo with that false label and reports success (#43, no false
+   product claims). A slot with no matching industry is left for the
+   existing illustration fallback, so other sites are unchanged.
 
 Explicit illustration mode is preserved: the model can still ask for a
 `liveward-asset:*` illustration, and the Studio's "Free original
@@ -172,10 +178,12 @@ any embed:
   tie-break — so the same document always plans the same way.
 - **Omission is honest:** a slot that does not fit is removed and
   recorded as `unavailable` with reason `document size budget`; a
-  duplicate slot is removed and recorded with reason `duplicate slot`.
-  Both appear in the repair report, in `repairSummary` (with the reason)
-  and in the Studio's curated status line (with the reason). Neither is
-  ever replaced by an illustration.
+  duplicate slot is removed and recorded with reason `duplicate slot`;
+  a slot whose declared subject names a specific product the photo does
+  not show is removed and recorded with reason `subject mismatch`.
+  All three appear in the repair report, in `repairSummary` (with the
+  reason) and in the Studio's curated status line (with the reason).
+  None is ever replaced by an illustration.
 - **Idempotency:** re-running repair on a repaired document replaces the
   footer and skips already-embedded slots, so generate → publish →
   preview never grows the document.

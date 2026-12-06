@@ -19,8 +19,11 @@
 //   (the metadata record); an asset without them is excluded, never used.
 //   This is a one-time record per asset, not a live check.
 // - A slot is filled only when its industry matches the site (dessert/cafe
-//   or florist) and the photo fits the document budget. Otherwise the slot
-//   is omitted and recorded — never silently replaced by cartoon art.
+//   or florist), its declared subject matches what the photo actually
+//   depicts, and the photo fits the document budget. Otherwise the slot
+//   is omitted and recorded — never silently replaced by cartoon art, and
+//   never filled with the wrong photo under a false label (a slot naming
+//   a specific product the photo does not show is a "subject mismatch").
 // - The preflight is exact, not an estimate: it measures the replacement
 //   strings against the real document and the 160,000-char cap, and it
 //   prefers filling more slots, then larger variants. The final document
@@ -123,6 +126,57 @@ export const CURATED_CATALOG = validateCuratedCatalog();
 
 export function curatedAsset(industry, slot) {
   return CURATED_CATALOG.assets.find((a) => a.industry === industry && a.slot === slot) ?? null;
+}
+
+// What each bundled photo actually depicts, as lowercase singular
+// keywords. The resolver matches a slot's declared subject (data-subject
+// + alt) against these: a slot naming a specific product the photo does
+// not show is a subject mismatch, not a match. This is the #43 "no false
+// product claims" rule — a café product-1 labelled "matcha cream puff"
+// must not render the cookie photo with that label and report success.
+// The keywords are hand-written here (the logic file), not in the
+// generated data module, because they are matching logic, not provenance.
+export const CURATED_SUBJECT_KEYWORDS = {
+  "dessert-cafe.hero": ["croissant", "coffee"],
+  "dessert-cafe.product-1": ["cookie"],
+  "dessert-cafe.product-2": ["cake"],
+  "dessert-cafe.product-3": ["cupcake"],
+  "florist.hero": ["flower", "florist", "shop", "vespa"],
+  "florist.product-1": ["shop", "storefront", "exterior"],
+  "florist.product-2": ["bouquet", "flower"],
+};
+
+// Singularize one word for subject matching: strip a trailing "s" so
+// "cookies" matches keyword "cookie" and "croissants" matches
+// "croissant". Only strips when the word stays a word afterwards; this
+// is a heuristic, not stemming.
+function singularize(word) {
+  return word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+}
+
+function subjectWords(text) {
+  if (typeof text !== "string") return [];
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/i)
+    .filter(Boolean)
+    .map(singularize);
+}
+
+// Does a slot's declared subject describe the photo this asset holds?
+// True when any word of the subject matches any of the asset's subject
+// keywords, or when the slot declares no subject at all (an empty
+// data-subject and alt make no specific claim, so there is nothing to
+// contradict — the photo is a fair illustration of the slot's industry).
+// False when the slot names a specific product the photo does not show:
+// that is a subject mismatch, and the slot must be omitted, never filled
+// with the wrong photo under a false label.
+export function curatedSubjectMatches(subjectText, asset) {
+  const keywords = CURATED_SUBJECT_KEYWORDS[asset.id] ?? [];
+  const words = subjectWords(subjectText);
+  if (!words.length) return true;
+  const keys = new Set(keywords.map(singularize));
+  return words.some((w) => keys.has(w));
 }
 
 export function detectCuratedIndustry(text) {
@@ -258,9 +312,12 @@ function appendCreditsFooter(html, footer) {
 }
 
 // Resolve data-slot images in a generated document to curated photographs.
-// - A slot is filled only when its industry matches and the photo fits the
+// - A slot is filled only when its industry matches, its declared subject
+//   matches what the photo actually depicts, and the photo fits the
 //   document budget (see planCuratedEmbeds). Otherwise the img is omitted
-//   and recorded as unavailable — never replaced by an illustration.
+//   and recorded as unavailable — never replaced by an illustration, and
+//   never filled with the wrong photo under a false label (a slot naming
+//   a specific product the photo does not show is a "subject mismatch").
 // - A model-emitted src/width/height/srcset on a slot is removed before
 //   the curated values are set, so the photo is the only source on the tag.
 // - A duplicate slot (the same industry + slot twice) is removed and
@@ -317,20 +374,33 @@ export function resolveCuratedPhotos(input) {
   // above counts as taken, so a second copy of it is also omitted. The
   // duplicate tag is REMOVED from the document, not just reported: left in
   // place it would fall through to the illustration fallback in design.js,
-  // contradicting the "duplicate slot" report.
+  // contradicting the "duplicate slot" report. A subject mismatch is
+  // removed the same way, for the same reason: left in place it would
+  // fall through to the illustration fallback, contradicting the
+  // "subject mismatch" report.
   const seen = new Set(alreadyUsed.map((a) => a.industry + "." + a.slot));
   const candidates = [];
-  const duplicateRemovals = [];
+  const removals = [];
   for (const item of found) {
     if (!item.industry) continue;
     const key = item.industry + "." + item.slot;
     if (seen.has(key)) {
       unavailable.push({ industry: item.industry, slot: item.slot, reason: "duplicate slot" });
-      duplicateRemovals.push({ index: item.index, length: item.tag.length });
+      removals.push({ index: item.index, length: item.tag.length });
       continue;
     }
     const asset = curatedAsset(item.industry, item.slot);
     if (!asset) continue;
+    // Subject match (#43, no false product claims): a slot naming a
+    // specific product the photo does not show is omitted and reported
+    // as "subject mismatch" — never filled with the wrong photo under
+    // the model's false label. The key is NOT marked seen, so a later
+    // slot with the same key but a matching subject can still be filled.
+    if (!curatedSubjectMatches(item.subject + " " + item.alt, asset)) {
+      unavailable.push({ industry: item.industry, slot: item.slot, reason: "subject mismatch" });
+      removals.push({ index: item.index, length: item.tag.length });
+      continue;
+    }
     seen.add(key);
     candidates.push({
       key,
@@ -343,10 +413,10 @@ export function resolveCuratedPhotos(input) {
     });
   }
   if (!candidates.length) {
-    // No slots to fill, but duplicate slots still have to go (see above):
+    // No slots to fill, but removed slots still have to go (see above):
     // left in place they would fall through to the illustration fallback.
-    for (const dup of [...duplicateRemovals].sort((a, b) => b.index - a.index)) {
-      html = html.slice(0, dup.index) + html.slice(dup.index + dup.length);
+    for (const rem of [...removals].sort((a, b) => b.index - a.index)) {
+      html = html.slice(0, rem.index) + html.slice(rem.index + rem.length);
     }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
     return { html, used, unavailable };
@@ -364,8 +434,8 @@ export function resolveCuratedPhotos(input) {
   const plan = planCuratedEmbeds(candidates, Math.max(0, budget));
   // Apply from the end of the document backwards so earlier indexes stay valid.
   const edits = [];
-  for (const dup of duplicateRemovals) {
-    edits.push({ index: dup.index, length: dup.length, replacement: "" });
+  for (const rem of removals) {
+    edits.push({ index: rem.index, length: rem.length, replacement: "" });
   }
   for (const candidate of candidates) {
     const variant = plan.get(candidate.key);
