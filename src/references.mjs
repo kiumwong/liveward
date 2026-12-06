@@ -212,6 +212,9 @@ export function validateEvidence(value) {
       typeof e.digest === "string" && SHA256.test(e.digest) ? e.digest.toLowerCase() : null;
     if (kind !== "repository" && !digest) fail("Reference evidence needs an artifact digest.");
     const license = kind === "repository" && LICENSES.includes(e.license) ? e.license : null;
+    const partial = kind === "website" && e.coverage === "partial";
+    const observations = safeObservations(e.observations);
+    if (partial) delete observations.visual;
     return {
       schemaVersion: 1,
       kind,
@@ -226,7 +229,8 @@ export function validateEvidence(value) {
       digest,
       license,
       policy: kind === "repository" ? policy(license) : "analysis-only",
-      observations: safeObservations(e.observations),
+      observations,
+      ...(partial ? { coverage: "partial" } : {}),
     };
   });
 }
@@ -398,6 +402,7 @@ export function evidenceContext(evidence) {
     priority: index === 0 ? "primary" : "supporting",
     kind: e.kind,
     observations: e.observations,
+    ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
     usage: "original-design-only",
   }));
 }
@@ -558,37 +563,50 @@ export function publicAddress(value) {
     return true;
   return !IPV6_SPECIAL_RANGES.some((range) => matchesPrefix(bytes, range.prefix, range.bits));
 }
-async function boundedText(response, max, signal) {
+async function boundedText(response, max, signal, allowPartial = false) {
   if (!response.body) fail("The website returned an empty page.", 422);
   const reader = response.body.getReader(),
     decoder = new TextDecoder();
   let bytes = 0,
-    text = "";
+    text = "",
+    ended = false;
+  const checkTime = () => {
+    if (signal?.aborted)
+      fail("Website analysis timed out. Try again or use another page.", 504, "reference_timeout");
+  };
   try {
     while (true) {
-      if (signal?.aborted)
-        fail(
-          "Website analysis timed out. Try again or use another page.",
-          504,
-          "reference_timeout",
-        );
+      checkTime();
       const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > max) {
-        await reader.cancel();
-        fail(
-          "This page is too large for inspiration analysis. Try a smaller page.",
-          422,
-          "page_too_large",
-        );
+      checkTime();
+      if (done) {
+        ended = true;
+        return { text: text + decoder.decode(), partial: false };
       }
+      const remaining = max - bytes;
+      // Count actual delivered bytes, not a possibly compressed or inaccurate Content-Length.
+      if (value.byteLength > remaining) {
+        if (!allowPartial)
+          fail(
+            "This page is too large for inspiration analysis. Try a smaller page.",
+            422,
+            "page_too_large",
+          );
+        // Do not flush a UTF-8 code point cut off at the boundary.
+        text += decoder.decode(value.subarray(0, remaining), { stream: true });
+        return { text, partial: true };
+      }
+      bytes += value.byteLength;
       text += decoder.decode(value, { stream: true });
     }
-    return text + decoder.decode();
   } catch (e) {
+    checkTime();
     if (e instanceof ReferenceError) throw e;
     fail("Website analysis was interrupted. Try again.", 502, "fetch_failed");
+  } finally {
+    // Initiate cancellation without waiting for the source's cancellation promise.
+    if (!ended) void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 // Fixed public resolvers, no arbitrary resolver URL, no DNSSEC opt-out.
@@ -633,7 +651,7 @@ async function queryDns(provider, hostname, type, fetcher, signal) {
       await r.body?.cancel();
       throw dnsFailure("dns_transport");
     }
-    const data = JSON.parse(await boundedText(r, 32768, signal));
+    const data = JSON.parse((await boundedText(r, 32768, signal)).text);
     if (!plain(data) || !Number.isInteger(data.Status)) throw dnsFailure("dns_transport");
     const answers = data.Answer ?? [];
     if (!Array.isArray(answers) || answers.length > 128) throw dnsFailure("dns_transport");
@@ -851,7 +869,7 @@ async function fetchPublicPage(
         "non_html",
       );
     }
-    return { url, text: await boundedText(response, css ? 131072 : 524288, signal) };
+    return { url, ...(await boundedText(response, css ? 131072 : 524288, signal, !css)) };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -884,6 +902,24 @@ export async function inspectInspirationLink(
     cache = new Set();
   const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
   const html = page.text.slice(0, MAX_SNAPSHOT);
+  if (page.partial) {
+    // An incomplete document is never measured in a browser or used to
+    // discover more resources. Drop raw-text and inert regions, including
+    // their unterminated tails, before the existing static heuristic.
+    const markup = html.replace(
+      /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+      "",
+    );
+    if (!/<(?:header|nav|main|section|article|h1|h2)(?:\s[^>]*)?>/i.test(markup))
+      fail(
+        "This page is too large and its first part offered no usable design evidence. Try a smaller page.",
+        422,
+        "page_too_large",
+      );
+    const evidence = await inspectSnapshot(page.url, markup);
+    onProjectionError?.("partial-source");
+    return { ...evidence, coverage: "partial" };
+  }
   const styles = [];
   for (const href of stylesheetLinks(html, page.url)) {
     try {

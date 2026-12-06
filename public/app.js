@@ -465,11 +465,13 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
-      (e.observations?.visual
-        ? " · Browser layout measured"
-        : e.projectionStatus === "signals-only"
-          ? " · Source signals only — browser layout not measured"
-          : " · Source signals ready");
+      (e.coverage === "partial"
+        ? " · Partial source evidence only — page exceeded the analysis limit"
+        : e.observations?.visual
+          ? " · Browser layout measured"
+          : e.projectionStatus === "signals-only"
+            ? " · Source signals only — browser layout not measured"
+            : " · Source signals ready");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -554,7 +556,9 @@ async function addInspiration() {
       renderReferences();
       return referenceStatus("This website is already added. Try a different link.");
     }
-    if (data.projection) {
+    if (data.evidence.coverage === "partial") {
+      data.evidence.projectionStatus = "signals-only";
+    } else if (data.projection) {
       referenceStatus("Measuring desktop and mobile reference layouts…");
       const visual = await analyzeProjection(data.projection);
       if (visual) {
@@ -580,9 +584,11 @@ async function addInspiration() {
     // Confirmation applies to the inspiration websites selected in this session.
     renderReferences();
     referenceStatus(
-      references.length === 3
-        ? "All three websites added."
-        : "Website added. Enter another link to add more inspiration.",
+      data.evidence.coverage === "partial"
+        ? "Website added with partial source evidence. Browser layout was not measured."
+        : references.length === 3
+          ? "All three websites added."
+          : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
