@@ -65,8 +65,9 @@ function fixture(t) {
       calls.push(ticket.stepId);
       return "<section>" + ticket.stepId + "</section>";
     },
-    validateArtifact: async (ticket, artifact) =>
-      artifact === "<section>" + ticket.stepId + "</section>",
+    validateArtifact: async (ticket, artifact) => {
+      return artifact === "<section>" + ticket.stepId + "</section>";
+    },
     complete: async (ticket, artifact) => {
       const state = read();
       if (state.job.revision !== ticket.revision) return false;
@@ -87,14 +88,13 @@ function fixture(t) {
     },
     assemble: async (job) => {
       const state = read();
-      return (
-        "<html><body>" +
-        job.steps.map((s) => state.artifacts[s.artifactId]).join("") +
-        "</body></html>"
-      );
+      const sections = job.steps.map((s) => state.artifacts[s.artifactId]).join("");
+      return "<html><body>" + sections + "</body></html>";
     },
-    validateWebsite: async (html) =>
-      html === "<html><body><section>plan</section><section>hero</section><section>menu</section></body></html>",
+    validateWebsite: async (html) => {
+      const sections = ["plan", "hero", "menu"].map((id) => "<section>" + id + "</section>");
+      return html === "<html><body>" + sections.join("") + "</body></html>";
+    },
     saveFinal: async (jobId, revision, output) => {
       const state = read();
       if (state.job.revision !== revision || state.job.state !== "active") return false;
@@ -108,7 +108,7 @@ function fixture(t) {
   return { read, write, calls, makePorts };
 }
 
-test("disk checkpoints survive quota exhaustion and a fresh runner resumes remaining work", async (t) => {
+test("disk checkpoints survive quota exhaustion and restart", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await runUntilPause("job", f.makePorts()), {
     status: "paused_quota",
