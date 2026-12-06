@@ -128,11 +128,27 @@ const referenceCodes = [
   "reference_timeout",
   "fetch_failed",
   "access_blocked",
+  "rate_limited",
   "page_not_found",
   "non_html",
   "page_too_large",
   "redirect_limit",
 ];
+// Documented stage enum for the additive 0005 telemetry columns (see
+// migrations/0005_reference_telemetry.sql). Only these values may be
+// stored; anything else falls back to the stage derived from the outcome.
+const REFERENCE_STAGES = ["success", "dns", "validation", "analysis", "fetch"];
+// Which stage of reference analysis an outcome belongs to. Used for the
+// additive 0005 telemetry columns; derived from the outcome code so older
+// callers that do not set a stage still record one.
+export function referenceStage(code, success) {
+  if (success) return "success";
+  if (["dns_unavailable", "dns_not_found", "dns_no_address", "unsafe_dns"].includes(code))
+    return "dns";
+  if (code === "invalid_reference") return "validation";
+  if (code === "page_too_large") return "analysis";
+  return "fetch";
+}
 export async function recordReferenceMetric(db, event) {
   if (event.operation !== "references" || !validSession.test(event.session ?? "")) return false;
   const success = event.status >= 200 && event.status < 300;
@@ -141,19 +157,56 @@ export async function recordReferenceMetric(db, event) {
     : referenceCodes.includes(event.code)
       ? event.code
       : "other_failure";
+  const day = new Date().toISOString().slice(0, 10);
+  const duration = Math.round(Math.min(3600000, Math.max(0, event.duration)));
+  const dnsAttempts = Math.min(12, Math.max(0, Math.trunc(event.dnsAttempts ?? 0)));
+  const fallbackUsed = event.fallbackUsed ? 1 : 0;
+  const fallbackResolved = event.fallbackResolved ? 1 : 0;
+  // Additive 0005 telemetry (analysis stage and DNS failure kind only).
+  // Both columns are allowlisted enums derived from the outcome code and
+  // the DNS failure kind — no host, session or timestamp identifiers are
+  // stored. The extended columns exist only after migration 0005 is
+  // applied, which needs founder approval and is never automatic. Try the
+  // extended insert first; if the table has no such columns the statement
+  // fails and the legacy insert still records the core outcome, so
+  // unapplied migrations never lose telemetry or break analysis.
+  const dnsKind =
+    typeof event.dnsKind === "string" &&
+    ["dns_transport", "dns_bad_status", "dns_mixed_nxdomain"].includes(event.dnsKind)
+      ? event.dnsKind
+      : null;
+  try {
+    const result = await db
+      .prepare(
+        "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved,stage,dns_kind) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        day,
+        reason,
+        duration,
+        dnsAttempts,
+        fallbackUsed,
+        fallbackResolved,
+        REFERENCE_STAGES.includes(event.stage) ? event.stage : referenceStage(reason, success),
+        dnsKind,
+      )
+      .run();
+    return result?.success === true;
+  } catch (e) {
+    // Fall back only when the 0005 columns are missing; any other failure
+    // must not risk a second write for the same reference operation.
+    // Verified against a local miniflare D1 instance (table from migration
+    // 0003 only): the error is
+    // "D1_ERROR: table reference_metrics has no column named stage: SQLITE_ERROR",
+    // which this pattern matches.
+    if (!/no (?:such )?column/i.test(String(e?.message ?? e))) return false;
+  }
   try {
     const result = await db
       .prepare(
         "INSERT INTO reference_metrics(day,outcome,duration_ms,dns_attempts,fallback_used,fallback_resolved) VALUES(?,?,?,?,?,?)",
       )
-      .bind(
-        new Date().toISOString().slice(0, 10),
-        reason,
-        Math.round(Math.min(3600000, Math.max(0, event.duration))),
-        Math.min(12, Math.max(0, Math.trunc(event.dnsAttempts ?? 0))),
-        event.fallbackUsed ? 1 : 0,
-        event.fallbackResolved ? 1 : 0,
-      )
+      .bind(day, reason, duration, dnsAttempts, fallbackUsed, fallbackResolved)
       .run();
     return result?.success === true;
   } catch {
@@ -232,7 +285,7 @@ export async function readOps(db, days = 7) {
   try {
     const rows = await db
       .prepare(
-        "SELECT operation,model,COUNT(*) AS requests,SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes,AVG(duration_ms) AS avg_ms,SUM(inference) AS inference_attempts,SUM(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 ELSE 0 END) AS neuron_samples,SUM(neurons) AS neurons,SUM(total_tokens) AS tokens,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(CASE WHEN inference=1 AND reference_count>0 THEN 1 ELSE 0 END) AS guided_attempts FROM operation_metrics WHERE day>=? GROUP BY operation,model ORDER BY operation,model",
+        "SELECT operation,model,COUNT(*) AS requests,SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) AS successes,AVG(duration_ms) AS avg_ms,SUM(inference) AS inference_attempts,SUM(CASE WHEN inference=1 AND neurons IS NOT NULL THEN 1 ELSE 0 END) AS neuron_samples,SUM(neurons) AS neurons,SUM(total_tokens) AS tokens,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(CASE WHEN inference=1 AND reference_count>0 THEN 1 ELSE 0 END) AS guided_attempts,SUM(CASE WHEN inference=1 THEN reference_count ELSE 0 END) AS references_requested FROM operation_metrics WHERE day>=? GROUP BY operation,model ORDER BY operation,model",
       )
       .bind(day)
       .all();
@@ -248,7 +301,18 @@ export async function readOps(db, days = 7) {
       )
       .bind(day)
       .all();
-    telemetry = { rows: rows.results ?? [], sessions, daily: daily.results ?? [] };
+    telemetry = {
+      rows: rows.results ?? [],
+      sessions,
+      daily: daily.results ?? [],
+      // References requested on instrumented inference attempts
+      // (post-validation reference_count). Distinct from the visual
+      // references counted in completed outputs by quality telemetry.
+      references_requested: (rows.results ?? []).reduce(
+        (n, r) => n + Number(r.references_requested ?? 0),
+        0,
+      ),
+    };
   } catch {
     /* Missing telemetry migration is reported, not zero. */
   }

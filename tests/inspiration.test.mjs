@@ -147,8 +147,16 @@ test("description required; inspiration recommended and optional for creation an
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return {
+            all: async () => ({
+              success: true,
+              results: [
+                { day, count: 1 },
+                { day: key, count: neurons },
+              ],
+            }),
+          };
         },
       };
     },

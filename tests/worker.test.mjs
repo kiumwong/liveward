@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { extractHtml, validHtml } from "../src/worker.mjs";
+import worker, { extractHtml, validHtml, reserveGeneration } from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
 const inspiration = [
   {
@@ -12,6 +12,17 @@ const inspiration = [
   },
 ];
 const secret = "a".repeat(40);
+function reservationResult(day, key, neurons, count) {
+  return {
+    success: true,
+    results: count
+      ? [
+          { day, count },
+          { day: key, count: neurons },
+        ]
+      : [],
+  };
+}
 const call = (path, body, env = {}, token = secret) =>
   worker.fetch(
     new Request("https://liveward.example" + path, {
@@ -76,8 +87,8 @@ test("generation returns model HTML with quota guard", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -96,7 +107,7 @@ test("quota exhaustion prevents model execution", async () => {
     prepare() {
       return {
         bind() {
-          return { first: async () => null };
+          return { all: async () => ({ success: true, results: [] }) };
         },
       };
     },
@@ -184,8 +195,8 @@ test("alternate model uses allowlisted ID and supports chat completion response"
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -209,8 +220,8 @@ test("generated artwork is embedded before returning", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -229,8 +240,8 @@ test("generation returns measured metrics and remaining attempts", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 3 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 3) };
         },
       };
     },
@@ -247,8 +258,8 @@ test("truncation response keeps metrics, code and quota count", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 4 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 4) };
         },
       };
     },
@@ -270,4 +281,322 @@ test("truncation response keeps metrics, code and quota count", async () => {
   assert.equal(data.attemptsRemaining, 6);
   assert.equal(data.metrics.totalTokens, 8000);
   assert.equal(data.html, undefined);
+});
+
+const SESSION = "12345678-1234-4123-8123-123456789abc";
+function capturingDb(quota = { count: 1 }) {
+  const statements = [];
+  return {
+    statements,
+    prepare(sql) {
+      return {
+        bind(...args) {
+          statements.push({ sql, args });
+          return {
+            run: async () => ({ success: true }),
+            first: async () => quota,
+            all: async () =>
+              sql.includes("WITH previous")
+                ? reservationResult(args[0], args[1], args[2], quota?.count)
+                : { results: [] },
+          };
+        },
+      };
+    },
+  };
+}
+function studioRequest(path, body) {
+  return new Request("https://liveward.example" + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + secret,
+      "X-Liveward-Session": SESSION,
+    },
+    body: JSON.stringify(body),
+  });
+}
+const qualityRows = (db) => db.statements.filter((s) => s.sql.includes("INTO quality_metrics"));
+const operationRows = (db) => db.statements.filter((s) => s.sql.includes("INTO operation_metrics"));
+const referenceRows = (db) => db.statements.filter((s) => s.sql.includes("INTO reference_metrics"));
+const visualReference = {
+  schemaVersion: 1,
+  kind: "website",
+  source: "https://linear.app/",
+  digest: "a".repeat(64),
+  observations: {
+    visual: {
+      desktop: {
+        headingPx: 68,
+        bodyPx: 16,
+        headingWeight: 700,
+        font: "serif",
+        layout: "grid",
+        alignment: "center",
+        background: ["#ffffff"],
+        foreground: ["#333333"],
+        spacingPx: 90,
+        heroWidthPct: 90,
+        imageCoveragePct: 45,
+        sections: ["header", "section"],
+      },
+      mobile: {
+        headingPx: 36,
+        bodyPx: 16,
+        headingWeight: 700,
+        font: "serif",
+        layout: "grid",
+        alignment: "center",
+        background: ["#ffffff"],
+        foreground: ["#333333"],
+        spacingPx: 90,
+        heroWidthPct: 90,
+        imageCoveragePct: 45,
+        sections: ["header", "section"],
+      },
+    },
+  },
+};
+
+test("quota failure (429 pilot_limit) produces no quality row", async () => {
+  const db = capturingDb(null);
+  const res = await worker.fetch(
+    studioRequest("/api/generate", { prompt: "Portfolio", references: inspiration }),
+    {
+      PILOT_TOKEN: secret,
+      DB: db,
+      AI: {
+        run() {
+          throw Error("must not run");
+        },
+      },
+    },
+  );
+  assert.equal(res.status, 429);
+  assert.equal((await res.json()).code, "pilot_limit");
+  assert.equal(qualityRows(db).length, 0);
+  // The attempt itself is still counted in operation_metrics.
+  assert.equal(operationRows(db).length, 1);
+});
+
+test("validation failure (400) produces no quality row", async () => {
+  const db = capturingDb();
+  const res = await worker.fetch(studioRequest("/api/generate", { prompt: "", references: [] }), {
+    PILOT_TOKEN: secret,
+    DB: db,
+    AI: {
+      run() {
+        throw Error("must not run");
+      },
+    },
+  });
+  assert.equal(res.status, 400);
+  assert.equal(qualityRows(db).length, 0);
+  assert.equal(operationRows(db).length, 1);
+});
+
+test("generation failure (502) produces no quality row", async () => {
+  const db = capturingDb();
+  const truncating = {
+    run: async () => ({
+      choices: [{ finish_reason: "length", message: { content: "<html>" } }],
+    }),
+  };
+  const res = await worker.fetch(
+    studioRequest("/api/generate", { prompt: "Portfolio", references: [] }),
+    { PILOT_TOKEN: secret, DB: db, AI: truncating },
+  );
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).code, "truncated");
+  assert.equal(qualityRows(db).length, 0);
+  assert.equal(operationRows(db).length, 1);
+});
+
+test("successful generate produces one quality row with real counts", async () => {
+  const db = capturingDb();
+  const AI = {
+    run: async () => ({
+      response: '<!doctype html><html><body><img src="/logo.png" alt="Cafe"></body></html>',
+    }),
+  };
+  const res = await worker.fetch(
+    studioRequest("/api/generate", { prompt: "Portfolio", references: [visualReference] }),
+    { PILOT_TOKEN: secret, DB: db, AI },
+  );
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).quality);
+  const rows = qualityRows(db);
+  assert.equal(rows.length, 1);
+  // (day, operation, success, images, navigation, embeds, styles,
+  // unsupported, visual_references)
+  assert.equal(rows[0].args[1], "generate");
+  assert.equal(rows[0].args[2], 1);
+  assert.equal(rows[0].args[3], 1); // the non-embedded logo image was repaired
+  assert.equal(rows[0].args[8], 1); // one reference carried visual observations
+});
+
+test("publish 422 quality_gate produces a quality row with success=0", async () => {
+  const db = capturingDb();
+  const res = await worker.fetch(
+    studioRequest("/api/publish", {
+      html: '<!doctype html><html><body><form action="/submit"><input></form></body></html>',
+    }),
+    { PILOT_TOKEN: secret, DB: db },
+  );
+  assert.equal(res.status, 422);
+  const data = await res.json();
+  assert.equal(data.code, "quality_gate");
+  assert.ok(data.quality);
+  const rows = qualityRows(db);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].args[1], "publish");
+  assert.equal(rows[0].args[2], 0);
+  assert.equal(rows[0].args[7], 1); // unsupported content remains after repair
+});
+
+test("references API reports projection availability, never measured", async () => {
+  const answer = (url, ip4 = ["93.184.216.34"], ip6 = []) =>
+    Response.json({
+      Status: 0,
+      Answer:
+        new URL(url).searchParams.get("type") === "A"
+          ? ip4.map((data) => ({ type: 1, data }))
+          : ip6.map((data) => ({ type: 28, data })),
+    });
+  const page = () =>
+    new Response("<html><main>OK</main></html>", { headers: { "Content-Type": "text/html" } });
+  const stubFetch = async (url) =>
+    url.startsWith("https://cloudflare-dns.com/") || url.startsWith("https://dns.google/")
+      ? answer(url)
+      : page();
+  const originalFetch = globalThis.fetch;
+  const originalRewriter = globalThis.HTMLRewriter;
+  try {
+    globalThis.fetch = stubFetch;
+    // No HTMLRewriter in the unit runtime: no projection is constructed.
+    const db = capturingDb();
+    const unavailable = await worker.fetch(
+      studioRequest("/api/references", { url: "https://design.example.com", authorized: true }),
+      { PILOT_TOKEN: secret, DB: db },
+    );
+    assert.equal(unavailable.status, 200);
+    assert.equal((await unavailable.json()).projectionStatus, "unavailable");
+    // With a working rewriter the server constructs a projection, which
+    // the API reports as available — actual measurement happens in the
+    // client and may fail, so it is never "measured".
+    class FakeRewriter {
+      on() {
+        return this;
+      }
+      transform(response) {
+        return response;
+      }
+    }
+    globalThis.HTMLRewriter = FakeRewriter;
+    const db2 = capturingDb();
+    const available = await worker.fetch(
+      studioRequest("/api/references", { url: "https://design.example.com", authorized: true }),
+      { PILOT_TOKEN: secret, DB: db2 },
+    );
+    assert.equal(available.status, 200);
+    const data = await available.json();
+    assert.equal(data.projectionStatus, "available");
+    assert.equal(typeof data.projection, "string");
+    // No host hash is computed or stored anywhere.
+    for (const rows of [referenceRows(db), referenceRows(db2)]) {
+      assert.equal(rows.length, 1);
+      assert.doesNotMatch(rows[0].sql, /host_hash|session_id|created_at/);
+      assert.doesNotMatch(JSON.stringify(rows[0].args), /design\.example/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalRewriter === undefined) delete globalThis.HTMLRewriter;
+    else globalThis.HTMLRewriter = originalRewriter;
+  }
+});
+
+test("configured default is truthful without exposing secrets", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "@cf/google/gemma-4-26b-a4b-it",
+    PILOT_TOKEN: secret,
+  });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).label, "Gemma 4 26B");
+});
+test("oversized full refinement is rejected before quota or dispatch", async () => {
+  const r = await call("/api/generate", {
+    model: "qwen",
+    prompt: "Test",
+    html: "<html><body>" + "x".repeat(40000) + "</body></html>",
+  });
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).code, "context_limit");
+});
+test("atomic reservation on a real SQLite database respects both counters", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY,count INTEGER NOT NULL)");
+    const db = {
+      prepare(sql) {
+        return {
+          bind(day, key, neurons) {
+            return {
+              all: async () => ({
+                success: true,
+                results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
+              }),
+            };
+          },
+        };
+      },
+    };
+    const day = "2026-12-05";
+    await reserveGeneration(db, day, 9000);
+    const pair = await Promise.all([
+      reserveGeneration(db, day, 600),
+      reserveGeneration(db, day, 600),
+    ]);
+    assert.equal(pair.filter(Boolean).length, 1);
+    assert.equal(
+      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count,
+      2,
+    );
+    assert.equal(
+      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day).count,
+      9600,
+    );
+    sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
+    assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("unsupported configured default returns 503", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "unsupported",
+  });
+  assert.equal(r.status, 503);
+});
+
+test("auto and omitted model dispatch the configured Gemma", async () => {
+  for (const model of [undefined, "auto"]) {
+    const DB = capturingDb();
+    let selected;
+    const AI = {
+      run: async (id) => {
+        selected = id;
+        return {
+          choices: [{ finish_reason: "stop", message: { content: html } }],
+          usage: { prompt_tokens: 10, completion_tokens: 20 },
+        };
+      },
+    };
+    const id = "@cf/google/gemma-4-26b-a4b-it";
+    const r = await call("/api/generate", { prompt: "Portfolio", model }, { DB, AI, AI_MODEL: id });
+    assert.equal(r.status, 200);
+    assert.equal(selected, id);
+    assert.equal((await r.json()).model, id);
+  }
 });

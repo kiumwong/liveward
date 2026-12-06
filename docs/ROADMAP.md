@@ -31,3 +31,7 @@ V0.4.1: multi-provider public DNS verification, bounded retry, typed reference e
 ## V0.4.3 / V0.5.0 visual quality
 
 See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+
+## Reference system roadmap
+
+See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, fail-closed both-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry). Future phases (per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals, optional screenshots) are proposed by Muse as independent-review input to RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23), not decided and not part of this PR.
