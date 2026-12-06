@@ -28,9 +28,8 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
-  db.exec(
-    readFileSync(new URL("../migrations/0006_generation_checkpoints.sql", import.meta.url), "utf8"),
-  );
+  const migration = new URL("../migrations/0006_generation_checkpoints.sql", import.meta.url);
+  db.exec(readFileSync(migration, "utf8"));
   for (const job of ["job", "other"]) {
     db.prepare(
       "INSERT INTO generation_jobs(id,owner_id,state,expires_at,plan_json) VALUES (?,?,'active',?,'{}')",
@@ -83,10 +82,8 @@ test("claims require ordered work, owner, fresh evidence and correct model bound
 test("completion fences stale tickets and cancellation does not refund quota", async (t) => {
   const { db, adapter } = fixture(t);
   const ticket = await claimCheckpoint(adapter, request, quota, now);
-  assert.equal(
-    await finishCheckpoint(adapter, { ...ticket, token: "bad" }, "owner", "html", now),
-    false,
-  );
+  const stale = { ...ticket, token: "bad" };
+  assert.equal(await finishCheckpoint(adapter, stale, "owner", "html", now), false);
   assert.equal(await finishCheckpoint(adapter, ticket, "owner", "html", now), true);
   assert.equal(await finishCheckpoint(adapter, ticket, "owner", "again", now), false);
   const next = { ...request, stepId: "menu", revision: 2, token: "ticket-2" };
@@ -103,8 +100,7 @@ test("ambiguous work remains reserved and cannot be reclaimed", async (t) => {
   assert.equal(await finishCheckpoint(adapter, ticket, "owner", null, now), true);
   const fresh = { ...quota, ledgerAttempts: 1, ledgerNeurons: 1000 };
   assert.equal(await claimCheckpoint(adapter, { ...request, revision: 2 }, fresh, now), null);
-  assert.equal(
-    db.prepare("SELECT state FROM generation_steps WHERE id='hero' AND job_id='job'").get().state,
-    "uncertain",
-  );
+  const sql = "SELECT state FROM generation_steps WHERE id='hero' AND job_id='job'";
+  const row = db.prepare(sql).get();
+  assert.equal(row.state, "uncertain");
 });
