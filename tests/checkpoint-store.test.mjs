@@ -42,10 +42,10 @@ function fixture(t) {
   const adapter = {
     prepare: (sql) => ({
       bind: (...values) => ({
-        all: async () => ({
-          success: true,
-          results: db.prepare(sql).all(Object.fromEntries(values.map((v, i) => ["?" + (i + 1), v]))),
-        }),
+        all: async () => {
+          const params = Object.fromEntries(values.map((v, i) => ["?" + (i + 1), v]));
+          return { success: true, results: db.prepare(sql).all(params) };
+        },
       }),
     }),
   };
