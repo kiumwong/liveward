@@ -1,0 +1,244 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  CURATED_CATALOG,
+  MAX_DOCUMENT_CHARS,
+  detectCuratedIndustry,
+  planCuratedEmbeds,
+  stripCuratedPhotos,
+  curatedCreditsFooter,
+  validateCuratedCatalog,
+  validateCuratedAsset,
+} from "../public/curated-photos.js";
+import { CURATED_PHOTO_DATA } from "../public/curated-photos-data.js";
+import { CONTENT_CSP, DESIGN_BRIEF, repairDocument, repairSummary } from "../public/design.js";
+
+const dessertDoc = (pad = "") =>
+  `<!doctype html><html><head><title>Petite Sakura</title><style>body{margin:0}</style></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes, cupcakes and pastries baked every morning.</p><img data-slot="hero" data-subject="croissants and coffee on a wooden counter" alt="Croissants and coffee"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"><img data-slot="product-3" data-subject="strawberry cupcake" alt="Strawberry cupcake">${pad}</body></html>`;
+
+const floristDoc = (pad = "") =>
+  `<!doctype html><html><head><title>Bloom and Stem</title></head><body><h1>Bloom and Stem florist</h1><p>Fresh bouquets and flower arrangements.</p><img data-slot="hero" data-subject="flower shop storefront" alt="Flower shop"><img data-slot="product-1" data-subject="flower shop exterior" alt="Flower shop exterior"><img data-slot="product-2" data-subject="pink bouquet" alt="Bouquet">${pad}</body></html>`;
+
+const techDoc =
+  '<!doctype html><html><head><title>Northloop</title></head><body><h1>Northloop software</h1><p>Developer tools.</p><img data-slot="hero" data-subject="software dashboard" alt="Dashboard"></body></html>';
+
+test("catalog: every bundled asset has complete CC0 provenance and valid WebP bytes", () => {
+  assert.equal(CURATED_CATALOG.rejected.length, 0, JSON.stringify(CURATED_CATALOG.rejected));
+  assert.equal(CURATED_CATALOG.assets.length, 7);
+  for (const asset of CURATED_CATALOG.assets) {
+    assert.equal(asset.license, "CC0");
+    assert.equal(asset.licenseVersion, "1.0");
+    assert.ok(asset.sourceUrl.startsWith("https://"));
+    assert.ok(asset.licenseUrl.startsWith("https://"));
+    assert.ok(asset.attribution.length > 10);
+    assert.ok(asset.variants.length >= 1);
+    for (const variant of asset.variants) {
+      const bytes = Buffer.from(variant.base64, "base64");
+      assert.equal(bytes.length, variant.bytes);
+      assert.equal(bytes.subarray(0, 4).toString("ascii"), "RIFF");
+      assert.equal(bytes.subarray(8, 12).toString("ascii"), "WEBP");
+    }
+  }
+  // The raw data module carries the same 7 assets (the logic file does not
+  // silently drop any of them).
+  assert.equal(CURATED_PHOTO_DATA.length, 7);
+});
+
+test("catalog: an asset without provenance fails closed, per asset", () => {
+  const good = CURATED_CATALOG.assets[0];
+  assert.equal(validateCuratedAsset(good), null);
+  assert.match(validateCuratedAsset({ ...good, license: "CC BY" }), /not CC0/);
+  assert.match(validateCuratedAsset({ ...good, licenseUrl: "" }), /missing licenseUrl/);
+  assert.match(validateCuratedAsset({ ...good, attribution: "" }), /missing attribution/);
+  assert.match(
+    validateCuratedAsset({ ...good, variants: [{ ...good.variants[0], base64: "!!!not-base64" }] }),
+    /base64/,
+  );
+  assert.match(
+    validateCuratedAsset({ ...good, variants: [{ ...good.variants[0], bytes: 1 }] }),
+    /byte count/,
+  );
+  const mixed = validateCuratedCatalog([
+    good,
+    { ...good, id: "dessert-cafe.hero", license: "CC BY" },
+    { ...good, id: "broken", license: "" },
+  ]);
+  assert.equal(mixed.assets.length, 1);
+  assert.equal(mixed.rejected.length, 2);
+  assert.deepEqual(
+    mixed.rejected.map((r) => r.id),
+    ["dessert-cafe.hero", "broken"],
+  );
+});
+
+test("industry detection is semantic, not a single keyword", () => {
+  assert.equal(detectCuratedIndustry("a dessert patisserie with cakes"), "dessert-cafe");
+  assert.equal(detectCuratedIndustry("sakura cupcakes and macarons"), "dessert-cafe");
+  assert.equal(detectCuratedIndustry("our florist shop and bouquets"), "florist");
+  assert.equal(detectCuratedIndustry("developer tools and dashboards"), null);
+  assert.equal(detectCuratedIndustry(""), null);
+  assert.equal(detectCuratedIndustry(null), null);
+});
+
+test("planner prefers more slots, then larger variants, deterministically", () => {
+  const variants = (costs) => costs.map((cost, i) => ({ cost, label: "v" + i }));
+  const plan = planCuratedEmbeds(
+    [
+      { key: "a", variants: variants([100, 60]) },
+      { key: "b", variants: variants([50]) },
+      { key: "c", variants: variants([40]) },
+    ],
+    150,
+  );
+  // a(60) + b(50) + c(40) = 150 fills all three; a(100) + b(50) = 150 fills two.
+  assert.equal(plan.get("a").cost, 60);
+  assert.equal(plan.get("b").cost, 50);
+  assert.equal(plan.get("c").cost, 40);
+  const tight = planCuratedEmbeds(
+    [
+      { key: "a", variants: variants([100, 60]) },
+      { key: "b", variants: variants([50]) },
+    ],
+    110,
+  );
+  // a(60) + b(50) = 110 fills both; a(100) alone fills one.
+  assert.equal(tight.get("a").cost, 60);
+  assert.equal(tight.get("b").cost, 50);
+  const none = planCuratedEmbeds([{ key: "a", variants: variants([100]) }], 10);
+  assert.equal(none.get("a"), null);
+  // Same input always plans the same way.
+  assert.deepEqual(
+    [...planCuratedEmbeds([{ key: "a", variants: variants([100, 60]) }], 100).entries()],
+    [...planCuratedEmbeds([{ key: "a", variants: variants([100, 60]) }], 100).entries()],
+  );
+});
+
+test("dessert site resolves hero plus three products under the cap", () => {
+  const { html, report } = repairDocument(dessertDoc());
+  assert.equal(report.curated.used.length, 4);
+  assert.deepEqual(
+    report.curated.used.map((u) => u.slot),
+    ["hero", "product-1", "product-2", "product-3"],
+  );
+  assert.equal(report.curated.unavailable.length, 0);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS, `document is ${html.length} chars`);
+  for (const asset of CURATED_CATALOG.assets.filter((a) => a.industry === "dessert-cafe")) {
+    assert.ok(
+      html.includes(asset.variants[0].base64.slice(0, 60)),
+      `dessert ${asset.slot} photo embedded`,
+    );
+  }
+  assert.match(html, /data-liveward-credits/);
+  assert.match(html, /Croissant Coffee/);
+  assert.match(html, /Photos:/);
+  assert.match(repairSummary(report), /Curated photos: Croissant Coffee/);
+  // No external image source survives repair.
+  assert.doesNotMatch(html, /<img[^>]+src="https?:/i);
+  assert.doesNotMatch(html, /<img[^>]+src="\/[^"]/i);
+});
+
+test("florist site resolves all three photos in a small document", () => {
+  const { html, report } = repairDocument(floristDoc());
+  assert.equal(report.curated.used.length, 3);
+  assert.equal(report.curated.unavailable.length, 0);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+  assert.match(html, /data-liveward-credits/);
+});
+
+test("florist site drops the lowest-priority product when the document is large", () => {
+  const pad = "<p>" + "filler text ".repeat(1800) + "</p>";
+  const doc = floristDoc(pad);
+  assert.ok(doc.length > 20000, `fixture doc is ${doc.length} chars`);
+  const { html, report } = repairDocument(doc);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS, `document is ${html.length} chars`);
+  // Hero-800 + bouquet fits; Rotterdam (61k) does not, so it is omitted.
+  assert.ok(report.curated.used.some((u) => u.slot === "hero"));
+  assert.ok(report.curated.unavailable.some((u) => u.slot === "product-1"));
+  assert.equal(report.curated.unavailable[0].reason, "document size budget");
+  // The omitted slot leaves no img and no illustration behind.
+  assert.doesNotMatch(html, /data-slot="product-1"/);
+  assert.doesNotMatch(html, /Rotterdam/);
+  assert.match(repairSummary(report), /Photos not included: florist product-1/);
+});
+
+test("a slot with no matching industry falls back to the illustration, not a photo", () => {
+  const { html, report } = repairDocument(techDoc);
+  assert.equal(report.curated?.used?.length ?? 0, 0);
+  assert.match(html, /data:image\/svg\+xml,/);
+  assert.doesNotMatch(html, /data:image\/webp;base64,/);
+});
+
+test("dessert vocabulary no longer falls through to abstract", () => {
+  const doc =
+    '<!doctype html><html><head></head><body><img src="https://example.com/sakura.jpg" alt="Petite Sakura dessert display"></body></html>';
+  const { html } = repairDocument(doc);
+  // The fallback illustration for a dessert image is culinary, not abstract.
+  assert.doesNotMatch(html, /data:image\/svg\+xml,%3Csvg[^>]*abstract/i);
+  assert.ok(html.includes("liveward-asset") === false);
+});
+
+test("repair is idempotent: a second pass does not duplicate the footer or grow the document", () => {
+  const first = repairDocument(dessertDoc());
+  const second = repairDocument(first.html);
+  assert.equal(second.html, first.html);
+  assert.equal((second.html.match(/data-liveward-credits/g) ?? []).length, 1);
+  assert.equal(second.report.curated.used.length, 4);
+});
+
+test("content policy is unchanged: data-only images, no network", () => {
+  assert.match(CONTENT_CSP, /img-src data:;/);
+  assert.doesNotMatch(CONTENT_CSP, /img-src [^;]*https?:/);
+  const { html } = repairDocument(dessertDoc());
+  assert.doesNotMatch(html, /src="https?:\/\//i);
+  assert.doesNotMatch(html, /srcset=/i);
+});
+
+test("design brief directs photo slots and keeps illustration as the explicit alternative", () => {
+  assert.match(DESIGN_BRIEF, /data-slot="hero"/);
+  assert.match(DESIGN_BRIEF, /data-slot="product-1"/);
+  assert.match(DESIGN_BRIEF, /liveward-asset:culinary/);
+  assert.match(DESIGN_BRIEF, /never write a stock-photo URL|invented stock photos/i);
+});
+
+test("refine strip replaces curated photos with slot markers and shrinks under the refine cap", () => {
+  const { html } = repairDocument(dessertDoc());
+  assert.ok(html.length > 48000, `repaired doc is ${html.length} chars`);
+  const stripped = stripCuratedPhotos(html);
+  assert.equal(stripped.stripped.length, 4);
+  assert.ok(stripped.html.length < 48000, `stripped doc is ${stripped.html.length} chars`);
+  assert.doesNotMatch(stripped.html, /data:image\/webp;base64,/);
+  assert.match(stripped.html, /data-slot="hero"/);
+  assert.match(stripped.html, /data-slot="product-3"/);
+  // Re-resolving the stripped document restores the photos (the Worker does
+  // this after a refine).
+  const again = repairDocument(stripped.html);
+  assert.equal(again.report.curated.used.length, 4);
+  // A user upload (a non-curated data URI) is left alone.
+  const upload =
+    '<!doctype html><html><head></head><body><img src="data:image/webp;base64,AAAA" alt="mine"></body></html>';
+  assert.equal(stripCuratedPhotos(upload).stripped.length, 0);
+  assert.ok(stripCuratedPhotos(upload).html.includes("data:image/webp;base64,AAAA"));
+});
+
+test("export parity: the repaired document carries the same photos and footer the export downloads", () => {
+  const { html, report } = repairDocument(dessertDoc());
+  // The Studio export downloads exactly this HTML string.
+  assert.ok(html.includes("data:image/webp;base64,"));
+  assert.match(html, /data-liveward-credits/);
+  assert.equal(report.curated.used.length, 4);
+  // The credits footer names every photo in the document.
+  for (const used of report.curated.used) {
+    assert.ok(html.includes(used.title), `footer names ${used.title}`);
+  }
+});
+
+test("credits footer is honest about what is used and nothing else", () => {
+  const footer = curatedCreditsFooter(
+    CURATED_CATALOG.assets.filter((a) => a.industry === "dessert-cafe"),
+  );
+  assert.match(footer, /Croissant Coffee/);
+  assert.match(footer, /PICSELI/);
+  assert.match(footer, /CC0 1\.0/);
+  assert.doesNotMatch(footer, /florist|Vespa/i);
+  assert.equal(curatedCreditsFooter([]), "");
+});
