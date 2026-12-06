@@ -4,7 +4,7 @@ Owner: ChatGPT. Independent reviewer: Muse.
 
 ## Offline vertical slice
 
-The decision kernel validates a sequential checkpoint and identifies the first unfinished step. The orchestrator requests a fresh quota snapshot, obtains an atomic claim before dispatch, validates and commits the artifact, and repeats until it must pause or can assemble and validate a final draft. It does not publish. The disk-backed integration fixture simulates a daily quota reset and creates a new runner from persisted state.
+The decision kernel validates a sequential checkpoint and identifies the first unfinished step. The orchestrator requests a fresh quota snapshot, obtains an atomic claim before dispatch, validates and commits the artifact, and repeats until it must pause or can assemble and validate a final draft. It does not publish. The disk-backed integration fixture simulates a daily quota reset and creates a new runner from persisted state. It demonstrates orchestration and restart behavior only, not production claim semantics. `src/checkpoint-store.mjs` and additive migration `0006_generation_checkpoints.sql` implement the storage-side atomic claim and fenced completion contract, exercised against SQLite. D1 runtime integration remains unverified.
 
 ## Required runtime adapter contract
 
@@ -18,6 +18,6 @@ The decision kernel validates a sequential checkpoint and identifies the first u
 
 ## Release boundaries
 
-The offline fixture is not the production storage adapter and does not establish distributed concurrency safety. Before enabling the feature, implement authenticated durable storage and atomic reservations, verified quota/reset evidence, a bounded scheduler with cancellation and expiry, real component generation and validation, and Studio progress controls. Verify free-tier storage and scheduler costs before activation. Remote migrations, new resources and live inference retain their existing authorization gates.
+The offline fixture is not the production storage adapter and does not establish distributed concurrency safety. The checkpoint store implements atomic shared pilot-quota debits, ordered claims, freshness and revision checks, and token-fenced completion. Before enabling the feature, wire and validate the storage adapter in D1, implement authenticated job creation/loading, independently verified account-wide quota/reset evidence, a bounded scheduler with cancellation and expiry, real component generation and validation, final draft storage, and Studio progress controls. Verify free-tier storage and scheduler costs before activation. Remote migrations, new resources and live inference retain their existing authorization gates.
 
-The initial implementation is isolated from the serving Worker, model configuration, image pipeline and frozen benchmark. No production behavior changes, new credentials, remote migrations or inference calls are included. Rollback: revert the isolated modules, tests and this document.
+The initial implementation is isolated from the serving Worker, model configuration, image pipeline and frozen benchmark. No production behavior changes, new credentials, remote migrations or inference calls are included. Rollback: revert the isolated modules, tests, unapplied migration file and this document; do not automatically reverse a remote migration.
