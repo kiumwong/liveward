@@ -53,13 +53,15 @@ function studio() {
     // Browsers provide URL globally; the VM context does not, and app.js
     // canonicalizes reference URLs with it.
     URL,
+    // The branch's app.js renders the starter gallery at load, so the
+    // gallery thumbnails must be provided like the other imports above.
+    STARTER_PREVIEWS,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
     analyzeProjection: async () => projectionResult,
-    STARTER_PREVIEWS,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
@@ -79,6 +81,11 @@ function studio() {
         if (body.url?.includes("redirect"))
           return Response.json({
             evidence: { kind: "website", source: "https://example.com/final-page" },
+          });
+        if (body.url?.includes("partial"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url, coverage: "partial" },
+            projectionStatus: "unavailable",
           });
         if (body.url?.includes("noprojection"))
           return Response.json({
@@ -371,4 +378,17 @@ test("Studio keeps Insert illustration disabled while busy", async () => {
   assert.equal(s.get("insertArtwork").disabled, true);
   await pending;
   assert.equal(s.get("insertArtwork").disabled, false);
+});
+
+test("oversized partial reference is visibly distinct from measured and failed references", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/partial");
+  const entries = s
+    .get("referenceList")
+    .children.map((entry) => entry.textContent)
+    .join(" ");
+  assert.match(entries, /Partial source evidence/);
+  assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
+  assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
 });
