@@ -35,12 +35,21 @@ Studio preview) resolves those slots:
    and recorded with reason `duplicate slot`. A slot whose declared
    subject names a specific product the photo does not show is likewise
    removed and recorded with reason `subject mismatch` — the resolver
-   matches the slot's `data-subject` + `alt` against what the photo
-   actually depicts (keywords per asset in `curated-photos.js`), so a
-   café product-1 labelled "matcha cream puff" never renders the cookie
-   photo with that false label and reports success (#43, no false
-   product claims). A slot with no matching industry is left for the
-   existing illustration fallback, so other sites are unchanged.
+   checks `data-subject` and `alt` **independently** against the photo's
+   exact allowlisted subject phrases (in `curated-photos.js`): the full
+   phrase must match, not a single word inside a longer claim, so a café
+   product-1 labelled "matcha cream puff and cookie" or with
+   `data-subject="matcha cream puff"` and `alt="cookie"` never renders
+   the cookie photo with that false label, an invented flavor claim such
+   as "matcha cake" never renders the cake photo, and a non-Latin label
+   that cannot be parsed never passes vacuously — all are omissions, not
+   matches (#43, no false product claims; ChatGPT re-review PR #51
+   comment 7474076257). A slot with no declared subject at all matches
+   generically: the resolver then uses the asset's own title as `alt`,
+   so the photo is presented as an illustration of the slot's industry,
+   never as the business's actual product. A slot with no matching
+   industry is left for the existing illustration fallback, so other
+   sites are unchanged.
 
 Explicit illustration mode is preserved: the model can still ask for a
 `liveward-asset:*` illustration, and the Studio's "Free original

@@ -128,22 +128,64 @@ export function curatedAsset(industry, slot) {
   return CURATED_CATALOG.assets.find((a) => a.industry === industry && a.slot === slot) ?? null;
 }
 
-// What each bundled photo actually depicts, as lowercase singular
-// keywords. The resolver matches a slot's declared subject (data-subject
-// + alt) against these: a slot naming a specific product the photo does
-// not show is a subject mismatch, not a match. This is the #43 "no false
-// product claims" rule — a café product-1 labelled "matcha cream puff"
-// must not render the cookie photo with that label and report success.
-// The keywords are hand-written here (the logic file), not in the
-// generated data module, because they are matching logic, not provenance.
-export const CURATED_SUBJECT_KEYWORDS = {
-  "dessert-cafe.hero": ["croissant", "coffee"],
-  "dessert-cafe.product-1": ["cookie"],
-  "dessert-cafe.product-2": ["cake"],
-  "dessert-cafe.product-3": ["cupcake"],
-  "florist.hero": ["flower", "florist", "shop", "vespa"],
-  "florist.product-1": ["shop", "storefront", "exterior"],
-  "florist.product-2": ["bouquet", "flower"],
+// What each bundled photo actually depicts, as exact allowlisted
+// subject phrases. A slot's declared subject (data-subject, and alt
+// independently) matches only when its normalized phrase is one of
+// these — the full phrase, not a single word inside a longer claim.
+// This is the #43 "no false product claims" rule, tightened after
+// ChatGPT's re-review of 9b753ec4 (PR #51 comment 7474076257): the old
+// words.some matcher accepted "matcha cream puff and cookie" for the
+// cookie photo (the word "cookie" appears, but the subject is a matcha
+// cream puff), "matcha cake" for the cake photo (an invented flavor),
+// and a subject contradicting its own alt. A slot naming a specific
+// product the photo does not show is a subject mismatch, not a match.
+//
+// Each phrase is the canonical key for one truthful description of the
+// photo: lowercase, singularized, generic connector words dropped
+// (a/an/the/and/or/on/in/at/of/with/for/to/from/by), remaining words
+// sorted and joined with a single space. Order does not matter ("coffee
+// and croissants" is the same claim as "croissants and coffee"); what
+// matters is that EVERY content word is asset-grounded — a phrase
+// containing any word outside the allowlist is a specific-unknown claim
+// and does not match. A slot with no declared subject (both fields
+// empty) makes no specific claim and matches generically; the resolver
+// then uses the asset's own title as alt, so the photo is presented as
+// an illustration, never as the business's actual product.
+export const CURATED_SUBJECT_PHRASES = {
+  "dessert-cafe.hero": [
+    "coffee croissant",
+    "coffee counter croissant wooden",
+    "coffee",
+    "croissant",
+  ],
+  "dessert-cafe.product-1": ["cookie", "cookie homemade"],
+  "dessert-cafe.product-2": ["cake", "cake chocolate"],
+  "dessert-cafe.product-3": ["cupcake", "cupcake strawberry"],
+  "florist.hero": [
+    "flower shop",
+    "flower shop storefront",
+    "flower shop vespa",
+    "exterior flower shop",
+    "florist",
+    "flower",
+    "shop",
+    "vespa",
+  ],
+  "florist.product-1": [
+    "exterior flower shop",
+    "exterior shop",
+    "shop storefront",
+    "flower shop",
+    "shop",
+    "storefront",
+  ],
+  "florist.product-2": [
+    "bouquet",
+    "bouquet flower",
+    "bouquet pink",
+    "bouquet flower pink",
+    "flower",
+  ],
 };
 
 // Singularize one word for subject matching: strip a trailing "s" so
@@ -154,29 +196,64 @@ function singularize(word) {
   return word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
 }
 
-function subjectWords(text) {
-  if (typeof text !== "string") return [];
-  return text
+// Generic connector words dropped before phrase matching. Articles,
+// prepositions and conjunctions carry no product claim; every other word
+// (flavors, colors, materials, scene nouns) is content and must be
+// asset-grounded.
+const SUBJECT_CONNECTORS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "on",
+  "in",
+  "at",
+  "of",
+  "with",
+  "for",
+  "to",
+  "from",
+  "by",
+]);
+
+// Canonical phrase key for one declared-subject field (data-subject or
+// alt, checked independently). Returns "" when the field makes no claim
+// (empty or whitespace-only); null when the field makes a claim that
+// cannot be parsed (non-empty raw text that tokenizes to no Latin
+// words, e.g. a non-Latin label) — that is a specific-unknown claim,
+// not a pass; otherwise the sorted content words joined with spaces.
+function subjectPhraseKey(text) {
+  if (typeof text !== "string") return "";
+  if (!text.trim()) return "";
+  const words = text
     .toLowerCase()
     .split(/[^a-z0-9]+/i)
     .filter(Boolean)
-    .map(singularize);
+    .map(singularize)
+    .filter((w) => !SUBJECT_CONNECTORS.has(w));
+  if (!words.length) return null;
+  return [...words].sort().join(" ");
 }
 
-// Does a slot's declared subject describe the photo this asset holds?
-// True when any word of the subject matches any of the asset's subject
-// keywords, or when the slot declares no subject at all (an empty
-// data-subject and alt make no specific claim, so there is nothing to
-// contradict — the photo is a fair illustration of the slot's industry).
-// False when the slot names a specific product the photo does not show:
-// that is a subject mismatch, and the slot must be omitted, never filled
-// with the wrong photo under a false label.
-export function curatedSubjectMatches(subjectText, asset) {
-  const keywords = CURATED_SUBJECT_KEYWORDS[asset.id] ?? [];
-  const words = subjectWords(subjectText);
-  if (!words.length) return true;
-  const keys = new Set(keywords.map(singularize));
-  return words.some((w) => keys.has(w));
+// Does one declared-subject field describe the photo this asset holds?
+// True when the field makes no claim (empty), or when its normalized
+// phrase is exactly one of the asset's allowlisted phrases. False when
+// the field names a specific product the photo does not show, when it
+// contradicts the asset (a flavor or product word outside the
+// allowlist), or when it cannot be parsed (non-Latin/empty
+// tokenization): that is a subject mismatch, and the slot must be
+// omitted, never filled with the wrong photo under a false label.
+// The caller checks data-subject and alt INDEPENDENTLY — a field that
+// fails on its own fails the slot, even if the other field would match
+// (a subject naming one product with an alt naming another is a
+// contradiction, not a match).
+export function curatedSubjectMatches(fieldText, asset) {
+  const phrases = CURATED_SUBJECT_PHRASES[asset.id] ?? [];
+  const key = subjectPhraseKey(fieldText);
+  if (key === "") return true;
+  if (key === null) return false;
+  return phrases.includes(key);
 }
 
 export function detectCuratedIndustry(text) {
@@ -294,6 +371,18 @@ function stripAttributes(tag, names) {
   return out;
 }
 
+// Set the alt attribute on an img tag, replacing an existing alt or
+// inserting one before the closing bracket. Used only for generic
+// matches (no declared subject), where the asset's own title is the
+// truthful alt.
+function setAlt(tag, value) {
+  const replacement = ` alt="${escapeHtml(value)}"`;
+  if (/\salt\s*=/i.test(tag)) {
+    return tag.replace(/\salt\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, replacement);
+  }
+  return tag.replace(/\s*\/?>$/, (m) => replacement + m);
+}
+
 const isEmbeddedDataUri = (value) =>
   /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value);
 
@@ -391,12 +480,18 @@ export function resolveCuratedPhotos(input) {
     }
     const asset = curatedAsset(item.industry, item.slot);
     if (!asset) continue;
-    // Subject match (#43, no false product claims): a slot naming a
-    // specific product the photo does not show is omitted and reported
-    // as "subject mismatch" — never filled with the wrong photo under
-    // the model's false label. The key is NOT marked seen, so a later
-    // slot with the same key but a matching subject can still be filled.
-    if (!curatedSubjectMatches(item.subject + " " + item.alt, asset)) {
+    // Subject match (#43, no false product claims): data-subject and alt
+    // are checked INDEPENDENTLY against the asset's allowlisted phrases.
+    // A slot naming a specific product the photo does not show is
+    // omitted and reported as "subject mismatch" — never filled with the
+    // wrong photo under the model's false label. A field that fails on
+    // its own fails the slot, even if the other field would match (a
+    // subject naming one product with an alt naming another is a
+    // contradiction). A non-Latin or otherwise unparseable subject does
+    // not pass vacuously — it is a mismatch. The key is NOT marked
+    // seen, so a later slot with the same key but a matching subject can
+    // still be filled.
+    if (!curatedSubjectMatches(item.subject, asset) || !curatedSubjectMatches(item.alt, asset)) {
       unavailable.push({ industry: item.industry, slot: item.slot, reason: "subject mismatch" });
       removals.push({ index: item.index, length: item.tag.length });
       continue;
@@ -461,7 +556,17 @@ export function resolveCuratedPhotos(input) {
     // Normalize first: drop any model-emitted src/width/height/srcset so
     // the curated values are the only ones on the tag (a leftover
     // src="https://..." would win over the appended data URI).
-    const cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
+    let cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
+    // Generic match: the slot declared no subject at all, so the photo
+    // is an illustration of the slot's industry, not the business's
+    // actual product. Use the asset's own title as alt (truthful,
+    // asset-grounded) rather than leaving an empty alt or a
+    // model-invented one — the photo must never silently imply it is
+    // the business's product. A slot that declared a subject keeps its
+    // own alt, which the matcher already verified against the photo.
+    if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
+      cleaned = setAlt(cleaned, candidate.asset.title);
+    }
     const replacement = cleaned.replace(
       /\s*\/?>$/,
       photoAttributes(candidate.asset, variant) + ">",

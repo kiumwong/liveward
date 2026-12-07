@@ -389,6 +389,111 @@ test("a mismatched specific pastry is omitted and reported, never shown as a mat
   assert.ok(html.length <= MAX_DOCUMENT_CHARS);
 });
 
+test("subject match: a mixed claim naming another specific product is a mismatch", () => {
+  // ChatGPT re-review (PR #51 comment 7474076257): the old words.some
+  // matcher accepted these because the word "cookie" appears — but the
+  // declared subject is a matcha cream puff, not a cookie.
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.equal(curatedSubjectMatches("matcha cream puff and cookie", cookie), false);
+  assert.equal(curatedSubjectMatches("cookie and matcha cream puff", cookie), false);
+  // An invented flavor claim is a specific-unknown claim, not a match:
+  // the cake photo is a specific cake, not a matcha one.
+  const cake = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-2");
+  assert.equal(curatedSubjectMatches("matcha cake", cake), false);
+  assert.equal(curatedSubjectMatches("strawberry cake", cake), false);
+  // Order does not matter — the same claim in either order matches.
+  const hero = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.hero");
+  assert.equal(curatedSubjectMatches("coffee and croissants", hero), true);
+  assert.equal(curatedSubjectMatches("croissants and coffee", hero), true);
+});
+
+test("subject match: a non-Latin label does not pass vacuously", () => {
+  // ChatGPT re-review (PR #51 comment 7474076257): non-Latin labels
+  // tokenize to empty and the old matcher returned true — a vacuous
+  // pass. An unparseable subject is a specific-unknown claim: omit.
+  const cake = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-2");
+  assert.equal(curatedSubjectMatches("抹茶蛋糕", cake), false);
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.equal(curatedSubjectMatches("抹茶クリームパフ", cookie), false);
+  const bouquet = CURATED_CATALOG.assets.find((a) => a.id === "florist.product-2");
+  assert.equal(curatedSubjectMatches("花束", bouquet), false);
+  // Punctuation-only is likewise unparseable, not a pass.
+  assert.equal(curatedSubjectMatches("!!!", cookie), false);
+  // But a truly empty field still makes no claim and matches generically.
+  assert.equal(curatedSubjectMatches("", cookie), true);
+  assert.equal(curatedSubjectMatches("   ", cookie), true);
+});
+
+test("a mixed-match slot is omitted and reported, never shown as a cookie", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title><style>body{margin:0}</style></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes, cupcakes and pastries baked every morning.</p><img data-slot="hero" data-subject="croissants and coffee on a wooden counter" alt="Croissants and coffee"><img data-slot="product-1" data-subject="matcha cream puff and cookie" alt="Matcha cream puff and cookie"><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"><img data-slot="product-3" data-subject="strawberry cupcake" alt="Strawberry cupcake"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 3);
+  assert.deepEqual(
+    report.curated.used.map((u) => u.slot),
+    ["hero", "product-2", "product-3"],
+  );
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "product-1");
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(html, /Matcha cream puff/);
+  assert.doesNotMatch(html, /data-slot="product-1"/);
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.ok(!html.includes(cookie.variants[0].base64.slice(0, 60)), "cookie photo not embedded");
+  assert.match(repairSummary(report), /subject mismatch/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("a subject contradicting its own alt is omitted, never filled on the alt alone", () => {
+  // data-subject names a matcha cream puff; alt names a cookie. The two
+  // fields are checked independently — the subject fails on its own, so
+  // the slot is a mismatch even though the alt alone would match.
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title><style>body{margin:0}</style></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" data-subject="matcha cream puff" alt="cookie"><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 1);
+  assert.equal(report.curated.used[0].slot, "product-2");
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "product-1");
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(html, /data-slot="product-1"/);
+  assert.doesNotMatch(html, /Matcha cream puff/);
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.ok(!html.includes(cookie.variants[0].base64.slice(0, 60)), "cookie photo not embedded");
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("a non-Latin subject is omitted, never passed vacuously", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"><img data-slot="product-2" data-subject="抹茶蛋糕" alt="抹茶蛋糕"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 1);
+  assert.equal(report.curated.used[0].slot, "product-1");
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "product-2");
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(html, /data-slot="product-2"/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("a generic match uses the asset title as alt, never the business product", () => {
+  // No declared subject at all: the photo is an illustration of the
+  // slot's industry. The resolver sets the asset's own title as alt so
+  // the photo is never silently implied to be the business's product.
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" alt=""><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 2);
+  assert.equal(report.curated.unavailable.length, 0);
+  const productTag = html.match(/<img\b[^>]*data-slot="product-1"[^>]*>/i)[0];
+  assert.match(productTag, /alt="Homemade cookies"/);
+  assert.match(productTag, /src="data:image\/webp;base64,/);
+  // A declared subject keeps its own (matcher-verified) alt.
+  const cakeTag = html.match(/<img\b[^>]*data-slot="product-2"[^>]*>/i)[0];
+  assert.match(cakeTag, /alt="Chocolate cake"/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
 test("a mismatched slot does not block a later matching slot with the same key", () => {
   const doc =
     '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" data-subject="matcha cream puff" alt="Matcha cream puff"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"></body></html>';
