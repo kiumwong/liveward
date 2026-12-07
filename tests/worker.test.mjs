@@ -532,46 +532,64 @@ test("oversized full refinement is rejected before quota or dispatch", async () 
   assert.equal(r.status, 400);
   assert.equal((await r.json()).code, "context_limit");
 });
-test("atomic reservation on a real SQLite database respects both counters", async () => {
-  const { DatabaseSync } = await import("node:sqlite");
-  const sqlite = new DatabaseSync(":memory:");
-  try {
-    sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY,count INTEGER NOT NULL)");
-    const db = {
-      prepare(sql) {
-        return {
-          bind(day, key, neurons) {
-            return {
-              all: async () => ({
-                success: true,
-                results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
-              }),
-            };
-          },
-        };
-      },
-    };
-    const day = "2026-12-05";
-    await reserveGeneration(db, day, 9000);
-    const pair = await Promise.all([
-      reserveGeneration(db, day, 600),
-      reserveGeneration(db, day, 600),
-    ]);
-    assert.equal(pair.filter(Boolean).length, 1);
-    assert.equal(
-      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count,
-      2,
-    );
-    assert.equal(
-      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day).count,
-      9600,
-    );
-    sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
-    assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
-  } finally {
-    sqlite.close();
-  }
-});
+// node:sqlite is available without a flag from Node 22.13.0 (see package.json
+// engines). Skip locally on older runtimes with a clear reason, but never in
+// CI, where a silent skip would hide loss of this concurrency guarantee.
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = await import("node:sqlite"));
+} catch (error) {
+  if (process.env.CI) throw error;
+}
+const sqliteSkip = DatabaseSync
+  ? false
+  : "node:sqlite unavailable on Node " +
+    process.version +
+    "; use Node >=22.13.0 (see package.json engines)";
+test(
+  "atomic reservation on a real SQLite database respects both counters",
+  { skip: sqliteSkip },
+  async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    try {
+      sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY,count INTEGER NOT NULL)");
+      const db = {
+        prepare(sql) {
+          return {
+            bind(day, key, neurons) {
+              return {
+                all: async () => ({
+                  success: true,
+                  results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
+                }),
+              };
+            },
+          };
+        },
+      };
+      const day = "2026-12-05";
+      await reserveGeneration(db, day, 9000);
+      const pair = await Promise.all([
+        reserveGeneration(db, day, 600),
+        reserveGeneration(db, day, 600),
+      ]);
+      assert.equal(pair.filter(Boolean).length, 1);
+      assert.equal(
+        sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count,
+        2,
+      );
+      assert.equal(
+        sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day)
+          .count,
+        9600,
+      );
+      sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
+      assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
+    } finally {
+      sqlite.close();
+    }
+  },
+);
 
 test("unsupported configured default returns 503", async () => {
   const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
