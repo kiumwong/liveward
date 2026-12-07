@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { Miniflare } from "miniflare";
 import { repairDocument, previewDocument } from "../public/design.js";
+import { resolveAiImages } from "../public/ai-images.js";
 const fixture =
   '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:16px Arial;color:#213529;background:#f2ebde}main{padding:32px;display:grid;grid-template-columns:1fr 1fr;gap:20px}h1{font:700 64px Georgia}img{width:100%;height:auto}@media(max-width:600px){main{grid-template-columns:1fr;padding:16px}h1{font-size:36px}}</style></head><body><main><h1>Studio</h1><img src="/logo.png" alt="Brand"><img src="/food.jpg" alt="Food"><a href="/">Home</a><iframe src="/"></iframe><script>parent.document.body.dataset.compromised="true"</script><meta http-equiv="refresh" content="0;url=/unexpected"></main></body></html>';
 const workerCode = await readFile(new URL("../src/visual-reference.mjs", import.meta.url), "utf8");
@@ -53,6 +54,20 @@ const floristFixture =
   '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:16px Arial;color:#2a3a2a;background:#f0f8f0}main{padding:32px;display:grid;grid-template-columns:1fr 1fr;gap:20px}h1{font:700 56px Georgia}img{width:100%;height:auto}@media(max-width:600px){main{grid-template-columns:1fr;padding:16px}h1{font-size:34px}}</style></head><body><main><h1>Bloom and Stem florist</h1><p>Fresh bouquets and flower arrangements.</p><img data-slot="hero" data-subject="flower shop storefront" alt="Flower shop"><img data-slot="product-1" data-subject="flower shop exterior" alt="Flower shop exterior"><img data-slot="product-2" data-subject="pink bouquet" alt="Bouquet"></main></body></html>';
 const curatedDessert = previewDocument(repairDocument(dessertFixture).html);
 const curatedFlorist = previewDocument(repairDocument(floristFixture).html);
+// AI-image fixture (#43 second slice): a tech site has no licensed photo
+// for its slot, so the deferred repair pass leaves it, the mock provider
+// fills it with a tiny valid JPEG, and the final repair pass leaves the
+// embedded AI image alone. The mock returns a 1x1 JPEG; no live inference.
+const TINY_JPEG =
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==";
+const aiFixture =
+  '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:16px Arial;color:#213529;background:#f2ebde}main{padding:32px;display:grid;grid-template-columns:1fr 1fr;gap:20px}h1{font:700 56px Georgia}img{width:100%;height:auto}@media(max-width:600px){main{grid-template-columns:1fr;padding:16px}h1{font-size:34px}}</style></head><body><main><h1>Northloop software</h1><p>Developer tools.</p><img data-slot="hero" data-subject="software dashboard" alt="Dashboard"></main></body></html>';
+const aiDeferred = repairDocument(aiFixture, { deferSlotImages: true });
+const aiResolved = await resolveAiImages(aiDeferred.html, {
+  runImage: async () => ({ image: TINY_JPEG }),
+  reserveNeurons: async () => true,
+});
+const aiDoc = previewDocument(repairDocument(aiResolved.html).html);
 const testPage =
   '<!doctype html><html><body data-result="pending"><script type="module" src="/test.mjs"></script></body></html>';
 const testScript =
@@ -64,7 +79,9 @@ const testScript =
   JSON.stringify(curatedDessert) +
   "; const floristDoc=" +
   JSON.stringify(curatedFlorist) +
-  '; const measure=async(width,target,opts={})=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=target;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(opts.webp&&images.some(i=>!i.currentSrc.startsWith("data:image/webp")))throw Error("photo is not an embedded webp");if(opts.credits&&!d.querySelector("[data-liveward-credits]"))throw Error("missing photo credits");const link=d.querySelector("a");if(d.querySelector("iframe")||(link&&link.getAttribute("href")!=="#"))throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440,doc);await measure(390,doc);await measure(1440,dessertDoc,{webp:true,credits:true});await measure(390,dessertDoc,{webp:true,credits:true});await measure(1440,floristDoc,{webp:true,credits:true});await measure(390,floristDoc,{webp:true,credits:true});if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
+  "; const aiDoc=" +
+  JSON.stringify(aiDoc) +
+  '; const measure=async(width,target,opts={})=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=target;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(opts.webp&&images.some(i=>!i.currentSrc.startsWith("data:image/webp")))throw Error("photo is not an embedded webp");if(opts.credits&&!d.querySelector("[data-liveward-credits]"))throw Error("missing photo credits");if(opts.ai&&images.some(i=>!i.dataset.aiImage))throw Error("image is not labeled AI-generated");if(opts.ai&&!d.querySelector("[data-liveward-ai-images]"))throw Error("missing AI image footer");const link=d.querySelector("a");if(d.querySelector("iframe")||(link&&link.getAttribute("href")!=="#"))throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440,doc);await measure(390,doc);await measure(1440,dessertDoc,{webp:true,credits:true});await measure(390,dessertDoc,{webp:true,credits:true});await measure(1440,floristDoc,{webp:true,credits:true});await measure(390,floristDoc,{webp:true,credits:true});await measure(1440,aiDoc,{ai:true});await measure(390,aiDoc,{ai:true});if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
 const assets = await readFile(new URL("../public/reference-visual.js", import.meta.url), "utf8");
 let unexpected = 0;
 const server = http.createServer((req, res) => {
@@ -125,7 +142,7 @@ try {
   assert.match(output, /data-result="pass"/, output.slice(-2000));
   assert.equal(unexpected, 0);
   console.log(
-    "PASS: Workerd projection, Chromium desktop/mobile layout, embedded image decode, navigation repair, no unexpected local resource requests, curated dessert + florist photos render as embedded WebP with credits at desktop and mobile",
+    "PASS: Workerd projection, Chromium desktop/mobile layout, embedded image decode, navigation repair, no unexpected local resource requests, curated dessert + florist photos render as embedded WebP with credits at desktop and mobile, AI-generated image renders as embedded JPEG with its label and footer at desktop and mobile",
   );
 } finally {
   server.close();

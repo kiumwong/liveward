@@ -197,7 +197,7 @@ export function extractDocument(raw) {
     );
   return html;
 }
-export async function generateText(provider, model, messages, onOutput = () => {}) {
+export async function generateText(provider, model, messages, onOutput = () => {}, options = {}) {
   const start = Date.now();
   let result;
   try {
@@ -244,7 +244,13 @@ export async function generateText(provider, model, messages, onOutput = () => {
       ? choice.message.content
       : (choice?.message?.content ?? result?.response ?? result?.output_text);
   try {
-    const repaired = repairDocument(extractDocument(raw));
+    // deferSlotImages leaves data-slot tags unfilled for the AI-image
+    // step (issue #43 second slice); the caller runs resolveAiImages
+    // and a final repairDocument pass. Without it the behavior is
+    // unchanged: unfilled slots become illustrations here.
+    const repaired = repairDocument(extractDocument(raw), {
+      deferSlotImages: options.deferSlotImages === true,
+    });
     if (repaired.html.length > 160000)
       throw new GenerationError(
         "document_limit",
