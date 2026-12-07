@@ -74,7 +74,10 @@ test("claim requires order, owner, fresh evidence and model bound", async (t) =>
   ]) {
     assert.equal(await claimCheckpoint(adapter, r, quota, now), null);
   }
-  for (const q of [{ ...quota, validUntil: now }, { ...quota, day: "2026-12-05" }]) {
+  for (const q of [
+    { ...quota, validUntil: now },
+    { ...quota, day: "2026-12-05" },
+  ]) {
     assert.equal(await claimCheckpoint(adapter, request, q, now), null);
   }
   assert.equal(db.prepare("SELECT count(*) AS n FROM generation_quota").get().n, 0);
