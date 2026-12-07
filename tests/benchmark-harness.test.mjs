@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -154,34 +154,33 @@ test("auditDocument surfaces namespace launch failure as HarnessError, not Names
   // Regression for exact-head CI run 47690179213 (PR #70): when the
   // namespace agent cannot be launched at all, launchNamespaceAgent throws
   // NamespaceError — and auditDocument let it escape raw, so the caller saw
-  // NamespaceError where the harness contract promises HarnessError. The
-  // launchAgent seam drives the real launch failure deterministically (no
-  // environment can satisfy it either way); the boundary must normalize it
-  // to HarnessError with the launch code preserved.
+  // NamespaceError where the harness contract promises HarnessError.
+  //
+  // LW70-CI-02 (exact-head CI run 47780419099): the first version of this
+  // test picked its Chrome binary with a bare access() check, which is not
+  // the same as resolveChromeBinary (PATH lookup / launcher handling) — on
+  // the CI runner CHROME_BIN points at the google-chrome launcher script,
+  // so access() passed while the hermetic resolver (allowFallbacks: false,
+  // searchPath: workspace) could not follow the launcher to the real
+  // binary, and the test failed with chrome_not_found before the injected
+  // launchAgent was ever reached. The test therefore uses a deterministic
+  // valid executable fixture instead — the same minimal ELF header the
+  // resolver tests use (tests/benchmark-cdp.test.mjs) — so resolution
+  // succeeds through the exact code path production uses, the injected
+  // launchAgent seam is reached deterministically on every machine, and
+  // the test no longer depends on host Chrome at all (no skip). The
+  // fixture is never rendered (the seam throws first) and never executed
+  // as Chrome: recordEnvironment swallows the --version probe.
   const { NamespaceError } = await import("../scripts/benchmark/namespace.mjs");
-  const candidates = [
-    process.env.CHROME_BIN,
-    "/home/hatch/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
-    "/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
-    "google-chrome",
-  ].filter(Boolean);
-  let chromeBin = null;
-  for (const candidate of candidates) {
-    try {
-      await access(candidate);
-      chromeBin = candidate;
-      break;
-    } catch {
-      continue;
-    }
-  }
-  if (!chromeBin) {
-    t.skip("no Chrome binary available");
-    return;
-  }
   const workspace = await mkdtemp(join(tmpdir(), "liveward-bench-namespace-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
+  const install = join(workspace, "chrome-install");
+  await mkdir(install, { recursive: true });
+  const chromeBin = join(install, "chrome");
+  await writeFile(chromeBin, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+  let launchAgentReached = false;
   const launchAgent = async () => {
+    launchAgentReached = true;
     throw new NamespaceError("namespace_unavailable", "simulated: no usable namespace sandbox");
   };
   await assert.rejects(
@@ -203,6 +202,8 @@ test("auditDocument surfaces namespace launch failure as HarnessError, not Names
       return true;
     },
   );
+  // The launch seam — not Chrome resolution — produced the failure.
+  assert.equal(launchAgentReached, true);
 });
 
 test("auditDocument with a real Chrome binary either audits or fails closed", async (t) => {
