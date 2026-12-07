@@ -30,6 +30,29 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ configured: true, version: "test" }));
       return;
     }
+    // Mock AI for creation checks: no live inference, no quota consumed.
+    // A request carrying html is a refinement; otherwise it is a creation.
+    if (url.pathname === "/api/generate" && req.method === "POST") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const html = body.html
+        ? "<!doctype html><html><head><title>Refined</title></head><body>Refined site</body></html>"
+        : "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>";
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
+      return;
+    }
+    if (url.pathname === "/api/publish" && req.method === "POST") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          id: "00000000-0000-4000-8000-000000000000",
+          url: origin + "/s/test",
+        }),
+      );
+      return;
+    }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
     if (assets.has(path)) {
       const type = path.endsWith(".js")
@@ -122,6 +145,131 @@ async function open(mode, label) {
     "Studio did not render the expected label: " + label,
   );
 }
+async function setValue(selector, value) {
+  await evaluate(
+    "(()=>{const el=document.querySelector(" +
+      JSON.stringify(selector) +
+      "); el.value=" +
+      JSON.stringify(value) +
+      '; el.dispatchEvent(new Event("input",{bubbles:true})); return el.value;})()',
+  );
+}
+async function creationChecks(width) {
+  await open("gemma", "Default · Gemma 4 26B");
+  await waitFor(
+    () => evaluate("document.querySelectorAll('#gallery .starter').length === 12"),
+    "Gallery did not render 12 starter cards",
+  );
+  // Search filters the gallery.
+  await setValue("#search", "flor");
+  assert.equal(await evaluate("document.querySelectorAll('#gallery .starter').length"), 1);
+  assert.match(await evaluate("document.querySelector('#galleryCount').textContent"), /1 template/);
+  await setValue("#search", "");
+  assert.equal(await evaluate("document.querySelectorAll('#gallery .starter').length"), 12);
+  // A short brief triggers one clarifying question; it can be dismissed.
+  await setValue("#prompt", "cafe");
+  assert.equal(await evaluate("document.querySelector('#clarification').hidden"), false);
+  await evaluate("document.querySelector('#clarificationDismiss').click()");
+  assert.equal(await evaluate("document.querySelector('#clarification').hidden"), true);
+  // A starter fills an editable brief.
+  await setValue("#prompt", "");
+  await evaluate("document.querySelectorAll('#gallery .starter')[0].click()");
+  assert.match(
+    await evaluate("document.querySelector('#prompt').value"),
+    /independent café and bakery/,
+  );
+  // Replacing a non-empty brief asks first and preserves it until confirmed.
+  await evaluate("document.querySelectorAll('#gallery .starter')[6].click()");
+  assert.equal(await evaluate("document.querySelector('#galleryReplace').hidden"), false);
+  const briefBefore = await evaluate("document.querySelector('#prompt').value");
+  await evaluate("document.querySelector('#galleryReplaceCancel').click()");
+  assert.equal(await evaluate("document.querySelector('#prompt').value"), briefBefore);
+  await evaluate("document.querySelectorAll('#gallery .starter')[6].click()");
+  await evaluate("document.querySelector('#galleryReplaceConfirm').click()");
+  assert.match(await evaluate("document.querySelector('#prompt').value"), /floral studio website/);
+  // Signed-in creation through the mocked generate endpoint.
+  await setValue("#token", "test-token");
+  assert.equal(await evaluate("document.querySelector('#generate').disabled"), false);
+  await evaluate("document.querySelector('#generate').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 1'"),
+    "Draft revision 1 did not appear after generate",
+  );
+  assert.equal(await evaluate("document.querySelector('#editor').hidden"), false);
+  // Refinement produces a candidate; review is blocked until Apply/Discard.
+  await evaluate("document.querySelector('#tabRefine').click()");
+  await setValue("#refineInput", "Make the hero warmer.");
+  await evaluate("document.querySelector('#refine').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Refinement candidate did not appear",
+  );
+  assert.match(await evaluate("document.querySelector('#code').value"), /Generated site/);
+  await evaluate("document.querySelector('#reviewButton').click()");
+  assert.equal(await evaluate("document.querySelector('#reviewBlocked').hidden"), false);
+  await evaluate("document.querySelector('#candidateDiscard').click()");
+  assert.equal(await evaluate("document.querySelector('#candidatePanel').hidden"), true);
+  assert.match(await evaluate("document.querySelector('#code').value"), /Generated site/);
+  await evaluate("document.querySelector('#refine').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Second refinement candidate did not appear",
+  );
+  await evaluate("document.querySelector('#candidateApply').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 2'"),
+    "Draft revision 2 did not appear after applying the candidate",
+  );
+  assert.match(await evaluate("document.querySelector('#code').value"), /Refined site/);
+  // Publish confirmation names the exact revision.
+  await evaluate("document.querySelector('#reviewButton').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
+    "Review stage did not open",
+  );
+  assert.match(
+    await evaluate("document.querySelector('#reviewDraftLabel').textContent"),
+    /Publishing draft revision 2/,
+  );
+  await evaluate("document.querySelector('#publish').click()");
+  assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), false);
+  assert.match(
+    await evaluate("document.querySelector('#publishDialogText').textContent"),
+    /Publish draft revision 2/,
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#publishConfirm').textContent"),
+    "Publish revision 2",
+  );
+  await evaluate("document.querySelector('#publishConfirm').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#published').textContent.includes('/s/test')"),
+    "Published link did not appear",
+  );
+  assert.match(
+    await evaluate("document.querySelector('#liveState').textContent"),
+    /Live: revision 2/,
+  );
+  // Preview toggle: aria-pressed and a visible viewport label.
+  await evaluate("document.querySelector('#mobile').click()");
+  assert.equal(
+    await evaluate("document.querySelector('#mobile').getAttribute('aria-pressed')"),
+    "true",
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#viewportLabel').textContent"),
+    "Viewing mobile preview",
+  );
+  await evaluate("document.querySelector('#desktop').click()");
+  assert.equal(
+    await evaluate("document.querySelector('#viewportLabel').textContent"),
+    "Viewing desktop preview",
+  );
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
+  console.log(
+    "PASS: Creation landing, clarification, candidate gate and publish confirmation at " + width,
+  );
+}
 try {
   await waitFor(() => endpoint, "Chromium debugging endpoint did not start: " + stderr);
   const targets = await fetch(endpoint + "/json/list").then((r) => r.json());
@@ -155,6 +303,12 @@ try {
       mobile: width === 390,
     });
     await open("gemma", "Default · Gemma 4 26B");
+    // The model selector lives in the collapsible inspiration options.
+    await evaluate("document.querySelector('#optionsToggle').click()");
+    await waitFor(
+      () => evaluate("document.querySelector('#options').hidden === false"),
+      "Inspiration options did not open",
+    );
     const state = await evaluate(
       '(()=>{const s=document.querySelector("#model"); const b=s.getBoundingClientRect(); return {values:[...s.options].map(o=>o.value),value:s.value,label:s.labels[0].textContent,left:b.left,right:b.right,width:b.width,viewport:innerWidth};})()',
     );
@@ -173,6 +327,7 @@ try {
     await open("bad", "Default · Unavailable");
     assert.equal(await evaluate('document.querySelector("#model").options.length'), 5);
     await open("gemma", "Default · Gemma 4 26B");
+    await creationChecks(width);
     console.log("PASS: Studio selector, keyboard, configured default and recovery at " + width);
   }
 } finally {

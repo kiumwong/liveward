@@ -1,0 +1,412 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
+  /^import[^\n]+\n/gm,
+  "",
+);
+const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+
+function studio() {
+  const elements = new Map();
+  function element() {
+    return {
+      value: "",
+      checked: false,
+      disabled: false,
+      textContent: "",
+      hidden: false,
+      children: [],
+      listeners: {},
+      classList: { toggle() {} },
+      setAttribute() {},
+      focus() {
+        this.focused = true;
+      },
+      addEventListener(name, handler) {
+        this.listeners[name] = handler;
+      },
+      replaceChildren(...children) {
+        this.children = children;
+      },
+      append(...children) {
+        this.children.push(...children);
+      },
+      querySelectorAll() {
+        return this.children.filter((e) => e.tagName === "button");
+      },
+    };
+  }
+  for (const match of markup.matchAll(/\bid="([^"]+)"/g)) elements.set(match[1], element());
+  const get = (id) => {
+    assert.ok(elements.has(id), "Missing Studio element: " + id);
+    return elements.get(id);
+  };
+  const requests = [];
+  const context = {
+    crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
+    URL,
+    document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
+    previewDocument: (html) => html,
+    embedArtwork: (html) => html,
+    repairDocument: (html) => ({ html, report: { total: 0 } }),
+    repairSummary: () => "Checked",
+    analyzeProjection: async () => null,
+    fetch: async (url, options) => {
+      if (url === "/api/health") return Response.json({ configured: true });
+      if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      if (url === "/api/references") {
+        if (body.url?.includes("blocked"))
+          return Response.json({ error: "Website unavailable" }, { status: 422 });
+        return Response.json({ evidence: { kind: "website", source: body.url } });
+      }
+      if (url === "/api/publish")
+        return Response.json({
+          id: "00000000-0000-4000-8000-000000000000",
+          url: "https://example.liveward.test/s/abc",
+        });
+      if (body.prompt?.includes("corrupt")) return Response.json({ html: "broken", model: "mock" });
+      if (body.html)
+        return Response.json({
+          html: "<!doctype html><html><head><title>Refined</title></head><body>Refined site</body></html>",
+          model: "mock",
+        });
+      return Response.json({
+        html: "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>",
+        model: "mock",
+      });
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  get("token").value = "test-token";
+  get("model").selectedOptions = [{ textContent: "Mock" }];
+  get("model").options = [{ textContent: "Default" }];
+  vm.runInNewContext(source, context);
+  return {
+    get,
+    requests,
+    typeBrief: (value) => {
+      get("prompt").value = value;
+      get("prompt").listeners.input();
+    },
+    generate: async () => {
+      await get("generate").onclick();
+    },
+    refine: async () => {
+      await get("refine").onclick();
+    },
+  };
+}
+
+test("landing shows all 12 starter cards by default and search filters them", () => {
+  const s = studio();
+  assert.equal(s.get("gallery").children.length, 12);
+  assert.equal(s.get("galleryCount").textContent, "12 templates");
+  assert.equal(s.get("flow").hidden, true);
+  s.get("search").value = "flor";
+  s.get("search").listeners.input();
+  assert.equal(s.get("gallery").children.length, 1);
+  assert.equal(s.get("galleryCount").textContent, "1 template");
+  assert.match(s.get("gallery").children[0].innerHTML, /Florists/);
+  s.get("search").value = "FLORIST";
+  s.get("search").listeners.input();
+  assert.equal(s.get("gallery").children.length, 1);
+  s.get("search").value = "menu";
+  s.get("search").listeners.input();
+  assert.equal(s.get("gallery").children.length, 1);
+  assert.match(s.get("gallery").children[0].innerHTML, /Restaurants/);
+  s.get("search").value = "zzz-no-match";
+  s.get("search").listeners.input();
+  assert.equal(s.get("galleryCount").textContent, "0 templates");
+  assert.equal(s.get("gallery").children[0].textContent, "No matching templates.");
+  s.get("search").value = "";
+  s.get("search").listeners.input();
+  assert.equal(s.get("gallery").children.length, 12);
+});
+
+test("short brief shows one clarifying question; answering appends the business type", () => {
+  const s = studio();
+  s.typeBrief("cafe");
+  assert.equal(s.get("clarification").hidden, false);
+  assert.match(s.get("clarificationQuestion").textContent, /What kind of business is this/);
+  assert.equal(s.get("clarificationChips").children.length, 12);
+  s.get("clarificationChips").children[0].onclick();
+  assert.match(s.get("prompt").value, /Business type: Restaurants & cafés\./);
+  assert.equal(s.get("clarification").hidden, true);
+});
+
+test("dismissed clarification is not shown again for the same brief", () => {
+  const s = studio();
+  s.typeBrief("hi");
+  assert.equal(s.get("clarification").hidden, false);
+  s.get("clarificationDismiss").onclick();
+  assert.equal(s.get("clarification").hidden, true);
+  s.get("prompt").listeners.input();
+  assert.equal(s.get("clarification").hidden, true);
+});
+
+test("long brief with no detectable business type still asks one question", () => {
+  const s = studio();
+  s.typeBrief("Make me a site about my hobby collection with photos and stories from weekends");
+  assert.equal(s.get("clarification").hidden, false);
+  assert.match(s.get("clarificationQuestion").textContent, /What kind of business is this/);
+});
+
+test("adequate brief with a detectable business type asks nothing", () => {
+  const s = studio();
+  s.typeBrief(
+    "Create a premium website for Crumb & Craft, an independent café and bakery in Queens with a menu, hours and location.",
+  );
+  assert.equal(s.get("clarification").hidden, true);
+});
+
+test("clarification goal is appended to the brief", () => {
+  const s = studio();
+  s.typeBrief("cafe");
+  s.get("clarificationGoal").value = "book a table";
+  s.get("clarificationAdd").onclick();
+  assert.match(s.get("prompt").value, /The site should help visitors book a table\./);
+  assert.equal(s.get("clarification").hidden, true);
+});
+
+test("starter fills an editable brief; replacing a non-empty brief asks first", () => {
+  const s = studio();
+  s.get("title").value = "";
+  s.get("gallery").children[0].onclick();
+  assert.match(s.get("prompt").value, /Crumb & Craft, an independent café and bakery/);
+  assert.equal(s.get("title").value, "Crumb & Craft");
+  s.get("prompt").value = "My own brief about a bakery.";
+  s.get("gallery").children[6].onclick();
+  assert.equal(s.get("galleryReplace").hidden, false);
+  assert.match(
+    s.get("galleryReplaceText").textContent,
+    /Replace your current brief with the “Flowers for every occasion” starter/,
+  );
+  assert.equal(s.get("prompt").value, "My own brief about a bakery.");
+  s.get("galleryReplaceCancel").onclick();
+  assert.equal(s.get("galleryReplace").hidden, true);
+  assert.equal(s.get("prompt").value, "My own brief about a bakery.");
+  s.get("gallery").children[6].onclick();
+  s.get("galleryReplaceConfirm").onclick();
+  assert.match(s.get("prompt").value, /floral studio website for Crumb & Craft/);
+  assert.equal(s.get("title").value, "Crumb & Craft");
+  assert.equal(s.get("galleryReplace").hidden, true);
+});
+
+test("starter replacement preserves the business name and inspiration", async () => {
+  const s = studio();
+  s.get("title").value = "My Bakery";
+  s.get("referenceConsent").checked = true;
+  s.get("referenceUrl").value = "https://first.example.com";
+  await s.get("addReference").onclick();
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+  s.get("prompt").value = "Something I already wrote.";
+  s.get("gallery").children[0].onclick();
+  s.get("galleryReplaceConfirm").onclick();
+  assert.match(s.get("prompt").value, /My Bakery, an independent café and bakery/);
+  assert.equal(s.get("title").value, "My Bakery");
+  assert.equal(s.get("referenceCount").textContent, "1 of 3 websites added");
+});
+
+test("creation saves the brief and labels the four states", async () => {
+  const s = studio();
+  s.typeBrief(
+    "Create a premium website for Crumb & Craft, an independent café and bakery in Queens.",
+  );
+  assert.equal(s.get("flow").hidden, false);
+  await s.generate();
+  assert.match(s.get("status").textContent, /Website generated with mock\./);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.equal(s.get("editor").hidden, false);
+  assert.equal(s.get("savedBriefBox").hidden, false);
+  assert.match(s.get("savedBriefText").textContent, /Saved brief: Create a premium website/);
+  assert.equal(s.get("unsavedBrief").hidden, true);
+  assert.equal(s.get("liveState").textContent, "Not live");
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  assert.equal(s.get("unsavedBrief").hidden, false);
+});
+
+test("signed-out users cannot generate and get a truthful reason", async () => {
+  const s = studio();
+  s.get("token").value = "";
+  s.get("token").listeners.input();
+  s.typeBrief("A café website for Crumb & Craft with a menu and hours.");
+  assert.equal(s.get("generate").disabled, true);
+  assert.match(s.get("creationHint").textContent, /Sign in with your invite/);
+  await s.get("generate").onclick();
+  assert.match(s.get("status").textContent, /Sign in with your invite to generate/);
+  assert.equal(s.get("draftState").textContent, "Sample preview — no draft yet");
+});
+
+test("refinement produces a candidate that leaves the draft untouched until applied", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  assert.equal(s.get("candidatePanel").hidden, false);
+  assert.match(s.get("candidateDetail").textContent, /Based on draft revision 1/);
+  assert.match(s.get("preview").srcdoc, /Refined site/);
+  assert.match(s.get("code").value, /Generated site/);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.equal(s.get("candidateApply").focused, true);
+  s.get("reviewButton").onclick();
+  assert.equal(s.get("reviewBlocked").hidden, false);
+  assert.match(s.get("reviewBlocked").textContent, /unapplied refinement/);
+  assert.equal(s.get("reviewStage").hidden, true);
+  s.get("candidateDiscard").onclick();
+  assert.equal(s.get("candidatePanel").hidden, true);
+  assert.match(s.get("code").value, /Generated site/);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.equal(s.get("refine").focused, true);
+  assert.equal(s.get("refineInput").value, "Make the hero warmer.");
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  s.get("candidateApply").onclick();
+  assert.equal(s.get("candidatePanel").hidden, true);
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  assert.match(s.get("code").value, /Refined site/);
+  assert.equal(s.get("refine").focused, true);
+});
+
+test("applying a stale candidate is rejected and the draft is unchanged", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("candidateApply").onclick();
+  assert.match(s.get("candidateError").textContent, /draft changed since this candidate/);
+  assert.equal(s.get("candidatePanel").hidden, false);
+  assert.match(s.get("code").value, /Edited site/);
+});
+
+test("undo and redo traverse draft history without toggling", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  s.get("candidateApply").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("undoButton").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.match(s.get("code").value, /Generated site/);
+  s.get("redoButton").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  assert.match(s.get("code").value, /Refined site/);
+  s.get("undoButton").onclick();
+  s.get("undoButton").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+});
+
+test("publish confirmation names the exact revision and binds to it", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  assert.equal(s.get("reviewStage").hidden, false);
+  assert.match(s.get("reviewDraftLabel").textContent, /Publishing draft revision 1/);
+  assert.match(s.get("reviewCandidateNote").textContent, /names draft revision 1 only/);
+  s.get("publish").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishDialogText").textContent, /Publish draft revision 1/);
+  assert.match(s.get("publishDialogMeta").textContent, /creates a new public site/);
+  assert.equal(s.get("publishConfirm").textContent, "Publish revision 1");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, true);
+  assert.match(
+    s.get("published").children[0].textContent,
+    /https:\/\/example\.liveward\.test\/s\/abc/,
+  );
+  assert.match(s.get("liveState").textContent, /Live: revision 1, published/);
+  assert.match(s.get("reviewLiveLabel").textContent, /Live: revision 1, published/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+});
+
+test("publish confirmation is voided when the draft changes afterwards", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("publishDialog").hidden, true);
+  assert.match(s.get("reviewError").textContent, /draft changed.*confirm again/);
+  const publishes = s.requests.filter((r) => r.url === "/api/publish").length;
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, publishes);
+});
+
+test("corrupt draft shows an explicit error with recovery actions", async () => {
+  const s = studio();
+  s.get("import").files = [{ size: 10, text: async () => "broken" }];
+  await s.get("import").onchange();
+  assert.equal(s.get("corruptPanel").hidden, false);
+  assert.match(s.get("corruptMessage").textContent, /not a complete HTML document/);
+  s.get("corruptRestore").onclick();
+  assert.equal(s.get("corruptPanel").hidden, true);
+  assert.match(s.get("status").textContent, /Restored the last good draft/);
+  s.get("import").files = [{ size: 10, text: async () => "broken" }];
+  await s.get("import").onchange();
+  s.get("corruptSample").onclick();
+  assert.equal(s.get("corruptPanel").hidden, true);
+  assert.match(s.get("status").textContent, /Sample loaded/);
+});
+
+test("invalid generated HTML keeps the previous draft and reports next to Generate", async () => {
+  const s = studio();
+  s.typeBrief("corrupt this please, a café website for testing");
+  await s.generate();
+  assert.match(s.get("status").textContent, /generated website was invalid/);
+  assert.match(s.get("status").textContent, /previous draft is unchanged/);
+  assert.equal(s.get("draftState").textContent, "Sample preview — no draft yet");
+});
+
+test("reference trait is editable per entry and manual trait entry exists for failures", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  s.get("referenceUrl").value = "https://first.example.com";
+  s.get("referenceTrait").value = "warm colors";
+  await s.get("addReference").onclick();
+  const firstEntry = s.get("referenceList").children[0];
+  const traitInput = firstEntry.children[0];
+  assert.equal(traitInput.value, "warm colors");
+  traitInput.value = "warm colors and big type";
+  traitInput.listeners.input();
+  s.get("referenceUrl").value = "https://second.example.com";
+  await s.get("addReference").onclick();
+  assert.equal(s.get("referenceCount").textContent, "2 of 3 websites added");
+  const entryAfterRerender = s.get("referenceList").children[0];
+  assert.equal(entryAfterRerender.children[0].value, "warm colors and big type");
+  s.get("referenceUrl").value = "https://blocked.example.com";
+  await s.get("addReference").onclick();
+  const failedEntry = s
+    .get("referenceList")
+    .children.find((c) => c.textContent.startsWith("Could not add"));
+  assert.ok(failedEntry, "failed entry stays visible");
+  assert.equal(failedEntry.children[0].placeholder, "What to borrow instead (optional)");
+});
+
+test("preview toggle carries aria-pressed and a visible viewport label", () => {
+  const s = studio();
+  assert.equal(s.get("viewportLabel").textContent, "Viewing desktop preview");
+  s.get("mobile").onclick();
+  assert.equal(s.get("viewportLabel").textContent, "Viewing mobile preview");
+  s.get("desktop").onclick();
+  assert.equal(s.get("viewportLabel").textContent, "Viewing desktop preview");
+});
