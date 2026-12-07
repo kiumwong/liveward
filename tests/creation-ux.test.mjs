@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -20,8 +21,14 @@ function studio() {
       hidden: false,
       children: [],
       listeners: {},
+      attributes: {},
       classList: { toggle() {} },
-      setAttribute() {},
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return this.attributes[name] ?? null;
+      },
       focus() {
         this.focused = true;
       },
@@ -45,6 +52,11 @@ function studio() {
     return elements.get(id);
   };
   const requests = [];
+  // Publish mock: each publish mints a NEW public URL (like the real worker).
+  // publishFail injects a failure mode: "network" (no server answer, outcome
+  // unknown) or "server" (an error response, definitely not published).
+  let publishCount = 0;
+  const behavior = { publishFail: null };
   const context = {
     crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
     URL,
@@ -54,6 +66,7 @@ function studio() {
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
     analyzeProjection: async () => null,
+    STARTER_PREVIEWS,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
@@ -64,11 +77,17 @@ function studio() {
           return Response.json({ error: "Website unavailable" }, { status: 422 });
         return Response.json({ evidence: { kind: "website", source: body.url } });
       }
-      if (url === "/api/publish")
+      if (url === "/api/publish") {
+        if (behavior.publishFail === "network") throw new Error("Network error");
+        if (behavior.publishFail === "server")
+          return Response.json({ error: "Publish failed" }, { status: 500 });
+        publishCount += 1;
         return Response.json({
-          id: "00000000-0000-4000-8000-000000000000",
-          url: "https://example.liveward.test/s/abc",
+          id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
+          url: "https://example.liveward.test/s/pub-" + publishCount,
         });
+      }
+      if (url === "/api/unpublish") return Response.json({});
       if (body.prompt?.includes("corrupt")) return Response.json({ html: "broken", model: "mock" });
       if (body.html)
         return Response.json({
@@ -90,6 +109,9 @@ function studio() {
   return {
     get,
     requests,
+    setPublishFail: (mode) => {
+      behavior.publishFail = mode;
+    },
     typeBrief: (value) => {
       get("prompt").value = value;
       get("prompt").listeners.input();
@@ -237,9 +259,9 @@ test("signed-out users cannot generate and get a truthful reason", async () => {
   s.get("token").listeners.input();
   s.typeBrief("A café website for Crumb & Craft with a menu and hours.");
   assert.equal(s.get("generate").disabled, true);
-  assert.match(s.get("creationHint").textContent, /Sign in with your invite/);
+  assert.match(s.get("creationHint").textContent, /Enter the founder pilot token/);
   await s.get("generate").onclick();
-  assert.match(s.get("status").textContent, /Sign in with your invite to generate/);
+  assert.match(s.get("status").textContent, /Enter the founder pilot token to generate/);
   assert.equal(s.get("draftState").textContent, "Sample preview — no draft yet");
 });
 
@@ -321,14 +343,17 @@ test("publish confirmation names the exact revision and binds to it", async () =
   s.get("publish").onclick();
   assert.equal(s.get("publishDialog").hidden, false);
   assert.match(s.get("publishDialogText").textContent, /Publish draft revision 1/);
-  assert.match(s.get("publishDialogMeta").textContent, /creates a new public site/);
-  assert.equal(s.get("publishConfirm").textContent, "Publish revision 1");
+  assert.match(s.get("publishDialogText").textContent, /new public release/);
+  assert.match(s.get("publishDialogMeta").textContent, /new public URL/);
+  assert.match(s.get("publishDialogMeta").textContent, /no live release/);
+  assert.equal(s.get("publishConfirm").textContent, "Publish revision 1 as a new release");
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, true);
   assert.match(
-    s.get("published").children[0].textContent,
-    /https:\/\/example\.liveward\.test\/s\/abc/,
+    s.get("published").children[0].children[1].textContent,
+    /https:\/\/example\.liveward\.test\/s\/pub-1/,
   );
+  assert.match(s.get("published").children[0].children[0].textContent, /revision 1/);
   assert.match(s.get("liveState").textContent, /Live: revision 1, published/);
   assert.match(s.get("reviewLiveLabel").textContent, /Live: revision 1, published/);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
@@ -409,4 +434,213 @@ test("preview toggle carries aria-pressed and a visible viewport label", () => {
   assert.equal(s.get("viewportLabel").textContent, "Viewing mobile preview");
   s.get("desktop").onclick();
   assert.equal(s.get("viewportLabel").textContent, "Viewing desktop preview");
+});
+
+test("second publish creates a new release URL and the first stays visible", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  s.get("candidateApply").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.match(s.get("publishDialogText").textContent, /new public release/);
+  assert.match(
+    s.get("publishDialogMeta").textContent,
+    /does not change your existing live release/,
+  );
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("published").children.length, 2);
+  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
+  assert.match(s.get("published").children[1].children[1].textContent, /\/s\/pub-2/);
+  assert.match(s.get("liveState").textContent, /Live: revision 2/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
+});
+
+test("undo then a new edit never reuses a published revision ID", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  s.get("candidateApply").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.match(s.get("liveState").textContent, /Live: revision 2/);
+  s.get("editButton").onclick();
+  s.get("undoButton").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 3");
+  assert.match(s.get("published").children[0].children[0].textContent, /revision 2/);
+  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
+});
+
+test("typed-only brief survives a project switch and reopen", () => {
+  const s = studio();
+  s.typeBrief("A typed-only brief for a bike shop.");
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  assert.equal(s.get("prompt").value, "");
+  s.get("projectsButton").onclick();
+  assert.equal(s.get("projectsList").children.length, 1);
+  s.get("projectsList").children[0].children[2].onclick();
+  assert.equal(s.get("prompt").value, "A typed-only brief for a bike shop.");
+});
+
+test("candidate and pending refinement survive a project switch", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  assert.equal(s.get("candidatePanel").hidden, false);
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  assert.equal(s.get("candidatePanel").hidden, true);
+  s.get("projectsButton").onclick();
+  s.get("projectsList").children[0].children[2].onclick();
+  assert.equal(s.get("candidatePanel").hidden, false);
+  assert.match(s.get("candidateDetail").textContent, /Based on draft revision 1/);
+  assert.equal(s.get("refineInput").value, "Make the hero warmer.");
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  s.get("candidateApply").onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+});
+
+test("deleting the current project needs confirmation and does not resurrect it", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("projectsButton").onclick();
+  s.get("projectsList").children[0].children[3].onclick();
+  assert.equal(s.get("projectsList").children.length, 1);
+  assert.match(s.get("status").textContent, /does not unpublish anything/);
+  assert.equal(
+    s.get("projectsList").children[0].children[3].textContent,
+    "Click again to confirm delete",
+  );
+  s.get("projectsList").children[0].children[3].onclick();
+  assert.match(s.get("projectsList").children[0].textContent, /No projects yet/);
+  assert.equal(s.get("prompt").value, "");
+  assert.equal(s.get("landing").hidden, false);
+  assert.equal(s.requests.filter((r) => r.url === "/api/unpublish").length, 0);
+  s.get("projectsButton").onclick();
+  assert.match(s.get("projectsList").children[0].textContent, /No projects yet/);
+});
+
+test("typing in the code editor stages a buffer without mutating the draft", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  const edited =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").value = edited;
+  s.get("code").oninput();
+  assert.match(s.get("preview").srcdoc, /Edited site/);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.equal(s.get("discardCode").hidden, false);
+  s.get("reviewButton").onclick();
+  assert.equal(s.get("reviewStage").hidden, true);
+  assert.match(s.get("reviewBlocked").textContent, /uncommitted HTML edits/);
+  s.get("discardCode").onclick();
+  assert.match(s.get("code").value, /Generated site/);
+  assert.equal(s.get("discardCode").hidden, true);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+});
+
+test("invalid code text is preserved in the editor for recovery", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("code").value = "not a document at all";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  assert.equal(s.get("code").value, "not a document at all");
+  assert.equal(s.get("discardCode").hidden, false);
+  assert.match(s.get("status").textContent, /preserved in the editor/);
+  s.get("code").value =
+    "<!doctype html><html><head><title>Fixed</title></head><body>Fixed site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  assert.match(s.get("code").value, /Fixed site/);
+});
+
+test("starter cards are action-only with no toggle state", () => {
+  const s = studio();
+  const cards = () => s.get("gallery").children;
+  assert.equal(cards().length, 12);
+  for (const card of cards()) assert.equal(card.getAttribute("aria-pressed"), null);
+  cards()[0].onclick();
+  for (const card of cards()) assert.equal(card.getAttribute("aria-pressed"), null);
+  s.typeBrief("My own brief about a bakery.");
+  s.get("search").value = "flor";
+  s.get("search").listeners.input();
+  assert.equal(cards().length, 1);
+  assert.equal(cards()[0].getAttribute("aria-pressed"), null);
+  s.get("search").value = "";
+  s.get("search").listeners.input();
+  for (const card of cards()) assert.equal(card.getAttribute("aria-pressed"), null);
+});
+
+test("gallery uses the 12 distinct R8.2 illustrated thumbnails", () => {
+  const s = studio();
+  const cards = s.get("gallery").children;
+  assert.equal(cards.length, 12);
+  const sources = new Set();
+  for (const card of cards) {
+    const match = card.innerHTML.match(/<img src="(data:image\/webp;base64,[^"]+)"/);
+    assert.ok(match, "starter card has a WebP thumbnail");
+    sources.add(match[1]);
+    assert.match(card.innerHTML, /aria-hidden="true"/);
+  }
+  assert.equal(sources.size, 12);
+  assert.match(markup, /illustrated mini-sites are design\s+inspiration/);
+});
+
+test("unknown publish outcome keeps the confirmation and never silently retries", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  s.setPublishFail("network");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishError").textContent, /outcome unknown/);
+  assert.match(s.get("publishError").textContent, /may create a second release/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.match(s.get("liveState").textContent, /Not live/);
+  s.setPublishFail(null);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, true);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
+  assert.match(s.get("liveState").textContent, /Live: revision 1/);
+});
+
+test("known publish failure closes the dialog and leaves the live site unchanged", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  s.setPublishFail("server");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, true);
+  assert.match(s.get("publishError").textContent, /live site is unchanged/);
+  assert.match(s.get("liveState").textContent, /Not live/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
 });

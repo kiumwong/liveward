@@ -56,11 +56,11 @@
       <p id="signinState" role="status">
         Signed out — invite required to generate, refine or publish.
       </p>
-      <label for="token">Pilot access token</label>
+      <label for="token">Founder pilot token (legacy access gate)</label>
       <input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
       <p class="hint">
-        Enter your private pilot token locally. Never share it. Stored only for this tab session in
-        memory.
+        Enter the founder pilot token locally. This is the legacy founder-only gate, not customer
+        sign-in. Never share it. Stored only for this tab session in memory.
       </p>
       <p class="hint">
         Session only — sign in to save across devices. Cross-device projects arrive with #60; invite
@@ -364,6 +364,7 @@
                 spellcheck="false"
                 hidden
               ></textarea>
+              <button id="discardCode" type="button" hidden>Discard uncommitted edits</button>
             </div>
             <footer>
               Static website pilot · Embedded images and inline CSS supported · Scripts and external

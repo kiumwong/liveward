@@ -1,12 +1,16 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
+import { STARTER_PREVIEWS } from "/starter-previews.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
 const BLANK_DOC =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Untitled</title></head><body></body></html>';
-// The twelve R8.1 starter prompts (PR #66 head d629ad94). `{name}` is replaced
-// with the user's business name. Keywords drive the deterministic
+// The twelve R8.2 starter prompts (PR #66 head 6ecbac92). `{name}` is replaced
+// with the user's business name. Gallery thumbnails come from the pinned R8.2
+// artifact (public/starter-previews.js, extracted verbatim from the R8.2
+// prototype's `starterPreviews`); they are illustrated concept thumbnails,
+// not photographs of the example businesses. Keywords drive the deterministic
 // clarification heuristic — no inference is involved.
 const STARTERS = [
   {
@@ -14,8 +18,6 @@ const STARTERS = [
     example: "Crumb & Craft",
     headline: "A café worth visiting",
     note: "Warm editorial · menu & location",
-    paper: "#ead9bc",
-    ink: "#76503a",
     prompt:
       "Create a premium, welcoming website for {name}, an independent café and bakery. Use warm cream, espresso brown, soft sage accents, elegant serif headings and generous whitespace. Design a full-width hero with a strong Visit us CTA, signature drinks and pastries in a visually rich menu, our story, opening hours, location and contact. Use authentic food photography or clearly marked licensed-image placeholders; never invent reviews or awards. Make the menu easy to scan on mobile and keep key actions visible.",
     keywords: [
@@ -39,8 +41,6 @@ const STARTERS = [
     example: "Studio North",
     headline: "A portfolio that stands out",
     note: "Minimal editorial · selected work",
-    paper: "#e3e2df",
-    ink: "#373c45",
     prompt:
       "Create a sophisticated portfolio for {name}, an independent creative studio. Use an editorial grid, restrained monochrome palette, oversized typography and carefully paced whitespace. Lead with a concise positioning statement and View work CTA. Include selected case studies with project context, services, approach, an about section and inquiry form. Make the work the visual focus with original or licensed-image placeholders; do not fabricate clients, results or awards. Ensure a responsive gallery, accessible navigation and clear contact actions.",
     keywords: [
@@ -60,8 +60,6 @@ const STARTERS = [
     example: "Evergreen",
     headline: "A trusted local business",
     note: "Clean & approachable · service leads",
-    paper: "#dae6de",
-    ink: "#38634f",
     prompt:
       "Create a professional local-service website for {name}. Use a fresh green and off-white palette, friendly sans-serif typography and clear, reassuring copy. Start with a strong service proposition and Request a quote CTA. Include service cards, service areas, a simple three-step process, frequently asked questions, business hours and contact options. Reserve space for genuine testimonials without inventing them. Design for mobile visitors who need quick answers, accessible buttons and a straightforward inquiry path.",
     keywords: [
@@ -83,8 +81,6 @@ const STARTERS = [
     example: "Stillwater",
     headline: "A calm wellness destination",
     note: "Soft luxury · treatments & bookings",
-    paper: "#f1ded8",
-    ink: "#a26f65",
     prompt:
       "Create a serene, premium beauty and wellness website for {name}. Use muted rose, warm ivory, elegant serif titles, soft organic imagery and an uncluttered layout. Include a calming hero, treatments and services with editable descriptions, practitioner introduction, what to expect, hours and contact. Give the Book an appointment CTA a prominent place; use a clearly marked placeholder if booking is not configured. Avoid unsupported health claims or invented testimonials. Ensure mobile readability and accessible contrast.",
     keywords: [
@@ -106,8 +102,6 @@ const STARTERS = [
     example: "Form Studio",
     headline: "A studio that moves people",
     note: "Bold modern · classes & schedules",
-    paper: "#dce0c8",
-    ink: "#526139",
     prompt:
       "Create an energetic modern fitness studio website for {name}. Use bold typography, charcoal and bright lime accents with a clean, athletic visual style. Lead with an inviting Get started CTA and a clear value proposition. Include class types, an editable weekly schedule, trainer introductions, membership information placeholders, first-visit FAQs and contact. Use authentic workout imagery or licensed placeholders. Do not invent pricing, qualifications or results. Make class discovery and trial inquiries easy on mobile.",
     keywords: [
@@ -127,8 +121,6 @@ const STARTERS = [
     example: "Field & Found",
     headline: "A boutique with personality",
     note: "Product-led · curated collections",
-    paper: "#efdfce",
-    ink: "#9c6243",
     prompt:
       "Create a refined independent retail boutique website for {name}. Use a warm neutral palette, editorial typography and a spacious product-focused grid. Feature a seasonal hero, curated collections, product highlights with editable descriptions, brand story, store information and a contact or shop inquiry CTA. Use licensed product photography or labeled placeholders; do not invent inventory, prices or availability. Make it mobile-first, with a simple browsing experience; treat checkout as a future integration rather than a functioning feature.",
     keywords: [
@@ -148,8 +140,6 @@ const STARTERS = [
     example: "Petal House",
     headline: "Flowers for every occasion",
     note: "Botanical · arrangements & inquiries",
-    paper: "#e8d8e2",
-    ink: "#765773",
     prompt:
       "Create a beautiful floral studio website for {name}. Use a botanical palette, sophisticated serif typography, airy compositions and authentic flower imagery or licensed placeholders. Feature seasonal arrangements, occasion categories, wedding and event floral services, a behind-the-scenes story and an inquiry CTA. Include delivery or pickup information placeholders, contact and FAQs. Do not invent availability or prices. Design a responsive gallery that makes it easy to browse and request a custom arrangement.",
     keywords: ["florist", "flower", "bouquet", "floral", "wedding flowers", "arrangement"],
@@ -159,8 +149,6 @@ const STARTERS = [
     example: "Oak Advisory",
     headline: "Professional services, made clear",
     note: "Confident · expertise & consultations",
-    paper: "#dce5ee",
-    ink: "#3a5376",
     prompt:
       "Create a polished professional-services website for {name}. Use navy, ivory and restrained accent colors, crisp typography and a structured layout. Begin with a clear statement of whom we help and a Schedule a consultation CTA. Include expertise areas, process, team introductions, relevant credentials placeholders, helpful FAQs and an inquiry form. Avoid fabricated credentials, client names and outcomes. Optimize for trust, readability and accessible mobile navigation.",
     keywords: [
@@ -181,8 +169,6 @@ const STARTERS = [
     example: "Haven Homes",
     headline: "Find a place to call home",
     note: "Architectural · listings & inquiries",
-    paper: "#e9e4da",
-    ink: "#6f7065",
     prompt:
       "Create an elegant real estate website for {name}. Use architectural photography or labeled licensed placeholders, warm stone tones, a restrained editorial grid and confident typography. Include a location-oriented hero, featured-property cards with editable details, neighborhoods, buyer and seller services, agent introduction and a contact CTA. Label all sample listings as placeholders and never invent current availability or pricing. Make property browsing and inquiries intuitive on mobile.",
     keywords: [
@@ -200,8 +186,6 @@ const STARTERS = [
     example: "Harbor House",
     headline: "A memorable stay",
     note: "Immersive · rooms & local experiences",
-    paper: "#d9e7e8",
-    ink: "#376b74",
     prompt:
       "Create an inviting boutique hotel website for {name}. Use coastal blues, warm neutrals, elegant headings and immersive licensed photography or clearly labeled placeholders. Feature an atmospheric hero, room types, amenities, local experiences, location, check-in information and a Check availability CTA. Keep booking and rates as clearly labeled placeholders unless configured. Do not invent guest reviews, awards or availability. Prioritize responsive image layouts and a clear mobile inquiry journey.",
     keywords: [
@@ -221,8 +205,6 @@ const STARTERS = [
     example: "Gather Studio",
     headline: "Celebrate something special",
     note: "Romantic editorial · events & inquiries",
-    paper: "#f0ded9",
-    ink: "#a16d77",
     prompt:
       "Create a refined events and wedding planning website for {name}. Use muted blush, champagne and deep plum accents, elegant serif headings and editorial photography or licensed placeholders. Include an emotional hero, event services, an inspiration gallery, planning process, about section, FAQs and a clear consultation inquiry. Do not invent past clients or testimonial quotes. Make it effortless for mobile visitors to understand offerings and share event details.",
     keywords: ["wedding", "event", "party", "celebrat", "planner", "venue", "cater"],
@@ -232,8 +214,6 @@ const STARTERS = [
     example: "Bright Path",
     headline: "Make learning feel achievable",
     note: "Bright & accessible · programs & enrollment",
-    paper: "#dce5d1",
-    ink: "#537e5e",
     prompt:
       "Create a welcoming education and tutoring website for {name}. Use cheerful but restrained colors, friendly typography and a clean, accessible layout. Lead with a clear learning proposition and a Request information CTA. Include programs by subject or age, learning approach, educator profiles, enrollment process, FAQs and contact. Use editable placeholders for credentials, pricing and schedules; do not invent student results. Make it easy for families to navigate on mobile and understand next steps.",
     keywords: [
@@ -279,17 +259,37 @@ const SHORTFALL_MESSAGE_MAX_LENGTH = 120;
 // 3. Committed site draft revision: html + draftRevision (+ history).
 // 4. Published immutable revision: liveRevision / liveUrl / livePublishedAt.
 let savedBrief = "";
+// draftRevision is the history cursor (what the editor shows). revisionSeq is
+// the monotonic per-project counter that mints committed revision IDs; it only
+// ever increases, so undo + a new edit can never reuse a published revision
+// ID with different HTML.
 let draftRevision = 0;
+let revisionSeq = 0;
 let draftHistory = [];
 let draftFuture = [];
 let liveRevision = null;
 let liveUrl = "";
 let livePublishedAt = "";
+// Confirmed releases, oldest first. A publish always creates a NEW public
+// URL; earlier releases stay live at their own links until removed. This
+// list is the session's record of them.
+let publishedReleases = [];
 let candidate = null;
 let lastGoodHtml = html;
 let committedHtml = html;
-let selectedStarter = -1;
+// Raw uncommitted code-editor text (null = no pending edit). Typing never
+// mutates the committed document; the pending buffer is previewed only, and
+// lastGood is never marked from it.
+let pendingCode = null;
 let pendingStarter = -1;
+// Monotonic fencing counter for async mutations: a result that arrives after
+// the user switched projects (or a newer operation started) is discarded
+// instead of being committed into the wrong project.
+let operationSeq = 0;
+// Two-step destructive confirmation for project deletion (project id or null).
+let deleteArmedId = null;
+// Two-step destructive confirmation for release removal (release id or null).
+let unpublishArmedId = null;
 let clarificationFor = "";
 let clarificationDismissedFor = "";
 let lastSubmittedInstruction = "";
@@ -297,7 +297,6 @@ let pinnedPublish = null;
 let currentStage = "landing";
 let currentProjectId = null;
 let projects = [];
-let unpublishArmed = false;
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -368,12 +367,16 @@ function complete(v) {
 }
 function render(report = null) {
   try {
-    const shown = candidate ? candidate.html : html;
+    // The preview shows the pending code buffer when one exists; the
+    // committed document is untouched until the buffer is committed.
+    const shown = candidate ? candidate.html : (pendingCode ?? html);
     const repaired = repairDocument(shown);
     $("qualityReport").textContent = repairSummary(report ?? repaired.report);
     $("preview").srcdoc = previewDocument(repaired.html);
-    if ($("code").value !== html) $("code").value = html;
-    if (!candidate && complete(html)) lastGoodHtml = html;
+    if (pendingCode === null && $("code").value !== html) $("code").value = html;
+    // lastGood only ever tracks committed documents, never raw typed text.
+    if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
+    $("discardCode").hidden = pendingCode === null;
     updateLabels();
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
@@ -410,9 +413,14 @@ function setBusy(v) {
     "referenceConsent",
     "addReference",
     "clearReferences",
+    // Project navigation is disabled during a mutation: a switch mid-flight
+    // could commit the result into the wrong project.
+    "projectsButton",
+    "newProjectButton",
   ])
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   updateCreationReady();
 }
 async function api(path, body, onProgress) {
@@ -602,16 +610,13 @@ function renderGallery() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "starter";
-    button.setAttribute("aria-pressed", String(selectedStarter === i));
+    // Action-only card: no toggle state (no aria-pressed). The label names
+    // the action; the thumbnail is decorative (aria-hidden, empty alt).
     button.setAttribute("aria-label", "Use the " + s.type + " template: " + s.headline);
     button.innerHTML =
-      '<span class="starter-art" style="background:' +
-      s.paper +
-      ";color:" +
-      s.ink +
-      '" aria-hidden="true">' +
-      escapeHtml(s.example) +
-      "</span>" +
+      '<span class="starter-art" aria-hidden="true"><img src="' +
+      STARTER_PREVIEWS[i] +
+      '" alt="" loading="lazy"></span>' +
       '<span class="starter-type">' +
       escapeHtml(s.type) +
       "</span>" +
@@ -640,7 +645,6 @@ function applyStarter(i) {
   const name = businessName() || STARTERS[i].example;
   if (!businessName()) $("title").value = name;
   $("prompt").value = STARTERS[i].prompt.replace("{name}", name);
-  selectedStarter = i;
   pendingStarter = -1;
   $("galleryReplace").hidden = true;
   handleBriefInput();
@@ -706,6 +710,7 @@ function saveBrief() {
 // so the change handler passes the last committed value as the base).
 function commitDraft(newHtml, note, baseHtml = html) {
   if (newHtml === baseHtml) {
+    pendingCode = null;
     render();
     return;
   }
@@ -713,7 +718,10 @@ function commitDraft(newHtml, note, baseHtml = html) {
   draftFuture = [];
   html = newHtml;
   committedHtml = newHtml;
-  draftRevision += 1;
+  pendingCode = null;
+  // Mint a fresh monotonic revision ID: undo restores the cursor to an old
+  // revision, but a new commit never reuses that ID with different HTML.
+  draftRevision = ++revisionSeq;
   voidPublishConfirmation(
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
@@ -721,6 +729,12 @@ function commitDraft(newHtml, note, baseHtml = html) {
 }
 function undo() {
   if (busy || !draftHistory.length) return;
+  if (pendingCode !== null) {
+    status(
+      "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before undoing.",
+    );
+    return;
+  }
   draftFuture.push({ html, revision: draftRevision, note: "Undo point" });
   const prev = draftHistory.pop();
   html = prev.html;
@@ -736,6 +750,12 @@ function undo() {
 }
 function redo() {
   if (busy || !draftFuture.length) return;
+  if (pendingCode !== null) {
+    status(
+      "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before redoing.",
+    );
+    return;
+  }
   draftHistory.push({ html, revision: draftRevision, note: "Redo point" });
   const next = draftFuture.pop();
   html = next.html;
@@ -752,6 +772,12 @@ function redo() {
 // Explicit restore appends a new revision (it does not rewrite history).
 function restoreRevision(index) {
   if (busy) return;
+  if (pendingCode !== null) {
+    status(
+      "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before restoring a revision.",
+    );
+    return;
+  }
   const entry = draftHistory[index];
   if (!entry) return;
   commitDraft(entry.html, "Restored revision " + entry.revision);
@@ -831,6 +857,7 @@ function recoverLastGood() {
   }
   html = lastGoodHtml;
   committedHtml = html;
+  pendingCode = null;
   hideCorrupt();
   render();
   status("Restored the last good draft.");
@@ -838,6 +865,7 @@ function recoverLastGood() {
 function recoverSample() {
   html = embedArtwork(SAMPLE);
   committedHtml = html;
+  pendingCode = null;
   draftRevision = 0;
   draftHistory = [];
   draftFuture = [];
@@ -851,6 +879,7 @@ function recoverSample() {
 function recoverFresh() {
   html = BLANK_DOC;
   committedHtml = html;
+  pendingCode = null;
   draftRevision = 0;
   draftHistory = [];
   draftFuture = [];
@@ -870,14 +899,23 @@ async function createWebsite() {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
-  if (!signedIn()) return status("Sign in with your invite to generate.");
+  if (!signedIn()) return status("Enter the founder pilot token to generate.");
   saveBrief();
+  const opProject = currentProjectId;
+  const opId = ++operationSeq;
   setBusy(true);
   showMetrics(null);
   startActivity("Generating website");
   status("Generating…");
   try {
     const data = await api("generate", { prompt, model: $("model").value, references }, activity);
+    if (currentProjectId !== opProject || opId !== operationSeq) {
+      status(
+        "The result arrived after you switched projects, so it was not applied. Your draft is unchanged.",
+      );
+      endActivity(false, "Result arrived after a project switch; not applied.");
+      return;
+    }
     const check = validateDraft(data.html);
     if (!check.ok)
       throw new Error(
@@ -924,11 +962,13 @@ async function refineWebsite() {
     return;
   }
   if (!signedIn()) {
-    $("refineError").textContent = "Sign in with your invite to refine.";
+    $("refineError").textContent = "Enter the founder pilot token to refine.";
     return;
   }
   $("refineError").textContent = "";
   lastSubmittedInstruction = instruction;
+  const opProject = currentProjectId;
+  const opId = ++operationSeq;
   setBusy(true);
   showMetrics(null);
   startActivity("Refining website");
@@ -939,6 +979,12 @@ async function refineWebsite() {
       { prompt: instruction, model: $("model").value, references, html },
       activity,
     );
+    if (currentProjectId !== opProject || opId !== operationSeq) {
+      $("refineError").textContent =
+        "The result arrived after you switched projects, so it was not applied. Your draft and instruction are unchanged.";
+      endActivity(false, "Result arrived after a project switch; not applied.");
+      return;
+    }
     const check = validateDraft(data.html);
     if (!check.ok)
       throw new Error(
@@ -991,6 +1037,13 @@ function discardCandidate() {
 }
 // --- Review & publish (P0-1) -------------------------------------------------
 function openReview() {
+  if (pendingCode !== null) {
+    $("reviewBlocked").hidden = false;
+    $("reviewBlocked").textContent =
+      "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before reviewing.";
+    $("code").focus();
+    return;
+  }
   if (candidate) {
     $("reviewBlocked").hidden = false;
     $("reviewBlocked").textContent =
@@ -1011,7 +1064,17 @@ function populateReview() {
   $("reviewLiveLabel").textContent =
     liveRevision === null
       ? "Not live."
-      : "Live: revision " + liveRevision + ", published " + livePublishedAt + ", " + liveUrl;
+      : "Live: revision " +
+        liveRevision +
+        ", published " +
+        livePublishedAt +
+        ", " +
+        liveUrl +
+        (publishedReleases.length > 1
+          ? " (" +
+            (publishedReleases.length - 1) +
+            " earlier release(s) also live at their own links — see below.)"
+          : "");
   const note = $("reviewCandidateNote");
   note.hidden = false;
   note.textContent =
@@ -1023,6 +1086,11 @@ function populateReview() {
     : "No saved brief yet.";
 }
 function openPublishDialog() {
+  if (pendingCode !== null) {
+    $("reviewError").textContent =
+      "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before publishing.";
+    return;
+  }
   if (candidate) {
     $("reviewError").textContent =
       "You have an unapplied refinement. Apply it or discard it before publishing.";
@@ -1037,21 +1105,31 @@ function openPublishDialog() {
     return;
   }
   if (!signedIn()) {
-    $("reviewError").textContent = "Sign in with your invite to publish.";
+    $("reviewError").textContent = "Enter the founder pilot token to publish.";
     return;
   }
-  pinnedPublish = { revision: draftRevision, html };
+  // The confirmation pins the exact project, revision, content and title.
+  pinnedPublish = {
+    projectId: currentProjectId,
+    revision: draftRevision,
+    html,
+    title: businessName() || "Untitled website",
+  };
   $("publishDialogText").textContent =
     "Publish draft revision " +
     draftRevision +
     " (" +
-    (businessName() || "Untitled website") +
-    ") to a public URL. Anyone with the link can view it.";
+    pinnedPublish.title +
+    ") as a new public release. Anyone with the link can view it.";
   $("publishDialogMeta").textContent =
-    liveRevision === null
-      ? "This creates a new public site."
-      : "This updates your live site (currently revision " + liveRevision + ").";
-  $("publishConfirm").textContent = "Publish revision " + draftRevision;
+    publishedReleases.length === 0
+      ? "This creates a new public URL. There is no live release for this project yet."
+      : "This creates a new public URL — it does not change your existing live release (revision " +
+        liveRevision +
+        ", " +
+        liveUrl +
+        "). That link stays live until you remove it.";
+  $("publishConfirm").textContent = "Publish revision " + draftRevision + " as a new release";
   $("publishError").textContent = "";
   $("publishDialog").hidden = false;
   $("publishConfirm").focus();
@@ -1068,7 +1146,11 @@ function voidPublishConfirmation(reason) {
 }
 async function confirmPublish() {
   if (busy || !pinnedPublish) return;
-  if (pinnedPublish.revision !== draftRevision || pinnedPublish.html !== html) {
+  if (
+    pinnedPublish.projectId !== currentProjectId ||
+    pinnedPublish.revision !== draftRevision ||
+    pinnedPublish.html !== html
+  ) {
     pinnedPublish = null;
     $("publishDialog").hidden = true;
     $("reviewError").textContent =
@@ -1076,66 +1158,111 @@ async function confirmPublish() {
     return;
   }
   const pinned = pinnedPublish;
+  const opProject = currentProjectId;
+  const opId = ++operationSeq;
   setBusy(true);
   startActivity("Publishing website");
   status("Publishing…");
   try {
-    const result = await api("publish", { html: pinned.html, title: $("title").value }, activity);
+    const result = await api("publish", { html: pinned.html, title: pinned.title }, activity);
+    // Fence: a result that arrives after a project switch is not applied here.
+    if (currentProjectId !== opProject || opId !== operationSeq) {
+      status(
+        "The publish result arrived after you switched projects, so it was not applied here. The release status is unknown — check the published releases before retrying.",
+      );
+      endActivity(false, "Result arrived after a project switch; not applied.");
+      return;
+    }
     if (result.quality?.total) $("qualityReport").textContent = repairSummary(result.quality);
+    // A publish always creates a NEW public URL. Earlier releases stay live
+    // at their own links; the new release is appended, never overwriting.
+    const release = {
+      id: result.id,
+      revision: pinned.revision,
+      url: result.url,
+      title: pinned.title,
+      publishedAt: new Date().toLocaleString(),
+    };
+    publishedReleases = [...publishedReleases, release];
     liveRevision = pinned.revision;
     liveUrl = result.url;
-    livePublishedAt = new Date().toLocaleString();
+    livePublishedAt = release.publishedAt;
     pinnedPublish = null;
     $("publishDialog").hidden = true;
-    unpublishArmed = false;
-    renderPublished(result);
+    unpublishArmedId = null;
+    renderPublished();
     render();
     populateReview();
-    status("Published. Open the link to verify.");
+    status("Published as a new release. Open the link to verify.");
     endActivity(true, "Public link available. Open it to verify.");
   } catch (e) {
-    $("publishError").textContent = e.message + " The live site is unchanged.";
-    endActivity(
-      false,
-      e.message + " Check the release before retrying if the connection was interrupted.",
-    );
+    if (e.details) {
+      // The server answered with an error: the publish definitely did not happen.
+      pinnedPublish = null;
+      $("publishDialog").hidden = true;
+      $("publishError").textContent = e.message + " The live site is unchanged.";
+      endActivity(false, e.message + " The live site is unchanged.");
+    } else {
+      // No server answer (network/stream failure): the outcome is unknown.
+      // Keep the confirmation pinned and the dialog open — never silently
+      // retry, and never claim the live site is unchanged.
+      $("publishError").textContent =
+        "Publish outcome unknown — the release may or may not have been created. " +
+        "Check the published releases below before retrying; retrying may create a second release. " +
+        e.message;
+      endActivity(false, "Publish outcome unknown. Check the published releases before retrying.");
+    }
   } finally {
     setBusy(false);
   }
 }
-function renderPublished(result) {
-  const a = document.createElement("a");
-  a.href = result.url;
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  a.textContent = result.url;
-  const remove = document.createElement("button");
-  remove.textContent = "Unpublish this release";
-  remove.onclick = async () => {
-    if (!unpublishArmed) {
-      unpublishArmed = true;
-      remove.textContent = "Click again to confirm removal";
-      return;
-    }
-    remove.disabled = true;
-    try {
-      await api("unpublish", { id: result.id });
-      $("published").replaceChildren();
-      liveRevision = null;
-      liveUrl = "";
-      livePublishedAt = "";
-      unpublishArmed = false;
-      render();
-      populateReview();
-      status("Release unpublished.");
-    } catch (e) {
-      status(e.message);
-      remove.disabled = false;
-      unpublishArmed = false;
-      remove.textContent = "Unpublish this release";
-    }
-  };
-  $("published").replaceChildren(a, remove);
+function renderPublished() {
+  const container = $("published");
+  container.replaceChildren();
+  for (const release of publishedReleases) {
+    const row = document.createElement("div");
+    row.className = "release";
+    const label = document.createElement("p");
+    label.textContent =
+      "Release — revision " + release.revision + ", published " + release.publishedAt;
+    const a = document.createElement("a");
+    a.href = release.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = release.url;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent =
+      unpublishArmedId === release.id ? "Click again to confirm removal" : "Unpublish this release";
+    remove.onclick = async () => {
+      if (unpublishArmedId !== release.id) {
+        unpublishArmedId = release.id;
+        renderPublished();
+        return;
+      }
+      unpublishArmedId = null;
+      remove.disabled = true;
+      try {
+        await api("unpublish", { id: release.id });
+        publishedReleases = publishedReleases.filter((r) => r.id !== release.id);
+        if (liveUrl === release.url) {
+          const latest = publishedReleases[publishedReleases.length - 1];
+          liveRevision = latest ? latest.revision : null;
+          liveUrl = latest ? latest.url : "";
+          livePublishedAt = latest ? latest.publishedAt : "";
+        }
+        renderPublished();
+        render();
+        populateReview();
+        status("Release unpublished. Other releases are unaffected.");
+      } catch (e) {
+        status(e.message + " The release is still live.");
+        renderPublished();
+      }
+    };
+    row.append(label, a, remove);
+    container.append(row);
+  }
 }
 // --- References --------------------------------------------------------------
 // How many inspiration websites the user tried to add versus how many were
@@ -1306,7 +1433,7 @@ function updateCreationReady() {
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
     : !auth
-      ? "Sign in with your invite to generate, refine or publish."
+      ? "Enter the founder pilot token to generate, refine or publish."
       : !references.length
         ? "Ready to generate. Add inspiration to influence the design and outcome."
         : "Ready to generate with your selected website inspiration.";
@@ -1320,20 +1447,22 @@ function updateCreationReady() {
 }
 function updateAuthState() {
   $("signinState").textContent = signedIn()
-    ? "Signed in with your pilot token — generation, refinement and publishing are enabled."
-    : "Signed out — invite required to generate, refine or publish.";
+    ? "Signed in with the founder pilot token — generation, refinement and publishing are enabled."
+    : "Signed out — founder pilot token required to generate, refine or publish.";
   updateCreationReady();
 }
 // --- Images, import, export, sample ------------------------------------------
 function insertImage(src, alt) {
-  if (!complete(html)) throw Error("Complete the HTML document first.");
+  // Insert into the pending code buffer when one exists, so typing is not lost.
+  const base = pendingCode ?? html;
+  if (!complete(base)) throw Error("Complete the HTML document first.");
   const escaped = alt
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
-  if (!/<\/body\s*>/i.test(html)) throw Error("Add a closing body tag first.");
-  const next = html.replace(
+  if (!/<\/body\s*>/i.test(base)) throw Error("Add a closing body tag first.");
+  const next = base.replace(
     /<\/body\s*>/i,
     '<figure style="max-width:1120px;margin:48px auto;padding:0 24px"><img alt="' +
       escaped +
@@ -1371,18 +1500,40 @@ function snapshotProject() {
     name: businessName() || "Untitled website",
     brief: savedBrief,
     businessName: businessName(),
+    // Pending (unsaved) working inputs — switching projects must not discard
+    // them. A typed-only brief has no saved brief yet, so the pending prompt
+    // is what preserves it.
+    pendingPrompt: $("prompt").value,
+    pendingRefine: $("refineInput").value,
+    lastSubmittedInstruction,
+    candidate: candidate ? JSON.parse(JSON.stringify(candidate)) : null,
+    pendingCode,
+    failedReferences: JSON.parse(JSON.stringify(failedReferences)),
     references: JSON.parse(JSON.stringify(references)),
     html,
     revision: draftRevision,
+    revisionSeq,
     history: JSON.parse(JSON.stringify(draftHistory)),
     future: JSON.parse(JSON.stringify(draftFuture)),
     liveRevision,
     liveUrl,
     livePublishedAt,
+    publishedReleases: JSON.parse(JSON.stringify(publishedReleases)),
   };
 }
 function saveCurrentProject() {
-  if (!currentProjectId && draftRevision === 0 && !savedBrief) return;
+  // Save whenever there is anything to keep — including a typed-only brief
+  // (no saved brief, no draft, no project id yet).
+  if (
+    !currentProjectId &&
+    draftRevision === 0 &&
+    !savedBrief &&
+    !$("prompt").value.trim() &&
+    !$("refineInput").value.trim() &&
+    !candidate &&
+    pendingCode === null
+  )
+    return;
   const snapshot = snapshotProject();
   currentProjectId = snapshot.id;
   const index = projects.findIndex((p) => p.id === snapshot.id);
@@ -1390,56 +1541,90 @@ function saveCurrentProject() {
   else projects.push(snapshot);
 }
 function loadProject(project) {
+  if (busy) {
+    status("Wait for the current operation to finish before switching projects.");
+    return;
+  }
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
   references = JSON.parse(JSON.stringify(project.references));
-  failedReferences = [];
+  failedReferences = JSON.parse(JSON.stringify(project.failedReferences ?? []));
   html = project.html;
   committedHtml = html;
   draftRevision = project.revision;
+  revisionSeq = project.revisionSeq ?? project.revision;
   draftHistory = JSON.parse(JSON.stringify(project.history));
   draftFuture = JSON.parse(JSON.stringify(project.future));
   liveRevision = project.liveRevision;
   liveUrl = project.liveUrl;
   livePublishedAt = project.livePublishedAt;
-  candidate = null;
-  hideCandidate();
+  publishedReleases = JSON.parse(JSON.stringify(project.publishedReleases ?? []));
+  candidate = project.candidate ? JSON.parse(JSON.stringify(project.candidate)) : null;
+  pendingCode = project.pendingCode ?? null;
   lastGoodHtml = html;
-  $("prompt").value = savedBrief;
+  $("prompt").value = project.pendingPrompt ?? savedBrief;
   $("title").value = project.businessName;
-  $("published").replaceChildren();
+  $("refineInput").value = project.pendingRefine ?? "";
+  lastSubmittedInstruction = project.lastSubmittedInstruction ?? "";
+  $("code").value = pendingCode ?? html;
+  if (candidate) {
+    $("candidateDetail").textContent =
+      "Based on draft revision " +
+      candidate.baseRevision +
+      ". The draft is unchanged until you apply it.";
+    $("candidatePanel").hidden = false;
+    $("candidateError").textContent = "";
+  } else {
+    hideCandidate();
+  }
+  unpublishArmedId = null;
+  renderPublished();
   renderReferences();
   render();
   showStage(draftRevision > 0 ? "editor" : "landing");
   status("Opened " + project.name + ".");
 }
-function newProject() {
-  saveCurrentProject();
+// Blank workspace WITHOUT saving. newProject saves first; deleting the
+// current project uses this directly so the deleted project is not saved back.
+function resetWorkspace() {
   currentProjectId = null;
   savedBrief = "";
   references = [];
   failedReferences = [];
   html = embedArtwork(SAMPLE);
   committedHtml = html;
+  pendingCode = null;
   draftRevision = 0;
+  revisionSeq = 0;
   draftHistory = [];
   draftFuture = [];
   liveRevision = null;
   liveUrl = "";
   livePublishedAt = "";
+  publishedReleases = [];
   candidate = null;
   hideCandidate();
   lastGoodHtml = html;
-  selectedStarter = -1;
   $("prompt").value = "";
   $("title").value = "";
   $("refineInput").value = "";
   lastSubmittedInstruction = "";
-  $("published").replaceChildren();
+  unpublishArmedId = null;
+  renderPublished();
   renderReferences();
   render();
   showStage("landing");
+}
+function newProject() {
+  if (busy) {
+    status("Wait for the current operation to finish before starting a new website.");
+    return;
+  }
+  // The current project — including any pending brief, refinement, candidate
+  // or uncommitted code — is saved first, so nothing is lost.
+  saveCurrentProject();
+  resetWorkspace();
   status("Started a new website. Your previous project is kept in this session's list.");
 }
 function renderProjects() {
@@ -1468,11 +1653,42 @@ function renderProjects() {
     open.onclick = () => loadProject(project);
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.textContent = "Delete";
+    // Two-step destructive confirmation. Deleting removes the project from
+    // this session only — it never unpublishes anything. Published releases
+    // stay live at their URLs, so the confirm names them.
+    remove.textContent = deleteArmedId === project.id ? "Click again to confirm delete" : "Delete";
     remove.onclick = () => {
+      if (busy) {
+        status("Wait for the current operation to finish before deleting a project.");
+        return;
+      }
+      if (deleteArmedId !== project.id) {
+        deleteArmedId = project.id;
+        const live = (project.publishedReleases ?? []).length;
+        status(
+          "Delete '" +
+            project.name +
+            "'? This removes the project from this session only — it does not unpublish anything." +
+            (live
+              ? " " +
+                live +
+                " release(s) stay live at their URLs; save their links first, because this session's record of them will be removed."
+              : ""),
+        );
+        renderProjects();
+        return;
+      }
+      deleteArmedId = null;
+      const wasCurrent = currentProjectId === project.id;
       projects = projects.filter((p) => p.id !== project.id);
-      if (currentProjectId === project.id) newProject();
+      if (wasCurrent) {
+        // Reset WITHOUT saving: saveCurrentProject would resurrect the
+        // project we just deleted.
+        currentProjectId = null;
+        resetWorkspace();
+      }
       renderProjects();
+      status("Project deleted from this session. Published releases stay live at their URLs.");
     };
     card.append(heading, meta, open, remove);
     list.append(card);
@@ -1499,6 +1715,10 @@ $("corruptSample").onclick = () => recoverSample();
 $("corruptFresh").onclick = () => recoverFresh();
 $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
+  if (busy) {
+    status("Wait for the current operation to finish before switching projects.");
+    return;
+  }
   saveCurrentProject();
   renderProjects();
   showStage("projects");
@@ -1567,6 +1787,7 @@ $("desktop").onclick = () => mobile(false);
 $("sample").onclick = () => {
   html = embedArtwork(SAMPLE);
   committedHtml = html;
+  pendingCode = null;
   draftRevision = 0;
   draftHistory = [];
   draftFuture = [];
@@ -1576,21 +1797,38 @@ $("sample").onclick = () => {
   render();
   status("Sample loaded.");
 };
+// Typing in the code editor stages a pending buffer: the preview follows the
+// buffer, but the committed document (and lastGood) are untouched until the
+// buffer is committed (change) or discarded. Review/Publish are blocked while
+// a buffer is pending.
 $("code").oninput = () => {
-  html = $("code").value;
+  pendingCode = $("code").value;
   render();
 };
 $("code").addEventListener("change", () => {
-  const next = $("code").value;
-  if (next === committedHtml) return;
+  const next = pendingCode ?? $("code").value;
+  pendingCode = null;
+  if (next === committedHtml) {
+    render();
+    return;
+  }
   if (complete(next)) commitDraft(next, "Edited HTML", committedHtml);
   else {
-    $("code").value = committedHtml;
-    html = committedHtml;
+    // Preserve the invalid text in the editor for recovery: the draft is
+    // unchanged, but the text stays visible and editable.
+    pendingCode = next;
     render();
-    status("The HTML is not a complete document, so the draft is unchanged.");
+    status(
+      "The HTML is not a complete document, so the draft is unchanged. Your text is preserved in the editor — fix it, or discard the uncommitted edits.",
+    );
   }
 });
+$("discardCode").onclick = () => {
+  pendingCode = null;
+  $("code").value = html;
+  render();
+  status("Uncommitted edits discarded. The draft is unchanged.");
+};
 $("import").onchange = async () => {
   const file = $("import").files[0];
   if (!file) return;

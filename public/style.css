@@ -434,14 +434,33 @@ footer {
   margin-top: auto;
   padding-bottom: 4px;
 }
-.starter[aria-pressed="true"] {
-  border: 1px solid var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+.starter-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 8px;
 }
 .template-note {
   font-size: 12px;
   margin-top: 10px;
   color: var(--muted);
+}
+.release {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.release p {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.release a {
+  word-break: break-all;
+}
+.release button {
+  margin-top: 8px;
 }
 .replace-bar {
   background: var(--panel-muted);

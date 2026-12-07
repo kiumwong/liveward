@@ -124,7 +124,14 @@ try {
 // dialog / clarification start hidden. Interactive checks live in
 // scripts/browser-model-selector.mjs.
 const studioAssets = new Map();
-for (const name of ["index.html", "style.css", "app.js", "design.js", "reference-visual.js"]) {
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "reference-visual.js",
+  "starter-previews.js",
+]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
 let studioUnexpected = 0;
@@ -199,6 +206,9 @@ try {
   assert.match(output, /liveward\./);
   assert.equal((output.match(/class="starter"/g) ?? []).length, 12);
   assert.match(output, /12 templates/);
+  // R8.2 gallery: 12 distinct illustrated thumbnails, action-only cards.
+  assert.equal((output.match(/data:image\/webp;base64,/g) ?? []).length, 12);
+  assert.doesNotMatch(output, /class="starter"[^>]*aria-pressed/);
   assert.match(output, /id="search"/);
   assert.match(output, /id="token"/);
   assert.match(output, /id="flow"[^>]*hidden/);

@@ -11,9 +11,20 @@ import worker from "../src/worker.mjs";
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
 const qwen = "@cf/qwen/qwen2.5-coder-32b-instruct";
 const assets = new Map();
-for (const name of ["index.html", "style.css", "app.js", "design.js", "reference-visual.js"]) {
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "reference-visual.js",
+  "starter-previews.js",
+]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
+// Publish mock: each publish mints a NEW public URL (like the real worker),
+// so a second publish is a second release, not an update of the first.
+let publishCount = 0;
+let refineCount = 0;
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -32,25 +43,42 @@ const server = http.createServer(async (req, res) => {
     }
     // Mock AI for creation checks: no live inference, no quota consumed.
     // A request carrying html is a refinement; otherwise it is a creation.
+    // A prompt containing "[slow]" simulates a delayed response, so the
+    // busy guards and result fencing can be exercised.
     if (url.pathname === "/api/generate" && req.method === "POST") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (JSON.stringify(body).includes("[slow]")) await delay(700);
+      // Each refinement returns distinct HTML: a real model never returns
+      // byte-identical output for a different instruction, and the app only
+      // mints a new revision when the HTML actually changes.
+      refineCount += 1;
       const html = body.html
-        ? "<!doctype html><html><head><title>Refined</title></head><body>Refined site</body></html>"
+        ? `<!doctype html><html><head><title>Refined ${refineCount}</title></head><body>Refined site ${refineCount}</body></html>`
         : "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>";
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
       return;
     }
     if (url.pathname === "/api/publish" && req.method === "POST") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (JSON.stringify(body).includes("[slow]")) await delay(700);
+      publishCount += 1;
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
-          id: "00000000-0000-4000-8000-000000000000",
-          url: origin + "/s/test",
+          id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
+          url: origin + "/s/test-" + publishCount,
         }),
       );
+      return;
+    }
+    if (url.pathname === "/api/unpublish" && req.method === "POST") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({}));
       return;
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -239,7 +267,7 @@ async function creationChecks(width) {
   );
   assert.equal(
     await evaluate("document.querySelector('#publishConfirm').textContent"),
-    "Publish revision 2",
+    "Publish revision 2 as a new release",
   );
   await evaluate("document.querySelector('#publishConfirm').click()");
   await waitFor(
@@ -268,6 +296,210 @@ async function creationChecks(width) {
   assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   console.log(
     "PASS: Creation landing, clarification, candidate gate and publish confirmation at " + width,
+  );
+}
+async function projectChecks(width) {
+  // Runs after creationChecks in the same page: draft rev 2, one release
+  // (/s/test-1). Covers the LW59 review findings in a real browser.
+  const publishedText = () => evaluate("document.querySelector('#published').textContent");
+  const draftState = () => evaluate("document.querySelector('#draftState').textContent");
+  // Release URLs are sequential server-side (/s/test-N) and the server is
+  // shared across widths, so read the actual URLs off the page instead of
+  // hardcoding them.
+  const releaseUrls = async () => {
+    const text = await publishedText();
+    return [...text.matchAll(/\/s\/test-\d+/g)].map((m) => m[0]);
+  };
+
+  // 1. A second publish mints a NEW public URL; the first stays visible.
+  const firstUrl = (await releaseUrls())[0];
+  assert.ok(firstUrl, "First release link did not appear after creation checks");
+  await evaluate("document.querySelector('#tabRefine').click()");
+  await setValue("#refineInput", "Make the hero warmer still.");
+  await evaluate("document.querySelector('#refine').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Refinement candidate did not appear for the second publish",
+  );
+  await evaluate("document.querySelector('#candidateApply').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 3'"),
+    "Draft revision 3 did not appear",
+  );
+  await evaluate("document.querySelector('#reviewButton').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
+    "Review stage did not open for the second publish",
+  );
+  assert.match(
+    await evaluate("document.querySelector('#publishDialogMeta').textContent"),
+    /new public URL/,
+  );
+  await evaluate("document.querySelector('#publish').click()");
+  assert.match(
+    await evaluate("document.querySelector('#publishDialogMeta').textContent"),
+    /does not change your existing live release/,
+  );
+  await evaluate("document.querySelector('#publishConfirm').click()");
+  await waitFor(
+    async () => (await releaseUrls()).length === 2,
+    "Second release link did not appear",
+  );
+  const secondUrls = await releaseUrls();
+  assert.equal(secondUrls.length, 2);
+  assert.equal(secondUrls[0], firstUrl);
+  assert.notEqual(secondUrls[1], firstUrl);
+  assert.match(await draftState(), /Draft revision 3/);
+  assert.match(
+    await evaluate("document.querySelector('#liveState').textContent"),
+    /Live: revision 3/,
+  );
+
+  // 2. Monotonic revision IDs: publish rev 3, undo to rev 2, new edit mints
+  // rev 4 — the published rev 3 is never reused with different HTML.
+  await evaluate("document.querySelector('#editButton').click()");
+  await evaluate("document.querySelector('#undoButton').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 2'"),
+    "Undo to revision 2 did not happen",
+  );
+  await evaluate("document.querySelector('#showCode').click()");
+  await evaluate(
+    `(()=>{const el=document.querySelector("#code"); el.value='<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>'; el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true})); return true;})()`,
+  );
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 4'"),
+    "New edit after undo did not mint revision 4",
+  );
+  assert.match(await publishedText(), /revision 3/);
+  await evaluate("document.querySelector('#showPreview').click()");
+
+  // 3. A typed-only brief survives a project switch and reopen.
+  await evaluate("document.querySelector('#projectsButton').click()");
+  await evaluate("document.querySelector('#newProjectButton').click()");
+  await setValue("#prompt", "A typed-only brief for a bike shop.");
+  await evaluate("document.querySelector('#projectsButton').click()");
+  assert.equal(await evaluate("document.querySelectorAll('#projectsList .card').length"), 2);
+  await evaluate("document.querySelectorAll('#projectsList .card button')[0].click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 4'"),
+    "Main project did not reopen with revision 4",
+  );
+  await evaluate("document.querySelector('#projectsButton').click()");
+  await evaluate("document.querySelectorAll('#projectsList .card button')[2].click()");
+  assert.equal(
+    await evaluate("document.querySelector('#prompt').value"),
+    "A typed-only brief for a bike shop.",
+  );
+
+  // 4. A candidate and pending refinement text survive a switch.
+  await evaluate("document.querySelector('#projectsButton').click()");
+  await evaluate("document.querySelectorAll('#projectsList .card button')[0].click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#draftState').textContent === 'Draft revision 4'"),
+    "Main project did not reopen for the candidate check",
+  );
+  await evaluate("document.querySelector('#tabRefine').click()");
+  await setValue("#refineInput", "Make the hero warmer.");
+  await evaluate("document.querySelector('#refine').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Candidate did not appear before the switch",
+  );
+  await evaluate("document.querySelector('#projectsButton').click()");
+  await evaluate("document.querySelectorAll('#projectsList .card button')[2].click()");
+  assert.equal(
+    await evaluate("document.querySelector('#prompt').value"),
+    "A typed-only brief for a bike shop.",
+  );
+  await evaluate("document.querySelector('#projectsButton').click()");
+  await evaluate("document.querySelectorAll('#projectsList .card button')[0].click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Candidate did not survive the project switch",
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#draftState').textContent"),
+    "Draft revision 4",
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#refineInput').value"),
+    "Make the hero warmer.",
+  );
+  await evaluate("document.querySelector('#candidateDiscard').click()");
+  assert.equal(await evaluate("document.querySelector('#candidatePanel').hidden"), true);
+
+  // 5. Delayed refinement: project controls are disabled while busy, a
+  // navigation click is a no-op, and the result lands in the right project.
+  await setValue("#refineInput", "Make it warmer. [slow]");
+  await evaluate("document.querySelector('#refine').click()");
+  assert.equal(await evaluate("document.querySelector('#projectsButton').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('#newProjectButton').disabled"), true);
+  await evaluate("document.querySelector('#newProjectButton').click()");
+  assert.equal(await evaluate("document.querySelector('#projectsView').hidden"), true);
+  assert.equal(
+    await evaluate("document.querySelector('#draftState').textContent"),
+    "Draft revision 4",
+  );
+  await waitFor(
+    () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
+    "Delayed refinement candidate did not appear",
+  );
+  assert.equal(
+    await evaluate("document.querySelector('#draftState').textContent"),
+    "Draft revision 4",
+  );
+  await evaluate("document.querySelector('#candidateDiscard').click()");
+
+  // 6. Delayed publish: same busy guard; the third release is a new URL.
+  await setValue("#title", "Slow Publish [slow]");
+  await evaluate("document.querySelector('#reviewButton').click()");
+  await waitFor(
+    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
+    "Review stage did not open for the delayed publish",
+  );
+  await evaluate("document.querySelector('#publish').click()");
+  await evaluate("document.querySelector('#publishConfirm').click()");
+  assert.equal(await evaluate("document.querySelector('#projectsButton').disabled"), true);
+  await waitFor(
+    async () => (await releaseUrls()).length === 3,
+    "Third release link did not appear",
+  );
+  const thirdUrls = await releaseUrls();
+  assert.equal(thirdUrls.length, 3);
+  assert.equal(new Set(thirdUrls).size, 3);
+  assert.equal(thirdUrls[0], firstUrl);
+
+  // 7. Deleting the current project needs confirmation, never resurrects it,
+  // and never unpublishes: the releases stay listed for the other project.
+  await evaluate("document.querySelector('#projectsButton').click()");
+  const cards = () => evaluate("document.querySelectorAll('#projectsList .card').length");
+  assert.equal(await cards(), 2);
+  await evaluate(
+    "(()=>{const b=[...document.querySelectorAll('#projectsList .card button')].find(x=>x.textContent==='Delete'); b.click(); return true;})()",
+  );
+  assert.match(
+    await evaluate("document.querySelector('#status').textContent"),
+    /does not unpublish anything/,
+  );
+  assert.equal(await cards(), 2);
+  await evaluate(
+    "(()=>{const b=[...document.querySelectorAll('#projectsList .card button')].find(x=>x.textContent==='Click again to confirm delete'); b.click(); return true;})()",
+  );
+  assert.equal(await cards(), 1);
+  assert.equal(await evaluate("document.querySelector('#landing').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#prompt').value"), "");
+
+  // 8. Reopen the remaining project: its typed-only brief is intact.
+  await evaluate("document.querySelectorAll('#projectsList .card button')[0].click()");
+  assert.equal(
+    await evaluate("document.querySelector('#prompt').value"),
+    "A typed-only brief for a bike shop.",
+  );
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
+  console.log(
+    "PASS: Second publish is a new URL, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at " +
+      width,
   );
 }
 try {
@@ -328,6 +560,7 @@ try {
     assert.equal(await evaluate('document.querySelector("#model").options.length'), 5);
     await open("gemma", "Default · Gemma 4 26B");
     await creationChecks(width);
+    await projectChecks(width);
     console.log("PASS: Studio selector, keyboard, configured default and recovery at " + width);
   }
 } finally {
