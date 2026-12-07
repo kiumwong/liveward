@@ -6,7 +6,7 @@ Founder-only static website creation and publishing pilot.
 
 ## Development
 
-Use Node 22 and `npm ci` to install locked dependencies. Run `npm run check` and `npm run test:browser`, then `npm run dev` for local Worker development. Never use production secrets in local tests.
+Use Node 22.13 or later (`.nvmrc`; enforced via `engines` and `.npmrc`) and `npm ci` to install locked dependencies. Run `npm run check` and `npm run test:browser`, then `npm run dev` for local Worker development. Never use production secrets in local tests.
 
 ## Documentation
 
