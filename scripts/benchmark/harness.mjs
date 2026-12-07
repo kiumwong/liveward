@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { previewDocument } from "../../public/design.js";
 import { MAX_DOCUMENT_BYTES, VIEWPORTS } from "./manifest.mjs";
-import { launchNamespaceAgent, killNamespaceTree } from "./namespace.mjs";
+import { launchNamespaceAgent, killNamespaceTree, NamespaceError } from "./namespace.mjs";
 import { recordEnvironment } from "./environment.mjs";
 import { chromeInstallDir, resolveChromeBinary } from "./cdp.mjs";
 import { SENTINEL_PREFIX } from "./rootfs.mjs";
@@ -204,6 +204,10 @@ export async function auditDocument({
   viewports = VIEWPORTS,
   timeoutMsPerViewport = 30000,
   chromeLaunchTimeoutMs = 30000,
+  // Test-only seam (mirrors chromeSearchOptions): override the namespace
+  // launcher so tests can prove the auditDocument error boundary without a
+  // real namespace. Production always uses launchNamespaceAgent.
+  launchAgent = launchNamespaceAgent,
 } = {}) {
   if (typeof html !== "string" || !html)
     throw new HarnessError("invalid_document", "a non-empty HTML document is required");
@@ -289,7 +293,7 @@ export async function auditDocument({
     { path: workDir, isDirectory: true },
   ];
   try {
-    const launched = await launchNamespaceAgent({
+    const launched = await launchAgent({
       agentPath: AGENT_PATH,
       jobFile,
       resultFile,
@@ -336,6 +340,16 @@ export async function auditDocument({
     }
     report.permissions = await tightenArtifacts(artifactPaths);
     return report;
+  } catch (error) {
+    // The harness error contract promises callers only ever see HarnessError
+    // from the audit path. A namespace launch failure (no usable sandbox)
+    // surfaces as NamespaceError from launchNamespaceAgent, so normalize it
+    // here instead of letting it leak out of auditDocument. The code is
+    // preserved so the failure stays diagnosable.
+    if (error instanceof NamespaceError) {
+      throw new HarnessError(error.code ?? "namespace_unavailable", error.message);
+    }
+    throw error;
   } finally {
     sink.close();
     if (child) killNamespaceTree(child);

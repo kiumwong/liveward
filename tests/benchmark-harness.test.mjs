@@ -150,6 +150,61 @@ test("auditDocument blocks deterministically when Chrome is unavailable", async 
   assert.ok(Date.now() - start < 5000, `block took ${Date.now() - start}ms`);
 });
 
+test("auditDocument surfaces namespace launch failure as HarnessError, not NamespaceError", async (t) => {
+  // Regression for exact-head CI run 47690179213 (PR #70): when the
+  // namespace agent cannot be launched at all, launchNamespaceAgent throws
+  // NamespaceError — and auditDocument let it escape raw, so the caller saw
+  // NamespaceError where the harness contract promises HarnessError. The
+  // launchAgent seam drives the real launch failure deterministically (no
+  // environment can satisfy it either way); the boundary must normalize it
+  // to HarnessError with the launch code preserved.
+  const { NamespaceError } = await import("../scripts/benchmark/namespace.mjs");
+  const candidates = [
+    process.env.CHROME_BIN,
+    "/home/hatch/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
+    "/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
+    "google-chrome",
+  ].filter(Boolean);
+  let chromeBin = null;
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      chromeBin = candidate;
+      break;
+    } catch {
+      continue;
+    }
+  }
+  if (!chromeBin) {
+    t.skip("no Chrome binary available");
+    return;
+  }
+  const workspace = await mkdtemp(join(tmpdir(), "liveward-bench-namespace-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const launchAgent = async () => {
+    throw new NamespaceError("namespace_unavailable", "simulated: no usable namespace sandbox");
+  };
+  await assert.rejects(
+    () =>
+      auditDocument({
+        html: fixtureById("clean").html,
+        stage: "repaired",
+        chromeBin,
+        chromeSearchOptions: { allowFallbacks: false, searchPath: workspace },
+        workspaceDir: workspace,
+        viewports: [{ name: "desktop", width: 1440, height: 900 }],
+        chromeLaunchTimeoutMs: 8000,
+        launchAgent,
+      }),
+    (error) => {
+      assert.equal(error.name, "HarnessError");
+      assert.equal(error.code, "namespace_unavailable");
+      assert.match(error.message, /namespace/i);
+      return true;
+    },
+  );
+});
+
 test("auditDocument with a real Chrome binary either audits or fails closed", async (t) => {
   const candidates = [
     process.env.CHROME_BIN,
