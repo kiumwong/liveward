@@ -12,6 +12,11 @@ const visitor = { role: "visitor" };
 const start = Date.UTC(2030, 0, 15, 12);
 const expires = Date.UTC(2030, 0, 16, 18);
 const dayOf = (time) => new Date(time).toISOString().slice(0, 10);
+const dayAllowance = 1;
+const maxFixtureAttempts = 10;
+const maxFixtureUnits = 10000;
+const boundedInteger = (value, min, max) =>
+  Number.isSafeInteger(value) && value >= min && value <= max;
 const capacity = { attempts: 2, units: 10 };
 const request = (key, units = 4) => ({ key, units, fingerprint: "fixture-summary-" + units });
 
@@ -28,12 +33,12 @@ function fixture(t) {
   db.exec(`
     PRAGMA foreign_keys = ON;
     CREATE TABLE invites (
-      id TEXT PRIMARY KEY, expiry INTEGER NOT NULL, allowance INTEGER NOT NULL,
+      id TEXT PRIMARY KEY, expiry INTEGER NOT NULL, allowance INTEGER NOT NULL CHECK (allowance BETWEEN 1 AND 10),
       admission TEXT UNIQUE, revoked INTEGER
     ) STRICT;
     CREATE TABLE reservations (
       admission TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
-      day TEXT NOT NULL, units INTEGER NOT NULL, state TEXT NOT NULL,
+      day TEXT NOT NULL, units INTEGER NOT NULL CHECK (units BETWEEN 1 AND 10000), state TEXT NOT NULL,
       PRIMARY KEY (admission, key)
     ) STRICT;
   `);
@@ -57,6 +62,7 @@ const active = (row, now) => row && row.expiry > now && row.revoked === null;
 
 function create(db, actor, id, allowance = 1) {
   if (actor.role !== "founder") return "forbidden";
+  if (!boundedInteger(allowance, 1, maxFixtureAttempts)) return "invalid_allowance";
   db.prepare("INSERT INTO invites (id, expiry, allowance) VALUES (?, ?, ?)").run(
     id,
     expires,
@@ -112,6 +118,7 @@ const used = (db, day) =>
     .get(day);
 
 function reserve(db, admission, input, now, headroom) {
+  if (!boundedInteger(input.units, 1, maxFixtureUnits)) return "invalid_units";
   return transaction(db, () => {
     const invite = db.prepare("SELECT * FROM invites WHERE admission = ?").get(admission);
     if (!active(invite, now)) return "denied";
@@ -126,21 +133,27 @@ function reserve(db, admission, input, now, headroom) {
       return prior.fingerprint === input.fingerprint && prior.units === input.units
         ? prior.state
         : "conflict";
-    if (!headroom) return "capacity_unknown";
+    if (
+      !headroom ||
+      !boundedInteger(headroom.attempts, 0, maxFixtureAttempts) ||
+      !boundedInteger(headroom.units, 0, maxFixtureUnits)
+    )
+      return "capacity_unknown";
     const day = dayOf(now);
     const global = used(db, day);
-    const perInvite = db
+    const perAdmission = db
       .prepare(
         `
-      SELECT COUNT(*) AS attempts FROM reservations
-      WHERE admission = ? AND state <> 'canceled'
+      SELECT COUNT(*) AS lifetime, COUNT(CASE WHEN day = ? THEN 1 END) AS daily
+      FROM reservations WHERE admission = ? AND state <> 'canceled'
     `,
       )
-      .get(admission).attempts;
+      .get(day, admission);
     if (
-      perInvite >= invite.allowance ||
+      perAdmission.lifetime >= invite.allowance ||
+      perAdmission.daily >= dayAllowance ||
       global.attempts >= headroom.attempts ||
-      global.units + input.units > headroom.units
+      input.units > headroom.units - global.units
     )
       return "quota_exhausted";
     db.prepare("INSERT INTO reservations VALUES (?, ?, ?, ?, ?, 'reserved')").run(
@@ -221,11 +234,15 @@ test("per-invite and shared attempt and unit limits reserve together", (t) => {
   const { db, peer } = fixture(t);
   admit(db, "one", "a", 1);
   admit(db, "two", "b", 2);
+  admit(db, "three", "c", 2);
   assert.equal(reserve(db, "a", request("a", 6), start, capacity), "reserved");
   assert.equal(reserve(peer, "a", request("a2"), start, capacity), "quota_exhausted");
   assert.equal(reserve(peer, "b", request("b", 5), start, capacity), "quota_exhausted");
   assert.equal(reserve(peer, "b", request("b"), start, capacity), "reserved");
-  assert.equal(reserve(db, "b", request("b2", 1), start, capacity), "quota_exhausted");
+  assert.equal(
+    reserve(db, "c", request("c", 1), start, { attempts: 2, units: 20 }),
+    "quota_exhausted",
+  );
   assert.equal(used(db, dayOf(start)).units, 10);
 });
 
@@ -249,22 +266,69 @@ test("only pre-dispatch cancellation releases capacity; revocation prevents new 
   admit(db, "one", "a", 2);
   assert.equal(reserve(db, "a", request("keep"), start, capacity), "reserved");
   assert.equal(dispatchIntent(db, "a", "keep", start), 1);
-  assert.equal(reserve(db, "a", request("stop"), start, capacity), "reserved");
-  assert.equal(revoke(peer, founder, "one", start + 1), "revoked");
-  assert.equal(dispatchIntent(db, "a", "stop", start + 1), 0);
-  assert.equal(cancel(db, "a", "stop"), 1);
-  assert.equal(cancel(peer, "a", "stop"), 0);
+  admit(db, "two", "b", 2);
+  assert.equal(reserve(db, "b", request("stop"), start, capacity), "reserved");
+  assert.equal(revoke(peer, founder, "two", start + 1), "revoked");
+  assert.equal(dispatchIntent(db, "b", "stop", start + 1), 0);
+  assert.equal(cancel(db, "b", "stop"), 1);
+  assert.equal(cancel(peer, "b", "stop"), 0);
   assert.equal(cancel(peer, "a", "keep"), 0);
   assert.equal(used(db, dayOf(start)).attempts, 1);
 });
 
-test("UTC rollover preserves prior charges and does not start a stale reservation", (t) => {
+test("UTC rollover cannot start a stale reservation; cancel before an explicit new operation", (t) => {
   const { db } = fixture(t);
   admit(db, "one", "a", 2);
   assert.equal(reserve(db, "a", request("old"), start, capacity), "reserved");
   const next = Date.UTC(2030, 0, 16);
   assert.equal(dispatchIntent(db, "a", "old", next), 0);
+  assert.equal(cancel(db, "a", "old"), 1);
+  assert.equal(reserve(db, "a", request("old"), next, capacity), "canceled");
   assert.equal(reserve(db, "a", request("new"), next, capacity), "reserved");
-  assert.equal(used(db, dayOf(start)).attempts, 1);
+  assert.equal(used(db, dayOf(start)).attempts, 0);
   assert.equal(used(db, dayOf(next)).attempts, 1);
+});
+
+test("daily attempt allowance resets at midnight without resetting the lifetime allowance", (t) => {
+  const { db, peer } = fixture(t);
+  admit(db, "one", "a", 2);
+  admit(db, "two", "b", 1);
+  const before = Date.UTC(2030, 0, 15, 23, 59, 59, 999);
+  const after = before + 1;
+  assert.equal(reserve(db, "a", request("old"), before, capacity), "reserved");
+  assert.equal(dispatchIntent(db, "a", "old", before), 1);
+  assert.equal(markUnknown(db, "a", "old"), 1);
+  assert.equal(reserve(peer, "a", request("same-day"), before, capacity), "quota_exhausted");
+  assert.equal(reserve(peer, "b", request("only"), before, capacity), "reserved");
+  assert.equal(dispatchIntent(peer, "b", "only", before), 1);
+  assert.equal(reserve(peer, "b", request("lifetime"), after, capacity), "quota_exhausted");
+  assert.equal(reserve(peer, "a", request("next-day"), after, capacity), "reserved");
+  assert.equal(used(db, dayOf(before)).units, 8);
+  assert.equal(used(db, dayOf(after)).units, 4);
+});
+
+test("invalid allowance, units and headroom never write capacity or change a prior reservation", (t) => {
+  const { db } = fixture(t);
+  for (const invalid of [-1, 0, 1.5, NaN, Infinity, "1", 11, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(create(db, founder, "invalid", invalid), "invalid_allowance");
+  }
+  admit(db, "valid", "a", 1);
+  for (const invalid of [-1, 0, 1.5, NaN, Infinity, "1", 10001, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(reserve(db, "a", request("key", invalid), start, capacity), "invalid_units");
+  }
+  for (const invalid of [
+    { attempts: -1, units: 10 },
+    { attempts: 2, units: 1.5 },
+    { attempts: 2, units: 10001 },
+  ]) {
+    assert.equal(reserve(db, "a", request("key"), start, invalid), "capacity_unknown");
+  }
+  assert.equal(
+    reserve(db, "a", request("key"), start, { attempts: 0, units: 0 }),
+    "quota_exhausted",
+  );
+  assert.equal(used(db, dayOf(start)).attempts, 0);
+  assert.equal(reserve(db, "a", request("key"), start, capacity), "reserved");
+  assert.equal(reserve(db, "a", request("key", -1), start, capacity), "invalid_units");
+  assert.equal(used(db, dayOf(start)).units, 4);
 });
