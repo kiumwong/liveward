@@ -539,7 +539,11 @@ let DatabaseSync;
 try {
   ({ DatabaseSync } = await import("node:sqlite"));
 } catch (error) {
-  if (process.env.CI) throw error;
+  // Only a missing builtin on a runtime below the supported engine is a local
+  // diagnostic skip. Any other failure, any supported runtime, or CI throws.
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const unsupported = major < 22 || (major === 22 && minor < 13);
+  if (process.env.CI || !unsupported || error?.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
 }
 const sqliteSkip = DatabaseSync
   ? false
