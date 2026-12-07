@@ -60,6 +60,9 @@ function studio() {
   // - "server500": 500 with an error body AFTER the write may have run —
   //   outcome unknown. A generic failure after a write is not proof the
   //   write did not happen.
+  // - "empty-ack": 200 with an empty acknowledgment — a malformed success.
+  //   The worker always returns {id, url} on 201, so a response without
+  //   them is an unknown outcome, not a confirmed release.
   // unpublishFail injects an unpublish failure mode ("network" / "server500"
   // ambiguous; "invalid" is a 400 pre-write rejection). unpublishDelay
   // holds the response so the busy guard and fencing can be exercised.
@@ -106,6 +109,7 @@ function studio() {
             { error: "Website storage did not confirm the release." },
             { status: 500 },
           );
+        if (behavior.publishFail === "empty-ack") return Response.json({});
         publishCount += 1;
         return Response.json({
           id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
@@ -123,7 +127,8 @@ function studio() {
           return Response.json({ error: "Invalid site ID" }, { status: 400 });
         if (behavior.unpublishDelay)
           await new Promise((resolve) => setTimeout(resolve, behavior.unpublishDelay));
-        return Response.json({});
+        // The real worker confirms removal explicitly ({removed: true}).
+        return Response.json({ removed: true });
       }
       if (body.prompt?.includes("corrupt")) return Response.json({ html: "broken", model: "mock" });
       if (body.html)
@@ -654,7 +659,7 @@ test("gallery uses the 12 distinct R8.2 illustrated thumbnails", () => {
   assert.match(markup, /illustrated mini-sites are design\s+inspiration/);
 });
 
-test("unknown publish outcome blocks the same publish but a new revision may publish", async () => {
+test("unknown publish outcome blocks the whole project — a new revision may not publish", async () => {
   const s = studio();
   s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
   await s.generate();
@@ -664,7 +669,7 @@ test("unknown publish outcome blocks the same publish but a new revision may pub
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, false);
   assert.match(s.get("publishError").textContent, /outcome unknown/);
-  assert.match(s.get("publishError").textContent, /cannot be published again/);
+  assert.match(s.get("publishError").textContent, /blocked for this project/);
   assert.equal(s.get("publishConfirm").disabled, true);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
   assert.match(s.get("liveState").textContent, /Not live/);
@@ -672,7 +677,10 @@ test("unknown publish outcome blocks the same publish but a new revision may pub
   await s.get("publishConfirm").onclick();
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
   assert.equal(s.get("publishDialog").hidden, false);
-  // A newer revision may be published: edit the draft, then publish again.
+  // A newer revision does NOT lift the block: editing the draft mints
+  // revision 2, but publishing stays blocked for the whole project — the
+  // earlier release may already exist, and the dialog must not suggest
+  // editing as a way to publish again.
   s.setPublishFail(null);
   s.get("publishCancel").onclick();
   s.get("editButton").onclick();
@@ -683,14 +691,16 @@ test("unknown publish outcome blocks the same publish but a new revision may pub
   assert.equal(s.get("draftState").textContent, "Draft revision 2");
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
-  assert.equal(s.get("publishConfirm").disabled, false);
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishDialogText").textContent, /blocked for this project/);
+  assert.doesNotMatch(s.get("publishDialogMeta").textContent, /publish a new revision/);
+  assert.equal(s.get("publishConfirm").disabled, true);
   await s.get("publishConfirm").onclick();
-  assert.equal(s.get("publishDialog").hidden, true);
-  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
-  assert.match(s.get("liveState").textContent, /Live: revision 2/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.match(s.get("liveState").textContent, /Not live/);
 });
 
-test("ambiguous publish failure with an error body blocks the same publish", async () => {
+test("ambiguous publish failure with an error body blocks the whole project", async () => {
   const s = studio();
   s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
   await s.generate();
@@ -702,14 +712,14 @@ test("ambiguous publish failure with an error body blocks the same publish", asy
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, false);
   assert.match(s.get("publishError").textContent, /outcome unknown/);
-  assert.match(s.get("publishError").textContent, /cannot be published again/);
+  assert.match(s.get("publishError").textContent, /blocked for this project/);
   assert.doesNotMatch(s.get("publishError").textContent, /live site is unchanged/);
   assert.equal(s.get("publishConfirm").disabled, true);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
   assert.match(s.get("liveState").textContent, /Not live/);
   await s.get("publishConfirm").onclick();
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
-  // A newer revision may be published.
+  // A newer revision does NOT lift the block either.
   s.setPublishFail(null);
   s.get("publishCancel").onclick();
   s.get("editButton").onclick();
@@ -720,10 +730,95 @@ test("ambiguous publish failure with an error body blocks the same publish", asy
   assert.equal(s.get("draftState").textContent, "Draft revision 2");
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
-  assert.equal(s.get("publishConfirm").disabled, false);
+  assert.equal(s.get("publishConfirm").disabled, true);
   await s.get("publishConfirm").onclick();
-  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
-  assert.match(s.get("liveState").textContent, /Live: revision 2/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.match(s.get("liveState").textContent, /Not live/);
+});
+
+test("malformed publish success with an empty acknowledgment is treated as unknown", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  // A 200 with no release id or URL is not a confirmed release: the worker
+  // always returns {id, url} on 201, so an empty acknowledgment means the
+  // outcome is unknown — the release may or may not have been created.
+  s.setPublishFail("empty-ack");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishError").textContent, /outcome unknown/);
+  assert.match(s.get("publishError").textContent, /did not include a release link/);
+  assert.equal(s.get("publishConfirm").disabled, true);
+  assert.equal(s.get("published").children.length, 0);
+  assert.match(s.get("liveState").textContent, /Not live/);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  // A second confirm dispatches nothing, and no release was recorded.
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.equal(s.get("published").children.length, 0);
+  // A newer revision does not lift the project-wide block.
+  s.setPublishFail(null);
+  s.get("publishCancel").onclick();
+  s.get("editButton").onclick();
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishConfirm").disabled, true);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  // Reopening the project keeps the block: the unknown outcome is stored
+  // per project, not lost on a switch.
+  s.get("publishCancel").onclick();
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  s.get("projectsButton").onclick();
+  assert.equal(s.get("projectsList").children.length, 1);
+  s.get("projectsList").children[0].children[2].onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishConfirm").disabled, true);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+});
+
+test("unknown unpublish stays visible after the project is reopened", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("published").children.length, 1);
+  s.setUnpublishFail("server500");
+  s.get("published").children[0].children[2].onclick(); // arm
+  await s.get("published").children[0].children[2].onclick(); // confirm
+  assert.equal(s.get("published").children.length, 1);
+  const noteBefore = s
+    .get("published")
+    .children[0].children.find((c) => /may already be gone/.test(c.textContent));
+  assert.ok(noteBefore, "release row carries the outcome-unknown note");
+  // The live label must not present the release as definitely live either.
+  assert.match(s.get("liveState").textContent, /removal outcome unknown/);
+  // Switch away and reopen: the unknown state is stored on the project's
+  // release, so the note and the qualified live label are still there.
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  s.get("projectsButton").onclick();
+  assert.equal(s.get("projectsList").children.length, 1);
+  s.get("projectsList").children[0].children[2].onclick();
+  assert.equal(s.get("published").children.length, 1);
+  const noteAfter = s
+    .get("published")
+    .children[0].children.find((c) => /may already be gone/.test(c.textContent));
+  assert.ok(noteAfter, "outcome-unknown note survives a project reopen");
+  assert.match(s.get("liveState").textContent, /removal outcome unknown/);
 });
 
 test("known publish failure closes the dialog and leaves the live site unchanged", async () => {
