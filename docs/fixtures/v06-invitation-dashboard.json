@@ -1,0 +1,122 @@
+{
+  "fixtureVersion": 1,
+  "asOfUtc": "2030-01-15T12:00:00Z",
+  "inviteRows": [
+    {
+      "inviteId": "demo-pending",
+      "state": "pending",
+      "expiresAtUtc": "2030-01-15T18:00:00Z",
+      "publishMilestone": "not_reported",
+      "availableActions": [
+        "revoke"
+      ]
+    },
+    {
+      "inviteId": "demo-redeemed",
+      "state": "redeemed",
+      "expiresAtUtc": "2030-01-15T20:00:00Z",
+      "publishMilestone": "not_published",
+      "availableActions": [
+        "revoke_guest_access"
+      ]
+    },
+    {
+      "inviteId": "demo-revoked",
+      "state": "revoked",
+      "expiresAtUtc": "2030-01-15T21:00:00Z",
+      "publishMilestone": "published",
+      "availableActions": []
+    },
+    {
+      "inviteId": "demo-expired",
+      "state": "expired",
+      "expiresAtUtc": "2030-01-15T10:00:00Z",
+      "publishMilestone": "not_reported",
+      "availableActions": []
+    }
+  ],
+  "guestCases": [
+    {
+      "admission": "not_admitted",
+      "generation": "denied",
+      "nextAction": "enter_invite"
+    },
+    {
+      "admission": "eligible",
+      "generation": "permitted_in_fixture",
+      "nextAction": "review_before_signup"
+    },
+    {
+      "admission": "expired",
+      "generation": "denied",
+      "nextAction": "request_new_invite"
+    },
+    {
+      "admission": "revoked",
+      "generation": "denied",
+      "nextAction": "contact_founder"
+    },
+    {
+      "admission": "eligible",
+      "generation": "quota_unavailable",
+      "nextAction": "keep_editing"
+    },
+    {
+      "admission": "eligible",
+      "generation": "quota_exhausted",
+      "nextAction": "keep_editing"
+    }
+  ],
+  "capacityCases": [
+    {
+      "state": "verified",
+      "remainingGuestAttempts": 2,
+      "asOfUtc": "2030-01-15T12:00:00Z",
+      "resetAtUtc": "2030-01-16T00:00:00Z"
+    },
+    {
+      "state": "exhausted",
+      "remainingGuestAttempts": 0,
+      "asOfUtc": "2030-01-15T12:00:00Z",
+      "resetAtUtc": "2030-01-16T00:00:00Z"
+    },
+    {
+      "state": "unavailable",
+      "remainingGuestAttempts": null,
+      "asOfUtc": null,
+      "resetAtUtc": null
+    }
+  ],
+  "outcomes": [
+    {
+      "operation": "create",
+      "state": "created",
+      "showCopyOnce": true
+    },
+    {
+      "operation": "list_or_refresh",
+      "state": "loaded",
+      "showCopyOnce": false
+    },
+    {
+      "operation": "redeem",
+      "state": "admitted",
+      "showCopyOnce": false
+    },
+    {
+      "operation": "revoke",
+      "state": "revoked",
+      "showCopyOnce": false
+    },
+    {
+      "operation": "write",
+      "state": "outcome_unknown",
+      "showCopyOnce": false
+    },
+    {
+      "operation": "manage",
+      "state": "not_available",
+      "showCopyOnce": false
+    }
+  ]
+}
