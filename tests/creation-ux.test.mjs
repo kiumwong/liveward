@@ -53,12 +53,26 @@ function studio() {
   };
   const requests = [];
   // Publish mock: each publish mints a NEW public URL (like the real worker).
-  // publishFail injects a failure mode: "network" (no server answer, outcome
-  // unknown) or "server" (an error response, definitely not published).
+  // publishFail injects a failure mode:
+  // - "network": no server answer, outcome unknown.
+  // - "quality-gate": 422 quality_gate, a pre-write rejection — the publish
+  //   definitely did not happen.
+  // - "server500": 500 with an error body AFTER the write may have run —
+  //   outcome unknown. A generic failure after a write is not proof the
+  //   write did not happen.
+  // unpublishFail injects an unpublish failure mode ("network" / "server500"
+  // ambiguous; "invalid" is a 400 pre-write rejection). unpublishDelay
+  // holds the response so the busy guard and fencing can be exercised.
   let publishCount = 0;
-  const behavior = { publishFail: null };
+  const behavior = { publishFail: null, unpublishFail: null, unpublishDelay: 0 };
+  // randomUUID must be unique per call, like the real one: project snapshots
+  // are keyed by it, so a constant value would make two saved projects
+  // collide on the same id and overwrite each other.
+  let uuidCounter = 0;
   const context = {
-    crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
+    crypto: {
+      randomUUID: () => "12345678-1234-4123-8123-" + String(++uuidCounter).padStart(12, "0"),
+    },
     URL,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
@@ -79,15 +93,38 @@ function studio() {
       }
       if (url === "/api/publish") {
         if (behavior.publishFail === "network") throw new Error("Network error");
-        if (behavior.publishFail === "server")
-          return Response.json({ error: "Publish failed" }, { status: 500 });
+        if (behavior.publishFail === "quality-gate")
+          return Response.json(
+            {
+              error: "Review unsupported content and document size before publishing.",
+              code: "quality_gate",
+            },
+            { status: 422 },
+          );
+        if (behavior.publishFail === "server500")
+          return Response.json(
+            { error: "Website storage did not confirm the release." },
+            { status: 500 },
+          );
         publishCount += 1;
         return Response.json({
           id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
           url: "https://example.liveward.test/s/pub-" + publishCount,
         });
       }
-      if (url === "/api/unpublish") return Response.json({});
+      if (url === "/api/unpublish") {
+        if (behavior.unpublishFail === "network") throw new Error("Network error");
+        if (behavior.unpublishFail === "server500")
+          return Response.json(
+            { error: "Website storage did not confirm the release." },
+            { status: 500 },
+          );
+        if (behavior.unpublishFail === "invalid")
+          return Response.json({ error: "Invalid site ID" }, { status: 400 });
+        if (behavior.unpublishDelay)
+          await new Promise((resolve) => setTimeout(resolve, behavior.unpublishDelay));
+        return Response.json({});
+      }
       if (body.prompt?.includes("corrupt")) return Response.json({ html: "broken", model: "mock" });
       if (body.html)
         return Response.json({
@@ -111,6 +148,12 @@ function studio() {
     requests,
     setPublishFail: (mode) => {
       behavior.publishFail = mode;
+    },
+    setUnpublishFail: (mode) => {
+      behavior.unpublishFail = mode;
+    },
+    setUnpublishDelay: (ms) => {
+      behavior.unpublishDelay = ms;
     },
     typeBrief: (value) => {
       get("prompt").value = value;
@@ -611,7 +654,7 @@ test("gallery uses the 12 distinct R8.2 illustrated thumbnails", () => {
   assert.match(markup, /illustrated mini-sites are design\s+inspiration/);
 });
 
-test("unknown publish outcome keeps the confirmation and never silently retries", async () => {
+test("unknown publish outcome blocks the same publish but a new revision may publish", async () => {
   const s = studio();
   s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
   await s.generate();
@@ -621,14 +664,66 @@ test("unknown publish outcome keeps the confirmation and never silently retries"
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, false);
   assert.match(s.get("publishError").textContent, /outcome unknown/);
-  assert.match(s.get("publishError").textContent, /may create a second release/);
+  assert.match(s.get("publishError").textContent, /cannot be published again/);
+  assert.equal(s.get("publishConfirm").disabled, true);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
   assert.match(s.get("liveState").textContent, /Not live/);
+  // The same publish is not offered again: a second confirm dispatches nothing.
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.equal(s.get("publishDialog").hidden, false);
+  // A newer revision may be published: edit the draft, then publish again.
   s.setPublishFail(null);
+  s.get("publishCancel").onclick();
+  s.get("editButton").onclick();
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishConfirm").disabled, false);
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, true);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
-  assert.match(s.get("liveState").textContent, /Live: revision 1/);
+  assert.match(s.get("liveState").textContent, /Live: revision 2/);
+});
+
+test("ambiguous publish failure with an error body blocks the same publish", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  // A 500 with an error body is NOT proof the write did not happen: the
+  // storage confirmation may have failed after the release was created.
+  s.setPublishFail("server500");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishError").textContent, /outcome unknown/);
+  assert.match(s.get("publishError").textContent, /cannot be published again/);
+  assert.doesNotMatch(s.get("publishError").textContent, /live site is unchanged/);
+  assert.equal(s.get("publishConfirm").disabled, true);
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  assert.match(s.get("liveState").textContent, /Not live/);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  // A newer revision may be published.
+  s.setPublishFail(null);
+  s.get("publishCancel").onclick();
+  s.get("editButton").onclick();
+  s.get("code").value =
+    "<!doctype html><html><head><title>Edited</title></head><body>Edited site</body></html>";
+  s.get("code").oninput();
+  s.get("code").listeners.change();
+  assert.equal(s.get("draftState").textContent, "Draft revision 2");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishConfirm").disabled, false);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
+  assert.match(s.get("liveState").textContent, /Live: revision 2/);
 });
 
 test("known publish failure closes the dialog and leaves the live site unchanged", async () => {
@@ -637,10 +732,127 @@ test("known publish failure closes the dialog and leaves the live site unchanged
   await s.generate();
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
-  s.setPublishFail("server");
+  // A 422 quality_gate is a pre-write rejection: the publish definitely
+  // did not happen, so the same publish may be offered again.
+  s.setPublishFail("quality-gate");
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, true);
   assert.match(s.get("publishError").textContent, /live site is unchanged/);
   assert.match(s.get("liveState").textContent, /Not live/);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+  s.setPublishFail(null);
+  s.get("publish").onclick();
+  assert.equal(s.get("publishConfirm").disabled, false);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
+  assert.match(s.get("liveState").textContent, /Live: revision 1/);
+});
+
+test("unknown publish outcome survives a project switch and still blocks the same revision", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  s.setPublishFail("network");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishConfirm").disabled, true);
+  // Switch away and back: the block is stored per project, not lost.
+  s.get("publishCancel").onclick();
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  s.get("projectsButton").onclick();
+  assert.equal(s.get("projectsList").children.length, 1);
+  s.get("projectsList").children[0].children[2].onclick();
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishDialogText").textContent, /outcome .* unknown/);
+  assert.equal(s.get("publishConfirm").disabled, true);
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
+});
+
+test("ambiguous unpublish keeps the release listed and never claims it is still live", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("published").children.length, 1);
+  // A 500 with an error body may follow the DELETE: the release may already
+  // be gone, so the UI must not claim it is definitely still live.
+  s.setUnpublishFail("server500");
+  s.get("published").children[0].children[2].onclick(); // arm
+  assert.match(
+    s.get("published").children[0].children[2].textContent,
+    /Click again to confirm removal/,
+  );
+  await s.get("published").children[0].children[2].onclick(); // confirm
+  assert.equal(s.get("published").children.length, 1);
+  assert.match(s.get("status").textContent, /outcome unknown/);
+  assert.doesNotMatch(s.get("status").textContent, /still live/);
+  const note = s
+    .get("published")
+    .children[0].children.find((c) => /may already be gone/.test(c.textContent));
+  assert.ok(note, "release row carries the outcome-unknown note");
+  assert.equal(s.requests.filter((r) => r.url === "/api/unpublish").length, 1);
+});
+
+test("known unpublish failure leaves the release live", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("published").children.length, 1);
+  // A 400 invalid site ID is a pre-write rejection: the release is still live.
+  s.setUnpublishFail("invalid");
+  s.get("published").children[0].children[2].onclick(); // arm
+  await s.get("published").children[0].children[2].onclick(); // confirm
+  assert.equal(s.get("published").children.length, 1);
+  assert.match(s.get("status").textContent, /still live/);
+  assert.equal(s.get("published").children[0].children.length, 3); // no unknown note
+});
+
+test("delayed unpublish guards navigation and scopes the result to the originating project", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("published").children.length, 1);
+  // A second project exists so a switch has somewhere to go.
+  s.get("projectsButton").onclick();
+  s.get("newProjectButton").onclick();
+  s.typeBrief("A typed-only brief for a bike shop.");
+  s.get("projectsButton").onclick();
+  assert.equal(s.get("projectsList").children.length, 2);
+  s.get("projectsList").children[0].children[2].onclick(); // open the café project
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  s.setUnpublishDelay(100);
+  s.get("published").children[0].children[2].onclick(); // arm
+  const pending = s.get("published").children[0].children[2].onclick(); // confirm
+  assert.equal(s.get("projectsButton").disabled, true);
+  // A switch mid-flight is refused; the draft and project do not change.
+  s.get("projectsButton").onclick();
+  assert.match(s.get("status").textContent, /Wait for the current operation/);
+  assert.equal(s.get("draftState").textContent, "Draft revision 1");
+  await pending;
+  assert.equal(s.get("published").children.length, 0);
+  assert.match(s.get("liveState").textContent, /Not live/);
+  assert.equal(s.get("projectsButton").disabled, false);
+  // The other project is untouched, and reopening the café project still
+  // shows the release as removed.
+  s.get("projectsButton").onclick();
+  s.get("projectsList").children[1].children[2].onclick(); // open the bike shop
+  assert.equal(s.get("prompt").value, "A typed-only brief for a bike shop.");
+  assert.equal(s.get("published").children.length, 0);
+  s.get("projectsButton").onclick();
+  s.get("projectsList").children[0].children[2].onclick(); // reopen the café project
+  assert.equal(s.get("published").children.length, 0);
 });

@@ -294,6 +294,24 @@ let clarificationFor = "";
 let clarificationDismissedFor = "";
 let lastSubmittedInstruction = "";
 let pinnedPublish = null;
+// Publish outcomes the server never confirmed, by revision: the release may
+// or may not have been created. That revision must not be published again
+// until the outcome is known — there is no endpoint to confirm it in this
+// slice, so the block stands until a newer revision supersedes it. Keyed by
+// revision so undo back to the revision keeps the block. Stored per project.
+let unknownPublishes = {};
+function unknownPublishFor(revision) {
+  return unknownPublishes[revision] ?? null;
+}
+function markUnknownPublish(projectId, revision) {
+  const at = new Date().toISOString();
+  if (projectId === currentProjectId) unknownPublishes[revision] = at;
+  const stored = projects.find((p) => p.id === projectId);
+  if (stored) {
+    stored.unknownPublishes = stored.unknownPublishes ?? {};
+    stored.unknownPublishes[revision] = at;
+  }
+}
 let currentStage = "landing";
 let currentProjectId = null;
 let projects = [];
@@ -390,6 +408,9 @@ function referenceStatus(message) {
 }
 function setBusy(v) {
   busy = v;
+  // The publish confirmation stays disabled while this revision's publish
+  // outcome is unknown: the release may already exist, so the same publish
+  // must not be offered again. A newer revision re-enables it.
   for (const id of [
     "generate",
     "refine",
@@ -418,7 +439,7 @@ function setBusy(v) {
     "projectsButton",
     "newProjectButton",
   ])
-    $(id).disabled = v;
+    $(id).disabled = v || (id === "publishConfirm" && unknownPublishFor(draftRevision) !== null);
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   updateCreationReady();
@@ -447,6 +468,11 @@ async function api(path, body, onProgress) {
   if (!res.ok) {
     const e = new Error(data.error || "Request failed");
     e.details = data;
+    // The HTTP status is attached so callers can tell a pre-write rejection
+    // (4xx: validation/auth, before anything was written) from a failure
+    // that may follow a write (5xx). A generic failure after a write is not
+    // proof the write did not happen.
+    e.status = res.status;
     throw e;
   }
   return data;
@@ -498,6 +524,7 @@ async function readProgress(response, onProgress) {
   if (result.status >= 400) {
     const e = new Error(result.data.error || "Request failed");
     e.details = result.data;
+    e.status = result.status;
     throw e;
   }
   return result.data;
@@ -1108,6 +1135,23 @@ function openPublishDialog() {
     $("reviewError").textContent = "Enter the founder pilot token to publish.";
     return;
   }
+  if (unknownPublishFor(draftRevision)) {
+    // The outcome for this revision was never confirmed: the release may
+    // already exist. Do not offer the same publish again — show why, with
+    // the confirmation disabled. A newer revision may be published.
+    $("publishDialogText").textContent =
+      "Publish outcome for draft revision " +
+      draftRevision +
+      " is unknown — the release may already exist.";
+    $("publishDialogMeta").textContent =
+      "This revision cannot be published again until the outcome is known. Edit the draft to publish a new revision instead; retrying this revision may create a second release.";
+    $("publishConfirm").textContent = "Publish revision " + draftRevision + " as a new release";
+    $("publishConfirm").disabled = true;
+    $("publishError").textContent = "Outcome unknown — see above.";
+    $("publishDialog").hidden = false;
+    $("publishCancel").focus();
+    return;
+  }
   // The confirmation pins the exact project, revision, content and title.
   pinnedPublish = {
     projectId: currentProjectId,
@@ -1130,6 +1174,9 @@ function openPublishDialog() {
         liveUrl +
         "). That link stays live until you remove it.";
   $("publishConfirm").textContent = "Publish revision " + draftRevision + " as a new release";
+  // Reset the confirmation state: an unknown outcome on an earlier revision
+  // disables the button, and that state must not leak into a new revision.
+  $("publishConfirm").disabled = false;
   $("publishError").textContent = "";
   $("publishDialog").hidden = false;
   $("publishConfirm").focus();
@@ -1146,6 +1193,13 @@ function voidPublishConfirmation(reason) {
 }
 async function confirmPublish() {
   if (busy || !pinnedPublish) return;
+  if (unknownPublishFor(pinnedPublish.revision)) {
+    // Defense in depth: the confirmation button is disabled for this
+    // revision, but never dispatch a publish whose outcome is unknown.
+    $("publishError").textContent =
+      "Publish outcome for this revision is unknown — the release may already exist. Edit the draft to publish a new revision.";
+    return;
+  }
   if (
     pinnedPublish.projectId !== currentProjectId ||
     pinnedPublish.revision !== draftRevision ||
@@ -1167,6 +1221,9 @@ async function confirmPublish() {
     const result = await api("publish", { html: pinned.html, title: pinned.title }, activity);
     // Fence: a result that arrives after a project switch is not applied here.
     if (currentProjectId !== opProject || opId !== operationSeq) {
+      // The write may have succeeded for the originating project, so its
+      // outcome is unknown there — record it rather than dropping it.
+      markUnknownPublish(opProject, pinned.revision);
       status(
         "The publish result arrived after you switched projects, so it was not applied here. The release status is unknown — check the published releases before retrying.",
       );
@@ -1196,20 +1253,30 @@ async function confirmPublish() {
     status("Published as a new release. Open the link to verify.");
     endActivity(true, "Public link available. Open it to verify.");
   } catch (e) {
-    if (e.details) {
-      // The server answered with an error: the publish definitely did not happen.
+    // Only an explicitly known pre-write rejection proves the publish did
+    // not happen: the worker answers 4xx (validation, auth, quality gate)
+    // before writing anything. A 5xx, a non-JSON response, or no server
+    // answer at all may follow a write, so the outcome is unknown — the
+    // release may already exist. Never claim the live site is unchanged,
+    // and never offer the same publish again: record the revision as
+    // unknown and keep the confirmation pinned with the dialog open.
+    const preWriteRejection =
+      (typeof e.status === "number" && e.status >= 400 && e.status < 500) ||
+      e.details?.code === "quality_gate";
+    if (preWriteRejection) {
       pinnedPublish = null;
       $("publishDialog").hidden = true;
       $("publishError").textContent = e.message + " The live site is unchanged.";
       endActivity(false, e.message + " The live site is unchanged.");
     } else {
-      // No server answer (network/stream failure): the outcome is unknown.
-      // Keep the confirmation pinned and the dialog open — never silently
-      // retry, and never claim the live site is unchanged.
+      markUnknownPublish(opProject, pinned.revision);
       $("publishError").textContent =
         "Publish outcome unknown — the release may or may not have been created. " +
-        "Check the published releases below before retrying; retrying may create a second release. " +
+        "This revision cannot be published again until the outcome is known; edit the draft to publish a new revision. " +
         e.message;
+      // The confirm stays disabled for this revision (setBusy re-applies the
+      // block in the finally below); the draft is preserved untouched.
+      $("publishConfirm").disabled = true;
       endActivity(false, "Publish outcome unknown. Check the published releases before retrying.");
     }
   } finally {
@@ -1241,9 +1308,35 @@ function renderPublished() {
         return;
       }
       unpublishArmedId = null;
+      if (busy) {
+        status("Wait for the current operation to finish before removing a release.");
+        return;
+      }
       remove.disabled = true;
+      // Same fencing pattern as publish: capture the originating project and
+      // operation, guard navigation while the removal is in flight, and
+      // scope the result to that project/release.
+      const opProject = currentProjectId;
+      const opRelease = release;
+      const opId = ++operationSeq;
+      setBusy(true);
+      status("Removing release…");
       try {
         await api("unpublish", { id: release.id });
+        if (currentProjectId !== opProject || opId !== operationSeq) {
+          // Apply the removal to the originating project's stored releases,
+          // never to the currently open project.
+          const origin = projects.find((p) => p.id === opProject);
+          if (origin) {
+            origin.publishedReleases = (origin.publishedReleases ?? []).filter(
+              (r) => r.id !== opRelease.id,
+            );
+          }
+          status(
+            "The removal result arrived after you switched projects, so it was applied to the original project. The release status here is unknown — check the published releases.",
+          );
+          return;
+        }
         publishedReleases = publishedReleases.filter((r) => r.id !== release.id);
         if (liveUrl === release.url) {
           const latest = publishedReleases[publishedReleases.length - 1];
@@ -1256,11 +1349,36 @@ function renderPublished() {
         populateReview();
         status("Release unpublished. Other releases are unaffected.");
       } catch (e) {
-        status(e.message + " The release is still live.");
+        // Only a known pre-write rejection (400 invalid site ID) proves the
+        // release is still live. A 5xx or no answer may follow the DELETE,
+        // so the outcome is unknown: keep the release listed, marked so,
+        // and never claim it is definitely still live. Retrying is safe —
+        // removal is idempotent server-side — but the user should check the
+        // public link first.
+        const preWriteRejection = typeof e.status === "number" && e.status >= 400 && e.status < 500;
+        if (preWriteRejection) {
+          status(e.message + " The release is still live.");
+        } else {
+          release.unpublishUnknown = true;
+          status(
+            "Removal outcome unknown — the release may or may not have been removed. " +
+              "It stays listed; check its public link before retrying. " +
+              e.message,
+          );
+        }
         renderPublished();
+      } finally {
+        setBusy(false);
       }
     };
     row.append(label, a, remove);
+    if (release.unpublishUnknown) {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent =
+        "Removal outcome unknown — this release may already be gone. Check its public link before retrying.";
+      row.append(note);
+    }
     container.append(row);
   }
 }
@@ -1519,6 +1637,9 @@ function snapshotProject() {
     liveUrl,
     livePublishedAt,
     publishedReleases: JSON.parse(JSON.stringify(publishedReleases)),
+    // Revisions whose publish outcome was never confirmed: the release may
+    // or may not exist, so the same revision must not be published again.
+    unknownPublishes: JSON.parse(JSON.stringify(unknownPublishes)),
   };
 }
 function saveCurrentProject() {
@@ -1560,6 +1681,7 @@ function loadProject(project) {
   liveUrl = project.liveUrl;
   livePublishedAt = project.livePublishedAt;
   publishedReleases = JSON.parse(JSON.stringify(project.publishedReleases ?? []));
+  unknownPublishes = JSON.parse(JSON.stringify(project.unknownPublishes ?? {}));
   candidate = project.candidate ? JSON.parse(JSON.stringify(project.candidate)) : null;
   pendingCode = project.pendingCode ?? null;
   lastGoodHtml = html;
@@ -1603,6 +1725,7 @@ function resetWorkspace() {
   liveUrl = "";
   livePublishedAt = "";
   publishedReleases = [];
+  unknownPublishes = {};
   candidate = null;
   hideCandidate();
   lastGoodHtml = html;
