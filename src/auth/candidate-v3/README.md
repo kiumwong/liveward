@@ -1,0 +1,11 @@
+# Liveward #61 — offline authentication candidate, v2
+
+Recovered the original session.mjs and session.test.mjs from the previous candidate. Added a fail-closed same-origin JSON mutation guard and local SQLite session-store fixture, with six integration tests. Run `node --test session.test.mjs security-integration.test.mjs` on Node 22.13+ (tested Node 22.16.0: 18 passed, zero failed/skipped).
+
+This is not a production D1 adapter or OAuth integration. The fixture assumes server-verified principals; the caller must never pass client-controlled identity/role. Session creation is not public, initial issuance must be bound to admission or verified account flow, and guest-to-account transfer requires separate atomic handoff. The origin guard requires a configured HTTPS Studio origin, exact Origin, JSON and explicit custom header; cross-origin credentialed CORS must remain disabled. OAuth GET callback needs separate state/nonce/PKCE validation. Local SQLite rollback/rotation is not proof of concurrent D1 writes.
+
+Pinned Prettier/ESLint and repository-wide checks unavailable here (npm registry DNS EAI_AGAIN). Not committed or deployed. Next: run pinned checks in repository environment, independently review, implement D1/verified OIDC, founder provisioning and atomic handoff under #74/#75/#76. No live credentials, provider calls, remote migrations or spending.
+
+## v3 addition — Google identity contract
+
+`google-identity.mjs` generates random state, nonce and PKCE S256 values, validates issuer, audience, authorized party, expiry, nonce and subject of **already cryptographically verified** Google ID-token claims, and checks an active server-side founder issuer/subject binding. It is not a JWT verifier or an OAuth callback. State consumption, storage and browser-session binding, signature verification with trusted keys, code exchange, audited bootstrap with a privately designated verified email, account persistence and session rotation must be implemented and reviewed separately. No email-only role grants. Run `node --test session.test.mjs security-integration.test.mjs google-identity.test.mjs` (Node 22.16.0: 23 passed, zero skipped). No production integration or credentials. Preserve the v2 hashes; new module and test hashes are in SHA256SUMS. Full pinned checks still required before a repository push.
