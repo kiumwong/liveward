@@ -1,14 +1,24 @@
 // Free fallback inference providers (RFC-002 #80, founder decision Dec 8, 2026).
 //
 // Cloudflare Workers AI stays the primary provider. A fallback is used only
-// when the request asked for the configured default ("auto") and the
-// Cloudflare daily attempt or neuron ceiling is already reached. A fallback
-// is eligible only when all of these hold:
-//   - its terms, checked on the date below, allow commercial use, do not
-//     train on inputs/outputs and do not block EU/UK users;
-//   - FALLBACK_PROVIDERS lists it AND its API key secret is configured;
-//   - its own conservative daily ledger has room for a worst-case request;
-//   - one worst-case request fits its per-minute token limit.
+// when ALL of these hold (LW90-REVIEW-01):
+//   - the request asked for the configured default ("auto") AND explicitly
+//     allowed external fallback (allowExternalFallback === true, set only by
+//     a UI that names the provider and its data policy);
+//   - the Cloudflare ledger is well formed and verifiably exhausted for this
+//     request (quotaExhaustion() === "exhausted"); an oversize request or a
+//     malformed/legacy ledger never falls back;
+//   - its terms, checked on the date below and no older than
+//     TERMS_MAX_AGE_DAYS, allow commercial use, do not train on
+//     inputs/outputs and do not block EU/UK users;
+//   - the founder activated it: FALLBACK_PROVIDERS lists "<key>@<date>"
+//     with an activation date on or after the terms check, AND its API key
+//     secret is configured;
+//   - its shared ledger has room for a worst-case request, both per UTC day
+//     and per minute (two adjacent one-minute buckets together, so any
+//     rolling 60-second window stays within the provider's RPM/TPM).
+// The provider account must be dedicated to Liveward: usage from elsewhere is
+// invisible to this ledger.
 // One account per provider. No key rotation, no paid tier, no automatic
 // retry after dispatch. Every provider output goes through the same
 // extraction, repair and validation as Cloudflare output.
@@ -33,6 +43,7 @@ export const FALLBACK_PROVIDERS = Object.freeze({
     // ledger keeps half of the daily tokens: two adjacent UTC days can then
     // never exceed one rolling 24-hour allowance.
     tokensPerMinute: 30000,
+    requestsPerMinute: 5,
     dailyTokenBudget: 500000,
     dailyRequestBudget: 60,
     terms: Object.freeze({
@@ -56,58 +67,90 @@ export function tokenBound(provider, messages) {
   return { input, total: input + provider.model.max };
 }
 
-export function enabledFallbacks(env) {
+export const TERMS_MAX_AGE_DAYS = 90;
+const DAY_MS = 86400000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const dateMs = (d) => (DATE.test(d) ? Date.parse(d + "T00:00:00Z") : NaN);
+
+export function enabledFallbacks(env, now = Date.now()) {
   const listed = String(env?.FALLBACK_PROVIDERS ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return listed
-    .filter((key) => Object.hasOwn(FALLBACK_PROVIDERS, key))
-    .map((key) => FALLBACK_PROVIDERS[key])
-    .filter((p) => typeof env[p.secret] === "string" && env[p.secret].length >= 16)
-    .filter((p) => !p.terms.trainsOnData && p.terms.commercialUse && !p.terms.regionBlock);
+  const out = [];
+  for (const entry of listed) {
+    const [key, activated, extra] = entry.split("@");
+    if (extra !== undefined || !Object.hasOwn(FALLBACK_PROVIDERS, key)) continue;
+    const p = FALLBACK_PROVIDERS[key];
+    const checked = dateMs(p.terms.checked);
+    const active = dateMs(activated);
+    if (!(active >= checked && active <= now)) continue;
+    if (!(now - checked <= TERMS_MAX_AGE_DAYS * DAY_MS)) continue;
+    if (typeof env[p.secret] !== "string" || env[p.secret].length < 16) continue;
+    if (p.terms.trainsOnData !== false || p.terms.commercialUse !== true || p.terms.regionBlock)
+      continue;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
 }
 
 // Atomically reserves one request and the worst-case tokens for a provider in
-// the existing generation_quota table (no migration). Keys start with "!" so
-// they sort before calendar dates and stay out of date-range metrics.
-export async function reserveFallback(db, provider, day, tokens) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(tokens) || tokens <= 0)
+// the existing generation_quota table (no migration), against the daily
+// budget and the per-minute limits. Keys start with "!" so they sort before
+// calendar dates and stay out of date-range metrics. Reservations are never
+// refunded (unknown usage is charged at the worst case).
+export async function reserveFallback(db, provider, now, tokens) {
+  if (!Number.isSafeInteger(now) || now <= 0 || !Number.isSafeInteger(tokens) || tokens <= 0)
     throw Error("Invalid reservation");
-  if (tokens > provider.dailyTokenBudget) return null;
-  const requests = "!fallback:" + provider.key + ":requests:" + day;
-  const used = "!fallback:" + provider.key + ":tokens:" + day;
+  if (tokens > provider.dailyTokenBudget || tokens > provider.tokensPerMinute) return null;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const minute = Math.floor(now / 60000);
+  const base = "!fallback:" + provider.key + ":";
+  const keys = [
+    base + "requests:" + day,
+    base + "tokens:" + day,
+    base + "rpm:" + minute,
+    base + "tpm:" + minute,
+    base + "rpm:" + (minute - 1),
+    base + "tpm:" + (minute - 1),
+  ];
   const result = await db
     .prepare(
-      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS requests, COALESCE((SELECT count FROM generation_quota WHERE day=?2),0) AS tokens), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE requests BETWEEN 0 AND ?4 AND tokens BETWEEN 0 AND ?5-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS requests, COALESCE((SELECT count FROM generation_quota WHERE day=?2),0) AS tokens, COALESCE((SELECT count FROM generation_quota WHERE day=?3),0)+COALESCE((SELECT count FROM generation_quota WHERE day=?5),0) AS rpm, COALESCE((SELECT count FROM generation_quota WHERE day=?4),0)+COALESCE((SELECT count FROM generation_quota WHERE day=?6),0) AS tpm, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) AS bad), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
-    .bind(requests, used, tokens, provider.dailyRequestBudget - 1, provider.dailyTokenBudget)
+    .bind(
+      ...keys,
+      tokens,
+      provider.dailyRequestBudget - 1,
+      provider.dailyTokenBudget,
+      provider.requestsPerMinute - 1,
+      provider.tokensPerMinute,
+    )
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
   if (result.results.length === 0) return null;
-  const req = result.results.find((row) => row.day === requests);
-  const tok = result.results.find((row) => row.day === used);
+  const row = (k) => result.results.find((r) => r.day === k)?.count;
+  const [req, tok, rpm, tpm] = keys.slice(0, 4).map(row);
+  const within = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
   if (
-    result.results.length !== 2 ||
-    !Number.isSafeInteger(req?.count) ||
-    req.count < 1 ||
-    req.count > provider.dailyRequestBudget ||
-    !Number.isSafeInteger(tok?.count) ||
-    tok.count < tokens ||
-    tok.count > provider.dailyTokenBudget
+    result.results.length !== 4 ||
+    !within(req, 1, provider.dailyRequestBudget) ||
+    !within(tok, tokens, provider.dailyTokenBudget) ||
+    !within(rpm, 1, provider.requestsPerMinute) ||
+    !within(tpm, tokens, provider.tokensPerMinute)
   )
     throw Error("Invalid fallback reservation");
-  return { provider: provider.key, requests: req.count, tokens: tok.count };
+  return { provider: provider.key, requests: req, tokens: tok };
 }
 
 // Picks the first enabled fallback whose per-minute limit fits one
 // worst-case request and whose daily ledger accepts the reservation.
-export async function reserveFirstFallback(db, env, day, messages) {
-  for (const provider of enabledFallbacks(env)) {
+export async function reserveFirstFallback(db, env, now, messages) {
+  for (const provider of enabledFallbacks(env, now)) {
     const bound = tokenBound(provider, messages);
     if (bound.total > provider.tokensPerMinute) continue;
     if (bound.input + provider.model.max > provider.model.contextWindow) continue;
-    const reservation = await reserveFallback(db, provider, day, bound.total);
+    const reservation = await reserveFallback(db, provider, now, bound.total);
     if (reservation) return { provider, reservation };
   }
   return null;
@@ -145,20 +188,91 @@ export function fallbackRunner(provider, env, fetchImpl = globalThis.fetch) {
       }
       if (!res.ok) {
         // Never surface provider bodies: they can echo prompts or account data.
+        res.body?.cancel().catch(() => {});
         const err = Error("provider status " + res.status);
         err.status = res.status;
         throw err;
       }
-      let data;
-      try {
-        data = await res.json();
-      } catch {
-        throw new GenerationError(
-          "provider_contract",
-          "The fallback provider returned invalid data.",
-        );
-      }
-      return data;
+      return validProviderResponse(await readBounded(res, MAX_RESPONSE_BYTES), provider);
+    },
+  };
+}
+
+export const MAX_RESPONSE_BYTES = 1048576;
+const contractError = () =>
+  new GenerationError("provider_contract", "The fallback provider returned invalid data.");
+
+async function readBounded(res, limit) {
+  const declared = Number(res.headers.get("Content-Length"));
+  if (declared > limit) {
+    res.body?.cancel().catch(() => {});
+    throw contractError();
+  }
+  if (!res.body) throw contractError();
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      reader.cancel().catch(() => {});
+      throw contractError();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw contractError();
+  }
+}
+
+// Passes on only the fields generateText() reads, after checking their types
+// and that reported usage stays within what was reserved.
+export function validProviderResponse(data, provider) {
+  const choice = Array.isArray(data?.choices) && data.choices.length === 1 ? data.choices[0] : null;
+  const message = choice?.message;
+  const usage = data?.usage;
+  const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  if (
+    !choice ||
+    typeof choice.finish_reason !== "string" ||
+    choice.finish_reason.length > 32 ||
+    (message?.content != null && typeof message.content !== "string") ||
+    (message?.reasoning != null && typeof message.reasoning !== "string") ||
+    (message?.refusal != null && typeof message.refusal !== "string") ||
+    !usage ||
+    !count(usage.prompt_tokens) ||
+    !count(usage.completion_tokens) ||
+    !count(usage.total_tokens) ||
+    usage.completion_tokens > provider.model.max ||
+    usage.total_tokens < usage.prompt_tokens + usage.completion_tokens ||
+    usage.total_tokens > provider.tokensPerMinute
+  )
+    throw contractError();
+  return {
+    choices: [
+      {
+        finish_reason: choice.finish_reason,
+        message: {
+          content: message?.content ?? null,
+          reasoning: message?.reasoning ?? null,
+          refusal: message?.refusal ?? null,
+        },
+      },
+    ],
+    usage: {
+      prompt_tokens: usage.prompt_tokens,
+      completion_tokens: usage.completion_tokens,
+      total_tokens: usage.total_tokens,
     },
   };
 }
