@@ -18,7 +18,10 @@ import {
   generationMessages,
   generateText,
   GenerationError,
+  DAILY_ATTEMPT_LIMIT,
+  DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
+export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
 const SITE_CSP = "sandbox; " + CONTENT_CSP + "; frame-ancestors 'none'";
@@ -84,15 +87,15 @@ function authorized(req, env) {
 export async function reserveGeneration(db, day, neurons) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
     throw Error("Invalid reservation");
-  if (neurons > 10000) return null;
+  if (neurons > DAILY_NEURON_LIMIT) return null;
   // Prefix sorts before calendar dates, preserving existing date-range metrics.
   // An old-format day with attempts but no reservation history fails closed.
   const key = "!neurons:" + day;
   const result = await db
     .prepare(
-      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND 9 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND 10000-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
-    .bind(day, key, neurons)
+    .bind(day, key, neurons, DAILY_ATTEMPT_LIMIT - 1, DAILY_NEURON_LIMIT)
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
   if (result.results.length === 0) return null;
@@ -102,10 +105,10 @@ export async function reserveGeneration(db, day, neurons) {
     result.results.length !== 2 ||
     !Number.isSafeInteger(attempt?.count) ||
     attempt.count < 1 ||
-    attempt.count > 10 ||
+    attempt.count > DAILY_ATTEMPT_LIMIT ||
     !Number.isSafeInteger(bound?.count) ||
     bound.count < neurons ||
-    bound.count > 10000
+    bound.count > DAILY_NEURON_LIMIT
   )
     throw Error("Invalid quota reservation");
   return attempt;
@@ -306,7 +309,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           model: model.id,
           metrics: result.metrics,
           quality: result.quality,
-          attemptsRemaining: Math.max(0, 10 - quota.count),
+          attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
         });
       } catch (error) {
         const e =
@@ -321,7 +324,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             code: e.code,
             model: model.id,
             metrics: e.metrics,
-            attemptsRemaining: Math.max(0, 10 - quota.count),
+            attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
           },
           e.status,
         );

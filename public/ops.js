@@ -70,7 +70,7 @@ function render(data) {
     ],
     [
       "Today’s quota",
-      fmt(p.today) + " / 10",
+      fmt(p.today) + " / " + fmt(p.limit),
       fmt(p.remaining) + " attempts remaining, reset midnight UTC.",
     ],
     [
