@@ -5,7 +5,10 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const DAY_MS = 86400000;
 
 function encode(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 export async function digestToken(token) {
@@ -16,7 +19,10 @@ export async function digestToken(token) {
 
 export function readSessionCookie(header) {
   if (typeof header !== "string") return null;
-  const matches = header.split(";").map((part) => part.trim()).filter((part) => part.startsWith(COOKIE + "="));
+  const matches = header
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(COOKIE + "="));
   if (matches.length !== 1) return null;
   const token = matches[0].slice(COOKIE.length + 1);
   return TOKEN_PATTERN.test(token) ? token : null;
@@ -29,24 +35,46 @@ export const clearSessionCookie = () => expiredCookie;
 // atomically revalidate it, insert the new digest and invalidate the old
 // session, returning true only after confirmed commit. No cookie on ambiguity.
 export async function issueSession({ store, principal, previousToken = null, now, expiresAt }) {
-  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > DAY_MS) {
+  if (
+    !Number.isSafeInteger(now) ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= now ||
+    expiresAt - now > DAY_MS
+  ) {
     throw new Error("Invalid session lifetime");
   }
-  if (!principal || !["guest", "account"].includes(principal.kind) || typeof principal.id !== "string" || !principal.id) {
+  if (
+    !principal ||
+    !["guest", "account"].includes(principal.kind) ||
+    typeof principal.id !== "string" ||
+    !principal.id
+  ) {
     throw new Error("Invalid principal");
   }
   const previousDigest = previousToken === null ? null : await digestToken(previousToken);
   if (previousToken !== null && previousDigest === null) throw new Error("Invalid prior session");
   const token = encode(crypto.getRandomValues(new Uint8Array(32)));
   const digest = await digestToken(token);
-  const committed = await store.rotate({ digest, previousDigest, principal: { kind: principal.kind, id: principal.id }, now, expiresAt });
+  const committed = await store.rotate({
+    digest,
+    previousDigest,
+    principal: { kind: principal.kind, id: principal.id },
+    now,
+    expiresAt,
+  });
   if (committed !== true) throw new Error("Session outcome unavailable");
   const maxAge = Math.floor((expiresAt - now) / 1000);
   return `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 function denied(status) {
-  return { status, actor: "visitor", expiresAt: null, capacity: "unknown", capabilities: { generate: false, refine: false, manageInvites: false, publish: false } };
+  return {
+    status,
+    actor: "visitor",
+    expiresAt: null,
+    capacity: "unknown",
+    capabilities: { generate: false, refine: false, manageInvites: false, publish: false },
+  };
 }
 
 // lookupActive must return current, authoritative session + principal state
@@ -58,20 +86,46 @@ export async function getSession({ store, cookieHeader, now, capacity = "unknown
   try {
     const digest = await digestToken(token);
     const record = await store.lookupActive(digest);
-    if (!record || record.revoked !== false || !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= now) return denied("anonymous");
+    if (
+      !record ||
+      record.revoked !== false ||
+      !Number.isSafeInteger(record.expiresAt) ||
+      record.expiresAt <= now
+    )
+      return denied("anonymous");
     const principal = record.principal;
-    if (!principal || principal.active !== true || principal.id !== record.principalId || principal.kind !== record.principalKind) return denied("anonymous");
+    if (
+      !principal ||
+      principal.active !== true ||
+      principal.id !== record.principalId ||
+      principal.kind !== record.principalKind
+    )
+      return denied("anonymous");
     let actor;
     let expiry = record.expiresAt;
     if (principal.kind === "guest") {
-      if (!Number.isSafeInteger(principal.expiresAt) || principal.expiresAt <= now) return denied("anonymous");
+      if (!Number.isSafeInteger(principal.expiresAt) || principal.expiresAt <= now)
+        return denied("anonymous");
       expiry = Math.min(expiry, principal.expiresAt);
       actor = "guest";
     } else if (principal.kind === "account" && ["member", "founder"].includes(principal.role)) {
       actor = principal.role;
     } else return denied("anonymous");
-    const knownCapacity = ["available", "unavailable", "unknown"].includes(capacity) ? capacity : "unknown";
-    return { status: "authenticated", actor, expiresAt: new Date(expiry).toISOString(), capacity: knownCapacity, capabilities: { generate: knownCapacity === "available", refine: knownCapacity === "available" && actor !== "guest", manageInvites: actor === "founder", publish: actor !== "guest" } };
+    const knownCapacity = ["available", "unavailable", "unknown"].includes(capacity)
+      ? capacity
+      : "unknown";
+    return {
+      status: "authenticated",
+      actor,
+      expiresAt: new Date(expiry).toISOString(),
+      capacity: knownCapacity,
+      capabilities: {
+        generate: knownCapacity === "available",
+        refine: knownCapacity === "available" && actor !== "guest",
+        manageInvites: actor === "founder",
+        publish: actor !== "guest",
+      },
+    };
   } catch {
     return denied("unavailable");
   }

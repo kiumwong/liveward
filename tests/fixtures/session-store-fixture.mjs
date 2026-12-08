@@ -23,12 +23,16 @@ export function initializeSessionFixture(db) {
 export function sessionStoreFixture(db) {
   return {
     async lookupActive(digest) {
-      const row = db.prepare(`
+      const row = db
+        .prepare(
+          `
         SELECT s.kind, s.principal_id, s.expires_at, s.revoked,
                p.active, p.role, p.expires_at AS principal_expiry
         FROM sessions s JOIN principals p ON p.kind=s.kind AND p.id=s.principal_id
         WHERE s.digest=?
-      `).get(digest);
+      `,
+        )
+        .get(digest);
       if (!row) return null;
       return {
         principalId: row.principal_id,
@@ -36,30 +40,45 @@ export function sessionStoreFixture(db) {
         expiresAt: row.expires_at,
         revoked: row.revoked === 1,
         principal: {
-          kind: row.kind, id: row.principal_id, active: row.active === 1,
-          role: row.role, expiresAt: row.principal_expiry,
+          kind: row.kind,
+          id: row.principal_id,
+          active: row.active === 1,
+          role: row.role,
+          expiresAt: row.principal_expiry,
         },
       };
     },
     async rotate({ digest, previousDigest, principal, now, expiresAt }) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const current = db.prepare(`SELECT * FROM principals WHERE kind=? AND id=? AND active=1
-          AND (kind='account' OR expires_at>?)`).get(principal.kind, principal.id, now);
+        const current = db
+          .prepare(
+            `SELECT * FROM principals WHERE kind=? AND id=? AND active=1
+          AND (kind='account' OR expires_at>?)`,
+          )
+          .get(principal.kind, principal.id, now);
         if (!current || (current.kind === "guest" && expiresAt > current.expires_at)) {
           db.exec("ROLLBACK");
           return false;
         }
         if (previousDigest !== null) {
-          const retired = db.prepare(`UPDATE sessions SET revoked=1 WHERE digest=? AND kind=?
-            AND principal_id=? AND revoked=0 AND expires_at>?`).run(previousDigest, principal.kind, principal.id, now);
+          const retired = db
+            .prepare(
+              `UPDATE sessions SET revoked=1 WHERE digest=? AND kind=?
+            AND principal_id=? AND revoked=0 AND expires_at>?`,
+            )
+            .run(previousDigest, principal.kind, principal.id, now);
           if (retired.changes !== 1) {
             db.exec("ROLLBACK");
             return false;
           }
         }
-        db.prepare("INSERT INTO sessions(digest,kind,principal_id,expires_at) VALUES(?,?,?,?)")
-          .run(digest, principal.kind, principal.id, expiresAt);
+        db.prepare("INSERT INTO sessions(digest,kind,principal_id,expires_at) VALUES(?,?,?,?)").run(
+          digest,
+          principal.kind,
+          principal.id,
+          expiresAt,
+        );
         db.exec("COMMIT");
         return true;
       } catch (error) {
@@ -68,8 +87,14 @@ export function sessionStoreFixture(db) {
       }
     },
     async revoke(digest, principal) {
-      return db.prepare(`UPDATE sessions SET revoked=1 WHERE digest=? AND kind=?
-        AND principal_id=? AND revoked=0`).run(digest, principal.kind, principal.id).changes === 1;
+      return (
+        db
+          .prepare(
+            `UPDATE sessions SET revoked=1 WHERE digest=? AND kind=?
+        AND principal_id=? AND revoked=0`,
+          )
+          .run(digest, principal.kind, principal.id).changes === 1
+      );
     },
   };
 }

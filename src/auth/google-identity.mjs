@@ -48,8 +48,15 @@ export function identityFromVerifiedClaims(claims, { clientId, nonce, now, inten
   // supported in this pilot. An azp, when present, must agree.
   if (claims.aud !== clientId || (claims.azp !== undefined && claims.azp !== clientId)) return null;
   if (!Number.isSafeInteger(claims.exp) || claims.exp <= now) return null;
-  if (!Number.isSafeInteger(claims.iat) || claims.iat < 0 || claims.iat > now + SKEW || claims.iat >= claims.exp) return null;
-  if (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now)) return null;
+  if (
+    !Number.isSafeInteger(claims.iat) ||
+    claims.iat < 0 ||
+    claims.iat > now + SKEW ||
+    claims.iat >= claims.exp
+  )
+    return null;
+  if (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now))
+    return null;
   if (claims.nonce !== nonce) return null;
   if (typeof claims.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(claims.sub)) return null;
   return { issuer: ISSUER, subject: claims.sub };
@@ -60,9 +67,13 @@ export function identityFromVerifiedClaims(claims, { clientId, nonce, now, inten
 // or user-provided role. This is a predicate, not the audited bootstrap write.
 export function matchesFounderBinding(identity, binding) {
   return Boolean(
-    identity && binding && binding.active === true &&
-    identity.issuer === ISSUER && binding.issuer === ISSUER &&
-    typeof identity.subject === "string" && identity.subject.length > 0 &&
-    identity.subject === binding.subject,
+    identity &&
+      binding &&
+      binding.active === true &&
+      identity.issuer === ISSUER &&
+      binding.issuer === ISSUER &&
+      typeof identity.subject === "string" &&
+      identity.subject.length > 0 &&
+      identity.subject === binding.subject,
   );
 }
