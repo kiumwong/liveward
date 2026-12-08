@@ -63,9 +63,20 @@ function studio() {
   // - "empty-ack": 200 with an empty acknowledgment — a malformed success.
   //   The worker always returns {id, url} on 201, so a response without
   //   them is an unknown outcome, not a confirmed release.
+  // - "wrong-link" / "http-link" / "bad-id" / "uppercase-id": success-shaped
+  //   acknowledgments whose identity or link is not the worker's canonical
+  //   release ID at an HTTPS /s/<id> URL — unknown, not confirmed.
+  // - "validation" / "auth" / "auth403" / "quota": the documented pre-write
+  //   rejection shapes (400, 401, 403, 429 pilot_limit) — known failures.
+  // - "unexpected-404" / "quality-gate-wrong-status" /
+  //   "quality-gate-no-code" / "quality-gate-no-quality" / "missing-error" /
+  //   "quota-wrong-code": error envelopes outside the documented pre-write
+  //   status/shape pairs — unknown, never proof nothing was written.
   // unpublishFail injects an unpublish failure mode ("network" / "server500"
-  // ambiguous; "invalid" is a 400 pre-write rejection). unpublishDelay
-  // holds the response so the busy guard and fencing can be exercised.
+  // ambiguous; "invalid" is a 400 pre-write rejection; "unexpected-404",
+  // "invalid-with-code" and "quality-gate" are unmatched envelopes, so the
+  // removal outcome is unknown). unpublishDelay holds the response so the
+  // busy guard and fencing can be exercised.
   let publishCount = 0;
   const behavior = { publishFail: null, unpublishFail: null, unpublishDelay: 0 };
   // randomUUID must be unique per call, like the real one: project snapshots
@@ -101,8 +112,57 @@ function studio() {
             {
               error: "Review unsupported content and document size before publishing.",
               code: "quality_gate",
+              quality: { total: 1 },
             },
             { status: 422 },
+          );
+        if (behavior.publishFail === "validation")
+          return Response.json(
+            { error: "Supply a complete HTML document under 160000 characters" },
+            { status: 400 },
+          );
+        if (behavior.publishFail === "auth")
+          return Response.json({ error: "Pilot authorization required" }, { status: 401 });
+        if (behavior.publishFail === "auth403")
+          return Response.json({ error: "Pilot authorization required" }, { status: 403 });
+        if (behavior.publishFail === "quota")
+          return Response.json(
+            {
+              error: "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
+              code: "pilot_limit",
+              attemptsRemaining: 0,
+            },
+            { status: 429 },
+          );
+        if (behavior.publishFail === "unexpected-404")
+          return Response.json({ error: "Not found" }, { status: 404 });
+        if (behavior.publishFail === "quality-gate-wrong-status")
+          return Response.json(
+            {
+              error: "Review unsupported content and document size before publishing.",
+              code: "quality_gate",
+              quality: { total: 1 },
+            },
+            { status: 400 },
+          );
+        if (behavior.publishFail === "quality-gate-no-code")
+          return Response.json(
+            { error: "Review unsupported content and document size before publishing." },
+            { status: 422 },
+          );
+        if (behavior.publishFail === "quality-gate-no-quality")
+          return Response.json(
+            {
+              error: "Review unsupported content and document size before publishing.",
+              code: "quality_gate",
+            },
+            { status: 422 },
+          );
+        if (behavior.publishFail === "missing-error") return Response.json({}, { status: 400 });
+        if (behavior.publishFail === "quota-wrong-code")
+          return Response.json(
+            { error: "Too many requests.", code: "rate_limited", attemptsRemaining: 0 },
+            { status: 429 },
           );
         if (behavior.publishFail === "server500")
           return Response.json(
@@ -110,10 +170,32 @@ function studio() {
             { status: 500 },
           );
         if (behavior.publishFail === "empty-ack") return Response.json({});
+        if (behavior.publishFail === "wrong-link")
+          return Response.json({
+            id: "00000000-0000-4000-8000-000000000001",
+            url: "https://example.liveward.test/s/00000000-0000-4000-8000-000000000099",
+          });
+        if (behavior.publishFail === "http-link")
+          return Response.json({
+            id: "00000000-0000-4000-8000-000000000001",
+            url: "http://example.liveward.test/s/00000000-0000-4000-8000-000000000001",
+          });
+        if (behavior.publishFail === "bad-id")
+          return Response.json({
+            id: "pub-1",
+            url: "https://example.liveward.test/s/pub-1",
+          });
+        if (behavior.publishFail === "uppercase-id")
+          return Response.json({
+            id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+            url: "https://example.liveward.test/s/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+          });
         publishCount += 1;
+        const releaseId =
+          "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0");
         return Response.json({
-          id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
-          url: "https://example.liveward.test/s/pub-" + publishCount,
+          id: releaseId,
+          url: "https://example.liveward.test/s/" + releaseId,
         });
       }
       if (url === "/api/unpublish") {
@@ -125,6 +207,19 @@ function studio() {
           );
         if (behavior.unpublishFail === "invalid")
           return Response.json({ error: "Invalid site ID" }, { status: 400 });
+        if (behavior.unpublishFail === "unexpected-404")
+          return Response.json({ error: "Not found" }, { status: 404 });
+        if (behavior.unpublishFail === "invalid-with-code")
+          return Response.json({ error: "Invalid site ID", code: "quality_gate" }, { status: 400 });
+        if (behavior.unpublishFail === "quality-gate")
+          return Response.json(
+            {
+              error: "Review unsupported content and document size before publishing.",
+              code: "quality_gate",
+              quality: { total: 1 },
+            },
+            { status: 422 },
+          );
         if (behavior.unpublishDelay)
           await new Promise((resolve) => setTimeout(resolve, behavior.unpublishDelay));
         // The real worker confirms removal explicitly ({removed: true}).
@@ -399,7 +494,7 @@ test("publish confirmation names the exact revision and binds to it", async () =
   assert.equal(s.get("publishDialog").hidden, true);
   assert.match(
     s.get("published").children[0].children[1].textContent,
-    /https:\/\/example\.liveward\.test\/s\/pub-1/,
+    /https:\/\/example\.liveward\.test\/s\/00000000-0000-4000-8000-000000000001/,
   );
   assert.match(s.get("published").children[0].children[0].textContent, /revision 1/);
   assert.match(s.get("liveState").textContent, /Live: revision 1, published/);
@@ -491,7 +586,10 @@ test("second publish creates a new release URL and the first stays visible", asy
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
   await s.get("publishConfirm").onclick();
-  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
+  assert.match(
+    s.get("published").children[0].children[1].textContent,
+    /\/s\/00000000-0000-4000-8000-000000000001/,
+  );
   s.get("refineInput").value = "Make the hero warmer.";
   await s.refine();
   s.get("candidateApply").onclick();
@@ -505,8 +603,14 @@ test("second publish creates a new release URL and the first stays visible", asy
   );
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("published").children.length, 2);
-  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
-  assert.match(s.get("published").children[1].children[1].textContent, /\/s\/pub-2/);
+  assert.match(
+    s.get("published").children[0].children[1].textContent,
+    /\/s\/00000000-0000-4000-8000-000000000001/,
+  );
+  assert.match(
+    s.get("published").children[1].children[1].textContent,
+    /\/s\/00000000-0000-4000-8000-000000000002/,
+  );
   assert.match(s.get("liveState").textContent, /Live: revision 2/);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2);
 });
@@ -532,7 +636,10 @@ test("undo then a new edit never reuses a published revision ID", async () => {
   s.get("code").listeners.change();
   assert.equal(s.get("draftState").textContent, "Draft revision 3");
   assert.match(s.get("published").children[0].children[0].textContent, /revision 2/);
-  assert.match(s.get("published").children[0].children[1].textContent, /\/s\/pub-1/);
+  assert.match(
+    s.get("published").children[0].children[1].textContent,
+    /\/s\/00000000-0000-4000-8000-000000000001/,
+  );
 });
 
 test("typed-only brief survives a project switch and reopen", () => {
@@ -911,6 +1018,120 @@ test("known unpublish failure leaves the release live", async () => {
   assert.equal(s.get("published").children.length, 1);
   assert.match(s.get("status").textContent, /still live/);
   assert.equal(s.get("published").children[0].children.length, 3); // no unknown note
+});
+
+test("publish acknowledgment with incorrect identity or link is treated as unknown", async () => {
+  // The worker mints a canonical randomUUID release ID and returns it at
+  // <https origin>/s/<id>. An acknowledgment that does not match that
+  // contract — a link for a different release, a non-HTTPS link, or a
+  // non-canonical ID — is not a confirmed release, even though both fields
+  // are nonempty strings: the outcome is unknown and publishing blocks.
+  for (const mode of ["wrong-link", "http-link", "bad-id", "uppercase-id"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    s.setPublishFail(mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("publishDialog").hidden, false, mode);
+    assert.match(s.get("publishError").textContent, /outcome unknown/, mode);
+    assert.equal(s.get("publishConfirm").disabled, true, mode);
+    assert.equal(s.get("published").children.length, 0, mode);
+    assert.match(s.get("liveState").textContent, /Not live/, mode);
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+  }
+});
+
+test("unexpected publish error envelopes are unknown, not pre-write rejections", async () => {
+  // Only the documented status/shape pairs prove the publish did not
+  // happen. An unmatched 4xx, a quality_gate code on the wrong status, a
+  // 422 without the code or its quality report, an envelope with no error
+  // message, or a 429 with an undocumented code may follow a write, so
+  // each is unknown and blocks the whole project.
+  for (const mode of [
+    "unexpected-404",
+    "quality-gate-wrong-status",
+    "quality-gate-no-code",
+    "quality-gate-no-quality",
+    "missing-error",
+    "quota-wrong-code",
+  ]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    s.setPublishFail(mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("publishDialog").hidden, false, mode);
+    assert.match(s.get("publishError").textContent, /outcome unknown/, mode);
+    assert.doesNotMatch(s.get("publishError").textContent, /live site is unchanged/, mode);
+    assert.equal(s.get("publishConfirm").disabled, true, mode);
+    assert.equal(s.get("published").children.length, 0, mode);
+    assert.match(s.get("liveState").textContent, /Not live/, mode);
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+  }
+});
+
+test("documented publish rejections remain known failures that may be retried", async () => {
+  // Narrowing the predicate must not remove the documented cases: 400
+  // validation, 401/403 auth and 429 pilot_limit quota are answered before
+  // anything is written, so the dialog closes, the live site is unchanged,
+  // and the same publish may be offered again. (422 quality_gate is
+  // covered by the known-failure test above.)
+  for (const mode of ["validation", "auth", "auth403", "quota"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    s.setPublishFail(mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("publishDialog").hidden, true, mode);
+    assert.match(s.get("publishError").textContent, /live site is unchanged/, mode);
+    assert.match(s.get("liveState").textContent, /Not live/, mode);
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+    s.setPublishFail(null);
+    s.get("publish").onclick();
+    assert.equal(s.get("publishConfirm").disabled, false, mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 2, mode);
+    assert.match(s.get("liveState").textContent, /Live: revision 1/, mode);
+  }
+});
+
+test("unexpected unpublish error envelopes leave the removal outcome unknown", async () => {
+  // Unpublish has no quality gate or quota: only the documented 400/401/403
+  // shapes prove the DELETE did not run. An unmatched 404, a 400 carrying
+  // an undocumented code, or a publish-only 422 quality_gate envelope may
+  // follow the DELETE, so the release stays listed as outcome unknown and
+  // is never claimed to be definitely still live.
+  for (const mode of ["unexpected-404", "invalid-with-code", "quality-gate"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("published").children.length, 1, mode);
+    s.setUnpublishFail(mode);
+    s.get("published").children[0].children[2].onclick(); // arm
+    await s.get("published").children[0].children[2].onclick(); // confirm
+    assert.equal(s.get("published").children.length, 1, mode);
+    assert.match(s.get("status").textContent, /outcome unknown/, mode);
+    assert.doesNotMatch(s.get("status").textContent, /still live/, mode);
+    const note = s
+      .get("published")
+      .children[0].children.find((c) => /may already be gone/.test(c.textContent));
+    assert.ok(note, mode + ": release row carries the outcome-unknown note");
+    assert.match(s.get("liveState").textContent, /removal outcome unknown/, mode);
+    assert.equal(s.requests.filter((r) => r.url === "/api/unpublish").length, 1, mode);
+  }
 });
 
 test("delayed unpublish guards navigation and scopes the result to the originating project", async () => {

@@ -67,11 +67,15 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(Buffer.concat(chunks).toString());
       if (JSON.stringify(body).includes("[slow]")) await delay(700);
       publishCount += 1;
+      // Canonical worker acknowledgment: randomUUID-shaped release ID at
+      // an HTTPS /s/<id> URL (the Studio rejects anything else as unknown).
+      const releaseId =
+        "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0");
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
-          id: "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0"),
-          url: origin + "/s/test-" + publishCount,
+          id: releaseId,
+          url: "https://example.liveward.test/s/" + releaseId,
         }),
       );
       return;
@@ -271,7 +275,10 @@ async function creationChecks(width) {
   );
   await evaluate("document.querySelector('#publishConfirm').click()");
   await waitFor(
-    () => evaluate("document.querySelector('#published').textContent.includes('/s/test')"),
+    () =>
+      evaluate(
+        "document.querySelector('#published').textContent.includes('/s/00000000-0000-4000-8000-')",
+      ),
     "Published link did not appear",
   );
   assert.match(
@@ -300,15 +307,15 @@ async function creationChecks(width) {
 }
 async function projectChecks(width) {
   // Runs after creationChecks in the same page: draft rev 2, one release
-  // (/s/test-1). Covers the LW59 review findings in a real browser.
+  // (/s/<release-id>). Covers the LW59 review findings in a real browser.
   const publishedText = () => evaluate("document.querySelector('#published').textContent");
   const draftState = () => evaluate("document.querySelector('#draftState').textContent");
-  // Release URLs are sequential server-side (/s/test-N) and the server is
+  // Release IDs are sequential server-side and the server is
   // shared across widths, so read the actual URLs off the page instead of
   // hardcoding them.
   const releaseUrls = async () => {
     const text = await publishedText();
-    return [...text.matchAll(/\/s\/test-\d+/g)].map((m) => m[0]);
+    return [...text.matchAll(/\/s\/[0-9a-f-]{36}/g)].map((m) => m[0]);
   };
 
   // 1. A second publish mints a NEW public URL; the first stays visible.
