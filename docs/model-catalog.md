@@ -1,5 +1,8 @@
 # Narrow Gemma release (issue #33)
 
+For verified production state and links, see [Current production](CURRENT-PRODUCTION.md).
+The four-model slice is live; the wider catalog remains deferred.
+
 The API and Studio allow only Gemma 4 26B, Qwen 2.5 Coder 32B, GLM 4.7 Flash,
 and GPT-OSS 120B. Eight other candidates from #35 are deferred. The configured
 Worker AI_MODEL selects the default; an unknown configured ID fails closed.
@@ -80,8 +83,9 @@ reasoning enabled. Gemma, GPT-OSS and Qwen are unchanged (max_tokens at
 their caps, no new fields). The neuron bound is registry-derived: GLM 652
 neurons per attempt at 10,000 input tokens (10,000 × 5,500 + 16,384 ×
 36,400, rounded up), so 10 attempts cost at most 6,520 of the 10,000/day
-free allowance — $0, no budget change, and the reservation is made before
-dispatch as before. GPT-OSS is not raised: at 16,384 its worst-case bound
+free allowance before competing account usage. This is an app-side bound,
+not a billing guarantee or a measurement of remaining account quota. The
+reservation is made before dispatch as before. GPT-OSS is not raised: at 16,384 its worst-case bound
 would be 1,436 neurons per attempt, 14,360 for 10 attempts, above the daily
 allowance. The "Keep reasoning brief" prompt line is left in place (it
 still applies to GPT-OSS) and was not relied on as the fix: it was already
@@ -124,7 +128,7 @@ does not confirm the current account plan.
 
 | Alias   | Disposition                                                          |
 | ------- | -------------------------------------------------------------------- |
-| gemma   | Release candidate; requires deployment and live default verification |
+| gemma   | Enabled; Gemma was verified as the effective default in the snapshot |
 | qwen    | Existing supported model                                             |
 | glm     | Existing supported model                                             |
 | gpt     | Existing supported model                                             |
@@ -143,8 +147,8 @@ Founder supplied dashboard evidence on December 5, 2026: Workers Free ($0)
 is the current plan. This is manual evidence, not API billing access or a
 measurement of remaining account-wide neurons. Do not upgrade the account.
 
-Check today's UTC quota for a legacy-day blackout before release. After
-qualified review and the existing main-triggered deployment, update the
-dashboard AI_MODEL override to the Gemma ID or remove the stale Qwen override.
-Verify health and the effective model-default endpoint. Restore Qwen and the
-previous deployment if needed. No live inference is required for these checks.
+Check the UTC quota before a model release. After qualified review and the
+existing main-triggered deployment, verify that the served model default
+matches the intended configuration. Do not change a dashboard override or
+roll back without applicable authorization. Health and model-default checks
+do not require live inference.
