@@ -162,8 +162,118 @@ try {
     runChange(db, projection, pub("r2", "d", 3), ids),
     (e) => e.code === "not_found",
   );
+  // Reverse direction on D1: an applied unpublish replayed after a republish.
+  await ownerD1.batch([
+    ownerD1.prepare("INSERT INTO projects VALUES ('p3','dana')"),
+    ownerD1.prepare(
+      "INSERT INTO revisions VALUES ('p3','q1','<!doctype html><html><body>q1</body></html>'),('p3','q2','<!doctype html><html><body>q2</body></html>')",
+    ),
+  ]);
+  const dana = (kind, k, expectedEpoch, revisionId) => ({
+    owner: "dana",
+    projectId: "p3",
+    opKey: key(k),
+    kind,
+    revisionId,
+    expectedEpoch,
+  });
+  await runChange(db, projection, dana("publish", "p3a", 0, "q1"), ids);
+  await runChange(db, projection, dana("unpublish", "p3b", 1), ids);
+  await runChange(db, projection, dana("publish", "p3c", 2, "q2"), ids);
+  const oldUnpub = await runChange(db, projection, dana("unpublish", "p3b", 1), ids);
+  assert.deepEqual(
+    [oldUnpub.status, oldUnpub.removed, oldUnpub.servingEpoch],
+    ["applied", false, 3],
+  );
+
+  // Independent contenders: a second workerd runtime on the same persisted
+  // databases races the first one (LW62-PUBLICATION-02).
+  const mf2 = start();
+  // Two local runtimes share SQLite files, so a contender can get SQLITE_BUSY.
+  // That is fail-closed (nothing committed); the contract is to replay the
+  // same key, which must then converge or report stale_version.
+  const contend = async (run) => {
+    for (let i = 0; ; i++) {
+      try {
+        return { ok: true, value: await run() };
+      } catch (e) {
+        if (/SQLITE_BUSY/.test(e.message) && i < 10) {
+          busy++;
+          await new Promise((r) => setTimeout(r, 20 * (i + 1)));
+          continue;
+        }
+        return { ok: false, code: e.code, message: e.message };
+      }
+    }
+  };
+  let busy = 0;
+  try {
+    const db2 = adapter(await mf2.getD1Database("OWNER"));
+    const projection2 = adapter(await mf2.getD1Database("PUBLIC"));
+    await ownerD1.batch([
+      ownerD1.prepare("INSERT INTO projects VALUES ('p4','erin')"),
+      ownerD1.prepare(
+        "INSERT INTO revisions VALUES ('p4','e1','<!doctype html><html><body>e1</body></html>'),('p4','e2','<!doctype html><html><body>e2</body></html>')",
+      ),
+    ]);
+    const erin = (kind, k, expectedEpoch, revisionId) => ({
+      owner: "erin",
+      projectId: "p4",
+      opKey: key(k),
+      kind,
+      revisionId,
+      expectedEpoch,
+    });
+    // Two runtimes race the first publish: exactly one wins, the other is stale.
+    const first = await Promise.all([
+      contend(() => runChange(db, projection, erin("publish", "e-a", 0, "e1"), ids)),
+      contend(() => runChange(db2, projection2, erin("publish", "e-b", 0, "e2"), ids)),
+    ]);
+    const won = first.filter((r) => r.ok);
+    assert.equal(won.length, 1, JSON.stringify(first));
+    assert.equal(first.find((r) => !r.ok).code, "stale_version");
+    const site = won[0].value.siteId;
+    // Publish and unpublish race from the same base epoch: one wins, and the
+    // served state matches the winner's report.
+    const race = await Promise.all([
+      contend(() => runChange(db, projection, erin("publish", "e-c", 1, "e2"), ids)),
+      contend(() => runChange(db2, projection2, erin("unpublish", "e-d", 1), ids)),
+    ]);
+    const winner = race.filter((r) => r.ok);
+    assert.equal(winner.length, 1, JSON.stringify(race));
+    assert.equal(race.find((r) => !r.ok).code, "stale_version");
+    const status = (await servePublic(projection2, site, CSP)).status;
+    assert.equal(status, winner[0].value.kind === "publish" ? 200 : 410);
+    assert.equal(
+      winner[0].value.kind === "publish" ? winner[0].value.live : winner[0].value.removed,
+      true,
+    );
+    // Concurrent replays of the same key from both runtimes converge on one epoch.
+    const replays = await Promise.all([
+      contend(() => runChange(db, projection, erin("publish", "e-e", 2, "e1"), ids)),
+      contend(() => runChange(db2, projection2, erin("publish", "e-e", 2, "e1"), ids)),
+    ]);
+    assert.ok(
+      replays.every((r) => r.ok),
+      JSON.stringify(replays),
+    );
+    assert.deepEqual(
+      replays.map((r) => [r.value.epoch, r.value.live]),
+      [
+        [3, true],
+        [3, true],
+      ],
+    );
+    assert.equal(
+      (await db2.first("SELECT epoch FROM publications WHERE project_id = 'p4'")).epoch,
+      3,
+    );
+    console.log("  two-runtime contention: " + busy + " SQLITE_BUSY refusal(s) replayed by key");
+  } finally {
+    await mf2.dispose();
+  }
   console.log(
-    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence and stable URL",
+    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders and stable URL",
   );
 } finally {
   await mf.dispose();
