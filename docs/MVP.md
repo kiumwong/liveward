@@ -14,7 +14,7 @@ A founder can create or import a static website, preview it, refine with AI, and
 - Generate complete standalone HTML with Workers AI; a failed generation preserves the existing document.
 - Import, edit, preview responsive HTML in an isolated iframe; export source.
 - Publish a snapshot to D1, serve at /s/:uuid with restrictive sandbox CSP, and unpublish the current release.
-- Limit generation to 10 attempts per UTC day for the pilot; provider free quotas may be lower.
+- Limit generation to 25 attempts and 10,000 reserved neurons per UTC day for the pilot (raised from 10 attempts on Dec 8, 2026); provider free quotas may be lower.
 - Verify deployed URL independently, including mobile layout, permissions and quota failure.
 
 ## Deferred
