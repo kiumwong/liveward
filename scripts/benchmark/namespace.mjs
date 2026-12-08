@@ -9,8 +9,8 @@
 // recorded, and if none works the launcher reports the prerequisite failure
 // so the harness blocks instead of weakening the isolation:
 //
-//   A. Direct map (real root): unshare --map-users=0,0,1001
-//      --map-groups=0,0,1001 — one contiguous range mapping inner 0..1000
+//   A. Direct map (real root): unshare --map-users=0:0:1001
+//      --map-groups=0:0:1001 — one contiguous range mapping inner 0..1000
 //      to outer 0..1000; root writes uid_map directly.
 //   B. Parent-written map (root inside a user namespace, e.g. a rootless
 //      container): spawn `unshare --user --net --mount` unmapped, the parent
@@ -52,6 +52,15 @@ export class NamespaceError extends Error {
     this.name = "NamespaceError";
     this.code = code;
   }
+}
+
+// Map arguments for one contiguous inner range 0..1000 onto the given
+// outer start. util-linux >= 2.39 uses the colon form inner:outer:count;
+// the legacy comma form is parsed as outer,inner,count, so strategy C
+// used to ask newuidmap to map inner 165536.. onto outer 0.. — which it
+// correctly refused (LW70-CI-03, exact-head CI run 47811287532).
+export function uidMapArgs(outerStart) {
+  return [`--map-users=0:${outerStart}:${UID_RANGE}`, `--map-groups=0:${outerStart}:${UID_RANGE}`];
 }
 
 function subuidRange() {
@@ -156,7 +165,7 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
       agentPath,
       jobFile,
       resultFile,
-      [...baseArgs, `--map-users=0,0,${UID_RANGE}`, `--map-groups=0,0,${UID_RANGE}`],
+      [...baseArgs, ...uidMapArgs(0)],
       home,
     );
     await sendGo(child);
@@ -186,11 +195,7 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
       agentPath,
       jobFile,
       resultFile,
-      [
-        ...baseArgs,
-        `--map-users=0,${range.start},${UID_RANGE}`,
-        `--map-groups=0,${range.start},${UID_RANGE}`,
-      ],
+      [...baseArgs, ...uidMapArgs(range.start)],
       home,
     );
     await sendGo(child);

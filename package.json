@@ -7,14 +7,14 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",
-    "check": "npm run format:check && npm run lint && node --check src/worker.mjs && node --check src/generation.mjs && node --check public/design.js && node --check public/app.js && node --check scripts/smoke.mjs && node --check scripts/benchmark/runner.mjs && node --check scripts/benchmark/run-browser-fixtures.mjs && npm test",
+    "check": "npm run format:check && npm run lint && node --check src/worker.mjs && node --check src/generation.mjs && node --check public/design.js && node --check public/app.js && node --check scripts/smoke.mjs && node --check scripts/benchmark/runner.mjs && node --check scripts/benchmark/probe-namespace.mjs && node --check scripts/benchmark/run-browser-fixtures.mjs && npm test",
     "smoke": "node scripts/smoke.mjs",
     "format": "prettier --write \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
     "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
     "lint": "eslint src public tests scripts eslint.config.js --max-warnings 0",
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/benchmark/run-browser-fixtures.mjs"
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/benchmark/probe-namespace.mjs && node scripts/benchmark/run-browser-fixtures.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0",
