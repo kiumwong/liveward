@@ -20,12 +20,14 @@ CREATE TABLE IF NOT EXISTS generation_steps (
   UNIQUE (job_id, position)
 );
 -- A claim and its shared pilot quota debit succeed or roll back together.
+-- Caps must equal DAILY_ATTEMPT_LIMIT - 1 (24) and DAILY_NEURON_LIMIT (10000)
+-- in src/generation.mjs; tests/checkpoint-store.test.mjs enforces this.
 CREATE TRIGGER IF NOT EXISTS generation_step_reservation
 AFTER UPDATE OF state ON generation_steps
 WHEN OLD.state = 'pending' AND NEW.state = 'running'
 BEGIN
   SELECT CASE WHEN NEW.quota_day IS NULL OR NEW.claim_token IS NULL
-    OR COALESCE((SELECT count FROM generation_quota WHERE day = NEW.quota_day), 0) NOT BETWEEN 0 AND 9
+    OR COALESCE((SELECT count FROM generation_quota WHERE day = NEW.quota_day), 0) NOT BETWEEN 0 AND 24
     OR COALESCE((SELECT count FROM generation_quota WHERE day = '!neurons:' || NEW.quota_day), 0) NOT BETWEEN 0 AND 10000 - NEW.max_neurons
     OR ((SELECT count FROM generation_quota WHERE day = NEW.quota_day) > 0
       AND NOT EXISTS (SELECT 1 FROM generation_quota WHERE day = '!neurons:' || NEW.quota_day))

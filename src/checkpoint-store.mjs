@@ -1,3 +1,5 @@
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
+
 // Isolated D1-compatible statements. Not connected to live dispatch.
 // Evidence must be independently verified by a trusted server-side adapter.
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -24,7 +26,7 @@ export async function claimCheckpoint(db, request, quota, now) {
     !count(request.revision) ||
     !count(request.maxNeurons) ||
     request.maxNeurons === 0 ||
-    request.maxNeurons > 10000 ||
+    request.maxNeurons > DAILY_NEURON_LIMIT ||
     !count(now) ||
     now > 8640000000000000 ||
     quota?.verified !== true ||
@@ -35,9 +37,9 @@ export async function claimCheckpoint(db, request, quota, now) {
     !count(quota.availableAttempts) ||
     quota.availableAttempts < 1 ||
     !count(quota.ledgerAttempts) ||
-    quota.ledgerAttempts >= 10 ||
+    quota.ledgerAttempts >= DAILY_ATTEMPT_LIMIT ||
     !count(quota.ledgerNeurons) ||
-    quota.ledgerNeurons > 10000 - request.maxNeurons
+    quota.ledgerNeurons > DAILY_NEURON_LIMIT - request.maxNeurons
   ) {
     return null;
   }

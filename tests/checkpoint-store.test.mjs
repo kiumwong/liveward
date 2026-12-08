@@ -108,3 +108,21 @@ test("ambiguous work remains reserved and cannot be reclaimed", async (t) => {
   const row = db.prepare(sql).get();
   assert.equal(row.state, "uncertain");
 });
+
+test("checkpoint trigger caps match the shared daily limits", async () => {
+  const { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } = await import("../src/generation.mjs");
+  const sql = readFileSync(
+    new URL("../migrations/0006_generation_checkpoints.sql", import.meta.url),
+    "utf8",
+  );
+  const attempts = [...sql.matchAll(/NEW\.quota_day\), 0\) NOT BETWEEN 0 AND (\d+)$/gm)];
+  const neurons = [...sql.matchAll(/NOT BETWEEN 0 AND (\d+) - NEW\.max_neurons/g)];
+  assert.deepEqual(
+    attempts.map((m) => Number(m[1])),
+    [DAILY_ATTEMPT_LIMIT - 1],
+  );
+  assert.deepEqual(
+    neurons.map((m) => Number(m[1])),
+    [DAILY_NEURON_LIMIT],
+  );
+});
