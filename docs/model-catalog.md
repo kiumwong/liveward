@@ -18,7 +18,8 @@ required. The companion key starts with !neurons: and sorts before calendar
 dates, so existing date-range metrics exclude it. Existing days with attempts
 but no neuron reservation history fail closed until the next UTC day.
 Reservations are never refunded, including on failed or unmetered calls.
-The limits are ten attempts and 10,000 reserved neurons per UTC day.
+The limits are 25 attempts (raised from ten on Dec 8, 2026) and 10,000 reserved
+neurons per UTC day. The neuron ceiling is the hard bound.
 
 The app ledger does not verify account-wide usage or plan. Provider free-plan
 enforcement must be independently established before production deployment.
