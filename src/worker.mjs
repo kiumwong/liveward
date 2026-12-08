@@ -21,6 +21,7 @@ import {
   DAILY_ATTEMPT_LIMIT,
   DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
+import { reserveFirstFallback, fallbackRunner } from "./providers.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -112,6 +113,58 @@ export async function reserveGeneration(db, day, neurons) {
   )
     throw Error("Invalid quota reservation");
   return attempt;
+}
+// Generation through a free fallback provider (see src/providers.mjs). Same
+// prompt, extraction, repair and validation as Cloudflare; the reservation is
+// already made and is never refunded. No retry on another provider.
+async function generateWithFallback(provider, env, messages, references, body, progress, observe) {
+  const model = provider.model;
+  observe({
+    operation: body.html ? "refine" : "generate",
+    model: provider.key + "/" + model.id,
+    referenceCount: references.length,
+    inference: true,
+    visualReferences: references.filter((e) => e.observations.visual).length,
+  });
+  try {
+    progress("generate", "Daily Cloudflare allowance used; generating with " + model.label + ".");
+    const result = await generateText(fallbackRunner(provider, env), model, messages, () =>
+      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    );
+    if (!validHtml(result.html))
+      throw new GenerationError(
+        "incomplete_html",
+        "The model did not return a complete website.",
+        502,
+        result.metrics,
+      );
+    progress("ready", "Complete HTML validated. Preparing preview.");
+    if (result.quality.total)
+      progress("repair", "Adjusted unsupported resources for the secure preview.");
+    return json({
+      html: result.html,
+      model: model.id,
+      provider: provider.key,
+      metrics: result.metrics,
+      quality: result.quality,
+    });
+  } catch (error) {
+    const e =
+      error instanceof GenerationError
+        ? error
+        : new GenerationError("generation_error", "Website generation failed.");
+    console.warn("Liveward generation", provider.key + "/" + model.id, e.code);
+    return json(
+      {
+        error: e.message,
+        code: e.code,
+        model: model.id,
+        provider: provider.key,
+        metrics: e.metrics,
+      },
+      e.status,
+    );
+  }
 }
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
@@ -273,6 +326,19 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("quota", "Checking available generation quota.");
       const day = new Date().toISOString().slice(0, 10);
       const quota = await reserveGeneration(env.DB, day, neurons);
+      const autoModel = body.model === undefined || body.model === "auto";
+      const fallback =
+        !quota && autoModel ? await reserveFirstFallback(env.DB, env, day, messages) : null;
+      if (fallback)
+        return await generateWithFallback(
+          fallback.provider,
+          env,
+          messages,
+          references,
+          body,
+          progress,
+          observe,
+        );
       if (!quota)
         return json(
           {

@@ -173,7 +173,7 @@ export function classifyProviderError(error, metrics) {
   if (status === 429 || /quota|rate.limit|neurons.*limit/.test(message))
     return new GenerationError(
       "provider_limit",
-      "Cloudflare AI quota or rate limit reached. Try later; no automatic retry.",
+      "AI provider quota or rate limit reached. Try later; no automatic retry.",
       429,
       metrics,
     );
