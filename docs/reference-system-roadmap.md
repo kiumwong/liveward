@@ -149,6 +149,107 @@ $0. No new bindings, resources, model calls or retries.
 2. Retry policy for 429 and transient DNS failures (extra subrequests).
 3. Applying migration 0005 to production D1.
 
+## Reference Match Check — palette verification
+
+Measured 2026-12-06 (report: `~/workspace/liveward/reference-incorporation-measurement.md`):
+of three reference-guided generations on the production default (Gemma 4 26B),
+one used the reference palette fully (Sweetgreen, all 8 hexes), one partially
+(Kinfolk, 0 of 8 exact hexes — the model built its own muted palette in the
+same family), and one not at all (Glossier — vivid blue `#0600ff` and pale pink
+`#fbd1da` entirely absent). The failure mode is substitution/rounding, not
+ignoring the reference or falling back to the default sample. The prompt
+already says "adopt … palette" and the model ignored it in 2 of 3 cases, so
+this is a compliance failure, not a missing instruction — prompt tightening
+alone will not fix it.
+
+### What the check does
+
+After a generation succeeds and the HTML validates, the worker runs a
+deterministic check (`src/reference-match.mjs`) — no model call, no
+generation cost:
+
+- **Distinctive colors** of the primary reference only (index 0; supporting
+  references are complementary and their colors may legitimately be absent).
+  Distinctive = RGB chroma (max channel − min channel) ≥ 12. Black, white,
+  grey and near-neutral tints are excluded — they appear in almost any
+  palette and requiring them proves nothing. Validated on the measurement:
+  Sweetgreen 8 → 5, Kinfolk 8 → 4, Glossier 5 → 2.
+- **Output palette** is extracted from the document's CSS — every `<style>`
+  block plus every inline `style="…"` attribute, 3-digit hexes expanded,
+  upper case lowercased, deduplicated. A hex mentioned in body copy is not
+  styling and does not count. `:root`-only parsing was rejected: models
+  split `:root` blocks and use literal colors.
+- **Threshold: ALL distinctive colors must appear (100%).** The measured
+  failure mode is wholesale substitution (0/4, 0/2), not a near miss, so a
+  strict bar separates the cases cleanly. No near-match tolerance in v1:
+  when the model complied it used exact hexes; when it did not it was far
+  away. Per-color present/absent is reported, so a failure names exactly
+  what is missing.
+- **Report** in the `/api/generate` success JSON as `referenceMatch`:
+  `{kind: "palette", checked, passed, distinctive, present, missing,
+reason}`. No references → `checked: false, reason: "no-references"`;
+  references with no distinctive colors → `checked: false, reason:
+"no-distinctive-colors"`; both are vacuous passes and never trigger a
+  repair. The Studio does not display this field yet — that is a follow-up.
+
+### Repair (bounded, fail closed)
+
+When the check fails, the worker attempts **one** re-generation that names
+the exact missing hexes (via `repairPromptSuffix`), mirroring the request
+type: a fresh generate stays fresh; a refine is a refine of the _failed_
+output, not the user's original draft. A deterministic CSS patch was
+rejected for v1: mapping reference colors onto the model's variable roles
+is guesswork and would silently rewrite design decisions.
+
+Bounds: at most one repair attempt per generation; only if a second atomic
+quota reservation succeeds (the same `reserveGeneration` two-counter
+reservation as the first attempt — fail closed on quota, returning the
+original output with `repairSkipped: "quota"`); the repair dispatch is
+bounded by `dispatchBound` first (context limit → `repairSkipped:
+"context_limit"`). If the repair generation itself fails, the original
+output is kept and `repairFailed` records the error code. If the repair
+succeeds but still misses, the repair output is returned with an honest
+report (`repairPassed: false`, `previousMissing` recorded). At most one
+extra attempt is ever spent, and only on a failed check.
+
+### Prompt companion (cheap, not the fix)
+
+`generationMessages` appends "Use these exact reference colors as your CSS
+variables: <hexes>. Do not substitute your own palette for these colors."
+after the observations, only when references carry distinctive colors.
+Messages without references are byte-identical to before.
+
+### Cost
+
+$0. The check costs no generation; the repair costs at most one extra
+attempt, only when the check fails. No new bindings, resources or
+migrations.
+
+### What is NOT covered
+
+Type and layout are not checked (palette is the measurable axis); image
+slots follow the #43 design (the check's `kind` field is the plug-in point
+for an `image` kind later). Deterministic palette enforcement (worker
+injects the reference palette as the required `:root` block) is a possible
+second step if repair attempts fail in practice — not built here. The
+benchmark harness freeze must be re-run against the new prompt if it was
+already computed against the old one: the companion adds ~100 chars, well
+within the +1,024 template allowance, and the freeze computes its bound
+from the actual assembled messages, so no harness code change is needed.
+
+### Acceptance criteria
+
+- The check reproduces the measured verdicts on the real files
+  (Sweetgreen 5/5 pass, Kinfolk 0/4 fail, Glossier 0/2 fail) — verified
+  one-off against the measurement fixtures.
+- Mocked tests cover the pass, partial and miss cases, the no-reference
+  no-op, the quota-exhausted fail-closed repair, the repair-failure
+  fail-closed path, and the prompt companion; `npm run check` passes on
+  Node 22 and Node 24.
+- Live confirmation is still owed: no live generation was run to confirm
+  the check catches a real miss end to end — the founder's next
+  reference-guided generation is the live confirmation.
+
 ## Future phases — proposed, not decided
 
 The following phases are proposed by Muse as independent-review input to
