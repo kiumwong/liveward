@@ -78,6 +78,11 @@ function studio() {
           return Response.json({
             evidence: { kind: "website", source: "https://example.com/final-page" },
           });
+        if (body.url?.includes("partial"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url, coverage: "partial" },
+            projectionStatus: "unavailable",
+          });
         if (body.url?.includes("noprojection"))
           return Response.json({
             evidence: { kind: "website", source: body.url },
@@ -369,4 +374,17 @@ test("Studio keeps Insert illustration disabled while busy", async () => {
   assert.equal(s.get("insertArtwork").disabled, true);
   await pending;
   assert.equal(s.get("insertArtwork").disabled, false);
+});
+
+test("oversized partial reference is visibly distinct from measured and failed references", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/partial");
+  const entries = s
+    .get("referenceList")
+    .children.map((entry) => entry.textContent)
+    .join(" ");
+  assert.match(entries, /Partial source evidence/);
+  assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
+  assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
 });

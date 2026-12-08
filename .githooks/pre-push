@@ -1,0 +1,19 @@
+#!/bin/sh
+# Liveward pre-push guard: main changes only through reviewed pull requests.
+# Installed by `npm ci` / `npm install` (scripts/install-git-hooks.mjs sets core.hooksPath).
+# Blocks pushing to, force-pushing or deleting the remote main branch.
+# Founder emergency override only: git push --no-verify (the main-guard workflow still alerts).
+
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    if [ "$local_sha" = "$zero" ]; then
+      echo "pre-push: refusing to delete main." >&2
+    else
+      echo "pre-push: refusing to push to main. Open a pull request from a feature branch instead (see AGENTS.md)." >&2
+    fi
+    status=1
+  fi
+done
+exit $status

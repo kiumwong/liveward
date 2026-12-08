@@ -3,10 +3,19 @@ import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js"
 // live Workers AI account catalog and the published pricing page — see
 // docs/model-catalog.md for the per-model evidence and exclusions.
 // - id: exact Workers AI model ID as the API expects it.
-// - max: max_tokens output cap sent to the provider. For reasoning models the
-//   cap covers reasoning tokens too: reasoning is billed as output tokens, so
-//   maxReasoningTokens equals max (worst case) and no separate reasoning flag
-//   is sent (V0.2.1: no undocumented reasoning flags).
+// - max: the completion budget (output cap) for the model. For reasoning
+//   models the cap covers reasoning tokens too: reasoning is billed as output
+//   tokens, so maxReasoningTokens equals max (worst case).
+// - completionParam: only GLM declares it. The live provider schema marks
+//   max_tokens as deprecated in favor of max_completion_tokens ("An upper
+//   bound for the number of tokens that can be generated for a completion",
+//   no stated maximum), so GLM sends its budget under that name. Every other
+//   model keeps max_tokens. Reasoning is preserved for all models: no
+//   enable_thinking toggle is sent. The reasoning-off fix in draft head
+//   fd323b12 was reversed by founder direction (2026-12-05); this revision
+//   is GLM-only and keeps reasoning enabled. The live GLM schema has no
+//   reasoning-effort/token control, so there is no separate control to
+//   evaluate — reasoning stays fully enabled (the schema default).
 // - neuronsPerMTokens / usdPerMTokens: published rates (pricing page,
 //   updated 2026-11-18). Used by maxNeurons() for conservative cost bounds.
 // - style: "concise" (compact final-document instructions) for reasoning
@@ -49,15 +58,23 @@ export const MODELS = Object.freeze({
   glm: {
     id: "@cf/zai-org/glm-4.7-flash",
     label: "GLM 4.7 Flash",
-    max: 8192,
+    max: 16384,
     style: "concise",
     contextWindow: 131072,
     reasoning: true,
-    maxReasoningTokens: 8192,
+    maxReasoningTokens: 16384,
+    completionParam: "max_completion_tokens",
     neuronsPerMTokens: { input: 5500, output: 36400 },
     usdPerMTokens: { input: 0.06, output: 0.4 },
   },
 });
+// App-wide daily ceilings (UTC). Founder approved raising the attempt cap
+// from 10 to 25 on Dec 8, 2026. The 10,000 reserved-neuron ceiling is
+// unchanged and remains the hard $0 bound: for Gemma's worst-case
+// reservation it binds at roughly 24 attempts, so the attempt cap no longer
+// limits free throughput before the provider allowance does.
+export const DAILY_ATTEMPT_LIMIT = 25;
+export const DAILY_NEURON_LIMIT = 10000;
 export const DEFAULT_MODEL = MODELS.qwen;
 export function chooseModel(key, configured) {
   if (key !== undefined && key !== "auto") {
@@ -122,7 +139,14 @@ export function generationMessages(prompt, html, model = DEFAULT_MODEL, referenc
   ];
 }
 export function inferenceOptions(model, messages) {
-  return { messages, max_tokens: model.max };
+  // GLM sends its completion budget as the documented max_completion_tokens
+  // (the live provider schema deprecates max_tokens in favor of it).
+  // Every other model keeps max_tokens, byte-identical to main. No
+  // reasoning toggle is sent for any model: reasoning is preserved.
+  const options = { messages };
+  if (model.completionParam === "max_completion_tokens") options.max_completion_tokens = model.max;
+  else options.max_tokens = model.max;
+  return options;
 }
 const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 export function usageMetrics(result, elapsedMs) {
@@ -205,7 +229,6 @@ export async function generateText(provider, model, messages, onOutput = () => {
   } catch (e) {
     throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
   }
-  onOutput();
   const metrics = usageMetrics(result, Date.now() - start);
   const choice = result?.choices?.[0];
   const finish = choice?.finish_reason ?? result?.finish_reason;
@@ -244,6 +267,12 @@ export async function generateText(provider, model, messages, onOutput = () => {
       ? choice.message.content
       : (choice?.message?.content ?? result?.response ?? result?.output_text);
   try {
+    // Only announce the "checking generated HTML" stage once the provider
+    // output has passed the finish/contract checks: a truncated run produced
+    // no complete HTML to check, and announcing the stage first made the
+    // truncation error look like it happened during validation (the
+    // founder's 2026-12-05 log showed exactly that).
+    onOutput();
     const repaired = repairDocument(extractDocument(raw));
     if (repaired.html.length > 160000)
       throw new GenerationError(
