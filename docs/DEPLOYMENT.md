@@ -6,9 +6,11 @@ Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT
 
 ## Local checks
 
-Node 22: npm test; npm run check. Install Wrangler with npm install for local development. Use a distinct local .dev.vars and local D1 only. Run npx wrangler d1 migrations apply liveward --local, then npm run dev. Do not run remote migrations in CI or previews.
+Node 22.13 or later (`.nvmrc`): `npm ci`, then `npm test` and `npm run check`. `npm ci` installs the locked Wrangler and the pre-push hook that refuses pushes to `main`. Use a distinct local .dev.vars and local D1 only. Run npx wrangler d1 migrations apply liveward --local, then npm run dev. Do not run remote migrations in CI or previews.
 
 ## Production migration / continuous delivery
+
+Workers Builds is connected and deploys every merge to `main`. Steps 1–4 record the one-time setup; step 5 is the ongoing process.
 
 1. Review foundation PR and require passing CI. Founder approves merge. Confirm free plan and eligible model in Cloudflare dashboard. Record current deployed version for rollback.
 2. In existing liveward Worker > Settings > Builds connect GitHub (only kiumwong/liveward). Production branch main; root /; build command npm run check; deploy command npx wrangler deploy. Disable non-production builds. Do not create a duplicate Worker or use Pages.
