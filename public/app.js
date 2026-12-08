@@ -60,7 +60,9 @@ function render(report = null) {
   $("curatedStatus").textContent =
     curated && (curated.used.length || curated.unavailable.length)
       ? (curated.used.length
-          ? "Photos: " + curated.used.map((u) => u.title).join(", ") + " (CC0, licensed)."
+          ? "Illustrative stock photos: " +
+            curated.used.map((u) => u.title).join(", ") +
+            " (CC0, licensed; not this business's actual products or premises)."
           : "") +
         (curated.unavailable.length
           ? (curated.used.length ? " " : "") +

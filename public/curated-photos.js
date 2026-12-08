@@ -149,8 +149,9 @@ export function curatedAsset(industry, slot) {
 // containing any word outside the allowlist is a specific-unknown claim
 // and does not match. A slot with no declared subject (both fields
 // empty) makes no specific claim and matches generically; the resolver
-// then uses the asset's own title as alt, so the photo is presented as
-// an illustration, never as the business's actual product.
+// then uses an explicit illustrative-stock alt with the asset's own
+// title, and the visible footer discloses every curated photo as
+// illustrative stock, never the business's actual product/premises.
 export const CURATED_SUBJECT_PHRASES = {
   "dessert-cafe.hero": [
     "coffee croissant",
@@ -220,12 +221,19 @@ const SUBJECT_CONNECTORS = new Set([
 // Canonical phrase key for one declared-subject field (data-subject or
 // alt, checked independently). Returns "" when the field makes no claim
 // (empty or whitespace-only); null when the field makes a claim that
-// cannot be parsed (non-empty raw text that tokenizes to no Latin
-// words, e.g. a non-Latin label) — that is a specific-unknown claim,
-// not a pass; otherwise the sorted content words joined with spaces.
+// cannot be parsed — non-empty raw text that tokenizes to no Latin
+// words (e.g. a non-Latin label), or a mixed-script claim whose Latin
+// fragment would otherwise match on its own ("抹茶 cake" must not pass
+// as "cake": the non-Latin words are part of the claim and are not
+// asset-grounded). Either is a specific-unknown claim, not a pass.
+// Otherwise the sorted content words joined with spaces. Non-ASCII
+// punctuation and spacing are ignored like ASCII punctuation; any other
+// non-ASCII character (letters, marks, numbers, symbols/emoji) makes
+// the claim unparseable rather than silently dropping part of it.
 function subjectPhraseKey(text) {
   if (typeof text !== "string") return "";
   if (!text.trim()) return "";
+  if (/[^\p{ASCII}\p{P}\p{Z}]/u.test(text)) return null;
   const words = text
     .toLowerCase()
     .split(/[^a-z0-9]+/i)
@@ -241,8 +249,8 @@ function subjectPhraseKey(text) {
 // phrase is exactly one of the asset's allowlisted phrases. False when
 // the field names a specific product the photo does not show, when it
 // contradicts the asset (a flavor or product word outside the
-// allowlist), or when it cannot be parsed (non-Latin/empty
-// tokenization): that is a subject mismatch, and the slot must be
+// allowlist), or when it cannot be parsed (non-Latin, mixed-script or
+// empty tokenization): that is a subject mismatch, and the slot must be
 // omitted, never filled with the wrong photo under a false label.
 // The caller checks data-subject and alt INDEPENDENTLY — a field that
 // fails on its own fails the slot, even if the other field would match
@@ -295,10 +303,16 @@ export function curatedCreditsFooter(assets) {
       : `via ${escapeHtml(asset.source)}`;
     return `\u201c${escapeHtml(asset.title)}\u201d ${credit} (${escapeHtml(asset.license)} ${escapeHtml(asset.licenseVersion)})`;
   });
+  // The disclosure is visible page text, not only alt text or a credit
+  // line: these are illustrative stock photographs, never the
+  // business's actual products or premises. The footer carries its own
+  // light background and dark text with !important visibility rules so
+  // a generated page's dark theme or footer CSS cannot make the
+  // disclosure disappear or become unreadable.
   return (
-    `<footer class="liveward-photo-credits" ${CREDITS_ATTRIBUTE} style="font:12px/1.5 system-ui,sans-serif;color:#6b7280;margin:32px 0 0;padding:16px 0 0;border-top:1px solid #e5e7eb">Photos: ` +
+    `<footer class="liveward-photo-credits" ${CREDITS_ATTRIBUTE} style="display:block!important;visibility:visible!important;opacity:1!important;background:#fff!important;color:#374151!important;font:12px/1.5 system-ui,sans-serif;margin:32px 0 0;padding:16px;border-top:1px solid #e5e7eb">Illustrative stock photos: ` +
     parts.join(" \u00b7 ") +
-    "</footer>"
+    ". These licensed stock images do not show this business's actual products or premises.</footer>"
   );
 }
 
@@ -487,8 +501,9 @@ export function resolveCuratedPhotos(input) {
     // wrong photo under the model's false label. A field that fails on
     // its own fails the slot, even if the other field would match (a
     // subject naming one product with an alt naming another is a
-    // contradiction). A non-Latin or otherwise unparseable subject does
-    // not pass vacuously — it is a mismatch. The key is NOT marked
+    // contradiction). A non-Latin, mixed-script or otherwise
+    // unparseable subject does not pass vacuously or on its Latin
+    // fragment — it is a mismatch. The key is NOT marked
     // seen, so a later slot with the same key but a matching subject can
     // still be filled.
     if (!curatedSubjectMatches(item.subject, asset) || !curatedSubjectMatches(item.alt, asset)) {
@@ -559,13 +574,15 @@ export function resolveCuratedPhotos(input) {
     let cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
     // Generic match: the slot declared no subject at all, so the photo
     // is an illustration of the slot's industry, not the business's
-    // actual product. Use the asset's own title as alt (truthful,
-    // asset-grounded) rather than leaving an empty alt or a
-    // model-invented one — the photo must never silently imply it is
-    // the business's product. A slot that declared a subject keeps its
-    // own alt, which the matcher already verified against the photo.
+    // actual product. Use an explicit illustrative-stock alt with the
+    // asset's own title (truthful, asset-grounded) rather than leaving
+    // an empty alt or a model-invented one — the photo must never
+    // silently imply it is the business's product. The visible footer
+    // carries the same disclosure for every curated photo. A slot that
+    // declared a subject keeps its own alt, which the matcher already
+    // verified against the photo.
     if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
-      cleaned = setAlt(cleaned, candidate.asset.title);
+      cleaned = setAlt(cleaned, `Illustrative stock photo: ${candidate.asset.title}`);
     }
     const replacement = cleaned.replace(
       /\s*\/?>$/,

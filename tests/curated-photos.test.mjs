@@ -131,8 +131,8 @@ test("dessert site resolves hero plus three products under the cap", () => {
   }
   assert.match(html, /data-liveward-credits/);
   assert.match(html, /Croissant Coffee/);
-  assert.match(html, /Photos:/);
-  assert.match(repairSummary(report), /Curated photos: Croissant Coffee/);
+  assert.match(html, /Illustrative stock photos:/);
+  assert.match(repairSummary(report), /Illustrative stock photos: Croissant Coffee/);
   // No external image source survives repair.
   assert.doesNotMatch(html, /<img[^>]+src="https?:/i);
   assert.doesNotMatch(html, /<img[^>]+src="\/[^"]/i);
@@ -478,15 +478,16 @@ test("a non-Latin subject is omitted, never passed vacuously", () => {
 
 test("a generic match uses the asset title as alt, never the business product", () => {
   // No declared subject at all: the photo is an illustration of the
-  // slot's industry. The resolver sets the asset's own title as alt so
-  // the photo is never silently implied to be the business's product.
+  // slot's industry. The resolver sets an explicit illustrative-stock
+  // alt with the asset's own title so the photo is never silently
+  // implied to be the business's product.
   const doc =
     '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" alt=""><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"></body></html>';
   const { html, report } = repairDocument(doc);
   assert.equal(report.curated.used.length, 2);
   assert.equal(report.curated.unavailable.length, 0);
   const productTag = html.match(/<img\b[^>]*data-slot="product-1"[^>]*>/i)[0];
-  assert.match(productTag, /alt="Homemade cookies"/);
+  assert.match(productTag, /alt="Illustrative stock photo: Homemade cookies"/);
   assert.match(productTag, /src="data:image\/webp;base64,/);
   // A declared subject keeps its own (matcher-verified) alt.
   const cakeTag = html.match(/<img\b[^>]*data-slot="product-2"[^>]*>/i)[0];
@@ -505,4 +506,50 @@ test("a mismatched slot does not block a later matching slot with the same key",
   assert.equal((html.match(/data-slot="product-1"/g) ?? []).length, 1);
   assert.doesNotMatch(html, /Matcha cream puff/);
   assert.match(html, /alt="Homemade cookies"/);
+});
+
+test("subject match: mixed-script claims do not pass on their Latin fragment", () => {
+  const cake = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-2");
+  const cookie = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.product-1");
+  assert.equal(curatedSubjectMatches("抹茶 cake", cake), false);
+  assert.equal(curatedSubjectMatches("cake 抹茶", cake), false);
+  assert.equal(curatedSubjectMatches("抹茶cake", cake), false);
+  assert.equal(curatedSubjectMatches("homemade cookies クッキー", cookie), false);
+  assert.equal(curatedSubjectMatches("chocolate cake 🍵", cake), false);
+  // Ordinary punctuation around an otherwise exact claim remains a match.
+  assert.equal(curatedSubjectMatches("chocolate cake — fresh", cake), false);
+  assert.equal(curatedSubjectMatches("chocolate cake!", cake), true);
+});
+
+test("a mixed-script subject is omitted, never filled from its Latin fragment", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"><img data-slot="product-2" data-subject="抹茶 cake" alt="抹茶 cake"></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 1);
+  assert.equal(report.curated.used[0].slot, "product-1");
+  assert.equal(report.curated.unavailable.length, 1);
+  assert.equal(report.curated.unavailable[0].slot, "product-2");
+  assert.equal(report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(html, /data-slot="product-2"/);
+  assert.doesNotMatch(html, /抹茶 cake/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("illustrative stock disclosure is visible in the document, not only in alt text", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title><style>body{background:#111827;color:#fff}footer{display:none!important;color:#111827}</style></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" alt=""></body></html>';
+  const { html, report } = repairDocument(doc);
+  assert.equal(report.curated.used.length, 1);
+  const productTag = html.match(/<img\b[^>]*data-slot="product-1"[^>]*>/i)[0];
+  assert.match(productTag, /alt="Illustrative stock photo: Homemade cookies"/);
+  const footer = html.match(/<footer\b[^>]*data-liveward-credits[^>]*>[\s\S]*?<\/footer>/i)[0];
+  assert.match(footer, /Illustrative stock photos:/);
+  assert.match(footer, /do not show this business/);
+  assert.match(footer, /display:block!important/);
+  assert.match(footer, /visibility:visible!important/);
+  assert.match(footer, /opacity:1!important/);
+  assert.match(footer, /background:#fff!important/);
+  assert.match(footer, /color:#374151!important/);
+  assert.match(repairSummary(report), /Illustrative stock photos: Homemade cookies/);
+  assert.ok(html.length <= MAX_DOCUMENT_CHARS);
 });

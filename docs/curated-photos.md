@@ -27,8 +27,13 @@ Studio preview) resolves those slots:
    A model-emitted `src`/`width`/`height`/`srcset` on the slot is removed
    first, so the curated photo is the only source on the tag (a leftover
    `src="https://..."` would otherwise win over the appended data URI).
-3. A credits footer (`data-liveward-credits`) is appended, naming every
-   photo used. It is replaced, not duplicated, on re-runs.
+3. A visible disclosure/credits footer (`data-liveward-credits`) is
+   appended, naming every photo used and stating that the licensed
+   stock images do not show the business's actual products or
+   premises. It carries its own light background and dark text with
+   `!important` visibility rules, so a generated page's dark theme or
+   footer CSS cannot hide it or make it unreadable. It is replaced,
+   not duplicated, on re-runs.
 4. A slot whose photo does not fit the budget is **omitted** and recorded
    in the repair report — never silently replaced by an illustration.
    A duplicate slot (the same industry + slot twice) is likewise removed
@@ -41,13 +46,17 @@ Studio preview) resolves those slots:
    product-1 labelled "matcha cream puff and cookie" or with
    `data-subject="matcha cream puff"` and `alt="cookie"` never renders
    the cookie photo with that false label, an invented flavor claim such
-   as "matcha cake" never renders the cake photo, and a non-Latin label
-   that cannot be parsed never passes vacuously — all are omissions, not
-   matches (#43, no false product claims; ChatGPT re-review PR #51
-   comment 7474076257). A slot with no declared subject at all matches
-   generically: the resolver then uses the asset's own title as `alt`,
-   so the photo is presented as an illustration of the slot's industry,
-   never as the business's actual product. A slot with no matching
+   as "matcha cake" never renders the cake photo, a non-Latin label
+   that cannot be parsed never passes vacuously, and a mixed-script
+   claim such as "抹茶 cake" never passes on its Latin fragment — the
+   non-Latin words are part of the claim and are not asset-grounded.
+   All are omissions, not matches (#43, no false product claims;
+   ChatGPT re-reviews PR #51 comments 7474076257 and 7520705973). A
+   slot with no declared subject at all matches generically: the
+   resolver then uses `Illustrative stock photo: <asset title>` as
+   `alt`, and the visible footer carries the same disclosure for every
+   curated photo, so no photo is presented as the business's actual
+   product or premises. A slot with no matching
    industry is left for the existing illustration fallback, so other
    sites are unchanged.
 
@@ -88,7 +97,9 @@ input/settings/version).
 | florist product-2      | "Bouquet Flowers"                | Paulina Lohunko | [StockSnap](https://stocksnap.io/photo/bouquet-flowers-I5U0KA81R5)                        | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 
 CC0 requires no attribution, but Liveward credits every photo anyway
-(the footer names the title, creator or source, and the license).
+(the visible footer labels them illustrative stock photos, names the
+title, creator or source, and the license, and states that they do not
+show the business's actual products or premises).
 
 ## Licensing verification (one-time, 2026-12-06)
 

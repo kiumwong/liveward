@@ -162,7 +162,7 @@ export function repairSummary(r) {
     .join(", ");
   return (
     base +
-    (used ? " Curated photos: " + used + "." : "") +
+    (used ? " Illustrative stock photos: " + used + "." : "") +
     (missing ? " Photos not included: " + missing + "." : "")
   );
 }
