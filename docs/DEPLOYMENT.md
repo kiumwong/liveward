@@ -23,7 +23,7 @@ Workers Builds is connected and deploys every merge to `main`. Steps 1–4 recor
 Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes, the effective default model endpoint and unauthorized publishing. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
 
 ```sh
-npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.0
+npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.1
 ```
 
 The example uses the configured Gemma model and the current hardcoded health version. The version check detects a different reported version, not a stale build sharing the same version. Exact build identity and version reconciliation are tracked in [#40](https://github.com/kiumwong/liveward/issues/40); verify the deployed build against the reviewed commit separately. Accepted flags are `--read-only`, `--expected-model`, and `--expected-version`, with at most one positional HTTPS URL. Unknown flags and extra positionals fail before network requests. Update the expectations for subsequent releases. A mismatch, unavailable endpoint, or network error fails acceptance. The GET-only mode skips the unauthorized publishing check. Neither mode proves AI inference or authorized publishing; founder must test those privately. No AI quota is consumed by these smoke checks.
