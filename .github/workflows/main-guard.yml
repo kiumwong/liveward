@@ -1,0 +1,52 @@
+name: Main guard
+# Free-plan safeguard: GitHub branch protection is unavailable on this private repo,
+# so this workflow detects pushes to main that did not come from a merged pull
+# request, or that rewrote history, then fails loudly and opens an alert issue.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+jobs:
+  verify-merge-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the push came from a merged pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+          ACTOR: ${{ github.actor }}
+          COMPARE: ${{ github.event.compare }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          problem=""
+          if [ "$FORCED" = "true" ]; then
+            problem="Force push to main (history rewritten; previous head $BEFORE)."
+          else
+            merged=0
+            for attempt in 1 2 3 4 5 6; do
+              merged=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+                --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')
+              [ "$merged" -gt 0 ] && break
+              sleep 10
+            done
+            if [ "$merged" -eq 0 ]; then
+              problem="Direct push to main: $SHA is not the result of a merged pull request."
+            fi
+          fi
+          if [ -z "$problem" ]; then
+            echo "OK: $SHA came from a merged pull request."
+            exit 0
+          fi
+          echo "::error::$problem"
+          body=$(printf '%s\n\n- Commit: %s\n- Pushed by: %s\n- Compare: %s\n- Guard run: %s\n\nMain deploys to production. Check the Cloudflare build for this commit, review the change, and roll back in Cloudflare (Workers > liveward > Deployments) if it should not be live. See AGENTS.md.' \
+            "$problem" "$SHA" "$ACTOR" "$COMPARE" "$RUN_URL")
+          gh api "repos/$REPO/issues" -f title="ALERT: unreviewed change to main ($(echo "$SHA" | cut -c1-8))" -f body="$body" >/dev/null || true
+          exit 1

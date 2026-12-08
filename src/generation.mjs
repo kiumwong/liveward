@@ -68,6 +68,13 @@ export const MODELS = Object.freeze({
     usdPerMTokens: { input: 0.06, output: 0.4 },
   },
 });
+// App-wide daily ceilings (UTC). Founder approved raising the attempt cap
+// from 10 to 25 on Dec 8, 2026. The 10,000 reserved-neuron ceiling is
+// unchanged and remains the hard $0 bound: for Gemma's worst-case
+// reservation it binds at roughly 24 attempts, so the attempt cap no longer
+// limits free throughput before the provider allowance does.
+export const DAILY_ATTEMPT_LIMIT = 25;
+export const DAILY_NEURON_LIMIT = 10000;
 export const DEFAULT_MODEL = MODELS.qwen;
 export function chooseModel(key, configured) {
   if (key !== undefined && key !== "auto") {
