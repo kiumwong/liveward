@@ -12,6 +12,7 @@ import {
   validProviderResponse,
   holdProvider,
   holdKey,
+  dispatchAllowed,
   TERMS_MAX_AGE_DAYS,
   MAX_RESPONSE_BYTES,
 } from "../src/providers.mjs";
@@ -547,6 +548,126 @@ test("eligibility is rechecked at dispatch; the reservation stays charged", asyn
   );
   assert.equal(r.status, 503);
   assert.equal((await r.json()).code, "fallback_unavailable");
+  assert.deepEqual(seen, []);
+  assert.equal(
+    sqlite
+      .prepare("SELECT count FROM generation_quota WHERE day = ?")
+      .get("!fallback:cerebras:requests:" + DAY).count,
+    1,
+  );
+});
+
+test("a completion-only overrun or unknown usage holds the provider; the charge stays", async () => {
+  const { sqlite, db } = sqliteDb();
+  await reserveFallback(db, cerebras, NOW, 1000 + 8192);
+  const ledger = () =>
+    sqlite
+      .prepare("SELECT day, count FROM generation_quota WHERE day NOT LIKE '%:hold' ORDER BY day")
+      .all();
+  const charged = ledger();
+  const contract = (e) => e.code === "provider_contract";
+  const bound = { input: 1000, total: 1000 + 8192 };
+  const run = (body) =>
+    fallbackRunner(
+      cerebras,
+      { CEREBRAS_API_KEY: key },
+      bound,
+      async () => new Response(JSON.stringify(body), { status: 200 }),
+      () => holdProvider(db, cerebras),
+    ).run("gpt-oss-120b", { messages: [] });
+  const choices = [{ finish_reason: "stop", message: { content: html } }];
+  const held = () =>
+    sqlite.prepare("SELECT count FROM generation_quota WHERE day = ?").get(holdKey(cerebras))
+      ?.count ?? 0;
+  // Completion over the model cap, everything else in bounds.
+  await assert.rejects(
+    run({ choices, usage: { prompt_tokens: 10, completion_tokens: 8193, total_tokens: 8203 } }),
+    contract,
+  );
+  assert.equal(held(), 1);
+  // Over-bound even with an unrecognized finish reason: still held.
+  await assert.rejects(
+    run({
+      choices: [{ finish_reason: "weird" }],
+      usage: { prompt_tokens: 5000, completion_tokens: 1, total_tokens: 5001 },
+    }),
+    contract,
+  );
+  assert.equal(held(), 2);
+  // Unknown usage (missing or malformed) also holds; nothing is refunded.
+  for (const usage of [
+    undefined,
+    { prompt_tokens: "10", completion_tokens: 1, total_tokens: 11 },
+  ]) {
+    await assert.rejects(run({ choices, usage }), contract);
+  }
+  assert.equal(held(), 4);
+  assert.deepEqual(ledger(), charged, "no refund of the reservation");
+  sqlite.close();
+});
+
+test("a hold that cannot be confirmed fails closed", async () => {
+  const broken = {
+    prepare: () => ({ bind: () => ({ all: async () => ({ success: true, results: [] }) }) }),
+  };
+  await assert.rejects(holdProvider(broken, cerebras), /hold was not recorded/);
+});
+
+test("dispatch is fenced by a hold, the UTC day and the minute window", async () => {
+  const { sqlite, db } = sqliteDb();
+  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 1000), true);
+  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 60000), true, "next minute");
+  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 121000), false, "stale minute");
+  const late = Date.parse("2026-12-08T23:59:59Z");
+  assert.equal(await dispatchAllowed(db, cerebras, late, late + 2000), false, "crossed UTC day");
+  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW - 1), false, "clock went back");
+  await holdProvider(db, cerebras);
+  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 1000), false, "held");
+  const failing = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => {
+          throw Error("D1");
+        },
+      }),
+    }),
+  };
+  assert.equal(await dispatchAllowed(failing, cerebras, NOW, NOW + 1000), false, "unknown read");
+  sqlite.close();
+});
+
+test("a reserved request does not dispatch across a hold set after reservation", async (t) => {
+  const { sqlite, env, seen } = setup(t);
+  const live = { PILOT_TOKEN: secret, ...env };
+  const prepare = env.DB.prepare;
+  live.DB = {
+    prepare(sql) {
+      const stmt = prepare(sql);
+      if (!sql.includes("WITH c(k)")) return stmt;
+      return {
+        bind: (...args) => {
+          const bound = stmt.bind(...args);
+          return {
+            ...bound,
+            all: async () => {
+              const out = await bound.all();
+              await holdProvider(env.DB, cerebras);
+              return out;
+            },
+          };
+        },
+      };
+    },
+  };
+  const r = await worker.fetch(
+    new Request("https://liveward.example/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+      body: JSON.stringify(optIn),
+    }),
+    live,
+  );
+  assert.equal(r.status, 503);
   assert.deepEqual(seen, []);
   assert.equal(
     sqlite

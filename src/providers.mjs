@@ -185,12 +185,33 @@ export async function reserveFallback(db, provider, now, tokens) {
 // The charge already made stays.
 export const holdKey = (provider) => "!fallback:" + provider.key + ":hold";
 export async function holdProvider(db, provider) {
-  await db
+  const result = await db
     .prepare(
-      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1",
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1 RETURNING count",
     )
     .bind(holdKey(provider))
-    .run();
+    .all();
+  const row = result?.results?.[0];
+  if (!result?.success || !Number.isSafeInteger(row?.count) || row.count < 1)
+    throw Error("Fallback hold was not recorded");
+}
+
+// Dispatch fence: the provider is not held, and the reservation is still in
+// the same UTC day and within its minute window. Unknown reads fail closed.
+export async function dispatchAllowed(db, provider, reservedAt, now = Date.now()) {
+  if (!Number.isSafeInteger(reservedAt) || now < reservedAt) return false;
+  if (new Date(now).toISOString().slice(0, 10) !== new Date(reservedAt).toISOString().slice(0, 10))
+    return false;
+  if (Math.floor(now / 60000) - Math.floor(reservedAt / 60000) > 1) return false;
+  try {
+    const row = await db
+      .prepare("SELECT COUNT(*) AS held FROM generation_quota WHERE day=?1")
+      .bind(holdKey(provider))
+      .first();
+    return row?.held === 0;
+  } catch {
+    return false;
+  }
 }
 
 // Picks the first enabled fallback whose per-minute limit fits one
@@ -306,37 +327,44 @@ async function readBounded(res, limit) {
 // truncation or refusal. Anything else is a contract failure.
 const FINISH = new Set(["stop", "length", "content_filter"]);
 export function validProviderResponse(data, provider, bound) {
+  const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  const usage = data?.usage;
+  const hold = () => {
+    const e = contractError();
+    e.overReservation = true;
+    return e;
+  };
+  // Usage first: unknown or over-bound usage means the reservation may not
+  // cover what was consumed, so the charge stays and the provider is held,
+  // whatever the rest of the response looks like (LW90-REVIEW-04).
+  if (
+    !bound ||
+    !usage ||
+    !count(usage.prompt_tokens) ||
+    !count(usage.completion_tokens) ||
+    !count(usage.total_tokens)
+  )
+    throw hold();
+  if (
+    usage.prompt_tokens > bound.input ||
+    usage.completion_tokens > provider.model.max ||
+    usage.total_tokens > bound.total ||
+    usage.prompt_tokens + usage.completion_tokens > bound.total
+  )
+    throw hold();
   const choice = Array.isArray(data?.choices) && data.choices.length === 1 ? data.choices[0] : null;
   const message = choice?.message;
-  const usage = data?.usage;
-  const count = (v) => Number.isSafeInteger(v) && v >= 0;
   if (
+    usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens ||
     !choice ||
     !FINISH.has(choice.finish_reason) ||
     (choice.finish_reason === "stop" &&
       (typeof message?.content !== "string" || !message.content.trim())) ||
     (message?.content != null && typeof message.content !== "string") ||
     (message?.reasoning != null && typeof message.reasoning !== "string") ||
-    (message?.refusal != null && typeof message.refusal !== "string") ||
-    !usage ||
-    !count(usage.prompt_tokens) ||
-    !count(usage.completion_tokens) ||
-    !count(usage.total_tokens) ||
-    usage.completion_tokens > provider.model.max ||
-    usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens
+    (message?.refusal != null && typeof message.refusal !== "string")
   )
     throw contractError();
-  // Over the reservation: keep the charge, reject the output, hold the provider.
-  if (
-    !bound ||
-    usage.prompt_tokens > bound.input ||
-    usage.completion_tokens > provider.model.max ||
-    usage.total_tokens > bound.total
-  ) {
-    const e = contractError();
-    e.overReservation = true;
-    throw e;
-  }
   return {
     choices: [
       {

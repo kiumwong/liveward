@@ -7,7 +7,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { FALLBACK_PROVIDERS, reserveFallback } from "../src/providers.mjs";
+import {
+  FALLBACK_PROVIDERS,
+  dispatchAllowed,
+  holdProvider,
+  reserveFallback,
+} from "../src/providers.mjs";
 
 const cerebras = FALLBACK_PROVIDERS.cerebras;
 const persist = mkdtempSync(join(tmpdir(), "liveward-fallback-d1-"));
@@ -84,12 +89,19 @@ try {
   assert.equal(await count("!fallback:cerebras:requests:2026-12-10"), 0);
   assert.ok(await attempt(dbB, Date.parse("2026-12-10T00:01:10Z"), 1000));
   assert.equal(await count("!fallback:cerebras:requests:2026-12-10"), 1);
+  // 3. A hold written by one runtime stops reservation and dispatch in the other.
+  const t3 = Date.parse("2026-12-10T09:00:00Z");
+  assert.equal(await dispatchAllowed(dbB, cerebras, t3, t3 + 1000), true);
+  await holdProvider(dbA, cerebras);
+  assert.equal(await count("!fallback:cerebras:hold"), 1);
+  assert.equal(await attempt(dbB, t3, 1000), null);
+  assert.equal(await dispatchAllowed(dbB, cerebras, t3, t3 + 1000), false);
   console.log(
     "PASS: local D1 fallback ledger — two-runtime race (" +
       won +
       " of 12 admitted, " +
       busy +
-      " SQLITE_BUSY refusals), exact ledger totals, rolling minute across UTC midnight",
+      " SQLITE_BUSY refusals), exact ledger totals, rolling minute across UTC midnight, cross-runtime hold",
   );
 } finally {
   await a.dispose();

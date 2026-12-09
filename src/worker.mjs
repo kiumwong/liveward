@@ -26,6 +26,7 @@ import {
   fallbackRunner,
   enabledFallbacks,
   holdProvider,
+  dispatchAllowed,
 } from "./providers.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -148,6 +149,7 @@ export async function quotaExhaustion(db, day, neurons) {
 async function generateWithFallback(
   provider,
   bound,
+  reservedAt,
   env,
   messages,
   references,
@@ -158,7 +160,10 @@ async function generateWithFallback(
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
   // dispatch, after the reservation; the reservation is kept either way.
-  if (!enabledFallbacks(env, Date.now()).includes(provider))
+  if (
+    !enabledFallbacks(env, Date.now()).includes(provider) ||
+    !(await dispatchAllowed(env.DB, provider, reservedAt))
+  )
     return json({ error: "Fallback provider is unavailable.", code: "fallback_unavailable" }, 503);
   observe({
     operation: body.html ? "refine" : "generate",
@@ -383,6 +388,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return await generateWithFallback(
           fallback.provider,
           fallback.bound,
+          now,
           env,
           messages,
           references,
