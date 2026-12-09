@@ -33,6 +33,10 @@
 //     kind, revision, expected epoch). Reconciling a lost response means
 //     replaying the same key; there is no blind retry with a new key.
 //   - Removal is acknowledged only after the projection tombstone is applied.
+//   - A founder ownership transfer advances the epoch, supersedes pending
+//     operations and fences the projection (transferOwnership). Deleting a
+//     project is a takedown first: its publication and blocked projection row
+//     are kept as the tombstone; only owner data may then be removed.
 //   - A founder takedown is permanent for the owner: it blocks the site and
 //     every later owner publish or unpublish. Only a separate, audited founder
 //     action (not implemented here) may lift it.
@@ -245,7 +249,9 @@ export async function confirm(db, op, outcome) {
   const status = outcome === "applied" ? "applied" : "superseded";
   const results = await db.batch([
     stmt(
-      `UPDATE publication_ops SET status = ?3 WHERE owner = ?1 AND op_key = ?2 AND status = 'pending'`,
+      `UPDATE publication_ops SET status = ?3 WHERE owner = ?1 AND op_key = ?2 AND status = 'pending'
+              AND EXISTS (SELECT 1 FROM projects p, publication_ops o
+                WHERE o.owner = ?1 AND o.op_key = ?2 AND p.project_id = o.project_id AND p.owner = ?1)`,
       [op.owner, op.op_key, status],
     ),
     stmt(
@@ -264,33 +270,120 @@ export async function confirm(db, op, outcome) {
 
 // Full flow for one request. Callers that lose the response call this again
 // with the same key; every step is idempotent, so that is the reconciliation.
+//
+// The reply separates history from the present (LW62-PUBLICATION-02):
+//   - status: this operation's recorded outcome (applied/superseded);
+//   - observed: a fresh projection read taken AFTER confirmation, with its
+//     epoch and time. live/removed are derived from it only, and are null
+//     ("unknown") when that read fails. They describe that observation, not
+//     a guarantee about later moments.
 export async function runChange(db, projection, request, newId = randomSiteId) {
   const op = await requestChange(db, request, newId);
+  // Ownership fence at the cross-store handoff, for publish and unpublish:
+  // the recorder must still own the project immediately before the apply.
+  // transferOwnership() also advances the epoch and fences the projection,
+  // so an apply that slips past this check is superseded or frozen there.
   let html = null;
   if (op.kind === "publish") {
-    // Fenced to the current owner, so a transfer between steps stops the apply.
     const rev = await db.first(
       `SELECT r.html FROM revisions r JOIN projects p ON p.project_id = r.project_id
             WHERE r.project_id = ?1 AND r.revision_id = ?2 AND p.owner = ?3`,
-      [op.project_id, op.revision_id, request.owner],
+      [op.project_id, op.revision_id, op.owner],
     );
     if (!rev) throw new PublicationError("not_found", "Project not found.");
     html = rev.html;
+  } else {
+    const owned = await db.first(
+      "SELECT 1 AS owned FROM projects WHERE project_id = ?1 AND owner = ?2",
+      [op.project_id, op.owner],
+    );
+    if (!owned) throw new PublicationError("not_found", "Project not found.");
   }
-  const { outcome, row } = await applyToProjection(projection, op, html);
+  const { outcome } = await applyToProjection(projection, op, html);
   const status = await confirm(db, op, outcome);
-  const current = row.epoch === op.epoch;
+  const observed = await observe(projection, op.site_id);
+  const current = observed && observed.epoch === op.epoch;
   return {
     siteId: op.site_id,
     epoch: op.epoch,
     kind: op.kind,
     status,
-    servingEpoch: row.epoch,
-    // Current truth for this operation, not its history: a replayed older
-    // operation reports neither live nor removed.
-    live: op.kind === "publish" && current && row.state === "live",
-    removed: op.kind === "unpublish" && current && row.state === "revoked",
+    observed,
+    servingEpoch: observed ? observed.epoch : null,
+    live: observed ? op.kind === "publish" && current && observed.state === "live" : null,
+    removed: observed ? op.kind === "unpublish" && current && observed.state === "revoked" : null,
   };
+}
+
+async function observe(projection, siteId) {
+  try {
+    const row = await projection.first("SELECT epoch, state FROM public_sites WHERE site_id = ?1", [
+      siteId,
+    ]);
+    if (!row || !Number.isSafeInteger(row.epoch) || typeof row.state !== "string") return null;
+    return { epoch: row.epoch, state: row.state, at: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+// Founder-only ownership transfer (also the first step of deleting a
+// project's owner). In one owner-store batch it moves ownership, advances the
+// publication epoch and marks every pending operation superseded, so pending
+// publishes, unpublishes and their confirmations from the previous owner can
+// no longer advance anything. It then raises the projection row to the new
+// epoch without changing what is served, so a stale apply that arrives later
+// is superseded. An apply that won the race before the fence stays served
+// and is recorded as the confirmed state. Not acknowledged until the
+// projection fence is applied; replaying the call is the reconciliation.
+export async function transferOwnership(db, projection, actor, projectId, newOwner) {
+  if (actor?.role !== "founder")
+    throw new PublicationError("forbidden", "Only the founder can transfer a project.");
+  if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
+  if (typeof newOwner !== "string" || !newOwner || newOwner.length > 256)
+    throw new PublicationError("invalid", "Invalid owner.");
+  const results = await db.batch([
+    stmt(
+      `UPDATE publication_ops SET status = 'superseded'
+            WHERE project_id = ?1 AND status = 'pending'
+              AND EXISTS (SELECT 1 FROM projects WHERE project_id = ?1 AND owner <> ?2)`,
+      [projectId, newOwner],
+    ),
+    stmt(
+      `UPDATE publications SET epoch = epoch + 1
+            WHERE project_id = ?1
+              AND EXISTS (SELECT 1 FROM projects WHERE project_id = ?1 AND owner <> ?2)`,
+      [projectId, newOwner],
+    ),
+    stmt("UPDATE projects SET owner = ?2 WHERE project_id = ?1", [projectId, newOwner]),
+    stmt(
+      `SELECT p.owner, pub.site_id, pub.epoch FROM projects p
+            LEFT JOIN publications pub ON pub.project_id = p.project_id WHERE p.project_id = ?1`,
+      [projectId],
+    ),
+  ]);
+  const row = results.at(-1)?.[0];
+  if (!row || row.owner !== newOwner) throw new PublicationError("not_found", "Project not found.");
+  if (!row.site_id) return { owner: newOwner, siteId: null, epoch: 0, fenced: true };
+  const [, rows] = await projection.batch([
+    stmt(`UPDATE public_sites SET epoch = ?2 WHERE site_id = ?1 AND epoch < ?2`, [
+      row.site_id,
+      row.epoch,
+    ]),
+    stmt("SELECT epoch, state, revision_id FROM public_sites WHERE site_id = ?1", [row.site_id]),
+  ]);
+  const served = rows?.[0];
+  if (served && served.epoch !== row.epoch)
+    throw new PublicationError("integrity", "Projection is ahead of the owner store.");
+  if (served)
+    await db.batch([
+      stmt(
+        `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = ?3, confirmed_state = ?4
+              WHERE project_id = ?1 AND confirmed_epoch < ?2`,
+        [projectId, row.epoch, served.revision_id, served.state],
+      ),
+    ]);
+  return { owner: newOwner, siteId: row.site_id, epoch: row.epoch, fenced: true };
 }
 
 // Founder-only permanent takedown. Advances the epoch, blocks every later

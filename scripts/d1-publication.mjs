@@ -15,6 +15,7 @@ import {
   runChange,
   servePublic,
   takedown,
+  transferOwnership,
 } from "../src/publication.mjs";
 
 const persist = mkdtempSync(join(tmpdir(), "liveward-pub-d1-"));
@@ -157,7 +158,8 @@ try {
   assert.equal(gone.headers.get("Cache-Control"), "no-store");
 
   // Ownership transfer fences the previous owner's replays.
-  await ownerD1.prepare("UPDATE projects SET owner = 'carol' WHERE project_id = 'p1'").run();
+  const moved = await transferOwnership(db, projection, { role: "founder" }, "p1", "carol");
+  assert.deepEqual([moved.epoch, (await servePublic(projection, S1, CSP)).status], [6, 410]);
   await assert.rejects(
     runChange(db, projection, pub("r2", "d", 3), ids),
     (e) => e.code === "not_found",

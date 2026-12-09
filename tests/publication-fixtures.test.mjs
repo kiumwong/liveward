@@ -12,6 +12,7 @@ import {
   confirm,
   runChange,
   takedown,
+  transferOwnership,
   servePublic,
   PublicationError,
 } from "../src/publication.mjs";
@@ -79,6 +80,7 @@ function fixture(t) {
     ids: () => siteId(++n),
     publicRow: (site) =>
       conns[2].prepare("SELECT * FROM public_sites WHERE site_id = ?").get(site) ?? null,
+    conn: conns[0],
     transfer: (project, owner) =>
       conns[0].prepare("UPDATE projects SET owner = ? WHERE project_id = ?").run(owner, project),
     ownerRow: (project) =>
@@ -183,7 +185,7 @@ test("cross-tenant requests are refused with the same answer as a missing projec
   assert.equal(f.ownerRow("p1"), null);
 });
 
-test("an ownership transfer fences the previous owner, including replays", async (t) => {
+test("an owner change in the projects table alone fences requests, replays and revision reads", async (t) => {
   const f = fixture(t);
   await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   const pending = await requestChange(f.db, unpub("u", 1), f.ids);
@@ -259,19 +261,47 @@ test("replaying an applied operation after a newer one reports current truth", a
 test("a delayed acknowledgment racing a newer change is not reported as current", async (t) => {
   const f = fixture(t);
   await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
-  const b = await requestChange(f.db, unpub("b", 1), f.ids);
-  const first = await applyToProjection(f.projection, b, null);
-  assert.equal(first.outcome, "applied");
-  // Before B is confirmed, C publishes and lands.
-  await runChange(f.db, f.projection, pub("r2", "c", 2), f.ids);
-  assert.equal(await confirm(f.db, b, first.outcome), "applied");
-  const replay = await runChange(f.db, f.projection, unpub("b", 1), f.ids);
-  assert.equal(replay.removed, false);
+  // B's caller applies its tombstone; before B confirms, C publishes and lands.
+  let raced = false;
+  const racing = {
+    ...f.projection,
+    async batch(statements) {
+      const out = await f.projection.batch(statements);
+      if (!raced) {
+        raced = true;
+        await runChange(f.db, f.projection, pub("r2", "c", 2), f.ids);
+      }
+      return out;
+    },
+  };
+  const b = await runChange(f.db, racing, unpub("b", 1), f.ids);
+  // What B's original caller sees: its recorded outcome, and a fresh
+  // observation showing C, so B does not claim the site is removed.
+  assert.equal(b.status, "applied");
+  assert.equal(b.removed, false);
+  assert.deepEqual([b.observed.epoch, b.observed.state, b.servingEpoch], [3, "live", 3]);
+  assert.equal(typeof b.observed.at, "number");
   // B's late confirmation never moves the confirmed version backwards.
   assert.deepEqual(
     [f.ownerRow("p1").confirmed_epoch, f.ownerRow("p1").confirmed_state],
     [3, "live"],
   );
+});
+
+test("an unavailable observation is reported as unknown, never as live or removed", async (t) => {
+  const f = fixture(t);
+  const blind = {
+    ...f.projection,
+    async first() {
+      throw Error("projection read unavailable");
+    },
+  };
+  const a = await runChange(f.db, blind, pub("r1", "a", 0), f.ids);
+  assert.deepEqual(
+    [a.status, a.live, a.removed, a.observed, a.servingEpoch],
+    ["applied", null, null, null, null],
+  );
+  assert.equal(f.publicRow(S1).state, "live", "the change itself was applied");
 });
 
 test("an equal-epoch replay verifies state, revision and content", async (t) => {
@@ -349,7 +379,11 @@ test("a lost acknowledgment replays to the recorded result; a reused key conflic
   const f = fixture(t);
   const first = await runChange(f.db, f.projection, pub("r1", "k", 0), f.ids);
   const again = await runChange(f.db, f.projection, pub("r1", "k", 0), f.ids);
-  assert.deepEqual(again, first);
+  // Same result apart from the observation time.
+  assert.deepEqual(
+    { ...again, observed: { ...again.observed, at: 0 } },
+    { ...first, observed: { ...first.observed, at: 0 } },
+  );
   assert.equal(f.ownerRow("p1").epoch, 1);
   await assert.rejects(requestChange(f.db, pub("r2", "k", 0), f.ids), code("idempotency_conflict"));
   await assert.rejects(requestChange(f.db, pub("r1", "k", 1), f.ids), code("idempotency_conflict"));
@@ -425,4 +459,70 @@ test("every public response carries the same security headers", async (t) => {
   }
   assert.equal(responses[404].headers.get("Content-Type"), "text/plain; charset=utf-8");
   assert.equal(responses[404].headers.get("Content-Security-Policy"), "default-src 'none'");
+});
+
+test("a founder transfer supersedes pending publish and unpublish and fences the projection", async (t) => {
+  const f = fixture(t);
+  const founder = { role: "founder" };
+  await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  const pendingUnpub = await requestChange(f.db, unpub("u", 1), f.ids);
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, { role: "member" }, "p1", "carol"),
+    code("forbidden"),
+  );
+  const moved = await transferOwnership(f.db, f.projection, founder, "p1", "carol");
+  assert.deepEqual(moved, { owner: "carol", siteId: S1, epoch: 3, fenced: true });
+  // Alice's pending unpublish is superseded in the owner store ...
+  assert.equal(
+    f.conn.prepare("SELECT status FROM publication_ops WHERE op_key = ?").get(key("u")).status,
+    "superseded",
+  );
+  // ... cannot land on the projection, and its late confirmation changes nothing.
+  const late = await applyToProjection(f.projection, pendingUnpub, null);
+  assert.equal(late.outcome, "superseded");
+  assert.equal(await confirm(f.db, pendingUnpub, late.outcome), "superseded");
+  assert.deepEqual([f.publicRow(S1).state, f.publicRow(S1).epoch], ["live", 3]);
+  assert.deepEqual(
+    [f.ownerRow("p1").confirmed_epoch, f.ownerRow("p1").confirmed_state],
+    [3, "live"],
+  );
+  // Replays by the previous owner are refused; the new owner continues.
+  await assert.rejects(runChange(f.db, f.projection, unpub("u", 1), f.ids), code("not_found"));
+  const c = await runChange(f.db, f.projection, unpub("cu", 3, "carol"), f.ids);
+  assert.deepEqual([c.epoch, c.removed], [4, true]);
+  // Replaying the transfer is idempotent and does not advance the epoch.
+  assert.equal((await transferOwnership(f.db, f.projection, founder, "p1", "carol")).epoch, 4);
+});
+
+test("a publish that wins the race before the fence is frozen and recorded as served", async (t) => {
+  const f = fixture(t);
+  await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  const stale = await requestChange(f.db, pub("r2", "b", 1), f.ids);
+  // The apply lands before the transfer's projection fence.
+  assert.equal((await applyToProjection(f.projection, stale, DOC("two"))).outcome, "applied");
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  assert.equal(moved.epoch, 3);
+  assert.deepEqual([f.publicRow(S1).epoch, f.publicRow(S1).revision_id], [3, "r2"]);
+  // The owner store records what is actually served, not the stale op.
+  assert.deepEqual(
+    [f.ownerRow("p1").confirmed_epoch, f.ownerRow("p1").confirmed_revision],
+    [3, "r2"],
+  );
+  assert.equal(await confirm(f.db, stale, "applied"), "superseded");
+});
+
+test("a crash between the transfer's owner commit and projection fence is reconciled by replay", async (t) => {
+  const f = fixture(t);
+  await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  const pending = await requestChange(f.db, pub("r2", "b", 1), f.ids);
+  f.projection.failAt(1);
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol"),
+    /injected/,
+  );
+  // Not acknowledged; replay completes the fence at the same epoch.
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  assert.equal(moved.epoch, 3);
+  assert.equal(f.publicRow(S1).epoch, 3);
+  assert.equal((await applyToProjection(f.projection, pending, DOC("two"))).outcome, "superseded");
 });
