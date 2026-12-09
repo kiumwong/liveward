@@ -39,9 +39,7 @@ export function contrastRatio(a, b) {
 }
 
 function onColor(color) {
-  return contrastRatio(color, "#000000") >= contrastRatio(color, "#ffffff")
-    ? "#000000"
-    : "#ffffff";
+  return contrastRatio(color, "#000000") >= contrastRatio(color, "#ffffff") ? "#000000" : "#ffffff";
 }
 
 export function compileTheme(palette) {
@@ -69,9 +67,24 @@ export function compileTheme(palette) {
 
 // Preset examples only; final visual choices require design acceptance.
 export const PRESETS = Object.freeze({
-  editorial: Object.freeze({ primary: "#2d463c", background: "#fbf8f1", text: "#242720", accent: "#a44a27" }),
-  midnight: Object.freeze({ primary: "#c9d4ff", background: "#151a28", text: "#f5f5fa", accent: "#ebad66" }),
-  coastal: Object.freeze({ primary: "#17566a", background: "#f5f9fa", text: "#18323b", accent: "#a65a36" }),
+  editorial: Object.freeze({
+    primary: "#2d463c",
+    background: "#fbf8f1",
+    text: "#242720",
+    accent: "#a44a27",
+  }),
+  midnight: Object.freeze({
+    primary: "#c9d4ff",
+    background: "#151a28",
+    text: "#f5f5fa",
+    accent: "#ebad66",
+  }),
+  coastal: Object.freeze({
+    primary: "#17566a",
+    background: "#f5f9fa",
+    text: "#18323b",
+    accent: "#a65a36",
+  }),
 });
 
 // The compatibility flag must originate from validated server-owned revision

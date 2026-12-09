@@ -1,17 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyTheme, compileTheme, contrastRatio, PRESETS, validatePalette } from "./theme.mjs";
+import {
+  applyTheme,
+  compileTheme,
+  contrastRatio,
+  PRESETS,
+  validatePalette,
+} from "../src/theme.mjs";
 
 const base = PRESETS.editorial;
 test("normalizes color tokens in fixed order regardless of input order", () => {
-  const reverse = Object.fromEntries(Object.entries(base).reverse().map(([k, v]) => [k, v.toUpperCase()]));
+  const reverse = Object.fromEntries(
+    Object.entries(base)
+      .reverse()
+      .map(([k, v]) => [k, v.toUpperCase()]),
+  );
   assert.deepEqual(compileTheme(reverse), compileTheme(base));
 });
 test("rejects missing, extra, inherited, accessor and malformed/injection tokens", () => {
-  for (const value of [null, [], { ...base, extra: "#123456" }, { primary: "#123456" }, Object.create(base),
-    { ...base, primary: "#123456; color:red" }, { ...base, text: "url(https://example.invalid)" },
-    { ...base, accent: "#abc" }, { ...base, background: "#ffffff\n" },
-    { ...base, get text() { throw Error("getter invoked"); } }]) {
+  for (const value of [
+    null,
+    [],
+    { ...base, extra: "#123456" },
+    { primary: "#123456" },
+    Object.create(base),
+    { ...base, primary: "#123456; color:red" },
+    { ...base, text: "url(https://example.invalid)" },
+    { ...base, accent: "#abc" },
+    { ...base, background: "#ffffff\n" },
+    {
+      ...base,
+      get text() {
+        throw Error("getter invoked");
+      },
+    },
+  ]) {
     assert.throws(() => validatePalette(value), /Invalid/);
   }
 });
@@ -29,7 +52,11 @@ test("derived on-color text achieves AA contrast for all presets and gray ramp",
   for (let i = 0; i < 256; i++) {
     const color = "#" + i.toString(16).padStart(2, "0").repeat(3);
     const result = compileTheme({ ...base, primary: color, accent: color });
-    assert.ok(result.checks.filter((c) => c.pair === "primary-text" || c.pair === "accent-text").every((c) => c.passes));
+    assert.ok(
+      result.checks
+        .filter((c) => c.pair === "primary-text" || c.pair === "accent-text")
+        .every((c) => c.passes),
+    );
   }
 });
 test("CSS uses only fixed semantic declarations and normalized values", () => {
@@ -39,12 +66,23 @@ test("CSS uses only fixed semantic declarations and normalized values", () => {
   assert.doesNotMatch(css, /url\(|@import|<|>/);
 });
 test("unsupported revisions fail closed without converting legacy HTML", () => {
-  for (const revision of [null, {}, { themeContractVersion: 0, html: "<h1>Legacy</h1>" }, { themeContractVersion: "1" }]) {
+  for (const revision of [
+    null,
+    {},
+    { themeContractVersion: 0, html: "<h1>Legacy</h1>" },
+    { themeContractVersion: "1" },
+  ]) {
     assert.throws(() => applyTheme(revision, base), /Unsupported/);
   }
 });
 test("theme changes preserve HTML, image URLs, content and other metadata", () => {
-  const original = Object.freeze({ themeContractVersion: 1, html: '<main><img src="data:image/png;base64,AA=="><h1>Test</h1></main>', layout: "grid", id: "fixture", palette: base });
+  const original = Object.freeze({
+    themeContractVersion: 1,
+    html: '<main><img src="data:image/png;base64,AA=="><h1>Test</h1></main>',
+    layout: "grid",
+    id: "fixture",
+    palette: base,
+  });
   const edited = applyTheme(original, PRESETS.midnight);
   assert.equal(edited.html, original.html);
   assert.equal(edited.layout, original.layout);
