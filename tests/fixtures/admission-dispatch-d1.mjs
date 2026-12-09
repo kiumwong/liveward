@@ -3,7 +3,8 @@ import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../../src/worker.mjs";
 
 export const dispatchSchema = [
   `CREATE TABLE fixture_dispatch_session (id TEXT PRIMARY KEY, principal TEXT NOT NULL,
-    admission TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL) STRICT`,
+    admission TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('guest', 'verified-account'))) STRICT`,
   `CREATE TABLE fixture_dispatch_project (id TEXT PRIMARY KEY, principal TEXT NOT NULL,
     version INTEGER NOT NULL) STRICT`,
   `CREATE TABLE fixture_dispatch_binding (admission TEXT NOT NULL, op_key TEXT NOT NULL,
@@ -42,7 +43,8 @@ export async function claimFixtureDispatch(db, context, now) {
         JOIN generation_quota q ON q.day=r.day
         JOIN generation_quota n ON n.day='!neurons:' || r.day
         WHERE s.id=?1 AND r.admission=?2 AND r.op_key=?3 AND r.fingerprint=?4
-          AND s.revoked=0 AND s.expires>?5 AND a.revoked=0 AND a.expires>?5
+          AND s.kind='verified-account' AND s.revoked=0 AND s.expires>?5
+          AND a.revoked=0 AND a.expires>?5
           AND r.day=?6 AND p.version=b.expected_version
           AND c.verified=1 AND c.checked_at<=?5 AND c.expires>?5 AND c.units>=r.units
           AND typeof(q.count)='integer' AND q.count BETWEEN 1 AND ?7

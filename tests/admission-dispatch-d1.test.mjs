@@ -67,7 +67,7 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
     A.prepare(sql)
       .bind(...values)
       .run();
-  async function setup(id) {
+  async function setup(id, kind = "verified-account") {
     const context = {
       admission: id,
       session: "session-" + id,
@@ -81,11 +81,12 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
       "reserved",
     );
     await write(
-      "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0)",
+      "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0,?)",
       context.session,
       principal,
       id,
       now + 60_000,
+      kind,
     );
     await write("INSERT INTO fixture_dispatch_project VALUES (?,?,1)", id, principal);
     await write("INSERT INTO fixture_dispatch_binding VALUES (?,?,?,1,?)", id, context.key, id, id);
@@ -114,6 +115,14 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
     assert.equal(await count(ctx.admission), 1);
     assert.equal(await claimFixtureDispatch(B, ctx, now), "refused");
     assert.equal(await quota(), before, "dispatch must not debit again");
+  });
+
+  await t.test("the sign-in-first policy refuses a current guest session", async () => {
+    const ctx = await setup("guest", "guest");
+    const before = await quota();
+    assert.equal(await claimFixtureDispatch(B, ctx, now), "refused");
+    assert.equal(await count(ctx.admission), 0);
+    assert.equal(await quota(), before);
   });
 
   for (const [name, change, time] of [
