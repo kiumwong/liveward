@@ -226,10 +226,14 @@ test("parseProbeArgs supports --require-capability and rejects unknown args", ()
 // quality/selector suites that can pass without the AppArmor grant.
 test("package.json splits benchmark isolation out of test:browser", async () => {
   const pkg = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
-  assert.equal(
-    pkg.scripts["test:browser"],
-    "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs",
+  // Other suites may join test:browser (main added the publication checks);
+  // what matters is that no benchmark-isolation script runs there.
+  const browser = pkg.scripts["test:browser"];
+  assert.match(
+    browser,
+    /^node scripts\/browser-quality\.mjs && node scripts\/browser-model-selector\.mjs( && |$)/,
   );
+  assert.doesNotMatch(browser, /scripts\/benchmark\//);
   assert.equal(
     pkg.scripts["test:benchmark-isolation"],
     "node scripts/benchmark/probe-namespace.mjs --require-capability && node scripts/benchmark/run-browser-fixtures.mjs",
