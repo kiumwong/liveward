@@ -22,7 +22,8 @@
 // The agent (namespace-agent.mjs) waits on stdin for the go-signal before
 // doing anything, so strategy B has no race.
 import { spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { scrubEnvironment } from "./rootfs.mjs";
 
 // The kernel rejects multi-extent uid/gid maps (multiple lines) from a
@@ -91,10 +92,52 @@ async function parentWriteMaps(pid) {
   await writeProcFile(pid, "gid_map", `0 0 ${UID_RANGE}\n`);
 }
 
-function spawnAgent(agentPath, jobFile, resultFile, unshareArgs, home) {
+// Launcher selection (LW70-CI-06/08/09). The benchmark-isolation CI job
+// grants AppArmor `userns` to one root-owned copy of unshare at a
+// dedicated path and names it via LIVEWARD_UNSHARE; spawning "unshare"
+// via PATH would run the unprofiled stock binary (the child's scrubbed
+// PATH pins /usr/bin first), so an env-supplied path is spawned
+// directly — but only after strict validation, because an env-controlled
+// binary path is new attack surface. Unset means stock PATH discovery
+// (local runs). Set-but-invalid is capability_unavailable, never a
+// silent fallback to PATH: falling back would run unprofiled and report
+// a misleading capability result. Read once per process.
+export async function resolveUnshareLauncher(env = process.env, statFn = lstat) {
+  const configured = env.LIVEWARD_UNSHARE;
+  if (configured === undefined) return "unshare";
+  const reject = (detail) => {
+    throw new NamespaceError(
+      "capability_unavailable",
+      `LIVEWARD_UNSHARE rejected (${detail}): ${JSON.stringify(configured)}`,
+    );
+  };
+  if (typeof configured !== "string" || !isAbsolute(configured)) {
+    reject("not an absolute path");
+  }
+  let stats;
+  try {
+    stats = await statFn(configured);
+  } catch {
+    reject("cannot stat");
+  }
+  if (stats.isSymbolicLink()) reject("symlink");
+  if (!stats.isFile()) reject("not a regular file");
+  if (stats.uid !== 0) reject("not root-owned");
+  if (stats.mode & 0o022) reject("group/other-writable");
+  if (!(stats.mode & 0o100)) reject("not owner-executable");
+  return configured;
+}
+
+let launcherPromise = null;
+function unshareLauncher() {
+  launcherPromise ??= resolveUnshareLauncher();
+  return launcherPromise;
+}
+
+function spawnAgent(launcher, agentPath, jobFile, resultFile, unshareArgs, home) {
   return new Promise((resolve, reject) => {
     const child = spawn(
-      "unshare",
+      launcher,
       [...unshareArgs, process.execPath, agentPath, jobFile, resultFile],
       {
         stdio: ["pipe", "pipe", "pipe"],
@@ -156,6 +199,7 @@ function sendGo(child) {
 // namespace; it is still in the launcher's process group, so
 // killNamespaceTree reaches it.
 export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, home }) {
+  const launcher = await unshareLauncher();
   const baseArgs = ["--user", "--net", "--mount", "--pid", "--fork"];
   const errors = [];
 
@@ -166,12 +210,24 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
   async function attempt(mode, unshareArgs, prepare) {
     let child = null;
     try {
-      ({ child } = await spawnAgent(agentPath, jobFile, resultFile, unshareArgs, home));
+      ({ child } = await spawnAgent(launcher, agentPath, jobFile, resultFile, unshareArgs, home));
       if (prepare) await prepare(child);
       await sendGo(child);
       return { child, mode };
     } catch (error) {
-      if (child) await terminateAndReap(child);
+      if (child) {
+        try {
+          await terminateAndReap(child);
+        } catch (cleanupError) {
+          // LW70-CI-07: unconfirmed cleanup stops the run. Trying
+          // another strategy beside a possibly-live agent would break
+          // the stop-before-fallback boundary.
+          throw new NamespaceError(
+            "cleanup_unconfirmed",
+            `${mode} failed (${error.message}) and cleanup could not confirm child exit: ${cleanupError.message}`,
+          );
+        }
+      }
       errors.push(`${mode}: ${error.message}`);
       return null;
     }
@@ -195,6 +251,7 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
     const subuid = await attempt("subuid", [...baseArgs, ...uidMapArgs(range.start)]);
     if (subuid) return subuid;
   } catch (error) {
+    if (error instanceof NamespaceError && error.code === "cleanup_unconfirmed") throw error;
     errors.push(`subuid: ${error.message}`);
   }
 
@@ -231,13 +288,16 @@ export function killNamespaceTree(child) {
 // Terminate a failed strategy's child tree and wait until the child is
 // reaped (exit observed) before any fallback strategy runs (LW70-SEC-06).
 // SIGTERM to the process group first, SIGKILL after a grace period;
-// resolves even if the child already exited. A live namespace agent must
-// never survive into the next strategy attempt.
-export function terminateAndReap(child, graceMs = 2000) {
+// resolves only on observed exit (or an already-exited child). If exit
+// is still unobserved after SIGKILL, REJECTS with cleanup_unconfirmed
+// (LW70-CI-07): resolving on a timer would permit another strategy
+// beside a possibly-live agent, which is exactly the fail-open shape
+// Dot flagged. The caller stops the run on that rejection.
+export function terminateAndReap(child, graceMs = 2000, killWaitMs = 1000) {
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let done = false;
     const finish = () => {
       if (!done) {
@@ -248,6 +308,7 @@ export function terminateAndReap(child, graceMs = 2000) {
     child.once("exit", finish);
     killNamespaceTree(child);
     setTimeout(() => {
+      if (done) return;
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
@@ -257,9 +318,19 @@ export function terminateAndReap(child, graceMs = 2000) {
           /* already gone */
         }
       }
-      // SIGKILL cannot be caught; if exit still is not observed shortly
-      // after, stop blocking the fallback on a wedged reap.
-      setTimeout(finish, 1000).unref();
-    }, graceMs).unref();
+      setTimeout(() => {
+        if (!done) {
+          done = true;
+          reject(
+            new NamespaceError(
+              "cleanup_unconfirmed",
+              `child pid ${child.pid} exit not observed after SIGTERM+SIGKILL; refusing fallback`,
+            ),
+          );
+        }
+      }, killWaitMs);
+      // Neither timer is unref'd: cleanup confirmation must keep the
+      // process alive until exit is observed or rejection fires.
+    }, graceMs);
   });
 }

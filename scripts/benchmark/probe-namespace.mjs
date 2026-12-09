@@ -169,16 +169,38 @@ async function waitForResult(resultFile, child, timeoutMs) {
   }
 }
 
-function parseArgs(argv) {
-  const args = {};
+// --require-capability is the benchmark-isolation job's contract
+// (SEC-06 no-skipped-benchmark): capability_unavailable is a hard
+// failure there, never a skip. The probe already exits 1 on
+// unavailable in every mode; the flag makes the job's intent explicit
+// and is what test:benchmark-isolation passes. Unknown arguments are
+// rejected so a mistyped flag cannot silently downgrade the gate.
+export function parseProbeArgs(argv) {
+  const args = { requireCapability: false };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--workspace") args.workspace = argv[++i];
+    if (argv[i] === "--require-capability") args.requireCapability = true;
+    else if (argv[i] === "--workspace") {
+      if (i + 1 >= argv.length) throw new Error("--workspace requires a value");
+      args.workspace = argv[++i];
+    } else {
+      throw new Error(`unknown argument: ${argv[i]}`);
+    }
   }
   return args;
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  let args;
+  try {
+    args = parseProbeArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`PROBE namespace: ${error.message}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (args.requireCapability) {
+    console.log("PROBE namespace: capability required (fail-hard)");
+  }
   const workdir = args.workspace ?? (await mkdtemp(join(tmpdir(), "liveward-bench-probe-")));
   const agentPath = join(workdir, "probe-agent.mjs");
   const jobFile = join(workdir, "job.json");

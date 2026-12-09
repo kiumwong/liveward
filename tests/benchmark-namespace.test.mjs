@@ -19,10 +19,11 @@ import { spawn } from "node:child_process";
 import {
   AGENT_UID,
   CHROME_UID,
+  resolveUnshareLauncher,
   terminateAndReap,
   uidMapArgs,
 } from "../scripts/benchmark/namespace.mjs";
-import { evaluateProbeResult } from "../scripts/benchmark/probe-namespace.mjs";
+import { evaluateProbeResult, parseProbeArgs } from "../scripts/benchmark/probe-namespace.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -138,4 +139,99 @@ test("terminateAndReap kills the process group and waits for exit", async () => 
   // Idempotent on an already-exited child.
   await terminateAndReap(child);
   await terminateAndReap(null);
+});
+
+// LW70-CI-08/09: the benchmark-isolation job grants AppArmor userns to a
+// root-owned copy of unshare; the harness must spawn that exact validated
+// path (PATH lookup runs the unprofiled stock binary), and must refuse
+// any env-supplied launcher that is not root-owned and non-writable.
+test("resolveUnshareLauncher defaults to PATH unshare when unset", async () => {
+  assert.equal(await resolveUnshareLauncher({}), "unshare");
+});
+
+test("resolveUnshareLauncher accepts a root-owned non-writable regular file", async () => {
+  const stat = async () => ({
+    isFile: () => true,
+    isSymbolicLink: () => false,
+    uid: 0,
+    mode: 0o100755,
+  });
+  assert.equal(
+    await resolveUnshareLauncher({ LIVEWARD_UNSHARE: "/opt/liveward-bench/unshare" }, stat),
+    "/opt/liveward-bench/unshare",
+  );
+});
+
+test("resolveUnshareLauncher rejects unsafe env-supplied paths fail-closed", async () => {
+  const good = { isFile: () => true, isSymbolicLink: () => false, uid: 0, mode: 0o100755 };
+  const cases = [
+    ["relative path", "opt/unshare", async () => good],
+    ["empty path", "", async () => good],
+    [
+      "symlink",
+      "/opt/unshare",
+      async () => ({ ...good, isFile: () => false, isSymbolicLink: () => true }),
+    ],
+    ["not a regular file", "/opt/unshare", async () => ({ ...good, isFile: () => false })],
+    ["not root-owned", "/opt/unshare", async () => ({ ...good, uid: 1001 })],
+    ["group-writable", "/opt/unshare", async () => ({ ...good, mode: 0o100775 })],
+    ["other-writable", "/opt/unshare", async () => ({ ...good, mode: 0o100757 })],
+    ["not executable", "/opt/unshare", async () => ({ ...good, mode: 0o100644 })],
+    [
+      "missing file",
+      "/opt/unshare",
+      async () => {
+        throw new Error("ENOENT");
+      },
+    ],
+  ];
+  for (const [name, path, stat] of cases) {
+    await assert.rejects(
+      resolveUnshareLauncher({ LIVEWARD_UNSHARE: path }, stat),
+      (error) => error.code === "capability_unavailable",
+      name,
+    );
+  }
+});
+
+// LW70-CI-07 (Dot): cleanup that cannot confirm child exit must stop the
+// run, never resolve on a timer and permit another strategy.
+test("terminateAndReap rejects when exit is never observed", async () => {
+  const { EventEmitter } = await import("node:events");
+  const child = new EventEmitter();
+  child.pid = 999999;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.killed = false;
+  child.kill = () => true;
+  await assert.rejects(
+    terminateAndReap(child, 10, 10),
+    (error) => error.code === "cleanup_unconfirmed",
+  );
+});
+
+test("parseProbeArgs supports --require-capability and rejects unknown args", () => {
+  assert.deepEqual(parseProbeArgs([]), { requireCapability: false });
+  assert.deepEqual(parseProbeArgs(["--require-capability"]), { requireCapability: true });
+  assert.deepEqual(parseProbeArgs(["--workspace", "/tmp/x", "--require-capability"]), {
+    workspace: "/tmp/x",
+    requireCapability: true,
+  });
+  assert.throws(() => parseProbeArgs(["--bogus"]), /unknown argument/);
+  assert.throws(() => parseProbeArgs(["--workspace"]), /--workspace requires a value/);
+});
+
+// SEC-06 script split: probe+fixtures have one fail-hard home
+// (test:benchmark-isolation); validate's test:browser keeps only the
+// quality/selector suites that can pass without the AppArmor grant.
+test("package.json splits benchmark isolation out of test:browser", async () => {
+  const pkg = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+  assert.equal(
+    pkg.scripts["test:browser"],
+    "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs",
+  );
+  assert.equal(
+    pkg.scripts["test:benchmark-isolation"],
+    "node scripts/benchmark/probe-namespace.mjs --require-capability && node scripts/benchmark/run-browser-fixtures.mjs",
+  );
 });
