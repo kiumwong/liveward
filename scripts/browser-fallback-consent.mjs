@@ -206,7 +206,9 @@ try {
     assert.equal(s.checked, false, "unchecked by default");
     assert.equal(s.described, "fallbackNotice");
     assert.match(s.notice, /Cerebras/);
-    assert.match(s.notice, /current draft when refining/);
+    const notice = s.notice.replace(/\s+/g, " ");
+    assert.match(notice, /current draft when refining/);
+    assert.match(notice, /25 daily attempts or its daily compute are used up/);
     assert.match(s.label, /this request only/);
     assert.ok(s.width > 0 && s.left >= 0 && s.right <= width + 1, "checkbox fits the viewport");
     assert.equal("allowExternalFallback" in (await generateOnce()), false, "unchecked sends none");
