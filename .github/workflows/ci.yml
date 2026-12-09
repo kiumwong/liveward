@@ -21,3 +21,44 @@ jobs:
       - run: npm run check
       - name: Real Workerd and Chromium integration
         run: npm run test:browser
+  # Benchmark isolation (#70, LW70-SEC-06 / LW70-CI-06). A separate disposable
+  # job: read-only token, no secrets, unmodified image. The only privileged
+  # step grants AppArmor `userns` to one root-owned copy of unshare at a
+  # dedicated path; the host-wide restriction stays on and is asserted.
+  benchmark-isolation:
+    name: Benchmark isolation (namespace sandbox)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund
+      - name: Scoped AppArmor profile for the reviewed launcher only
+        run: |
+          sudo install -D -m 0755 -o root -g root "$(command -v unshare)" /opt/liveward-bench/unshare
+          sudo tee /etc/apparmor.d/liveward-bench-unshare >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile liveward-bench-unshare /opt/liveward-bench/unshare flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/liveward-bench-unshare
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+      # The harness spawns `unshare`; the dedicated directory first on PATH
+      # makes that the profiled copy. LIVEWARD_UNSHARE is for the harness's
+      # explicit, validated launcher path once that lands.
+      - name: Namespace capability probe (fails hard)
+        env:
+          LIVEWARD_UNSHARE: /opt/liveward-bench/unshare
+        run: PATH="/opt/liveward-bench:$PATH" node scripts/benchmark/probe-namespace.mjs
+      - name: Isolated browser fixtures (clean and adversarial, desktop and mobile)
+        env:
+          LIVEWARD_UNSHARE: /opt/liveward-bench/unshare
+        run: PATH="/opt/liveward-bench:$PATH" node scripts/benchmark/run-browser-fixtures.mjs
