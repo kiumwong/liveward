@@ -63,15 +63,20 @@ function studio() {
   // - "empty-ack": 200 with an empty acknowledgment — a malformed success.
   //   The worker always returns {id, url} on 201, so a response without
   //   them is an unknown outcome, not a confirmed release.
-  // - "wrong-link" / "http-link" / "bad-id" / "uppercase-id": success-shaped
-  //   acknowledgments whose identity or link is not the worker's canonical
-  //   release ID at an HTTPS /s/<id> URL — unknown, not confirmed.
-  // - "validation" / "auth" / "auth403" / "quota": the documented pre-write
-  //   rejection shapes (400, 401, 403, 429 pilot_limit) — known failures.
+  // - "wrong-link" / "http-link" / "bad-id" / "uppercase-id" /
+  //   "foreign-origin" / "alternate-port": success-shaped acknowledgments
+  //   whose identity or link is not the canonical release ID at /s/<id> on
+  //   the exact expected origin (the Studio origin below) — unknown, not
+  //   confirmed. A valid ID on any other host or port proves nothing.
+  // - "validation" / "auth": exact pre-write rejection envelopes the worker
+  //   publish handler emits (400, 401) — known failures.
   // - "unexpected-404" / "quality-gate-wrong-status" /
-  //   "quality-gate-no-code" / "quality-gate-no-quality" / "missing-error" /
-  //   "quota-wrong-code": error envelopes outside the documented pre-write
-  //   status/shape pairs — unknown, never proof nothing was written.
+  //   "quality-gate-no-code" / "quality-gate-no-quality" /
+  //   "quality-gate-bad-report" / "missing-error" / "quota" /
+  //   "quota-wrong-code" / "auth403" / "arbitrary-400" /
+  //   "validation-with-extra": envelopes the publish handler does not emit
+  //   pre-write (publish has no 403 or 429 quota path) — unknown, never
+  //   proof nothing was written.
   // unpublishFail injects an unpublish failure mode ("network" / "server500"
   // ambiguous; "invalid" is a 400 pre-write rejection; "unexpected-404",
   // "invalid-with-code" and "quality-gate" are unmatched envelopes, so the
@@ -112,7 +117,7 @@ function studio() {
             {
               error: "Review unsupported content and document size before publishing.",
               code: "quality_gate",
-              quality: { total: 1 },
+              quality: { images: 0, navigation: 0, embeds: 0, styles: 0, unsupported: 1, total: 1 },
             },
             { status: 422 },
           );
@@ -141,7 +146,7 @@ function studio() {
             {
               error: "Review unsupported content and document size before publishing.",
               code: "quality_gate",
-              quality: { total: 1 },
+              quality: { images: 0, navigation: 0, embeds: 0, styles: 0, unsupported: 1, total: 1 },
             },
             { status: 400 },
           );
@@ -157,6 +162,25 @@ function studio() {
               code: "quality_gate",
             },
             { status: 422 },
+          );
+        if (behavior.publishFail === "quality-gate-bad-report")
+          return Response.json(
+            {
+              error: "Review unsupported content and document size before publishing.",
+              code: "quality_gate",
+              quality: { total: 1 },
+            },
+            { status: 422 },
+          );
+        if (behavior.publishFail === "arbitrary-400")
+          return Response.json({ error: "Something else went wrong" }, { status: 400 });
+        if (behavior.publishFail === "validation-with-extra")
+          return Response.json(
+            {
+              error: "Supply a complete HTML document under 160000 characters",
+              code: "validation",
+            },
+            { status: 400 },
           );
         if (behavior.publishFail === "missing-error") return Response.json({}, { status: 400 });
         if (behavior.publishFail === "quota-wrong-code")
@@ -185,6 +209,16 @@ function studio() {
             id: "pub-1",
             url: "https://example.liveward.test/s/pub-1",
           });
+        if (behavior.publishFail === "foreign-origin")
+          return Response.json({
+            id: "00000000-0000-4000-8000-000000000001",
+            url: "https://unrelated.example/s/00000000-0000-4000-8000-000000000001",
+          });
+        if (behavior.publishFail === "alternate-port")
+          return Response.json({
+            id: "00000000-0000-4000-8000-000000000001",
+            url: "https://example.liveward.test:8443/s/00000000-0000-4000-8000-000000000001",
+          });
         if (behavior.publishFail === "uppercase-id")
           return Response.json({
             id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
@@ -207,6 +241,12 @@ function studio() {
           );
         if (behavior.unpublishFail === "invalid")
           return Response.json({ error: "Invalid site ID" }, { status: 400 });
+        if (behavior.unpublishFail === "auth")
+          return Response.json({ error: "Pilot authorization required" }, { status: 401 });
+        if (behavior.unpublishFail === "auth403")
+          return Response.json({ error: "Pilot authorization required" }, { status: 403 });
+        if (behavior.unpublishFail === "arbitrary-400")
+          return Response.json({ error: "Something else went wrong" }, { status: 400 });
         if (behavior.unpublishFail === "unexpected-404")
           return Response.json({ error: "Not found" }, { status: 404 });
         if (behavior.unpublishFail === "invalid-with-code")
@@ -216,7 +256,7 @@ function studio() {
             {
               error: "Review unsupported content and document size before publishing.",
               code: "quality_gate",
-              quality: { total: 1 },
+              quality: { images: 0, navigation: 0, embeds: 0, styles: 0, unsupported: 1, total: 1 },
             },
             { status: 422 },
           );
@@ -236,6 +276,10 @@ function studio() {
         model: "mock",
       });
     },
+    // Trusted current API configuration: the Studio page origin. Publish
+    // acknowledgments must name this exact origin; the mock worker above
+    // returns release URLs on it, like the real worker (url.origin).
+    location: { origin: "https://example.liveward.test" },
     setInterval: () => 1,
     clearInterval: () => {},
   };
@@ -1004,29 +1048,40 @@ test("ambiguous unpublish keeps the release listed and never claims it is still 
 });
 
 test("known unpublish failure leaves the release live", async () => {
-  const s = studio();
-  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
-  await s.generate();
-  s.get("reviewButton").onclick();
-  s.get("publish").onclick();
-  await s.get("publishConfirm").onclick();
-  assert.equal(s.get("published").children.length, 1);
-  // A 400 invalid site ID is a pre-write rejection: the release is still live.
-  s.setUnpublishFail("invalid");
-  s.get("published").children[0].children[2].onclick(); // arm
-  await s.get("published").children[0].children[2].onclick(); // confirm
-  assert.equal(s.get("published").children.length, 1);
-  assert.match(s.get("status").textContent, /still live/);
-  assert.equal(s.get("published").children[0].children.length, 3); // no unknown note
+  for (const mode of ["invalid", "auth"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("published").children.length, 1);
+    // A 400 invalid site ID and a 401 auth rejection are answered before the
+    // DELETE: the release is still live.
+    s.setUnpublishFail(mode);
+    s.get("published").children[0].children[2].onclick(); // arm
+    await s.get("published").children[0].children[2].onclick(); // confirm
+    assert.equal(s.get("published").children.length, 1);
+    assert.match(s.get("status").textContent, /still live/);
+    assert.equal(s.get("published").children[0].children.length, 3, mode); // no unknown note
+  }
 });
 
 test("publish acknowledgment with incorrect identity or link is treated as unknown", async () => {
   // The worker mints a canonical randomUUID release ID and returns it at
-  // <https origin>/s/<id>. An acknowledgment that does not match that
-  // contract — a link for a different release, a non-HTTPS link, or a
-  // non-canonical ID — is not a confirmed release, even though both fields
-  // are nonempty strings: the outcome is unknown and publishing blocks.
-  for (const mode of ["wrong-link", "http-link", "bad-id", "uppercase-id"]) {
+  // <Studio origin>/s/<id>. An acknowledgment that does not match that
+  // contract — a link for a different release, a non-HTTPS link, a
+  // non-canonical ID, or a valid ID on a foreign host or alternate port —
+  // is not a confirmed release, even though both fields are nonempty
+  // strings: the outcome is unknown and publishing blocks.
+  for (const mode of [
+    "wrong-link",
+    "http-link",
+    "bad-id",
+    "uppercase-id",
+    "foreign-origin",
+    "alternate-port",
+  ]) {
     const s = studio();
     s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
     await s.generate();
@@ -1046,18 +1101,25 @@ test("publish acknowledgment with incorrect identity or link is treated as unkno
 });
 
 test("unexpected publish error envelopes are unknown, not pre-write rejections", async () => {
-  // Only the documented status/shape pairs prove the publish did not
-  // happen. An unmatched 4xx, a quality_gate code on the wrong status, a
-  // 422 without the code or its quality report, an envelope with no error
-  // message, or a 429 with an undocumented code may follow a write, so
+  // Only the exact envelopes the publish handler emits pre-write prove the
+  // publish did not happen. An unmatched 4xx, a quality_gate code on the
+  // wrong status, a 422 without the code or with a malformed quality
+  // report, an envelope with no error message, a 403 or 429 (publish has
+  // neither path — quota binds generation only), an arbitrary 400 message,
+  // or a documented message carrying an extra field may follow a write, so
   // each is unknown and blocks the whole project.
   for (const mode of [
     "unexpected-404",
     "quality-gate-wrong-status",
     "quality-gate-no-code",
     "quality-gate-no-quality",
+    "quality-gate-bad-report",
     "missing-error",
+    "quota",
     "quota-wrong-code",
+    "auth403",
+    "arbitrary-400",
+    "validation-with-extra",
   ]) {
     const s = studio();
     s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
@@ -1079,12 +1141,12 @@ test("unexpected publish error envelopes are unknown, not pre-write rejections",
 });
 
 test("documented publish rejections remain known failures that may be retried", async () => {
-  // Narrowing the predicate must not remove the documented cases: 400
-  // validation, 401/403 auth and 429 pilot_limit quota are answered before
-  // anything is written, so the dialog closes, the live site is unchanged,
-  // and the same publish may be offered again. (422 quality_gate is
-  // covered by the known-failure test above.)
-  for (const mode of ["validation", "auth", "auth403", "quota"]) {
+  // Narrowing the predicate must not remove the handler's actual cases:
+  // 400 validation and 401 auth are answered before anything is written,
+  // so the dialog closes, the live site is unchanged, and the same publish
+  // may be offered again. (422 quality_gate is covered by the
+  // known-failure test above.)
+  for (const mode of ["validation", "auth"]) {
     const s = studio();
     s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
     await s.generate();
@@ -1106,12 +1168,19 @@ test("documented publish rejections remain known failures that may be retried", 
 });
 
 test("unexpected unpublish error envelopes leave the removal outcome unknown", async () => {
-  // Unpublish has no quality gate or quota: only the documented 400/401/403
-  // shapes prove the DELETE did not run. An unmatched 404, a 400 carrying
-  // an undocumented code, or a publish-only 422 quality_gate envelope may
+  // Unpublish has no quality gate, quota or 403 path: only the exact
+  // 400/401 envelopes its handler emits prove the DELETE did not run. An
+  // unmatched 404, a 403, an arbitrary 400 message, a 400 carrying an
+  // undocumented code, or a publish-only 422 quality_gate envelope may
   // follow the DELETE, so the release stays listed as outcome unknown and
   // is never claimed to be definitely still live.
-  for (const mode of ["unexpected-404", "invalid-with-code", "quality-gate"]) {
+  for (const mode of [
+    "unexpected-404",
+    "auth403",
+    "arbitrary-400",
+    "invalid-with-code",
+    "quality-gate",
+  ]) {
     const s = studio();
     s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
     await s.generate();

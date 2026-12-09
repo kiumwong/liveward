@@ -68,14 +68,16 @@ const server = http.createServer(async (req, res) => {
       if (JSON.stringify(body).includes("[slow]")) await delay(700);
       publishCount += 1;
       // Canonical worker acknowledgment: randomUUID-shaped release ID at
-      // an HTTPS /s/<id> URL (the Studio rejects anything else as unknown).
+      // /s/<id> on the exact request origin, like the real worker
+      // (url.origin). The Studio binds confirmation to its own origin and
+      // treats any other host or port as an unknown outcome.
       const releaseId =
         "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0");
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
           id: releaseId,
-          url: "https://example.liveward.test/s/" + releaseId,
+          url: "http://" + req.headers.host + "/s/" + releaseId,
         }),
       );
       return;

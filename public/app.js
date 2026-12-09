@@ -327,16 +327,39 @@ function firstUnknownPublishRevision() {
 // A publish is confirmed only when the worker's acknowledgment matches
 // the current API's contract ({id, url} on 201): the id is the canonical
 // release ID the worker mints with crypto.randomUUID() (lowercase,
-// version-4), and the URL is that same release at an HTTPS origin with
-// exactly the /s/<id> path — no credentials, query or fragment. Any other
-// success-shaped response (missing fields, a non-canonical ID, a link for
-// a different release, a non-HTTPS link) is an unknown outcome, not a
-// confirmed release and not a safe resend.
+// version-4), and the URL is that same release at /s/<id> on the exact
+// expected origin — no credentials, query or fragment. The expected
+// origin comes from trusted configuration, never from the returned URL:
+// the API is same-origin (api() fetches "/api/..." and the worker builds
+// the release URL from the request origin), so today it is the Studio
+// page origin. A future separately configured public origin (#62) is
+// supplied through CONFIGURED_PUBLIC_RELEASE_ORIGIN as one exact origin,
+// not a wildcard. Any other success-shaped response (missing fields, a
+// non-canonical ID, a link for a different release, or a valid ID on a
+// foreign host or alternate port) is an unknown outcome, not a confirmed
+// release and not a safe resend.
+const CONFIGURED_PUBLIC_RELEASE_ORIGIN = null;
+function normalizeOrigin(value) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.username || url.password) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+function expectedReleaseOrigin() {
+  return normalizeOrigin(CONFIGURED_PUBLIC_RELEASE_ORIGIN ?? globalThis.location?.origin);
+}
 const RELEASE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-function isConfirmedPublish(result) {
+function isConfirmedPublish(result, expectedOrigin = expectedReleaseOrigin()) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return false;
   if (typeof result.id !== "string" || !RELEASE_ID_PATTERN.test(result.id)) return false;
   if (typeof result.url !== "string") return false;
+  const expected = normalizeOrigin(expectedOrigin);
+  if (!expected) return false;
   let url;
   try {
     url = new URL(result.url);
@@ -344,7 +367,7 @@ function isConfirmedPublish(result) {
     return false;
   }
   return (
-    url.protocol === "https:" &&
+    url.origin === expected &&
     !url.username &&
     !url.password &&
     url.pathname === "/s/" + result.id &&
@@ -352,44 +375,68 @@ function isConfirmedPublish(result) {
     !url.hash
   );
 }
-// A mutation failure is a known pre-write rejection only when BOTH the
-// HTTP status and the error envelope match a documented shape the worker
-// answers before writing anything. The tables map each documented status
-// to the one `code` value that shape carries (undefined = the shape has
-// no code field at all):
-// - publish: 400 validation and 401/403 auth ({error}), 422 quality gate
-//   ({error, code: "quality_gate", quality: <report>}), 429 quota
-//   ({error, code: "pilot_limit", attemptsRemaining: 0}).
-// - unpublish: 400 invalid site ID and 401/403 auth ({error}) — there is
-//   no quality gate or quota on removal, so those envelopes prove nothing.
-// Every other failure — an unmatched 4xx, a code on the wrong status, a
-// missing error message, a 5xx, a non-JSON response, or no server answer
-// at all — may follow a write, so the outcome is unknown.
-const PUBLISH_PRE_WRITE_CODES = {
-  400: undefined,
-  401: undefined,
-  403: undefined,
-  422: "quality_gate",
-  429: "pilot_limit",
-};
-const UNPUBLISH_PRE_WRITE_CODES = { 400: undefined, 401: undefined, 403: undefined };
-function isKnownPreWriteRejection(error, codesByStatus) {
+// A mutation failure is a known pre-write rejection only when it is one of
+// the exact envelopes the worker handler answers before writing anything
+// (verified against src/worker.mjs handle()):
+// - publish: 401 auth and 400 invalid/oversized JSON, invalid request, or
+//   invalid HTML, each exactly {error: <handler message>}; 422 exactly
+//   {error, code: "quality_gate", quality: <repair report>}. Publish has
+//   no 403 path and no quota — 429 pilot_limit binds generation only — so
+//   neither proves anything here.
+// - unpublish: 401 auth and 400 invalid/oversized JSON, invalid request,
+//   or invalid site ID, each exactly {error: <handler message>}. There is
+//   no quality gate, quota or 403 on removal.
+// An envelope that merely resembles these — an arbitrary message, an extra
+// field, a code on the wrong status, a malformed quality report — is not
+// one the handler emitted, so it proves no such thing. Every other
+// failure (an unmatched 4xx, a 5xx, a non-JSON response, or no server
+// answer at all) may follow a write, so the outcome is unknown. If a
+// handler message changes, this table must change with it; until then the
+// mismatch fails safe as unknown, never as a safe resend.
+const AUTH_REJECTION = { status: 401, error: "Pilot authorization required" };
+const REQUEST_REJECTIONS = [
+  { status: 400, error: "Invalid or oversized JSON request" },
+  { status: 400, error: "Invalid request" },
+];
+const PUBLISH_PRE_WRITE_REJECTIONS = [
+  AUTH_REJECTION,
+  ...REQUEST_REJECTIONS,
+  { status: 400, error: "Supply a complete HTML document under 160000 characters" },
+];
+const UNPUBLISH_PRE_WRITE_REJECTIONS = [
+  AUTH_REJECTION,
+  ...REQUEST_REJECTIONS,
+  { status: 400, error: "Invalid site ID" },
+];
+const QUALITY_GATE_ERROR = "Review unsupported content and document size before publishing.";
+const QUALITY_REPORT_FIELDS = ["images", "navigation", "embeds", "styles", "unsupported", "total"];
+function isQualityReport(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (Object.keys(value).length !== QUALITY_REPORT_FIELDS.length) return false;
+  let total = 0;
+  for (const field of QUALITY_REPORT_FIELDS) {
+    if (!Number.isSafeInteger(value[field]) || value[field] < 0) return false;
+    if (field !== "total") total += value[field];
+  }
+  return value.total === total;
+}
+function isKnownPreWriteRejection(error, rejections, allowQualityGate = false) {
   if (!error || typeof error.status !== "number") return false;
-  if (!Object.hasOwn(codesByStatus, error.status)) return false;
   const details = error.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) return false;
-  if (typeof details.error !== "string" || !details.error.trim()) return false;
-  if (details.code !== codesByStatus[error.status]) return false;
-  // The quality-gate and quota shapes carry one more documented field;
-  // without it the envelope is not the documented one.
-  if (error.status === 422)
+  if (allowQualityGate && error.status === 422)
     return (
-      details.quality !== null &&
-      typeof details.quality === "object" &&
-      !Array.isArray(details.quality)
+      Object.keys(details).length === 3 &&
+      details.error === QUALITY_GATE_ERROR &&
+      details.code === "quality_gate" &&
+      isQualityReport(details.quality)
     );
-  if (error.status === 429) return details.attemptsRemaining === 0;
-  return true;
+  return (
+    Object.keys(details).length === 1 &&
+    rejections.some(
+      (rejection) => rejection.status === error.status && rejection.error === details.error,
+    )
+  );
 }
 // Mark an unpublish outcome unknown on the originating project's stored
 // release as well as the in-memory copy, so the unknown state survives a
@@ -1376,16 +1423,16 @@ async function confirmPublish() {
     endActivity(true, "Public link available. Open it to verify.");
   } catch (e) {
     // Only an explicitly known pre-write rejection proves the publish did
-    // not happen: the worker answers before writing anything for validation
-    // (400), auth (401/403), the quality gate (422 quality_gate) and quota
-    // (429 pilot_limit) — and only in those documented status/shape pairs.
+    // not happen: the worker answers before writing anything for auth
+    // (401), validation (400) and the quality gate (422 quality_gate) —
+    // and only in the exact envelopes its handler emits.
     // Any other failure (an unmatched 4xx or error envelope, a 5xx, a
     // malformed success, a non-JSON response, or no server answer at all)
     // may follow a write, so the outcome is unknown — the release may
     // already exist. Never claim the live site is unchanged, and never
     // offer any publish for this project again: record the revision as
     // unknown and keep the confirmation pinned with the dialog open.
-    const preWriteRejection = isKnownPreWriteRejection(e, PUBLISH_PRE_WRITE_CODES);
+    const preWriteRejection = isKnownPreWriteRejection(e, PUBLISH_PRE_WRITE_REJECTIONS, true);
     if (preWriteRejection) {
       pinnedPublish = null;
       $("publishDialog").hidden = true;
@@ -1493,15 +1540,15 @@ function renderPublished() {
         populateReview();
         status("Release unpublished. Other releases are unaffected.");
       } catch (e) {
-        // Only a known pre-write rejection (400 invalid site ID, 401/403
-        // auth — in their documented shapes) proves the release is still
+        // Only a known pre-write rejection (400 invalid site ID, 401
+        // auth — in the exact handler envelopes) proves the release is still
         // live. Any other failure (an unmatched 4xx or error envelope, a
         // 5xx, or no answer) may follow the DELETE, so the outcome is
         // unknown: keep the release listed, marked so, and never claim it
         // is definitely still live. Retrying is safe — removal is
         // idempotent server-side — but the user should check the public
         // link first.
-        const preWriteRejection = isKnownPreWriteRejection(e, UNPUBLISH_PRE_WRITE_CODES);
+        const preWriteRejection = isKnownPreWriteRejection(e, UNPUBLISH_PRE_WRITE_REJECTIONS);
         if (preWriteRejection) {
           status(e.message + " The release is still live.");
         } else {
