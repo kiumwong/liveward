@@ -18,8 +18,15 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
-      - run: npm run check
-      # test:browser no longer includes the isolation probe or fixtures; those
+      # Fail fast with a named step for the two most common failures; `check`
+      # below still runs the complete gate unchanged.
+      - name: Formatting (Prettier)
+        run: npm run format:check
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Full check (format, lint, syntax, unit tests)
+        run: npm run check
+      # test:browser does not include the isolation probe or fixtures; those
       # run only in the required benchmark-isolation job below (LW70-CI-10).
       - name: Real Workerd and Chromium integration
         run: npm run test:browser
