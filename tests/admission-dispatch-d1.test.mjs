@@ -6,7 +6,11 @@ import test from "node:test";
 import { Miniflare } from "miniflare";
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/worker.mjs";
 import { reserveAdmission, schema } from "./fixtures/admission-quota-d1.mjs";
-import { claimFixtureDispatch, dispatchSchema } from "./fixtures/admission-dispatch-d1.mjs";
+import {
+  claimFixtureDispatch,
+  dispatchSchema,
+  reserveFixturePublicOperation,
+} from "./fixtures/admission-dispatch-d1.mjs";
 
 test("a local D1 dispatch permit is current, single-use and never inferred", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "liveward-dispatch-"));
@@ -123,6 +127,78 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
     assert.equal(await claimFixtureDispatch(B, ctx, now), "refused");
     assert.equal(await count(ctx.admission), 0);
     assert.equal(await quota(), before);
+  });
+
+  await t.test("two verified sessions share one account allowance before dispatch", async () => {
+    const principal = "same-public-account";
+    const project = "same-public-project";
+    const request = {
+      project,
+      version: 1,
+      fingerprint: "public:request",
+      units: 25,
+    };
+    await write("INSERT INTO fixture_dispatch_project VALUES (?,?,1)", project, principal);
+    for (const [id, kind] of [
+      ["public-one", "verified-account"],
+      ["public-two", "verified-account"],
+      ["public-guest", "guest"],
+      ["public-renewed", "verified-account"],
+    ]) {
+      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, now + 60_000);
+      await write(
+        "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0,?)",
+        "session-" + id,
+        principal,
+        id,
+        now + 60_000,
+        kind,
+      );
+    }
+    const units = () =>
+      A.prepare("SELECT count FROM generation_quota WHERE day=?")
+        .bind("!neurons:" + day)
+        .first("count");
+    const before = await quota();
+    const unitsBefore = await units();
+    assert.equal(
+      await reserveFixturePublicOperation(
+        B,
+        { ...request, session: "session-public-guest", key: "guest" },
+        now,
+      ),
+      "refused",
+    );
+    assert.equal(await quota(), before);
+    assert.equal(await units(), unitsBefore);
+    const results = await Promise.all([
+      reserveFixturePublicOperation(
+        A,
+        { ...request, session: "session-public-one", key: "one" },
+        now,
+      ),
+      reserveFixturePublicOperation(
+        B,
+        { ...request, session: "session-public-two", key: "two" },
+        now,
+      ),
+    ]);
+    assert.deepEqual(results.sort(), ["refused", "reserved"]);
+    await write(
+      "UPDATE fixture_dispatch_session SET revoked=1 WHERE id IN (?,?)",
+      "session-public-one",
+      "session-public-two",
+    );
+    assert.equal(
+      await reserveFixturePublicOperation(
+        B,
+        { ...request, session: "session-public-renewed", key: "new-login" },
+        now,
+      ),
+      "refused",
+    );
+    assert.equal(await quota(), before + 1);
+    assert.equal(await units(), unitsBefore + 25);
   });
 
   for (const [name, change, time] of [
