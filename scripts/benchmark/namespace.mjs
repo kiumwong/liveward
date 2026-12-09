@@ -159,30 +159,31 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
   const baseArgs = ["--user", "--net", "--mount", "--pid", "--fork"];
   const errors = [];
 
-  // Strategy A: direct multi-uid map (real root).
-  try {
-    const { child } = await spawnAgent(
-      agentPath,
-      jobFile,
-      resultFile,
-      [...baseArgs, ...uidMapArgs(0)],
-      home,
-    );
-    await sendGo(child);
-    return { child, mode: "direct-map" };
-  } catch (error) {
-    errors.push(`direct-map: ${error.message}`);
+  // One strategy attempt. Any failure after a successful spawn (map
+  // write, go-signal) terminates and reaps the child tree before the
+  // error propagates, so no live agent survives into a fallback
+  // (LW70-SEC-06).
+  async function attempt(mode, unshareArgs, prepare) {
+    let child = null;
+    try {
+      ({ child } = await spawnAgent(agentPath, jobFile, resultFile, unshareArgs, home));
+      if (prepare) await prepare(child);
+      await sendGo(child);
+      return { child, mode };
+    } catch (error) {
+      if (child) await terminateAndReap(child);
+      errors.push(`${mode}: ${error.message}`);
+      return null;
+    }
   }
 
+  // Strategy A: direct multi-uid map (real root).
+  const direct = await attempt("direct-map", [...baseArgs, ...uidMapArgs(0)]);
+  if (direct) return direct;
+
   // Strategy B: parent-written map (root inside a user namespace).
-  try {
-    const { child } = await spawnAgent(agentPath, jobFile, resultFile, baseArgs, home);
-    await parentWriteMaps(child.pid);
-    await sendGo(child);
-    return { child, mode: "parent-map" };
-  } catch (error) {
-    errors.push(`parent-map: ${error.message}`);
-  }
+  const parent = await attempt("parent-map", baseArgs, (child) => parentWriteMaps(child.pid));
+  if (parent) return parent;
 
   // Strategy C: subuid map (unprivileged user with /etc/subuid entries).
   // The whole inner range maps to one contiguous outer range starting at
@@ -191,15 +192,8 @@ export async function launchNamespaceAgent({ agentPath, jobFile, resultFile, hom
     const range = await subuidRange();
     if (!range) throw new Error("no subuid range for the current user");
     if (range.count < UID_RANGE) throw new Error("subuid range too small");
-    const { child } = await spawnAgent(
-      agentPath,
-      jobFile,
-      resultFile,
-      [...baseArgs, ...uidMapArgs(range.start)],
-      home,
-    );
-    await sendGo(child);
-    return { child, mode: "subuid" };
+    const subuid = await attempt("subuid", [...baseArgs, ...uidMapArgs(range.start)]);
+    if (subuid) return subuid;
   } catch (error) {
     errors.push(`subuid: ${error.message}`);
   }
@@ -232,4 +226,40 @@ export function killNamespaceTree(child) {
       }
     }
   }, 2000).unref();
+}
+
+// Terminate a failed strategy's child tree and wait until the child is
+// reaped (exit observed) before any fallback strategy runs (LW70-SEC-06).
+// SIGTERM to the process group first, SIGKILL after a grace period;
+// resolves even if the child already exited. A live namespace agent must
+// never survive into the next strategy attempt.
+export function terminateAndReap(child, graceMs = 2000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        resolve();
+      }
+    };
+    child.once("exit", finish);
+    killNamespaceTree(child);
+    setTimeout(() => {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+      // SIGKILL cannot be caught; if exit still is not observed shortly
+      // after, stop blocking the fallback on a wedged reap.
+      setTimeout(finish, 1000).unref();
+    }, graceMs).unref();
+  });
 }

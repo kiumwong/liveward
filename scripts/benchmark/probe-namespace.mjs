@@ -107,28 +107,49 @@ async function main() {
 main();
 `;
 
+// The exact checks a usable namespace must prove (LW70-SEC-06): inner
+// uid 0, effective capabilities, spawn as the browser uid, loopback up.
+export const REQUIRED_PROBE_CHECKS = ["uid", "caps", "chrome_uid", "loopback"];
+
 // Pure evaluation of a probe outcome, unit-testable without a namespace.
 // agentResult is the parsed JSON the probe agent wrote, or null when the
-// agent died without writing one.
+// agent died without writing one. The gate is exact: precisely one
+// passing result per required check. Empty, partial, duplicated,
+// unknown, or malformed entries are capability_unavailable, never a
+// pass — a truncated or corrupted result file must not read as usable.
 export function evaluateProbeResult({ mode, agentResult }) {
-  if (!agentResult || !Array.isArray(agentResult.checks)) {
-    return {
-      ok: false,
-      mode,
-      failed: ["agent_result"],
-      reason: "capability_unavailable: namespace agent exited without writing a probe result",
-    };
+  const unavailable = (failed, detail) => ({
+    ok: false,
+    mode,
+    failed,
+    reason: `capability_unavailable: ${detail}`,
+  });
+  if (!agentResult || typeof agentResult !== "object" || !Array.isArray(agentResult.checks)) {
+    return unavailable(["agent_result"], "namespace agent exited without writing a probe result");
   }
-  const failed = agentResult.checks
-    .filter((entry) => entry.status !== "pass")
-    .map((entry) => entry.check);
+  const failed = [];
+  const seen = new Map();
+  for (const entry of agentResult.checks) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.check !== "string" ||
+      !REQUIRED_PROBE_CHECKS.includes(entry.check) ||
+      seen.has(entry.check)
+    ) {
+      failed.push(
+        entry && typeof entry.check === "string" ? `malformed:${entry.check}` : "malformed_entry",
+      );
+      continue;
+    }
+    seen.set(entry.check, entry);
+    if (entry.status !== "pass") failed.push(entry.check);
+  }
+  for (const required of REQUIRED_PROBE_CHECKS) {
+    if (!seen.has(required)) failed.push(`missing:${required}`);
+  }
   if (failed.length > 0) {
-    return {
-      ok: false,
-      mode,
-      failed,
-      reason: `capability_unavailable: probe checks failed inside the namespace: ${failed.join(", ")}`,
-    };
+    return unavailable(failed, `probe checks failed inside the namespace: ${failed.join(", ")}`);
   }
   return { ok: true, mode, failed: [], reason: null };
 }

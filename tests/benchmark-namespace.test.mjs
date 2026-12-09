@@ -15,7 +15,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGENT_UID, CHROME_UID, uidMapArgs } from "../scripts/benchmark/namespace.mjs";
+import { spawn } from "node:child_process";
+import {
+  AGENT_UID,
+  CHROME_UID,
+  terminateAndReap,
+  uidMapArgs,
+} from "../scripts/benchmark/namespace.mjs";
 import { evaluateProbeResult } from "../scripts/benchmark/probe-namespace.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -77,4 +83,59 @@ test("evaluateProbeResult passes only when every probe check passes", () => {
   assert.equal(noResult.ok, false);
   assert.deepEqual(noResult.failed, ["agent_result"]);
   assert.match(noResult.reason, /capability_unavailable/);
+});
+
+// LW70-SEC-06: the probe gate must require exactly one passing result
+// for each required check. An empty, partial, duplicated, or malformed
+// checks array is capability_unavailable, never a pass.
+test("evaluateProbeResult rejects empty, missing, duplicate, and malformed checks", () => {
+  const pass = (check) => ({ check, status: "pass" });
+  const full = [pass("uid"), pass("caps"), pass("chrome_uid"), pass("loopback")];
+  const cases = [
+    ["empty checks", []],
+    ["missing loopback", full.slice(0, 3)],
+    ["missing uid", full.slice(1)],
+    [
+      "duplicate uid, missing caps",
+      [pass("uid"), pass("uid"), pass("chrome_uid"), pass("loopback")],
+    ],
+    ["duplicate passing loopback", [...full, pass("loopback")]],
+    ["unknown extra check", [...full, pass("agent")]],
+    ["non-object entry", [...full.slice(0, 3), "loopback"]],
+    ["null entry", [...full.slice(0, 3), null]],
+    ["missing status", [...full.slice(0, 3), { check: "loopback" }]],
+    ["non-string check name", [...full.slice(0, 3), { check: 4, status: "pass" }]],
+    ["status not exactly pass", [...full.slice(0, 3), { check: "loopback", status: "PASS" }]],
+  ];
+  for (const [name, checks] of cases) {
+    const verdict = evaluateProbeResult({ mode: "subuid", agentResult: { checks } });
+    assert.equal(verdict.ok, false, name);
+    assert.match(verdict.reason, /capability_unavailable/, name);
+    assert.ok(verdict.failed.length > 0, name);
+  }
+  // Checks not an array at all.
+  for (const agentResult of [{}, { checks: "pass" }, { checks: null }, []]) {
+    const verdict = evaluateProbeResult({ mode: "subuid", agentResult });
+    assert.equal(verdict.ok, false);
+    assert.match(verdict.reason, /capability_unavailable/);
+  }
+  // Exactly the four required passing checks, any order, still passes.
+  const shuffled = [pass("loopback"), pass("uid"), pass("chrome_uid"), pass("caps")];
+  assert.equal(evaluateProbeResult({ mode: "subuid", agentResult: { checks: shuffled } }).ok, true);
+});
+
+// LW70-SEC-06: a failed launcher strategy must terminate and reap its
+// child (and process group) before the next strategy runs, so no live
+// namespace agent survives into a fallback attempt.
+test("terminateAndReap kills the process group and waits for exit", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    detached: true,
+  });
+  assert.equal(child.exitCode, null);
+  await terminateAndReap(child);
+  assert.notEqual(child.exitCode === null && child.signalCode === null, true);
+  // Idempotent on an already-exited child.
+  await terminateAndReap(child);
+  await terminateAndReap(null);
 });
