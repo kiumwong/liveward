@@ -264,6 +264,26 @@ export function curatedSubjectMatches(fieldText, asset) {
   return phrases.includes(key);
 }
 
+// The exact machine-generated alt for a generic match. It is a disclosure,
+// not a product claim, so the resolver recognizes this canonical value only
+// when it is tied to the same asset. That keeps a generic photo alive across
+// the refine strip/re-resolve roundtrip without letting the generated
+// prefix/title pass the subject phrase matcher for any other asset. Any
+// genuinely changed alt is not canonical and is validated independently
+// against the allowlisted phrases below.
+export function illustrativeStockAlt(asset) {
+  return `Illustrative stock photo: ${asset.title}`;
+}
+
+function curatedAltMatches(fieldText, asset) {
+  const canonical = illustrativeStockAlt(asset);
+  return (
+    fieldText === canonical ||
+    fieldText === escapeHtml(canonical) ||
+    curatedSubjectMatches(fieldText, asset)
+  );
+}
+
 export function detectCuratedIndustry(text) {
   if (typeof text !== "string" || !text) return null;
   for (const [industry, pattern] of Object.entries(INDUSTRY_KEYWORDS)) {
@@ -414,6 +434,74 @@ function appendCreditsFooter(html, footer) {
   return html + footer;
 }
 
+// Final size guard for every resolver return path. The candidate preflight
+// reserves the credits footer, but early returns for already-embedded photos
+// can append/rebuild that footer without going through the planner. If the
+// finished document would exceed the cap, first downgrade an embedded
+// curated variant, then omit curated photos (recorded as document size
+// budget) and rebuild the footer for what remains. Arbitrary non-photo
+// content is never truncated here; if that alone exceeds the cap, the
+// Worker length guards fail closed on generate/refine/publish.
+function enforceFinalDocumentSize(html, used, unavailable) {
+  let out = html;
+  while (out.length > MAX_DOCUMENT_CHARS) {
+    const known = [];
+    for (const match of out.matchAll(/<img\b[^>]*>/gi)) {
+      const src = attrValue(match[0], "src");
+      const hit = src ? dataUriToAsset.get(src) : undefined;
+      if (hit) known.push({ tag: match[0], index: match.index, src, ...hit });
+    }
+    if (!known.length) {
+      const withoutFooter = stripCreditsFooter(out);
+      if (withoutFooter !== out) {
+        out = withoutFooter;
+        continue;
+      }
+      break;
+    }
+    let downgrade = null;
+    for (const item of known) {
+      const smallest = [...item.asset.variants].sort(
+        (a, b) => a.base64.length - b.base64.length,
+      )[0];
+      const savings = item.src.length - photoDataUri(item.asset, smallest).length;
+      if (savings > 0 && (!downgrade || savings > downgrade.savings)) {
+        downgrade = { ...item, smallest, savings };
+      }
+    }
+    if (downgrade) {
+      const cleaned = stripAttributes(downgrade.tag, ["src", "width", "height"]);
+      const replacement = cleaned.replace(
+        /\s*\/?>$/,
+        photoAttributes(downgrade.asset, downgrade.smallest) + ">",
+      );
+      out =
+        out.slice(0, downgrade.index) +
+        replacement +
+        out.slice(downgrade.index + downgrade.tag.length);
+      continue;
+    }
+    const target = [...known].sort((a, b) => b.tag.length - a.tag.length)[0];
+    out = out.slice(0, target.index) + out.slice(target.index + target.tag.length);
+    const usedIndex = used.findIndex(
+      (entry) => entry.id === target.asset.id && entry.slot === target.asset.slot,
+    );
+    if (usedIndex >= 0) used.splice(usedIndex, 1);
+    unavailable.push({
+      industry: target.asset.industry,
+      slot: target.asset.slot,
+      reason: "document size budget",
+    });
+    out = appendCreditsFooter(
+      stripCreditsFooter(out),
+      curatedCreditsFooter(
+        used.map((entry) => curatedAsset(entry.industry, entry.slot)).filter(Boolean),
+      ),
+    );
+  }
+  return out;
+}
+
 // Resolve data-slot images in a generated document to curated photographs.
 // - A slot is filled only when its industry matches, its declared subject
 //   matches what the photo actually depicts, and the photo fits the
@@ -428,9 +516,10 @@ function appendCreditsFooter(html, footer) {
 //   fall through to the illustration fallback.
 // - A slot with no matching industry is left untouched, so the existing
 //   repair fallback (illustration by keyword) still applies to it.
-// - Already-embedded curated photos are recognised (by their data URI) and
-//   kept, and the credits footer is rebuilt for them, so repeated runs are
-//   idempotent and never grow the document.
+// - Already-embedded curated photos are recognised (by their data URI),
+//   validated against their slot/subject/alt, and kept only when those
+//   labels still truthfully describe the same asset. The credits footer is
+//   rebuilt for them, so repeated runs are idempotent.
 // Returns { html, used, unavailable }.
 export function resolveCuratedPhotos(input) {
   const used = [];
@@ -440,35 +529,70 @@ export function resolveCuratedPhotos(input) {
   const docText = html.replace(/<[^>]+>/g, " ");
   const found = [];
   const alreadyUsed = [];
+  const removals = [];
+  const seenEmbedded = new Set();
   const tagPattern = /<img\b[^>]*>/gi;
   let match;
   while ((match = tagPattern.exec(html)) !== null) {
     const tag = match[0];
     const slot = attrValue(tag, "data-slot");
-    if (!slot) continue;
     const src = attrValue(tag, "src");
-    if (src && isEmbeddedDataUri(src)) {
-      const hit = dataUriToAsset.get(src);
-      if (hit) {
-        alreadyUsed.push(hit.asset);
-        used.push({
+    const hit = src ? dataUriToAsset.get(src) : undefined;
+    if (hit) {
+      const subject = attrValue(tag, "data-subject");
+      const alt = attrValue(tag, "alt");
+      // A known embedded URI does not bypass label validation: a changed
+      // slot, subject, or non-canonical alt can silently relabel the photo
+      // as a different actual product. Validate each field independently;
+      // the exact canonical disclosure alt is accepted only for this asset.
+      const labelsMatch =
+        (!slot || slot === hit.asset.slot) &&
+        curatedSubjectMatches(subject, hit.asset) &&
+        curatedAltMatches(alt, hit.asset);
+      if (!labelsMatch) {
+        unavailable.push({
+          industry: hit.asset.industry,
+          slot: slot || hit.asset.slot,
+          reason: "subject mismatch",
+        });
+        removals.push({ index: match.index, length: tag.length });
+        continue;
+      }
+      if (seenEmbedded.has(hit.asset.id)) {
+        unavailable.push({
           industry: hit.asset.industry,
           slot: hit.asset.slot,
-          id: hit.asset.id,
-          title: hit.asset.title,
+          reason: "duplicate slot",
         });
+        removals.push({ index: match.index, length: tag.length });
+        continue;
       }
+      seenEmbedded.add(hit.asset.id);
+      alreadyUsed.push(hit.asset);
+      used.push({
+        industry: hit.asset.industry,
+        slot: hit.asset.slot,
+        id: hit.asset.id,
+        title: hit.asset.title,
+      });
       continue;
     }
+    if (!slot) continue;
+    if (src && isEmbeddedDataUri(src)) continue;
     const subject = attrValue(tag, "data-subject");
     const alt = attrValue(tag, "alt");
     const industry = detectCuratedIndustry(subject + " " + alt) ?? detectCuratedIndustry(docText);
     found.push({ tag, index: match.index, slot, subject, alt, industry });
   }
   if (!found.length) {
-    // Nothing new to resolve, but photos already in the document still get
-    // their credits footer back (it was stripped above for idempotency).
+    // Nothing new to resolve, but invalid/duplicate embedded photos still
+    // have to go, and valid photos already in the document still get their
+    // credits footer back (it was stripped above for idempotency).
+    for (const rem of [...removals].sort((a, b) => b.index - a.index)) {
+      html = html.slice(0, rem.index) + html.slice(rem.index + rem.length);
+    }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
+    html = enforceFinalDocumentSize(html, used, unavailable);
     return { html, used, unavailable };
   }
   // First occurrence of each (industry, slot) wins; later duplicates are
@@ -483,7 +607,6 @@ export function resolveCuratedPhotos(input) {
   // "subject mismatch" report.
   const seen = new Set(alreadyUsed.map((a) => a.industry + "." + a.slot));
   const candidates = [];
-  const removals = [];
   for (const item of found) {
     if (!item.industry) continue;
     const key = item.industry + "." + item.slot;
@@ -506,7 +629,7 @@ export function resolveCuratedPhotos(input) {
     // fragment — it is a mismatch. The key is NOT marked
     // seen, so a later slot with the same key but a matching subject can
     // still be filled.
-    if (!curatedSubjectMatches(item.subject, asset) || !curatedSubjectMatches(item.alt, asset)) {
+    if (!curatedSubjectMatches(item.subject, asset) || !curatedAltMatches(item.alt, asset)) {
       unavailable.push({ industry: item.industry, slot: item.slot, reason: "subject mismatch" });
       removals.push({ index: item.index, length: item.tag.length });
       continue;
@@ -529,6 +652,7 @@ export function resolveCuratedPhotos(input) {
       html = html.slice(0, rem.index) + html.slice(rem.index + rem.length);
     }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
+    html = enforceFinalDocumentSize(html, used, unavailable);
     return { html, used, unavailable };
   }
   // The footer reserve is the credits line for every candidate asset plus
@@ -582,7 +706,7 @@ export function resolveCuratedPhotos(input) {
     // declared a subject keeps its own alt, which the matcher already
     // verified against the photo.
     if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
-      cleaned = setAlt(cleaned, `Illustrative stock photo: ${candidate.asset.title}`);
+      cleaned = setAlt(cleaned, illustrativeStockAlt(candidate.asset));
     }
     const replacement = cleaned.replace(
       /\s*\/?>$/,
@@ -596,6 +720,7 @@ export function resolveCuratedPhotos(input) {
   }
   const footer = curatedCreditsFooter(used.map((u) => curatedAsset(u.industry, u.slot)));
   html = appendCreditsFooter(html, footer);
+  html = enforceFinalDocumentSize(html, used, unavailable);
   return { html, used, unavailable };
 }
 
@@ -605,7 +730,9 @@ export function resolveCuratedPhotos(input) {
 // Only the curated src and the dimensions the resolver derived from it
 // are removed; every other attribute (class, id, style, loading, the
 // data-slot/data-subject markers, alt) stays exactly as emitted, so the
-// slot re-resolves to the same photo after the refine.
+// slot re-resolves to the same photo after the refine. In particular, the
+// canonical illustrative-stock alt for a generic match is preserved and
+// recognized on re-resolve only for that same asset.
 // Returns { html, stripped }.
 export function stripCuratedPhotos(input) {
   const stripped = [];

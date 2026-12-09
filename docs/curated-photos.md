@@ -56,7 +56,11 @@ Studio preview) resolves those slots:
    resolver then uses `Illustrative stock photo: <asset title>` as
    `alt`, and the visible footer carries the same disclosure for every
    curated photo, so no photo is presented as the business's actual
-   product or premises. A slot with no matching
+   product or premises. That exact canonical alt is recognized on a later
+   resolve only for the same asset, so a generic photo survives the refine
+   strip/re-resolve roundtrip; a genuinely changed subject or alt is still
+   validated independently. Already-embedded known photos get the same
+   slot/subject/alt validation rather than bypassing it. A slot with no matching
    industry is left for the existing illustration fallback, so other
    sites are unchanged.
 
@@ -72,7 +76,8 @@ input cap), and the Worker re-resolves the slots in the refined
 document. The strip removes only the curated `src` and the dimensions
 the resolver derived from it; every other attribute (`class`, `id`,
 `style`, `loading`, `data-slot`, `data-subject`, `alt`) is preserved,
-so the slot re-resolves to the same photo. If the model drops a marker,
+so the slot re-resolves to the same photo, including a generic match's
+canonical illustrative-stock alt. If the model drops a marker,
 that photo is lost — a documented limitation, not a silent substitution.
 
 ## Catalog (CC0 1.0, all of it)
@@ -205,8 +210,14 @@ any embed:
   reason) and in the Studio's curated status line (with the reason).
   None is ever replaced by an illustration.
 - **Idempotency:** re-running repair on a repaired document replaces the
-  footer and skips already-embedded slots, so generate → publish →
+  footer and validates already-embedded slots, so generate → publish →
   preview never grows the document.
+- **Final size guard:** every resolver return path, including
+  already-embedded-photo early returns that rebuild existing credits, is
+  checked against the 160,000-char cap. The guard downgrades an embedded
+  variant first, then omits curated photos and rebuilds the footer for
+  what remains; arbitrary non-photo content is not truncated, and the
+  Worker length guards fail closed if that alone exceeds the cap.
 - **Fail closed:** a corrupted or oversized variant is never chosen; an
   asset without provenance is excluded from the catalog; a fully
   invalid catalog makes the resolver a no-op (the rest of the product

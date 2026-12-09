@@ -7,6 +7,7 @@ import {
   detectCuratedIndustry,
   planCuratedEmbeds,
   stripCuratedPhotos,
+  resolveCuratedPhotos,
   curatedCreditsFooter,
   validateCuratedCatalog,
   validateCuratedAsset,
@@ -552,4 +553,102 @@ test("illustrative stock disclosure is visible in the document, not only in alt 
   assert.match(footer, /color:#374151!important/);
   assert.match(repairSummary(report), /Illustrative stock photos: Homemade cookies/);
   assert.ok(html.length <= MAX_DOCUMENT_CHARS);
+});
+
+test("generic curated photo survives embed, refine strip, and resolve roundtrip", () => {
+  const doc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" alt=""></body></html>';
+  const embedded = repairDocument(doc);
+  assert.equal(embedded.report.curated.used.length, 1);
+  assert.match(embedded.html, /alt="Illustrative stock photo: Homemade cookies"/);
+  const stripped = stripCuratedPhotos(embedded.html);
+  assert.equal(stripped.stripped.length, 1);
+  assert.match(stripped.html, /alt="Illustrative stock photo: Homemade cookies"/);
+  const resolved = repairDocument(stripped.html);
+  assert.equal(resolved.report.curated.used.length, 1);
+  assert.equal(resolved.report.curated.used[0].slot, "product-1");
+  assert.equal(resolved.report.curated.unavailable.length, 0);
+  assert.match(resolved.html, /alt="Illustrative stock photo: Homemade cookies"/);
+  assert.match(resolved.html, /data:image\/webp;base64,/);
+  assert.match(resolved.html, /Illustrative stock photos:/);
+});
+
+test("altered subject or alt on an already-embedded known photo is validated and omitted", () => {
+  const genericDoc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="product-1" alt=""></body></html>';
+  const embedded = repairDocument(genericDoc).html;
+  const alteredAlt = embedded.replace(
+    'alt="Illustrative stock photo: Homemade cookies"',
+    'alt="Matcha cream puff"',
+  );
+  const altResult = repairDocument(alteredAlt);
+  assert.equal(altResult.report.curated.used.length, 0);
+  assert.equal(altResult.report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(altResult.html, /data-slot="product-1"/);
+  assert.doesNotMatch(altResult.html, /Matcha cream puff/);
+  assert.doesNotMatch(altResult.html, /data-liveward-credits/);
+
+  const alteredSubject = embedded.replace(
+    '<img data-slot="product-1"',
+    '<img data-slot="product-1" data-subject="matcha cream puff"',
+  );
+  const subjectResult = repairDocument(alteredSubject);
+  assert.equal(subjectResult.report.curated.used.length, 0);
+  assert.equal(subjectResult.report.curated.unavailable[0].reason, "subject mismatch");
+  assert.doesNotMatch(subjectResult.html, /data-slot="product-1"/);
+  assert.doesNotMatch(subjectResult.html, /data-liveward-credits/);
+});
+
+test("final size guard covers existing-photo early returns including credits", () => {
+  const heroDoc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura — a dessert patisserie</h1><p>Fresh cakes and pastries.</p><img data-slot="hero" alt=""></body></html>';
+  const embedded = repairDocument(heroDoc).html;
+  const heroTag = embedded.match(/<img\b[^>]*data-slot="hero"[^>]*>/i)[0];
+  const hero = CURATED_CATALOG.assets.find((a) => a.id === "dessert-cafe.hero");
+  const footer = curatedCreditsFooter([hero]);
+  const makeDoc = (extra = "", includeFooter = false) => {
+    const prefix = `<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura dessert patisserie</h1>${heroTag}${extra}<p>`;
+    const suffix = `</p>${includeFooter ? footer : ""}</body></html>`;
+    const padLength = MAX_DOCUMENT_CHARS - 100 - prefix.length - suffix.length;
+    return prefix + "x".repeat(padLength) + suffix;
+  };
+
+  // No new slots: appending the missing credits footer would exceed the cap.
+  const noNewSlots = resolveCuratedPhotos(makeDoc());
+  assert.ok(noNewSlots.html.length <= MAX_DOCUMENT_CHARS, `${noNewSlots.html.length}`);
+  assert.equal(noNewSlots.used.length, 1);
+  assert.match(noNewSlots.html, /data-liveward-credits/);
+
+  // No candidates after a mismatch removal: same footer guard applies.
+  const mismatch =
+    '<img data-slot="product-1" data-subject="matcha cream puff" alt="Matcha cream puff">';
+  const noCandidates = resolveCuratedPhotos(makeDoc(mismatch));
+  assert.ok(noCandidates.html.length <= MAX_DOCUMENT_CHARS, `${noCandidates.html.length}`);
+  assert.equal(noCandidates.used.length, 1);
+  assert.equal(noCandidates.unavailable[0].reason, "subject mismatch");
+  assert.match(noCandidates.html, /data-liveward-credits/);
+
+  // Existing credits are stripped and rebuilt; an over-cap input is reduced
+  // by downgrading the already-embedded variant rather than returned as-is.
+  const existingCredits = resolveCuratedPhotos(makeDoc("", true));
+  assert.ok(existingCredits.html.length <= MAX_DOCUMENT_CHARS, `${existingCredits.html.length}`);
+  assert.equal(existingCredits.used.length, 1);
+  assert.equal((existingCredits.html.match(/data-liveward-credits/g) ?? []).length, 1);
+
+  // With no smaller variant to downgrade to, the guard omits the embedded
+  // photo and its footer rather than returning an over-cap document.
+  const productDoc =
+    '<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura dessert patisserie</h1><img data-slot="product-1" alt=""></body></html>';
+  const productTag = repairDocument(productDoc).html.match(
+    /<img\b[^>]*data-slot="product-1"[^>]*>/i,
+  )[0];
+  const productPrefix = `<!doctype html><html><head><title>Petite Sakura</title></head><body><h1>Petite Sakura dessert patisserie</h1>${productTag}<p>`;
+  const productSuffix = "</p></body></html>";
+  const productPad = MAX_DOCUMENT_CHARS - 100 - productPrefix.length - productSuffix.length;
+  const omitted = resolveCuratedPhotos(productPrefix + "x".repeat(productPad) + productSuffix);
+  assert.ok(omitted.html.length <= MAX_DOCUMENT_CHARS, `${omitted.html.length}`);
+  assert.equal(omitted.used.length, 0);
+  assert.equal(omitted.unavailable[0].reason, "document size budget");
+  assert.doesNotMatch(omitted.html, /data-slot="product-1"/);
+  assert.doesNotMatch(omitted.html, /data-liveward-credits/);
 });
