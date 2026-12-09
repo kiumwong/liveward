@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { extractHtml, validHtml } from "../src/worker.mjs";
+import worker, {
+  extractHtml,
+  validHtml,
+  reserveGeneration,
+  DAILY_ATTEMPT_LIMIT,
+} from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
 const inspiration = [
   {
@@ -12,6 +17,17 @@ const inspiration = [
   },
 ];
 const secret = "a".repeat(40);
+function reservationResult(day, key, neurons, count) {
+  return {
+    success: true,
+    results: count
+      ? [
+          { day, count },
+          { day: key, count: neurons },
+        ]
+      : [],
+  };
+}
 const call = (path, body, env = {}, token = secret) =>
   worker.fetch(
     new Request("https://liveward.example" + path, {
@@ -76,8 +92,8 @@ test("generation returns model HTML with quota guard", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -96,7 +112,7 @@ test("quota exhaustion prevents model execution", async () => {
     prepare() {
       return {
         bind() {
-          return { first: async () => null };
+          return { all: async () => ({ success: true, results: [] }) };
         },
       };
     },
@@ -184,8 +200,8 @@ test("alternate model uses allowlisted ID and supports chat completion response"
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -209,8 +225,8 @@ test("generated artwork is embedded before returning", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 1 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
         },
       };
     },
@@ -229,8 +245,8 @@ test("generation returns measured metrics and remaining attempts", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 3 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 3) };
         },
       };
     },
@@ -241,14 +257,14 @@ test("generation returns measured metrics and remaining attempts", async () => {
   assert.equal(r.status, 200);
   assert.equal(data.metrics.totalTokens, 400);
   assert.equal(data.metrics.neurons, 20);
-  assert.equal(data.attemptsRemaining, 7);
+  assert.equal(data.attemptsRemaining, 22);
 });
 test("truncation response keeps metrics, code and quota count", async () => {
   const DB = {
     prepare() {
       return {
-        bind() {
-          return { first: async () => ({ count: 4 }) };
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 4) };
         },
       };
     },
@@ -267,7 +283,7 @@ test("truncation response keeps metrics, code and quota count", async () => {
   const data = await r.json();
   assert.equal(r.status, 502);
   assert.equal(data.code, "truncated");
-  assert.equal(data.attemptsRemaining, 6);
+  assert.equal(data.attemptsRemaining, 21);
   assert.equal(data.metrics.totalTokens, 8000);
   assert.equal(data.html, undefined);
 });
@@ -284,7 +300,10 @@ function capturingDb(quota = { count: 1 }) {
           return {
             run: async () => ({ success: true }),
             first: async () => quota,
-            all: async () => ({ results: [] }),
+            all: async () =>
+              sql.includes("WITH previous")
+                ? reservationResult(args[0], args[1], args[2], quota?.count)
+                : { results: [] },
           };
         },
       };
@@ -498,5 +517,124 @@ test("references API reports projection availability, never measured", async () 
     globalThis.fetch = originalFetch;
     if (originalRewriter === undefined) delete globalThis.HTMLRewriter;
     else globalThis.HTMLRewriter = originalRewriter;
+  }
+});
+
+test("configured default is truthful without exposing secrets", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "@cf/google/gemma-4-26b-a4b-it",
+    PILOT_TOKEN: secret,
+  });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).label, "Gemma 4 26B");
+});
+test("oversized full refinement is rejected before quota or dispatch", async () => {
+  const r = await call("/api/generate", {
+    model: "qwen",
+    prompt: "Test",
+    html: "<html><body>" + "x".repeat(40000) + "</body></html>",
+  });
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).code, "context_limit");
+});
+// node:sqlite is available without a flag from Node 22.13.0 (see package.json
+// engines). Skip locally on older runtimes with a clear reason, but never in
+// CI, where a silent skip would hide loss of this concurrency guarantee.
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = await import("node:sqlite"));
+} catch (error) {
+  // Only a missing builtin on a runtime below the supported engine is a local
+  // diagnostic skip. Any other failure, any supported runtime, or CI throws.
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const unsupported = major < 22 || (major === 22 && minor < 13);
+  if (process.env.CI || !unsupported || error?.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
+}
+const sqliteSkip = DatabaseSync
+  ? false
+  : "node:sqlite unavailable on Node " +
+    process.version +
+    "; use Node >=22.13.0 (see package.json engines)";
+test(
+  "atomic reservation on a real SQLite database respects both counters",
+  { skip: sqliteSkip },
+  async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    try {
+      sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY,count INTEGER NOT NULL)");
+      const db = {
+        prepare(sql) {
+          return {
+            bind(day, key, neurons, priorMax, neuronLimit) {
+              return {
+                all: async () => ({
+                  success: true,
+                  results: sqlite
+                    .prepare(sql)
+                    .all({ 1: day, 2: key, 3: neurons, 4: priorMax, 5: neuronLimit }),
+                }),
+              };
+            },
+          };
+        },
+      };
+      const day = "2026-12-05";
+      await reserveGeneration(db, day, 9000);
+      const pair = await Promise.all([
+        reserveGeneration(db, day, 600),
+        reserveGeneration(db, day, 600),
+      ]);
+      assert.equal(pair.filter(Boolean).length, 1);
+      assert.equal(
+        sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(day).count,
+        2,
+      );
+      assert.equal(
+        sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get("!neurons:" + day)
+          .count,
+        9600,
+      );
+      sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
+      assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
+      // The attempt cap (25) admits exactly 25 small reservations per day.
+      const capDay = "2026-12-07";
+      const results = [];
+      for (let i = 0; i < DAILY_ATTEMPT_LIMIT + 1; i++)
+        results.push(await reserveGeneration(db, capDay, 100));
+      assert.equal(DAILY_ATTEMPT_LIMIT, 25);
+      assert.equal(results.filter(Boolean).length, DAILY_ATTEMPT_LIMIT);
+      assert.equal(results.at(-1), null);
+      assert.equal(results[DAILY_ATTEMPT_LIMIT - 1].count, DAILY_ATTEMPT_LIMIT);
+    } finally {
+      sqlite.close();
+    }
+  },
+);
+
+test("unsupported configured default returns 503", async () => {
+  const r = await worker.fetch(new Request("https://liveward.example/api/model-default"), {
+    AI_MODEL: "unsupported",
+  });
+  assert.equal(r.status, 503);
+});
+
+test("auto and omitted model dispatch the configured Gemma", async () => {
+  for (const model of [undefined, "auto"]) {
+    const DB = capturingDb();
+    let selected;
+    const AI = {
+      run: async (id) => {
+        selected = id;
+        return {
+          choices: [{ finish_reason: "stop", message: { content: html } }],
+          usage: { prompt_tokens: 10, completion_tokens: 20 },
+        };
+      },
+    };
+    const id = "@cf/google/gemma-4-26b-a4b-it";
+    const r = await call("/api/generate", { prompt: "Portfolio", model }, { DB, AI, AI_MODEL: id });
+    assert.equal(r.status, 200);
+    assert.equal(selected, id);
+    assert.equal((await r.json()).model, id);
   }
 });

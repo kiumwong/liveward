@@ -60,6 +60,7 @@ function studio() {
     analyzeProjection: async () => projectionResult,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
+      if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
       if (url === "/api/references") {
@@ -76,6 +77,11 @@ function studio() {
         if (body.url?.includes("redirect"))
           return Response.json({
             evidence: { kind: "website", source: "https://example.com/final-page" },
+          });
+        if (body.url?.includes("partial"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url, coverage: "partial" },
+            projectionStatus: "unavailable",
           });
         if (body.url?.includes("noprojection"))
           return Response.json({
@@ -98,6 +104,7 @@ function studio() {
   get("token").value = "test-token";
   get("prompt").value = "Build a shop";
   get("model").selectedOptions = [{ textContent: "Mock" }];
+  get("model").options = [{ textContent: "Default" }];
   vm.runInNewContext(source, context);
   return {
     get,
@@ -325,4 +332,59 @@ test("Studio shows local feedback for consent, duplicate and failed second site"
   assert.equal(s.get("addReference").disabled, false);
   await s.add("https://second.example.com");
   assert.equal(s.get("referenceCount").textContent, "2 of 3 websites added");
+});
+
+test("Studio leaves artwork unchosen by default and disables Insert illustration", () => {
+  assert.match(
+    markup,
+    /<select id="artwork">\s*<option value="" selected>Match my brief<\/option>\s*<option>botanical<\/option>/,
+  );
+  const s = studio();
+  assert.equal(s.get("insertArtwork").disabled, true);
+  s.get("artwork").value = "culinary";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, false);
+  s.get("artwork").value = "";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, true);
+});
+test("Studio asks to choose an artwork instead of inserting nothing", () => {
+  const s = studio();
+  const before = s.get("code").value;
+  s.get("insertArtwork").onclick();
+  assert.equal(s.get("status").textContent, "Choose an artwork first.");
+  assert.equal(s.get("code").value, before);
+  s.get("artwork").value = "culinary";
+  s.get("artwork").listeners.change();
+  s.get("insertArtwork").onclick();
+  assert.equal(
+    s.get("status").textContent,
+    "Original artwork inserted near the end of the page. Edit HTML to reposition.",
+  );
+  assert.match(s.get("code").value, /culinary illustration/);
+});
+test("Studio keeps Insert illustration disabled while busy", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  s.get("referenceUrl").value = "https://example.com";
+  s.get("artwork").value = "architecture";
+  s.get("artwork").listeners.change();
+  assert.equal(s.get("insertArtwork").disabled, false);
+  const pending = s.get("addReference").onclick();
+  assert.equal(s.get("insertArtwork").disabled, true);
+  await pending;
+  assert.equal(s.get("insertArtwork").disabled, false);
+});
+
+test("oversized partial reference is visibly distinct from measured and failed references", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/partial");
+  const entries = s
+    .get("referenceList")
+    .children.map((entry) => entry.textContent)
+    .join(" ");
+  assert.match(entries, /Partial source evidence/);
+  assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
+  assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
 });

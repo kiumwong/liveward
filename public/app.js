@@ -352,6 +352,17 @@ function mobile(on) {
 $("mobile").onclick = () => mobile(true);
 $("desktop").onclick = () => mobile(false);
 render();
+fetch("/api/model-default")
+  .then((r) => {
+    if (!r.ok) throw Error("Default unavailable");
+    return r.json();
+  })
+  .then((r) => {
+    $("model").options[0].textContent = "Default · " + r.label;
+  })
+  .catch(() => {
+    $("model").options[0].textContent = "Default · Unavailable";
+  });
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
@@ -385,6 +396,10 @@ function insertImage(src, alt) {
   render();
 }
 $("insertArtwork").onclick = () => {
+  if (!$("artwork").value) {
+    status("Choose an artwork first.");
+    return;
+  }
   try {
     insertImage(
       embedArtwork("liveward-asset:" + $("artwork").value),
@@ -437,9 +452,11 @@ function updateCreationReady() {
     : "Add inspiration (recommended)";
   $("addReference").disabled = busy || references.length >= 3;
   $("referenceUrl").disabled = busy || references.length >= 3;
+  $("insertArtwork").disabled = busy || !$("artwork").value;
   $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 $("prompt").addEventListener("input", updateCreationReady);
+$("artwork").addEventListener("change", updateCreationReady);
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -448,11 +465,13 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
-      (e.observations?.visual
-        ? " · Browser layout measured"
-        : e.projectionStatus === "signals-only"
-          ? " · Source signals only — browser layout not measured"
-          : " · Source signals ready");
+      (e.coverage === "partial"
+        ? " · Partial source evidence only — page exceeded the analysis limit"
+        : e.observations?.visual
+          ? " · Browser layout measured"
+          : e.projectionStatus === "signals-only"
+            ? " · Source signals only — browser layout not measured"
+            : " · Source signals ready");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -537,7 +556,9 @@ async function addInspiration() {
       renderReferences();
       return referenceStatus("This website is already added. Try a different link.");
     }
-    if (data.projection) {
+    if (data.evidence.coverage === "partial") {
+      data.evidence.projectionStatus = "signals-only";
+    } else if (data.projection) {
       referenceStatus("Measuring desktop and mobile reference layouts…");
       const visual = await analyzeProjection(data.projection);
       if (visual) {
@@ -563,9 +584,11 @@ async function addInspiration() {
     // Confirmation applies to the inspiration websites selected in this session.
     renderReferences();
     referenceStatus(
-      references.length === 3
-        ? "All three websites added."
-        : "Website added. Enter another link to add more inspiration.",
+      data.evidence.coverage === "partial"
+        ? "Website added with partial source evidence. Browser layout was not measured."
+        : references.length === 3
+          ? "All three websites added."
+          : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient

@@ -11,7 +11,7 @@
     "binding": "AI",
   },
   "vars": {
-    "AI_MODEL": "@cf/qwen/qwen2.5-coder-32b-instruct",
+    "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
   },
   "d1_databases": [
     {

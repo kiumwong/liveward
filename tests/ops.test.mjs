@@ -28,7 +28,8 @@ test("existing quota and site aggregates work without telemetry migration", asyn
   };
   const m = await readOps(db, 7);
   assert.equal(m.product.attempts, 2);
-  assert.equal(m.product.remaining, 8);
+  assert.equal(m.product.remaining, 23);
+  assert.equal(m.product.limit, 25);
   assert.equal(m.product.activeSites, 1);
   assert.equal(m.product.telemetry, null);
   assert.equal(m.cost.actualBilledUsd, null);
