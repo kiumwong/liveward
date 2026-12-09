@@ -21,7 +21,12 @@ import {
   DAILY_ATTEMPT_LIMIT,
   DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
-import { reserveFirstFallback, fallbackRunner } from "./providers.mjs";
+import {
+  reserveFirstFallback,
+  fallbackRunner,
+  enabledFallbacks,
+  holdProvider,
+} from "./providers.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -140,8 +145,21 @@ export async function quotaExhaustion(db, day, neurons) {
 // Generation through a free fallback provider (see src/providers.mjs). Same
 // prompt, extraction, repair and validation as Cloudflare; the reservation is
 // already made and is never refunded. No retry on another provider.
-async function generateWithFallback(provider, env, messages, references, body, progress, observe) {
+async function generateWithFallback(
+  provider,
+  bound,
+  env,
+  messages,
+  references,
+  body,
+  progress,
+  observe,
+) {
   const model = provider.model;
+  // Recheck eligibility (kill switch, activation, attestation freshness) at
+  // dispatch, after the reservation; the reservation is kept either way.
+  if (!enabledFallbacks(env, Date.now()).includes(provider))
+    return json({ error: "Fallback provider is unavailable.", code: "fallback_unavailable" }, 503);
   observe({
     operation: body.html ? "refine" : "generate",
     model: provider.key + "/" + model.id,
@@ -151,7 +169,10 @@ async function generateWithFallback(provider, env, messages, references, body, p
   });
   try {
     progress("generate", "Daily Cloudflare allowance used; generating with " + model.label + ".");
-    const result = await generateText(fallbackRunner(provider, env), model, messages, () =>
+    const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
+      holdProvider(env.DB, provider),
+    );
+    const result = await generateText(runner, model, messages, () =>
       progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
     );
     if (!validHtml(result.html))
@@ -361,6 +382,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       if (fallback)
         return await generateWithFallback(
           fallback.provider,
+          fallback.bound,
           env,
           messages,
           references,

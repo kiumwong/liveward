@@ -72,7 +72,42 @@ const DAY_MS = 86400000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dateMs = (d) => (DATE.test(d) ? Date.parse(d + "T00:00:00Z") : NaN);
 
+// Founder-recorded eligibility evidence, required per provider in addition to
+// the dated activation (LW90-REVIEW-02). Code cannot verify an account
+// without a network call, which is not authorized; this record is the
+// founder's attestation from the provider console, and it expires.
+export const ELIGIBILITY_MAX_AGE_DAYS = 7;
+export function eligibility(env, provider, now = Date.now()) {
+  let record;
+  try {
+    record = JSON.parse(String(env?.FALLBACK_ELIGIBILITY ?? "null"))?.[provider.key];
+  } catch {
+    return null;
+  }
+  const verified = dateMs(record?.verifiedOn);
+  if (
+    !record ||
+    !(verified <= now && now - verified <= ELIGIBILITY_MAX_AGE_DAYS * DAY_MS) ||
+    verified < dateMs(provider.terms.checked) ||
+    record.plan !== "free" ||
+    record.billing !== "none" ||
+    record.dedicatedAccount !== true ||
+    record.trainsOnData !== false ||
+    record.regionBlock !== null ||
+    !Number.isSafeInteger(record.requestsPerMinute) ||
+    record.requestsPerMinute < provider.requestsPerMinute ||
+    !Number.isSafeInteger(record.tokensPerMinute) ||
+    record.tokensPerMinute < provider.tokensPerMinute ||
+    !Number.isSafeInteger(record.tokensPerDay) ||
+    record.tokensPerDay < 2 * provider.dailyTokenBudget
+  )
+    return null;
+  return record;
+}
+
 export function enabledFallbacks(env, now = Date.now()) {
+  // Kill switch: any value other than an explicit "off" disables every fallback.
+  if (env?.FALLBACK_KILL_SWITCH !== "off") return [];
   const listed = String(env?.FALLBACK_PROVIDERS ?? "")
     .split(",")
     .map((s) => s.trim())
@@ -89,6 +124,7 @@ export function enabledFallbacks(env, now = Date.now()) {
     if (typeof env[p.secret] !== "string" || env[p.secret].length < 16) continue;
     if (p.terms.trainsOnData !== false || p.terms.commercialUse !== true || p.terms.regionBlock)
       continue;
+    if (!eligibility(env, p, now)) continue;
     if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -116,7 +152,7 @@ export async function reserveFallback(db, provider, now, tokens) {
   ];
   const result = await db
     .prepare(
-      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS requests, COALESCE((SELECT count FROM generation_quota WHERE day=?2),0) AS tokens, COALESCE((SELECT count FROM generation_quota WHERE day=?3),0)+COALESCE((SELECT count FROM generation_quota WHERE day=?5),0) AS rpm, COALESCE((SELECT count FROM generation_quota WHERE day=?4),0)+COALESCE((SELECT count FROM generation_quota WHERE day=?6),0) AS tpm, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) AS bad), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), r AS MATERIALIZED (SELECT (SELECT count FROM generation_quota WHERE day=?1) AS dreq, (SELECT count FROM generation_quota WHERE day=?2) AS dtok, (SELECT count FROM generation_quota WHERE day=?3) AS creq, (SELECT count FROM generation_quota WHERE day=?4) AS ctok, (SELECT count FROM generation_quota WHERE day=?5) AS preq, (SELECT count FROM generation_quota WHERE day=?6) AS ptok), previous AS MATERIALIZED (SELECT COALESCE(dreq,0) AS requests, COALESCE(dtok,0) AS tokens, COALESCE(creq,0)+COALESCE(preq,0) AS rpm, COALESCE(ctok,0)+COALESCE(ptok,0) AS tpm, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) + ((dreq IS NULL)<>(dtok IS NULL)) + ((creq IS NULL)<>(ctok IS NULL)) + ((preq IS NULL)<>(ptok IS NULL)) + COALESCE(dtok<dreq,0) + COALESCE(ctok<creq,0) + COALESCE(ptok<preq,0) + (SELECT COUNT(*) FROM generation_quota WHERE day=?12) AS bad FROM r), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
     .bind(
       ...keys,
@@ -125,6 +161,7 @@ export async function reserveFallback(db, provider, now, tokens) {
       provider.dailyTokenBudget,
       provider.requestsPerMinute - 1,
       provider.tokensPerMinute,
+      holdKey(provider),
     )
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
@@ -143,6 +180,19 @@ export async function reserveFallback(db, provider, now, tokens) {
   return { provider: provider.key, requests: req, tokens: tok };
 }
 
+// A provider response outside its reservation puts the provider on hold:
+// no further reservation until the founder reconciles and clears the row.
+// The charge already made stays.
+export const holdKey = (provider) => "!fallback:" + provider.key + ":hold";
+export async function holdProvider(db, provider) {
+  await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1",
+    )
+    .bind(holdKey(provider))
+    .run();
+}
+
 // Picks the first enabled fallback whose per-minute limit fits one
 // worst-case request and whose daily ledger accepts the reservation.
 export async function reserveFirstFallback(db, env, now, messages) {
@@ -151,7 +201,7 @@ export async function reserveFirstFallback(db, env, now, messages) {
     if (bound.total > provider.tokensPerMinute) continue;
     if (bound.input + provider.model.max > provider.model.contextWindow) continue;
     const reservation = await reserveFallback(db, provider, now, bound.total);
-    if (reservation) return { provider, reservation };
+    if (reservation) return { provider, reservation, bound };
   }
   return null;
 }
@@ -159,7 +209,15 @@ export async function reserveFirstFallback(db, env, now, messages) {
 // OpenAI-compatible chat completions adapter. The shape matches the
 // Workers AI binding (`run(modelId, options)`), so generateText() applies
 // the same finish-reason, refusal, extraction and repair checks.
-export function fallbackRunner(provider, env, fetchImpl = globalThis.fetch) {
+export function fallbackRunner(
+  provider,
+  env,
+  bound,
+  fetchImpl = globalThis.fetch,
+  onOverReservation = async () => {},
+) {
+  if (!bound || !Number.isSafeInteger(bound.input) || !Number.isSafeInteger(bound.total))
+    throw Error("Fallback dispatch requires its reservation bounds");
   return {
     async run(modelId, options) {
       if (modelId !== provider.model.id) throw Error("Model not allowlisted for provider");
@@ -193,7 +251,13 @@ export function fallbackRunner(provider, env, fetchImpl = globalThis.fetch) {
         err.status = res.status;
         throw err;
       }
-      return validProviderResponse(await readBounded(res, MAX_RESPONSE_BYTES), provider);
+      const data = await readBounded(res, MAX_RESPONSE_BYTES);
+      try {
+        return validProviderResponse(data, provider, bound);
+      } catch (e) {
+        if (e.overReservation) await onOverReservation();
+        throw e;
+      }
     },
   };
 }
@@ -237,15 +301,20 @@ async function readBounded(res, limit) {
 
 // Passes on only the fields generateText() reads, after checking their types
 // and that reported usage stays within what was reserved.
-export function validProviderResponse(data, provider) {
+// Recognized finish reasons: only "stop" with non-empty content is a
+// success; "length" and "content_filter" are passed on so generation reports
+// truncation or refusal. Anything else is a contract failure.
+const FINISH = new Set(["stop", "length", "content_filter"]);
+export function validProviderResponse(data, provider, bound) {
   const choice = Array.isArray(data?.choices) && data.choices.length === 1 ? data.choices[0] : null;
   const message = choice?.message;
   const usage = data?.usage;
   const count = (v) => Number.isSafeInteger(v) && v >= 0;
   if (
     !choice ||
-    typeof choice.finish_reason !== "string" ||
-    choice.finish_reason.length > 32 ||
+    !FINISH.has(choice.finish_reason) ||
+    (choice.finish_reason === "stop" &&
+      (typeof message?.content !== "string" || !message.content.trim())) ||
     (message?.content != null && typeof message.content !== "string") ||
     (message?.reasoning != null && typeof message.reasoning !== "string") ||
     (message?.refusal != null && typeof message.refusal !== "string") ||
@@ -254,10 +323,20 @@ export function validProviderResponse(data, provider) {
     !count(usage.completion_tokens) ||
     !count(usage.total_tokens) ||
     usage.completion_tokens > provider.model.max ||
-    usage.total_tokens < usage.prompt_tokens + usage.completion_tokens ||
-    usage.total_tokens > provider.tokensPerMinute
+    usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens
   )
     throw contractError();
+  // Over the reservation: keep the charge, reject the output, hold the provider.
+  if (
+    !bound ||
+    usage.prompt_tokens > bound.input ||
+    usage.completion_tokens > provider.model.max ||
+    usage.total_tokens > bound.total
+  ) {
+    const e = contractError();
+    e.overReservation = true;
+    throw e;
+  }
   return {
     choices: [
       {

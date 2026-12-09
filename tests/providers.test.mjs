@@ -10,6 +10,8 @@ import {
   tokenBound,
   fallbackRunner,
   validProviderResponse,
+  holdProvider,
+  holdKey,
   TERMS_MAX_AGE_DAYS,
   MAX_RESPONSE_BYTES,
 } from "../src/providers.mjs";
@@ -30,7 +32,7 @@ function sqliteDb() {
           const named = Object.fromEntries(args.map((v, i) => [i + 1, v]));
           return {
             all: async () => ({ success: true, results: sqlite.prepare(sql).all(named) }),
-            run: async () => ({ success: true }),
+            run: async () => (sqlite.prepare(sql).run(named), { success: true }),
             first: async () => sqlite.prepare(sql).get(named) ?? null,
           };
         },
@@ -47,6 +49,24 @@ function sqliteDb() {
 const NOW = Date.parse("2026-12-08T12:00:30Z");
 const DAY = "2026-12-08";
 const ACTIVE = "cerebras@2026-12-08";
+const ATTESTED = {
+  verifiedOn: "2026-12-08",
+  plan: "free",
+  billing: "none",
+  dedicatedAccount: true,
+  trainsOnData: false,
+  regionBlock: null,
+  requestsPerMinute: 5,
+  tokensPerMinute: 30000,
+  tokensPerDay: 1000000,
+};
+const ELIGIBLE = {
+  FALLBACK_PROVIDERS: ACTIVE,
+  CEREBRAS_API_KEY: "k".repeat(32),
+  FALLBACK_KILL_SWITCH: "off",
+  FALLBACK_ELIGIBILITY: JSON.stringify({ cerebras: ATTESTED }),
+};
+const BOUND = { input: 2000, total: 2000 + 8192 };
 const ok200 = (
   content = html,
   finish = "stop",
@@ -60,7 +80,7 @@ const ok200 = (
   );
 
 test("only founder-activated providers with a key, fresh terms and acceptable terms are enabled", () => {
-  const env = { FALLBACK_PROVIDERS: ACTIVE, CEREBRAS_API_KEY: key };
+  const env = { ...ELIGIBLE };
   assert.deepEqual(enabledFallbacks({}, NOW), []);
   assert.deepEqual(enabledFallbacks({ CEREBRAS_API_KEY: key }, NOW), []);
   assert.deepEqual(enabledFallbacks({ ...env, CEREBRAS_API_KEY: "short" }, NOW), []);
@@ -145,7 +165,7 @@ test("concurrent fallback reservations never exceed the per-minute limit", async
 
 test("a request that cannot fit the per-minute token limit is never reserved", async () => {
   const { sqlite, db } = sqliteDb();
-  const env = { FALLBACK_PROVIDERS: ACTIVE, CEREBRAS_API_KEY: key };
+  const env = { ...ELIGIBLE };
   const small = [{ role: "user", content: "x".repeat(1000) }];
   assert.ok(tokenBound(cerebras, small).total <= cerebras.tokensPerMinute);
   const ok = await reserveFirstFallback(db, env, NOW, small);
@@ -197,7 +217,7 @@ test("only a well-formed, exhausted Cloudflare ledger counts as exhaustion", asy
 test("runner calls only the allowlisted endpoint and model and hides provider bodies", async () => {
   const calls = [];
   const env = { CEREBRAS_API_KEY: key };
-  const ok = fallbackRunner(cerebras, env, async (url, init) => {
+  const ok = fallbackRunner(cerebras, env, BOUND, async (url, init) => {
     calls.push({ url, init });
     return ok200();
   });
@@ -213,6 +233,7 @@ test("runner calls only the allowlisted endpoint and model and hides provider bo
   const limited = fallbackRunner(
     cerebras,
     env,
+    BOUND,
     async () => new Response("prompt echo: secret user text", { status: 429 }),
   );
   await assert.rejects(limited.run("gpt-oss-120b", { messages: [] }), (e) => {
@@ -224,7 +245,7 @@ test("runner calls only the allowlisted endpoint and model and hides provider bo
 
 test("provider responses are size-bounded and schema-checked", async () => {
   const env = { CEREBRAS_API_KEY: key };
-  const runner = (res) => fallbackRunner(cerebras, env, async () => res);
+  const runner = (res) => fallbackRunner(cerebras, env, BOUND, async () => res);
   const contract = (e) => e.code === "provider_contract";
   const big = "x".repeat(MAX_RESPONSE_BYTES + 1);
   await assert.rejects(
@@ -268,7 +289,7 @@ test("provider responses are size-bounded and schema-checked", async () => {
       usage: { ...usage, total_tokens: 5 },
     },
   ])
-    assert.throws(() => validProviderResponse(bad, cerebras), contract, JSON.stringify(bad));
+    assert.throws(() => validProviderResponse(bad, cerebras, BOUND), contract, JSON.stringify(bad));
   const clean = validProviderResponse(
     {
       id: "x",
@@ -277,6 +298,7 @@ test("provider responses are size-bounded and schema-checked", async () => {
       usage,
     },
     cerebras,
+    BOUND,
   );
   assert.deepEqual(Object.keys(clean), ["choices", "usage"]);
   assert.equal(clean.choices[0].message.other, undefined);
@@ -313,7 +335,7 @@ function setup(t, { attempts = 25, neurons = 9000 } = {}) {
       throw Error("Cloudflare must not be called once its ceiling is reached");
     },
   };
-  const env = { DB: db, AI, FALLBACK_PROVIDERS: ACTIVE, CEREBRAS_API_KEY: key };
+  const env = { DB: db, AI, ...ELIGIBLE };
   return { sqlite, env, seen, setReply: (f) => (reply = f) };
 }
 const optIn = { prompt: "a bakery site", allowExternalFallback: true };
@@ -362,4 +384,174 @@ test("fallback output gets the same validation and a truncation is not retried",
   assert.equal(data.code, "truncated");
   assert.equal(data.provider, "cerebras");
   assert.equal(seen.length, 1);
+});
+
+test("activation needs a fresh founder eligibility attestation and the kill switch off", () => {
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW), [cerebras]);
+  // Kill switch: anything but an explicit "off" disables every fallback.
+  for (const kill of [undefined, "", "on", "OFF", "1"])
+    assert.deepEqual(
+      enabledFallbacks({ ...ELIGIBLE, FALLBACK_KILL_SWITCH: kill }, NOW),
+      [],
+      String(kill),
+    );
+  // Key, flag and activation date alone are not authorization.
+  const noEvidence = { ...ELIGIBLE };
+  delete noEvidence.FALLBACK_ELIGIBILITY;
+  assert.deepEqual(enabledFallbacks(noEvidence, NOW), []);
+  const attest = (patch) => ({
+    ...ELIGIBLE,
+    FALLBACK_ELIGIBILITY: JSON.stringify({ cerebras: { ...ATTESTED, ...patch } }),
+  });
+  for (const patch of [
+    { plan: "developer" },
+    { billing: "card_on_file" },
+    { dedicatedAccount: false },
+    { trainsOnData: true },
+    { regionBlock: "EU" },
+    { requestsPerMinute: 4 },
+    { tokensPerMinute: 20000 },
+    { tokensPerDay: 900000 },
+    { verifiedOn: "2026-12-01" },
+    { verifiedOn: "2026-12-09" },
+    { verifiedOn: undefined },
+  ])
+    assert.deepEqual(enabledFallbacks(attest(patch), NOW), [], JSON.stringify(patch));
+  assert.deepEqual(enabledFallbacks({ ...ELIGIBLE, FALLBACK_ELIGIBILITY: "{bad" }, NOW), []);
+  // The attestation expires after ELIGIBILITY_MAX_AGE_DAYS.
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW + 8 * 86400000), []);
+});
+
+test("partial or inconsistent ledger pairs fail closed and are never recreated", async () => {
+  const minute = Math.floor(NOW / 60000);
+  const base = "!fallback:cerebras:";
+  for (const rows of [
+    [["requests:" + DAY, 3]],
+    [["tokens:" + DAY, 3000]],
+    [["rpm:" + minute, 1]],
+    [["tpm:" + (minute - 1), 1000]],
+    [
+      ["requests:" + DAY, 5],
+      ["tokens:" + DAY, 4],
+    ],
+    [
+      ["rpm:" + minute, 2],
+      ["tpm:" + minute, 1],
+    ],
+  ]) {
+    const { sqlite, db } = sqliteDb();
+    for (const [k, v] of rows)
+      sqlite.prepare("INSERT INTO generation_quota VALUES (?, ?)").run(base + k, v);
+    const before = sqlite.prepare("SELECT day, count FROM generation_quota ORDER BY day").all();
+    assert.equal(await reserveFallback(db, cerebras, NOW, 100), null, JSON.stringify(rows));
+    assert.deepEqual(
+      sqlite.prepare("SELECT day, count FROM generation_quota ORDER BY day").all(),
+      before,
+      "no missing side is recreated and prior charges are kept",
+    );
+    sqlite.close();
+  }
+});
+
+test("usage beyond this request's reservation is rejected and holds the provider", async () => {
+  const { sqlite, db } = sqliteDb();
+  const contract = (e) => e.code === "provider_contract";
+  let held = 0;
+  const run = (usage) =>
+    fallbackRunner(
+      cerebras,
+      { CEREBRAS_API_KEY: key },
+      { input: 1000, total: 1000 + 8192 },
+      async () => ok200(html, "stop", usage),
+      async () => {
+        held++;
+        await holdProvider(db, cerebras);
+      },
+    ).run("gpt-oss-120b", { messages: [] });
+  await assert.rejects(
+    run({ prompt_tokens: 1001, completion_tokens: 10, total_tokens: 1011 }),
+    contract,
+  );
+  assert.equal(held, 1);
+  // Inconsistent totals are a contract failure but not an over-reservation.
+  await assert.rejects(
+    run({ prompt_tokens: 10, completion_tokens: 10, total_tokens: 25 }),
+    contract,
+  );
+  assert.equal(held, 1);
+  // While held, nothing more is reserved; the ledger keeps its charges.
+  assert.equal(await reserveFallback(db, cerebras, NOW, 100), null);
+  sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run(holdKey(cerebras));
+  assert.ok(await reserveFallback(db, cerebras, NOW, 100));
+  sqlite.close();
+});
+
+test("only recognized finish reasons pass; a stop needs real content", () => {
+  const usage = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 };
+  const contract = (e) => e.code === "provider_contract";
+  for (const choice of [
+    { finish_reason: "tool_calls", message: { content: html } },
+    { finish_reason: "function_call", message: { content: html } },
+    { finish_reason: "", message: { content: html } },
+    { finish_reason: "stop", message: { content: "   " } },
+    { finish_reason: "stop", message: {} },
+  ])
+    assert.throws(
+      () => validProviderResponse({ choices: [choice], usage }, cerebras, BOUND),
+      contract,
+      JSON.stringify(choice),
+    );
+  for (const finish of ["length", "content_filter"])
+    assert.equal(
+      validProviderResponse(
+        { choices: [{ finish_reason: finish, message: { content: null } }], usage },
+        cerebras,
+        BOUND,
+      ).choices[0].finish_reason,
+      finish,
+    );
+  assert.throws(() => fallbackRunner(cerebras, {}, null), /reservation bounds/);
+});
+
+test("eligibility is rechecked at dispatch; the reservation stays charged", async (t) => {
+  const { sqlite, env, seen } = setup(t);
+  // The kill switch flips on right after the fallback reservation commits.
+  const live = { PILOT_TOKEN: secret, ...env };
+  const prepare = env.DB.prepare;
+  live.DB = {
+    prepare(sql) {
+      const stmt = prepare(sql);
+      if (!sql.includes("WITH c(k)")) return stmt;
+      return {
+        bind: (...args) => {
+          const bound = stmt.bind(...args);
+          return {
+            ...bound,
+            all: async () => {
+              const out = await bound.all();
+              live.FALLBACK_KILL_SWITCH = "on";
+              return out;
+            },
+          };
+        },
+      };
+    },
+  };
+  const r = await worker.fetch(
+    new Request("https://liveward.example/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+      body: JSON.stringify(optIn),
+    }),
+    live,
+  );
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).code, "fallback_unavailable");
+  assert.deepEqual(seen, []);
+  assert.equal(
+    sqlite
+      .prepare("SELECT count FROM generation_quota WHERE day = ?")
+      .get("!fallback:cerebras:requests:" + DAY).count,
+    1,
+  );
 });
