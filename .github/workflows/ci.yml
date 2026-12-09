@@ -19,11 +19,10 @@ jobs:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
       - run: npm run check
-      # Studio browser checks only. The isolation probe and fixtures run in the
-      # required benchmark-isolation job below, which has the scoped AppArmor
-      # profile; running them here without it can only fail (LW70-CI-10).
+      # test:browser no longer includes the isolation probe or fixtures; those
+      # run only in the required benchmark-isolation job below (LW70-CI-10).
       - name: Real Workerd and Chromium integration
-        run: node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs
+        run: npm run test:browser
   # Benchmark isolation (#70, LW70-SEC-06 / LW70-CI-06). A separate disposable
   # job: read-only token, no secrets, unmodified image. The only privileged
   # step grants AppArmor `userns` to one root-owned copy of unshare at a
