@@ -53,14 +53,13 @@ jobs:
           PROFILE
           sudo apparmor_parser -r /etc/apparmor.d/liveward-bench-unshare
           test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-      # The harness spawns `unshare`; the dedicated directory first on PATH
-      # makes that the profiled copy. LIVEWARD_UNSHARE is for the harness's
-      # explicit, validated launcher path once that lands.
+      # The harness spawns the validated absolute launcher named by
+      # LIVEWARD_UNSHARE (root-owned, not writable by others), never a PATH lookup.
       - name: Namespace capability probe (fails hard)
         env:
           LIVEWARD_UNSHARE: /opt/liveward-bench/unshare
-        run: PATH="/opt/liveward-bench:$PATH" node scripts/benchmark/probe-namespace.mjs
+        run: node scripts/benchmark/probe-namespace.mjs --require-capability
       - name: Isolated browser fixtures (clean and adversarial, desktop and mobile)
         env:
           LIVEWARD_UNSHARE: /opt/liveward-bench/unshare
-        run: PATH="/opt/liveward-bench:$PATH" node scripts/benchmark/run-browser-fixtures.mjs
+        run: node scripts/benchmark/run-browser-fixtures.mjs
