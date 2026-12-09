@@ -1,4 +1,4 @@
-import { DAILY_ATTEMPT_LIMIT } from "./generation.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_TOTAL_ATTEMPT_LIMIT } from "./generation.mjs";
 // Metrics are founder-only and contain no prompts, HTML, URLs, IPs or account identities.
 const deliverySnapshot = {
   asOf: "2026-12-01T20:57:09Z",
@@ -330,6 +330,10 @@ export async function readOps(db, days = 7) {
       today,
       limit: DAILY_ATTEMPT_LIMIT,
       remaining: Math.max(0, DAILY_ATTEMPT_LIMIT - today),
+      // Shared row: attempts above the 25 Cloudflare cap can only come from
+      // an opted-in fallback. Attempts, not successful sites.
+      aboveCloudflareLimit: Math.max(0, today - DAILY_ATTEMPT_LIMIT),
+      sharedTotalLimit: DAILY_TOTAL_ATTEMPT_LIMIT,
       activeSites: sites?.count ?? null,
       daily: usage,
       uniqueUsers: null,

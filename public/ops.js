@@ -70,8 +70,14 @@ function render(data) {
     ],
     [
       "Today’s quota",
-      fmt(p.today) + " / " + fmt(p.limit),
-      fmt(p.remaining) + " attempts remaining, reset midnight UTC.",
+      fmt(Math.min(p.today, p.limit)) +
+        " / " +
+        fmt(p.limit) +
+        (p.aboveCloudflareLimit > 0 ? " + " + fmt(p.aboveCloudflareLimit) + " fallback" : ""),
+      fmt(p.remaining) +
+        " Cloudflare attempts remaining, reset midnight UTC. An opted-in fallback, when enabled, may add attempts up to " +
+        fmt(p.sharedTotalLimit) +
+        " in total; attempts are not successful sites.",
     ],
     [
       "Active published websites",

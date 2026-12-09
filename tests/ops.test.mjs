@@ -30,6 +30,8 @@ test("existing quota and site aggregates work without telemetry migration", asyn
   assert.equal(m.product.attempts, 2);
   assert.equal(m.product.remaining, 23);
   assert.equal(m.product.limit, 25);
+  assert.equal(m.product.aboveCloudflareLimit, 0);
+  assert.equal(m.product.sharedTotalLimit, 85);
   assert.equal(m.product.activeSites, 1);
   assert.equal(m.product.telemetry, null);
   assert.equal(m.cost.actualBilledUsd, null);
@@ -330,4 +332,23 @@ test("recordReferenceMetric does not write twice for other errors", async () => 
     false,
   );
   assert.equal(calls, 1);
+});
+
+test("fallback attempts above 25 never show negative Cloudflare headroom", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const db = {
+    prepare(sql) {
+      if (sql.includes("operation_metrics")) throw Error("missing table");
+      return {
+        bind() {
+          return { all: async () => ({ results: [{ day, count: 31 }] }) };
+        },
+        first: async () => ({ count: 0 }),
+      };
+    },
+  };
+  const m = await readOps(db, 7);
+  assert.equal(m.product.today, 31);
+  assert.equal(m.product.remaining, 0);
+  assert.equal(m.product.aboveCloudflareLimit, 6);
 });

@@ -823,3 +823,18 @@ test("past 25 Cloudflare attempts, only an opted-in fallback continues (85 total
   assert.equal(read("!neurons:" + DAY), 1000, "no Cloudflare neurons charged");
   assert.equal(seen.length, 1);
 });
+
+test("with every fallback disabled, the cap is 25, including after fallback took the row past 25", async (t) => {
+  for (const attempts of [DAILY_ATTEMPT_LIMIT, DAILY_ATTEMPT_LIMIT + 5]) {
+    const { sqlite, env, seen } = setup(t, { attempts, neurons: 1000 });
+    const off = { ...env, FALLBACK_KILL_SWITCH: "on" };
+    const res = await studioCall(optIn, off);
+    assert.equal(res.status, 429, "attempts=" + attempts);
+    assert.equal(seen.length, 0, "no provider call");
+    assert.equal(
+      sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(DAY).count,
+      attempts,
+      "nothing charged",
+    );
+  }
+});
