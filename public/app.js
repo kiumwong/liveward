@@ -325,38 +325,54 @@ function firstUnknownPublishRevision() {
   return revisions.length ? revisions[0] : null;
 }
 // A publish is confirmed only when the worker's acknowledgment matches
-// the current API's contract ({id, url} on 201): the id is the canonical
-// release ID the worker mints with crypto.randomUUID() (lowercase,
-// version-4), and the URL is that same release at /s/<id> on the exact
-// expected origin — no credentials, query or fragment. The expected
-// origin comes from trusted configuration, never from the returned URL:
-// the API is same-origin (api() fetches "/api/..." and the worker builds
-// the release URL from the request origin), so today it is the Studio
-// page origin. A future separately configured public origin (#62) is
-// supplied through CONFIGURED_PUBLIC_RELEASE_ORIGIN as one exact origin,
-// not a wildcard. Any other success-shaped response (missing fields, a
-// non-canonical ID, a link for a different release, or a valid ID on a
+// the current API's contract exactly: terminal status 201 plus {id, url},
+// where the id is the canonical release ID the worker mints with
+// crypto.randomUUID() (lowercase, version-4) and the URL is that same
+// release at /s/<id> on the exact expected origin — no credentials, query
+// or fragment. A canonical body on any other successful status (200, 202,
+// ...) is not the documented terminal acknowledgment, so api() and
+// readProgress() preserve the successful status for this check instead of
+// discarding it. The expected origin comes from trusted configuration,
+// never from the returned URL: the API is same-origin (api() fetches
+// "/api/..." and the worker builds the release URL from the request
+// origin), so today it is the Studio page origin. A future separately
+// configured public origin (#62) is supplied through
+// RELEASE_ACKNOWLEDGMENT as one exact origin together with its path shape
+// and ID pattern — the three swap as a unit, never the origin alone, so a
+// #62-shaped acknowledgment cannot half-confirm under today's contract.
+// Production origins are HTTPS; plain HTTP is accepted only for the
+// explicitly local fixture (loopback), where the browser tests run. Any
+// other success-shaped response (an undocumented status, missing fields,
+// a non-canonical ID, a link for a different release, or a valid ID on a
 // foreign host or alternate port) is an unknown outcome, not a confirmed
 // release and not a safe resend.
-const CONFIGURED_PUBLIC_RELEASE_ORIGIN = null;
+const RELEASE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const RELEASE_ACKNOWLEDGMENT = {
+  origin: null,
+  path: (id) => "/s/" + id,
+  idPattern: RELEASE_ID_PATTERN,
+};
 function normalizeOrigin(value) {
   if (typeof value !== "string") return null;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (url.username || url.password) return null;
-    return url.origin;
+    if (url.protocol === "https:") return url.origin;
+    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+      return url.origin;
+    return null;
   } catch {
     return null;
   }
 }
 function expectedReleaseOrigin() {
-  return normalizeOrigin(CONFIGURED_PUBLIC_RELEASE_ORIGIN ?? globalThis.location?.origin);
+  return normalizeOrigin(RELEASE_ACKNOWLEDGMENT.origin ?? globalThis.location?.origin);
 }
-const RELEASE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function isConfirmedPublish(result, expectedOrigin = expectedReleaseOrigin()) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return false;
-  if (typeof result.id !== "string" || !RELEASE_ID_PATTERN.test(result.id)) return false;
+  if (result.status !== 201) return false;
+  if (typeof result.id !== "string" || !RELEASE_ACKNOWLEDGMENT.idPattern.test(result.id))
+    return false;
   if (typeof result.url !== "string") return false;
   const expected = normalizeOrigin(expectedOrigin);
   if (!expected) return false;
@@ -370,9 +386,21 @@ function isConfirmedPublish(result, expectedOrigin = expectedReleaseOrigin()) {
     url.origin === expected &&
     !url.username &&
     !url.password &&
-    url.pathname === "/s/" + result.id &&
+    url.pathname === RELEASE_ACKNOWLEDGMENT.path(result.id) &&
     !url.search &&
     !url.hash
+  );
+}
+// Removal is confirmed only by its documented terminal acknowledgment:
+// status 200 plus an explicit {removed: true}. The same body on another
+// successful status, or an empty 204, proves nothing about the DELETE.
+function isConfirmedRemoval(result) {
+  return Boolean(
+    result &&
+      typeof result === "object" &&
+      !Array.isArray(result) &&
+      result.status === 200 &&
+      result.removed === true,
   );
 }
 // A mutation failure is a known pre-write rejection only when it is one of
@@ -595,6 +623,10 @@ async function api(path, body, onProgress) {
   });
   if (onProgress && res.headers.get("content-type")?.includes("application/x-ndjson"))
     return readProgress(res, onProgress);
+  // The successful status is preserved on the result (see withStatus) so
+  // mutation handlers can require their documented terminal status — a
+  // canonical body on an undocumented successful code is unknown, not a
+  // confirmation.
   let data;
   try {
     data = await res.json();
@@ -611,6 +643,15 @@ async function api(path, body, onProgress) {
     e.status = res.status;
     throw e;
   }
+  return withStatus(data, res.status);
+}
+// Attach the terminal HTTP status to a successful result body without
+// changing its enumerable shape: callers that only read body fields are
+// unaffected, and mutation handlers can verify the exact documented
+// status (publish 201, removal 200) before confirming anything.
+function withStatus(data, status) {
+  if (data && typeof data === "object" && !Array.isArray(data))
+    Object.defineProperty(data, "status", { value: status, configurable: true });
   return data;
 }
 
@@ -663,7 +704,9 @@ async function readProgress(response, onProgress) {
     e.status = result.status;
     throw e;
   }
-  return result.data;
+  // Preserve the stream's terminal status exactly like the normal JSON
+  // path, so a streamed publish confirms only on 201.
+  return withStatus(result.data, result.status);
 }
 let activityStarted = 0,
   activityTimer = null;
@@ -1429,15 +1472,17 @@ async function confirmPublish() {
     // Any other failure (an unmatched 4xx or error envelope, a 5xx, a
     // malformed success, a non-JSON response, or no server answer at all)
     // may follow a write, so the outcome is unknown — the release may
-    // already exist. Never claim the live site is unchanged, and never
+    // already exist. A pre-write refusal proves only that this attempt
+    // published nothing — not that any earlier link is currently live —
+    // so never claim the live site is unchanged, and never
     // offer any publish for this project again: record the revision as
     // unknown and keep the confirmation pinned with the dialog open.
     const preWriteRejection = isKnownPreWriteRejection(e, PUBLISH_PRE_WRITE_REJECTIONS, true);
     if (preWriteRejection) {
       pinnedPublish = null;
       $("publishDialog").hidden = true;
-      $("publishError").textContent = e.message + " The live site is unchanged.";
-      endActivity(false, e.message + " The live site is unchanged.");
+      $("publishError").textContent = e.message + " Nothing was published by this attempt.";
+      endActivity(false, e.message + " Nothing was published by this attempt.");
     } else {
       markUnknownPublish(opProject, pinned.revision);
       $("publishError").textContent =
@@ -1493,10 +1538,11 @@ function renderPublished() {
       status("Removing release…");
       try {
         const result = await api("unpublish", { id: release.id });
-        // The worker confirms removal explicitly ({removed: true}). Any
-        // other success-shaped response is an unknown outcome, not a
-        // removal: the release stays listed, marked so.
-        if (!result || result.removed !== true) {
+        // The worker confirms removal with exactly 200 plus
+        // {removed: true}. Any other success-shaped response — including
+        // that body on an undocumented status — is an unknown outcome,
+        // not a removal: the release stays listed, marked so.
+        if (!isConfirmedRemoval(result)) {
           markUnpublishUnknown(opProject, opRelease);
           status(
             "Removal outcome unknown — the server's confirmation did not say the release was removed. " +
@@ -1541,7 +1587,8 @@ function renderPublished() {
         status("Release unpublished. Other releases are unaffected.");
       } catch (e) {
         // Only a known pre-write rejection (400 invalid site ID, 401
-        // auth — in the exact handler envelopes) proves the release is still
+        // auth — in the exact handler envelopes) proves this attempt did
+        // not remove the release; it does not prove the link is currently
         // live. Any other failure (an unmatched 4xx or error envelope, a
         // 5xx, or no answer) may follow the DELETE, so the outcome is
         // unknown: keep the release listed, marked so, and never claim it
@@ -1550,7 +1597,7 @@ function renderPublished() {
         // link first.
         const preWriteRejection = isKnownPreWriteRejection(e, UNPUBLISH_PRE_WRITE_REJECTIONS);
         if (preWriteRejection) {
-          status(e.message + " The release is still live.");
+          status(e.message + " This attempt did not remove the release.");
         } else {
           markUnpublishUnknown(opProject, opRelease);
           status(

@@ -67,13 +67,15 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(Buffer.concat(chunks).toString());
       if (JSON.stringify(body).includes("[slow]")) await delay(700);
       publishCount += 1;
-      // Canonical worker acknowledgment: randomUUID-shaped release ID at
-      // /s/<id> on the exact request origin, like the real worker
-      // (url.origin). The Studio binds confirmation to its own origin and
-      // treats any other host or port as an unknown outcome.
+      // Canonical worker acknowledgment: terminal status 201 with a
+      // randomUUID-shaped release ID at /s/<id> on the exact request
+      // origin, like the real worker (url.origin). The Studio confirms
+      // only that documented status plus body on its own origin (HTTP
+      // loopback here is the explicitly local fixture) and treats any
+      // other status, host or port as an unknown outcome.
       const releaseId =
         "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0");
-      res.setHeader("content-type", "application/json");
+      res.writeHead(201, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           id: releaseId,
@@ -83,8 +85,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/unpublish" && req.method === "POST") {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({}));
+      // Documented removal acknowledgment: 200 plus {removed: true}.
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ removed: true }));
       return;
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;

@@ -10,7 +10,7 @@ const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"
 );
 const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 
-function studio() {
+function studio(origin = "https://example.liveward.test") {
   const elements = new Map();
   function element() {
     return {
@@ -60,7 +60,18 @@ function studio() {
   // - "server500": 500 with an error body AFTER the write may have run —
   //   outcome unknown. A generic failure after a write is not proof the
   //   write did not happen.
-  // - "empty-ack": 200 with an empty acknowledgment — a malformed success.
+  // - "ack-200" / "ack-202": a canonical {id, url} body on an undocumented
+  //   successful status. Only 201 confirms a publish; any other successful
+  //   code is an unknown outcome, however valid the body looks.
+  // - "stream-201" / "stream-200": the same acknowledgment delivered as an
+  //   NDJSON activity stream whose terminal result carries that status.
+  //   The stream must preserve the terminal status exactly like the normal
+  //   JSON path: 201 confirms, 200 is unknown.
+  // - "sites-worker-ack": a #62-shaped acknowledgment (24-character
+  //   base64url site ID at /<id> on the expected origin) under today's
+  //   configuration — rejected as unknown until origin, path shape and ID
+  //   pattern are swapped together.
+  // - "empty-ack": 201 with an empty acknowledgment — a malformed success.
   //   The worker always returns {id, url} on 201, so a response without
   //   them is an unknown outcome, not a confirmed release.
   // - "wrong-link" / "http-link" / "bad-id" / "uppercase-id" /
@@ -80,7 +91,9 @@ function studio() {
   // unpublishFail injects an unpublish failure mode ("network" / "server500"
   // ambiguous; "invalid" is a 400 pre-write rejection; "unexpected-404",
   // "invalid-with-code" and "quality-gate" are unmatched envelopes, so the
-  // removal outcome is unknown). unpublishDelay holds the response so the
+  // removal outcome is unknown; "removed-201" / "removed-204" are
+  // success-shaped removals on undocumented statuses — only 200 with
+  // {removed: true} confirms). unpublishDelay holds the response so the
   // busy guard and fencing can be exercised.
   let publishCount = 0;
   const behavior = { publishFail: null, unpublishFail: null, unpublishDelay: 0 };
@@ -93,6 +106,7 @@ function studio() {
       randomUUID: () => "12345678-1234-4123-8123-" + String(++uuidCounter).padStart(12, "0"),
     },
     URL,
+    TextDecoder,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
@@ -193,44 +207,94 @@ function studio() {
             { error: "Website storage did not confirm the release." },
             { status: 500 },
           );
-        if (behavior.publishFail === "empty-ack") return Response.json({});
+        if (behavior.publishFail === "empty-ack") return Response.json({}, { status: 201 });
         if (behavior.publishFail === "wrong-link")
-          return Response.json({
-            id: "00000000-0000-4000-8000-000000000001",
-            url: "https://example.liveward.test/s/00000000-0000-4000-8000-000000000099",
-          });
+          return Response.json(
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              url: "https://example.liveward.test/s/00000000-0000-4000-8000-000000000099",
+            },
+            { status: 201 },
+          );
         if (behavior.publishFail === "http-link")
-          return Response.json({
-            id: "00000000-0000-4000-8000-000000000001",
-            url: "http://example.liveward.test/s/00000000-0000-4000-8000-000000000001",
-          });
+          return Response.json(
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              url: "http://example.liveward.test/s/00000000-0000-4000-8000-000000000001",
+            },
+            { status: 201 },
+          );
         if (behavior.publishFail === "bad-id")
-          return Response.json({
-            id: "pub-1",
-            url: "https://example.liveward.test/s/pub-1",
-          });
+          return Response.json(
+            {
+              id: "pub-1",
+              url: "https://example.liveward.test/s/pub-1",
+            },
+            { status: 201 },
+          );
         if (behavior.publishFail === "foreign-origin")
-          return Response.json({
-            id: "00000000-0000-4000-8000-000000000001",
-            url: "https://unrelated.example/s/00000000-0000-4000-8000-000000000001",
-          });
+          return Response.json(
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              url: "https://unrelated.example/s/00000000-0000-4000-8000-000000000001",
+            },
+            { status: 201 },
+          );
         if (behavior.publishFail === "alternate-port")
-          return Response.json({
-            id: "00000000-0000-4000-8000-000000000001",
-            url: "https://example.liveward.test:8443/s/00000000-0000-4000-8000-000000000001",
-          });
+          return Response.json(
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              url: "https://example.liveward.test:8443/s/00000000-0000-4000-8000-000000000001",
+            },
+            { status: 201 },
+          );
         if (behavior.publishFail === "uppercase-id")
-          return Response.json({
-            id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-            url: "https://example.liveward.test/s/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+          return Response.json(
+            {
+              id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+              url: "https://example.liveward.test/s/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+            },
+            { status: 201 },
+          );
+        if (behavior.publishFail === "ack-200" || behavior.publishFail === "ack-202")
+          return Response.json(
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              url: origin + "/s/00000000-0000-4000-8000-000000000001",
+            },
+            { status: behavior.publishFail === "ack-200" ? 200 : 202 },
+          );
+        if (behavior.publishFail === "sites-worker-ack")
+          return Response.json(
+            {
+              id: "Ab3dEf6hIjKlMnOpQrStUvWx",
+              url: origin + "/Ab3dEf6hIjKlMnOpQrStUvWx",
+            },
+            { status: 201 },
+          );
+        if (behavior.publishFail === "stream-201" || behavior.publishFail === "stream-200") {
+          const terminal = behavior.publishFail === "stream-201" ? 201 : 200;
+          const ndjson =
+            JSON.stringify({ type: "progress", message: "Saving the website release." }) +
+            "\n" +
+            JSON.stringify({
+              type: "result",
+              status: terminal,
+              data: {
+                id: "00000000-0000-4000-8000-000000000001",
+                url: origin + "/s/00000000-0000-4000-8000-000000000001",
+              },
+            }) +
+            "\n";
+          return new Response(ndjson, {
+            status: 200,
+            headers: { "content-type": "application/x-ndjson" },
           });
+        }
         publishCount += 1;
         const releaseId =
           "00000000-0000-4000-8000-0000000000" + String(publishCount).padStart(2, "0");
-        return Response.json({
-          id: releaseId,
-          url: "https://example.liveward.test/s/" + releaseId,
-        });
+        return Response.json({ id: releaseId, url: origin + "/s/" + releaseId }, { status: 201 });
       }
       if (url === "/api/unpublish") {
         if (behavior.unpublishFail === "network") throw new Error("Network error");
@@ -260,6 +324,9 @@ function studio() {
             },
             { status: 422 },
           );
+        if (behavior.unpublishFail === "removed-201")
+          return Response.json({ removed: true }, { status: 201 });
+        if (behavior.unpublishFail === "removed-204") return new Response(null, { status: 204 });
         if (behavior.unpublishDelay)
           await new Promise((resolve) => setTimeout(resolve, behavior.unpublishDelay));
         // The real worker confirms removal explicitly ({removed: true}).
@@ -279,7 +346,7 @@ function studio() {
     // Trusted current API configuration: the Studio page origin. Publish
     // acknowledgments must name this exact origin; the mock worker above
     // returns release URLs on it, like the real worker (url.origin).
-    location: { origin: "https://example.liveward.test" },
+    location: { origin },
     setInterval: () => 1,
     clearInterval: () => {},
   };
@@ -893,7 +960,7 @@ test("malformed publish success with an empty acknowledgment is treated as unkno
   await s.generate();
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
-  // A 200 with no release id or URL is not a confirmed release: the worker
+  // A 201 with no release id or URL is not a confirmed release: the worker
   // always returns {id, url} on 201, so an empty acknowledgment means the
   // outcome is unknown — the release may or may not have been created.
   s.setPublishFail("empty-ack");
@@ -972,18 +1039,21 @@ test("unknown unpublish stays visible after the project is reopened", async () =
   assert.match(s.get("liveState").textContent, /removal outcome unknown/);
 });
 
-test("known publish failure closes the dialog and leaves the live site unchanged", async () => {
+test("known publish failure closes the dialog and claims only that this attempt published nothing", async () => {
   const s = studio();
   s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
   await s.generate();
   s.get("reviewButton").onclick();
   s.get("publish").onclick();
-  // A 422 quality_gate is a pre-write rejection: the publish definitely
-  // did not happen, so the same publish may be offered again.
+  // A 422 quality_gate is a pre-write rejection: this attempt definitely
+  // published nothing, so the same publish may be offered again. It does
+  // not prove any earlier link is currently live, so the copy must not
+  // claim the live site is unchanged.
   s.setPublishFail("quality-gate");
   await s.get("publishConfirm").onclick();
   assert.equal(s.get("publishDialog").hidden, true);
-  assert.match(s.get("publishError").textContent, /live site is unchanged/);
+  assert.match(s.get("publishError").textContent, /Nothing was published by this attempt/);
+  assert.doesNotMatch(s.get("publishError").textContent, /live site is unchanged/);
   assert.match(s.get("liveState").textContent, /Not live/);
   assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1);
   s.setPublishFail(null);
@@ -1047,7 +1117,7 @@ test("ambiguous unpublish keeps the release listed and never claims it is still 
   assert.equal(s.requests.filter((r) => r.url === "/api/unpublish").length, 1);
 });
 
-test("known unpublish failure leaves the release live", async () => {
+test("known unpublish failure claims only that this attempt removed nothing", async () => {
   for (const mode of ["invalid", "auth"]) {
     const s = studio();
     s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
@@ -1057,12 +1127,15 @@ test("known unpublish failure leaves the release live", async () => {
     await s.get("publishConfirm").onclick();
     assert.equal(s.get("published").children.length, 1);
     // A 400 invalid site ID and a 401 auth rejection are answered before the
-    // DELETE: the release is still live.
+    // DELETE: this attempt removed nothing. That does not prove the link is
+    // currently live (an earlier removal may already have taken it down),
+    // so the copy must not claim the release is still live.
     s.setUnpublishFail(mode);
     s.get("published").children[0].children[2].onclick(); // arm
     await s.get("published").children[0].children[2].onclick(); // confirm
     assert.equal(s.get("published").children.length, 1);
-    assert.match(s.get("status").textContent, /still live/);
+    assert.match(s.get("status").textContent, /did not remove the release/);
+    assert.doesNotMatch(s.get("status").textContent, /still live/);
     assert.equal(s.get("published").children[0].children.length, 3, mode); // no unknown note
   }
 });
@@ -1143,8 +1216,8 @@ test("unexpected publish error envelopes are unknown, not pre-write rejections",
 test("documented publish rejections remain known failures that may be retried", async () => {
   // Narrowing the predicate must not remove the handler's actual cases:
   // 400 validation and 401 auth are answered before anything is written,
-  // so the dialog closes, the live site is unchanged, and the same publish
-  // may be offered again. (422 quality_gate is covered by the
+  // so the dialog closes, this attempt published nothing, and the same
+  // publish may be offered again. (422 quality_gate is covered by the
   // known-failure test above.)
   for (const mode of ["validation", "auth"]) {
     const s = studio();
@@ -1155,7 +1228,8 @@ test("documented publish rejections remain known failures that may be retried", 
     s.setPublishFail(mode);
     await s.get("publishConfirm").onclick();
     assert.equal(s.get("publishDialog").hidden, true, mode);
-    assert.match(s.get("publishError").textContent, /live site is unchanged/, mode);
+    assert.match(s.get("publishError").textContent, /Nothing was published by this attempt/, mode);
+    assert.doesNotMatch(s.get("publishError").textContent, /live site is unchanged/, mode);
     assert.match(s.get("liveState").textContent, /Not live/, mode);
     assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
     s.setPublishFail(null);
@@ -1240,4 +1314,133 @@ test("delayed unpublish guards navigation and scopes the result to the originati
   s.get("projectsButton").onclick();
   s.get("projectsList").children[0].children[2].onclick(); // reopen the café project
   assert.equal(s.get("published").children.length, 0);
+});
+
+test("publish acknowledgment on an undocumented successful status is unknown", async () => {
+  // The worker confirms a publish with exactly 201 plus the canonical
+  // {id, url} body. The same body on 200 or 202 is not the documented
+  // terminal acknowledgment: api() must preserve the successful status so
+  // the handler can refuse to confirm, and the outcome stays unknown.
+  for (const mode of ["ack-200", "ack-202"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    s.setPublishFail(mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("publishDialog").hidden, false, mode);
+    assert.match(s.get("publishError").textContent, /outcome unknown/, mode);
+    assert.equal(s.get("publishConfirm").disabled, true, mode);
+    assert.equal(s.get("published").children.length, 0, mode);
+    assert.match(s.get("liveState").textContent, /Not live/, mode);
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.requests.filter((r) => r.url === "/api/publish").length, 1, mode);
+  }
+});
+
+test("streamed publish result confirms only on its documented terminal status", async () => {
+  // Publish normally arrives over the NDJSON activity stream, whose
+  // terminal result carries the worker status. readProgress() must
+  // preserve that status exactly like the normal JSON path: a streamed
+  // 201 with the canonical body confirms; a streamed 200 with the same
+  // body is unknown and blocks the project.
+  const confirmed = studio();
+  confirmed.typeBrief(
+    "Create a premium website for Crumb & Craft, an independent café and bakery.",
+  );
+  await confirmed.generate();
+  confirmed.get("reviewButton").onclick();
+  confirmed.get("publish").onclick();
+  confirmed.setPublishFail("stream-201");
+  await confirmed.get("publishConfirm").onclick();
+  assert.equal(confirmed.get("publishDialog").hidden, true);
+  assert.equal(confirmed.get("published").children.length, 1);
+  assert.match(confirmed.get("liveState").textContent, /Live: revision 1/);
+
+  const unknown = studio();
+  unknown.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await unknown.generate();
+  unknown.get("reviewButton").onclick();
+  unknown.get("publish").onclick();
+  unknown.setPublishFail("stream-200");
+  await unknown.get("publishConfirm").onclick();
+  assert.equal(unknown.get("publishDialog").hidden, false);
+  assert.match(unknown.get("publishError").textContent, /outcome unknown/);
+  assert.equal(unknown.get("publishConfirm").disabled, true);
+  assert.equal(unknown.get("published").children.length, 0);
+  assert.match(unknown.get("liveState").textContent, /Not live/);
+});
+
+test("removal confirmation on an undocumented successful status is unknown", async () => {
+  // The worker confirms removal with exactly 200 plus {removed: true}.
+  // The same body on 201, or an empty 204, is not the documented terminal
+  // acknowledgment: the release stays listed, marked outcome unknown.
+  for (const mode of ["removed-201", "removed-204"]) {
+    const s = studio();
+    s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+    await s.generate();
+    s.get("reviewButton").onclick();
+    s.get("publish").onclick();
+    await s.get("publishConfirm").onclick();
+    assert.equal(s.get("published").children.length, 1, mode);
+    s.setUnpublishFail(mode);
+    s.get("published").children[0].children[2].onclick(); // arm
+    await s.get("published").children[0].children[2].onclick(); // confirm
+    assert.equal(s.get("published").children.length, 1, mode);
+    assert.match(s.get("status").textContent, /outcome unknown/, mode);
+    assert.doesNotMatch(s.get("status").textContent, /Release unpublished/, mode);
+    const note = s
+      .get("published")
+      .children[0].children.find((c) => /may already be gone/.test(c.textContent));
+    assert.ok(note, mode + ": release row carries the outcome-unknown note");
+    assert.equal(s.requests.filter((r) => r.url === "/api/unpublish").length, 1, mode);
+  }
+});
+
+test("publish acknowledgment origin must be HTTPS outside the local fixture", async () => {
+  // Production release links are HTTPS. An acknowledgment naming a plain
+  // HTTP origin on a remote host is not a confirmed release even when it
+  // matches the Studio origin exactly; HTTP is accepted only for the
+  // explicitly local fixture (loopback), where the browser tests run.
+  const remote = studio("http://example.liveward.test");
+  remote.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await remote.generate();
+  remote.get("reviewButton").onclick();
+  remote.get("publish").onclick();
+  await remote.get("publishConfirm").onclick();
+  assert.equal(remote.get("publishDialog").hidden, false);
+  assert.match(remote.get("publishError").textContent, /outcome unknown/);
+  assert.equal(remote.get("published").children.length, 0);
+  assert.match(remote.get("liveState").textContent, /Not live/);
+
+  const local = studio("http://127.0.0.1:4173");
+  local.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await local.generate();
+  local.get("reviewButton").onclick();
+  local.get("publish").onclick();
+  await local.get("publishConfirm").onclick();
+  assert.equal(local.get("publishDialog").hidden, true);
+  assert.equal(local.get("published").children.length, 1);
+  assert.match(local.get("liveState").textContent, /Live: revision 1/);
+});
+
+test("#62-shaped publish acknowledgment is rejected under today's configuration", async () => {
+  // The #62 sites Worker will serve /<site_id> with a 24-character
+  // base64url ID on its own origin. Until origin, path shape and ID
+  // pattern are swapped together as one configuration, that shape must
+  // not confirm under today's /s/<uuid> contract — it fails safe as
+  // unknown rather than recording a link this build cannot vouch for.
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  s.get("reviewButton").onclick();
+  s.get("publish").onclick();
+  s.setPublishFail("sites-worker-ack");
+  await s.get("publishConfirm").onclick();
+  assert.equal(s.get("publishDialog").hidden, false);
+  assert.match(s.get("publishError").textContent, /outcome unknown/);
+  assert.equal(s.get("published").children.length, 0);
+  assert.match(s.get("liveState").textContent, /Not live/);
 });
