@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { CLAIM_SQL, claimCheckpoint, finishCheckpoint } from "../src/checkpoint-store.mjs";
 import { nextGenerationStep } from "../src/resumable-generation.mjs";
-import { reserveGeneration } from "../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, reserveGeneration } from "../src/worker.mjs";
 
 const persist = mkdtempSync(join(tmpdir(), "liveward-d1-"));
 const start = () =>
@@ -85,9 +85,9 @@ async function snapshot(db) {
     validUntil: now + 60000,
     ledgerAttempts: attempts,
     ledgerNeurons: neurons,
-    availableAttempts: 10 - attempts,
-    availableNeurons: 10000 - neurons,
-    dailyCeiling: 10000,
+    availableAttempts: DAILY_ATTEMPT_LIMIT - attempts,
+    availableNeurons: DAILY_NEURON_LIMIT - neurons,
+    dailyCeiling: DAILY_NEURON_LIMIT,
   };
 }
 async function loadJob(db, jobId) {
