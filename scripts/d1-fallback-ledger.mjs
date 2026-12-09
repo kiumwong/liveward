@@ -37,7 +37,7 @@ const start = () =>
     cf: false,
   });
 const a = start();
-const b = start();
+let b;
 let busy = 0;
 // A local SQLITE_BUSY between runtimes commits nothing; treat it as refused.
 const attempt = async (db, now, tokens) => {
@@ -53,7 +53,6 @@ const attempt = async (db, now, tokens) => {
 };
 try {
   const dbA = await a.getD1Database("DB");
-  const dbB = await b.getD1Database("DB");
   const schema = readFileSync(new URL("../migrations/0001_initial.sql", import.meta.url), "utf8");
   await dbA.batch(
     schema
@@ -62,6 +61,10 @@ try {
       .filter(Boolean)
       .map((s) => dbA.prepare(s)),
   );
+  // Start the second runtime only after the first created the schema:
+  // concurrent workerd startups on one persisted file can hit SQLITE_BUSY.
+  b = start();
+  const dbB = await b.getD1Database("DB");
   const count = async (key) =>
     (await dbA
       .prepare("SELECT count FROM generation_quota WHERE day=?")
@@ -105,6 +108,6 @@ try {
   );
 } finally {
   await a.dispose();
-  await b.dispose();
+  await b?.dispose();
   rmSync(persist, { recursive: true, force: true });
 }
