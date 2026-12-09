@@ -165,7 +165,14 @@ try {
   assert.equal(gone.headers.get("Cache-Control"), "no-store");
 
   // Ownership transfer fences the previous owner's replays.
-  const moved = await transferOwnership(db, projection, { role: "founder" }, "p1", "carol");
+  const moved = await transferOwnership(
+    db,
+    projection,
+    { role: "founder" },
+    "p1",
+    "carol",
+    "transfer-key-d1-0000001",
+  );
   assert.deepEqual([moved.epoch, (await servePublic(projection, S1, CSP)).status], [6, 410]);
   await assert.rejects(
     runChange(db, projection, pub("r2", "d", 3), ids),

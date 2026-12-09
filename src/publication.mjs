@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS publication_ops (
   site_id TEXT NOT NULL, epoch INTEGER NOT NULL, expected_epoch INTEGER NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending','applied','superseded')),
   PRIMARY KEY (owner, op_key));
+CREATE TABLE IF NOT EXISTS ownership_transfers (
+  transfer_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, from_owner TEXT NOT NULL,
+  to_owner TEXT NOT NULL, site_id TEXT, epoch INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('new', 'recorded')));
 `;
 
 export const SCHEMA_PROJECTION = `
@@ -328,77 +332,107 @@ async function observe(projection, siteId) {
 }
 
 // Founder-only ownership transfer (also the first step of deleting a
-// project's owner). In one owner-store batch it moves ownership, advances the
-// publication epoch and marks every pending operation superseded, so pending
-// publishes, unpublishes and their confirmations from the previous owner can
-// no longer advance anything. It then raises the projection row to the new
-// epoch without changing what is served, so a stale apply that arrives later
-// is superseded. An apply that won the race before the fence stays served
-// and is recorded as the confirmed state. Not acknowledged until the
-// projection fence is applied; replaying the call is the reconciliation.
-export async function transferOwnership(db, projection, actor, projectId, newOwner) {
+// project's owner). Each transfer has a durable identity, transferKey, and
+// an immutable fence epoch recorded with it (LW62-PUBLICATION-04).
+//
+// In one owner-store batch a new key records the transfer at the project's
+// next epoch, moves ownership, advances the publication epoch and marks every
+// pending operation superseded, so pending publishes, unpublishes and their
+// confirmations from the previous owner can no longer advance anything. It
+// then raises the projection row to the recorded epoch without changing what
+// is served, so a stale apply that arrives later is superseded. An apply that
+// won the race before the fence stays served and is recorded as the
+// confirmed state. Not acknowledged until the projection fence is applied.
+//
+// Replaying the same key is the reconciliation. It changes nothing in the
+// owner store and fences at the epoch recorded with the transfer, never the
+// project's current epoch, so a newer publication change that followed the
+// transfer keeps its desired, served and confirmed records.
+export async function transferOwnership(db, projection, actor, projectId, newOwner, transferKey) {
   if (actor?.role !== "founder")
     throw new PublicationError("forbidden", "Only the founder can transfer a project.");
   if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
   if (typeof newOwner !== "string" || !newOwner || newOwner.length > 256)
     throw new PublicationError("invalid", "Invalid owner.");
+  if (!is(KEY, transferKey)) throw new PublicationError("invalid", "Invalid transfer key.");
+  const fresh =
+    "EXISTS (SELECT 1 FROM ownership_transfers WHERE transfer_key = ?3 AND state = 'new')";
+  const params = [projectId, newOwner, transferKey];
   const results = await db.batch([
     stmt(
+      `INSERT INTO ownership_transfers
+              (transfer_key, project_id, from_owner, to_owner, site_id, epoch, state)
+            SELECT ?3, ?1, p.owner, ?2, pub.site_id, pub.epoch + 1, 'new'
+            FROM projects p LEFT JOIN publications pub ON pub.project_id = p.project_id
+            WHERE p.project_id = ?1 AND p.owner <> ?2
+            ON CONFLICT (transfer_key) DO NOTHING`,
+      params,
+    ),
+    stmt(
       `UPDATE publication_ops SET status = 'superseded'
-            WHERE project_id = ?1 AND status = 'pending'
-              AND EXISTS (SELECT 1 FROM projects WHERE project_id = ?1 AND owner <> ?2)`,
-      [projectId, newOwner],
+            WHERE project_id = ?1 AND status = 'pending' AND ${fresh}`,
+      params,
+    ),
+    stmt(`UPDATE publications SET epoch = epoch + 1 WHERE project_id = ?1 AND ${fresh}`, params),
+    stmt(`UPDATE projects SET owner = ?2 WHERE project_id = ?1 AND ${fresh}`, params),
+    stmt(
+      "UPDATE ownership_transfers SET state = 'recorded' WHERE transfer_key = ?3 AND state = 'new'",
+      params,
     ),
     stmt(
-      `UPDATE publications SET epoch = epoch + 1
-            WHERE project_id = ?1
-              AND EXISTS (SELECT 1 FROM projects WHERE project_id = ?1 AND owner <> ?2)`,
-      [projectId, newOwner],
-    ),
-    stmt("UPDATE projects SET owner = ?2 WHERE project_id = ?1", [projectId, newOwner]),
-    stmt(
-      `SELECT p.owner, pub.site_id, pub.epoch FROM projects p
-            LEFT JOIN publications pub ON pub.project_id = p.project_id WHERE p.project_id = ?1`,
-      [projectId],
+      `SELECT project_id, to_owner, site_id, epoch FROM ownership_transfers
+            WHERE transfer_key = ?3`,
+      params,
     ),
   ]);
-  const row = results.at(-1)?.[0];
-  if (!row || row.owner !== newOwner) throw new PublicationError("not_found", "Project not found.");
-  if (!row.site_id) return { owner: newOwner, siteId: null, epoch: 0, fenced: true };
+  const transfer = results.at(-1)?.[0];
+  if (!transfer) {
+    const project = await db.first("SELECT owner FROM projects WHERE project_id = ?1", [projectId]);
+    if (project?.owner === newOwner)
+      throw new PublicationError("already_owner", "The project already has that owner.");
+    throw new PublicationError("not_found", "Project not found.");
+  }
+  if (transfer.project_id !== projectId || transfer.to_owner !== newOwner)
+    throw new PublicationError("idempotency_conflict", "Transfer key reused with other inputs.");
+  const base = { owner: newOwner, transferKey, siteId: transfer.site_id, epoch: transfer.epoch };
+  if (!transfer.site_id) return { ...base, fenced: true, frozen: null, supersededBy: null };
   const [, rows] = await projection.batch([
-    // A durable fence row at the transfer's epoch in every case. An existing
-    // row keeps what it serves and records the epoch it was served from
-    // (fenced_from), so pre-fence results stay distinguishable. A reserved
-    // site with no row yet gets a non-serving tombstone at the fence epoch.
+    // A durable fence row at the transfer's own epoch. An existing row keeps
+    // what it serves and records the epoch it was served from (fenced_from),
+    // so pre-fence results stay distinguishable. A reserved site with no row
+    // yet gets a non-serving tombstone at the fence epoch. A row already at a
+    // later epoch belongs to a newer change and is left alone.
     stmt(
       `INSERT INTO public_sites (site_id, epoch, state, revision_id, html, fenced_from)
             VALUES (?1, ?2, 'revoked', NULL, NULL, NULL)
             ON CONFLICT (site_id) DO UPDATE SET fenced_from = public_sites.epoch, epoch = excluded.epoch
             WHERE public_sites.epoch < excluded.epoch`,
-      [row.site_id, row.epoch],
+      [transfer.site_id, transfer.epoch],
     ),
     stmt("SELECT epoch, state, revision_id, fenced_from FROM public_sites WHERE site_id = ?1", [
-      row.site_id,
+      transfer.site_id,
     ]),
   ]);
   const served = rows?.[0];
-  if (!served || served.epoch !== row.epoch)
+  if (!served || !Number.isSafeInteger(served.epoch) || served.epoch < transfer.epoch)
     throw new PublicationError("integrity", "Transfer fence was not applied.");
+  if (served.epoch > transfer.epoch)
+    // A newer change already passed the fence; its own flow confirms it.
+    return { ...base, fenced: true, frozen: null, supersededBy: served.epoch };
   await db.batch([
     stmt(
       `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = ?3, confirmed_state = ?4
             WHERE project_id = ?1 AND confirmed_epoch < ?2`,
-      [projectId, row.epoch, served.revision_id, served.state],
+      [projectId, transfer.epoch, served.revision_id, served.state],
     ),
   ]);
   return {
-    owner: newOwner,
-    siteId: row.site_id,
-    epoch: row.epoch,
+    ...base,
     fenced: true,
     // What the fence froze: the state served and the epoch it came from
     // (null when nothing had been served before the fence).
     frozen: { state: served.state, revisionId: served.revision_id, fromEpoch: served.fenced_from },
+    supersededBy: null,
   };
 }
 

@@ -91,6 +91,7 @@ function fixture(t) {
 const key = (s) => (s + "-operation-key-000000").slice(0, 24);
 const siteId = (n) => "site-" + String(n).padStart(12, "0");
 const S1 = siteId(1);
+const TK = key("transfer");
 const pub = (rev, k, expectedEpoch, owner = "alice", projectId = "p1") => ({
   owner,
   projectId,
@@ -471,16 +472,18 @@ test("a founder transfer supersedes pending publish and unpublish and fences the
   await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   const pendingUnpub = await requestChange(f.db, unpub("u", 1), f.ids);
   await assert.rejects(
-    transferOwnership(f.db, f.projection, { role: "member" }, "p1", "carol"),
+    transferOwnership(f.db, f.projection, { role: "member" }, "p1", "carol", TK),
     code("forbidden"),
   );
-  const moved = await transferOwnership(f.db, f.projection, founder, "p1", "carol");
+  const moved = await transferOwnership(f.db, f.projection, founder, "p1", "carol", TK);
   assert.deepEqual(moved, {
     owner: "carol",
+    transferKey: TK,
     siteId: S1,
     epoch: 3,
     fenced: true,
     frozen: { state: "live", revisionId: "r1", fromEpoch: 1 },
+    supersededBy: null,
   });
   // Alice's pending unpublish is superseded in the owner store ...
   assert.equal(
@@ -500,8 +503,21 @@ test("a founder transfer supersedes pending publish and unpublish and fences the
   await assert.rejects(runChange(f.db, f.projection, unpub("u", 1), f.ids), code("not_found"));
   const c = await runChange(f.db, f.projection, unpub("cu", 3, "carol"), f.ids);
   assert.deepEqual([c.epoch, c.removed], [4, true]);
-  // Replaying the transfer is idempotent and does not advance the epoch.
-  assert.equal((await transferOwnership(f.db, f.projection, founder, "p1", "carol")).epoch, 4);
+  // Replaying the transfer is idempotent: it keeps its own epoch, reports the
+  // newer change that followed it and does not advance anything.
+  const replay = await transferOwnership(f.db, f.projection, founder, "p1", "carol", TK);
+  assert.deepEqual([replay.epoch, replay.frozen, replay.supersededBy], [3, null, 4]);
+  assert.equal(f.ownerRow("p1").epoch, 4);
+  // A new key for the owner the project already has records nothing.
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, founder, "p1", "carol", key("again")),
+    code("already_owner"),
+  );
+  // The same key with other inputs is a conflict, not a second transfer.
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, founder, "p1", "dave", TK),
+    code("idempotency_conflict"),
+  );
 });
 
 test("a publish that wins the race before the fence is frozen and recorded as served", async (t) => {
@@ -510,7 +526,7 @@ test("a publish that wins the race before the fence is frozen and recorded as se
   const stale = await requestChange(f.db, pub("r2", "b", 1), f.ids);
   // The apply lands before the transfer's projection fence.
   assert.equal((await applyToProjection(f.projection, stale, DOC("two"))).outcome, "applied");
-  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol", TK);
   assert.equal(moved.epoch, 3);
   assert.deepEqual([f.publicRow(S1).epoch, f.publicRow(S1).revision_id], [3, "r2"]);
   // The owner store records what is actually served, not the stale op.
@@ -527,11 +543,11 @@ test("a crash between the transfer's owner commit and projection fence is reconc
   const pending = await requestChange(f.db, pub("r2", "b", 1), f.ids);
   f.projection.failAt(1);
   await assert.rejects(
-    transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol"),
+    transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol", TK),
     /injected/,
   );
   // Not acknowledged; replay completes the fence at the same epoch.
-  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol", TK);
   assert.equal(moved.epoch, 3);
   assert.equal(f.publicRow(S1).epoch, 3);
   assert.equal((await applyToProjection(f.projection, pending, DOC("two"))).outcome, "superseded");
@@ -542,13 +558,15 @@ test("a transfer of a reserved, never-served site leaves a durable non-serving f
   // First publish recorded (site reserved, epoch 1) but never applied.
   const pending = await requestChange(f.db, pub("r1", "a", 0), f.ids);
   assert.equal(f.publicRow(S1), null);
-  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol", TK);
   assert.deepEqual(moved, {
     owner: "carol",
+    transferKey: TK,
     siteId: S1,
     epoch: 2,
     fenced: true,
     frozen: { state: "revoked", revisionId: null, fromEpoch: null },
+    supersededBy: null,
   });
   // The fence row exists at the transfer's own epoch and serves nothing.
   assert.deepEqual(
@@ -571,11 +589,69 @@ test("a transfer of a reserved, never-served site leaves a durable non-serving f
 test("a fenced served row records the epoch it was served from", async (t) => {
   const f = fixture(t);
   await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
-  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol", TK);
   assert.deepEqual(moved.frozen, { state: "live", revisionId: "r1", fromEpoch: 1 });
   assert.deepEqual([f.publicRow(S1).epoch, f.publicRow(S1).fenced_from], [2, 1]);
   // A replay of the pre-fence publish is distinguishable: not current.
   f.transfer("p1", "alice");
   const replay = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   assert.deepEqual([replay.status, replay.live, replay.servingEpoch], ["applied", false, 2]);
+});
+
+test("a lost transfer acknowledgment followed by a newer change replays at the transfer's own epoch", async (t) => {
+  const f = fixture(t);
+  const founder = { role: "founder" };
+  await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  const stale = await requestChange(f.db, pub("r2", "b", 1), f.ids);
+  // The owner store commits the transfer at epoch 3; the projection fence is lost.
+  f.projection.failAt(1);
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, founder, "p1", "carol", TK),
+    /injected/,
+  );
+  assert.equal(f.publicRow(S1).epoch, 1);
+  // The new owner publishes and is served at epoch 4 before the transfer is replayed.
+  const c = await runChange(f.db, f.projection, pub("r2", "c", 3, "carol"), f.ids);
+  assert.deepEqual([c.epoch, c.live], [4, true]);
+  const before = { owner: f.ownerRow("p1"), site: f.publicRow(S1) };
+  // Replay fences at the recorded epoch 3, not the project's current epoch 4,
+  // and leaves the newer desired, served and confirmed records untouched.
+  const replay = await transferOwnership(f.db, f.projection, founder, "p1", "carol", TK);
+  assert.deepEqual(
+    [replay.epoch, replay.fenced, replay.frozen, replay.supersededBy],
+    [3, true, null, 4],
+  );
+  assert.deepEqual(f.ownerRow("p1"), before.owner);
+  assert.deepEqual(f.publicRow(S1), before.site);
+  assert.deepEqual(
+    [f.ownerRow("p1").epoch, f.ownerRow("p1").confirmed_epoch, f.ownerRow("p1").desired_revision],
+    [4, 4, "r2"],
+  );
+  // The old owner's pending publish still cannot land or confirm.
+  assert.equal((await applyToProjection(f.projection, stale, DOC("two"))).outcome, "superseded");
+  assert.equal(await confirm(f.db, stale, "superseded"), "superseded");
+  assert.equal(f.publicRow(S1).epoch, 4);
+  // The transfer record is immutable: one row, its own epoch.
+  assert.deepEqual(
+    f.conn
+      .prepare("SELECT from_owner, to_owner, epoch, state FROM ownership_transfers")
+      .all()
+      .map((r) => ({ ...r })),
+    [{ from_owner: "alice", to_owner: "carol", epoch: 3, state: "recorded" }],
+  );
+});
+
+test("a transfer of a never-published project records no site and needs no fence", async (t) => {
+  const f = fixture(t);
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p2", "carol", TK);
+  assert.deepEqual([moved.siteId, moved.epoch, moved.fenced], [null, null, true]);
+  assert.equal(f.ownerRow("p2"), null);
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, { role: "founder" }, "p9", "carol", key("missing")),
+    code("not_found"),
+  );
+  await assert.rejects(
+    transferOwnership(f.db, f.projection, { role: "founder" }, "p2", "dave", "short"),
+    code("invalid"),
+  );
 });
