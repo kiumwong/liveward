@@ -200,6 +200,30 @@ test("a verified guest draft claim and session rotation share one local D1 write
       assert.equal(await read("SELECT digest FROM sessions WHERE digest=?", "extra-lost"), null);
     },
   );
+  await t.test("a fresh account session recovers only its own outcome", async () => {
+    const h = await seed("renewed");
+    const other = await seed("unrelated");
+    assert.equal(await commitFixtureClaim(A, h, now), "claimed");
+    assert.equal(await commitFixtureClaim(B, other, now), "claimed");
+    await A.batch([
+      insert("UPDATE sessions SET revoked=1 WHERE digest=?", h.nextDigest),
+      insert(
+        "INSERT INTO sessions VALUES(?,'account',?,?,0)",
+        "fresh-renewed",
+        "account-renewed",
+        now + 60000,
+      ),
+    ]);
+    assert.equal(await lookupFixtureClaim(B, h.handoff, h.nextDigest, now), null);
+    assert.equal(await lookupFixtureClaim(B, h.handoff, h.previousDigest, now), null);
+    assert.equal(await lookupFixtureClaim(B, h.handoff, other.nextDigest, now), null);
+    assert.deepEqual(await lookupFixtureClaim(B, h.handoff, "fresh-renewed", now), {
+      project: "project-renewed",
+      draft: "draft-renewed",
+      version: 2,
+    });
+    assert.equal(await commitFixtureClaim(B, h, now), "refused");
+  });
   await t.test("a later owner change prevents outcome lookup by the old account", async () => {
     const h = await seed("moved");
     assert.equal(await commitFixtureClaim(A, h, now), "claimed");
