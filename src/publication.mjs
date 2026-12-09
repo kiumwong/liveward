@@ -70,7 +70,7 @@ export const SCHEMA_PROJECTION = `
 CREATE TABLE IF NOT EXISTS public_sites (
   site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('live','revoked','blocked')),
-  revision_id TEXT, html TEXT,
+  revision_id TEXT, html TEXT, fenced_from INTEGER,
   CHECK ((state = 'live' AND html IS NOT NULL) OR (state <> 'live' AND html IS NULL)));
 `;
 
@@ -217,7 +217,7 @@ export async function applyToProjection(projection, op, html) {
       `INSERT INTO public_sites (site_id, epoch, state, revision_id, html)
             VALUES (?1, ?2, ?3, ?4, ?5)
             ON CONFLICT (site_id) DO UPDATE SET epoch = excluded.epoch, state = excluded.state,
-              revision_id = excluded.revision_id, html = excluded.html
+              revision_id = excluded.revision_id, html = excluded.html, fenced_from = NULL
             WHERE excluded.epoch > public_sites.epoch AND public_sites.state <> 'blocked'`,
       [op.site_id, op.epoch, expectedState(op.kind), op.revision_id, content],
     ),
@@ -366,24 +366,40 @@ export async function transferOwnership(db, projection, actor, projectId, newOwn
   if (!row || row.owner !== newOwner) throw new PublicationError("not_found", "Project not found.");
   if (!row.site_id) return { owner: newOwner, siteId: null, epoch: 0, fenced: true };
   const [, rows] = await projection.batch([
-    stmt(`UPDATE public_sites SET epoch = ?2 WHERE site_id = ?1 AND epoch < ?2`, [
+    // A durable fence row at the transfer's epoch in every case. An existing
+    // row keeps what it serves and records the epoch it was served from
+    // (fenced_from), so pre-fence results stay distinguishable. A reserved
+    // site with no row yet gets a non-serving tombstone at the fence epoch.
+    stmt(
+      `INSERT INTO public_sites (site_id, epoch, state, revision_id, html, fenced_from)
+            VALUES (?1, ?2, 'revoked', NULL, NULL, NULL)
+            ON CONFLICT (site_id) DO UPDATE SET fenced_from = public_sites.epoch, epoch = excluded.epoch
+            WHERE public_sites.epoch < excluded.epoch`,
+      [row.site_id, row.epoch],
+    ),
+    stmt("SELECT epoch, state, revision_id, fenced_from FROM public_sites WHERE site_id = ?1", [
       row.site_id,
-      row.epoch,
     ]),
-    stmt("SELECT epoch, state, revision_id FROM public_sites WHERE site_id = ?1", [row.site_id]),
   ]);
   const served = rows?.[0];
-  if (served && served.epoch !== row.epoch)
-    throw new PublicationError("integrity", "Projection is ahead of the owner store.");
-  if (served)
-    await db.batch([
-      stmt(
-        `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = ?3, confirmed_state = ?4
-              WHERE project_id = ?1 AND confirmed_epoch < ?2`,
-        [projectId, row.epoch, served.revision_id, served.state],
-      ),
-    ]);
-  return { owner: newOwner, siteId: row.site_id, epoch: row.epoch, fenced: true };
+  if (!served || served.epoch !== row.epoch)
+    throw new PublicationError("integrity", "Transfer fence was not applied.");
+  await db.batch([
+    stmt(
+      `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = ?3, confirmed_state = ?4
+            WHERE project_id = ?1 AND confirmed_epoch < ?2`,
+      [projectId, row.epoch, served.revision_id, served.state],
+    ),
+  ]);
+  return {
+    owner: newOwner,
+    siteId: row.site_id,
+    epoch: row.epoch,
+    fenced: true,
+    // What the fence froze: the state served and the epoch it came from
+    // (null when nothing had been served before the fence).
+    frozen: { state: served.state, revisionId: served.revision_id, fromEpoch: served.fenced_from },
+  };
 }
 
 // Founder-only permanent takedown. Advances the epoch, blocks every later
@@ -417,7 +433,7 @@ export async function takedown(db, projection, actor, projectId, newId = randomS
       `INSERT INTO public_sites (site_id, epoch, state, revision_id, html)
             VALUES (?1, ?2, 'blocked', NULL, NULL)
             ON CONFLICT (site_id) DO UPDATE SET epoch = excluded.epoch, state = 'blocked',
-              revision_id = NULL, html = NULL
+              revision_id = NULL, html = NULL, fenced_from = NULL
             WHERE excluded.epoch > public_sites.epoch`,
       [pub.site_id, pub.epoch],
     ),

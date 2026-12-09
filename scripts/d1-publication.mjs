@@ -96,7 +96,14 @@ try {
   const columns = (await publicD1.prepare("PRAGMA table_info(public_sites)").all()).results.map(
     (c) => c.name,
   );
-  assert.deepEqual(columns.sort(), ["epoch", "html", "revision_id", "site_id", "state"]);
+  assert.deepEqual(columns.sort(), [
+    "epoch",
+    "fenced_from",
+    "html",
+    "revision_id",
+    "site_id",
+    "state",
+  ]);
 
   const first = await runChange(db, projection, pub("r1", "a", 0), ids);
   assert.deepEqual([first.siteId, first.epoch, first.live], [S1, 1, true]);

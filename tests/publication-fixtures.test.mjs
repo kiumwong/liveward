@@ -475,7 +475,13 @@ test("a founder transfer supersedes pending publish and unpublish and fences the
     code("forbidden"),
   );
   const moved = await transferOwnership(f.db, f.projection, founder, "p1", "carol");
-  assert.deepEqual(moved, { owner: "carol", siteId: S1, epoch: 3, fenced: true });
+  assert.deepEqual(moved, {
+    owner: "carol",
+    siteId: S1,
+    epoch: 3,
+    fenced: true,
+    frozen: { state: "live", revisionId: "r1", fromEpoch: 1 },
+  });
   // Alice's pending unpublish is superseded in the owner store ...
   assert.equal(
     f.conn.prepare("SELECT status FROM publication_ops WHERE op_key = ?").get(key("u")).status,
@@ -529,4 +535,47 @@ test("a crash between the transfer's owner commit and projection fence is reconc
   assert.equal(moved.epoch, 3);
   assert.equal(f.publicRow(S1).epoch, 3);
   assert.equal((await applyToProjection(f.projection, pending, DOC("two"))).outcome, "superseded");
+});
+
+test("a transfer of a reserved, never-served site leaves a durable non-serving fence", async (t) => {
+  const f = fixture(t);
+  // First publish recorded (site reserved, epoch 1) but never applied.
+  const pending = await requestChange(f.db, pub("r1", "a", 0), f.ids);
+  assert.equal(f.publicRow(S1), null);
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  assert.deepEqual(moved, {
+    owner: "carol",
+    siteId: S1,
+    epoch: 2,
+    fenced: true,
+    frozen: { state: "revoked", revisionId: null, fromEpoch: null },
+  });
+  // The fence row exists at the transfer's own epoch and serves nothing.
+  assert.deepEqual(
+    [f.publicRow(S1).epoch, f.publicRow(S1).state, f.publicRow(S1).html],
+    [2, "revoked", null],
+  );
+  // The old owner's pending first publish can no longer land.
+  assert.equal((await applyToProjection(f.projection, pending, DOC("one"))).outcome, "superseded");
+  assert.equal((await servePublic(f.projection, S1, CSP)).status, 410);
+  assert.deepEqual(
+    [f.ownerRow("p1").confirmed_epoch, f.ownerRow("p1").confirmed_state],
+    [2, "revoked"],
+  );
+  // The new owner publishes from the fence epoch; the fence marker clears.
+  const c = await runChange(f.db, f.projection, pub("r2", "c", 2, "carol"), f.ids);
+  assert.deepEqual([c.epoch, c.live], [3, true]);
+  assert.equal(f.publicRow(S1).fenced_from, null);
+});
+
+test("a fenced served row records the epoch it was served from", async (t) => {
+  const f = fixture(t);
+  await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  const moved = await transferOwnership(f.db, f.projection, { role: "founder" }, "p1", "carol");
+  assert.deepEqual(moved.frozen, { state: "live", revisionId: "r1", fromEpoch: 1 });
+  assert.deepEqual([f.publicRow(S1).epoch, f.publicRow(S1).fenced_from], [2, 1]);
+  // A replay of the pre-fence publish is distinguishable: not current.
+  f.transfer("p1", "alice");
+  const replay = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
+  assert.deepEqual([replay.status, replay.live, replay.servingEpoch], ["applied", false, 2]);
 });

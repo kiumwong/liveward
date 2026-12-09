@@ -63,7 +63,9 @@ try {
       .map((s) => d1.prepare(s)),
   );
   await d1
-    .prepare("INSERT INTO public_sites VALUES (?1, 1, 'live', 'r1', ?2)")
+    .prepare(
+      "INSERT INTO public_sites (site_id, epoch, state, revision_id, html) VALUES (?1, 1, 'live', 'r1', ?2)",
+    )
     .bind(SITE, hostile)
     .run();
 
