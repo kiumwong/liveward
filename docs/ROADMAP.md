@@ -8,6 +8,14 @@
 6. Commercial readiness: provider terms, pricing validation, privacy, payments and security review.
 7. Full-stack and mobile expansion only after evidence of demand.
 
+## Status (Dec 8, 2026)
+
+Released to production: V0.2 through V0.5 (see GitHub Releases). Merged to `main` since V0.5.0: Gemma 4 default with a narrowed four-model allowlist and neuron-reserving dispatch quota (#35, #37), read-only release smoke checks for model and version (#39), GLM completion cap fix (#44), bounded partial evidence for oversized inspiration pages (#55), Node 22.13+ toolchain (#81), main-branch safeguards (#93) and the daily attempt cap raised from 10 to 25 (#89).
+
+## V0.6 customer pilot (in progress)
+
+Not released. Open pull requests under review: guest generation and signup-at-publish architecture ([#74](https://github.com/kiumwong/liveward/pull/74)), isolated public hosting design ([#88](https://github.com/kiumwong/liveward/pull/88)), free fallback provider after the Cloudflare daily ceiling ([#90](https://github.com/kiumwong/liveward/pull/90)) and offline publication core with projection fixtures ([#91](https://github.com/kiumwong/liveward/pull/91)). Related V0.6 proposals remain open separately (#66, #75, #77, #78, #79). Customer onboarding still requires the separate public origin, tenant isolation and security/legal review above.
+
 ## V0.2 quality sprint
 
 See [V0.2 scope, safeguards and benchmark](V0.2.md). Embedded artwork/raster images, shared preview/publish policy, model allowlist and prompt-guided design standards. No external image network, new storage, paid services or schema migration.

@@ -81,7 +81,7 @@ reasoning enabled. Gemma, GPT-OSS and Qwen are unchanged (max_tokens at
 their caps, no new fields). The neuron bound is registry-derived: GLM 652
 neurons per attempt at 10,000 input tokens (10,000 × 5,500 + 16,384 ×
 36,400, rounded up), so 10 attempts cost at most 6,520 of the 10,000/day
-free allowance — $0, no budget change, and the reservation is made before
+free allowance (written when the cap was 10 attempts; at 25 attempts the 10,000 reserved-neuron ceiling, not the attempt count, is the binding limit) — $0, no budget change, and the reservation is made before
 dispatch as before. GPT-OSS is not raised: at 16,384 its worst-case bound
 would be 1,436 neurons per attempt, 14,360 for 10 attempts, above the daily
 allowance. The "Keep reasoning brief" prompt line is left in place (it
