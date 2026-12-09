@@ -78,6 +78,7 @@ function setBusy(v) {
     "artwork",
     "insertArtwork",
     "model",
+    "allowFallback",
     "referenceUrl",
     "referenceConsent",
     "addReference",
@@ -223,6 +224,10 @@ async function generate(refine) {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
+  // Consent covers this one submission only: read it, then clear it at once,
+  // so a later generate or refine never reuses it (LW100-CONSENT-01).
+  const allowExternalFallback = fallbackOffered() && $("allowFallback").checked;
+  resetFallbackConsent();
   setBusy(true);
   showMetrics(null);
   startActivity(refine ? "Refining website" : "Generating website");
@@ -235,7 +240,7 @@ async function generate(refine) {
         model: $("model").value,
         references,
         // Explicit per-request consent; the server also requires the Default model.
-        ...($("allowFallback").checked ? { allowExternalFallback: true } : {}),
+        ...(allowExternalFallback ? { allowExternalFallback: true } : {}),
         ...(refine ? { html } : {}),
       },
       activity,
@@ -244,9 +249,11 @@ async function generate(refine) {
     render(data.quality);
     showMetrics(data);
     status(
-      "Website generated with " +
-        data.model +
-        "." +
+      (data.provider
+        ? "Today's Cloudflare allowance was used up, so your opted-in fallback generated this with " +
+          data.model +
+          " on Cerebras."
+        : "Website generated with " + data.model + ".") +
         referenceShortfall() +
         " Review before publishing.",
     );
@@ -365,9 +372,25 @@ fetch("/api/model-default")
   .catch(() => {
     $("model").options[0].textContent = "Default · Unavailable";
   });
+// Fallback consent (PR #100). Offered only when the server reports an active
+// fallback (a boolean, never configuration) and the Default model is chosen.
+let fallbackAvailable = false;
+function fallbackOffered() {
+  return fallbackAvailable && $("model").value === "auto";
+}
+function resetFallbackConsent() {
+  $("allowFallback").checked = false;
+  $("fallbackConsent").hidden = !fallbackOffered();
+}
+$("model").addEventListener("change", resetFallbackConsent);
+$("prompt").addEventListener("input", resetFallbackConsent);
+$("code").addEventListener("input", resetFallbackConsent);
+resetFallbackConsent();
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
+    fallbackAvailable = r.fallbackAvailable === true;
+    resetFallbackConsent();
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
@@ -460,6 +483,7 @@ function updateCreationReady() {
 $("prompt").addEventListener("input", updateCreationReady);
 $("artwork").addEventListener("change", updateCreationReady);
 function renderReferences() {
+  resetFallbackConsent();
   const list = $("referenceList");
   list.replaceChildren();
   for (const [index, e] of references.entries()) {

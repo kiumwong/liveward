@@ -223,6 +223,9 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       status: "ok",
       version: "0.5.1",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
+      // Boolean only, so the Studio can offer per-request consent (PR #100).
+      // Never exposes which provider, key or eligibility record is configured.
+      fallbackAvailable: enabledFallbacks(env, Date.now()).length > 0,
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);

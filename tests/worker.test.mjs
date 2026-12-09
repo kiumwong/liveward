@@ -638,3 +638,18 @@ test("auto and omitted model dispatch the configured Gemma", async () => {
     assert.equal((await r.json()).model, id);
   }
 });
+test("health exposes only a fallback boolean, false unless a fallback is enabled", async () => {
+  const key = "k".repeat(32);
+  const r = await worker.fetch(new Request("https://liveward.example/api/health"), {
+    DB: {},
+    AI: {},
+    PILOT_TOKEN: secret,
+    CEREBRAS_API_KEY: key,
+    FALLBACK_PROVIDERS: "cerebras@2026-12-08",
+  });
+  const data = await r.json();
+  // The kill switch is not "off", so nothing is enabled.
+  assert.equal(data.fallbackAvailable, false);
+  const text = JSON.stringify(data);
+  assert.ok(!text.includes(key) && !text.includes("cerebras"));
+});
