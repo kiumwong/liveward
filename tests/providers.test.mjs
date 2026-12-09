@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/generation.mjs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
 import {
@@ -12,7 +13,8 @@ import {
   validProviderResponse,
   holdProvider,
   holdKey,
-  dispatchAllowed,
+  claimDispatch,
+  intentKey,
   TERMS_MAX_AGE_DAYS,
   MAX_RESPONSE_BYTES,
 } from "../src/providers.mjs";
@@ -48,6 +50,7 @@ function sqliteDb() {
 
 // Fixed clock: the terms freshness check makes real time matter.
 const NOW = Date.parse("2026-12-08T12:00:30Z");
+const BIG = 1000;
 const DAY = "2026-12-08";
 const ACTIVE = "cerebras@2026-12-08";
 const ATTESTED = {
@@ -113,19 +116,20 @@ test("only founder-activated providers with a key, fresh terms and acceptable te
 
 test("fallback ledger enforces daily budgets and fails closed", async () => {
   const { sqlite, db } = sqliteDb();
-  const r1 = await reserveFallback(db, cerebras, NOW, 20000);
-  assert.deepEqual(r1, { provider: "cerebras", requests: 1, tokens: 20000 });
+  const r1 = await reserveFallback(db, cerebras, NOW, 20000, BIG);
+  assert.deepEqual(r1, { provider: "cerebras", requests: 1, tokens: 20000, attempts: 1, day: DAY });
   assert.equal(await reserveFallback(db, cerebras, NOW, cerebras.dailyTokenBudget), null);
   // Spread requests over minutes so only the daily request budget binds.
   const results = [];
   for (let i = 1; i <= cerebras.dailyRequestBudget; i++)
-    results.push(await reserveFallback(db, cerebras, NOW + i * 120000, 1000));
+    results.push(await reserveFallback(db, cerebras, NOW + i * 120000, 1000, BIG));
   assert.equal(results.filter(Boolean).length, cerebras.dailyRequestBudget - 1);
   const count = (k) =>
     sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
   assert.equal(count("!fallback:cerebras:requests:" + DAY), cerebras.dailyRequestBudget);
-  // Keys sort before calendar dates and never collide with the Cloudflare rows.
-  assert.equal(count(DAY), undefined);
+  // Every admitted fallback also took one shared app attempt; no neuron charge.
+  assert.equal(count(DAY), cerebras.dailyRequestBudget);
+  assert.equal(count("!neurons:" + DAY), 0);
   await assert.rejects(reserveFallback(db, cerebras, 0, 10));
   await assert.rejects(reserveFallback(db, cerebras, NOW, 0));
   sqlite.close();
@@ -316,7 +320,9 @@ function studioCall(body, env) {
   );
 }
 
-function setup(t, { attempts = 25, neurons = 9000 } = {}) {
+// Default: Cloudflare neurons exhausted with app attempts left, the only
+// state in which a fallback may run (the shared attempt cap still binds).
+function setup(t, { attempts = 10, neurons = DAILY_NEURON_LIMIT } = {}) {
   const { sqlite, db } = sqliteDb();
   t.after(() => sqlite.close());
   t.mock.method(Date, "now", () => NOW);
@@ -613,26 +619,92 @@ test("a hold that cannot be confirmed fails closed", async () => {
   await assert.rejects(holdProvider(broken, cerebras), /hold was not recorded/);
 });
 
-test("dispatch is fenced by a hold, the UTC day and the minute window", async () => {
+test("dispatch needs a single-use intent in the reservation's own UTC minute", async () => {
   const { sqlite, db } = sqliteDb();
-  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 1000), true);
-  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 60000), true, "next minute");
-  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 121000), false, "stale minute");
-  const late = Date.parse("2026-12-08T23:59:59Z");
-  assert.equal(await dispatchAllowed(db, cerebras, late, late + 2000), false, "crossed UTC day");
-  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW - 1), false, "clock went back");
+  const reserve = async (at) => {
+    const r = await reserveFallback(db, cerebras, at, 100);
+    assert.ok(r);
+    return r;
+  };
+  // Three adjacent minute boundaries: a send in the reservation's minute is
+  // claimed once; a delayed send in the next minute is refused (LW90-REVIEW-05).
+  for (const m of [0, 1, 2]) {
+    const start = Math.floor(NOW / 60000) * 60000 + m * 60000;
+    const early = await reserve(start + 1000);
+    assert.equal(await claimDispatch(db, cerebras, early, start + 1000, start + 59999), true);
+    assert.equal(
+      await claimDispatch(db, cerebras, early, start + 1000, start + 59999),
+      false,
+      "replay",
+    );
+    const late = await reserve(start + 59000);
+    assert.equal(
+      await claimDispatch(db, cerebras, late, start + 59000, start + 60000),
+      false,
+      "delayed into the next minute " + m,
+    );
+  }
+  const r = await reserve(NOW + 600000);
+  assert.equal(
+    await claimDispatch(db, cerebras, r, NOW + 600000, NOW + 599999),
+    false,
+    "clock went back",
+  );
+  assert.equal(
+    await claimDispatch(db, cerebras, { ...r, day: "2026-12-07" }, NOW + 600000, NOW + 600001),
+    false,
+    "reservation day mismatch",
+  );
+  // No intent is created once the provider is held; the charge stays.
   await holdProvider(db, cerebras);
-  assert.equal(await dispatchAllowed(db, cerebras, NOW, NOW + 1000), false, "held");
+  const held = { ...r, requests: r.requests + 100 };
+  assert.equal(await claimDispatch(db, cerebras, held, NOW + 600000, NOW + 600001), false, "held");
+  assert.equal(
+    sqlite
+      .prepare("SELECT COUNT(*) AS n FROM generation_quota WHERE day = ?")
+      .get(intentKey(cerebras, held)).n,
+    0,
+  );
   const failing = {
     prepare: () => ({
       bind: () => ({
-        first: async () => {
+        all: async () => {
           throw Error("D1");
         },
       }),
     }),
   };
-  assert.equal(await dispatchAllowed(failing, cerebras, NOW, NOW + 1000), false, "unknown read");
+  assert.equal(
+    await claimDispatch(failing, cerebras, r, NOW + 600000, NOW + 600001),
+    false,
+    "unknown",
+  );
+  sqlite.close();
+});
+
+test("a fallback reservation is charged against the shared app attempt cap", async () => {
+  const { sqlite, db } = sqliteDb();
+  const day = new Date(NOW).toISOString().slice(0, 10);
+  const put = (k, v) =>
+    sqlite.prepare("INSERT OR REPLACE INTO generation_quota(day,count) VALUES (?,?)").run(k, v);
+  const read = (k) =>
+    sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
+  // Primary neurons exhausted with one app attempt left: one fallback fits.
+  put(day, DAILY_ATTEMPT_LIMIT - 1);
+  put("!neurons:" + day, DAILY_NEURON_LIMIT);
+  const r = await reserveFallback(db, cerebras, NOW, 100);
+  assert.equal(r.attempts, DAILY_ATTEMPT_LIMIT);
+  assert.equal(read(day), DAILY_ATTEMPT_LIMIT);
+  assert.equal(read("!neurons:" + day), DAILY_NEURON_LIMIT, "no neuron charge");
+  // The app cap is now reached: fallback cannot extend it, and nothing is charged.
+  const before = sqlite.prepare("SELECT * FROM generation_quota ORDER BY day").all();
+  assert.equal(await reserveFallback(db, cerebras, NOW + 1000, 100), null);
+  assert.deepEqual(sqlite.prepare("SELECT * FROM generation_quota ORDER BY day").all(), before);
+  // An attempt row without its neuron row is an old-format day: fail closed.
+  const next = "2026-12-10";
+  put(next, 3);
+  assert.equal(await reserveFallback(db, cerebras, Date.parse(next + "T10:00:00Z"), 100), null);
+  assert.equal(read(next), 3);
   sqlite.close();
 });
 
@@ -675,4 +747,44 @@ test("a reserved request does not dispatch across a hold set after reservation",
       .get("!fallback:cerebras:requests:" + DAY).count,
     1,
   );
+});
+
+test("a fallback never extends the shared app attempt cap", async (t) => {
+  const { sqlite, env, seen } = setup(t, { attempts: DAILY_ATTEMPT_LIMIT - 1 });
+  const read = (k) =>
+    sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
+  const first = await studioCall(optIn, env);
+  assert.equal(first.status, 200);
+  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
+  assert.equal(read("!neurons:" + DAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
+  const second = await studioCall(optIn, env);
+  assert.equal(second.status, 429);
+  assert.equal(seen.length, 1, "no second provider call");
+  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT);
+  assert.equal(read("!fallback:cerebras:requests:" + DAY), 1);
+});
+
+test("an oversized or unparseable provider body holds the provider", async () => {
+  const env = { CEREBRAS_API_KEY: key };
+  let holds = 0;
+  const runner = (res) =>
+    fallbackRunner(
+      cerebras,
+      env,
+      BOUND,
+      async () => res,
+      async () => holds++,
+    );
+  const contract = (e) => e.code === "provider_contract";
+  for (const body of ["not json", "x".repeat(MAX_RESPONSE_BYTES + 1)])
+    await assert.rejects(
+      runner(new Response(body, { status: 200 })).run("gpt-oss-120b", { messages: [] }),
+      contract,
+    );
+  assert.equal(holds, 2);
+  // A provider error status is not a usage unknown: no hold (the charge stays).
+  await assert.rejects(
+    runner(new Response("busy", { status: 503 })).run("gpt-oss-120b", { messages: [] }),
+  );
+  assert.equal(holds, 2);
 });

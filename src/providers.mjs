@@ -22,7 +22,7 @@
 // One account per provider. No key rotation, no paid tier, no automatic
 // retry after dispatch. Every provider output goes through the same
 // extraction, repair and validation as Cloudflare output.
-import { GenerationError } from "./generation.mjs";
+import { DAILY_ATTEMPT_LIMIT, GenerationError } from "./generation.mjs";
 
 export const FALLBACK_PROVIDERS = Object.freeze({
   cerebras: Object.freeze({
@@ -135,9 +135,18 @@ export function enabledFallbacks(env, now = Date.now()) {
 // budget and the per-minute limits. Keys start with "!" so they sort before
 // calendar dates and stay out of date-range metrics. Reservations are never
 // refunded (unknown usage is charged at the worst case).
-export async function reserveFallback(db, provider, now, tokens) {
+// attemptLimit is the shared app-wide daily attempt cap (DAILY_ATTEMPT_LIMIT);
+// it is a parameter only so ledger tests can isolate the provider budgets.
+export async function reserveFallback(
+  db,
+  provider,
+  now,
+  tokens,
+  attemptLimit = DAILY_ATTEMPT_LIMIT,
+) {
   if (!Number.isSafeInteger(now) || now <= 0 || !Number.isSafeInteger(tokens) || tokens <= 0)
     throw Error("Invalid reservation");
+  if (!Number.isSafeInteger(attemptLimit) || attemptLimit < 1) throw Error("Invalid reservation");
   if (tokens > provider.dailyTokenBudget || tokens > provider.tokensPerMinute) return null;
   const day = new Date(now).toISOString().slice(0, 10);
   const minute = Math.floor(now / 60000);
@@ -152,7 +161,7 @@ export async function reserveFallback(db, provider, now, tokens) {
   ];
   const result = await db
     .prepare(
-      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), r AS MATERIALIZED (SELECT (SELECT count FROM generation_quota WHERE day=?1) AS dreq, (SELECT count FROM generation_quota WHERE day=?2) AS dtok, (SELECT count FROM generation_quota WHERE day=?3) AS creq, (SELECT count FROM generation_quota WHERE day=?4) AS ctok, (SELECT count FROM generation_quota WHERE day=?5) AS preq, (SELECT count FROM generation_quota WHERE day=?6) AS ptok), previous AS MATERIALIZED (SELECT COALESCE(dreq,0) AS requests, COALESCE(dtok,0) AS tokens, COALESCE(creq,0)+COALESCE(preq,0) AS rpm, COALESCE(ctok,0)+COALESCE(ptok,0) AS tpm, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) + ((dreq IS NULL)<>(dtok IS NULL)) + ((creq IS NULL)<>(ctok IS NULL)) + ((preq IS NULL)<>(ptok IS NULL)) + COALESCE(dtok<dreq,0) + COALESCE(ctok<creq,0) + COALESCE(ptok<preq,0) + (SELECT COUNT(*) FROM generation_quota WHERE day=?12) AS bad FROM r), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), r AS MATERIALIZED (SELECT (SELECT count FROM generation_quota WHERE day=?1) AS dreq, (SELECT count FROM generation_quota WHERE day=?2) AS dtok, (SELECT count FROM generation_quota WHERE day=?3) AS creq, (SELECT count FROM generation_quota WHERE day=?4) AS ctok, (SELECT count FROM generation_quota WHERE day=?5) AS preq, (SELECT count FROM generation_quota WHERE day=?6) AS ptok, (SELECT count FROM generation_quota WHERE day=?13) AS app, (SELECT count FROM generation_quota WHERE day=?15) AS neu), previous AS MATERIALIZED (SELECT COALESCE(dreq,0) AS requests, COALESCE(dtok,0) AS tokens, COALESCE(creq,0)+COALESCE(preq,0) AS rpm, COALESCE(ctok,0)+COALESCE(ptok,0) AS tpm, COALESCE(app,0) AS attempts, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) + ((dreq IS NULL)<>(dtok IS NULL)) + ((creq IS NULL)<>(ctok IS NULL)) + ((preq IS NULL)<>(ptok IS NULL)) + COALESCE(dtok<dreq,0) + COALESCE(ctok<creq,0) + COALESCE(ptok<preq,0) + (SELECT COUNT(*) FROM generation_quota WHERE day=?12) + (app IS NOT NULL AND typeof(app)<>'integer') + (neu IS NOT NULL AND typeof(neu)<>'integer') + (COALESCE(app,0)<>0 AND neu IS NULL) AS bad FROM r), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7),(?13,1),(?15,0)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 AND attempts BETWEEN 0 AND ?14 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
     .bind(
       ...keys,
@@ -162,22 +171,28 @@ export async function reserveFallback(db, provider, now, tokens) {
       provider.requestsPerMinute - 1,
       provider.tokensPerMinute,
       holdKey(provider),
+      day,
+      attemptLimit - 1,
+      "!neurons:" + day,
     )
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
   if (result.results.length === 0) return null;
   const row = (k) => result.results.find((r) => r.day === k)?.count;
   const [req, tok, rpm, tpm] = keys.slice(0, 4).map(row);
+  const attempts = row(day);
   const within = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
   if (
-    result.results.length !== 4 ||
+    result.results.length !== 6 ||
+    !within(attempts, 1, attemptLimit) ||
+    !within(row("!neurons:" + day), 0, Number.MAX_SAFE_INTEGER) ||
     !within(req, 1, provider.dailyRequestBudget) ||
     !within(tok, tokens, provider.dailyTokenBudget) ||
     !within(rpm, 1, provider.requestsPerMinute) ||
     !within(tpm, tokens, provider.tokensPerMinute)
   )
     throw Error("Invalid fallback reservation");
-  return { provider: provider.key, requests: req, tokens: tok };
+  return { provider: provider.key, requests: req, tokens: tok, attempts, day };
 }
 
 // A provider response outside its reservation puts the provider on hold:
@@ -196,19 +211,34 @@ export async function holdProvider(db, provider) {
     throw Error("Fallback hold was not recorded");
 }
 
-// Dispatch fence: the provider is not held, and the reservation is still in
-// the same UTC day and within its minute window. Unknown reads fail closed.
-export async function dispatchAllowed(db, provider, reservedAt, now = Date.now()) {
-  if (!Number.isSafeInteger(reservedAt) || now < reservedAt) return false;
-  if (new Date(now).toISOString().slice(0, 10) !== new Date(reservedAt).toISOString().slice(0, 10))
+// Dispatch intent (LW90-REVIEW-05). One durable, single-use claim per
+// reservation, keyed by the reservation's daily request ordinal, written
+// only if the provider is not held, in the same statement. So no intent is
+// created after a hold, and a replayed or duplicated dispatch of the same
+// reservation is refused. The reservation must also be dispatched in the
+// same UTC minute it was charged to, so actual sends stay inside the
+// per-minute buckets. Unknown outcomes fail closed; the charge always stays.
+export const intentKey = (provider, reservation) =>
+  "!fallback:" + provider.key + ":intent:" + reservation.day + ":" + reservation.requests;
+export async function claimDispatch(db, provider, reservation, reservedAt, now = Date.now()) {
+  if (
+    !Number.isSafeInteger(reservedAt) ||
+    !Number.isSafeInteger(now) ||
+    now < reservedAt ||
+    Math.floor(now / 60000) !== Math.floor(reservedAt / 60000) ||
+    reservation?.day !== new Date(reservedAt).toISOString().slice(0, 10) ||
+    !Number.isSafeInteger(reservation?.requests) ||
+    reservation.requests < 1
+  )
     return false;
-  if (Math.floor(now / 60000) - Math.floor(reservedAt / 60000) > 1) return false;
   try {
-    const row = await db
-      .prepare("SELECT COUNT(*) AS held FROM generation_quota WHERE day=?1")
-      .bind(holdKey(provider))
-      .first();
-    return row?.held === 0;
+    const result = await db
+      .prepare(
+        "INSERT INTO generation_quota(day,count) SELECT ?1,1 WHERE NOT EXISTS (SELECT 1 FROM generation_quota WHERE day=?2) ON CONFLICT(day) DO NOTHING RETURNING count",
+      )
+      .bind(intentKey(provider, reservation), holdKey(provider))
+      .all();
+    return result?.success === true && result.results?.length === 1;
   } catch {
     return false;
   }
@@ -272,8 +302,17 @@ export function fallbackRunner(
         err.status = res.status;
         throw err;
       }
-      const data = await readBounded(res, MAX_RESPONSE_BYTES);
       try {
+        // A 200 body that is oversized or unparseable has unknown usage, so
+        // it is treated like an over-reservation: hold the provider for
+        // founder reconciliation. The worst-case charge stays either way.
+        let data;
+        try {
+          data = await readBounded(res, MAX_RESPONSE_BYTES);
+        } catch (e) {
+          e.overReservation = true;
+          throw e;
+        }
         return validProviderResponse(data, provider, bound);
       } catch (e) {
         if (e.overReservation) await onOverReservation();

@@ -9,10 +9,11 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import {
   FALLBACK_PROVIDERS,
-  dispatchAllowed,
+  claimDispatch,
   holdProvider,
   reserveFallback,
 } from "../src/providers.mjs";
+import { DAILY_ATTEMPT_LIMIT } from "../src/generation.mjs";
 
 const cerebras = FALLBACK_PROVIDERS.cerebras;
 const persist = mkdtempSync(join(tmpdir(), "liveward-fallback-d1-"));
@@ -92,19 +93,52 @@ try {
   assert.equal(await count("!fallback:cerebras:requests:2026-12-10"), 0);
   assert.ok(await attempt(dbB, Date.parse("2026-12-10T00:01:10Z"), 1000));
   assert.equal(await count("!fallback:cerebras:requests:2026-12-10"), 1);
-  // 3. A hold written by one runtime stops reservation and dispatch in the other.
+  // 3. One reservation's dispatch intent is claimed exactly once across
+  //    runtimes, and a hold written by one runtime stops new intents and
+  //    reservations in the other.
   const t3 = Date.parse("2026-12-10T09:00:00Z");
-  assert.equal(await dispatchAllowed(dbB, cerebras, t3, t3 + 1000), true);
+  const r3 = await attempt(dbA, t3, 1000);
+  assert.ok(r3);
+  const claims = await Promise.all([
+    claimDispatch(dbA, cerebras, r3, t3, t3 + 1000),
+    claimDispatch(dbB, cerebras, r3, t3, t3 + 1000),
+  ]);
+  // A local SQLITE_BUSY between runtimes reads as "not claimed" (fail closed),
+  // so a sequential retry may still win once; never more than one in total.
+  claims.push(await claimDispatch(dbA, cerebras, r3, t3, t3 + 1500));
+  assert.equal(claims.filter(Boolean).length, 1, "one intent per reservation: " + claims);
+  const r4 = await attempt(dbB, t3 + 2000, 1000);
+  assert.ok(r4);
   await holdProvider(dbA, cerebras);
   assert.equal(await count("!fallback:cerebras:hold"), 1);
-  assert.equal(await attempt(dbB, t3, 1000), null);
-  assert.equal(await dispatchAllowed(dbB, cerebras, t3, t3 + 1000), false);
+  assert.equal(await attempt(dbB, t3 + 3000, 1000), null);
+  assert.equal(await claimDispatch(dbB, cerebras, r4, t3 + 2000, t3 + 4000), false);
+  // 4. The shared app attempt cap binds fallbacks from both runtimes.
+  const day5 = "2026-12-11";
+  await dbA.batch([
+    dbA.prepare("INSERT INTO generation_quota VALUES (?1, ?2)").bind(day5, DAILY_ATTEMPT_LIMIT - 2),
+    dbA.prepare("INSERT INTO generation_quota VALUES (?1, ?2)").bind("!neurons:" + day5, 9999),
+  ]);
+  await dbA
+    .prepare("DELETE FROM generation_quota WHERE day=?1")
+    .bind("!fallback:cerebras:hold")
+    .run();
+  const t5 = Date.parse(day5 + "T08:00:00Z");
+  const capped = await Promise.all(
+    Array.from({ length: 6 }, (_, i) => attempt(i % 2 ? dbB : dbA, t5 + i * 100, 1000)),
+  );
+  let admitted = capped.filter(Boolean).length;
+  // Top up sequentially (BUSY losers commit nothing) until the cap refuses.
+  for (let i = 1; i <= 3; i++) if (await attempt(dbA, t5 + i * 120000, 1000)) admitted++;
+  assert.equal(await count(day5), DAILY_ATTEMPT_LIMIT, "app cap reached exactly");
+  assert.equal(admitted, 2);
+  assert.equal(await count("!fallback:cerebras:requests:" + day5), 2);
   console.log(
     "PASS: local D1 fallback ledger — two-runtime race (" +
       won +
       " of 12 admitted, " +
       busy +
-      " SQLITE_BUSY refusals), exact ledger totals, rolling minute across UTC midnight, cross-runtime hold",
+      " SQLITE_BUSY refusals), exact ledger totals, rolling minute across UTC midnight, single-use dispatch intent and hold across runtimes, shared app attempt cap",
   );
 } finally {
   await a.dispose();
