@@ -208,7 +208,10 @@ try {
     assert.match(s.notice, /Cerebras/);
     const notice = s.notice.replace(/\s+/g, " ");
     assert.match(notice, /current draft when refining/);
-    assert.match(notice, /25 daily attempts or its daily compute are used up/);
+    assert.match(
+      notice,
+      /daily compute is used up and the shared daily limit of 25 still has room/,
+    );
     assert.match(s.label, /this request only/);
     assert.ok(s.width > 0 && s.left >= 0 && s.right <= width + 1, "checkbox fits the viewport");
     assert.equal("allowExternalFallback" in (await generateOnce()), false, "unchecked sends none");
