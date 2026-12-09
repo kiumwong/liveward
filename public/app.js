@@ -10,6 +10,8 @@ let references = [];
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
 let failedReferences = [];
+// Declared before the first render(), which clears fallback consent.
+let fallbackAvailable = false;
 // At most one failed entry per attempted page (the 3-reference cap bounds
 // the list); the generation shortfall is capped so a long failure reason
 // cannot blow up the generation message.
@@ -53,6 +55,9 @@ function recordFailedReference(url, message) {
 }
 const studioSession = crypto.randomUUID();
 function render(report = null) {
+  // Every draft replacement or edit (generate, sample, import, artwork,
+  // code edits) passes through here, so consent never outlives its draft.
+  resetFallbackConsent();
   const repaired = repairDocument(html);
   $("qualityReport").textContent = repairSummary(report ?? repaired.report);
   $("preview").srcdoc = previewDocument(repaired.html);
@@ -374,7 +379,6 @@ fetch("/api/model-default")
   });
 // Fallback consent (PR #100). Offered only when the server reports an active
 // fallback (a boolean, never configuration) and the Default model is chosen.
-let fallbackAvailable = false;
 function fallbackOffered() {
   return fallbackAvailable && $("model").value === "auto";
 }
@@ -384,7 +388,6 @@ function resetFallbackConsent() {
 }
 $("model").addEventListener("change", resetFallbackConsent);
 $("prompt").addEventListener("input", resetFallbackConsent);
-$("code").addEventListener("input", resetFallbackConsent);
 resetFallbackConsent();
 fetch("/api/health")
   .then((r) => r.json())

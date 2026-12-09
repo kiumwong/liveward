@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -68,6 +68,8 @@ const server = http.createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = "http://127.0.0.1:" + server.address().port;
 const dir = await mkdtemp(join(tmpdir(), "liveward-consent-"));
+const importFile = join(dir, "import.html");
+await writeFile(importFile, DOC);
 const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
   "--headless",
   "--no-sandbox",
@@ -236,6 +238,41 @@ try {
     assert.equal((await generateOnce()).allowExternalFallback, true);
     assert.equal((await state()).checked, false, "cleared after a failed request");
     nextGenerate = "ok";
+
+    // Draft replacements clear it: sample, imported file, inserted artwork.
+    await tick();
+    await evaluate('document.querySelector("#sample").click()');
+    assert.equal((await state()).checked, false, "loading the sample clears consent");
+    await tick();
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "#import",
+    });
+    await send("DOM.setFileInputFiles", { nodeId, files: [importFile] });
+    await waitFor(
+      () => evaluate('document.querySelector("#status").textContent === "HTML imported."'),
+      "import did not finish",
+    );
+    assert.equal((await state()).checked, false, "importing HTML clears consent");
+    await tick();
+    await evaluate(
+      '(()=>{const a=document.querySelector("#artwork");a.value="botanical";a.dispatchEvent(new Event("change"));document.querySelector("#insertArtwork").click();})()',
+    );
+    assert.match((await state()).status, /artwork inserted/i);
+    assert.equal((await state()).checked, false, "inserting artwork clears consent");
+    const before = requests.length;
+    await evaluate('document.querySelector("#refine").click()');
+    await waitFor(() => requests.length > before, "No refine request was sent");
+    await waitFor(
+      () => evaluate('!document.querySelector("#refine").disabled'),
+      "Studio stayed busy after refine",
+    );
+    assert.equal(
+      "allowExternalFallback" in requests.at(-1),
+      false,
+      "refine after edits sends none",
+    );
 
     // Context changes clear it: description edit, model change.
     await tick();
