@@ -22,6 +22,17 @@ export const REPORT_REASONS = Object.freeze([
   "copyright",
   "other",
 ]);
+// Wording from Muse (#64, LW106 review).
+export const REPORT_REASON_LABELS = Object.freeze({
+  illegal: "Illegal content",
+  phishing_or_scam: "Phishing or scam",
+  malware: "Malware or harmful software",
+  harassment_or_hate: "Harassment or hate",
+  sexual_content: "Sexual content",
+  impersonation: "Impersonation",
+  copyright: "Copyright infringement",
+  other: "Something else",
+});
 export const MAX_NOTE = 1000;
 export const REPORTS_PER_SITE_PER_DAY = 20;
 export const REPORTS_PER_DAY = 200;
@@ -52,7 +63,7 @@ export const ABUSE_REPORT_SCHEMA = [
 
 export const REPORT_RECEIVED = Object.freeze({
   status: "received",
-  message: "Thanks. We review every report.",
+  message: "Thanks for letting us know. If this site breaks our rules, we'll take action.",
 });
 
 function encode(bytes) {
@@ -98,11 +109,17 @@ export function validateReport(body) {
   return { report: { siteId, reason: body.reason, note } };
 }
 
-export async function submitReport({ store, body, now }) {
+// siteExists(siteId) must say whether the id is, or was, a published site.
+// Unknown ids get the same answer and use no allowance, so fake ids cannot
+// exhaust the daily budget and crowd out real reports.
+export async function submitReport({ store, body, now, siteExists }) {
   if (!Number.isSafeInteger(now) || now < 0) throw Error("Invalid time");
+  if (typeof siteExists !== "function") throw Error("Missing site check");
   const checked = validateReport(body);
   if (checked.error) return { ok: false, error: checked.error };
   const { siteId, reason, note } = checked.report;
+  if ((await siteExists(siteId)) !== true)
+    return { ok: true, response: REPORT_RECEIVED, stored: false };
   const day = Math.floor(now / DAY_MS);
   const admitted = await store.admit({
     siteId,
@@ -165,6 +182,18 @@ export function d1AbuseReportStore(db) {
         .bind(Math.max(1, Math.min(200, limit)))
         .all();
       return results.map((r) => ({ ...r, reasons: String(r.reasons ?? "").split(",") }));
+    },
+    // Per-site detail for the founder queue. Notes are plain text: render
+    // them with textContent, never as HTML.
+    async listForSite(siteId, limit = 100) {
+      const { results } = await db
+        .prepare(
+          `SELECT id, reason, note, created_at AS createdAt FROM abuse_reports
+           WHERE site_id = ?1 AND state = 'open' ORDER BY created_at DESC LIMIT ?2`,
+        )
+        .bind(siteId, Math.max(1, Math.min(200, limit)))
+        .all();
+      return results;
     },
     async resolve({ id, outcome, now }) {
       const row = await db

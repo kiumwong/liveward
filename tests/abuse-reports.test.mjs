@@ -6,6 +6,8 @@ import {
   REPORTS_PER_DAY,
   REPORTS_PER_SITE_PER_DAY,
   REPORT_RECEIVED,
+  REPORT_REASONS,
+  REPORT_REASON_LABELS,
   cleanNote,
   d1AbuseReportStore,
   resolveReport,
@@ -18,6 +20,7 @@ import { sqliteD1 } from "./fixtures/d1-sqlite-shim.mjs";
 const now = 1800000000000;
 const legacy = "0b6f8a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const fresh = "Abcdefghijklmnop_1-Q";
+const yes = async () => true;
 const setup = () => {
   const db = sqliteD1(ABUSE_REPORT_SCHEMA);
   return { db, store: d1AbuseReportStore(db) };
@@ -50,6 +53,7 @@ test("a report stores only site, reason, note and time", async () => {
   const { db, store } = setup();
   const out = await submitReport({
     store,
+    siteExists: yes,
     body: { site: legacy, reason: "phishing_or_scam", note: "asks for bank login", extra: "x" },
     now,
   });
@@ -71,7 +75,12 @@ test("a report stores only site, reason, note and time", async () => {
 test("per-site limit answers the same and writes nothing more", async () => {
   const { db, store } = setup();
   for (let i = 0; i < REPORTS_PER_SITE_PER_DAY + 3; i++) {
-    const out = await submitReport({ store, body: { site: legacy, reason: "other" }, now });
+    const out = await submitReport({
+      store,
+      siteExists: yes,
+      body: { site: legacy, reason: "other" },
+      now,
+    });
     assert.equal(out.response, REPORT_RECEIVED);
     assert.equal(out.stored, i < REPORTS_PER_SITE_PER_DAY);
   }
@@ -81,6 +90,7 @@ test("per-site limit answers the same and writes nothing more", async () => {
   );
   const tomorrow = await submitReport({
     store,
+    siteExists: yes,
     body: { site: legacy, reason: "other" },
     now: now + 86400000,
   });
@@ -92,16 +102,30 @@ test("daily total holds across sites", async () => {
   let stored = 0;
   for (let i = 0; i < REPORTS_PER_DAY + 5; i++) {
     const site = "site" + String(i).padStart(14, "0");
-    if ((await submitReport({ store, body: { site, reason: "malware" }, now })).stored) stored++;
+    if (
+      (await submitReport({ store, siteExists: yes, body: { site, reason: "malware" }, now }))
+        .stored
+    )
+      stored++;
   }
   assert.equal(stored, REPORTS_PER_DAY);
 });
 
 test("founder queue groups open reports by site and resolves once", async () => {
   const { db, store } = setup();
-  await submitReport({ store, body: { site: legacy, reason: "malware" }, now });
-  await submitReport({ store, body: { site: legacy, reason: "phishing_or_scam" }, now: now + 1 });
-  await submitReport({ store, body: { site: fresh, reason: "other" }, now: now + 2 });
+  await submitReport({ store, siteExists: yes, body: { site: legacy, reason: "malware" }, now });
+  await submitReport({
+    store,
+    siteExists: yes,
+    body: { site: legacy, reason: "phishing_or_scam" },
+    now: now + 1,
+  });
+  await submitReport({
+    store,
+    siteExists: yes,
+    body: { site: fresh, reason: "other" },
+    now: now + 2,
+  });
   const queue = await store.listOpen();
   assert.equal(queue[0].siteId, legacy);
   assert.equal(queue[0].reports, 2);
@@ -115,19 +139,49 @@ test("founder queue groups open reports by site and resolves once", async () => 
   assert.deepEqual(await store.listOpen(), []);
 });
 
+test("unknown sites get the same answer and use no allowance", async () => {
+  const { db, store } = setup();
+  const out = await submitReport({
+    store,
+    siteExists: async () => false,
+    body: { site: legacy, reason: "other" },
+    now,
+  });
+  assert.deepEqual(out, { ok: true, response: REPORT_RECEIVED, stored: false });
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_report_counts").get().n, 0);
+  await assert.rejects(submitReport({ store, body: { site: legacy, reason: "other" }, now }));
+});
+
+test("founder can read each report for a site, with labels for every reason", async () => {
+  const { store } = setup();
+  await submitReport({
+    store,
+    siteExists: yes,
+    body: { site: legacy, reason: "malware", note: "<b>x</b>" },
+    now,
+  });
+  const [r] = await store.listForSite(legacy);
+  assert.match(r.id, /^[A-Za-z0-9_-]{22}$/);
+  assert.deepEqual([r.reason, r.note, r.createdAt], ["malware", "<b>x</b>", now]);
+  assert.deepEqual(Object.keys(REPORT_REASON_LABELS), [...REPORT_REASONS]);
+});
+
 test("invalid input writes nothing", async () => {
   const store = { admit: () => assert.fail("write"), insert: () => assert.fail("write") };
-  assert.deepEqual(await submitReport({ store, body: { site: "x", reason: "other" }, now }), {
-    ok: false,
-    error: "invalid_site",
-  });
-  await assert.rejects(submitReport({ store, body: {}, now: -1 }));
+  assert.deepEqual(
+    await submitReport({ store, siteExists: yes, body: { site: "x", reason: "other" }, now }),
+    {
+      ok: false,
+      error: "invalid_site",
+    },
+  );
+  await assert.rejects(submitReport({ store, siteExists: yes, body: {}, now: -1 }));
 });
 
 test("prune drops old counters and old resolved reports, keeps open ones", async () => {
   const { db, store } = setup();
-  await submitReport({ store, body: { site: legacy, reason: "other" }, now });
-  await submitReport({ store, body: { site: fresh, reason: "other" }, now });
+  await submitReport({ store, siteExists: yes, body: { site: legacy, reason: "other" }, now });
+  await submitReport({ store, siteExists: yes, body: { site: fresh, reason: "other" }, now });
   await store.resolveSite({ siteId: fresh, outcome: "dismissed", now });
   await store.prune(now + 200 * 86400000);
   assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_report_counts").get().n, 0);
