@@ -22,7 +22,7 @@
 // One account per provider. No key rotation, no paid tier, no automatic
 // retry after dispatch. Every provider output goes through the same
 // extraction, repair and validation as Cloudflare output.
-import { DAILY_ATTEMPT_LIMIT, GenerationError } from "./generation.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, GenerationError } from "./generation.mjs";
 
 export const FALLBACK_PROVIDERS = Object.freeze({
   cerebras: Object.freeze({
@@ -161,7 +161,7 @@ export async function reserveFallback(
   ];
   const result = await db
     .prepare(
-      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), r AS MATERIALIZED (SELECT (SELECT count FROM generation_quota WHERE day=?1) AS dreq, (SELECT count FROM generation_quota WHERE day=?2) AS dtok, (SELECT count FROM generation_quota WHERE day=?3) AS creq, (SELECT count FROM generation_quota WHERE day=?4) AS ctok, (SELECT count FROM generation_quota WHERE day=?5) AS preq, (SELECT count FROM generation_quota WHERE day=?6) AS ptok, (SELECT count FROM generation_quota WHERE day=?13) AS app, (SELECT count FROM generation_quota WHERE day=?15) AS neu), previous AS MATERIALIZED (SELECT COALESCE(dreq,0) AS requests, COALESCE(dtok,0) AS tokens, COALESCE(creq,0)+COALESCE(preq,0) AS rpm, COALESCE(ctok,0)+COALESCE(ptok,0) AS tpm, COALESCE(app,0) AS attempts, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) + ((dreq IS NULL)<>(dtok IS NULL)) + ((creq IS NULL)<>(ctok IS NULL)) + ((preq IS NULL)<>(ptok IS NULL)) + COALESCE(dtok<dreq,0) + COALESCE(ctok<creq,0) + COALESCE(ptok<preq,0) + (SELECT COUNT(*) FROM generation_quota WHERE day=?12) + (app IS NOT NULL AND typeof(app)<>'integer') + (neu IS NOT NULL AND typeof(neu)<>'integer') + (COALESCE(app,0)<>0 AND neu IS NULL) AS bad FROM r), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7),(?13,1),(?15,0)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 AND attempts BETWEEN 0 AND ?14 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH c(k) AS (VALUES (?1),(?2),(?3),(?4),(?5),(?6)), r AS MATERIALIZED (SELECT (SELECT count FROM generation_quota WHERE day=?1) AS dreq, (SELECT count FROM generation_quota WHERE day=?2) AS dtok, (SELECT count FROM generation_quota WHERE day=?3) AS creq, (SELECT count FROM generation_quota WHERE day=?4) AS ctok, (SELECT count FROM generation_quota WHERE day=?5) AS preq, (SELECT count FROM generation_quota WHERE day=?6) AS ptok, (SELECT count FROM generation_quota WHERE day=?13) AS app, (SELECT count FROM generation_quota WHERE day=?15) AS neu), previous AS MATERIALIZED (SELECT COALESCE(dreq,0) AS requests, COALESCE(dtok,0) AS tokens, COALESCE(creq,0)+COALESCE(preq,0) AS rpm, COALESCE(ctok,0)+COALESCE(ptok,0) AS tpm, COALESCE(app,0) AS attempts, (SELECT COUNT(*) FROM generation_quota, c WHERE day=k AND (typeof(count)<>'integer' OR count<0)) + ((dreq IS NULL)<>(dtok IS NULL)) + ((creq IS NULL)<>(ctok IS NULL)) + ((preq IS NULL)<>(ptok IS NULL)) + COALESCE(dtok<dreq,0) + COALESCE(ctok<creq,0) + COALESCE(ptok<preq,0) + (SELECT COUNT(*) FROM generation_quota WHERE day=?12) + (app IS NOT NULL AND typeof(app)<>'integer') + (neu IS NOT NULL AND (typeof(neu)<>'integer' OR neu<0 OR neu>?16)) + (COALESCE(app,0)<>0 AND neu IS NULL) AS bad FROM r), deltas(day,delta) AS (VALUES (?1,1),(?2,?7),(?3,1),(?4,?7),(?13,1),(?15,0)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE bad=0 AND requests BETWEEN 0 AND ?8 AND tokens BETWEEN 0 AND ?9-?7 AND rpm BETWEEN 0 AND ?10 AND tpm BETWEEN 0 AND ?11-?7 AND attempts BETWEEN 0 AND ?14 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
     .bind(
       ...keys,
@@ -174,6 +174,7 @@ export async function reserveFallback(
       day,
       attemptLimit - 1,
       "!neurons:" + day,
+      DAILY_NEURON_LIMIT,
     )
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");

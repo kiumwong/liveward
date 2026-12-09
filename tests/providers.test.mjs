@@ -700,6 +700,15 @@ test("a fallback reservation is charged against the shared app attempt cap", asy
   const before = sqlite.prepare("SELECT * FROM generation_quota ORDER BY day").all();
   assert.equal(await reserveFallback(db, cerebras, NOW + 1000, 100), null);
   assert.deepEqual(sqlite.prepare("SELECT * FROM generation_quota ORDER BY day").all(), before);
+  // An out-of-range neuron row fails closed in the write guard, unchanged.
+  for (const bad of [-1, DAILY_NEURON_LIMIT + 1]) {
+    const d = bad < 0 ? "2026-12-11" : "2026-12-12";
+    put(d, 1);
+    put("!neurons:" + d, bad);
+    assert.equal(await reserveFallback(db, cerebras, Date.parse(d + "T10:00:00Z"), 100), null);
+    assert.deepEqual([read(d), read("!neurons:" + d)], [1, bad]);
+    assert.equal(read("!fallback:cerebras:requests:" + d), undefined);
+  }
   // An attempt row without its neuron row is an old-format day: fail closed.
   const next = "2026-12-10";
   put(next, 3);
