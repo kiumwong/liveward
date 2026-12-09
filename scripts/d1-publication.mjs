@@ -333,11 +333,47 @@ try {
     const other = await sitesMf.dispatchFetch("http://sites.local/api/generate");
     assert.equal(other.status, 404);
     await other.arrayBuffer();
+
+    // Database cost per public view (LW62-CAPACITY evidence): servePublic's
+    // own query, metered by D1. One primary-key lookup, never a write, on
+    // every path; a malformed ID never reaches the database. This bounds D1
+    // use only; each view still counts as a Worker invocation.
+    const cost = { queries: 0, read: 0, written: 0 };
+    const metered = {
+      async first(sql, params = []) {
+        const r = await publicD1
+          .prepare(sql)
+          .bind(...params)
+          .all();
+        cost.queries++;
+        cost.read += r.meta.rows_read;
+        cost.written += r.meta.rows_written;
+        return r.results[0] ?? null;
+      },
+    };
+    const views = {};
+    for (const [label, site] of [
+      ["live", p4.site_id],
+      ["blocked", S1],
+      ["missing", "site-never-published-0001"],
+      ["malformed", "x"],
+    ]) {
+      Object.assign(cost, { queries: 0, read: 0, written: 0 });
+      await (await servePublic(metered, site, CSP)).arrayBuffer();
+      views[label] = { ...cost };
+    }
+    assert.deepEqual(views, {
+      live: { queries: 1, read: 1, written: 0 },
+      blocked: { queries: 1, read: 1, written: 0 },
+      missing: { queries: 1, read: 0, written: 0 },
+      malformed: { queries: 0, read: 0, written: 0 },
+    });
+    console.log("  D1 cost per public view (queries/rows read/written): " + JSON.stringify(views));
   } finally {
     await sitesMf.dispose();
   }
   console.log(
-    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders, sites Worker on workerd and stable URL",
+    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders, sites Worker on workerd, D1 cost per view and stable URL",
   );
 } finally {
   await mf.dispose();
