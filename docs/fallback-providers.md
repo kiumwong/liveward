@@ -4,7 +4,7 @@ Founder decision Dec 8, 2026 (RFC-002 #80). Terms and limits below were read fro
 
 ## Behavior
 
-- Cloudflare Workers AI is the primary provider. The app reserves Cloudflare attempts and neurons first (25 attempts, 10,000 neurons per UTC day). With a fallback enabled, opted-in fallback attempts share the app-wide row and may continue up to 85 attempts a day in total (`DAILY_TOTAL_ATTEMPT_LIMIT`, founder decision Dec 9, 2026); Cloudflare itself never goes past 25.
+- Cloudflare Workers AI is the primary provider. The app reserves Cloudflare attempts and neurons first (25 attempts, 10,000 neurons per UTC day). With a fallback enabled, opted-in fallback attempts share the app-wide row and may continue up to a shared daily total of 85 attempts (`DAILY_TOTAL_ATTEMPT_LIMIT`); Cloudflare itself never goes past 25. 85 is a ceiling, not a target. Each fallback attempt reserves its worst-case tokens (prompt plus 8,192 output, about 9,000 or more) against the fallback's own 500,000-token daily budget with no refund, so that budget binds first: at most about 54 fallback attempts, realistically 20 to 40. Attempts are not finished sites.
 - A fallback is used only when **all** of these hold (revised for LW90-REVIEW-01):
   - the request asks for the configured default model (`auto`). An explicitly chosen model never moves to another provider;
   - the request carries `allowExternalFallback: true`. Only a UI that names the provider and its data policy may set it. No UI sets it yet, so fallback is unreachable from Studio today;

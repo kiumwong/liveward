@@ -13,7 +13,7 @@ The current version is 0.5.1, reported by `/api/health` (exact build identity is
 - Describe or import standalone HTML, edit and preview it, generate or refine it with Workers AI, then publish to an HTTPS URL and unpublish. A failed generation keeps the existing draft.
 - Website inspiration: a required project summary plus up to three optional public HTTPS inspiration links, analyzed with bounded, read-only fetches and browser-measured layout signals. Oversized inspiration pages yield bounded partial evidence ([oversized-reference](docs/oversized-reference.md)).
 - Models: Gemma 4 26B (configured default), Qwen 2.5 Coder 32B, GLM 4.7 Flash and GPT-OSS 120B ([model catalog](docs/model-catalog.md)).
-- Limits: 25 Cloudflare generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound). When an opted-in fallback provider is enabled, fallback attempts may continue up to 85 a day in total.
+- Limits: 25 Cloudflare generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound). When an opted-in fallback provider is enabled, fallback attempts may continue up to a shared daily total of 85. That is a ceiling: the fallback's free token budget binds first, realistically 20 to 40 extra attempts, and attempts are not finished sites.
 - Founder operations dashboard with D1-backed product and reference metrics ([V0.4 operations](docs/V0.4-operations.md)).
 
 V0.6 (customer pilot: guest generation and signup at publish, isolated public hosting, publication core, fallback provider) is **in progress and not released**. See [Roadmap](docs/ROADMAP.md#v06-customer-pilot-in-progress) for the open pull requests.
