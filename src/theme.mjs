@@ -94,8 +94,11 @@ export function applyTheme(revision, palette) {
     throw new Error("Unsupported theme contract");
   }
   const compiled = compileTheme(palette);
-  // Contrast is enforced here, not left to callers (#99 review P1-1). Until the
-  // warn-but-apply band for 3.0-4.49:1 is decided, any failing check blocks.
+  // Contrast is enforced here, not left to callers. Settled rule (ChatGPT
+  // LW68-THEME-03/04): there is no warn-and-commit band, so any failing check
+  // blocks. Text pairs need 4.5:1; the 3:1 accent-on-background check covers
+  // non-text roles only, and accent rendered as text on the background must
+  // meet 4.5:1 (a template contract, see docs/V0.6-theme-engine.md).
   const failing = compiled.checks.filter((check) => !check.passes);
   if (failing.length) {
     const detail = failing
