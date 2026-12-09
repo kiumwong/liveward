@@ -355,7 +355,17 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/unpublish") {
       if (typeof body.id !== "string" || !/^([0-9a-f-]{36})$/.test(body.id))
         return json({ error: "Invalid site ID" }, 400);
-      await env.DB.prepare("DELETE FROM sites WHERE id=?").bind(body.id).run();
+      const removed = await env.DB.prepare("DELETE FROM sites WHERE id=?").bind(body.id).run();
+      // Confirm only a storage outcome that proves the release is gone:
+      // success with exactly one row deleted, or zero rows because it was
+      // already absent (removal is idempotent, so a retry after an unknown
+      // outcome can still confirm). Anything else — failure, a missing or
+      // malformed change count, an impossible count for a primary-key
+      // delete — is unconfirmed: answer 503, which the client treats as
+      // outcome unknown and keeps the release listed, never as a removal.
+      const changes = removed?.meta?.changes;
+      if (!removed?.success || (changes !== 0 && changes !== 1))
+        return json({ error: "Website storage did not confirm the removal." }, 503);
       return json({ removed: true });
     }
     return json({ error: "Not found" }, 404);
