@@ -22,7 +22,7 @@
 // One account per provider. No key rotation, no paid tier, no automatic
 // retry after dispatch. Every provider output goes through the same
 // extraction, repair and validation as Cloudflare output.
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, GenerationError } from "./generation.mjs";
+import { DAILY_NEURON_LIMIT, DAILY_TOTAL_ATTEMPT_LIMIT, GenerationError } from "./generation.mjs";
 
 export const FALLBACK_PROVIDERS = Object.freeze({
   cerebras: Object.freeze({
@@ -135,14 +135,15 @@ export function enabledFallbacks(env, now = Date.now()) {
 // budget and the per-minute limits. Keys start with "!" so they sort before
 // calendar dates and stay out of date-range metrics. Reservations are never
 // refunded (unknown usage is charged at the worst case).
-// attemptLimit is the shared app-wide daily attempt cap (DAILY_ATTEMPT_LIMIT);
+// attemptLimit is the shared app-wide daily attempt cap with a fallback
+// enabled (DAILY_TOTAL_ATTEMPT_LIMIT: 25 Cloudflare + 60 fallback);
 // it is a parameter only so ledger tests can isolate the provider budgets.
 export async function reserveFallback(
   db,
   provider,
   now,
   tokens,
-  attemptLimit = DAILY_ATTEMPT_LIMIT,
+  attemptLimit = DAILY_TOTAL_ATTEMPT_LIMIT,
 ) {
   if (!Number.isSafeInteger(now) || now <= 0 || !Number.isSafeInteger(tokens) || tokens <= 0)
     throw Error("Invalid reservation");

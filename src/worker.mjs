@@ -20,6 +20,7 @@ import {
   GenerationError,
   DAILY_ATTEMPT_LIMIT,
   DAILY_NEURON_LIMIT,
+  DAILY_TOTAL_ATTEMPT_LIMIT,
 } from "./generation.mjs";
 import {
   reserveFirstFallback,
@@ -134,7 +135,8 @@ export async function quotaExhaustion(db, day, neurons) {
       .bind(day, "!neurons:" + day)
       .first();
     const ok = (v, max) => Number.isSafeInteger(v) && v >= 0 && v <= max;
-    if (!ok(row?.attempts, DAILY_ATTEMPT_LIMIT) || !ok(row?.neurons, DAILY_NEURON_LIMIT))
+    // Fallback attempts may take the shared row past 25, up to the total cap.
+    if (!ok(row?.attempts, DAILY_TOTAL_ATTEMPT_LIMIT) || !ok(row?.neurons, DAILY_NEURON_LIMIT))
       return "unknown";
     if (row.attempts >= DAILY_ATTEMPT_LIMIT || row.neurons + neurons > DAILY_NEURON_LIMIT)
       return "exhausted";

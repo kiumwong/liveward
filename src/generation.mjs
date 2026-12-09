@@ -74,6 +74,12 @@ export const MODELS = Object.freeze({
 // reservation it binds at roughly 24 attempts, so the attempt cap no longer
 // limits free throughput before the provider allowance does.
 export const DAILY_ATTEMPT_LIMIT = 25;
+// Founder decision Dec 9, 2026 ("Raise to 85"): when an eligible fallback
+// provider is enabled, fallback attempts may continue past the 25 Cloudflare
+// attempts up to 85 app-wide (25 Cloudflare + the fallback's 60 requests a
+// day). Cloudflare generation itself stays capped at DAILY_ATTEMPT_LIMIT, and
+// with every fallback disabled the effective cap is unchanged at 25.
+export const DAILY_TOTAL_ATTEMPT_LIMIT = 85;
 export const DAILY_NEURON_LIMIT = 10000;
 export const DEFAULT_MODEL = MODELS.qwen;
 export function chooseModel(key, configured) {

@@ -41,3 +41,11 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 ## Daily cap and free fallback providers (Dec 8, 2026)
 
 See [fallback providers](fallback-providers.md) and RFC-002 (#80). Founder decisions: raise the app-wide daily attempt cap from 10 to 25, keeping the 10,000 reserved-neuron ceiling as the hard $0 bound; keep Cloudflare Workers AI as the primary provider and add one or two free fallback providers only where the free terms allow commercial use, do not train on our data and do not block EU/UK users. One account per provider, no key rotation to stretch limits, identical prompts and quality checks, and measure real usage and quality before adding more. Free tiers are a launch boost, not the business model. Cerebras is the first fallback; Gemini, Mistral and OpenRouter free tiers are excluded, and Groq's free 8K tokens-per-minute limit cannot fit a full-document request.
+
+## Fallback daily total and public site hosting (Dec 9, 2026)
+
+Founder decisions:
+
+- **Daily total 85 with a fallback on.** Cloudflare generation stays capped at 25 attempts and 10,000 reserved neurons per UTC day. When an eligible fallback provider is enabled, opted-in fallback attempts may continue up to 85 app-wide (25 Cloudflare plus the fallback's 60 requests a day). With every fallback disabled, the cap stays at 25.
+- **Public sites as static files.** Published sites are served as static assets from a separate sites Worker that runs no code, so visits don't use the Studio's daily request allowance. Each publish or removal is a small assets deploy.
+- **After V0.6:** published sites that need login, forms or stored data need server code. Revisit then with a server-backed option alongside static hosting. The static publish design must keep that option open.

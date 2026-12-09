@@ -13,7 +13,7 @@ import {
   holdProvider,
   reserveFallback,
 } from "../src/providers.mjs";
-import { DAILY_ATTEMPT_LIMIT } from "../src/generation.mjs";
+import { DAILY_TOTAL_ATTEMPT_LIMIT } from "../src/generation.mjs";
 
 const cerebras = FALLBACK_PROVIDERS.cerebras;
 const persist = mkdtempSync(join(tmpdir(), "liveward-fallback-d1-"));
@@ -116,7 +116,9 @@ try {
   // 4. The shared app attempt cap binds fallbacks from both runtimes.
   const day5 = "2026-12-11";
   await dbA.batch([
-    dbA.prepare("INSERT INTO generation_quota VALUES (?1, ?2)").bind(day5, DAILY_ATTEMPT_LIMIT - 2),
+    dbA
+      .prepare("INSERT INTO generation_quota VALUES (?1, ?2)")
+      .bind(day5, DAILY_TOTAL_ATTEMPT_LIMIT - 2),
     dbA.prepare("INSERT INTO generation_quota VALUES (?1, ?2)").bind("!neurons:" + day5, 9999),
   ]);
   await dbA
@@ -130,7 +132,7 @@ try {
   let admitted = capped.filter(Boolean).length;
   // Top up sequentially (BUSY losers commit nothing) until the cap refuses.
   for (let i = 1; i <= 3; i++) if (await attempt(dbA, t5 + i * 120000, 1000)) admitted++;
-  assert.equal(await count(day5), DAILY_ATTEMPT_LIMIT, "app cap reached exactly");
+  assert.equal(await count(day5), DAILY_TOTAL_ATTEMPT_LIMIT, "app cap reached exactly");
   assert.equal(admitted, 2);
   assert.equal(await count("!fallback:cerebras:requests:" + day5), 2);
   console.log(

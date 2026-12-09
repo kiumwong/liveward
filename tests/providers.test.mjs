@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/generation.mjs";
+import {
+  DAILY_ATTEMPT_LIMIT,
+  DAILY_NEURON_LIMIT,
+  DAILY_TOTAL_ATTEMPT_LIMIT,
+} from "../src/generation.mjs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
 import {
@@ -202,7 +206,13 @@ test("only a well-formed, exhausted Cloudflare ledger counts as exhaustion", asy
   assert.equal(await quotaExhaustion(db, DAY, 20000), "oversize");
   set(5, undefined);
   assert.equal(await quotaExhaustion(db, DAY, 400), "unknown", "legacy row without neuron history");
-  set(26, 100);
+  // Past the 25 Cloudflare attempts (fallback attempts) is still exhaustion,
+  // up to the 85 total cap; beyond that the ledger is malformed.
+  set(DAILY_ATTEMPT_LIMIT + 1, 100);
+  assert.equal(await quotaExhaustion(db, DAY, 400), "exhausted");
+  set(DAILY_TOTAL_ATTEMPT_LIMIT, 100);
+  assert.equal(await quotaExhaustion(db, DAY, 400), "exhausted");
+  set(DAILY_TOTAL_ATTEMPT_LIMIT + 1, 100);
   assert.equal(await quotaExhaustion(db, DAY, 400), "unknown");
   set("x", 9000);
   assert.equal(await quotaExhaustion(db, DAY, 400), "unknown");
@@ -690,11 +700,11 @@ test("a fallback reservation is charged against the shared app attempt cap", asy
   const read = (k) =>
     sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
   // Primary neurons exhausted with one app attempt left: one fallback fits.
-  put(day, DAILY_ATTEMPT_LIMIT - 1);
+  put(day, DAILY_TOTAL_ATTEMPT_LIMIT - 1);
   put("!neurons:" + day, DAILY_NEURON_LIMIT);
   const r = await reserveFallback(db, cerebras, NOW, 100);
-  assert.equal(r.attempts, DAILY_ATTEMPT_LIMIT);
-  assert.equal(read(day), DAILY_ATTEMPT_LIMIT);
+  assert.equal(r.attempts, DAILY_TOTAL_ATTEMPT_LIMIT);
+  assert.equal(read(day), DAILY_TOTAL_ATTEMPT_LIMIT);
   assert.equal(read("!neurons:" + day), DAILY_NEURON_LIMIT, "no neuron charge");
   // The app cap is now reached: fallback cannot extend it, and nothing is charged.
   const before = sqlite.prepare("SELECT * FROM generation_quota ORDER BY day").all();
@@ -759,17 +769,17 @@ test("a reserved request does not dispatch across a hold set after reservation",
 });
 
 test("a fallback never extends the shared app attempt cap", async (t) => {
-  const { sqlite, env, seen } = setup(t, { attempts: DAILY_ATTEMPT_LIMIT - 1 });
+  const { sqlite, env, seen } = setup(t, { attempts: DAILY_TOTAL_ATTEMPT_LIMIT - 1 });
   const read = (k) =>
     sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
   const first = await studioCall(optIn, env);
   assert.equal(first.status, 200);
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
+  assert.equal(read(DAY), DAILY_TOTAL_ATTEMPT_LIMIT, "the fallback took the last app attempt");
   assert.equal(read("!neurons:" + DAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
   const second = await studioCall(optIn, env);
   assert.equal(second.status, 429);
   assert.equal(seen.length, 1, "no second provider call");
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT);
+  assert.equal(read(DAY), DAILY_TOTAL_ATTEMPT_LIMIT);
   assert.equal(read("!fallback:cerebras:requests:" + DAY), 1);
 });
 
@@ -796,4 +806,20 @@ test("an oversized or unparseable provider body holds the provider", async () =>
     runner(new Response("busy", { status: 503 })).run("gpt-oss-120b", { messages: [] }),
   );
   assert.equal(holds, 2);
+});
+
+test("past 25 Cloudflare attempts, only an opted-in fallback continues (85 total)", async (t) => {
+  // Cloudflare neurons still have room, but its 25 attempts are used.
+  const { sqlite, env, seen } = setup(t, { attempts: DAILY_ATTEMPT_LIMIT, neurons: 1000 });
+  const read = (k) =>
+    sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
+  const { allowExternalFallback, ...noOptIn } = optIn;
+  assert.equal(allowExternalFallback, true);
+  assert.equal((await studioCall(noOptIn, env)).status, 429, "Cloudflare stays capped at 25");
+  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT);
+  assert.equal(seen.length, 0);
+  assert.equal((await studioCall(optIn, env)).status, 200, "the fallback takes attempt 26");
+  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT + 1);
+  assert.equal(read("!neurons:" + DAY), 1000, "no Cloudflare neurons charged");
+  assert.equal(seen.length, 1);
 });
