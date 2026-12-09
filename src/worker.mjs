@@ -19,7 +19,7 @@ import {
   generateText,
   GenerationError,
 } from "./generation.mjs";
-import { checkReferenceMatch, repairPromptSuffix } from "./reference-match.mjs";
+import { checkReferenceMatch } from "./reference-match.mjs";
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
 const SITE_CSP = "sandbox; " + CONTENT_CSP + "; frame-ancestors 'none'";
@@ -300,85 +300,30 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             result.metrics,
           );
         // Reference Match Check (palette): deterministically compare the
-        // generated document's CSS colors against the primary reference's
-        // distinctive palette colors. The check itself costs no
-        // generation. When it fails, one bounded repair re-generation is
-        // attempted — only if a second atomic quota reservation succeeds
-        // (fail closed on quota or context limits: the original output is
-        // returned with the check report, never an error). A repair
-        // failure likewise keeps the original output. At most one repair
-        // attempt per generation, and the repair reuses the same request
-        // shape (refine stays a refine of the failed output; a fresh
-        // generate stays fresh).
-        let html = result.html;
-        let metrics = result.metrics;
-        let quality = result.quality;
-        let attemptsRemaining = Math.max(0, 10 - quota.count);
-        let referenceMatch = checkReferenceMatch(html, references);
-        if (referenceMatch.checked && !referenceMatch.passed) {
-          const repairMessages = generationMessages(
-            body.prompt + "\n\n" + repairPromptSuffix(referenceMatch.missing),
-            body.html ? html : null,
-            model,
-            evidenceContext(references),
-          );
-          let repairNeurons = null;
-          try {
-            repairNeurons = dispatchBound(model, repairMessages);
-          } catch {
-            repairNeurons = null;
-          }
-          if (repairNeurons === null) {
-            referenceMatch = { ...referenceMatch, repairSkipped: "context_limit" };
-          } else {
-            const repairQuota = await reserveGeneration(env.DB, day, repairNeurons);
-            if (!repairQuota) {
-              referenceMatch = { ...referenceMatch, repairSkipped: "quota" };
-            } else {
-              attemptsRemaining = Math.max(0, 10 - repairQuota.count);
-              progress(
-                "repair",
-                "Reference palette check failed; repairing with the exact reference colors.",
-              );
-              try {
-                const repair = await generateText(env.AI, model, repairMessages, () =>
-                  progress(
-                    "validate-output",
-                    "Checking generated HTML and preparing embedded artwork.",
-                  ),
-                );
-                if (validHtml(repair.html)) {
-                  const repairCheck = checkReferenceMatch(repair.html, references);
-                  referenceMatch = {
-                    ...repairCheck,
-                    repaired: true,
-                    repairPassed: repairCheck.passed,
-                    previousMissing: referenceMatch.missing,
-                  };
-                  html = repair.html;
-                  metrics = repair.metrics;
-                  quality = repair.quality;
-                }
-              } catch (e) {
-                referenceMatch = {
-                  ...referenceMatch,
-                  repairAttempted: true,
-                  repairFailed: e instanceof GenerationError ? e.code : "generation_error",
-                };
-              }
-            }
-          }
-        }
+        // generated document's syntactic CSS colors against the primary
+        // reference's distinctive palette colors. This ships report-only.
+        // Automatic repair is disabled pending explicit founder
+        // authorization, so a failed check makes no second quota
+        // reservation and no second dispatch. The successful first
+        // result, its metrics and its attempt count are therefore always
+        // preserved exactly; a future authorized repair must separately
+        // handle reservation failure, invalid/not-improved output,
+        // per-attempt and unknown usage, and the UTC day boundary.
+        const checkedReferenceMatch = checkReferenceMatch(result.html, references);
+        const referenceMatch =
+          checkedReferenceMatch.checked && !checkedReferenceMatch.passed
+            ? { ...checkedReferenceMatch, repairSkipped: "disabled" }
+            : checkedReferenceMatch;
         progress("ready", "Complete HTML validated. Preparing preview.");
-        if (quality.total)
+        if (result.quality.total)
           progress("repair", "Adjusted unsupported resources for the secure preview.");
         return json({
-          html,
+          html: result.html,
           model: model.id,
-          metrics,
-          quality,
+          metrics: result.metrics,
+          quality: result.quality,
           referenceMatch,
-          attemptsRemaining,
+          attemptsRemaining: Math.max(0, 10 - quota.count),
         });
       } catch (error) {
         const e =

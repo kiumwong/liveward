@@ -174,11 +174,16 @@ generation cost:
   grey and near-neutral tints are excluded — they appear in almost any
   palette and requiring them proves nothing. Validated on the measurement:
   Sweetgreen 8 → 5, Kinfolk 8 → 4, Glossier 5 → 2.
-- **Output palette** is extracted from the document's CSS — every `<style>`
-  block plus every inline `style="…"` attribute, 3-digit hexes expanded,
-  upper case lowercased, deduplicated. A hex mentioned in body copy is not
-  styling and does not count. `:root`-only parsing was rejected: models
-  split `:root` blocks and use literal colors.
+- **Output palette** is extracted from color-bearing CSS declarations in
+  every `<style>` block plus every inline `style="…"` attribute, 3-digit
+  hexes expanded, upper case lowercased, deduplicated. Comments, selectors,
+  at-rule preludes, strings, `url(...)` values, body copy and unused
+  custom-property definitions do not count. A custom property counts only
+  when a color-bearing declaration references it, transitively; a `var()`
+  fallback counts only when the named property is undefined. This is
+  syntactic evidence only: selector matching, specificity, media
+  applicability, cascade and computed/rendered styles are not evaluated, so
+  a pass does not prove the color is visibly rendered.
 - **Threshold: ALL distinctive colors must appear (100%).** The measured
   failure mode is wholesale substitution (0/4, 0/2), not a near miss, so a
   strict bar separates the cases cleanly. No near-match tolerance in v1:
@@ -186,31 +191,31 @@ generation cost:
   away. Per-color present/absent is reported, so a failure names exactly
   what is missing.
 - **Report** in the `/api/generate` success JSON as `referenceMatch`:
-  `{kind: "palette", checked, passed, distinctive, present, missing,
-reason}`. No references → `checked: false, reason: "no-references"`;
-  references with no distinctive colors → `checked: false, reason:
-"no-distinctive-colors"`; both are vacuous passes and never trigger a
-  repair. The Studio does not display this field yet — that is a follow-up.
+  `{kind: "palette", evidence: "syntactic-css-only", checked, passed,
+distinctive, present, missing, reason}`. A checked miss also carries
+  `repairSkipped: "disabled"`. No references → `checked: false, reason:
+"no-references"`; references with no distinctive colors → `checked: false,
+reason: "no-distinctive-colors"`; both are vacuous passes. The Studio does
+  not display this field yet — that is a follow-up.
 
-### Repair (bounded, fail closed)
+### Report-only boundary (automatic repair disabled)
 
-When the check fails, the worker attempts **one** re-generation that names
-the exact missing hexes (via `repairPromptSuffix`), mirroring the request
-type: a fresh generate stays fresh; a refine is a refine of the _failed_
-output, not the user's original draft. A deterministic CSS patch was
-rejected for v1: mapping reference colors onto the model's variable roles
-is guesswork and would silently rewrite design decisions.
+When the check fails, the worker returns the successful first result with
+the report and `repairSkipped: "disabled"`. It makes no second quota
+reservation and no second model dispatch. The first result, its metrics
+(including unknown usage) and its attempt count are preserved exactly, so
+a quota-database failure cannot discard a successful generation and no
+unaccounted second-attempt spend can occur.
 
-Bounds: at most one repair attempt per generation; only if a second atomic
-quota reservation succeeds (the same `reserveGeneration` two-counter
-reservation as the first attempt — fail closed on quota, returning the
-original output with `repairSkipped: "quota"`); the repair dispatch is
-bounded by `dispatchBound` first (context limit → `repairSkipped:
-"context_limit"`). If the repair generation itself fails, the original
-output is kept and `repairFailed` records the error code. If the repair
-succeeds but still misses, the repair output is returned with an honest
-report (`repairPassed: false`, `previousMissing` recorded). At most one
-extra attempt is ever spent, and only on a failed check.
+Automatic repair remains disabled unless the founder explicitly authorizes
+it. A future repair proposal needs fresh review and must, at minimum: catch
+second-reservation failure without dispatching; return the original with a
+typed skipped status; retain the original when the second output is invalid
+or not improved; track per-attempt metrics and unknown usage and aggregate
+them without misrepresenting either attempt's spend; and recheck the UTC
+day at the second reservation. A deterministic CSS patch was also rejected
+for v1: mapping reference colors onto the model's variable roles is
+guesswork and would silently rewrite design decisions.
 
 ### Prompt companion (cheap, not the fix)
 
@@ -221,9 +226,9 @@ Messages without references are byte-identical to before.
 
 ### Cost
 
-$0. The check costs no generation; the repair costs at most one extra
-attempt, only when the check fails. No new bindings, resources or
-migrations.
+$0 incremental spend. The check costs no generation and, while repair is
+disabled, a failed check spends no extra attempt. No new bindings,
+resources or migrations.
 
 ### What is NOT covered
 
@@ -231,7 +236,7 @@ Type and layout are not checked (palette is the measurable axis); image
 slots follow the #43 design (the check's `kind` field is the plug-in point
 for an `image` kind later). Deterministic palette enforcement (worker
 injects the reference palette as the required `:root` block) is a possible
-second step if repair attempts fail in practice — not built here. The
+second step if report-only misses persist in practice — not built here. The
 benchmark harness freeze must be re-run against the new prompt if it was
 already computed against the old one: the companion adds ~100 chars, well
 within the +1,024 template allowance, and the freeze computes its bound
@@ -239,13 +244,14 @@ from the actual assembled messages, so no harness code change is needed.
 
 ### Acceptance criteria
 
-- The check reproduces the measured verdicts on the real files
-  (Sweetgreen 5/5 pass, Kinfolk 0/4 fail, Glossier 0/2 fail) — verified
-  one-off against the measurement fixtures.
-- Mocked tests cover the pass, partial and miss cases, the no-reference
-  no-op, the quota-exhausted fail-closed repair, the repair-failure
-  fail-closed path, and the prompt companion; `npm run check` passes on
-  Node 22 and Node 24.
+- Mocked fixtures reproduce the measured verdicts when the distinctive
+  colors are used by color-bearing declarations (Sweetgreen 5/5 pass,
+  Kinfolk 0/4 fail, Glossier 0/2 fail).
+- Mocked tests cover the pass, partial and miss cases; comments, selectors,
+  strings and unused variables as false positives; used custom properties;
+  the no-reference no-op; report-only preservation of the first result,
+  metrics and attempt count; no second quota reservation; and the prompt
+  companion. `npm run check` passes on Node 22 and Node 24.
 - Live confirmation is still owed: no live generation was run to confirm
   the check catches a real miss end to end — the founder's next
   reference-guided generation is the live confirmation.

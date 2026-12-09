@@ -2,9 +2,11 @@
 //
 // After a reference-guided generation, compare the generated document's
 // CSS colors against the PRIMARY reference's distinctive palette colors
-// and report exactly which colors are missing. When the check fails, the
-// worker may run one bounded repair re-generation (see src/worker.mjs);
-// the check itself costs no generation.
+// and report exactly which colors are missing. This is report-only:
+// automatic repair is disabled pending explicit founder authorization,
+// so a failed check never spends a second generation attempt. The
+// evidence is syntactic CSS only; it does not prove that a color wins
+// the cascade or appears in computed/rendered styles.
 //
 // The report shape follows the #43 design draft §2.4 pattern (the report
 // names the mismatch) so a future image check can plug in alongside this
@@ -31,13 +33,15 @@
 // hex would be brittle. MIN_DISTINCTIVE_CHROMA is the single tuning
 // knob if production shows the bar is too strict or too loose.
 //
-// Extraction scope is the document's CSS (every <style> block plus every
-// inline style="..." attribute), not :root-only and not the whole
-// document. The measured generations put their palette in :root
-// variables, but the check must not depend on that: models split :root
-// blocks and use literal colors, and a :root-only regex is brittle
-// against both. A hex mentioned in body copy is not styling, so it
-// does not count.
+// Extraction scope is color-bearing CSS declarations in every <style>
+// block plus every inline style="..." attribute, not :root-only and not
+// the whole document. Comments, selectors, strings, url(...) values and
+// unused custom-property definitions are not palette evidence. A custom
+// property counts only when a color-bearing declaration references it
+// (transitively); a var() fallback counts only when the named property
+// has no definition in the document. This remains a syntactic check:
+// selector matching, specificity, media applicability and computed
+// styles are not evaluated.
 export const MIN_DISTINCTIVE_CHROMA = 12;
 
 export function normalizeHex(value) {
@@ -73,22 +77,297 @@ export function distinctiveColors(colors) {
   return out;
 }
 
-// Every hex color the document actually styles with: <style> blocks plus
-// inline style attributes, normalized and deduped. 8-digit hex (with
-// alpha) is ignored — neither the reference observations nor the model
-// contract uses it.
+// Blank CSS comments and string contents before parsing. Both can
+// mention a reference hex without styling anything with it. Quotes are
+// retained so declaration structure remains recognizable.
+function blankCommentsAndStrings(css) {
+  const chars = [...css];
+  let quote = null;
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i];
+    const next = chars[i + 1];
+    if (quote) {
+      if (c === "\\") {
+        chars[i] = " ";
+        if (i + 1 < chars.length) chars[i + 1] = chars[i + 1] === "\n" ? "\n" : " ";
+        i += 1;
+      } else if (c === quote) {
+        quote = null;
+      } else if (c !== "\n") {
+        chars[i] = " ";
+      }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      chars[i] = " ";
+      chars[i + 1] = " ";
+      i += 2;
+      while (i < chars.length && !(chars[i] === "*" && chars[i + 1] === "/")) {
+        if (chars[i] !== "\n") chars[i] = " ";
+        i += 1;
+      }
+      if (i < chars.length) {
+        chars[i] = " ";
+        if (i + 1 < chars.length) chars[i + 1] = " ";
+        i += 1;
+      }
+    }
+  }
+  return chars.join("");
+}
+
+function matchingDelimiter(text, openIndex, open, close) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    if (text[i] === open) depth += 1;
+    else if (text[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return text.length;
+}
+
+function splitTopLevel(text, delimiter) {
+  const parts = [];
+  let start = 0;
+  let parens = 0;
+  let brackets = 0;
+  let braces = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "(") parens += 1;
+    else if (c === ")") parens = Math.max(0, parens - 1);
+    else if (c === "[") brackets += 1;
+    else if (c === "]") brackets = Math.max(0, brackets - 1);
+    else if (c === "{") braces += 1;
+    else if (c === "}") braces = Math.max(0, braces - 1);
+    else if (c === delimiter && parens === 0 && brackets === 0 && braces === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function parseDeclaration(segment) {
+  let parens = 0;
+  let brackets = 0;
+  let braces = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const c = segment[i];
+    if (c === "(") parens += 1;
+    else if (c === ")") parens = Math.max(0, parens - 1);
+    else if (c === "[") brackets += 1;
+    else if (c === "]") brackets = Math.max(0, brackets - 1);
+    else if (c === "{") braces += 1;
+    else if (c === "}") braces = Math.max(0, braces - 1);
+    else if (c === ":" && parens === 0 && brackets === 0 && braces === 0) {
+      const rawProperty = segment.slice(0, i).trim();
+      const value = segment.slice(i + 1).trim();
+      if (!value) return null;
+      if (/^--[^\s:;{}()[\]]+$/.test(rawProperty))
+        return { property: rawProperty, value, custom: true };
+      if (/^-?[a-z_][a-z0-9_-]*$/i.test(rawProperty))
+        return { property: rawProperty.toLowerCase(), value, custom: false };
+      return null;
+    }
+  }
+  return null;
+}
+
+function addDeclaration(segment, declarations) {
+  const declaration = parseDeclaration(segment);
+  if (declaration) declarations.push(declaration);
+}
+
+// Collect declarations from a rule block while discarding every selector
+// and at-rule prelude. Nested rules are handled recursively; declarations
+// that appear beside nested rules are retained.
+function collectBlockDeclarations(css, declarations, depth = 0) {
+  let start = 0;
+  let parens = 0;
+  let brackets = 0;
+  for (let i = 0; i < css.length; i += 1) {
+    const c = css[i];
+    if (c === "(") parens += 1;
+    else if (c === ")") parens = Math.max(0, parens - 1);
+    else if (c === "[") brackets += 1;
+    else if (c === "]") brackets = Math.max(0, brackets - 1);
+    else if (parens === 0 && brackets === 0 && c === ";") {
+      addDeclaration(css.slice(start, i), declarations);
+      start = i + 1;
+    } else if (parens === 0 && brackets === 0 && c === "{") {
+      const prelude = css.slice(start, i);
+      const close = matchingDelimiter(css, i, "{", "}");
+      const inner = css.slice(i + 1, close);
+      const possibleDeclaration = parseDeclaration(prelude);
+      if (possibleDeclaration?.custom) {
+        // A custom-property value may itself contain a block. It is a
+        // definition, not a nested style rule, and counts only if used.
+        addDeclaration(prelude + "{" + inner + "}", declarations);
+      } else if (depth < 64) {
+        collectBlockDeclarations(inner, declarations, depth + 1);
+      }
+      i = close;
+      start = close + 1;
+    } else if (parens === 0 && brackets === 0 && c === "}") {
+      addDeclaration(css.slice(start, i), declarations);
+      start = i + 1;
+    }
+  }
+  addDeclaration(css.slice(start), declarations);
+}
+
+function collectStylesheetDeclarations(css, declarations) {
+  let parens = 0;
+  let brackets = 0;
+  for (let i = 0; i < css.length; i += 1) {
+    const c = css[i];
+    if (c === "(") parens += 1;
+    else if (c === ")") parens = Math.max(0, parens - 1);
+    else if (c === "[") brackets += 1;
+    else if (c === "]") brackets = Math.max(0, brackets - 1);
+    else if (parens === 0 && brackets === 0 && c === "{") {
+      const close = matchingDelimiter(css, i, "{", "}");
+      collectBlockDeclarations(css.slice(i + 1, close), declarations);
+      i = close;
+    }
+  }
+}
+
+const COLOR_PROPERTIES = new Set([
+  "accent-color",
+  "background",
+  "background-color",
+  "background-image",
+  "border",
+  "border-block",
+  "border-block-color",
+  "border-color",
+  "border-image",
+  "border-image-source",
+  "border-inline",
+  "border-inline-color",
+  "box-shadow",
+  "caret-color",
+  "color",
+  "column-rule",
+  "column-rule-color",
+  "fill",
+  "filter",
+  "flood-color",
+  "lighting-color",
+  "mask",
+  "mask-image",
+  "outline",
+  "outline-color",
+  "scrollbar-color",
+  "stop-color",
+  "stroke",
+  "text-decoration",
+  "text-decoration-color",
+  "text-emphasis-color",
+  "text-shadow",
+  "-webkit-mask",
+  "-webkit-mask-image",
+  "-webkit-text-fill-color",
+  "-webkit-text-stroke-color",
+]);
+
+function isColorBearingProperty(property) {
+  return (
+    COLOR_PROPERTIES.has(property) ||
+    /^border-(top|right|bottom|left)(-color)?$/.test(property) ||
+    /^border-(block|inline)(-(start|end))?(-color)?$/.test(property)
+  );
+}
+
+function blankUrlFunctions(value) {
+  const chars = [...value];
+  for (const match of value.matchAll(/(?<![-\w])url\s*\(/gi)) {
+    const open = match.index + match[0].lastIndexOf("(");
+    const close = matchingDelimiter(value, open, "(", ")");
+    for (let i = match.index; i <= Math.min(close, chars.length - 1); i += 1) chars[i] = " ";
+  }
+  return chars.join("");
+}
+
+function collectHexes(text, found) {
+  for (const match of text.matchAll(/#(?:[0-9a-f]{6}|[0-9a-f]{3})(?![0-9a-z_-])/gi)) {
+    const normalized = normalizeHex(match[0]);
+    if (normalized) found.add(normalized);
+  }
+}
+
+function collectColorsFromValue(value, definitions, found, visited = new Set(), depth = 0) {
+  if (depth > 64) return;
+  const cleaned = blankUrlFunctions(value);
+  const varSpans = [];
+  for (const match of cleaned.matchAll(/(?<![-\w])var\s*\(/gi)) {
+    const open = match.index + match[0].lastIndexOf("(");
+    const close = matchingDelimiter(cleaned, open, "(", ")");
+    varSpans.push({ start: match.index, open, close });
+  }
+  // Nested var() calls are reached through the outer call's fallback or
+  // definition, so only process outermost spans here.
+  const outerSpans = [];
+  for (const span of varSpans) {
+    const currentOuter = outerSpans[outerSpans.length - 1];
+    if (!currentOuter || span.start >= currentOuter.close) outerSpans.push(span);
+  }
+  let cursor = 0;
+  for (const span of outerSpans) {
+    collectHexes(cleaned.slice(cursor, span.start), found);
+    const inner = cleaned.slice(span.open + 1, span.close);
+    const [rawName, ...fallbackParts] = splitTopLevel(inner, ",");
+    const name = rawName.trim();
+    const fallback = fallbackParts.length ? fallbackParts.join(",") : null;
+    if (/^--[^\s:;{}()[\]]+$/.test(name)) {
+      if (definitions.has(name) && !visited.has(name)) {
+        visited.add(name);
+        for (const definition of definitions.get(name))
+          collectColorsFromValue(definition, definitions, found, visited, depth + 1);
+        visited.delete(name);
+      } else if (fallback !== null && (!definitions.has(name) || visited.has(name))) {
+        collectColorsFromValue(fallback, definitions, found, visited, depth + 1);
+      }
+    }
+    cursor = Math.min(span.close + 1, cleaned.length);
+  }
+  collectHexes(cleaned.slice(cursor), found);
+}
+
+// Every hex color named by a color-bearing CSS declaration, normalized
+// and deduped. 8-digit hex (with alpha) is ignored — neither the
+// reference observations nor the model contract uses it.
 export function extractOutputColors(html) {
   if (typeof html !== "string") return [];
-  const css =
-    [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)].map((m) => m[1]).join("\n") +
-    "\n" +
-    [...html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
-      .map((m) => m[1] ?? m[2])
-      .join("\n");
+  const declarations = [];
+  for (const match of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi))
+    collectStylesheetDeclarations(blankCommentsAndStrings(match[1]), declarations);
+  for (const match of html.matchAll(/(?<![-\w])style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const css = blankCommentsAndStrings(match[1] ?? match[2]);
+    for (const segment of splitTopLevel(css, ";")) addDeclaration(segment, declarations);
+  }
+
+  const definitions = new Map();
+  for (const declaration of declarations) {
+    if (!declaration.custom) continue;
+    const values = definitions.get(declaration.property) ?? [];
+    values.push(declaration.value);
+    definitions.set(declaration.property, values);
+  }
+
   const found = new Set();
-  for (const m of css.matchAll(/#[0-9a-f]{3}(?:[0-9a-f]{3})?\b/gi)) {
-    const n = normalizeHex(m[0]);
-    if (n) found.add(n);
+  for (const declaration of declarations) {
+    if (declaration.custom || !isColorBearingProperty(declaration.property)) continue;
+    collectColorsFromValue(declaration.value, definitions, found);
   }
   return [...found];
 }
@@ -98,6 +377,7 @@ export function checkReferencePalette(html, colors) {
   if (distinctive.length === 0)
     return {
       kind: "palette",
+      evidence: "syntactic-css-only",
       checked: false,
       passed: true,
       distinctive: [],
@@ -110,6 +390,7 @@ export function checkReferencePalette(html, colors) {
   const missing = distinctive.filter((c) => !output.has(c));
   return {
     kind: "palette",
+    evidence: "syntactic-css-only",
     checked: true,
     passed: missing.length === 0,
     distinctive,
@@ -127,6 +408,7 @@ export function checkReferenceMatch(html, references) {
   if (!Array.isArray(references) || references.length === 0)
     return {
       kind: "palette",
+      evidence: "syntactic-css-only",
       checked: false,
       passed: true,
       distinctive: [],
@@ -151,17 +433,5 @@ export function referencePalettePrompt(colors) {
     "Use these exact reference colors as your CSS variables: " +
     distinctive.join(", ") +
     ". Do not substitute your own palette for these colors."
-  );
-}
-
-// Repair instruction: names only the colors the check found missing, so
-// the repair re-generation is told exactly what to fix.
-export function repairPromptSuffix(missing) {
-  const list = distinctiveColors(missing);
-  if (list.length === 0) return "";
-  return (
-    "Repair note: the previous attempt did not use these exact reference colors: " +
-    list.join(", ") +
-    ". Regenerate the same website using these exact hex codes as your CSS variables; do not substitute your own palette for them."
   );
 }

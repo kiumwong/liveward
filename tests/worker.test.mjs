@@ -616,7 +616,7 @@ const glossierReference = [
 const missHtml =
   "<!doctype html><html><head><style>:root{--color-bg:#FDFBF9;--color-text:#2D3436;--color-accent:#7C9082;--color-muted:#E8D5C4;--color-white:#FFFFFF;--color-black:#000000;}</style></head><body><h1>Beauty</h1></body></html>";
 const fixedHtml =
-  "<!doctype html><html><head><style>:root{--color-bg:#fbd1da;--color-text:#000000;--color-accent:#0600ff;--color-muted:#E8D5C4;--color-white:#FFFFFF;}</style></head><body><h1>Beauty</h1></body></html>";
+  "<!doctype html><html><head><style>:root{--color-bg:#fbd1da;--color-text:#000000;--color-accent:#0600ff;--color-muted:#E8D5C4;--color-white:#FFFFFF;}body{background:var(--color-bg);color:var(--color-text);border-color:var(--color-accent);}</style></head><body><h1>Beauty</h1></body></html>";
 function countingDb() {
   let n = 0;
   return {
@@ -652,43 +652,15 @@ test("reference palette pass needs no repair attempt", async () => {
   const data = await r.json();
   assert.equal(data.html, fixedHtml);
   assert.equal(calls, 1);
+  assert.equal(data.attemptsRemaining, 9);
   assert.equal(data.referenceMatch.checked, true);
   assert.equal(data.referenceMatch.passed, true);
+  assert.equal(data.referenceMatch.evidence, "syntactic-css-only");
   assert.deepEqual(data.referenceMatch.missing, []);
-  assert.equal(data.referenceMatch.repaired, undefined);
+  assert.equal(data.referenceMatch.repairSkipped, undefined);
 });
 
-test("reference palette miss triggers one bounded repair", async () => {
-  let calls = 0;
-  const seen = [];
-  const AI = {
-    run: async (id, opts) => {
-      calls += 1;
-      seen.push(opts);
-      return { response: calls === 1 ? missHtml : fixedHtml };
-    },
-  };
-  const r = await call(
-    "/api/generate",
-    { prompt: "Beauty brand", references: glossierReference },
-    { DB: countingDb(), AI },
-  );
-  assert.equal(r.status, 200);
-  const data = await r.json();
-  assert.equal(calls, 2);
-  assert.equal(data.html, fixedHtml);
-  assert.equal(data.referenceMatch.checked, true);
-  assert.equal(data.referenceMatch.passed, true);
-  assert.equal(data.referenceMatch.repaired, true);
-  assert.equal(data.referenceMatch.repairPassed, true);
-  assert.deepEqual(data.referenceMatch.previousMissing, ["#0600ff", "#fbd1da"]);
-  // Two atomic reservations: the original attempt plus the repair.
-  assert.equal(data.attemptsRemaining, 8);
-  // The repair names the exact missing hexes.
-  assert.match(JSON.stringify(seen[1]), /#0600ff, #fbd1da/);
-});
-
-test("repair fails closed when the second quota reservation is refused", async () => {
+test("reference palette miss is report-only and preserves first result and metrics", async () => {
   let calls = 0;
   let reservations = 0;
   const DB = {
@@ -698,9 +670,71 @@ test("repair fails closed when the second quota reservation is refused", async (
           return {
             all: async () => {
               reservations += 1;
-              return reservations === 1
-                ? reservationResult(day, key, neurons, 1)
-                : { success: true, results: [] };
+              return reservationResult(day, key, neurons, reservations);
+            },
+          };
+        },
+      };
+    },
+  };
+  const AI = {
+    run: async () => {
+      calls += 1;
+      return calls === 1
+        ? {
+            response: missHtml,
+            usage: {
+              prompt_tokens: 101,
+              completion_tokens: 202,
+              total_tokens: 303,
+              neurons: 12.5,
+            },
+          }
+        : {
+            response: fixedHtml,
+            usage: {
+              prompt_tokens: 999,
+              completion_tokens: 999,
+              total_tokens: 1998,
+              neurons: 99,
+            },
+          };
+    },
+  };
+  const r = await call(
+    "/api/generate",
+    { prompt: "Beauty brand", references: glossierReference },
+    { DB, AI },
+  );
+  assert.equal(r.status, 200);
+  const data = await r.json();
+  assert.equal(calls, 1);
+  assert.equal(reservations, 1);
+  assert.equal(data.html, missHtml);
+  assert.equal(data.attemptsRemaining, 9);
+  assert.equal(data.metrics.inputTokens, 101);
+  assert.equal(data.metrics.outputTokens, 202);
+  assert.equal(data.metrics.totalTokens, 303);
+  assert.equal(data.metrics.neurons, 12.5);
+  assert.equal(data.referenceMatch.checked, true);
+  assert.equal(data.referenceMatch.passed, false);
+  assert.equal(data.referenceMatch.evidence, "syntactic-css-only");
+  assert.equal(data.referenceMatch.repairSkipped, "disabled");
+  assert.deepEqual(data.referenceMatch.missing, ["#0600ff", "#fbd1da"]);
+});
+
+test("report-only miss never attempts a second quota reservation", async () => {
+  let calls = 0;
+  let reservations = 0;
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return {
+            all: async () => {
+              reservations += 1;
+              if (reservations > 1) throw Error("quota database unavailable");
+              return reservationResult(day, key, neurons, 1);
             },
           };
         },
@@ -721,21 +755,21 @@ test("repair fails closed when the second quota reservation is refused", async (
   assert.equal(r.status, 200);
   const data = await r.json();
   assert.equal(calls, 1);
+  assert.equal(reservations, 1);
   assert.equal(data.html, missHtml);
+  assert.equal(data.attemptsRemaining, 9);
   assert.equal(data.referenceMatch.checked, true);
   assert.equal(data.referenceMatch.passed, false);
-  assert.equal(data.referenceMatch.repairSkipped, "quota");
+  assert.equal(data.referenceMatch.repairSkipped, "disabled");
   assert.deepEqual(data.referenceMatch.missing, ["#0600ff", "#fbd1da"]);
 });
 
-test("repair generation failure keeps the original output", async () => {
+test("report-only miss preserves unknown first-attempt usage", async () => {
   let calls = 0;
   const AI = {
     run: async () => {
       calls += 1;
-      return calls === 1
-        ? { response: missHtml }
-        : { choices: [{ finish_reason: "length", message: { content: "<html>" } }] };
+      return { response: missHtml };
     },
   };
   const r = await call(
@@ -745,12 +779,14 @@ test("repair generation failure keeps the original output", async () => {
   );
   assert.equal(r.status, 200);
   const data = await r.json();
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
   assert.equal(data.html, missHtml);
-  assert.equal(data.referenceMatch.checked, true);
-  assert.equal(data.referenceMatch.passed, false);
-  assert.equal(data.referenceMatch.repairAttempted, true);
-  assert.equal(data.referenceMatch.repairFailed, "truncated");
+  assert.equal(data.attemptsRemaining, 9);
+  assert.equal(data.metrics.inputTokens, null);
+  assert.equal(data.metrics.outputTokens, null);
+  assert.equal(data.metrics.totalTokens, null);
+  assert.equal(data.metrics.neurons, null);
+  assert.equal(data.referenceMatch.repairSkipped, "disabled");
 });
 
 test("no references means no check and no repair", async () => {
@@ -771,5 +807,7 @@ test("no references means no check and no repair", async () => {
   assert.equal(calls, 1);
   assert.equal(data.html, missHtml);
   assert.equal(data.referenceMatch.checked, false);
+  assert.equal(data.referenceMatch.evidence, "syntactic-css-only");
   assert.equal(data.referenceMatch.reason, "no-references");
+  assert.equal(data.referenceMatch.repairSkipped, undefined);
 });
