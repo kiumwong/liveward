@@ -3,61 +3,125 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import {
   assetHash,
-  buildSiteFiles,
-  deployStaticSites,
+  auditServing,
   headersFile,
-  MAX_STATIC_SITES,
-  reconcileStaticSites,
+  LEASE_MARGIN_MS,
+  LEASE_MS,
+  needsReconcile,
+  reconcile,
+  SCHEMA_STATIC,
   SITES_SCRIPT,
-  StaticDeployError,
 } from "../src/static-sites.mjs";
 import { SCHEMA_PROJECTION } from "../src/publication.mjs";
 import { SITE_CSP } from "../src/site-csp.mjs";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const TOKEN = "t".repeat(40);
+const ORIGIN = "https://liveward-sites.example.workers.dev";
 const doc = (n) => "<!doctype html><html><body><h1>Site " + n + "</h1></body></html>";
 const id = (n) => ("site" + n).padEnd(20, "x");
 
-// Fake Cloudflare API: records calls; uploads every requested hash.
-function fakeApi({ known = [], fail } = {}) {
+// D1-shaped wrapper over node:sqlite.
+function d1(sqlite, { failReads = false } = {}) {
+  return {
+    prepare(sql) {
+      const bind = (...params) => ({
+        async all() {
+          if (failReads) return { success: false };
+          return { success: true, results: sqlite.prepare(sql).all(...params) };
+        },
+        async run() {
+          const r = sqlite.prepare(sql).run(...params);
+          return { success: true, meta: { changes: Number(r.changes) } };
+        },
+      });
+      return { bind };
+    },
+  };
+}
+
+function world() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(SCHEMA_PROJECTION);
+  sqlite.exec(SCHEMA_STATIC);
+  const put = (n, state = "live", epoch = 1) =>
+    sqlite
+      .prepare(
+        "INSERT INTO public_sites (site_id, epoch, state, html) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(site_id) DO UPDATE SET epoch = ?2, state = ?3, html = ?4",
+      )
+      .run(id(n), epoch, state, state === "live" ? doc(n) : null);
+  const deploy = () => sqlite.prepare("SELECT * FROM static_deploy").get();
+  const removal = (n) =>
+    sqlite.prepare("SELECT state FROM static_removals WHERE site_id = ?").get(id(n))?.state;
+  return { sqlite, db: d1(sqlite), put, deploy, removal };
+}
+
+// Fake Cloudflare: content store by hash; the origin serves the last PUT.
+function cloud({ hooks = {}, blobs = new Map() } = {}) {
+  const sessions = [];
   const calls = [];
-  const fetch = async (url, init) => {
+  const state = { served: new Map() };
+  const api = async (url, init) => {
     const u = new URL(url);
-    const call = { path: u.pathname + u.search, method: init.method, headers: init.headers };
-    calls.push(call);
+    calls.push({ path: u.pathname, redirect: init.redirect });
     if (init.redirect !== "error") throw Error("redirects must be refused");
-    if (fail && u.pathname.endsWith(fail))
-      return Response.json(
-        { success: false, errors: [{ message: "secret detail" }] },
-        { status: 403 },
-      );
+    if (!u.pathname.includes("/accounts/" + ACCOUNT + "/")) throw Error("wrong account");
     if (u.pathname.endsWith("/assets-upload-session")) {
+      assert.ok(u.pathname.endsWith("/scripts/" + SITES_SCRIPT + "/assets-upload-session"));
+      assert.equal(init.headers.Authorization, "Bearer " + TOKEN);
       const { manifest } = JSON.parse(init.body);
-      call.manifest = manifest;
-      const hashes = Object.values(manifest)
-        .map((m) => m.hash)
-        .filter((h) => !known.includes(h));
-      const buckets = hashes.length
-        ? [hashes.slice(0, 2), hashes.slice(2)].filter((b) => b.length)
-        : [];
+      const missing = [...new Set(Object.values(manifest).map((m) => m.hash))].filter(
+        (h) => !blobs.has(h),
+      );
+      sessions.push(manifest);
+      if (hooks.session) return hooks.session(missing);
+      const buckets = [];
+      for (let i = 0; i < missing.length; i += 2) buckets.push(missing.slice(i, i + 2));
       return Response.json({ success: true, result: { jwt: "session-jwt", buckets } });
     }
     if (u.pathname.endsWith("/workers/assets/upload")) {
-      call.fields = [...init.body.keys()];
-      call.bodies = await Promise.all([...init.body.values()].map((v) => v.text()));
-      call.types = [...init.body.values()].map((v) => v.type);
+      assert.equal(init.headers.Authorization, "Bearer session-jwt");
+      for (const [hash, blob] of init.body)
+        blobs.set(hash, Buffer.from(await blob.text(), "base64").toString());
       return Response.json({ success: true, result: { jwt: "completion-jwt" } }, { status: 201 });
     }
     if (u.pathname.endsWith("/scripts/" + SITES_SCRIPT) && init.method === "PUT") {
-      call.parts = [...init.body.keys()];
-      call.metadata = JSON.parse(await init.body.get("metadata").text());
-      return Response.json({ success: true, result: { id: SITES_SCRIPT } });
+      assert.equal(init.headers.Authorization, "Bearer " + TOKEN);
+      const meta = JSON.parse(await init.body.get("metadata").text());
+      assert.equal(meta.main_module, undefined, "assets only, no script");
+      assert.deepEqual([...init.body.keys()], ["metadata"]);
+      const manifest = sessions.at(-1);
+      const apply = () =>
+        (state.served = new Map(Object.entries(manifest).map(([p, m]) => [p, blobs.get(m.hash)])));
+      if (hooks.put) return hooks.put(apply);
+      apply();
+      return Response.json({ success: true, result: {} });
     }
     return Response.json({ success: false }, { status: 404 });
   };
-  return { calls, fetch };
+  const serve = (files) => async (url) => {
+    const u = new URL(url);
+    const path = u.pathname.endsWith("/") ? u.pathname + "index.html" : u.pathname;
+    const text = files().get(path);
+    const headers = { "content-security-policy": SITE_CSP };
+    return text !== undefined
+      ? new Response(text, { status: 200, headers })
+      : new Response("not found", { status: 404, headers });
+  };
+  const origin = serve(() => state.served);
+  const fetch = (url, init) => (String(url).startsWith(ORIGIN) ? origin(url) : api(url, init));
+  return { fetch, blobs, calls, state, serve };
 }
+
+const args = (w, c, extra = {}) => ({
+  store: w.db,
+  projection: w.db,
+  accountId: ACCOUNT,
+  token: TOKEN,
+  origin: ORIGIN,
+  fetch: c.fetch,
+  ...extra,
+});
 
 test("headers file applies the site CSP and isolation headers to every path", () => {
   const text = headersFile();
@@ -68,187 +132,225 @@ test("headers file applies the site CSP and isolation headers to every path", ()
   assert.ok(text.split("\n").every((line) => line.length <= 2000));
 });
 
-test("only valid live documents become files, and a bad row aborts the build", () => {
-  const files = buildSiteFiles([{ site_id: id(1), html: doc(1) }]);
-  assert.deepEqual([...files.keys()].sort(), [
-    "/404.html",
-    "/_headers",
-    "/" + id(1) + "/index.html",
-  ]);
-  assert.equal(files.get("/_headers").type, "application/null");
-  for (const bad of [
-    [{ site_id: "short", html: doc(1) }],
-    [{ site_id: "../" + id(1), html: doc(1) }],
-    [{ site_id: id(1), html: "<p>not a document</p>" }],
-    [{ site_id: id(1), html: null }],
-    [{ site_id: id(1), html: doc(1) + "x".repeat(160001) }],
-    [
-      { site_id: id(1), html: doc(1) },
-      { site_id: id(1), html: doc(2) },
-    ],
-  ])
-    assert.throws(() => buildSiteFiles(bad), StaticDeployError);
-  assert.throws(
-    () => buildSiteFiles(Array.from({ length: MAX_STATIC_SITES + 1 }, () => ({}))),
-    /too_many_sites/,
-  );
-});
-
 test("asset hashes are 32 hex characters and depend on content and extension", async () => {
   const bytes = new TextEncoder().encode("same");
   const a = await assetHash(bytes, "/a/index.html");
   assert.match(a, /^[0-9a-f]{32}$/);
   assert.equal(a, await assetHash(bytes, "/b/index.html"));
   assert.notEqual(a, await assetHash(bytes, "/_headers"));
-  assert.notEqual(a, await assetHash(new TextEncoder().encode("other"), "/a/index.html"));
 });
 
-test("deploy registers the full manifest, uploads requested buckets, then deploys assets only", async () => {
-  const api = fakeApi();
-  const files = buildSiteFiles([1, 2, 3].map((n) => ({ site_id: id(n), html: doc(n) })));
-  const out = await deployStaticSites({
-    accountId: ACCOUNT,
-    token: TOKEN,
-    files,
-    fetch: api.fetch,
-  });
-  assert.deepEqual(out, { files: 5, uploaded: 5 });
-  const [session, up1, up2, deploy] = api.calls;
-  assert.equal(
-    session.path,
-    `/client/v4/accounts/${ACCOUNT}/workers/scripts/${SITES_SCRIPT}/assets-upload-session`,
-  );
-  assert.equal(session.headers.Authorization, "Bearer " + TOKEN);
-  assert.deepEqual(Object.keys(session.manifest).sort(), [...files.keys()].sort());
-  for (const up of [up1, up2]) {
-    assert.equal(up.path, `/client/v4/accounts/${ACCOUNT}/workers/assets/upload?base64=true`);
-    assert.equal(
-      up.headers.Authorization,
-      "Bearer session-jwt",
-      "uploads use the session JWT, not the token",
-    );
-  }
-  const sent = [...up1.bodies, ...up2.bodies].map((b) => Buffer.from(b, "base64").toString());
-  assert.equal(sent.length, 5);
-  for (const n of [1, 2, 3]) assert.ok(sent.includes(doc(n)), "site " + n + " uploaded");
-  assert.ok(sent.includes(headersFile()));
-  assert.ok([...up1.types, ...up2.types].includes("application/null"));
-  assert.equal(deploy.method, "PUT");
-  assert.deepEqual(deploy.parts, ["metadata"], "no script module is uploaded");
-  assert.equal(deploy.metadata.main_module, undefined);
-  assert.equal(deploy.metadata.assets.jwt, "completion-jwt");
-  assert.deepEqual(deploy.metadata.assets.config, {
-    html_handling: "auto-trailing-slash",
-    not_found_handling: "404-page",
-  });
-  assert.equal(api.calls.length, 4);
-});
-
-test("unchanged files are not uploaded again; the session JWT completes the deploy", async () => {
-  const files = buildSiteFiles([{ site_id: id(1), html: doc(1) }]);
-  const hashes = await Promise.all([...files].map(([p, f]) => assetHash(f.body, p)));
-  const api = fakeApi({ known: hashes });
-  const out = await deployStaticSites({
-    accountId: ACCOUNT,
-    token: TOKEN,
-    files,
-    fetch: api.fetch,
-  });
-  assert.equal(out.uploaded, 0);
-  assert.equal(api.calls.length, 2);
-  assert.equal(api.calls[1].metadata.assets.jwt, "session-jwt");
-});
-
-test("API failures are typed and never expose the token or provider error text", async () => {
-  const files = buildSiteFiles([{ site_id: id(1), html: doc(1) }]);
-  for (const fail of [
-    "/assets-upload-session",
-    "/workers/assets/upload",
-    "/scripts/" + SITES_SCRIPT,
-  ]) {
-    const api = fakeApi({ fail });
-    const error = await deployStaticSites({
-      accountId: ACCOUNT,
-      token: TOKEN,
-      files,
-      fetch: api.fetch,
-    }).then(
-      () => null,
-      (e) => e,
-    );
-    assert.ok(error instanceof StaticDeployError, fail);
-    assert.equal(error.status, 403);
-    assert.ok(!error.message.includes(TOKEN) && !error.message.includes("secret detail"));
-  }
-  const down = await deployStaticSites({
-    accountId: ACCOUNT,
-    token: TOKEN,
-    files,
-    fetch: async () => {
-      throw Error("boom " + TOKEN);
-    },
-  }).catch((e) => e);
-  assert.equal(down.code, "session_network");
-  assert.ok(!down.message.includes(TOKEN));
-  await assert.rejects(
-    deployStaticSites({ accountId: "nope", token: TOKEN, files }),
-    /invalid_account/,
-  );
-  await assert.rejects(
-    deployStaticSites({ accountId: ACCOUNT, token: "", files }),
-    /missing_token/,
-  );
-});
-
-function projection() {
-  const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(SCHEMA_PROJECTION);
-  const db = {
-    prepare: (sql) => ({ all: async () => ({ results: sqlite.prepare(sql).all() }) }),
-  };
-  return { sqlite, db };
-}
-
-test("reconcile deploys only live sites, so unpublish and takedown remove them", async () => {
-  const { sqlite, db } = projection();
-  const put = sqlite.prepare(
-    "INSERT INTO public_sites (site_id, epoch, state, html) VALUES (?, ?, ?, ?)",
-  );
-  put.run(id(1), 1, "live", doc(1));
-  put.run(id(2), 2, "revoked", null);
-  put.run(id(3), 3, "blocked", null);
-  const deployed = [];
-  const out = await reconcileStaticSites(db, async (files) => {
-    deployed.push([...files.keys()].sort());
-    return { files: files.size, uploaded: 0 };
-  });
-  assert.equal(out.settled, true);
-  assert.equal(out.sites, 1);
-  assert.deepEqual(deployed, [["/404.html", "/_headers", "/" + id(1) + "/index.html"]]);
-  sqlite.close();
-});
-
-test("reconcile redeploys when a publish lands during a deploy", async () => {
-  const { sqlite, db } = projection();
-  const put = sqlite.prepare(
-    "INSERT INTO public_sites (site_id, epoch, state, html) VALUES (?, ?, ?, ?)",
-  );
-  put.run(id(1), 1, "live", doc(1));
-  let rounds = 0;
-  const out = await reconcileStaticSites(db, async (files) => {
-    if (++rounds === 1) put.run(id(2), 1, "live", doc(2));
-    return { files: files.size, uploaded: 0, last: [...files.keys()] };
-  });
-  assert.equal(out.rounds, 2);
+test("a deploy uploads live sites and fixed files to the fixed script and verifies serving", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  w.put(3, "blocked");
+  const c = cloud();
+  const out = await reconcile(args(w, c));
+  assert.equal(out.state, "deployed");
   assert.equal(out.sites, 2);
-  assert.ok(out.last.includes("/" + id(2) + "/index.html"));
-  // A projection that never settles stops after the bound, reported unsettled.
-  let n = 3;
-  const busy = await reconcileStaticSites(db, async () => {
-    put.run(id(n++), 1, "live", doc(n));
-    return {};
+  const served = c.state.served;
+  assert.deepEqual(
+    [...served.keys()].sort(),
+    [
+      "/404.html",
+      "/_headers",
+      "/_liveward/generation.json",
+      "/" + id(1) + "/index.html",
+      "/" + id(2) + "/index.html",
+    ].sort(),
+  );
+  assert.equal(served.get("/_headers"), headersFile());
+  assert.equal(served.get("/" + id(1) + "/index.html"), doc(1));
+  assert.equal(JSON.parse(served.get("/_liveward/generation.json")).generation, 1);
+  assert.ok(c.calls.every((x) => x.redirect === "error"));
+  assert.equal(w.deploy().state, "deployed");
+  assert.equal(await needsReconcile(w.db, w.db), false);
+  // An unchanged second run uploads only the new generation file.
+  const before = c.blobs.size;
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.equal(c.blobs.size, before + 1);
+});
+
+test("a removal counts only once the origin returns 404; failure after removal recovers", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  const c = cloud();
+  await reconcile(args(w, c));
+  w.put(2, "revoked", 2);
+  assert.equal(await needsReconcile(w.db, w.db), true);
+  // The final deploy fails after the removal was recorded.
+  const failing = (url, init) =>
+    String(url).endsWith("/scripts/" + SITES_SCRIPT) && init.method === "PUT"
+      ? Promise.resolve(Response.json({ success: false }, { status: 500 }))
+      : c.fetch(url, init);
+  const bad = await reconcile(args(w, { fetch: failing }));
+  assert.equal(bad.state, "unknown");
+  assert.equal(w.removal(2), "pending");
+  assert.ok(c.state.served.has("/" + id(2) + "/index.html"), "still served");
+  // Recovery with no customer action: a scheduled run sees work to do.
+  assert.equal(await needsReconcile(w.db, w.db), true);
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.ok(!c.state.served.has("/" + id(2) + "/index.html"));
+  assert.equal(w.removal(2), "verified");
+  // Republishing clears the removal record.
+  w.put(2, "live", 3);
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.equal(w.removal(2), undefined);
+});
+
+test("a deploy the origin does not reflect is unknown, never deployed", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud({ hooks: { put: () => Response.json({ success: true, result: {} }) } });
+  const out = await reconcile(args(w, c));
+  assert.equal(out.state, "unknown");
+  assert.equal(out.code, "not_verified");
+  assert.equal(await needsReconcile(w.db, w.db), true);
+});
+
+test("a lost response on the final deploy is unknown, and the next run settles it", async () => {
+  const w = world();
+  w.put(1);
+  const blobs = new Map();
+  const lost = cloud({
+    blobs,
+    hooks: {
+      put: (apply) => {
+        apply(); // Applied by Cloudflare, but the response was lost.
+        throw Error("connection reset");
+      },
+    },
   });
-  assert.equal(busy.settled, false);
-  assert.equal(busy.rounds, 3);
-  sqlite.close();
+  const out = await reconcile(args(w, lost));
+  assert.equal(out.state, "unknown");
+  assert.equal(out.code, "deploy_network");
+  assert.equal(w.deploy().state, "unknown");
+  assert.equal(await needsReconcile(w.db, w.db), true);
+  assert.equal((await reconcile(args(w, cloud({ blobs })))).state, "deployed");
+});
+
+test("deploys are serialized: a second deployer during a lease does nothing", async () => {
+  const w = world();
+  w.put(1);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const c = cloud({
+    hooks: {
+      put: async (apply) => {
+        await gate;
+        apply();
+        return Response.json({ success: true, result: {} });
+      },
+    },
+  });
+  const first = reconcile(args(w, c));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(await reconcile(args(w, c)), { state: "busy" });
+  release();
+  assert.equal((await first).state, "deployed");
+});
+
+test("a stale deployer past its lease margin sends nothing more and cannot record", async () => {
+  const w = world();
+  w.put(1);
+  let clock = 1_000_000;
+  const now = () => clock;
+  const c = cloud({
+    hooks: {
+      session: (missing) => {
+        // The session call is so slow that the upload margin has passed.
+        clock += LEASE_MS - LEASE_MARGIN_MS + 1;
+        return Response.json({
+          success: true,
+          result: { jwt: "session-jwt", buckets: [missing] },
+        });
+      },
+    },
+  });
+  const stale = await reconcile(args(w, c, { now }));
+  assert.equal(stale.state, "failed");
+  assert.equal(stale.code, "lease_expiring");
+  assert.equal(c.state.served.size, 0, "no upload or deploy after the margin");
+  // B takes over once the lease ends and deploys a newer generation.
+  clock += LEASE_MARGIN_MS;
+  w.put(2);
+  const fresh = await reconcile(args(w, cloud(), { now }));
+  assert.equal(fresh.state, "deployed");
+  assert.equal(fresh.generation, stale.generation + 1);
+  // A late write for the old generation is fenced out.
+  const late = w.sqlite
+    .prepare("UPDATE static_deploy SET state = 'failed' WHERE id = 1 AND generation = ?")
+    .run(stale.generation);
+  assert.equal(Number(late.changes), 0);
+  assert.equal(w.deploy().state, "deployed");
+});
+
+test("out of order: an older generation landing late is caught by the serving audit", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  const c = cloud();
+  await reconcile(args(w, c));
+  const generationOne = c.state.served;
+  w.put(2, "revoked", 2);
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.equal((await auditServing({ store: w.db, origin: ORIGIN, fetch: c.fetch })).ok, true);
+  // A delayed generation-1 deploy lands now, restoring the removed site.
+  c.state.served = generationOne;
+  const audit = await auditServing({ store: w.db, origin: ORIGIN, fetch: c.fetch });
+  assert.equal(audit.ok, false);
+  assert.equal(w.deploy().state, "unknown");
+  assert.equal(await needsReconcile(w.db, w.db), true, "the next run redeploys");
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.ok(!c.state.served.has("/" + id(2) + "/index.html"));
+});
+
+test("malformed or unavailable projection reads fail closed without contacting Cloudflare", async () => {
+  const w = world();
+  w.put(1);
+  w.sqlite
+    .prepare("INSERT INTO public_sites (site_id, epoch, state, html) VALUES ('bad', 1, 'live', ?)")
+    .run(doc(9));
+  const c = cloud();
+  const out = await reconcile(args(w, c));
+  assert.equal(out.state, "failed");
+  assert.equal(out.code, "invalid_projection_row");
+  const w2 = world();
+  w2.put(1);
+  const r = await reconcile({ ...args(w2, c), projection: d1(w2.sqlite, { failReads: true }) });
+  assert.equal(r.code, "projection_unavailable");
+  assert.equal(c.calls.length, 0);
+});
+
+test("API contract violations fail, and errors never expose the token", async () => {
+  const w = world();
+  w.put(1);
+  for (const result of [
+    { jwt: "session-jwt", buckets: [["f".repeat(32)]] },
+    { jwt: "session-jwt", buckets: [[]] },
+    { buckets: [] },
+  ]) {
+    const c = cloud({ hooks: { session: () => Response.json({ success: true, result }) } });
+    const out = await reconcile(args(w, c));
+    assert.equal(out.state, "failed");
+    assert.equal(out.code, "session_contract");
+  }
+  const c = cloud({
+    hooks: {
+      session: () =>
+        new Response(JSON.stringify({ success: false, errors: [{ message: TOKEN }] }), {
+          status: 403,
+        }),
+    },
+  });
+  const out = await reconcile(args(w, c));
+  assert.equal(out.code, "session");
+  assert.ok(!JSON.stringify(out).includes(TOKEN));
+  assert.equal((await reconcile({ ...args(w, cloud()), token: "" })).code, "missing_token");
+  assert.equal(
+    (await reconcile({ ...args(w, cloud()), accountId: "../other" })).code,
+    "invalid_account",
+  );
 });

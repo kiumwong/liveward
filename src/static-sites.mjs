@@ -1,19 +1,29 @@
 // V0.6 #62 public sites as static files (founder decision Dec 9, 2026:
 // "Serve sites as static files"). Offline code only: no Worker, token or
-// deployment exists for it yet, and activation needs a founder-provided API
-// token. See docs/V0.6-static-hosting.md.
+// deployment exists for it yet. See docs/V0.6-static-hosting.md.
 //
 // Every live site in the public projection becomes one static asset,
-// /<site_id>/index.html, in a separate assets-only Worker. Requests that
-// return a static asset are free and do not count against the Workers daily
-// request allowance, so public traffic cannot exhaust the Studio. Each
-// publish, unpublish or takedown redeploys the full asset manifest from the
-// projection (Cloudflare keeps unchanged files by hash, so only new or
-// changed sites are uploaded).
+// /<site_id>/index.html, in a separate assets-only Worker (SITES_SCRIPT).
+// Static asset responses are free and don't count against the Workers daily
+// request allowance, so public traffic can't exhaust the Studio.
 //
-// Security: assets carry the same sandbox CSP and isolation headers as the
-// sites Worker (via _headers). The API token is used only in Authorization
-// headers and never appears in errors, logs or return values.
+// Control plane (LW104-STATIC-01):
+// - Fixed destination. The target script is a constant; no caller can
+//   choose another, so this code can never overwrite the Studio.
+// - Isolated credential. Only a separate deployer Worker holds the deploy
+//   token; the customer-facing Studio never does (docs, "Activation").
+// - Serialized, fenced deploys. One durable lease row; each deploy takes a
+//   new generation, and only the lease holder may record its result. The
+//   final upload is aborted well before the lease ends, so a stale deployer
+//   cannot land after a newer one starts.
+// - Explicit states: pending -> deployed | unknown | failed. A lost response
+//   is "unknown" and the next run redeploys. A removal counts only once the
+//   public origin is verified to return 404 for it.
+// - Bounded memory: content hashes are cached per (site, epoch) in D1, so a
+//   deploy holds one upload bucket of documents at a time, never every site.
+//
+// The API token is used only in Authorization headers and never appears in
+// errors, logs or return values.
 import { PUBLIC_HEADERS } from "./sites-worker.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 
@@ -21,11 +31,33 @@ export const SITES_SCRIPT = "liveward-sites";
 const API = "https://api.cloudflare.com/client/v4";
 const SITE = /^[A-Za-z0-9_-]{16,128}$/;
 const ACCOUNT = /^[0-9a-f]{32}$/;
+const HASH = /^[0-9a-f]{32}$/;
+const ORIGIN = /^https:\/\/liveward-sites\.[a-z0-9-]+\.workers\.dev$/;
 const MAX_DOCUMENT = 160000;
-// Workers Free allows 20,000 asset files per version; keep headroom for the
-// fixed files (_headers, 404.html).
-export const MAX_STATIC_SITES = 19000;
+// Pilot bounds, well inside Workers Free (20,000 asset files per version).
+export const MAX_STATIC_SITES = 5000;
+export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
+const MAX_BUCKETS = 1000;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 const COMPATIBILITY_DATE = "2026-11-01";
+export const LEASE_MS = 5 * 60 * 1000;
+// Nothing is sent to Cloudflare after this point in a lease.
+export const LEASE_MARGIN_MS = 90 * 1000;
+const REQUEST_TIMEOUT_MS = 30 * 1000;
+
+export const SCHEMA_STATIC = `
+CREATE TABLE IF NOT EXISTS static_deploy (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL, lease_until INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('idle','pending','deployed','unknown','failed')),
+  deployed_generation INTEGER NOT NULL, fingerprint TEXT);
+INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL);
+CREATE TABLE IF NOT EXISTS static_assets (
+  site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS static_removals (
+  site_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','verified')));
+`;
 
 export class StaticDeployError extends Error {
   constructor(code, status = 0) {
@@ -49,31 +81,12 @@ export function headersFile() {
   return lines.join("\n") + "\n";
 }
 
+const enc = new TextEncoder();
 const validHtml = (html) =>
   typeof html === "string" &&
   html.length <= MAX_DOCUMENT &&
   /^\s*<!doctype html>/i.test(html) &&
   /<\/html>\s*$/i.test(html);
-
-// rows: live projection rows { site_id, html }. Any malformed row aborts the
-// whole build, so a bad row can never silently drop every other site.
-export function buildSiteFiles(rows) {
-  if (!Array.isArray(rows)) throw new StaticDeployError("invalid_rows");
-  if (rows.length > MAX_STATIC_SITES) throw new StaticDeployError("too_many_sites");
-  const enc = new TextEncoder();
-  const files = new Map();
-  for (const row of rows) {
-    if (!row || typeof row.site_id !== "string" || !SITE.test(row.site_id))
-      throw new StaticDeployError("invalid_site_id");
-    if (!validHtml(row.html)) throw new StaticDeployError("invalid_document");
-    const path = "/" + row.site_id + "/index.html";
-    if (files.has(path)) throw new StaticDeployError("duplicate_site");
-    files.set(path, { body: enc.encode(row.html), type: "text/html" });
-  }
-  files.set("/404.html", { body: enc.encode(NOT_FOUND), type: "text/html" });
-  files.set("/_headers", { body: enc.encode(headersFile()), type: "application/null" });
-  return files;
-}
 
 const toBase64 = (bytes) => {
   let s = "";
@@ -86,90 +99,201 @@ const toBase64 = (bytes) => {
 // extension, so identical bytes served with another type get another hash.
 export async function assetHash(bytes, path) {
   const ext = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "";
-  const data = new TextEncoder().encode(toBase64(bytes) + ext);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", enc.encode(toBase64(bytes) + ext)),
+  );
   return [...digest]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
     .slice(0, 32);
 }
 
-async function call(fetchImpl, url, init, code) {
-  let res;
-  try {
-    res = await fetchImpl(url, { ...init, redirect: "error" });
-  } catch {
-    throw new StaticDeployError(code + "_network");
-  }
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    // Fall through: a non-JSON body is a contract failure below.
-  }
-  if (!res.ok || data?.success !== true) throw new StaticDeployError(code, res.status);
-  return data.result;
+const generationFile = (generation) => JSON.stringify({ generation });
+export const fixedFiles = (generation) =>
+  new Map([
+    ["/404.html", { body: enc.encode(NOT_FOUND), type: "text/html" }],
+    ["/_headers", { body: enc.encode(headersFile()), type: "application/null" }],
+    // Lets the verifier read which generation the public origin serves.
+    [
+      "/_liveward/generation.json",
+      { body: enc.encode(generationFile(generation)), type: "application/json" },
+    ],
+  ]);
+
+// --- D1 helpers: every read checks success and shape; anything else fails closed.
+async function all(db, sql, params = []) {
+  const r = await db
+    .prepare(sql)
+    .bind(...params)
+    .all();
+  if (r?.success !== true || !Array.isArray(r.results))
+    throw new StaticDeployError("projection_unavailable");
+  return r.results;
+}
+async function run(db, sql, params = []) {
+  const r = await db
+    .prepare(sql)
+    .bind(...params)
+    .run();
+  if (r?.success !== true) throw new StaticDeployError("store_unavailable");
+  return r;
 }
 
-// Deploys the complete file set as the assets-only Worker SITES_SCRIPT.
-// Returns { files, uploaded } (counts only).
-export async function deployStaticSites({
-  accountId,
-  token,
-  files,
-  fetch: fetchImpl = globalThis.fetch,
-  scriptName = SITES_SCRIPT,
-}) {
+// Live sites, validated. A malformed row aborts: a partial projection must
+// never silently drop every other site.
+async function readLive(projection) {
+  const rows = await all(
+    projection,
+    "SELECT site_id, epoch FROM public_sites WHERE state = 'live' ORDER BY site_id",
+  );
+  if (rows.length > MAX_STATIC_SITES) throw new StaticDeployError("too_many_sites");
+  for (const r of rows)
+    if (!SITE.test(String(r?.site_id)) || !Number.isSafeInteger(r.epoch) || r.epoch < 1)
+      throw new StaticDeployError("invalid_projection_row");
+  return rows;
+}
+async function readDocument(projection, siteId, epoch) {
+  const [row] = await all(
+    projection,
+    "SELECT html FROM public_sites WHERE site_id = ?1 AND epoch = ?2 AND state = 'live'",
+    [siteId, epoch],
+  );
+  if (!row) throw new StaticDeployError("projection_changed");
+  if (!validHtml(row.html)) throw new StaticDeployError("invalid_document");
+  return enc.encode(row.html);
+}
+export const fingerprint = (rows) => rows.map((r) => r.site_id + ":" + r.epoch).join(",");
+
+// Hashes are cached by (site, epoch); a site is read in full only when new
+// or changed, one at a time.
+async function siteHashes(store, projection, rows) {
+  const cached = new Map(
+    (await all(store, "SELECT site_id, epoch, hash, size FROM static_assets")).map((r) => [
+      r.site_id,
+      r,
+    ]),
+  );
+  const out = [];
+  for (const { site_id, epoch } of rows) {
+    let hit = cached.get(site_id);
+    if (!hit || hit.epoch !== epoch || !HASH.test(String(hit.hash))) {
+      const body = await readDocument(projection, site_id, epoch);
+      hit = { site_id, epoch, hash: await assetHash(body, "/x.html"), size: body.length };
+      await run(
+        store,
+        "INSERT INTO static_assets VALUES (?1, ?2, ?3, ?4) ON CONFLICT(site_id) DO UPDATE SET epoch = ?2, hash = ?3, size = ?4",
+        [site_id, epoch, hit.hash, hit.size],
+      );
+    }
+    out.push(hit);
+  }
+  return out;
+}
+
+async function readBounded(res) {
+  const text = await res.text();
+  if (text.length > MAX_RESPONSE_BYTES) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function apiClient({ accountId, token, fetch: fetchImpl, deadline, now }) {
   if (typeof accountId !== "string" || !ACCOUNT.test(accountId))
     throw new StaticDeployError("invalid_account");
   if (typeof token !== "string" || token.length < 20) throw new StaticDeployError("missing_token");
-  if (!(files instanceof Map) || !files.has("/_headers"))
-    throw new StaticDeployError("invalid_files");
-  const auth = { Authorization: "Bearer " + token };
   const base = API + "/accounts/" + accountId + "/workers";
-  const byHash = new Map();
+  return async function call(path, init, code, { mustFinishBefore = deadline } = {}) {
+    const remaining = mustFinishBefore - now();
+    if (remaining <= 0) throw new StaticDeployError("lease_expiring");
+    let res;
+    try {
+      res = await fetchImpl(base + path, {
+        ...init,
+        headers: { Authorization: "Bearer " + (init.bearer ?? token), ...init.headers },
+        redirect: "error",
+        signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining)),
+      });
+    } catch {
+      throw new StaticDeployError(code + "_network");
+    }
+    const data = await readBounded(res);
+    if (!res.ok || data?.success !== true) throw new StaticDeployError(code, res.status);
+    return data.result;
+  };
+}
+
+// Uploads and deploys one generation. Only the fixed SITES_SCRIPT can be the
+// target. Returns { files, uploaded } or throws StaticDeployError; a throw
+// from the final PUT is "deploy_*" and its outcome is unknown.
+export async function deployGeneration({ api, store, projection, rows, generation }) {
+  const sites = await siteHashes(store, projection, rows);
+  const fixed = fixedFiles(generation);
   const manifest = {};
-  for (const [path, file] of files) {
+  const byHash = new Map();
+  let total = 0;
+  for (const s of sites) {
+    manifest["/" + s.site_id + "/index.html"] = { hash: s.hash, size: s.size };
+    byHash.set(s.hash, { site: s });
+    total += s.size;
+  }
+  for (const [path, file] of fixed) {
     const hash = await assetHash(file.body, path);
     manifest[path] = { hash, size: file.body.length };
-    byHash.set(hash, file);
+    byHash.set(hash, { file });
   }
-  // 1. Register the full manifest.
-  const session = await call(
-    fetchImpl,
-    base + "/scripts/" + scriptName + "/assets-upload-session",
+  if (total > MAX_STATIC_SITES * MAX_DOCUMENT) throw new StaticDeployError("too_large");
+  const session = await api(
+    "/scripts/" + SITES_SCRIPT + "/assets-upload-session",
     {
       method: "POST",
-      headers: { ...auth, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ manifest }),
     },
     "session",
   );
-  if (typeof session?.jwt !== "string" || !Array.isArray(session.buckets))
+  if (
+    typeof session?.jwt !== "string" ||
+    !Array.isArray(session.buckets) ||
+    session.buckets.length > MAX_BUCKETS
+  )
     throw new StaticDeployError("session_contract");
-  // 2. Upload only the buckets Cloudflare asks for.
+  const requested = new Set();
   let completion = session.jwt;
   let uploaded = 0;
   for (const bucket of session.buckets) {
     if (!Array.isArray(bucket) || !bucket.length) throw new StaticDeployError("session_contract");
     const form = new FormData();
+    let bytes = 0;
     for (const hash of bucket) {
-      const file = byHash.get(hash);
-      if (!file) throw new StaticDeployError("session_contract");
-      form.append(hash, new Blob([toBase64(file.body)], { type: file.type }), hash);
+      const entry = byHash.get(hash);
+      if (!entry || requested.has(hash)) throw new StaticDeployError("session_contract");
+      requested.add(hash);
+      const body = entry.file
+        ? entry.file.body
+        : await readDocument(projection, entry.site.site_id, entry.site.epoch);
+      if (entry.site && (await assetHash(body, "/x.html")) !== hash)
+        throw new StaticDeployError("projection_changed");
+      bytes += body.length;
+      if (bytes > MAX_BUCKET_BYTES) throw new StaticDeployError("bucket_too_large");
+      form.append(
+        hash,
+        new Blob([toBase64(body)], { type: entry.file?.type ?? "text/html" }),
+        hash,
+      );
       uploaded++;
     }
-    const result = await call(
-      fetchImpl,
-      base + "/assets/upload?base64=true",
-      { method: "POST", headers: { Authorization: "Bearer " + session.jwt }, body: form },
+    const result = await api(
+      "/assets/upload?base64=true",
+      { method: "POST", bearer: session.jwt, body: form },
       "upload",
     );
     if (typeof result?.jwt === "string") completion = result.jwt;
   }
   if (session.buckets.length && completion === session.jwt)
     throw new StaticDeployError("upload_incomplete");
-  // 3. Deploy: assets only, no script, so no request ever invokes code here.
   const metadata = {
     compatibility_date: COMPATIBILITY_DATE,
     assets: {
@@ -183,42 +307,160 @@ export async function deployStaticSites({
     new Blob([JSON.stringify(metadata)], { type: "application/json" }),
     "metadata.json",
   );
-  await call(
-    fetchImpl,
-    base + "/scripts/" + scriptName,
-    { method: "PUT", headers: auth, body: form },
-    "deploy",
-  );
-  return { files: files.size, uploaded };
+  await api("/scripts/" + SITES_SCRIPT, { method: "PUT", body: form }, "deploy");
+  return { files: Object.keys(manifest).length, uploaded };
 }
 
-const fingerprint = (rows) =>
-  rows
-    .map((r) => r.site_id + ":" + r.epoch)
-    .sort()
-    .join(",");
-
-// Reads live sites from the public projection and deploys them. Publishes
-// can race: if the projection changed while deploying, deploy again so the
-// last deploy always reflects a state read after the last change. Bounded;
-// a later publish or a scheduled run repairs anything left.
-export async function reconcileStaticSites(projection, deploy, maxRounds = 3) {
-  const read = async () => {
-    const result = await projection
-      .prepare(
-        "SELECT site_id, epoch, html FROM public_sites WHERE state = 'live' ORDER BY site_id",
-      )
-      .all();
-    if (!Array.isArray(result?.results)) throw new StaticDeployError("projection_unavailable");
-    return result.results;
-  };
-  let rows = await read();
-  for (let round = 1; round <= maxRounds; round++) {
-    const deployed = await deploy(buildSiteFiles(rows));
-    const after = await read();
-    if (fingerprint(after) === fingerprint(rows))
-      return { ...deployed, sites: rows.length, rounds: round, settled: true };
-    rows = after;
+// Reads the public origin. Verified only when it serves this generation (or
+// a newer one) and every removed site returns 404 with the fixed headers.
+export async function verifyServing({ origin, fetch: fetchImpl, generation, removed }) {
+  if (!ORIGIN.test(String(origin))) throw new StaticDeployError("invalid_origin");
+  const get = (path) =>
+    fetchImpl(origin + path, {
+      redirect: "manual",
+      headers: { "Cache-Control": "no-cache" },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  const g = await get("/_liveward/generation.json");
+  const served = g.ok ? (await readBounded(g))?.generation : null;
+  if (!Number.isSafeInteger(served) || served < generation) return { verified: false, served };
+  for (const siteId of removed) {
+    const res = await get("/" + siteId + "/");
+    if (res.status !== 404 || res.headers.get("content-security-policy") !== SITE_CSP)
+      return { verified: false, served, stillServed: siteId };
   }
-  return { sites: rows.length, rounds: maxRounds, settled: false };
+  return { verified: true, served };
+}
+
+// One reconcile run: take the lease, deploy the current projection, verify,
+// then record the outcome only if this run still owns the generation.
+export async function reconcile({
+  store,
+  projection,
+  accountId,
+  token,
+  origin,
+  fetch: fetchImpl = globalThis.fetch,
+  now = Date.now,
+}) {
+  const start = now();
+  const [lease] = await all(
+    store,
+    "UPDATE static_deploy SET generation = generation + 1, lease_until = ?1, state = 'pending' WHERE id = 1 AND lease_until <= ?2 RETURNING generation, deployed_generation",
+    [start + LEASE_MS, start],
+  );
+  if (!lease) return { state: "busy" };
+  const generation = lease.generation;
+  if (!Number.isSafeInteger(generation) || generation < 1)
+    throw new StaticDeployError("store_unavailable");
+  const deadline = start + LEASE_MS - LEASE_MARGIN_MS;
+  const fenced = async (state, extra = "", params = []) => {
+    const r = await run(
+      store,
+      "UPDATE static_deploy SET state = ?1, lease_until = 0" +
+        extra +
+        " WHERE id = 1 AND generation = ?2",
+      [state, generation, ...params],
+    );
+    return r.meta?.changes === 1;
+  };
+  let rows;
+  try {
+    rows = await readLive(projection);
+    const live = new Set(rows.map((r) => r.site_id));
+    // A republished site is no longer a removal.
+    for (const { site_id } of await all(store, "SELECT site_id FROM static_removals"))
+      if (live.has(site_id))
+        await run(store, "DELETE FROM static_removals WHERE site_id = ?1", [site_id]);
+    // Sites that were deployed before and are no longer live are removals.
+    const cached = await all(store, "SELECT site_id FROM static_assets");
+    for (const { site_id } of cached)
+      if (!live.has(site_id)) {
+        await run(
+          store,
+          "INSERT INTO static_removals VALUES (?1, ?2, 'pending') ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending'",
+          [site_id, generation],
+        );
+        await run(store, "DELETE FROM static_assets WHERE site_id = ?1", [site_id]);
+      }
+    const api = apiClient({ accountId, token, fetch: fetchImpl, deadline, now });
+    await deployGeneration({ api, store, projection, rows, generation });
+  } catch (error) {
+    const code = error instanceof StaticDeployError ? error.code : "internal";
+    // A failed or interrupted final PUT may still have been applied.
+    const state = code.startsWith("deploy") ? "unknown" : "failed";
+    const owned = await fenced(state);
+    return { state, code, generation, owned };
+  }
+  const pending = (
+    await all(store, "SELECT site_id FROM static_removals WHERE state = 'pending'")
+  ).map((r) => r.site_id);
+  let check;
+  try {
+    check = await verifyServing({ origin, fetch: fetchImpl, generation, removed: pending });
+  } catch {
+    check = { verified: false };
+  }
+  if (!check.verified) {
+    const owned = await fenced("unknown");
+    return { state: "unknown", code: "not_verified", generation, owned };
+  }
+  const owned = await fenced("deployed", ", deployed_generation = ?3, fingerprint = ?4", [
+    generation,
+    fingerprint(rows),
+  ]);
+  if (owned && pending.length)
+    for (const siteId of pending)
+      await run(
+        store,
+        "UPDATE static_removals SET state = 'verified' WHERE site_id = ?1 AND generation <= ?2",
+        [siteId, generation],
+      );
+  return { state: owned ? "deployed" : "superseded", generation, sites: rows.length, owned };
+}
+
+// True when the projection has changed since the last verified deploy, or the
+// last run ended pending, unknown or failed. A scheduled run calls reconcile
+// when this is true, so recovery needs no later customer action.
+export async function needsReconcile(store, projection) {
+  const [s] = await all(store, "SELECT state, fingerprint FROM static_deploy WHERE id = 1");
+  if (!s) throw new StaticDeployError("store_unavailable");
+  if (s.state !== "deployed") return true;
+  return s.fingerprint !== fingerprint(await readLive(projection));
+}
+
+// Scheduled audit: the public origin must still serve the last verified
+// generation (or newer) with every recorded removal absent. Anything else,
+// such as a stale upload that landed late, marks the state unknown so the
+// next reconcile redeploys. Fenced: it never overrides a newer run.
+export async function auditServing({ store, origin, fetch: fetchImpl = globalThis.fetch }) {
+  const [s] = await all(
+    store,
+    "SELECT generation, deployed_generation, state FROM static_deploy WHERE id = 1",
+  );
+  if (!s) throw new StaticDeployError("store_unavailable");
+  if (s.state !== "deployed") return { ok: false, state: s.state };
+  const removed = (
+    await all(store, "SELECT site_id FROM static_removals WHERE generation <= ?1", [
+      s.deployed_generation,
+    ])
+  ).map((r) => r.site_id);
+  let check;
+  try {
+    check = await verifyServing({
+      origin,
+      fetch: fetchImpl,
+      generation: s.deployed_generation,
+      removed,
+    });
+  } catch {
+    check = { verified: false };
+  }
+  if (check.verified) return { ok: true, served: check.served };
+  await run(
+    store,
+    "UPDATE static_deploy SET state = 'unknown' WHERE id = 1 AND generation = ?1 AND state = 'deployed'",
+    [s.generation],
+  );
+  return { ok: false, state: "unknown", ...check };
 }

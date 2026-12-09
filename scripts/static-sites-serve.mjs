@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { buildSiteFiles } from "../src/static-sites.mjs";
+import { fixedFiles } from "../src/static-sites.mjs";
 import { PUBLIC_HEADERS } from "../src/sites-worker.mjs";
 import { SITE_CSP } from "../src/site-csp.mjs";
 
@@ -20,7 +20,9 @@ const GONE = "removedSiteBBBBBBBBB";
 const html = "<!doctype html><html><body><h1>Live fixture</h1></body></html>";
 const dir = mkdtempSync(join(tmpdir(), "liveward-static-"));
 // GONE was unpublished: it is simply absent from the live projection.
-for (const [path, file] of buildSiteFiles([{ site_id: LIVE, html }])) {
+const files = fixedFiles(7);
+files.set("/" + LIVE + "/index.html", { body: new TextEncoder().encode(html) });
+for (const [path, file] of files) {
   const target = join(dir, "public", path);
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, file.body);
@@ -74,6 +76,10 @@ try {
   assert.equal(await live.text(), html);
   assert.match(live.headers.get("content-type"), /^text\/html/);
   isolation(live, "live site");
+  const gen = await get("/_liveward/generation.json");
+  assert.equal(gen.status, 200);
+  assert.deepEqual(await gen.json(), { generation: 7 });
+  isolation(gen, "generation file");
   const bare = await get("/" + LIVE);
   assert.equal(bare.status, 307);
   assert.equal(bare.headers.get("location"), "/" + LIVE + "/");
