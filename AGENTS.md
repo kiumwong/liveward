@@ -10,7 +10,7 @@ Mission: bring any vision to life through creation and managed deployment. Read 
 
 ## Required code quality gate
 
-- Install the locked development dependencies with `npm ci` before editing or validating code (use Node 22). Run `npm run lint:fix` when helpful, then `npm run format`, then `npm run check` **before every source commit**. Never knowingly commit unformatted or failing source. Formatting covers JavaScript, CSS, HTML, JSON/config, Markdown and workflow YAML; ESLint checks JavaScript. Report any inability to run the gate and do not merge until CI passes.
+- Install the locked development dependencies with `npm ci` before editing or validating code (use Node 22). Run `npm run lint:fix` when helpful, then `npm run format`, then `npm run check` **before every source commit**. `npm run prepush` runs both. The committed pre-push hook (installed by `npm ci`) also refuses pushes that fail `format:check`. Never knowingly commit unformatted or failing source. Formatting covers JavaScript, CSS, HTML, JSON/config, Markdown and workflow YAML; ESLint checks JavaScript. Report any inability to run the gate and do not merge until CI passes.
 - Keep formatting-only changes separate from behavior changes where practical. Do not reformat generated customer HTML or embedded data merely to satisfy repository tooling. Keep dependencies development-only, commit the package lock, and never commit secrets, node_modules or local state.
 
 ## Multi-agent collaboration (ChatGPT, Muse and other contributors)
