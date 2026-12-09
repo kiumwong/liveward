@@ -75,6 +75,15 @@
             <option value="glm">GLM 4.7 Flash</option>
             <option value="gpt">GPT-OSS 120B</option>
           </select>
+          <label class="consent" for="allowFallback"
+            ><input type="checkbox" id="allowFallback" /> If today's free Cloudflare allowance is
+            used up, generate with Cerebras instead</label
+          >
+          <p id="fallbackNotice" class="hint">
+            Off unless ticked, and only for the Default model. For that one request Cerebras, a US
+            AI provider, receives your description, inspiration notes and current draft. It doesn't
+            train on them. It still counts toward the shared daily limit.
+          </p>
           <p id="creationHint" class="hint" aria-live="polite">
             Describe your project to begin. Inspiration is highly recommended.
           </p>

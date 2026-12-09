@@ -324,3 +324,13 @@ select:focus-visible {
 #opsContent a {
   color: var(--accent);
 }
+.consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 400;
+}
+.consent input {
+  width: auto;
+  margin-top: 3px;
+}

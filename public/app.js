@@ -234,6 +234,8 @@ async function generate(refine) {
         prompt,
         model: $("model").value,
         references,
+        // Explicit per-request consent; the server also requires the Default model.
+        ...($("allowFallback").checked ? { allowExternalFallback: true } : {}),
         ...(refine ? { html } : {}),
       },
       activity,
