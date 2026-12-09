@@ -2,7 +2,7 @@
 
 This is a private inventory, not a customer announcement. The **Preview summary** is the only section intended as a starting point for customer copy. live/limited/disabled/preview/planned/retired are status labels; read them together with availability. Maintainers and verification links are internal.
 
-**Observed serving snapshot:** the [deployment ledger](releases/README.md#verified-serving-snapshot) records the exact source and December 8, 2026 verification for 0.5.1. Source evidence is not a fresh end-to-end test. Introduction versions and feature-level production acceptance are unknown unless explicitly linked.
+**Observed serving snapshot:** the [deployment ledger](releases/README.md#verified-serving-snapshot) records the exact source and December 9, 2026 verification for 0.5.1. Source evidence is not a fresh end-to-end test. Introduction versions and feature-level production acceptance are unknown unless explicitly linked.
 
 ## Preview summary
 
@@ -28,7 +28,7 @@ The entire preview shares a ceiling of **25 generation attempts per UTC day**. G
 
 | ID      | Capability                                  | Status  | Availability           | Verification and limits                                                                                                                    | Maintainer    |
 | ------- | ------------------------------------------- | ------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
-| AI-002  | Model catalog and default                   | limited | Founder only           | December 8 default endpoint showed Gemma 4 26B. The remaining [source-listed models](model-catalog.md) were not exercised for this record. | Claude        |
+| AI-002  | Model catalog and default                   | limited | Founder only           | December 9 default endpoint showed Gemma 4 26B. The remaining [source-listed models](model-catalog.md) were not exercised for this record. | Claude        |
 | AI-004  | Generation progress and truncation handling | limited | Founder only           | [#44](https://github.com/kiumwong/liveward/pull/44) and [Worker source](../src/worker.mjs); no fresh long-generation test.                 | Claude / Muse |
 | OPS-001 | Quota and metrics dashboard                 | limited | Founder only           | [Application counters and available telemetry](V0.4-operations.md), not provider billing.                                                  | Dot           |
 | SEC-001 | Internal preview access and sandbox         | limited | Founder only           | [Architecture](ARCHITECTURE.md); customer sign-in and tenant isolation are not live.                                                       | ChatGPT       |

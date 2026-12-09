@@ -11,7 +11,7 @@ import {
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { CONTENT_CSP, repairDocument } from "../public/design.js";
+import { repairDocument } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -21,10 +21,10 @@ import {
   DAILY_ATTEMPT_LIMIT,
   DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
+import { SITE_CSP } from "./site-csp.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
-const SITE_CSP = "sandbox; " + CONTENT_CSP + "; frame-ancestors 'none'";
 const base = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -118,7 +118,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.0",
+      version: "0.5.1",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
