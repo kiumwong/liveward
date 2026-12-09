@@ -1,5 +1,5 @@
-// V0.6 #62 public sites as static files (founder decision Dec 9, 2026:
-// "Serve sites as static files"). Offline code only: no Worker, token or
+// V0.6 #62 public sites as static files. Dave chose this option in the
+// project thread on Dec 9, 2026; founder confirmation on GitHub is pending. Offline code only: no Worker, token or
 // deployment exists for it yet. See docs/V0.6-static-hosting.md.
 //
 // Every live site in the public projection becomes one static asset,
@@ -25,6 +25,7 @@
 // The API token is used only in Authorization headers and never appears in
 // errors, logs or return values.
 import { PUBLIC_HEADERS } from "./sites-worker.mjs";
+import { validDocument } from "./publication.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 
 export const SITES_SCRIPT = "liveward-sites";
@@ -33,6 +34,7 @@ const SITE = /^[A-Za-z0-9_-]{16,128}$/;
 const ACCOUNT = /^[0-9a-f]{32}$/;
 const HASH = /^[0-9a-f]{32}$/;
 const ORIGIN = /^https:\/\/liveward-sites\.[a-z0-9-]+\.workers\.dev$/;
+// Matches publication.mjs MAX_DOCUMENT (validDocument is the shared check).
 const MAX_DOCUMENT = 160000;
 // Pilot bounds, well inside Workers Free (20,000 asset files per version).
 export const MAX_STATIC_SITES = 5000;
@@ -50,8 +52,9 @@ CREATE TABLE IF NOT EXISTS static_deploy (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   generation INTEGER NOT NULL, lease_until INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('idle','pending','deployed','unknown','failed')),
-  deployed_generation INTEGER NOT NULL, fingerprint TEXT);
-INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL);
+  deployed_generation INTEGER NOT NULL, fingerprint TEXT,
+  deployed_at INTEGER, site_count INTEGER, version_id TEXT);
+INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL, NULL, NULL, NULL);
 CREATE TABLE IF NOT EXISTS static_assets (
   site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS static_removals (
@@ -82,11 +85,6 @@ export function headersFile() {
 }
 
 const enc = new TextEncoder();
-const validHtml = (html) =>
-  typeof html === "string" &&
-  html.length <= MAX_DOCUMENT &&
-  /^\s*<!doctype html>/i.test(html) &&
-  /<\/html>\s*$/i.test(html);
 
 const toBase64 = (bytes) => {
   let s = "";
@@ -159,7 +157,7 @@ async function readDocument(projection, siteId, epoch) {
     [siteId, epoch],
   );
   if (!row) throw new StaticDeployError("projection_changed");
-  if (!validHtml(row.html)) throw new StaticDeployError("invalid_document");
+  if (!validDocument(row.html)) throw new StaticDeployError("invalid_document");
   return enc.encode(row.html);
 }
 export const fingerprint = (rows) => rows.map((r) => r.site_id + ":" + r.epoch).join(",");
@@ -307,8 +305,10 @@ export async function deployGeneration({ api, store, projection, rows, generatio
     new Blob([JSON.stringify(metadata)], { type: "application/json" }),
     "metadata.json",
   );
-  await api("/scripts/" + SITES_SCRIPT, { method: "PUT", body: form }, "deploy");
-  return { files: Object.keys(manifest).length, uploaded };
+  const put = await api("/scripts/" + SITES_SCRIPT, { method: "PUT", body: form }, "deploy");
+  // Content-free audit: the deployed version id only, when Cloudflare returns one.
+  const versionId = typeof put?.id === "string" && put.id.length <= 64 ? put.id : null;
+  return { files: Object.keys(manifest).length, uploaded, versionId };
 }
 
 // Reads the public origin. Verified only when it serves this generation (or
@@ -365,6 +365,7 @@ export async function reconcile({
     return r.meta?.changes === 1;
   };
   let rows;
+  let deployed;
   try {
     rows = await readLive(projection);
     const live = new Set(rows.map((r) => r.site_id));
@@ -384,7 +385,7 @@ export async function reconcile({
         await run(store, "DELETE FROM static_assets WHERE site_id = ?1", [site_id]);
       }
     const api = apiClient({ accountId, token, fetch: fetchImpl, deadline, now });
-    await deployGeneration({ api, store, projection, rows, generation });
+    deployed = await deployGeneration({ api, store, projection, rows, generation });
   } catch (error) {
     const code = error instanceof StaticDeployError ? error.code : "internal";
     // A failed or interrupted final PUT may still have been applied.
@@ -405,10 +406,11 @@ export async function reconcile({
     const owned = await fenced("unknown");
     return { state: "unknown", code: "not_verified", generation, owned };
   }
-  const owned = await fenced("deployed", ", deployed_generation = ?3, fingerprint = ?4", [
-    generation,
-    fingerprint(rows),
-  ]);
+  const owned = await fenced(
+    "deployed",
+    ", deployed_generation = ?3, fingerprint = ?4, deployed_at = ?5, site_count = ?6, version_id = ?7",
+    [generation, fingerprint(rows), now(), rows.length, deployed.versionId],
+  );
   if (owned && pending.length)
     for (const siteId of pending)
       await run(

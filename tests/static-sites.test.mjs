@@ -95,7 +95,7 @@ function cloud({ hooks = {}, blobs = new Map() } = {}) {
         (state.served = new Map(Object.entries(manifest).map(([p, m]) => [p, blobs.get(m.hash)])));
       if (hooks.put) return hooks.put(apply);
       apply();
-      return Response.json({ success: true, result: {} });
+      return Response.json({ success: true, result: { id: "v-" + sessions.length } });
     }
     return Response.json({ success: false }, { status: 404 });
   };
@@ -165,6 +165,9 @@ test("a deploy uploads live sites and fixed files to the fixed script and verifi
   assert.equal(JSON.parse(served.get("/_liveward/generation.json")).generation, 1);
   assert.ok(c.calls.every((x) => x.redirect === "error"));
   assert.equal(w.deploy().state, "deployed");
+  assert.equal(w.deploy().site_count, 2);
+  assert.equal(w.deploy().version_id, "v-1");
+  assert.ok(w.deploy().deployed_at > 0);
   assert.equal(await needsReconcile(w.db, w.db), false);
   // An unchanged second run uploads only the new generation file.
   const before = c.blobs.size;
