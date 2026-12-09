@@ -15,7 +15,8 @@
     "lint": "eslint src public tests scripts eslint.config.js --max-warnings 0",
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/d1-fallback-ledger.mjs"
+    "prepush": "npm run format && npm run check",
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0",
