@@ -1,5 +1,8 @@
 # Narrow Gemma release (issue #33)
 
+For verified production state and links, see [Current production](CURRENT-PRODUCTION.md).
+The four-model slice is live; the wider catalog remains deferred.
+
 The API and Studio allow only Gemma 4 26B, Qwen 2.5 Coder 32B, GLM 4.7 Flash,
 and GPT-OSS 120B. Eight other candidates from #35 are deferred. The configured
 Worker AI_MODEL selects the default; an unknown configured ID fails closed.
@@ -80,11 +83,21 @@ toggle is removed entirely. Instead, GLM's completion budget is raised to
 reasoning enabled. Gemma, GPT-OSS and Qwen are unchanged (max_tokens at
 their caps, no new fields). The neuron bound is registry-derived: GLM 652
 neurons per attempt at 10,000 input tokens (10,000 × 5,500 + 16,384 ×
-36,400, rounded up), so 10 attempts cost at most 6,520 of the 10,000/day
-free allowance (written when the cap was 10 attempts; at 25 attempts the 10,000 reserved-neuron ceiling, not the attempt count, is the binding limit) — $0, no budget change, and the reservation is made before
-dispatch as before. GPT-OSS is not raised: at 16,384 its worst-case bound
-would be 1,436 neurons per attempt, 14,360 for 10 attempts, above the daily
-allowance. The "Keep reasoning brief" prompt line is left in place (it
+36,400, rounded up). Cap arithmetic at the current limits (25 attempts and
+10,000 reserved neurons per UTC day, #89): 25 maximum-size GLM attempts
+would reserve 25 × 652 = 16,300 neurons, above the ceiling, so the neuron
+ceiling — not the attempt count — is the hard bound for GLM. At 652 neurons
+per maximum-size attempt, 15 attempts reserve 15 × 652 = 9,780 neurons
+(within the ceiling) and a 16th would reserve 16 × 652 = 10,432, above
+10,000, so at most 15 maximum-size GLM attempts fit in a UTC day before
+competing account usage; smaller inputs reserve less and can fit more
+attempts, up to the 25-attempt cap. This is an app-side bound, not a
+billing guarantee or a measurement of remaining account quota — $0, no
+budget change, and the reservation is made before dispatch as before.
+GPT-OSS is not raised: at 16,384 its worst-case bound would be 1,436
+neurons per attempt, so 7 maximum-size attempts would reserve
+7 × 1,436 = 10,052 neurons, above the 10,000 ceiling (6 attempts reserve
+8,616); the ceiling would bind well before the 25-attempt cap. The "Keep reasoning brief" prompt line is left in place (it
 still applies to GPT-OSS) and was not relied on as the fix: it was already
 present when GLM failed. The V0.5.1 harness calls the production
 `generateText`, so benchmark attempts inherit the new GLM dispatch; GLM is
@@ -123,20 +136,20 @@ does not confirm the current account plan.
 
 ## Model release matrix
 
-| Alias   | Disposition                                                          |
-| ------- | -------------------------------------------------------------------- |
-| gemma   | Release candidate; requires deployment and live default verification |
-| qwen    | Existing supported model                                             |
-| glm     | Existing supported model                                             |
-| gpt     | Existing supported model                                             |
-| qwen38  | Deferred pending model-specific release validation                   |
-| gpt20   | Deferred pending model-specific release validation                   |
-| llama33 | Deferred pending model-specific release validation                   |
-| llama32 | Deferred pending model-specific release validation                   |
-| llama4  | Deferred pending model-specific release validation                   |
-| mistral | Deferred pending model-specific release validation                   |
-| granite | Deferred pending model-specific release validation                   |
-| sealion | Deferred pending model-specific release validation                   |
+| Alias   | Disposition                                                     |
+| ------- | --------------------------------------------------------------- |
+| gemma   | Enabled; Gemma verified as the effective default (see snapshot) |
+| qwen    | Existing supported model                                        |
+| glm     | Existing supported model                                        |
+| gpt     | Existing supported model                                        |
+| qwen38  | Deferred pending model-specific release validation              |
+| gpt20   | Deferred pending model-specific release validation              |
+| llama33 | Deferred pending model-specific release validation              |
+| llama32 | Deferred pending model-specific release validation              |
+| llama4  | Deferred pending model-specific release validation              |
+| mistral | Deferred pending model-specific release validation              |
+| granite | Deferred pending model-specific release validation              |
+| sealion | Deferred pending model-specific release validation              |
 
 ## Deployment checks
 
@@ -144,8 +157,10 @@ Founder supplied dashboard evidence on December 5, 2026: Workers Free ($0)
 is the current plan. This is manual evidence, not API billing access or a
 measurement of remaining account-wide neurons. Do not upgrade the account.
 
-Check today's UTC quota for a legacy-day blackout before release. After
-qualified review and the existing main-triggered deployment, update the
-dashboard AI_MODEL override to the Gemma ID or remove the stale Qwen override.
-Verify health and the effective model-default endpoint. Restore Qwen and the
-previous deployment if needed. No live inference is required for these checks.
+Check the UTC quota before a model release. After qualified review and the
+existing main-triggered deployment, verify that the served model default
+matches the intended configuration. Do not change a dashboard override or
+roll back without applicable authorization. Health and model-default checks
+do not require live inference. A live GLM run has still not verified that
+the provider honors the raised 16,384 completion cap (#44 merged); keep
+that caveat until a live generation proves it.

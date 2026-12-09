@@ -2,7 +2,7 @@
 
 ## Current production
 
-Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.
+Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat. No browser binding is configured; Browser Rendering is not activated. Migrations 0005 and 0006 are NOT applied; applying either needs separate founder approval. Migration 0004 (quality_metrics) is applied. For the serving feature/limits snapshot see [Current production](CURRENT-PRODUCTION.md); the exact serving build is tracked in [#40](https://github.com/kiumwong/liveward/issues/40) and the release ledger proposed in [PR #95](https://github.com/kiumwong/liveward/pull/95) (`docs/releases/README.md` and `docs/CAPABILITIES.md` once that PR merges) — do not duplicate that ledger here.
 
 ## Local checks
 
@@ -30,7 +30,7 @@ The example uses the configured Gemma model and the current hardcoded health ver
 
 ## Budget
 
-No paid service or plan changes; use available free quotas, monitor usage in dashboard. Billing access not verified. References: https://developers.cloudflare.com/workers/ci-cd/builds/ ; https://developers.cloudflare.com/workers/configuration/secrets/ ; https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/
+No paid service or plan changes; use available free quotas, monitor usage in dashboard. Billing access is not API-verified: the billing/subscription API returns 403, so the Workers plan cannot be verified via API. Founder dashboard evidence on 2026-12-05 showed Workers Free — manual evidence only, not an API verification or a measurement of remaining quota — and a manual dashboard check is required before any cloud browser step (Gate C prerequisite in [issue #27](https://github.com/kiumwong/liveward/issues/27)). References: https://developers.cloudflare.com/workers/ci-cd/builds/ ; https://developers.cloudflare.com/workers/configuration/secrets/ ; https://developers.cloudflare.com/workers/static-assets/ ; https://developers.cloudflare.com/d1/
 
 ## Code quality
 
@@ -38,4 +38,4 @@ Use `npm ci` with the committed lockfile, `npm run lint:fix`, `npm run format`, 
 
 ## V0.4.3 / V0.5.0 visual quality
 
-See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation; feasibility research follows the gated plan in [issue #27](https://github.com/kiumwong/liveward/issues/27). No new paid resources or automatic production migrations.
