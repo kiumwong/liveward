@@ -37,3 +37,7 @@ V0.4.2: use manual redirects with explicit non-success rejection for fixed resol
 ## V0.4.3 / V0.5.0 visual quality
 
 See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+
+## Daily cap and free fallback providers (Dec 8, 2026)
+
+See [fallback providers](fallback-providers.md) and RFC-002 (#80). Founder decisions: raise the app-wide daily attempt cap from 10 to 25, keeping the 10,000 reserved-neuron ceiling as the hard $0 bound; keep Cloudflare Workers AI as the primary provider and add one or two free fallback providers only where the free terms allow commercial use, do not train on our data and do not block EU/UK users. One account per provider, no key rotation to stretch limits, identical prompts and quality checks, and measure real usage and quality before adding more. Free tiers are a launch boost, not the business model. Cerebras is the first fallback; Gemini, Mistral and OpenRouter free tiers are excluded, and Groq's free 8K tokens-per-minute limit cannot fit a full-document request.
