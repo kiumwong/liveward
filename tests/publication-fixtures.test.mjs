@@ -453,12 +453,16 @@ test("every public response carries the same security headers", async (t) => {
     assert.equal(res.headers.get("Cache-Control"), "no-store", label);
     assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff", label);
     assert.equal(res.headers.get("Referrer-Policy"), "no-referrer", label);
-    assert.equal(res.headers.get("X-Robots-Tag"), "noindex", label);
+    assert.equal(res.headers.get("X-Robots-Tag"), "noindex, nofollow", label);
+    assert.equal(res.headers.get("Cross-Origin-Opener-Policy"), "same-origin", label);
     assert.equal(res.headers.get("Cross-Origin-Resource-Policy"), "same-origin", label);
     assert.ok(res.headers.get("Content-Security-Policy"), label);
   }
   assert.equal(responses[404].headers.get("Content-Type"), "text/plain; charset=utf-8");
-  assert.equal(responses[404].headers.get("Content-Security-Policy"), "default-src 'none'");
+  assert.equal(
+    responses[404].headers.get("Content-Security-Policy"),
+    "default-src 'none'; frame-ancestors 'none'",
+  );
 });
 
 test("a founder transfer supersedes pending publish and unpublish and fences the projection", async (t) => {

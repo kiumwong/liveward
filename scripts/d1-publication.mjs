@@ -3,7 +3,7 @@
 // D1 batch() atomicity and numbered-parameter binding. No credentials,
 // network or inference.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -274,8 +274,56 @@ try {
   } finally {
     await mf2.dispose();
   }
+  // The read-only sites Worker itself on workerd, bound only to the public
+  // projection database (same persisted state), serving what the core wrote.
+  const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+  const sitesMf = new Miniflare({
+    resourcePersistencePath: persist,
+    workers: [
+      {
+        config: {
+          name: "liveward-sites-local",
+          compatibilityDate: "2025-05-05",
+          env: { PUBLIC: { type: "d1", id: "public-local" } },
+          manifest: {
+            mainModule: "src/sites-worker.mjs",
+            modules: {
+              "src/sites-worker.mjs": { type: "esm", contents: source("src/sites-worker.mjs") },
+              "src/site-csp.mjs": { type: "esm", contents: source("src/site-csp.mjs") },
+              "public/design.js": { type: "esm", contents: source("public/design.js") },
+            },
+          },
+        },
+      },
+    ],
+    cf: false,
+  });
+  try {
+    const p4 = await db.first("SELECT site_id FROM publications WHERE project_id = 'p4'");
+    const served = await sitesMf.dispatchFetch("http://sites.local/" + p4.site_id);
+    assert.equal(served.status, 200);
+    assert.match(await served.text(), /e1/);
+    assert.match(
+      served.headers.get("Content-Security-Policy"),
+      /^sandbox; .*frame-ancestors 'none'$/,
+    );
+    assert.equal(served.headers.get("Set-Cookie"), null);
+    const blocked = await sitesMf.dispatchFetch("http://sites.local/" + S1);
+    assert.equal(blocked.status, 410);
+    await blocked.arrayBuffer();
+    const post = await sitesMf.dispatchFetch("http://sites.local/" + p4.site_id, {
+      method: "POST",
+    });
+    assert.equal(post.status, 405);
+    await post.arrayBuffer();
+    const other = await sitesMf.dispatchFetch("http://sites.local/api/generate");
+    assert.equal(other.status, 404);
+    await other.arrayBuffer();
+  } finally {
+    await sitesMf.dispose();
+  }
   console.log(
-    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders and stable URL",
+    "PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders, sites Worker on workerd and stable URL",
   );
 } finally {
   await mf.dispose();

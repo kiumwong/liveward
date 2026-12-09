@@ -444,37 +444,6 @@ function randomSiteId() {
     .replaceAll("/", "_");
 }
 
-// Public-only origin: reads the projection and nothing else. Every response,
-// including 404/410, carries the same no-store and isolation headers.
-export const PUBLIC_HEADERS = Object.freeze({
-  "Cache-Control": "no-store",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-  "X-Robots-Tag": "noindex",
-  "Cross-Origin-Resource-Policy": "same-origin",
-});
-const plain = (body, status) =>
-  new Response(body, {
-    status,
-    headers: {
-      ...PUBLIC_HEADERS,
-      "Content-Type": "text/plain; charset=utf-8",
-      "Content-Security-Policy": "default-src 'none'",
-    },
-  });
-export async function servePublic(projection, siteId, csp) {
-  if (!is(SITE, siteId)) return plain("Not found", 404);
-  const row = await projection.first("SELECT state, html FROM public_sites WHERE site_id = ?1", [
-    siteId,
-  ]);
-  if (!row) return plain("Not found", 404);
-  if (row.state !== "live") return plain("Gone", 410);
-  return new Response(row.html, {
-    status: 200,
-    headers: {
-      ...PUBLIC_HEADERS,
-      "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": csp,
-    },
-  });
-}
+// Public serving lives in the read-only sites Worker module; re-exported here
+// so the owner-side fixtures can exercise the full flow.
+export { PUBLIC_HEADERS, servePublic } from "./sites-worker.mjs";
