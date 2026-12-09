@@ -96,3 +96,58 @@ test("reset restores exact theme bytes and repeated application is deterministic
   assert.deepEqual(applyTheme(changed, base), original);
   assert.deepEqual(applyTheme(changed, PRESETS.coastal), changed);
 });
+test("applyTheme blocks failing contrast, including the R8 white-on-near-white repro", () => {
+  const revision = { themeContractVersion: 1, html: "<h1>x</h1>" };
+  const r8 = { primary: "#ffffff", background: "#ffffff", text: "#fefefe", accent: "#ffffff" };
+  assert.throws(
+    () => applyTheme(revision, r8),
+    /Insufficient contrast: .*body-text 1\.0\d:1 < 4\.5:1/,
+  );
+  // Warn band (3.0-4.49:1) also blocks until warn-but-apply is decided.
+  assert.throws(
+    () => applyTheme(revision, { ...base, text: "#777777", background: "#ffffff" }),
+    /body-text/,
+  );
+});
+test("applyTheme returns frozen contrast checks with the revision", () => {
+  const edited = applyTheme({ themeContractVersion: 1, html: "<main>x</main>" }, base);
+  assert.equal(edited.themeChecks.length, 5);
+  assert.ok(edited.themeChecks.every((c) => c.passes));
+  assert.ok(Object.isFrozen(edited.themeChecks) && Object.isFrozen(edited.palette));
+});
+test("every preset passes all five contrast checks", () => {
+  for (const palette of Object.values(PRESETS)) {
+    assert.deepEqual(
+      compileTheme(palette).checks.map((c) => [c.pair, c.passes]),
+      [
+        ["body-text", true],
+        ["primary-text", true],
+        ["accent-text", true],
+        ["primary-on-background", true],
+        ["accent-on-background", true],
+      ],
+    );
+  }
+});
+test("contrast boundaries around 4.5:1 and 3:1", () => {
+  assert.ok(contrastRatio("#777777", "#ffffff") < 4.5);
+  assert.ok(contrastRatio("#767676", "#ffffff") >= 4.5);
+  const pass = compileTheme({ ...base, background: "#ffffff", text: "#767676" });
+  const fail = compileTheme({ ...base, background: "#ffffff", text: "#777777" });
+  assert.equal(pass.checks.find((c) => c.pair === "body-text").passes, true);
+  assert.equal(fail.checks.find((c) => c.pair === "body-text").passes, false);
+  // #949494 on white is about 3.03:1 and #959595 about 2.99:1.
+  const accent = (color) =>
+    compileTheme({
+      ...base,
+      background: "#ffffff",
+      text: "#000000",
+      primary: "#000000",
+      accent: color,
+    }).checks.find((c) => c.pair === "accent-on-background");
+  assert.equal(accent("#949494").passes, true);
+  assert.equal(accent("#959595").passes, false);
+});
+test("symbol keys are rejected", () => {
+  assert.throws(() => validatePalette({ ...base, [Symbol("x")]: "#000000" }), /Invalid palette/);
+});

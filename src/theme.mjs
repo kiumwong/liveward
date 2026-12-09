@@ -94,7 +94,21 @@ export function applyTheme(revision, palette) {
     throw new Error("Unsupported theme contract");
   }
   const compiled = compileTheme(palette);
+  // Contrast is enforced here, not left to callers (#99 review P1-1). Until the
+  // warn-but-apply band for 3.0-4.49:1 is decided, any failing check blocks.
+  const failing = compiled.checks.filter((check) => !check.passes);
+  if (failing.length) {
+    const detail = failing
+      .map(({ pair, ratio, minimum }) => `${pair} ${ratio.toFixed(2)}:1 < ${minimum}:1`)
+      .join(", ");
+    throw new Error(`Insufficient contrast: ${detail}`);
+  }
   // This changes only theme metadata. Persistence must create a new immutable
   // revision using owner-scoped CAS; do not mutate a published revision in place.
-  return { ...revision, palette: compiled.palette, themeCss: compiled.css };
+  return {
+    ...revision,
+    palette: Object.freeze(compiled.palette),
+    themeCss: compiled.css,
+    themeChecks: Object.freeze(compiled.checks.map((check) => Object.freeze(check))),
+  };
 }
