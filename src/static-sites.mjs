@@ -1,5 +1,5 @@
-// V0.6 #62 public sites as static files. Dave chose this option in the
-// project thread on Dec 9, 2026; founder confirmation on GitHub is pending. Offline code only: no Worker, token or
+// V0.6 #62 public sites as static files. Founder decision (Dave, founder Kiu):
+// Dec 9, 2026, with the site-files-only deploy exception on Dec 10. Offline code only: no Worker, token or
 // deployment exists for it yet. See docs/V0.6-static-hosting.md.
 //
 // Every live site in the public projection becomes one static asset,
@@ -60,7 +60,40 @@ CREATE TABLE IF NOT EXISTS static_assets (
 CREATE TABLE IF NOT EXISTS static_removals (
   site_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending','verified')));
+CREATE TABLE IF NOT EXISTS static_deploy_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL,
+  state TEXT NOT NULL, code TEXT, actor TEXT NOT NULL, version_id TEXT, manifest TEXT,
+  site_count INTEGER, at INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS static_deploy_log_no_update BEFORE UPDATE ON static_deploy_log
+  BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS static_deploy_log_no_delete BEFORE DELETE ON static_deploy_log
+  BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 `;
+
+// Append-only deploy ledger (#94): one row per finished reconcile run, with
+// the deployer as actor. Content-free: no site ids, HTML or token. A failed
+// ledger write never changes the deploy outcome.
+export const DEPLOY_ACTOR = "liveward-sites-deployer";
+async function logOutcome(store, row) {
+  try {
+    await run(
+      store,
+      "INSERT INTO static_deploy_log (generation, state, code, actor, version_id, manifest, site_count, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+      [
+        row.generation,
+        row.state,
+        row.code ?? null,
+        DEPLOY_ACTOR,
+        row.versionId ?? null,
+        row.manifest ?? null,
+        row.sites ?? null,
+        row.at,
+      ],
+    );
+  } catch {
+    // Best effort; the static_deploy row stays authoritative.
+  }
+}
 
 export class StaticDeployError extends Error {
   constructor(code, status = 0) {
@@ -410,6 +443,7 @@ export async function reconcile({
     // A failed or interrupted final PUT may still have been applied.
     const state = code.startsWith("deploy") ? "unknown" : "failed";
     const owned = await fenced(state);
+    await logOutcome(store, { generation, state, code, at: now() });
     return { state, code, generation, owned };
   }
   const pending = (
@@ -431,6 +465,14 @@ export async function reconcile({
     // Never record this upload as deployed on another generation's evidence.
     const owned = await fenced("unknown");
     const code = check.superseded ? "superseded" : "not_verified";
+    await logOutcome(store, {
+      generation,
+      state: "unknown",
+      code,
+      versionId: deployed.versionId,
+      manifest: deployed.manifest,
+      at: now(),
+    });
     return { state: "unknown", code, generation, owned };
   }
   const owned = await fenced(
@@ -445,6 +487,14 @@ export async function reconcile({
         "UPDATE static_removals SET state = 'verified' WHERE site_id = ?1 AND generation <= ?2",
         [siteId, generation],
       );
+  await logOutcome(store, {
+    generation,
+    state: owned ? "deployed" : "superseded",
+    versionId: deployed.versionId,
+    manifest: deployed.manifest,
+    sites: rows.length,
+    at: now(),
+  });
   return { state: owned ? "deployed" : "superseded", generation, sites: rows.length, owned };
 }
 

@@ -418,3 +418,21 @@ test("audit requires the exact recorded generation and manifest", async () => {
   assert.equal(audit.superseded, true);
   assert.equal(w.deploy().state, "unknown");
 });
+
+test("each finished run appends one content-free ledger row that cannot be changed", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  await reconcile(args(w, c));
+  const rows = w.sqlite.prepare("SELECT * FROM static_deploy_log").all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, "deployed");
+  assert.equal(rows[0].actor, "liveward-sites-deployer");
+  assert.match(rows[0].manifest, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(JSON.stringify(rows), /site1|<h1>|Bearer/);
+  assert.throws(
+    () => w.sqlite.prepare("UPDATE static_deploy_log SET state = 'x'").run(),
+    /append-only/,
+  );
+  assert.throws(() => w.sqlite.prepare("DELETE FROM static_deploy_log").run(), /append-only/);
+});
