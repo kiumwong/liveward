@@ -212,3 +212,28 @@ test("malformed storage results fail closed", async () => {
     assert.equal((await run(request(path))).status, 503);
   }
 });
+test("read and save reject a different returned project ID", async () => {
+  const other = {
+    ...project,
+    id: "00000000-0000-4000-8000-000000000003",
+    brief: "private fixture",
+  };
+  const { run, calls } = fixture({
+    read: () => ({ status: "ok", project: other }),
+    saveBrief: () => ({ status: "ok", project: other }),
+  });
+  const path = "/api/projects/" + id;
+  const read = await run(request(path));
+  const save = await run(
+    request(path, "PATCH", {
+      operationId,
+      expectedInputVersion: 1,
+      brief: "New hours",
+    }),
+  );
+  for (const response of [read, save]) {
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "outcome_unconfirmed" });
+  }
+  assert.equal(calls.length, 2);
+});

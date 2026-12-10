@@ -62,7 +62,7 @@ function projectView(value) {
     revisionId: value.revisionId,
   };
 }
-function resultResponse(result, action) {
+function resultResponse(result, action, expectedProjectId = null) {
   if (result?.status === "session_ended") return error("session_ended", 401);
   if (result?.status === "not_found") return error("not_found", 404);
   if (result?.status === "conflict") return error("conflict", 409);
@@ -74,6 +74,8 @@ function resultResponse(result, action) {
     return json({ projects: result.projects.map(projectView) });
   }
   const project = projectView(result.project);
+  if (expectedProjectId !== null && project.id !== expectedProjectId)
+    throw Error("Mismatched project result");
   if (action === "read") {
     if (!validBrief(result.project.brief)) throw Error("Invalid brief");
     return json({ project: { ...project, brief: result.project.brief } });
@@ -141,7 +143,11 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
       if (action === "list")
         return resultResponse(await store.list({ ...context, limit: 50 }), action);
       if (action === "read")
-        return resultResponse(await store.read({ ...context, projectId: match[1] }), action);
+        return resultResponse(
+          await store.read({ ...context, projectId: match[1] }),
+          action,
+          match[1],
+        );
       if (action === "create") {
         if (
           !exactKeys(body, ["operationId", "title", "brief"]) ||
@@ -178,6 +184,7 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
           brief: body.brief,
         }),
         action,
+        match[1],
       );
     } catch {
       return error("outcome_unconfirmed", 503);
