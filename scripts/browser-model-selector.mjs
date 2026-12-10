@@ -11,7 +11,16 @@ import worker from "../src/worker.mjs";
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
 const qwen = "@cf/qwen/qwen2.5-coder-32b-instruct";
 const assets = new Map();
-for (const name of ["index.html", "style.css", "app.js", "design.js", "reference-visual.js"]) {
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "content-csp.js",
+  "reference-visual.js",
+  "curated-photos.js",
+  "curated-photos-data.js",
+]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
 const server = http.createServer(async (req, res) => {
