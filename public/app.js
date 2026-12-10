@@ -1,4 +1,5 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
+import { stripCuratedPhotos } from "/curated-photos.js";
 import { analyzeProjection } from "/reference-visual.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -60,6 +61,23 @@ function render(report = null) {
   resetFallbackConsent();
   const repaired = repairDocument(html);
   $("qualityReport").textContent = repairSummary(report ?? repaired.report);
+  const curated = (report ?? repaired.report).curated;
+  $("curatedStatus").textContent =
+    curated && (curated.used.length || curated.unavailable.length)
+      ? (curated.used.length
+          ? "Illustrative stock photos: " +
+            curated.used.map((u) => u.title).join(", ") +
+            " (CC0, licensed; not this business's actual products or premises)."
+          : "") +
+        (curated.unavailable.length
+          ? (curated.used.length ? " " : "") +
+            "Not included: " +
+            curated.unavailable
+              .map((u) => u.industry + " " + u.slot + " (" + u.reason + ")")
+              .join(", ") +
+            "."
+          : "")
+      : "";
   $("preview").srcdoc = previewDocument(repaired.html);
   if ($("code").value !== html) $("code").value = html;
 }
@@ -238,6 +256,16 @@ async function generate(refine) {
   startActivity(refine ? "Refining website" : "Generating website");
   status("Generating…");
   try {
+    // Curated photos are stripped to their slot markers before a refine, so
+    // the request stays under the 48,000-char refinement input cap; the
+    // Worker re-resolves the slots in the refined document. User uploads
+    // are left alone (the existing upload limit still applies to them).
+    const stripped = refine ? stripCuratedPhotos(html) : { html, stripped: [] };
+    if (stripped.stripped.length)
+      activity(
+        stripped.stripped.length +
+          " curated photo(s) set aside for refining; they return with the refined website.",
+      );
     const data = await api(
       "generate",
       {
@@ -246,7 +274,7 @@ async function generate(refine) {
         references,
         // Explicit per-request consent; the server also requires the Default model.
         ...(allowExternalFallback ? { allowExternalFallback: true } : {}),
-        ...(refine ? { html } : {}),
+        ...(refine ? { html: stripped.html } : {}),
       },
       activity,
     );
