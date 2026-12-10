@@ -3,13 +3,16 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const assets = new Map();
-for (const name of ["index.html", "style.css", "app.js", "design.js", "reference-visual.js"]) {
+// Serve every Studio file so new ES module imports (e.g. curated photos) load.
+for (const name of (await readdir(new URL("../public/", import.meta.url))).filter((f) =>
+  /\.(html|css|js)$/.test(f),
+)) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
 const DOC =
