@@ -25,7 +25,7 @@ export const SECTION_JSON_INSTRUCTION = [
   "id is lowercase letters, digits or hyphens, starts with a letter, unique.",
   "Fields: header has title, ctaLabel, ctaTarget; hero has title, body, ctaLabel, ctaTarget;",
   "every other kind has title and body. title at most 160 characters, body at most 2000.",
-  "ctaTarget must be the id of another section. Plain text only: no HTML, no angle brackets, no URLs.",
+  "ctaTarget must be the id of another section. Plain text only: no HTML and no angle brackets.",
 ].join(" ");
 
 // Accepts the bare object, or one wrapped in a single ```json fence.
@@ -64,7 +64,6 @@ export function revisionFromReply(text, revisionId) {
     // Rebuild plain objects so nothing from JSON.parse beyond data survives.
     const fields = {};
     for (const [key, value] of Object.entries(s.fields)) fields[key] = value;
-    if (/https?:\/\/|www\./i.test(Object.values(fields).join("\n"))) return null;
     sections.push({ id: s.id, kind: s.kind, fields });
   }
   const revision = { id: revisionId, sectionContractVersion: 1, sections };

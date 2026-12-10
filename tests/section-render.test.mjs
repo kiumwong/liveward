@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CONTENT_CSP } from "../public/design.js";
-import { escapeHtml, renderRevision } from "../src/section-render.mjs";
+import { escapeHtml, renderRevision, themeContrast } from "../src/section-render.mjs";
 import { previewEdit } from "../src/section.mjs";
 
 const revision = () => ({
@@ -113,4 +113,27 @@ test("page title falls back sensibly and is bounded", () => {
   );
   const long = renderRevision(revision(), { title: "x".repeat(300) }).html;
   assert.ok(long.includes("<title>" + "x".repeat(120) + "</title>"));
+});
+
+test("theme contrast is enforced by the renderer, and the default theme passes", () => {
+  assert.ok(renderRevision(revision()).html);
+  const low = theme.replace("--lw-accent: #aa3311", "--lw-accent: #ff8866");
+  assert.ok(themeContrast(low).some((c) => !c.passes));
+  assert.throws(() => renderRevision(revision(), { themeCss: low }), /contrast/);
+  const grey = theme.replace("--lw-text: #222222", "--lw-text: #bbbbbb");
+  assert.throws(() => renderRevision(revision(), { themeCss: grey }), /contrast/);
+});
+
+test("only the first hero is the page h1; BCP 47 tags with regions are accepted", () => {
+  const r = revision();
+  r.sections.splice(2, 0, { id: "hero-two", kind: "hero", fields: { title: "Second" } });
+  const { html } = renderRevision(r, { lang: "es-419" });
+  assert.equal((html.match(/<h1>/g) ?? []).length, 1);
+  assert.match(html, /<h2>Second<\/h2>/);
+  assert.ok(renderRevision(revision(), { lang: "zh-Hans" }).html.includes('lang="zh-Hans"'));
+});
+
+test("title truncation never splits a surrogate pair", () => {
+  const html = renderRevision(revision(), { title: "a".repeat(119) + "😀😀" }).html;
+  assert.ok(html.includes("<title>" + "a".repeat(119) + "😀</title>"));
 });

@@ -58,15 +58,6 @@ test("malformed, unsafe or out-of-contract replies return null for the HTML fall
     }),
     reply({
       sections: [
-        {
-          ...good.sections[0],
-          fields: { ...good.sections[0].fields, body: "See https://x.example" },
-        },
-        ...good.sections.slice(1),
-      ],
-    }),
-    reply({
-      sections: [
         { ...good.sections[1], fields: { title: "Menu", ctaLabel: "Go" } },
         ...good.sections,
       ],
@@ -75,6 +66,14 @@ test("malformed, unsafe or out-of-contract replies return null for the HTML fall
     undefined,
   ];
   for (const text of variants) assert.equal(revisionFromReply(text, "r"), null);
+});
+
+test("plain-text web addresses in copy are allowed (rendered escaped, never linked)", () => {
+  const withSite = structuredClone(good);
+  withSite.sections[2].fields.body = "Visit www.example.com or https://example.com";
+  const revision = revisionFromReply(reply(withSite), "r");
+  assert.ok(revision);
+  assert.doesNotMatch(renderRevision(revision).html, /href="https?:/);
 });
 
 test("__proto__ keys in model JSON cannot reach the revision prototype", () => {

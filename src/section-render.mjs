@@ -25,12 +25,41 @@ export const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ES
 const THEME_CSS =
   /^\[data-liveward-theme="1"\] \{\n {2}--lw-primary: #[0-9a-f]{6};\n {2}--lw-background: #[0-9a-f]{6};\n {2}--lw-text: #[0-9a-f]{6};\n {2}--lw-accent: #[0-9a-f]{6};\n {2}--lw-on-primary: #(?:000000|ffffff);\n {2}--lw-on-accent: #(?:000000|ffffff);\n\}\n$/;
 
-// Neutral defaults when no theme has been chosen yet.
+// Same WCAG math as compileTheme (#99). The renderer re-checks contrast
+// itself so a caller cannot bypass the LW68-THEME-03 hard-fail by passing
+// well-formed CSS that was never compiled.
+function luminance(hex) {
+  const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const linear = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+}
+export function contrastRatio(a, b) {
+  const levels = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (levels[0] + 0.05) / (levels[1] + 0.05);
+}
+const PAIRS = [
+  ["text", "background", 4.5],
+  ["on-primary", "primary", 4.5],
+  ["on-accent", "accent", 4.5],
+  ["primary", "background", 4.5],
+  ["accent", "background", 3],
+];
+export function themeContrast(css) {
+  const v = Object.fromEntries(
+    [...css.matchAll(/--lw-([a-z-]+): (#[0-9a-f]{6});/g)].slice(0, 6).map((m) => [m[1], m[2]]),
+  );
+  return PAIRS.map(([fg, bg, minimum]) => {
+    const ratio = contrastRatio(v[fg], v[bg]);
+    return { pair: fg + "/" + bg, ratio, minimum, passes: ratio >= minimum };
+  });
+}
+
+// Neutral defaults when no theme has been chosen yet (all pairs pass).
 const DEFAULT_THEME = `[data-liveward-theme="1"] {
   --lw-primary: #1f4e79;
   --lw-background: #ffffff;
   --lw-text: #1b1b1b;
-  --lw-accent: #c8553d;
+  --lw-accent: #a8432c;
   --lw-on-primary: #ffffff;
   --lw-on-accent: #ffffff;
 }
@@ -71,7 +100,7 @@ function cta(fields) {
   return `<a class="lw-cta" href="#${escapeHtml(fields.ctaTarget)}">${escapeHtml(fields.ctaLabel)}</a>`;
 }
 
-function renderSection(section, index) {
+function renderSection(section, index, all) {
   const { id, kind } = section;
   const f = section.fields ?? {};
   const attrs = `id="${escapeHtml(id)}" data-section-id="${escapeHtml(id)}" data-section-kind="${kind}"`;
@@ -80,7 +109,7 @@ function renderSection(section, index) {
   if (kind === "footer")
     return `<footer ${attrs} class="lw-footer"><div class="lw-wrap">${heading(kind, f.title)}${paragraph(f.body)}</div></footer>`;
   const cls = kind === "hero" ? "lw-hero" : index % 2 ? "lw-alt" : "";
-  return `<section ${attrs}${cls ? ` class="${cls}"` : ""}><div class="lw-wrap">${heading(kind, f.title, kind === "hero" ? 1 : 2)}${paragraph(f.body)}${cta(f)}</div></section>`;
+  return `<section ${attrs}${cls ? ` class="${cls}"` : ""}><div class="lw-wrap">${heading(kind, f.title, kind === "hero" && all.findIndex((s) => s.kind === "hero") === index ? 1 : 2)}${paragraph(f.body)}${cta(f)}</div></section>`;
 }
 
 // Returns { html, sections } where sections lists the rendered ids in order.
@@ -88,10 +117,13 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
   validateManifest(revision);
   if (themeCss !== undefined && (typeof themeCss !== "string" || !THEME_CSS.test(themeCss)))
     throw Error("Invalid theme CSS");
-  if (!/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(lang)) throw Error("Invalid language");
+  if (themeContrast(themeCss ?? DEFAULT_THEME).some((check) => !check.passes))
+    throw Error("Theme contrast below minimum");
+  if (typeof lang !== "string" || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(lang))
+    throw Error("Invalid language");
   const pageTitle =
     typeof title === "string" && title.trim()
-      ? title.trim().slice(0, 120)
+      ? Array.from(title.trim()).slice(0, 120).join("")
       : (revision.sections.find((s) => s.fields?.title)?.fields.title ?? "Website");
   const body = revision.sections.map(renderSection).join("\n");
   const html =
