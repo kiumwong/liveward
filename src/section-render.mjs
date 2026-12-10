@@ -37,17 +37,42 @@ export function contrastRatio(a, b) {
   const levels = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (levels[0] + 0.05) / (levels[1] + 0.05);
 }
+// The alternating section tint is computed here (6% primary over the
+// background, per sRGB channel) and emitted as --lw-alt, so the colour that
+// is contrast-checked is exactly the colour that is rendered.
+function mix(a, b, weight) {
+  return (
+    "#" +
+    [1, 3, 5]
+      .map((i) => {
+        const value = Math.round(
+          parseInt(a.slice(i, i + 2), 16) * weight + parseInt(b.slice(i, i + 2), 16) * (1 - weight),
+        );
+        return value.toString(16).padStart(2, "0");
+      })
+      .join("")
+  );
+}
 const PAIRS = [
   ["text", "background", 4.5],
   ["on-primary", "primary", 4.5],
   ["on-accent", "accent", 4.5],
   ["primary", "background", 4.5],
   ["accent", "background", 3],
+  ["text", "alt", 4.5],
+  ["primary", "alt", 4.5],
+  ["accent", "alt", 3],
 ];
-export function themeContrast(css) {
+function themeColors(css) {
+  if (typeof css !== "string" || !THEME_CSS.test(css)) throw Error("Invalid theme CSS");
   const v = Object.fromEntries(
-    [...css.matchAll(/--lw-([a-z-]+): (#[0-9a-f]{6});/g)].slice(0, 6).map((m) => [m[1], m[2]]),
+    [...css.matchAll(/--lw-([a-z-]+): (#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]),
   );
+  v.alt = mix(v.primary, v.background, 0.06);
+  return v;
+}
+export function themeContrast(css) {
+  const v = themeColors(css);
   return PAIRS.map(([fg, bg, minimum]) => {
     const ratio = contrastRatio(v[fg], v[bg]);
     return { pair: fg + "/" + bg, ratio, minimum, passes: ratio >= minimum };
@@ -81,7 +106,7 @@ p{margin:0 0 16px;white-space:pre-line;max-width:70ch}
 .lw-header .lw-brand{font-weight:700;font-size:1.25rem;margin:0}
 .lw-hero{background:var(--lw-primary);color:var(--lw-on-primary);padding:88px 0}
 .lw-hero h1{color:inherit}
-.lw-alt{background:color-mix(in srgb,var(--lw-primary) 6%,var(--lw-background))}
+.lw-alt{background:var(--lw-alt)}
 .lw-footer{padding:32px 0;font-size:.9rem;border-top:1px solid color-mix(in srgb,var(--lw-text) 12%,transparent)}
 .lw-footer h2{font-size:1rem;color:inherit}
 @media (max-width:600px){section,header,footer{padding:40px 0}.lw-hero{padding:56px 0}}
@@ -100,7 +125,7 @@ function cta(fields) {
   return `<a class="lw-cta" href="#${escapeHtml(fields.ctaTarget)}">${escapeHtml(fields.ctaLabel)}</a>`;
 }
 
-function renderSection(section, index, all) {
+function renderSection(section, index, h1Index) {
   const { id, kind } = section;
   const f = section.fields ?? {};
   const attrs = `id="${escapeHtml(id)}" data-section-id="${escapeHtml(id)}" data-section-kind="${kind}"`;
@@ -109,7 +134,7 @@ function renderSection(section, index, all) {
   if (kind === "footer")
     return `<footer ${attrs} class="lw-footer"><div class="lw-wrap">${heading(kind, f.title)}${paragraph(f.body)}</div></footer>`;
   const cls = kind === "hero" ? "lw-hero" : index % 2 ? "lw-alt" : "";
-  return `<section ${attrs}${cls ? ` class="${cls}"` : ""}><div class="lw-wrap">${heading(kind, f.title, kind === "hero" && all.findIndex((s) => s.kind === "hero") === index ? 1 : 2)}${paragraph(f.body)}${cta(f)}</div></section>`;
+  return `<section ${attrs}${cls ? ` class="${cls}"` : ""}><div class="lw-wrap">${heading(kind, f.title, index === h1Index ? 1 : 2)}${paragraph(f.body)}${cta(f)}</div></section>`;
 }
 
 // Returns { html, sections } where sections lists the rendered ids in order.
@@ -125,14 +150,21 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
     typeof title === "string" && title.trim()
       ? Array.from(title.trim()).slice(0, 120).join("")
       : (revision.sections.find((s) => s.fields?.title)?.fields.title ?? "Website");
-  const body = revision.sections.map(renderSection).join("\n");
+  // Exactly one h1 whenever any content section has a title: the first
+  // titled hero, otherwise the first titled content section.
+  const content = (s) => s.kind !== "header" && s.kind !== "footer" && s.fields?.title;
+  let h1Index = revision.sections.findIndex((s) => s.kind === "hero" && content(s));
+  if (h1Index < 0) h1Index = revision.sections.findIndex(content);
+  const theme = themeCss ?? DEFAULT_THEME;
+  const alt = `[data-liveward-theme="1"] {\n  --lw-alt: ${themeColors(theme).alt};\n}\n`;
+  const body = revision.sections.map((s, i) => renderSection(s, i, h1Index)).join("\n");
   const html =
     `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="generator" content="liveward-sections/${RENDERER_VERSION}">` +
     `<title>${escapeHtml(pageTitle)}</title>` +
-    `<style>${themeCss ?? DEFAULT_THEME}${BASE_CSS}</style></head>` +
+    `<style>${theme}${alt}${BASE_CSS}</style></head>` +
     `<body data-liveward-theme="1">\n${body}\n</body></html>`;
   return { html, sections: revision.sections.map((s) => s.id) };
 }

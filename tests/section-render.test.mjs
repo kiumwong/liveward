@@ -137,3 +137,32 @@ test("title truncation never splits a surrogate pair", () => {
   const html = renderRevision(revision(), { title: "a".repeat(119) + "😀😀" }).html;
   assert.ok(html.includes("<title>" + "a".repeat(119) + "😀</title>"));
 });
+
+test("the alternating section tint is contrast-checked as rendered", () => {
+  const boundary = theme
+    .replace("--lw-primary: #224466", "--lw-primary: #767676")
+    .replace("--lw-background: #fffaf0", "--lw-background: #ffffff");
+  const checks = themeContrast(boundary);
+  assert.ok(checks.find((c) => c.pair === "primary/background").passes);
+  assert.equal(checks.find((c) => c.pair === "primary/alt").passes, false);
+  assert.throws(() => renderRevision(revision(), { themeCss: boundary }), /contrast/);
+  const { html } = renderRevision(revision(), { themeCss: theme });
+  assert.match(html, /--lw-alt: #[0-9a-f]{6};/);
+  assert.match(html, /\.lw-alt\{background:var\(--lw-alt\)\}/);
+  assert.doesNotMatch(html, /color-mix\(in srgb,var\(--lw-primary\) 6%/);
+  assert.throws(() => themeContrast("not css"), /Invalid theme CSS/);
+});
+
+test("exactly one h1 when any content section has a title", () => {
+  const noHero = revision();
+  noHero.sections.splice(1, 1);
+  const a = renderRevision(noHero).html;
+  assert.equal((a.match(/<h1>/g) ?? []).length, 1);
+  assert.match(a, /<h1>Menu<\/h1>/);
+  const untitled = revision();
+  untitled.sections[1] = { id: "hero", kind: "hero", fields: { body: "No title" } };
+  untitled.sections.splice(2, 0, { id: "hero-b", kind: "hero", fields: { title: "Later" } });
+  const b = renderRevision(untitled).html;
+  assert.equal((b.match(/<h1>/g) ?? []).length, 1);
+  assert.match(b, /<h1>Later<\/h1>/);
+});
