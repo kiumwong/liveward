@@ -8,6 +8,11 @@
 // CURATED_INDUSTRY_REGISTRY is the data-driven industry registry
 // (#56): industry detection keywords + slot order, in priority
 // order (first match wins). Adding an industry is a data change.
+// Each asset also carries subjectPhrases: the exact allowlisted
+// subject phrases (canonical form) a slot may declare for that
+// photo — the #51 no-false-claims rule, kept data-driven. A slot
+// whose declared subject is not exactly one of these phrases (or
+// empty, the generic illustrative-stock case) is a mismatch.
 export const CURATED_PHOTO_DATA = [
   {
     id: "dessert-cafe.hero",
@@ -28,6 +33,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/6e72baa1-752b-4233-b208-bb50f8c55275/",
     subjectKeywords: ["croissant", "coffee"],
+    subjectPhrases: ["coffee croissant", "coffee counter croissant wooden", "coffee", "croissant"],
     variants: [
       {
         width: 800,
@@ -66,6 +72,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/e3c2d26d-a96b-43cd-9c5b-d1d93458550b/",
     subjectKeywords: ["cookie"],
+    subjectPhrases: ["cookie", "cookie homemade"],
     variants: [
       {
         width: 600,
@@ -96,6 +103,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/bd10e54f-cf59-4fd7-9028-177c4781c3a9/",
     subjectKeywords: ["cake"],
+    subjectPhrases: ["cake", "cake chocolate"],
     variants: [
       {
         width: 600,
@@ -126,6 +134,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/8c1afdf3-3763-46bf-8aa5-b699a65951fe/",
     subjectKeywords: ["cupcake"],
+    subjectPhrases: ["cupcake", "cupcake strawberry"],
     variants: [
       {
         width: 600,
@@ -157,6 +166,16 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/b7f5209e-1fee-4ad6-8c51-ea8c5da4f16b/",
     subjectKeywords: ["flower", "florist", "shop", "vespa"],
+    subjectPhrases: [
+      "flower shop",
+      "flower shop storefront",
+      "flower shop vespa",
+      "exterior flower shop",
+      "florist",
+      "flower",
+      "shop",
+      "vespa",
+    ],
     variants: [
       {
         width: 800,
@@ -195,6 +214,14 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/4be2795f-6061-4208-862c-751f5ef05ed2/",
     subjectKeywords: ["shop", "storefront", "exterior"],
+    subjectPhrases: [
+      "exterior flower shop",
+      "exterior shop",
+      "shop storefront",
+      "flower shop",
+      "shop",
+      "storefront",
+    ],
     variants: [
       {
         width: 600,
@@ -225,6 +252,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/94a46fb0-545a-455e-9311-881a7ad685ad/",
     subjectKeywords: ["bouquet", "flower"],
+    subjectPhrases: ["bouquet", "bouquet flower", "bouquet pink", "bouquet flower pink", "flower"],
     variants: [
       {
         width: 600,
@@ -256,6 +284,17 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/3e0ad724-1cfe-481d-8446-26a96f7e43fe/",
     subjectKeywords: ["restaurant", "dining", "table", "interior"],
+    subjectPhrases: [
+      "dining restaurant room",
+      "dining room",
+      "dining restaurant",
+      "interior modern restaurant",
+      "interior restaurant",
+      "modern restaurant",
+      "restaurant",
+      "dining table",
+      "restaurant table",
+    ],
     variants: [
       {
         width: 800,
@@ -294,6 +333,17 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/7eeaeecd-4aed-45a2-8b4d-673572075f4a/",
     subjectKeywords: ["crab", "appetizer", "dish", "plate"],
+    subjectPhrases: [
+      "appetizer cake crab",
+      "appetizer crab",
+      "cake crab",
+      "crab",
+      "appetizer",
+      "appetizer cake crab dining fine",
+      "crab dish",
+      "appetizer dish",
+      "crab plate",
+    ],
     variants: [
       {
         width: 600,
@@ -325,6 +375,16 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/e277f77b-ebed-42ff-a6c0-b73f35c81c17/",
     subjectKeywords: ["table", "dining", "napkin", "restaurant"],
+    subjectPhrases: [
+      "dinner set table",
+      "dinner table",
+      "dinner restaurant table",
+      "restaurant table",
+      "dining table",
+      "table",
+      "napkin table",
+      "dining restaurant",
+    ],
     variants: [
       {
         width: 600,
@@ -355,6 +415,16 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/91f937ef-bffd-4513-9856-c627365e1cbe/",
     subjectKeywords: ["clothing", "clothes", "fashion", "store", "rack"],
+    subjectPhrases: [
+      "clothing store",
+      "clothing",
+      "store",
+      "clothe store",
+      "clothing fashion store",
+      "fashion store",
+      "clothing rack",
+      "clothe rack",
+    ],
     variants: [
       {
         width: 800,
@@ -393,6 +463,15 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/61b4fc7c-faf2-48a9-9abc-a5c5166910c8/",
     subjectKeywords: ["clothing", "clothes", "rack", "fashion"],
+    subjectPhrases: [
+      "clothing rack",
+      "clothing",
+      "rack",
+      "clothe rack",
+      "fashion rack",
+      "clothing store",
+      "clothe store",
+    ],
     variants: [
       {
         width: 600,
@@ -424,6 +503,16 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/6f24ca3b-81f2-4ce7-a52e-2d0bf3aa321c/",
     subjectKeywords: ["salon", "hair", "interior", "chair", "mirror"],
+    subjectPhrases: [
+      "hair interior salon",
+      "hair salon",
+      "interior salon",
+      "salon",
+      "hair",
+      "interior mirror salon",
+      "chair salon",
+      "hair interior",
+    ],
     variants: [
       {
         width: 800,
@@ -462,6 +551,7 @@ export const CURATED_PHOTO_DATA = [
     verified: "2026-12-06",
     evidenceUrl: "https://api.openverse.org/v1/images/42e7c65c-a886-4c1e-ad9b-6582b453e2a9/",
     subjectKeywords: ["scissors", "comb", "hair"],
+    subjectPhrases: ["comb scissor", "scissor", "comb", "comb hair scissor", "hair scissor"],
     variants: [
       {
         width: 600,

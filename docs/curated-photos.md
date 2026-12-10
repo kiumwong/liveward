@@ -38,21 +38,45 @@ Studio preview) resolves those slots:
    A model-emitted `src`/`width`/`height`/`srcset` on the slot is removed
    first, so the curated photo is the only source on the tag (a leftover
    `src="https://..."` would otherwise win over the appended data URI).
-3. A credits footer (`data-liveward-credits`) is appended, naming every
-   photo used. It is replaced, not duplicated, on re-runs.
+3. A visible disclosure/credits footer (`data-liveward-credits`) is
+   appended, naming every photo used and stating that the licensed
+   stock images do not show the business's actual products or
+   premises. It carries its own light background and dark text with
+   `!important` visibility rules, so a generated page's dark theme or
+   footer CSS cannot hide it or make it unreadable. It is replaced,
+   not duplicated, on re-runs.
 4. A slot whose photo does not fit the budget is **omitted** and recorded
    in the repair report — never silently replaced by an illustration.
    A duplicate slot (the same industry + slot twice) is likewise removed
    and recorded with reason `duplicate slot`. A slot whose declared
    subject names a specific product the photo does not show is likewise
    removed and recorded with reason `subject mismatch` — the resolver
-   matches the slot's `data-subject` + `alt` against what the photo
-   actually depicts (per-asset `subjectKeywords` in the generated data
-   module), so a café product-1 labelled "matcha cream puff" never
-   renders the cookie photo with that false label and reports success
-   (#43, no false product claims). A slot with no matching industry is
-   left for the existing illustration fallback, so other sites are
-   unchanged.
+   checks `data-subject` and `alt` **independently** against the photo's
+   exact allowlisted subject phrases (per-asset `subjectPhrases` in the
+   generated data module; `subjectKeywords` records what the photo
+   depicts but is never matched any-word style): the full phrase must
+   match, not a single word inside a longer claim, so a café
+   product-1 labelled "matcha cream puff and cookie" or with
+   `data-subject="matcha cream puff"` and `alt="cookie"` never renders
+   the cookie photo with that false label, an invented flavor claim
+   such as "matcha cake" (or "matcha crab cake" on the restaurant
+   photo) never renders, a non-Latin label that cannot be parsed never
+   passes vacuously, and a mixed-script claim such as "抹茶 cake" never
+   passes on its Latin fragment — the non-Latin words are part of the
+   claim and are not asset-grounded. All are omissions, not matches
+   (#43, no false product claims; ChatGPT re-reviews PR #51 comments
+   7474076257 and 7520705973). A slot with no declared subject at all
+   matches generically: the resolver then uses
+   `Illustrative stock photo: <asset title>` as `alt`, and the visible
+   footer carries the same disclosure for every curated photo, so no
+   photo is presented as the business's actual product or premises.
+   That exact canonical alt is recognized on a later resolve only for
+   the same asset, so a generic photo survives the refine
+   strip/re-resolve roundtrip; a genuinely changed subject or alt is
+   still validated independently. Already-embedded known photos get
+   the same slot/subject/alt validation rather than bypassing it. A
+   slot with no matching industry is left for the existing
+   illustration fallback, so other sites are unchanged.
 
 Explicit illustration mode is preserved: the model can still ask for a
 `liveward-asset:*` illustration, and the Studio's "Free original
@@ -66,7 +90,8 @@ input cap), and the Worker re-resolves the slots in the refined
 document. The strip removes only the curated `src` and the dimensions
 the resolver derived from it; every other attribute (`class`, `id`,
 `style`, `loading`, `data-slot`, `data-subject`, `alt`) is preserved,
-so the slot re-resolves to the same photo. If the model drops a marker,
+so the slot re-resolves to the same photo, including a generic match's
+canonical illustrative-stock alt. If the model drops a marker,
 that photo is lost — a documented limitation, not a silent substitution.
 
 ## Catalog (CC0 1.0, all of it)
@@ -98,7 +123,9 @@ input/settings/version).
 | beauty-salon product-1 | "Scissors Comb"                   | Candace McDaniel | [StockSnap](https://stocksnap.io/photo/scissors-comb-A5M4RVGZKE)                               | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 
 CC0 requires no attribution, but Liveward credits every photo anyway
-(the footer names the title, creator or source, and the license).
+(the visible footer labels them illustrative stock photos, names the
+title, creator or source, and the license, and states that they do not
+show the business's actual products or premises).
 
 ## Licensing verification (one-time, 2026-12-06)
 
@@ -191,10 +218,10 @@ document). The slice re-optimizes the derivatives instead: heroes at
   chars.** Fits with a 20,000-char document (113,552 total) and even a
   60,000-char document (153,552 total). All four photos are always
   embedded at their largest variant.
-- **Florist, all three at the largest variants: 194,637 chars — does
+- **Florist, all three at the largest variants: 194,568 chars — does
   not fit.** At hero-600 the three total 142,856 chars: fits with a
-  10,000-char document (152,925 total) but not a 20,000-char one
-  (162,925 — over by 2,925). With a 20,000-char document the preflight
+  10,000-char document (152,856 total) but not a 20,000-char one
+  (162,856 — over by 2,856). With a 20,000-char document the preflight
   embeds hero-800 + bouquet (133,360 chars) and omits Rotterdam; with a
   40,000-char document it embeds hero-600 + bouquet.
 - **Restaurant, all three at the largest variants: 156,848 chars.**
@@ -243,8 +270,14 @@ any embed:
   reason) and in the Studio's curated status line (with the reason).
   None is ever replaced by an illustration.
 - **Idempotency:** re-running repair on a repaired document replaces the
-  footer and skips already-embedded slots, so generate → publish →
+  footer and validates already-embedded slots, so generate → publish →
   preview never grows the document.
+- **Final size guard:** every resolver return path, including
+  already-embedded-photo early returns that rebuild existing credits, is
+  checked against the 160,000-char cap. The guard downgrades an embedded
+  variant first, then omits curated photos and rebuilds the footer for
+  what remains; arbitrary non-photo content is not truncated, and the
+  Worker length guards fail closed if that alone exceeds the cap.
 - **Fail closed:** a corrupted or oversized variant is never chosen; an
   asset without provenance is excluded from the catalog; a fully
   invalid catalog makes the resolver a no-op (the rest of the product
@@ -305,8 +338,10 @@ a server-side catalog: a broader set of verified photos stored in D1
 (or KV) so the generator picks the right photo for any brief/industry
 at generation time, with only the chosen photos embedded in the page.
 This slice is the prerequisite — the resolver is now data-driven (the
-industry registry and per-asset subject keywords live in the generated
-data module, so adding an industry is a data change), and the catalog
+industry registry and per-asset subject keywords and exact subject
+phrases live in the generated data module, so adding an industry is a
+data change: provenance, including `subject_phrases`, plus a rebuild),
+and the catalog
 grew from 7 to 14 photos across 5 industries to prove it. Moving the
 catalog to D1 needs a remote migration and separate founder approval;
 it is NOT in this slice. The resolver, preflight, and fallback are

@@ -8,6 +8,15 @@
 // scripts/build-curated-photos.py from the #43/#56 fixture set). This file
 // is the hand-written logic: industry detection, the deterministic byte
 // preflight, slot resolution, the credits footer, and the refine strip.
+// Industry detection and subject matching are DATA, not logic (#56): the
+// generated data module carries CURATED_INDUSTRY_REGISTRY (industry ->
+// detection keywords + slot order, in priority order) and each asset
+// carries subjectKeywords plus subjectPhrases. Adding an industry or a
+// photo is a data change (provenance.json + rebuild), not a logic change.
+// The subject rule itself is the #51 exact-phrase rule, unchanged: a
+// declared subject matches only when its full normalized phrase is one
+// of the asset's allowlisted subjectPhrases — subjectKeywords alone
+// (any-word matching) would re-open the false-claims hole #51 closed.
 //
 // Rules the code enforces:
 // - Only CC0 assets with a complete provenance record are usable. An asset
@@ -18,21 +27,16 @@
 //   verification is recorded per asset as `verified` (date) + `evidenceUrl`
 //   (the metadata record); an asset without them is excluded, never used.
 //   This is a one-time record per asset, not a live check.
-// - Every asset records `subjectKeywords` (what the photo actually
-//   depicts). A slot's declared subject is matched against them; an asset
-//   without a non-empty list is excluded, never used.
-// - A slot is filled only when its industry matches the site, its declared
-//   subject matches what the photo actually depicts, and the photo fits
-//   the document budget. Otherwise the slot is omitted and recorded —
-//   never silently replaced by cartoon art, and never filled with the
-//   wrong photo under a false label (a slot naming a specific product the
-//   photo does not show is a "subject mismatch").
-// - Industry detection and subject keywords are DATA, not logic (#56):
-//   the generated data module carries CURATED_INDUSTRY_REGISTRY
-//   (industry → detection keywords + slot order, in priority order) and
-//   each asset carries its own subjectKeywords. Adding an industry or a
-//   photo is a data change (provenance.json + rebuild), not a logic
-//   change. There is no hardcoded industry or subject map in this file.
+// - Every asset records `subjectKeywords` (what the photo depicts) and
+//   `subjectPhrases` (the exact allowlisted phrases a slot may declare
+//   for it, in canonical form). An asset without either non-empty list,
+//   or with a non-canonical phrase, is excluded, never used.
+// - A slot is filled only when its industry matches the site, its
+//   declared subject matches what the photo actually
+//   depicts, and the photo fits the document budget. Otherwise the slot
+//   is omitted and recorded — never silently replaced by cartoon art, and
+//   never filled with the wrong photo under a false label (a slot naming
+//   a specific product the photo does not show is a "subject mismatch").
 // - The preflight is exact, not an estimate: it measures the replacement
 //   strings against the real document and the 160,000-char cap, and it
 //   prefers filling more slots, then larger variants. The final document
@@ -55,11 +59,91 @@ const INDUSTRY_REGISTRY = Array.isArray(CURATED_INDUSTRY_REGISTRY) ? CURATED_IND
 
 // Slots per industry, in fill priority order (hero first). Derived from
 // the registry, not hardcoded.
-const SLOT_ORDER = new Map(
+export const CURATED_SLOT_ORDER = Object.fromEntries(
   INDUSTRY_REGISTRY.filter(
     (e) => e && typeof e.industry === "string" && Array.isArray(e.slots),
   ).map((e) => [e.industry, e.slots]),
 );
+
+// Singularize one word for subject/industry matching: strip a trailing
+// "s" so "cookies" matches "cookie" and "croissants" matches
+// "croissant". Only strips when the word stays a word afterwards; this
+// is a heuristic, not stemming.
+function singularize(word) {
+  return word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+}
+
+// Normalize a word for industry detection: lowercase, strip diacritics
+// (café -> cafe), singularize. Registry keywords and document text go
+// through the same normalization, so "café" in the registry matches
+// "cafe" in a document. Detection matches whole words, not substrings
+// ("spa" must not match "space").
+function normalizeWord(word) {
+  return singularize(
+    String(word)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, ""),
+  );
+}
+
+function industryWords(text) {
+  if (typeof text !== "string") return [];
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9]+/i)
+    .filter(Boolean)
+    .map(singularize);
+}
+
+// Generic connector words dropped before phrase matching. Articles,
+// prepositions and conjunctions carry no product claim; every other word
+// (flavors, colors, materials, scene nouns) is content and must be
+// asset-grounded.
+const SUBJECT_CONNECTORS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "on",
+  "in",
+  "at",
+  "of",
+  "with",
+  "for",
+  "to",
+  "from",
+  "by",
+]);
+
+// Canonical phrase key for one declared-subject field (data-subject or
+// alt, checked independently). Returns "" when the field makes no claim
+// (empty or whitespace-only); null when the field makes a claim that
+// cannot be parsed — non-empty raw text that tokenizes to no Latin
+// words (e.g. a non-Latin label), or a mixed-script claim whose Latin
+// fragment would otherwise match on its own ("抹茶 cake" must not pass
+// as "cake": the non-Latin words are part of the claim and are not
+// asset-grounded). Either is a specific-unknown claim, not a pass.
+// Otherwise the sorted content words joined with spaces. Non-ASCII
+// punctuation and spacing are ignored like ASCII punctuation; any other
+// non-ASCII character (letters, marks, numbers, symbols/emoji) makes
+// the claim unparseable rather than silently dropping part of it.
+function subjectPhraseKey(text) {
+  if (typeof text !== "string") return "";
+  if (!text.trim()) return "";
+  if (/[^\p{ASCII}\p{P}\p{Z}]/u.test(text)) return null;
+  const words = text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/i)
+    .filter(Boolean)
+    .map(singularize)
+    .filter((w) => !SUBJECT_CONNECTORS.has(w));
+  if (!words.length) return null;
+  return [...words].sort().join(" ");
+}
 
 function isBase64(value) {
   return typeof value === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
@@ -96,8 +180,17 @@ export function validateCuratedAsset(asset) {
   for (const kw of asset.subjectKeywords) {
     if (typeof kw !== "string" || !kw) return "bad subjectKeywords entry";
   }
-  if (!SLOT_ORDER.has(asset.industry)) return "unknown industry";
-  if (!SLOT_ORDER.get(asset.industry).includes(asset.slot)) return "unknown slot";
+  if (!Array.isArray(asset.subjectPhrases) || asset.subjectPhrases.length === 0)
+    return "missing subjectPhrases";
+  for (const phrase of asset.subjectPhrases) {
+    // Phrases must already be in canonical form (the exact key the
+    // matcher computes); anything else could never match, or worse,
+    // match a claim it does not literally allowlist. Fail closed.
+    if (typeof phrase !== "string" || !phrase || subjectPhraseKey(phrase) !== phrase)
+      return "bad subjectPhrases entry";
+  }
+  if (!Object.hasOwn(CURATED_SLOT_ORDER, asset.industry)) return "unknown industry";
+  if (!CURATED_SLOT_ORDER[asset.industry].includes(asset.slot)) return "unknown slot";
   if (!Array.isArray(asset.variants) || asset.variants.length === 0) return "no variants";
   for (const variant of asset.variants) {
     if (!Number.isSafeInteger(variant.width) || variant.width <= 0) return "bad variant width";
@@ -142,68 +235,80 @@ export function curatedAsset(industry, slot) {
   return CURATED_CATALOG.assets.find((a) => a.industry === industry && a.slot === slot) ?? null;
 }
 
-// What each bundled photo actually depicts, as lowercase singular
-// keywords — read from the asset's own `subjectKeywords` field in the
-// data module (#56), not from a hardcoded map. The resolver matches a
-// slot's declared subject (data-subject + alt) against these: a slot
-// naming a specific product the photo does not show is a subject
-// mismatch, not a match. This is the #43 "no false product claims"
-// rule — a café product-1 labelled "matcha cream puff" must not render
-// the cookie photo with that label and report success. An asset without
-// a subjectKeywords list cannot be matched, so the validator excludes
-// it; here a missing list is treated as no keywords (no match for a
-// specific subject), never as a match.
+// What each bundled photo actually depicts, as exact allowlisted
+// subject phrases. A slot's declared subject (data-subject, and alt
+// independently) matches only when its normalized phrase is one of
+// these — the full phrase, not a single word inside a longer claim.
+// This is the #43 "no false product claims" rule, tightened after
+// ChatGPT's re-review of 9b753ec4 (PR #51 comment 7474076257): the old
+// words.some matcher accepted "matcha cream puff and cookie" for the
+// cookie photo (the word "cookie" appears, but the subject is a matcha
+// cream puff), "matcha cake" for the cake photo (an invented flavor),
+// and a subject contradicting its own alt. A slot naming a specific
+// product the photo does not show is a subject mismatch, not a match.
+//
+// The phrases live in the data module (#56: per-asset `subjectPhrases`,
+// validated above), not in a hardcoded map here, so adding a photo is
+// a data change. Each phrase is the canonical key for one truthful
+// description of the photo: lowercase, singularized, generic connector
+// words dropped (a/an/the/and/or/on/in/at/of/with/for/to/from/by),
+// remaining words sorted and joined with a single space. Order does
+// not matter ("coffee and croissants" is the same claim as "croissants
+// and coffee"); what matters is that EVERY content word is
+// asset-grounded — a phrase containing any word outside the allowlist
+// is a specific-unknown claim and does not match. A slot with no
+// declared subject (both fields empty) makes no specific claim and
+// matches generically; the resolver then uses an explicit
+// illustrative-stock alt with the asset's own title, and the visible
+// footer discloses every curated photo as illustrative stock, never
+// the business's actual product/premises.
+export const CURATED_SUBJECT_PHRASES = Object.fromEntries(
+  CURATED_CATALOG.assets.map((a) => [a.id, a.subjectPhrases]),
+);
 
-// Singularize one word for subject matching: strip a trailing "s" so
-// "cookies" matches keyword "cookie" and "croissants" matches
-// "croissant". Only strips when the word stays a word afterwards; this
-// is a heuristic, not stemming.
-function singularize(word) {
-  return word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+// Does one declared-subject field describe the photo this asset holds?
+// True when the field makes no claim (empty), or when its normalized
+// phrase is exactly one of the asset's allowlisted phrases. False when
+// the field names a specific product the photo does not show, when it
+// contradicts the asset (a flavor or product word outside the
+// allowlist), or when it cannot be parsed (non-Latin, mixed-script or
+// empty tokenization): that is a subject mismatch, and the slot must be
+// omitted, never filled with the wrong photo under a false label.
+// The caller checks data-subject and alt INDEPENDENTLY — a field that
+// fails on its own fails the slot, even if the other field would match
+// (a subject naming one product with an alt naming another is a
+// contradiction, not a match).
+export function curatedSubjectMatches(fieldText, asset) {
+  const phrases = Array.isArray(asset?.subjectPhrases) ? asset.subjectPhrases : [];
+  const key = subjectPhraseKey(fieldText);
+  if (key === "") return true;
+  if (key === null) return false;
+  return phrases.includes(key);
 }
 
-// Normalize a word for matching: lowercase, strip diacritics (café →
-// cafe), singularize. Keywords and text go through the same
-// normalization, so "café" in the registry matches "cafe" in a document.
-function normalizeWord(word) {
-  return singularize(
-    String(word)
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, ""),
+// The exact machine-generated alt for a generic match. It is a disclosure,
+// not a product claim, so the resolver recognizes this canonical value only
+// when it is tied to the same asset. That keeps a generic photo alive across
+// the refine strip/re-resolve roundtrip without letting the generated
+// prefix/title pass the subject phrase matcher for any other asset. Any
+// genuinely changed alt is not canonical and is validated independently
+// against the allowlisted phrases below.
+export function illustrativeStockAlt(asset) {
+  return `Illustrative stock photo: ${asset.title}`;
+}
+
+function curatedAltMatches(fieldText, asset) {
+  const canonical = illustrativeStockAlt(asset);
+  return (
+    fieldText === canonical ||
+    fieldText === escapeHtml(canonical) ||
+    curatedSubjectMatches(fieldText, asset)
   );
-}
-
-function subjectWords(text) {
-  if (typeof text !== "string") return [];
-  return text
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .split(/[^a-z0-9]+/i)
-    .filter(Boolean)
-    .map(singularize);
-}
-
-// Does a slot's declared subject describe the photo this asset holds?
-// True when any word of the subject matches any of the asset's subject
-// keywords, or when the slot declares no subject at all (an empty
-// data-subject and alt make no specific claim, so there is nothing to
-// contradict — the photo is a fair illustration of the slot's industry).
-// False when the slot names a specific product the photo does not show:
-// that is a subject mismatch, and the slot must be omitted, never filled
-// with the wrong photo under a false label.
-export function curatedSubjectMatches(subjectText, asset) {
-  const keywords = Array.isArray(asset?.subjectKeywords) ? asset.subjectKeywords : [];
-  const words = subjectWords(subjectText);
-  if (!words.length) return true;
-  const keys = new Set(keywords.map(normalizeWord));
-  return words.some((w) => keys.has(w));
 }
 
 export function detectCuratedIndustry(text) {
   if (typeof text !== "string" || !text) return null;
-  const words = new Set(subjectWords(text));
+  const words = new Set(industryWords(text));
   for (const entry of INDUSTRY_REGISTRY) {
     if (!entry || typeof entry.industry !== "string" || !Array.isArray(entry.keywords)) continue;
     if (entry.keywords.some((kw) => words.has(normalizeWord(kw)))) return entry.industry;
@@ -242,10 +347,16 @@ export function curatedCreditsFooter(assets) {
       : `via ${escapeHtml(asset.source)}`;
     return `\u201c${escapeHtml(asset.title)}\u201d ${credit} (${escapeHtml(asset.license)} ${escapeHtml(asset.licenseVersion)})`;
   });
+  // The disclosure is visible page text, not only alt text or a credit
+  // line: these are illustrative stock photographs, never the
+  // business's actual products or premises. The footer carries its own
+  // light background and dark text with !important visibility rules so
+  // a generated page's dark theme or footer CSS cannot make the
+  // disclosure disappear or become unreadable.
   return (
-    `<footer class="liveward-photo-credits" ${CREDITS_ATTRIBUTE} style="font:12px/1.5 system-ui,sans-serif;color:#6b7280;margin:32px 0 0;padding:16px 0 0;border-top:1px solid #e5e7eb">Photos: ` +
+    `<footer class="liveward-photo-credits" ${CREDITS_ATTRIBUTE} style="display:block!important;visibility:visible!important;opacity:1!important;background:#fff!important;color:#374151!important;font:12px/1.5 system-ui,sans-serif;margin:32px 0 0;padding:16px;border-top:1px solid #e5e7eb">Illustrative stock photos: ` +
     parts.join(" \u00b7 ") +
-    "</footer>"
+    ". These licensed stock images do not show this business's actual products or premises.</footer>"
   );
 }
 
@@ -318,6 +429,18 @@ function stripAttributes(tag, names) {
   return out;
 }
 
+// Set the alt attribute on an img tag, replacing an existing alt or
+// inserting one before the closing bracket. Used only for generic
+// matches (no declared subject), where the asset's own title is the
+// truthful alt.
+function setAlt(tag, value) {
+  const replacement = ` alt="${escapeHtml(value)}"`;
+  if (/\salt\s*=/i.test(tag)) {
+    return tag.replace(/\salt\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, replacement);
+  }
+  return tag.replace(/\s*\/?>$/, (m) => replacement + m);
+}
+
 const isEmbeddedDataUri = (value) =>
   /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value);
 
@@ -335,6 +458,74 @@ function appendCreditsFooter(html, footer) {
   return html + footer;
 }
 
+// Final size guard for every resolver return path. The candidate preflight
+// reserves the credits footer, but early returns for already-embedded photos
+// can append/rebuild that footer without going through the planner. If the
+// finished document would exceed the cap, first downgrade an embedded
+// curated variant, then omit curated photos (recorded as document size
+// budget) and rebuild the footer for what remains. Arbitrary non-photo
+// content is never truncated here; if that alone exceeds the cap, the
+// Worker length guards fail closed on generate/refine/publish.
+function enforceFinalDocumentSize(html, used, unavailable) {
+  let out = html;
+  while (out.length > MAX_DOCUMENT_CHARS) {
+    const known = [];
+    for (const match of out.matchAll(/<img\b[^>]*>/gi)) {
+      const src = attrValue(match[0], "src");
+      const hit = src ? dataUriToAsset.get(src) : undefined;
+      if (hit) known.push({ tag: match[0], index: match.index, src, ...hit });
+    }
+    if (!known.length) {
+      const withoutFooter = stripCreditsFooter(out);
+      if (withoutFooter !== out) {
+        out = withoutFooter;
+        continue;
+      }
+      break;
+    }
+    let downgrade = null;
+    for (const item of known) {
+      const smallest = [...item.asset.variants].sort(
+        (a, b) => a.base64.length - b.base64.length,
+      )[0];
+      const savings = item.src.length - photoDataUri(item.asset, smallest).length;
+      if (savings > 0 && (!downgrade || savings > downgrade.savings)) {
+        downgrade = { ...item, smallest, savings };
+      }
+    }
+    if (downgrade) {
+      const cleaned = stripAttributes(downgrade.tag, ["src", "width", "height"]);
+      const replacement = cleaned.replace(
+        /\s*\/?>$/,
+        photoAttributes(downgrade.asset, downgrade.smallest) + ">",
+      );
+      out =
+        out.slice(0, downgrade.index) +
+        replacement +
+        out.slice(downgrade.index + downgrade.tag.length);
+      continue;
+    }
+    const target = [...known].sort((a, b) => b.tag.length - a.tag.length)[0];
+    out = out.slice(0, target.index) + out.slice(target.index + target.tag.length);
+    const usedIndex = used.findIndex(
+      (entry) => entry.id === target.asset.id && entry.slot === target.asset.slot,
+    );
+    if (usedIndex >= 0) used.splice(usedIndex, 1);
+    unavailable.push({
+      industry: target.asset.industry,
+      slot: target.asset.slot,
+      reason: "document size budget",
+    });
+    out = appendCreditsFooter(
+      stripCreditsFooter(out),
+      curatedCreditsFooter(
+        used.map((entry) => curatedAsset(entry.industry, entry.slot)).filter(Boolean),
+      ),
+    );
+  }
+  return out;
+}
+
 // Resolve data-slot images in a generated document to curated photographs.
 // - A slot is filled only when its industry matches, its declared subject
 //   matches what the photo actually depicts, and the photo fits the
@@ -349,9 +540,10 @@ function appendCreditsFooter(html, footer) {
 //   fall through to the illustration fallback.
 // - A slot with no matching industry is left untouched, so the existing
 //   repair fallback (illustration by keyword) still applies to it.
-// - Already-embedded curated photos are recognised (by their data URI) and
-//   kept, and the credits footer is rebuilt for them, so repeated runs are
-//   idempotent and never grow the document.
+// - Already-embedded curated photos are recognised (by their data URI),
+//   validated against their slot/subject/alt, and kept only when those
+//   labels still truthfully describe the same asset. The credits footer is
+//   rebuilt for them, so repeated runs are idempotent.
 // Returns { html, used, unavailable }.
 export function resolveCuratedPhotos(input) {
   const used = [];
@@ -361,26 +553,56 @@ export function resolveCuratedPhotos(input) {
   const docText = html.replace(/<[^>]+>/g, " ");
   const found = [];
   const alreadyUsed = [];
+  const removals = [];
+  const seenEmbedded = new Set();
   const tagPattern = /<img\b[^>]*>/gi;
   let match;
   while ((match = tagPattern.exec(html)) !== null) {
     const tag = match[0];
     const slot = attrValue(tag, "data-slot");
-    if (!slot) continue;
     const src = attrValue(tag, "src");
-    if (src && isEmbeddedDataUri(src)) {
-      const hit = dataUriToAsset.get(src);
-      if (hit) {
-        alreadyUsed.push(hit.asset);
-        used.push({
+    const hit = src ? dataUriToAsset.get(src) : undefined;
+    if (hit) {
+      const subject = attrValue(tag, "data-subject");
+      const alt = attrValue(tag, "alt");
+      // A known embedded URI does not bypass label validation: a changed
+      // slot, subject, or non-canonical alt can silently relabel the photo
+      // as a different actual product. Validate each field independently;
+      // the exact canonical disclosure alt is accepted only for this asset.
+      const labelsMatch =
+        (!slot || slot === hit.asset.slot) &&
+        curatedSubjectMatches(subject, hit.asset) &&
+        curatedAltMatches(alt, hit.asset);
+      if (!labelsMatch) {
+        unavailable.push({
+          industry: hit.asset.industry,
+          slot: slot || hit.asset.slot,
+          reason: "subject mismatch",
+        });
+        removals.push({ index: match.index, length: tag.length });
+        continue;
+      }
+      if (seenEmbedded.has(hit.asset.id)) {
+        unavailable.push({
           industry: hit.asset.industry,
           slot: hit.asset.slot,
-          id: hit.asset.id,
-          title: hit.asset.title,
+          reason: "duplicate slot",
         });
+        removals.push({ index: match.index, length: tag.length });
+        continue;
       }
+      seenEmbedded.add(hit.asset.id);
+      alreadyUsed.push(hit.asset);
+      used.push({
+        industry: hit.asset.industry,
+        slot: hit.asset.slot,
+        id: hit.asset.id,
+        title: hit.asset.title,
+      });
       continue;
     }
+    if (!slot) continue;
+    if (src && isEmbeddedDataUri(src)) continue;
     const subject = attrValue(tag, "data-subject");
     const alt = attrValue(tag, "alt");
     // The document determines the industry (the site is a restaurant, a
@@ -395,9 +617,14 @@ export function resolveCuratedPhotos(input) {
     found.push({ tag, index: match.index, slot, subject, alt, industry });
   }
   if (!found.length) {
-    // Nothing new to resolve, but photos already in the document still get
-    // their credits footer back (it was stripped above for idempotency).
+    // Nothing new to resolve, but invalid/duplicate embedded photos still
+    // have to go, and valid photos already in the document still get their
+    // credits footer back (it was stripped above for idempotency).
+    for (const rem of [...removals].sort((a, b) => b.index - a.index)) {
+      html = html.slice(0, rem.index) + html.slice(rem.index + rem.length);
+    }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
+    html = enforceFinalDocumentSize(html, used, unavailable);
     return { html, used, unavailable };
   }
   // First occurrence of each (industry, slot) wins; later duplicates are
@@ -412,7 +639,6 @@ export function resolveCuratedPhotos(input) {
   // "subject mismatch" report.
   const seen = new Set(alreadyUsed.map((a) => a.industry + "." + a.slot));
   const candidates = [];
-  const removals = [];
   for (const item of found) {
     if (!item.industry) continue;
     const key = item.industry + "." + item.slot;
@@ -423,12 +649,19 @@ export function resolveCuratedPhotos(input) {
     }
     const asset = curatedAsset(item.industry, item.slot);
     if (!asset) continue;
-    // Subject match (#43, no false product claims): a slot naming a
-    // specific product the photo does not show is omitted and reported
-    // as "subject mismatch" — never filled with the wrong photo under
-    // the model's false label. The key is NOT marked seen, so a later
-    // slot with the same key but a matching subject can still be filled.
-    if (!curatedSubjectMatches(item.subject + " " + item.alt, asset)) {
+    // Subject match (#43, no false product claims): data-subject and alt
+    // are checked INDEPENDENTLY against the asset's allowlisted phrases.
+    // A slot naming a specific product the photo does not show is
+    // omitted and reported as "subject mismatch" — never filled with the
+    // wrong photo under the model's false label. A field that fails on
+    // its own fails the slot, even if the other field would match (a
+    // subject naming one product with an alt naming another is a
+    // contradiction). A non-Latin, mixed-script or otherwise
+    // unparseable subject does not pass vacuously or on its Latin
+    // fragment — it is a mismatch. The key is NOT marked
+    // seen, so a later slot with the same key but a matching subject can
+    // still be filled.
+    if (!curatedSubjectMatches(item.subject, asset) || !curatedAltMatches(item.alt, asset)) {
       unavailable.push({ industry: item.industry, slot: item.slot, reason: "subject mismatch" });
       removals.push({ index: item.index, length: item.tag.length });
       continue;
@@ -451,6 +684,7 @@ export function resolveCuratedPhotos(input) {
       html = html.slice(0, rem.index) + html.slice(rem.index + rem.length);
     }
     html = appendCreditsFooter(html, curatedCreditsFooter(alreadyUsed));
+    html = enforceFinalDocumentSize(html, used, unavailable);
     return { html, used, unavailable };
   }
   // The footer reserve is the credits line for every candidate asset plus
@@ -493,7 +727,19 @@ export function resolveCuratedPhotos(input) {
     // Normalize first: drop any model-emitted src/width/height/srcset so
     // the curated values are the only ones on the tag (a leftover
     // src="https://..." would win over the appended data URI).
-    const cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
+    let cleaned = stripAttributes(candidate.item.tag, ["srcset", "src", "width", "height"]);
+    // Generic match: the slot declared no subject at all, so the photo
+    // is an illustration of the slot's industry, not the business's
+    // actual product. Use an explicit illustrative-stock alt with the
+    // asset's own title (truthful, asset-grounded) rather than leaving
+    // an empty alt or a model-invented one — the photo must never
+    // silently imply it is the business's product. The visible footer
+    // carries the same disclosure for every curated photo. A slot that
+    // declared a subject keeps its own alt, which the matcher already
+    // verified against the photo.
+    if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
+      cleaned = setAlt(cleaned, illustrativeStockAlt(candidate.asset));
+    }
     const replacement = cleaned.replace(
       /\s*\/?>$/,
       photoAttributes(candidate.asset, variant) + ">",
@@ -506,6 +752,7 @@ export function resolveCuratedPhotos(input) {
   }
   const footer = curatedCreditsFooter(used.map((u) => curatedAsset(u.industry, u.slot)));
   html = appendCreditsFooter(html, footer);
+  html = enforceFinalDocumentSize(html, used, unavailable);
   return { html, used, unavailable };
 }
 
@@ -515,7 +762,9 @@ export function resolveCuratedPhotos(input) {
 // Only the curated src and the dimensions the resolver derived from it
 // are removed; every other attribute (class, id, style, loading, the
 // data-slot/data-subject markers, alt) stays exactly as emitted, so the
-// slot re-resolves to the same photo after the refine.
+// slot re-resolves to the same photo after the refine. In particular, the
+// canonical illustrative-stock alt for a generic match is preserved and
+// recognized on re-resolve only for that same asset.
 // Returns { html, stripped }.
 export function stripCuratedPhotos(input) {
   const stripped = [];

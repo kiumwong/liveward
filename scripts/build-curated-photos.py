@@ -114,6 +114,15 @@ def main():
             # resolver matches a slot's declared subject against these;
             # the validator requires a non-empty list.
             "subjectKeywords": asset["subject_keywords"],
+            # Exact allowlisted subject phrases in canonical form
+            # (lowercase, singularized, connector words dropped,
+            # remaining words sorted). This is the #51 exact-phrase
+            # no-false-claims rule carried in the data (#56): the
+            # resolver matches a declared subject only when its full
+            # normalized phrase is one of these, never on a single
+            # keyword inside a longer claim. The validator requires
+            # a non-empty list of canonical phrases.
+            "subjectPhrases": asset["subject_phrases"],
             "variants": variants,
         })
         print(f"{slot}: " + ", ".join(
@@ -131,6 +140,11 @@ def main():
     lines.append("// this file to be prettier-formatted.")
     lines.append("// Derivatives are WebP (PIL, method 6) at the sizes the 160k")
     lines.append("// document budget allows; see docs/curated-photos.md for the budget.")
+    lines.append("// Each asset also carries subjectPhrases: the exact allowlisted")
+    lines.append("// subject phrases (canonical form) a slot may declare for that")
+    lines.append("// photo — the #51 no-false-claims rule, kept data-driven. A slot")
+    lines.append("// whose declared subject is not exactly one of these phrases (or")
+    lines.append("// empty, the generic illustrative-stock case) is a mismatch.")
     lines.append("// CURATED_INDUSTRY_REGISTRY is the data-driven industry registry")
     lines.append("// (#56): industry detection keywords + slot order, in priority")
     lines.append("// order (first match wins). Adding an industry is a data change.")
