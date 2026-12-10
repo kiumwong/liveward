@@ -11,13 +11,20 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - run: npm ci --no-audit --no-fund
-      - run: npm run check
+      # Fail fast with a named step for the two most common failures; `check`
+      # below still runs the complete gate unchanged.
+      - name: Formatting (Prettier)
+        run: npm run format:check
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Full check (format, lint, syntax, unit tests)
+        run: npm run check
       - name: Real Workerd and Chromium integration
         run: npm run test:browser

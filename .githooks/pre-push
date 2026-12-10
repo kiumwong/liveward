@@ -1,0 +1,33 @@
+#!/bin/sh
+# Liveward pre-push guard: main changes only through reviewed pull requests.
+# Installed by `npm ci` / `npm install` (scripts/install-git-hooks.mjs sets core.hooksPath).
+# Blocks pushing to, force-pushing or deleting the remote main branch, and
+# blocks pushes that would fail CI's formatting check.
+# Founder emergency override only: git push --no-verify (the main-guard workflow still alerts).
+
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    if [ "$local_sha" = "$zero" ]; then
+      echo "pre-push: refusing to delete main." >&2
+    else
+      echo "pre-push: refusing to push to main. Open a pull request from a feature branch instead (see AGENTS.md)." >&2
+    fi
+    status=1
+  fi
+done
+[ $status -ne 0 ] && exit $status
+
+# Formatting is the most common CI failure. Check it before the push leaves
+# the machine; fix with `npm run format` (or `npm run prepush` for the full gate).
+if [ -x node_modules/.bin/prettier ]; then
+  if ! npm run --silent format:check >/dev/null 2>&1; then
+    echo "pre-push: formatting check failed. Run \`npm run format\`, commit, then push again." >&2
+    echo "pre-push: (emergency override: git push --no-verify; CI will still fail on formatting.)" >&2
+    exit 1
+  fi
+else
+  echo "pre-push: dependencies not installed; skipping the formatting check (run npm ci)." >&2
+fi
+exit 0

@@ -11,17 +11,27 @@ import {
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { CONTENT_CSP, repairDocument } from "../public/design.js";
+import { repairDocument } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
   generationMessages,
   generateText,
   GenerationError,
+  DAILY_ATTEMPT_LIMIT,
+  DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
+import {
+  reserveFirstFallback,
+  fallbackRunner,
+  enabledFallbacks,
+  holdProvider,
+  claimDispatch,
+} from "./providers.mjs";
+import { SITE_CSP } from "./site-csp.mjs";
+export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
-const SITE_CSP = "sandbox; " + CONTENT_CSP + "; frame-ancestors 'none'";
 const base = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -84,15 +94,15 @@ function authorized(req, env) {
 export async function reserveGeneration(db, day, neurons) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
     throw Error("Invalid reservation");
-  if (neurons > 10000) return null;
+  if (neurons > DAILY_NEURON_LIMIT) return null;
   // Prefix sorts before calendar dates, preserving existing date-range metrics.
   // An old-format day with attempts but no reservation history fails closed.
   const key = "!neurons:" + day;
   const result = await db
     .prepare(
-      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND 9 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND 10000-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
-    .bind(day, key, neurons)
+    .bind(day, key, neurons, DAILY_ATTEMPT_LIMIT - 1, DAILY_NEURON_LIMIT)
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
   if (result.results.length === 0) return null;
@@ -102,20 +112,116 @@ export async function reserveGeneration(db, day, neurons) {
     result.results.length !== 2 ||
     !Number.isSafeInteger(attempt?.count) ||
     attempt.count < 1 ||
-    attempt.count > 10 ||
+    attempt.count > DAILY_ATTEMPT_LIMIT ||
     !Number.isSafeInteger(bound?.count) ||
     bound.count < neurons ||
-    bound.count > 10000
+    bound.count > DAILY_NEURON_LIMIT
   )
     throw Error("Invalid quota reservation");
   return attempt;
+}
+// Classifies a refused reservation. Only "exhausted" (a well-formed ledger
+// whose attempt or neuron ceiling cannot take this request) may move work to
+// a fallback provider; "oversize" and "unknown" fail closed (LW90-REVIEW-01).
+export async function quotaExhaustion(db, day, neurons) {
+  if (!Number.isSafeInteger(neurons) || neurons <= 0) return "unknown";
+  if (neurons > DAILY_NEURON_LIMIT) return "oversize";
+  try {
+    const row = await db
+      .prepare(
+        "SELECT (SELECT count FROM generation_quota WHERE day=?1) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons",
+      )
+      .bind(day, "!neurons:" + day)
+      .first();
+    const ok = (v, max) => Number.isSafeInteger(v) && v >= 0 && v <= max;
+    if (!ok(row?.attempts, DAILY_ATTEMPT_LIMIT) || !ok(row?.neurons, DAILY_NEURON_LIMIT))
+      return "unknown";
+    if (row.attempts >= DAILY_ATTEMPT_LIMIT || row.neurons + neurons > DAILY_NEURON_LIMIT)
+      return "exhausted";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+// Generation through a free fallback provider (see src/providers.mjs). Same
+// prompt, extraction, repair and validation as Cloudflare; the reservation is
+// already made and is never refunded. No retry on another provider.
+async function generateWithFallback(
+  provider,
+  reservation,
+  bound,
+  reservedAt,
+  env,
+  messages,
+  references,
+  body,
+  progress,
+  observe,
+) {
+  const model = provider.model;
+  // Recheck eligibility (kill switch, activation, attestation freshness) at
+  // dispatch, after the reservation; the reservation is kept either way.
+  if (
+    !enabledFallbacks(env, Date.now()).includes(provider) ||
+    !(await claimDispatch(env.DB, provider, reservation, reservedAt))
+  )
+    return json({ error: "Fallback provider is unavailable.", code: "fallback_unavailable" }, 503);
+  observe({
+    operation: body.html ? "refine" : "generate",
+    model: provider.key + "/" + model.id,
+    referenceCount: references.length,
+    inference: true,
+    visualReferences: references.filter((e) => e.observations.visual).length,
+  });
+  try {
+    progress("generate", "Daily Cloudflare allowance used; generating with " + model.label + ".");
+    const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
+      holdProvider(env.DB, provider),
+    );
+    const result = await generateText(runner, model, messages, () =>
+      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    );
+    if (!validHtml(result.html))
+      throw new GenerationError(
+        "incomplete_html",
+        "The model did not return a complete website.",
+        502,
+        result.metrics,
+      );
+    progress("ready", "Complete HTML validated. Preparing preview.");
+    if (result.quality.total)
+      progress("repair", "Adjusted unsupported resources for the secure preview.");
+    return json({
+      html: result.html,
+      model: model.id,
+      provider: provider.key,
+      metrics: result.metrics,
+      quality: result.quality,
+    });
+  } catch (error) {
+    const e =
+      error instanceof GenerationError
+        ? error
+        : new GenerationError("generation_error", "Website generation failed.");
+    console.warn("Liveward generation", provider.key + "/" + model.id, e.code);
+    return json(
+      {
+        error: e.message,
+        code: e.code,
+        model: model.id,
+        provider: provider.key,
+        metrics: e.metrics,
+      },
+      e.status,
+    );
+  }
 }
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.0",
+      version: "0.5.1",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
@@ -268,8 +374,30 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         throw error;
       }
       progress("quota", "Checking available generation quota.");
-      const day = new Date().toISOString().slice(0, 10);
+      const now = Date.now();
+      const day = new Date(now).toISOString().slice(0, 10);
       const quota = await reserveGeneration(env.DB, day, neurons);
+      const autoModel = body.model === undefined || body.model === "auto";
+      const fallback =
+        !quota &&
+        autoModel &&
+        body.allowExternalFallback === true &&
+        (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
+          ? await reserveFirstFallback(env.DB, env, now, messages)
+          : null;
+      if (fallback)
+        return await generateWithFallback(
+          fallback.provider,
+          fallback.reservation,
+          fallback.bound,
+          now,
+          env,
+          messages,
+          references,
+          body,
+          progress,
+          observe,
+        );
       if (!quota)
         return json(
           {
@@ -306,7 +434,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           model: model.id,
           metrics: result.metrics,
           quality: result.quality,
-          attemptsRemaining: Math.max(0, 10 - quota.count),
+          attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
         });
       } catch (error) {
         const e =
@@ -321,7 +449,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             code: e.code,
             model: model.id,
             metrics: e.metrics,
-            attemptsRemaining: Math.max(0, 10 - quota.count),
+            attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
           },
           e.status,
         );
