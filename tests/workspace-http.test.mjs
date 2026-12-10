@@ -72,7 +72,10 @@ test("reject cross-origin writes and browser-supplied owner identifiers", async 
     (await run(request("/api/projects", "POST", body, { Origin: "https://other.invalid" }))).status,
     403,
   );
-  assert.equal((await run(request("/api/projects", "POST", { ...body, owner: "other" }))).status, 400);
+  assert.equal(
+    (await run(request("/api/projects", "POST", { ...body, owner: "other" }))).status,
+    400,
+  );
   assert.equal(calls.length, 0);
 });
 test("create and brief save forward idempotency key and expected version", async () => {
@@ -179,4 +182,33 @@ test("authorization time is captured after consuming the mutation body", async (
   );
   assert.equal(response.status, 201);
   assert.equal(received.now, now + 1000);
+});
+test("omitted mode stays off without touching storage", async () => {
+  const calls = [];
+  const store = { list: async () => (calls.push("list"), { status: "ok", projects: [] }) };
+  const run = createWorkspaceHttp({ studioOrigin: origin, store, clock: () => now });
+  assert.equal((await run(request("/api/projects"))).status, 404);
+  assert.equal(calls.length, 0);
+});
+test("missing mutation header, cross-site fetch and wrong content type are forbidden", async () => {
+  const { run, calls } = fixture();
+  const body = { operationId, title: "Cafe", brief: "Hours" };
+  for (const extra of [
+    { "X-Liveward-Mutation": "" },
+    { "Sec-Fetch-Site": "cross-site" },
+    { "Content-Type": "text/plain" },
+  ])
+    assert.equal((await run(request("/api/projects", "POST", body, extra))).status, 403);
+  assert.equal(calls.length, 0);
+});
+test("malformed storage results fail closed", async () => {
+  for (const override of [
+    { list: () => ({ status: "ok", projects: Array(51).fill(project) }) },
+    { read: () => ({ status: "ok", project: { ...project, id: [id] } }) },
+    { read: () => ({ status: "ok", project: { ...project, title: "x".repeat(121) } }) },
+  ]) {
+    const { run } = fixture(override);
+    const path = override.list ? "/api/projects" : "/api/projects/" + id;
+    assert.equal((await run(request(path))).status, 503);
+  }
 });
