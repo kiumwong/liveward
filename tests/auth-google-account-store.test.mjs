@@ -54,7 +54,9 @@ test("verified Google account commits on one shared local D1", async (t) => {
     expiresAt: now + 500,
   });
   const commit = async (store, value) => {
-    const flowDigest = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+    const flowDigest = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
+      "base64url",
+    );
     const browserDigest = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
       "base64url",
     );

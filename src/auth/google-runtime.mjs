@@ -141,7 +141,11 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
             .prepare("DELETE FROM auth_google_flows WHERE browser_digest=?2 OR previous_digest=?1")
             .bind(previous, browser),
         ]);
-        if (!Array.isArray(result) || result.length !== 2 || !result.every((x) => x.success === true))
+        if (
+          !Array.isArray(result) ||
+          result.length !== 2 ||
+          !result.every((x) => x.success === true)
+        )
           return reply(503, { error: "logout_unconfirmed" });
         return reply(200, { status: "signed_out" }, [clearSessionCookie(), clearFlow()]);
       }
@@ -165,9 +169,11 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         // The existing pilot credential gates every write before D1 access.
         const batch = await db.batch([
           db.prepare("DELETE FROM auth_google_flows WHERE expires_at<=?").bind(clock() - 300000),
-          db.prepare(
-            "INSERT INTO auth_google_flows SELECT ?1,?2,?3,?4,?5,?6,0,NULL WHERE (SELECT COUNT(*) FROM auth_google_flows)<16 RETURNING state_digest",
-          ).bind(state, browser, previous, intent.verifier, intent.nonce, intent.expiresAt * 1000),
+          db
+            .prepare(
+              "INSERT INTO auth_google_flows SELECT ?1,?2,?3,?4,?5,?6,0,NULL WHERE (SELECT COUNT(*) FROM auth_google_flows)<16 RETURNING state_digest",
+            )
+            .bind(state, browser, previous, intent.verifier, intent.nonce, intent.expiresAt * 1000),
         ]);
         if (
           !batch.every((x) => x.success === true) ||
@@ -207,11 +213,18 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         fetchImpl,
         clock: seconds,
         consumeIntent: async ({ state: presented, sessionDigest, handoffId, now }) => {
-          if ((await digestToken(presented)) !== state || sessionDigest !== browser || handoffId !== state)
+          if (
+            (await digestToken(presented)) !== state ||
+            sessionDigest !== browser ||
+            handoffId !== state
+          )
             return null;
-          const result = await db.prepare(
-            "UPDATE auth_google_flows SET phase=1 WHERE state_digest=?1 AND browser_digest=?2 AND previous_digest IS ?3 AND phase=0 AND expires_at>?4 RETURNING verifier,nonce,expires_at",
-          ).bind(state, browser, previous, now * 1000).all();
+          const result = await db
+            .prepare(
+              "UPDATE auth_google_flows SET phase=1 WHERE state_digest=?1 AND browser_digest=?2 AND previous_digest IS ?3 AND phase=0 AND expires_at>?4 RETURNING verifier,nonce,expires_at",
+            )
+            .bind(state, browser, previous, now * 1000)
+            .all();
           if (result.success !== true || result.results?.length !== 1) return null;
           const row = result.results[0];
           return { verifier: row.verifier, nonce: row.nonce, expiresAt: row.expires_at / 1000 };
@@ -231,7 +244,8 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       const now = clock();
       const signedIn = await issueSession({
         store: {
-          rotate: (value) => account.commitLogin({ ...value, identity: verified.identity, flowDigest: state }),
+          rotate: (value) =>
+            account.commitLogin({ ...value, identity: verified.identity, flowDigest: state }),
         },
         principal: { kind: "account", id: verified.identity.subject },
         previousToken: previousToken(request),

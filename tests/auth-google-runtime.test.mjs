@@ -15,47 +15,127 @@ const secret = "fixture-secret";
 const pilot = "p".repeat(40);
 const subject = "synthetic-user";
 const keys = await crypto.subtle.generateKey(
-  { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+  {
+    name: "RSASSA-PKCS1-v1_5",
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  },
   true,
   ["sign", "verify"],
 );
-const jwk = { ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: "fixture", use: "sig" };
+const jwk = {
+  ...(await crypto.subtle.exportKey("jwk", keys.publicKey)),
+  kid: "fixture",
+  use: "sig",
+};
 const enc = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 async function token(nonce, sub = subject) {
-  const body = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc({
-    iss: "https://accounts.google.com", aud: clientId, sub, nonce, iat: now / 1000 - 1, exp: now / 1000 + 300,
-  });
-  return body + "." + Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(body))).toString("base64url");
+  const body =
+    enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) +
+    "." +
+    enc({
+      iss: "https://accounts.google.com",
+      aud: clientId,
+      sub,
+      nonce,
+      iat: now / 1000 - 1,
+      exp: now / 1000 + 300,
+    });
+  return (
+    body +
+    "." +
+    Buffer.from(
+      await crypto.subtle.sign(
+        "RSASSA-PKCS1-v1_5",
+        keys.privateKey,
+        new TextEncoder().encode(body),
+      ),
+    ).toString("base64url")
+  );
 }
-const json = (value, extra = {}) => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json", ...extra } });
+const json = (value, extra = {}) =>
+  new Response(JSON.stringify(value), {
+    headers: { "Content-Type": "application/json", ...extra },
+  });
 const req = (path, options = {}) => new Request(origin + path, options);
-const cookie = (response, name) => response.headers.getSetCookie().find((x) => x.startsWith(name + "="))?.split(";")[0];
-const post = (path, cookies = "", authorized = false) => req(path, {
-  method: "POST",
-  headers: { Origin: origin, "Content-Type": "application/json", "X-Liveward-Mutation": "1", Cookie: cookies, ...(authorized ? { Authorization: "Bearer " + pilot } : {}) },
-  body: "{}",
-});
+const cookie = (response, name) =>
+  response.headers
+    .getSetCookie()
+    .find((x) => x.startsWith(name + "="))
+    ?.split(";")[0];
+const post = (path, cookies = "", authorized = false) =>
+  req(path, {
+    method: "POST",
+    headers: {
+      Origin: origin,
+      "Content-Type": "application/json",
+      "X-Liveward-Mutation": "1",
+      Cookie: cookies,
+      ...(authorized ? { Authorization: "Bearer " + pilot } : {}),
+    },
+    body: "{}",
+  });
 test("controlled Google HTTP flow with real local D1 and synthetic signed Google tokens", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "liveward-google-runtime-"));
-  const mf = new Miniflare({ resourcePersistencePath: join(root, "data"), unsafeDevRegistryPath: join(root, "registry"), workers: [{ config: { name: "google-runtime", compatibilityDate: "2025-05-05", env: { DB: { type: "d1", id: "google-runtime" } }, manifest: { mainModule: "index.mjs", modules: { "index.mjs": { type: "esm", contents: "export default{fetch(){return new Response()}}" } } } }, cf: false }] });
-  t.after(async () => { await mf.dispose(); await rm(root, { recursive: true, force: true }); });
+  const mf = new Miniflare({
+    resourcePersistencePath: join(root, "data"),
+    unsafeDevRegistryPath: join(root, "registry"),
+    workers: [
+      {
+        config: {
+          name: "google-runtime",
+          compatibilityDate: "2025-05-05",
+          env: { DB: { type: "d1", id: "google-runtime" } },
+          manifest: {
+            mainModule: "index.mjs",
+            modules: {
+              "index.mjs": {
+                type: "esm",
+                contents: "export default{fetch(){return new Response()}}",
+              },
+            },
+          },
+        },
+      },
+    ],
+    cf: false,
+  });
+  t.after(async () => {
+    await mf.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
   const db = await mf.getD1Database("DB");
-  const sql = await readFile(new URL("../migrations/0007_google_auth_test.sql", import.meta.url), "utf8");
+  const sql = await readFile(
+    new URL("../migrations/0007_google_auth_test.sql", import.meta.url),
+    "utf8",
+  );
   assert.equal(sql.trim(), googleAccountSchema.map((statement) => statement + ";").join("\n\n"));
   await db.batch(googleAccountSchema.map((statement) => db.prepare(statement)));
-  const env = { DB: db, GOOGLE_AUTH_MODE: "test", GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: secret, STUDIO_ORIGIN: origin, GOOGLE_TEST_SUBJECT: subject, PILOT_TOKEN: pilot };
+  const env = {
+    DB: db,
+    GOOGLE_AUTH_MODE: "test",
+    GOOGLE_CLIENT_ID: clientId,
+    GOOGLE_CLIENT_SECRET: secret,
+    STUDIO_ORIGIN: origin,
+    GOOGLE_TEST_SUBJECT: subject,
+    PILOT_TOKEN: pilot,
+  };
   let signedToken;
   let calls = 0;
   let duringExchange = null;
-  const run = createGoogleRuntime(env, { clock: () => now, fetchImpl: async (url) => {
-    if (url === "https://oauth2.googleapis.com/token") {
-      calls++;
-      if (duringExchange) await duringExchange();
-      return json({ id_token: signedToken, access_token: "not-persisted" });
-    }
-    assert.equal(url, "https://www.googleapis.com/oauth2/v3/certs");
-    return json({ keys: [jwk] }, { "Cache-Control": "max-age=300" });
-  } });
+  const run = createGoogleRuntime(env, {
+    clock: () => now,
+    fetchImpl: async (url) => {
+      if (url === "https://oauth2.googleapis.com/token") {
+        calls++;
+        if (duringExchange) await duringExchange();
+        return json({ id_token: signedToken, access_token: "not-persisted" });
+      }
+      assert.equal(url, "https://www.googleapis.com/oauth2/v3/certs");
+      return json({ keys: [jwk] }, { "Cache-Control": "max-age=300" });
+    },
+  });
   async function begin(session = "", sub = subject) {
     const response = await run(post("/api/auth/google/start", session, true));
     assert.equal(response.status, 200);
@@ -65,10 +145,12 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     assert.equal(url.searchParams.get("code_challenge_method"), "S256");
     assert.equal(url.searchParams.get("redirect_uri"), origin + "/api/auth/google/callback");
     signedToken = await token(url.searchParams.get("nonce"), sub);
-    const path = "/api/auth/google/callback?code=fixture-code&state=" + url.searchParams.get("state");
+    const path =
+      "/api/auth/google/callback?code=fixture-code&state=" + url.searchParams.get("state");
     return { path, flow, cookies: [session, flow].filter(Boolean).join("; ") };
   }
-  const status = async (session) => (await run(req("/api/auth/session", { headers: { Cookie: session } }))).json();
+  const status = async (session) =>
+    (await run(req("/api/auth/session", { headers: { Cookie: session } }))).json();
   await t.test("default off Worker routes never touch storage; public mode denied", async () => {
     for (const mode of [undefined, "off", "public"])
       assert.equal((await worker.fetch(req("/auth/test"), { GOOGLE_AUTH_MODE: mode })).status, 404);
@@ -105,11 +187,16 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     assert.equal((await status(next)).status, "authenticated");
     assert.equal((await run(post("/api/auth/logout", next))).status, 200);
     assert.equal((await status(next)).status, "anonymous");
-    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count, 1);
+    assert.equal(
+      (await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count,
+      1,
+    );
   });
   await t.test("logout during token exchange prevents session resurrection", async () => {
     const flow = await begin();
-    duringExchange = async () => { assert.equal((await run(post("/api/auth/logout", flow.cookies))).status, 200); };
+    duringExchange = async () => {
+      assert.equal((await run(post("/api/auth/logout", flow.cookies))).status, 200);
+    };
     const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
     duringExchange = null;
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
@@ -147,6 +234,9 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     assert.equal(cookie(wrong, "__Host-liveward_session"), undefined);
     const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
-    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count, 1);
+    assert.equal(
+      (await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count,
+      1,
+    );
   });
 });
