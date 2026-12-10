@@ -131,7 +131,7 @@ test("storage errors and a missing binding fail closed without detail", async ()
 });
 
 test("the sites Worker and everything it imports contain no write statements", () => {
-  const files = ["../src/sites-worker.mjs", "../src/site-csp.mjs", "../public/design.js"];
+  const files = ["../src/sites-worker.mjs", "../src/site-csp.mjs", "../public/content-csp.js"];
   const imports = new Set();
   for (const f of files) {
     const src = readFileSync(new URL(f, import.meta.url), "utf8");
@@ -143,7 +143,7 @@ test("the sites Worker and everything it imports contain no write statements", (
     for (const m of src.matchAll(/^import .* from "([^"]+)";$/gm)) imports.add(m[1]);
   }
   // The import graph is exactly the files checked above.
-  assert.deepEqual([...imports].sort(), ["../public/design.js", "./site-csp.mjs"]);
+  assert.deepEqual([...imports].sort(), ["../public/content-csp.js", "./site-csp.mjs"]);
   // No access to Studio-only bindings.
   const worker = readFileSync(new URL("../src/sites-worker.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(worker, /env\.(DB|AI|ASSETS|PILOT_TOKEN)\b|env\[/);
