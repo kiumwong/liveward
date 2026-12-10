@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -52,6 +53,9 @@ function studio() {
     // Browsers provide URL globally; the VM context does not, and app.js
     // canonicalizes reference URLs with it.
     URL,
+    // The branch's app.js renders the starter gallery at load, so the
+    // gallery thumbnails must be provided like the other imports above.
+    STARTER_PREVIEWS,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,

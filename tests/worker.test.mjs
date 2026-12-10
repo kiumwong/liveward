@@ -162,6 +162,70 @@ test("studio asset response retains security policy", async () => {
 test("unpublish rejects invalid ID", async () => {
   assert.equal((await call("/api/unpublish", { id: "invalid" })).status, 400);
 });
+const unpublishId = "12345678-1234-1234-1234-123456789abc";
+function unpublishDb(result) {
+  const seen = {};
+  const DB = {
+    prepare(sql) {
+      seen.sql = sql;
+      return {
+        bind(...args) {
+          seen.args = args;
+          return {
+            run: async () => {
+              if (result instanceof Error) throw result;
+              return result;
+            },
+          };
+        },
+      };
+    },
+  };
+  return { DB, seen };
+}
+test("unpublish confirms removal only on a confirmed DELETE of one row", async () => {
+  const { DB, seen } = unpublishDb({ success: true, meta: { changes: 1 } });
+  const res = await call("/api/unpublish", { id: unpublishId }, { DB });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { removed: true });
+  assert.match(seen.sql, /^DELETE FROM sites WHERE id=\?$/);
+  assert.deepEqual(seen.args, [unpublishId]);
+});
+test("unpublish confirms an already-absent release idempotently", async () => {
+  // A retry after an unknown outcome must be able to confirm: the row is
+  // already gone, so the release is not live at that ID either way.
+  const { DB } = unpublishDb({ success: true, meta: { changes: 0 } });
+  const res = await call("/api/unpublish", { id: unpublishId }, { DB });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { removed: true });
+});
+test("unpublish never confirms removal storage did not confirm", async () => {
+  const unconfirmed = [
+    { success: false, meta: { changes: 1 } },
+    { success: true },
+    { success: true, meta: {} },
+    { success: true, meta: { changes: "1" } },
+    { success: true, meta: { changes: -1 } },
+    { success: true, meta: { changes: 1.5 } },
+    { success: true, meta: { changes: 2 } },
+    null,
+    undefined,
+  ];
+  for (const result of unconfirmed) {
+    const { DB } = unpublishDb(result);
+    const res = await call("/api/unpublish", { id: unpublishId }, { DB });
+    assert.equal(res.status, 503, JSON.stringify(result));
+    const body = await res.json();
+    assert.notEqual(body.removed, true, JSON.stringify(result));
+    assert.match(body.error, /did not confirm the removal/, JSON.stringify(result));
+  }
+});
+test("unpublish storage failure is an unconfirmed 503, never a removal", async () => {
+  const { DB } = unpublishDb(new Error("D1 unavailable"));
+  const res = await call("/api/unpublish", { id: unpublishId }, { DB });
+  assert.equal(res.status, 503);
+  assert.notEqual((await res.json()).removed, true);
+});
 test("missing published site returns 404", async () => {
   const DB = {
     prepare() {
