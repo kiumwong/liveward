@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CONTENT_CSP } from "../public/content-csp.js";
-import { escapeHtml, renderRevision, themeContrast } from "../src/section-render.mjs";
+import {
+  escapeHtml,
+  renderRevision,
+  sectionManifest,
+  themeContrast,
+  tryRenderRevision,
+} from "../src/section-render.mjs";
 import { previewEdit } from "../src/section.mjs";
 
 const revision = () => ({
@@ -165,4 +171,41 @@ test("exactly one h1 when any content section has a title", () => {
   const b = renderRevision(untitled).html;
   assert.equal((b.match(/<h1>/g) ?? []).length, 1);
   assert.match(b, /<h1>Later<\/h1>/);
+});
+
+test("manifest lists id, kind, label and editability without field values", () => {
+  const { manifest } = renderRevision(revision());
+  assert.deepEqual(manifest[1], {
+    id: "hero",
+    kind: "hero",
+    label: "Hero",
+    editable: true,
+    empty: false,
+  });
+  assert.equal(JSON.stringify(manifest).includes("Fresh daily"), false);
+  assert.deepEqual(
+    sectionManifest(revision()).map((m) => m.id),
+    ["top", "hero", "menu", "contact", "foot"],
+  );
+});
+
+test("tryRenderRevision returns typed diagnostics instead of throwing", () => {
+  assert.equal(tryRenderRevision(revision()).ok, true);
+  const unknown = revision();
+  unknown.sections.splice(2, 0, { id: "pricing", kind: "pricing", fields: { title: "Plans" } });
+  assert.deepEqual(tryRenderRevision(unknown), {
+    ok: false,
+    code: "unknown_kind",
+    unknownSections: ["pricing"],
+  });
+  const bad = revision();
+  bad.sections[1].fields.title = "<b>";
+  assert.deepEqual(tryRenderRevision(bad), {
+    ok: false,
+    code: "invalid_text",
+    unknownSections: [],
+  });
+  assert.equal(tryRenderRevision(revision(), { lang: "??" }).code, "invalid_language");
+  assert.equal(tryRenderRevision(null).ok, false);
+  assert.equal(JSON.stringify(tryRenderRevision(bad)).includes("<b>"), false);
 });

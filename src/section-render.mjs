@@ -166,5 +166,64 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
     `<title>${escapeHtml(pageTitle)}</title>` +
     `<style>${theme}${alt}${BASE_CSS}</style></head>` +
     `<body data-liveward-theme="1">\n${body}\n</body></html>`;
-  return { html, sections: revision.sections.map((s) => s.id) };
+  return {
+    html,
+    sections: revision.sections.map((s) => s.id),
+    manifest: sectionManifest(revision),
+  };
+}
+
+// Editor-facing manifest (contract v2 pre-wiring gate). Plain data only: no
+// field values beyond a short label, so it can be sent to the Studio as is.
+const KIND_LABELS = Object.freeze({
+  header: "Header",
+  hero: "Hero",
+  services: "Services",
+  menu: "Menu",
+  about: "About",
+  gallery: "Gallery",
+  contact: "Contact",
+  footer: "Footer",
+});
+export function sectionManifest(revision) {
+  return revision.sections.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    label: KIND_LABELS[s.kind],
+    // Every supported kind has editable text fields; gallery images and
+    // contact links are not editable yet (see docs).
+    editable: true,
+    empty: !Object.keys(s.fields ?? {}).length,
+  }));
+}
+
+// Typed diagnostics instead of bare thrown errors, for the editor and for
+// the generation fallback decision. Never includes field values.
+const DIAGNOSTICS = [
+  [/Unsupported section contract/, "unsupported_contract"],
+  [/Invalid section manifest/, "invalid_sections"],
+  [/Invalid field/, "invalid_field"],
+  [/Invalid CTA target/, "invalid_cta_target"],
+  [/Invalid text/, "invalid_text"],
+  [/Invalid record/, "invalid_record"],
+  [/Invalid theme CSS/, "invalid_theme"],
+  [/Theme contrast below minimum/, "theme_contrast"],
+  [/Invalid language/, "invalid_language"],
+];
+export function tryRenderRevision(revision, options) {
+  try {
+    return { ok: true, ...renderRevision(revision, options) };
+  } catch (error) {
+    const message = String(error?.message ?? "");
+    const code = DIAGNOSTICS.find(([pattern]) => pattern.test(message))?.[1] ?? "render_failed";
+    // An unknown kind is reported separately so the caller can keep the
+    // HTML path and show "section editing isn't available for this site"
+    // rather than dropping the section (contract v2 C2).
+    const unknown = Array.isArray(revision?.sections)
+      ? revision.sections
+          .filter((s) => s && typeof s === "object" && !Object.hasOwn(KIND_LABELS, s.kind))
+          .map((s) => (typeof s.id === "string" ? s.id.slice(0, 64) : null))
+      : [];
+    return { ok: false, code: unknown.length ? "unknown_kind" : code, unknownSections: unknown };
+  }
 }
