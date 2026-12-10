@@ -41,3 +41,17 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 ## Daily cap and free fallback providers (Dec 8, 2026)
 
 See [fallback providers](fallback-providers.md) and RFC-002 (#80). Founder decisions: raise the app-wide daily attempt cap from 10 to 25, keeping the 10,000 reserved-neuron ceiling as the hard $0 bound; keep Cloudflare Workers AI as the primary provider and add one or two free fallback providers only where the free terms allow commercial use, do not train on our data and do not block EU/UK users. One account per provider, no key rotation to stretch limits, identical prompts and quality checks, and measure real usage and quality before adding more. Free tiers are a launch boost, not the business model. Cerebras is the first fallback; Gemini, Mistral and OpenRouter free tiers are excluded, and Groq's free 8K tokens-per-minute limit cannot fit a full-document request.
+
+## Fallback order and Gemini (Dec 10, 2026)
+
+Founder decisions (Dave, project thread, 11:23 UTC; tracked in #112). These update the Dec 8 entry above:
+
+- **Cerebras stays the first fallback.** It's free with no billing, its terms say it doesn't train on our data, and it runs GPT-OSS 120B, the same model we already offer on Workers AI. Its output cap is 8,192 tokens and it's very fast. Activation still requires #100 and the founder's separate switch-on.
+- **Gemini (free AI Studio tier) becomes the second fallback, after V0.6 ships.** The founder accepts that the free tier may use prompts for training. This reverses the Dec 8 exclusion for Gemini only, on two conditions:
+  - the per-request consent box (#100) and the privacy policy must disclose that a brief sent to Gemini may be used for training;
+  - the code allows training only for that provider, as an explicit founder exception. `eligibility()` keeps rejecting training providers by default.
+- **Order after that: Groq, OpenRouter free models, then paid providers.**
+  - Groq still has the Dec 8 constraint: its free tokens-per-minute limit can't fit a full-document request, so it needs a smaller request shape before it's usable.
+  - OpenRouter free models are a last resort, because they're unreliable under load.
+  - Paid providers come in only once subscriptions bring in revenue. After launch they may move to the top for paying users, which needs a separate founder decision.
+- **Unchanged:** every fallback counts inside the shared daily caps (25 a day, 5 per signed-in person, 1 per guest). It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing enabled on free accounts.
