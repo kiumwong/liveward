@@ -16,7 +16,7 @@ Workers Builds is connected and deploys every merge to `main`. Steps 1–4 recor
 2. In existing liveward Worker > Settings > Builds connect GitHub (only kiumwong/liveward). Production branch main; root /; build command npm run check; deploy command npx wrangler deploy. Disable non-production builds. Do not create a duplicate Worker or use Pages.
 3. Runtime PILOT_TOKEN already exists; do not set it as a build variable. Confirm Cloudflare preserves dashboard secrets on deployment; wrangler config keep_vars=true protects dashboard vars (not a substitute for verifying secret bindings).
 4. Initial connection may trigger deployment. Verify root and static assets, GET /api/health (configured=true), unauthorized POST /api/publish returns 401, then founder manually tests AI and publish/read/unpublish. Never run AI calls automatically in CI. If failure, disable builds and roll back to previous Worker deployment in Cloudflare dashboard; rollback does not restore database contents.
-5. For future changes: feature branch -> PR -> CI -> founder review -> main -> Workers Builds -> smoke check. Do not enable a second deployer. Migrations are separately approved and backward compatible; first migration is idempotent.
+5. For future changes: feature branch -> PR -> CI -> founder review -> main -> Workers Builds -> smoke check. Do not enable a second deployer (sole exception: customer site files to the static `liveward-sites` Worker, founder decision Dec 10, 2026; see V0.6-static-hosting.md). Migrations are separately approved and backward compatible; first migration is idempotent.
 
 ## Smoke check
 
