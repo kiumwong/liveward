@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { extractHtml, validHtml, reserveGeneration } from "../src/worker.mjs";
+import worker, {
+  extractHtml,
+  validHtml,
+  reserveGeneration,
+  DAILY_ATTEMPT_LIMIT,
+} from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
 const inspiration = [
   {
@@ -316,7 +321,7 @@ test("generation returns measured metrics and remaining attempts", async () => {
   assert.equal(r.status, 200);
   assert.equal(data.metrics.totalTokens, 400);
   assert.equal(data.metrics.neurons, 20);
-  assert.equal(data.attemptsRemaining, 7);
+  assert.equal(data.attemptsRemaining, 22);
 });
 test("truncation response keeps metrics, code and quota count", async () => {
   const DB = {
@@ -342,7 +347,7 @@ test("truncation response keeps metrics, code and quota count", async () => {
   const data = await r.json();
   assert.equal(r.status, 502);
   assert.equal(data.code, "truncated");
-  assert.equal(data.attemptsRemaining, 6);
+  assert.equal(data.attemptsRemaining, 21);
   assert.equal(data.metrics.totalTokens, 8000);
   assert.equal(data.html, undefined);
 });
@@ -624,11 +629,13 @@ test(
       const db = {
         prepare(sql) {
           return {
-            bind(day, key, neurons) {
+            bind(day, key, neurons, priorMax, neuronLimit) {
               return {
                 all: async () => ({
                   success: true,
-                  results: sqlite.prepare(sql).all({ 1: day, 2: key, 3: neurons }),
+                  results: sqlite
+                    .prepare(sql)
+                    .all({ 1: day, 2: key, 3: neurons, 4: priorMax, 5: neuronLimit }),
                 }),
               };
             },
@@ -653,6 +660,15 @@ test(
       );
       sqlite.exec("INSERT INTO generation_quota VALUES ('2026-12-06',1)");
       assert.equal(await reserveGeneration(db, "2026-12-06", 100), null);
+      // The attempt cap (25) admits exactly 25 small reservations per day.
+      const capDay = "2026-12-07";
+      const results = [];
+      for (let i = 0; i < DAILY_ATTEMPT_LIMIT + 1; i++)
+        results.push(await reserveGeneration(db, capDay, 100));
+      assert.equal(DAILY_ATTEMPT_LIMIT, 25);
+      assert.equal(results.filter(Boolean).length, DAILY_ATTEMPT_LIMIT);
+      assert.equal(results.at(-1), null);
+      assert.equal(results[DAILY_ATTEMPT_LIMIT - 1].count, DAILY_ATTEMPT_LIMIT);
     } finally {
       sqlite.close();
     }

@@ -18,7 +18,8 @@ required. The companion key starts with !neurons: and sorts before calendar
 dates, so existing date-range metrics exclude it. Existing days with attempts
 but no neuron reservation history fail closed until the next UTC day.
 Reservations are never refunded, including on failed or unmetered calls.
-The limits are ten attempts and 10,000 reserved neurons per UTC day.
+The limits are 25 attempts (raised from ten on Dec 8, 2026) and 10,000 reserved
+neurons per UTC day. The neuron ceiling is the hard bound.
 
 The app ledger does not verify account-wide usage or plan. Provider free-plan
 enforcement must be independently established before production deployment.
@@ -80,7 +81,7 @@ reasoning enabled. Gemma, GPT-OSS and Qwen are unchanged (max_tokens at
 their caps, no new fields). The neuron bound is registry-derived: GLM 652
 neurons per attempt at 10,000 input tokens (10,000 × 5,500 + 16,384 ×
 36,400, rounded up), so 10 attempts cost at most 6,520 of the 10,000/day
-free allowance — $0, no budget change, and the reservation is made before
+free allowance (written when the cap was 10 attempts; at 25 attempts the 10,000 reserved-neuron ceiling, not the attempt count, is the binding limit) — $0, no budget change, and the reservation is made before
 dispatch as before. GPT-OSS is not raised: at 16,384 its worst-case bound
 would be 1,436 neurons per attempt, 14,360 for 10 attempts, above the daily
 allowance. The "Keep reasoning brief" prompt line is left in place (it
