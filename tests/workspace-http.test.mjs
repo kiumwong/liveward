@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { digestToken } from "../src/auth/session.mjs";
+import { createWorkspaceHttp } from "../src/workspace/http.mjs";
+
+const origin = "https://studio.example.invalid";
+const id = "00000000-0000-4000-8000-000000000001";
+const operationId = "00000000-0000-4000-8000-000000000002";
+const token = "A".repeat(43);
+const session = "__Host-liveward_session=" + token;
+const now = 1800000000000;
+const project = { id, title: "Cafe", brief: "Hours", inputVersion: 1, revisionId: null };
+const request = (path, method = "GET", body, extra = {}) =>
+  new Request(origin + path, {
+    method,
+    headers: {
+      Cookie: session,
+      Origin: origin,
+      "Content-Type": "application/json",
+      "X-Liveward-Mutation": "1",
+      ...extra,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+function fixture(overrides = {}, mode = "test") {
+  const calls = [];
+  const store = Object.fromEntries(
+    ["list", "read", "create", "saveBrief"].map((name) => [
+      name,
+      async (value) => {
+        calls.push({ name, value });
+        if (overrides[name]) return overrides[name](value);
+        return { status: "ok", project, projects: [project] };
+      },
+    ]),
+  );
+  return {
+    calls,
+    run: createWorkspaceHttp({ mode, studioOrigin: origin, store, clock: () => now }),
+  };
+}
+test("default off and public mode do not call storage", async () => {
+  for (const mode of ["off", "public", undefined]) {
+    const { run, calls } = fixture({}, mode === undefined ? "unknown" : mode);
+    assert.equal((await run(request("/api/projects"))).status, 404);
+    assert.equal(calls.length, 0);
+  }
+});
+test("missing and duplicate session cookies are rejected before storage", async () => {
+  const { run, calls } = fixture();
+  for (const Cookie of ["", session + "; " + session])
+    assert.equal((await run(request("/api/projects", "GET", undefined, { Cookie }))).status, 401);
+  assert.equal(calls.length, 0);
+});
+test("list and read delegate only digest, trusted time and validated project ID", async () => {
+  const { run, calls } = fixture();
+  const list = await run(request("/api/projects"));
+  assert.equal(list.status, 200);
+  assert.equal(list.headers.get("Cache-Control"), "no-store, private");
+  assert.equal((await list.json()).projects[0].brief, undefined);
+  const read = await run(request("/api/projects/" + id));
+  assert.equal((await read.json()).project.brief, "Hours");
+  assert.deepEqual(calls[1], {
+    name: "read",
+    value: { sessionDigest: await digestToken(token), now, projectId: id },
+  });
+});
+test("reject cross-origin writes and browser-supplied owner identifiers", async () => {
+  const { run, calls } = fixture();
+  const body = { operationId, title: "Cafe", brief: "Hours" };
+  assert.equal(
+    (await run(request("/api/projects", "POST", body, { Origin: "https://other.invalid" }))).status,
+    403,
+  );
+  assert.equal((await run(request("/api/projects", "POST", { ...body, owner: "other" }))).status, 400);
+  assert.equal(calls.length, 0);
+});
+test("create and brief save forward idempotency key and expected version", async () => {
+  const { run, calls } = fixture();
+  assert.equal(
+    (await run(request("/api/projects", "POST", { operationId, title: "Cafe", brief: "Hours" })))
+      .status,
+    201,
+  );
+  assert.equal(
+    (
+      await run(
+        request("/api/projects/" + id, "PATCH", {
+          operationId,
+          expectedInputVersion: 1,
+          brief: "New hours",
+        }),
+      )
+    ).status,
+    200,
+  );
+  assert.equal(calls[1].value.operationId, operationId);
+  assert.equal(calls[1].value.expectedInputVersion, 1);
+  assert.equal(calls[1].value.owner, undefined);
+});
+test("storage authorization and ambiguous acknowledgments fail closed", async () => {
+  for (const [status, code] of [
+    ["session_ended", 401],
+    ["not_found", 404],
+    ["conflict", 409],
+    ["unknown", 503],
+  ]) {
+    const { run } = fixture({ read: () => ({ status }) });
+    assert.equal((await run(request("/api/projects/" + id))).status, code);
+  }
+});
+test("oversized input and raw HTML/revision mutations are not admitted", async () => {
+  const { run, calls } = fixture();
+  assert.equal(
+    (
+      await run(
+        request("/api/projects", "POST", { operationId, title: "Cafe", brief: "x".repeat(33000) }),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await run(
+        request("/api/projects/" + id, "PATCH", {
+          operationId,
+          expectedInputVersion: 1,
+          brief: "Hours",
+          html: "<html></html>",
+        }),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(calls.length, 0);
+});
