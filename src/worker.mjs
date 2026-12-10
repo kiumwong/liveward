@@ -164,7 +164,7 @@ async function generateWithFallback(
   // Recheck eligibility (kill switch, activation, attestation freshness) at
   // dispatch, after the reservation; the reservation is kept either way.
   if (
-    !enabledFallbacks(env, Date.now(), country).includes(provider) ||
+    !enabledFallbacks(env, Date.now(), country, { refine: !!body.html }).includes(provider) ||
     !(await claimDispatch(env.DB, provider, reservation, reservedAt))
   )
     return json({ error: "Fallback provider is unavailable.", code: "fallback_unavailable" }, 503);
@@ -388,7 +388,9 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         autoModel &&
         body.allowExternalFallback === true &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
-          ? await reserveFirstFallback(env.DB, env, now, messages, req.cf?.country)
+          ? await reserveFirstFallback(env.DB, env, now, messages, req.cf?.country, {
+              refine: !!body.html,
+            })
           : null;
       if (fallback)
         return await generateWithFallback(

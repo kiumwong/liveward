@@ -60,6 +60,7 @@ const ATTESTED = {
   dedicatedAccount: true,
   trainsOnData: false,
   regionBlock: null,
+  model: "gpt-oss-120b",
   requestsPerMinute: 5,
   tokensPerMinute: 30000,
   tokensPerDay: 1000000,
@@ -481,12 +482,13 @@ test("usage beyond this request's reservation is rejected and holds the provider
     contract,
   );
   assert.equal(held, 1);
-  // Inconsistent totals are a contract failure but not an over-reservation.
+  // Ambiguous totals (unexplained extra tokens on a provider without a
+  // thinking allowance) mean usage is unknown: the provider is held too.
   await assert.rejects(
     run({ prompt_tokens: 10, completion_tokens: 10, total_tokens: 25 }),
     contract,
   );
-  assert.equal(held, 1);
+  assert.equal(held, 2);
   // While held, nothing more is reserved; the ledger keeps its charges.
   assert.equal(await reserveFallback(db, cerebras, NOW, 100), null);
   sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run(holdKey(cerebras));
@@ -806,7 +808,9 @@ const GEMINI_ATTESTED = {
   billing: "none",
   dedicatedAccount: true,
   trainsOnData: true,
+  humanReview: true,
   regionBlock: null,
+  model: "gemini-3.5-flash-lite",
   requestsPerMinute: 5,
   tokensPerMinute: 60000,
   requestsPerDay: 200,
@@ -850,7 +854,7 @@ test("Gemini: disclosed training exception, attested limits and paid-only region
   assert.equal(gemini.secret, "GEMINI_API_KEY");
 });
 
-test("Gemini request uses max_tokens and turns thinking off", async () => {
+test("Gemini request pins the exact model and leaves reasoning at its default", async () => {
   let sent;
   const runner = fallbackRunner(gemini, GEMINI_ENV, BOUND, async (url, init) => {
     sent = { url, init };
@@ -863,9 +867,132 @@ test("Gemini request uses max_tokens and turns thinking off", async () => {
   );
   assert.equal(sent.init.headers.Authorization, "Bearer " + GEMINI_ENV.GEMINI_API_KEY);
   const body = JSON.parse(sent.init.body);
-  assert.equal(body.model, "gemini-2.5-flash");
+  assert.equal(body.model, "gemini-3.5-flash-lite");
   assert.equal(body.max_tokens, 8192);
   assert.equal(body.max_completion_tokens, undefined);
-  assert.equal(body.reasoning_effort, "none");
+  // Reasoning can't be turned off on Gemini 3: nothing tries to.
+  assert.equal("reasoning_effort" in body, false);
   assert.equal(body.stream, false);
+  // A different (e.g. retired, auto-routed) model ID is refused before any send.
+  await assert.rejects(runner.run("gemini-2.5-flash", { messages: [] }), /allowlisted/);
+});
+
+test("Gemini: unknown, special and unassigned origins fail closed", () => {
+  for (const country of ["XX", "T1", "EU", "AP", "ZZ", "AA", "QQ", "UK", "us", " US", "US "])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [], country);
+  for (const country of ["US", "CA", "JP", "BR", "IN", "AU"])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [gemini], country);
+});
+
+test("Gemini is never used for refinement; Cerebras still is", async () => {
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US", { refine: true }), []);
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US", { refine: false }), [gemini]);
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW, undefined, { refine: true }), [cerebras]);
+  const { sqlite, db } = sqliteDb();
+  assert.equal(
+    await reserveFirstFallback(db, GEMINI_ENV, GNOW, [{ role: "user", content: "x" }], "US", {
+      refine: true,
+    }),
+    null,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM generation_quota").get().n,
+    0,
+    "nothing reserved",
+  );
+  sqlite.close();
+});
+
+test("Gemini attestation must name this exact model and confirm human review", () => {
+  for (const change of [
+    { model: "gemini-2.5-flash" },
+    { model: undefined },
+    { humanReview: false },
+    { humanReview: undefined },
+  ]) {
+    const record = { ...GEMINI_ATTESTED, ...change };
+    const env = { ...GEMINI_ENV, FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: record }) };
+    assert.deepEqual(enabledFallbacks(env, GNOW, "US"), [], JSON.stringify(change));
+  }
+});
+
+test("Gemini reservations and usage checks count thinking tokens", () => {
+  const messages = [{ role: "user", content: "x" }];
+  const bound = tokenBound(gemini, messages);
+  assert.equal(bound.total - bound.input, 8192 + gemini.thinkingAllowance);
+  const ok = (usage) =>
+    validProviderResponse(
+      { choices: [{ finish_reason: "stop", message: { content: html } }], usage },
+      gemini,
+      bound,
+    );
+  const held = (usage) =>
+    assert.throws(
+      () => ok(usage),
+      (e) => e.code === "provider_contract" && e.overReservation === true,
+      JSON.stringify(usage),
+    );
+  // Thinking reported only in the total.
+  assert.equal(
+    ok({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 1600 }).usage.total_tokens,
+    1600,
+  );
+  // Thinking reported inside completion_tokens, with a matching detail.
+  ok({
+    prompt_tokens: 100,
+    completion_tokens: 1500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 1000 },
+  });
+  // Thinking outside completion, with a matching detail.
+  ok({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 1000 },
+  });
+  // Missing, negative, contradictory or over-cap usage holds the provider.
+  held(undefined);
+  held({ prompt_tokens: 100, completion_tokens: 500 });
+  held({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 550 });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 700 },
+  });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 600,
+    completion_tokens_details: { reasoning_tokens: 900 },
+  });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: "1000" },
+  });
+  held({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 100 + 16385 });
+  held({ prompt_tokens: bound.input + 1, completion_tokens: 1, total_tokens: bound.input + 2 });
+});
+
+test("a held Gemini dispatch is not repeated", async () => {
+  let sends = 0;
+  let holds = 0;
+  const runner = fallbackRunner(
+    gemini,
+    GEMINI_ENV,
+    tokenBound(gemini, []),
+    async () => {
+      sends++;
+      return ok200(html, "stop", { prompt_tokens: 10, completion_tokens: 10 });
+    },
+    async () => {
+      holds++;
+    },
+  );
+  await assert.rejects(runner.run(gemini.model.id, { messages: [] }), (e) => e.overReservation);
+  assert.equal(sends, 1);
+  assert.equal(holds, 1);
 });

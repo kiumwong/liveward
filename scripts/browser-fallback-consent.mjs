@@ -46,7 +46,7 @@ const server = http.createServer(async (req, res) => {
       res.end(
         JSON.stringify(
           nextGenerate === "fallback"
-            ? { html: DOC, model: "gemini-2.5-flash", provider: "gemini" }
+            ? { html: DOC, model: "gemini-3.5-flash-lite", provider: "gemini" }
             : { html: DOC, model: "@cf/google/gemma-4-26b-a4b-it" },
         ),
       );
