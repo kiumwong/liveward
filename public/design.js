@@ -1,5 +1,8 @@
 // Original, offline vector artwork. No network, license dependency or inference cost.
 import { resolveCuratedPhotos } from "./curated-photos.js";
+import { CONTENT_CSP } from "./content-csp.js";
+
+export { CONTENT_CSP };
 export const ART = {
   landscape:
     '<path d="M0 460 280 180 490 390 710 105 1200 510V800H0Z" fill="#73918a"/><path d="M0 570 330 315 650 615 900 280 1200 520V800H0Z" fill="#365b54"/><circle cx="925" cy="175" r="76" fill="#f4d9a0"/><path d="M0 700Q400 560 800 690T1200 620V800H0Z" fill="#b2b997"/>',
@@ -166,8 +169,6 @@ export function repairSummary(r) {
     (missing ? " Photos not included: " + missing + "." : "")
   );
 }
-export const CONTENT_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'";
 export function previewDocument(html) {
   const meta = '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_CSP + '">';
   // Preserve doctype; policy precedes all untrusted content, including malformed head.

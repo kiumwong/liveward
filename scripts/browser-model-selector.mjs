@@ -16,6 +16,7 @@ for (const name of [
   "style.css",
   "app.js",
   "design.js",
+  "content-csp.js",
   "reference-visual.js",
   "curated-photos.js",
   "curated-photos-data.js",
