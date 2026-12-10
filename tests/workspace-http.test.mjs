@@ -237,3 +237,43 @@ test("read and save reject a different returned project ID", async () => {
   }
   assert.equal(calls.length, 2);
 });
+
+test("invalid Unicode and exhausted version reject before storage", async () => {
+  const { run, calls } = fixture();
+  for (const fields of [{ title: "\ud800" }, { title: "Cafe\0" }, { brief: "\udfff" }]) {
+    const response = await run(
+      request("/api/projects", "POST", {
+        operationId,
+        title: "Cafe",
+        brief: "Hours",
+        ...fields,
+      }),
+    );
+    assert.equal(response.status, 400);
+  }
+  for (const fields of [{ brief: "\ud800" }, { expectedInputVersion: Number.MAX_SAFE_INTEGER }]) {
+    const response = await run(
+      request("/api/projects/" + id, "PATCH", {
+        operationId,
+        expectedInputVersion: 1,
+        brief: "Hours",
+        ...fields,
+      }),
+    );
+    assert.equal(response.status, 400);
+  }
+  assert.equal(calls.length, 0);
+});
+test("malformed returned text fails closed", async () => {
+  for (const fields of [{ title: "Cafe\0" }, { title: "\ud800" }, { brief: "\udfff" }]) {
+    const { run } = fixture({
+      read: () => ({
+        status: "ok",
+        project: { ...project, ...fields },
+      }),
+    });
+    const response = await run(request("/api/projects/" + id));
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "outcome_unconfirmed" });
+  }
+});

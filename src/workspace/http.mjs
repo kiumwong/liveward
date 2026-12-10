@@ -41,16 +41,16 @@ const exactKeys = (value, keys) =>
   !Array.isArray(value) &&
   Object.keys(value).length === keys.length &&
   keys.every((key) => Object.hasOwn(value, key));
-const validBrief = (v) => typeof v === "string" && v.length <= 4000;
+const validBrief = (v) => typeof v === "string" && v.length <= 4000 && v.isWellFormed();
+const validTitle = (v) =>
+  typeof v === "string" && !!v.trim() && v.length <= 120 && v.isWellFormed() && !v.includes("\0");
 const validVersion = (v) => Number.isSafeInteger(v) && v >= 1;
 
 function projectView(value) {
   if (
     !value ||
     !isUuid(value.id) ||
-    typeof value.title !== "string" ||
-    !value.title.trim() ||
-    value.title.length > 120 ||
+    !validTitle(value.title) ||
     !validVersion(value.inputVersion) ||
     !(value.revisionId === null || isUuid(value.revisionId))
   )
@@ -152,9 +152,7 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
         if (
           !exactKeys(body, ["operationId", "title", "brief"]) ||
           !isUuid(body.operationId) ||
-          typeof body.title !== "string" ||
-          !body.title.trim() ||
-          body.title.length > 120 ||
+          !validTitle(body.title) ||
           !validBrief(body.brief)
         )
           return error("invalid_request", 400);
@@ -172,6 +170,7 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
         !exactKeys(body, ["operationId", "expectedInputVersion", "brief"]) ||
         !isUuid(body.operationId) ||
         !validVersion(body.expectedInputVersion) ||
+        body.expectedInputVersion >= Number.MAX_SAFE_INTEGER ||
         !validBrief(body.brief)
       )
         return error("invalid_request", 400);
