@@ -124,18 +124,48 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
   let signedToken;
   let calls = 0;
   let duringExchange = null;
-  const run = createGoogleRuntime(env, {
-    clock: () => now,
-    fetchImpl: async (url) => {
-      if (url === "https://oauth2.googleapis.com/token") {
-        calls++;
-        if (duringExchange) await duringExchange();
-        return json({ id_token: signedToken, access_token: "not-persisted" });
-      }
-      assert.equal(url, "https://www.googleapis.com/oauth2/v3/certs");
-      return json({ keys: [jwk] }, { "Cache-Control": "max-age=300" });
+  let loseLoginAck = false;
+  let droppedLoginDigest = null;
+  const faultDb = {
+    batch: (...args) => db.batch(...args),
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!sql.includes("INSERT INTO auth_login_write")) return statement;
+      return {
+        bind(...args) {
+          const bound = statement.bind(...args);
+          return {
+            async all() {
+              const result = await bound.all();
+              if (loseLoginAck) {
+                loseLoginAck = false;
+                assert.equal(result.success, true);
+                assert.equal(result.results?.length, 1);
+                droppedLoginDigest = result.results[0].digest;
+                throw Error("synthetic lost D1 acknowledgement after commit");
+              }
+              return result;
+            },
+          };
+        },
+      };
     },
-  });
+  };
+  const run = createGoogleRuntime(
+    { ...env, DB: faultDb },
+    {
+      clock: () => now,
+      fetchImpl: async (url) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+          calls++;
+          if (duringExchange) await duringExchange();
+          return json({ id_token: signedToken, access_token: "not-persisted" });
+        }
+        assert.equal(url, "https://www.googleapis.com/oauth2/v3/certs");
+        return json({ keys: [jwk] }, { "Cache-Control": "max-age=300" });
+      },
+    },
+  );
   async function begin(session = "", sub = subject) {
     const response = await run(post("/api/auth/google/start", session, true));
     assert.equal(response.status, 200);
@@ -254,6 +284,46 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
     duringExchange = null;
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
+  });
+  await t.test("cancel revokes a committed login with unknown acknowledgement", async () => {
+    const flow = await begin();
+    droppedLoginDigest = null;
+    loseLoginAck = true;
+    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    assert.equal(loseLoginAck, false);
+    assert.ok(droppedLoginDigest);
+    assert.equal(response.headers.get("Location"), "/auth/test#signin-failed");
+    assert.equal(cookie(response, "__Host-liveward_session"), undefined);
+    assert.equal(cookie(response, "__Host-liveward_oauth"), undefined);
+    const linked = await db
+      .prepare("SELECT phase,next_digest FROM auth_google_flows WHERE next_digest=?")
+      .bind(droppedLoginDigest)
+      .first();
+    assert.equal(linked?.phase, 2);
+    assert.equal(linked?.next_digest, droppedLoginDigest);
+    const sessionRow = () =>
+      db
+        .prepare("SELECT revoked FROM auth_account_sessions WHERE digest=?")
+        .bind(droppedLoginDigest)
+        .first();
+    assert.equal((await sessionRow()).revoked, 0);
+    const cancelled = await run(post("/api/auth/google/cancel", flow.cookies));
+    assert.equal(cancelled.status, 200);
+    assert.equal(cookie(cancelled, "__Host-liveward_oauth"), "__Host-liveward_oauth=");
+    assert.equal((await sessionRow()).revoked, 1);
+    assert.equal(
+      await db
+        .prepare("SELECT phase FROM auth_google_flows WHERE next_digest=?")
+        .bind(droppedLoginDigest)
+        .first(),
+      null,
+    );
+    const fresh = await begin();
+    const freshResponse = await run(req(fresh.path, { headers: { Cookie: fresh.cookies } }));
+    const next = cookie(freshResponse, "__Host-liveward_session");
+    assert.ok(next);
+    assert.equal((await status(next)).status, "authenticated");
+    assert.equal((await run(post("/api/auth/logout", next))).status, 200);
   });
   await t.test("non-allowlisted subject and wrong browser never get a session", async () => {
     const flow = await begin("", "unapproved-subject");
