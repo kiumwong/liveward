@@ -51,10 +51,18 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
     - the per-request consent box and the privacy policy must disclose this;
     - the code allows training only for that provider, as an explicit founder exception. `eligibility()` keeps rejecting training providers by default;
     - Google's terms require Paid Services for users in the EEA, Switzerland and the UK, so those requests, and requests of unknown origin, never use the free tier.
+  - **Default-off.** The founder adds the `GEMINI_API_KEY` secret, and switch-on needs separate founder approval, distinct from merging the implementation (#115) or this entry. No billing is enabled on the Google account. Before switch-on, the privacy policy (not yet on main) must be published with the same disclosure.
+  - **Consent means:**
+    - before anything is sent, an unticked per-request box names Gemini;
+    - it discloses that Google may use what is sent (the description, inspiration notes, and the current draft when refining) to improve its products, and that people at Google may read it;
+    - it asks users not to include personal or confidential information.
+    - Leaving the box unticked means nothing is sent to Gemini, the draft is preserved, and there's no silent rerouting.
+    - Guests get the identical box, and declining never forces sign-up or discards the draft.
+  - The training exception waives nothing else. The commercial-use terms, the prohibition on under-18 audiences and the 90-day terms recheck still apply. The model (`gemini-2.5-flash`) and its rate limits are checked and dated in #115 and re-attested by the founder from AI Studio.
   - It launches inside the existing cap of 25 a day. After about a week of measured real usage, Claude will propose a higher cap for the founder's approval.
 - **Cerebras is skipped for now.** Its account now requires a payment card, and the founder declined to add one. The code stays in place, off.
-- **Order after that: Groq, OpenRouter free models, then paid providers.**
-  - Groq's free tokens-per-minute limit can't fit a full-document request, so it needs a smaller request shape first.
-  - OpenRouter free models are a last resort.
-  - Paid providers come in only once subscriptions bring in revenue, as a separate founder decision.
-- **Unchanged:** every fallback counts inside the shared daily caps (25 a day, 5 per signed-in person, 1 per guest). It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing on free accounts.
+- **Order after that (ordering intent only): Groq, OpenRouter free models, then paid providers.** Each of them needs its own eligibility and terms check, a consent and privacy update, and a founder switch-on. Mistral stays excluded.
+  - Groq's free tokens-per-minute limit, as checked Dec 8 in `docs/fallback-providers.md`, can't fit a full-document request, so it needs a smaller request shape first.
+  - OpenRouter free models are a last resort; the Dec 8 check found them too small.
+  - Paid providers come in only once subscriptions bring in revenue, and each one is a separate founder decision.
+- **Unchanged:** every fallback counts inside the shared daily caps (25 total a day app-wide, 5 per signed-in person, and 1 per guest, with guest generations coming out of the same 25) and adds no extra capacity or second budget. The cap stays 25 until the founder approves a raise. It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing on free accounts.
