@@ -11,6 +11,7 @@ const routes = new Set([
   "/auth/test",
   "/api/auth/google/start",
   "/api/auth/google/callback",
+  "/api/auth/google/cancel",
   "/api/auth/session",
   "/api/auth/logout",
 ]);
@@ -28,8 +29,9 @@ function reply(status, payload, cookies = []) {
   for (const value of cookies) h.append("Set-Cookie", value);
   return new Response(JSON.stringify(payload), { status, headers: h });
 }
-function redirect(cookies = []) {
-  const h = new Headers({ ...headers, Location: "/auth/test" });
+function redirect(cookies = [], failed = false) {
+  const location = failed ? "/auth/test#signin-failed" : "/auth/test";
+  const h = new Headers({ ...headers, Location: location });
   for (const value of cookies) h.append("Set-Cookie", value);
   return new Response(null, { status: 303, headers: h });
 }
@@ -124,6 +126,25 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
           capabilities: { generate: false, refine: false, manageInvites: false, publish: false },
         });
       }
+      if (path === "/api/auth/google/cancel") {
+        if (!allowSessionMutation(request, origin)) return reply(403, { error: "forbidden" });
+        const browser = await cookieDigest(request, flowName);
+        const result = await db.batch([
+          db
+            .prepare(
+              "UPDATE auth_account_sessions SET revoked=1 WHERE digest IN (SELECT next_digest FROM auth_google_flows WHERE browser_digest=?)",
+            )
+            .bind(browser),
+          db.prepare("DELETE FROM auth_google_flows WHERE browser_digest=?").bind(browser),
+        ]);
+        if (
+          !Array.isArray(result) ||
+          result.length !== 2 ||
+          !result.every((x) => x.success === true)
+        )
+          return reply(503, { error: "cancel_unconfirmed" });
+        return reply(200, { status: "cancelled" }, [clearFlow()]);
+      }
       if (path === "/api/auth/logout") {
         if (!allowSessionMutation(request, origin)) return reply(403, { error: "forbidden" });
         const browser = await cookieDigest(request, flowName);
@@ -200,12 +221,12 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         url.searchParams.getAll("code").length !== 1 ||
         url.searchParams.getAll("state").length !== 1
       )
-        return redirect();
+        return redirect([], true);
       const browser = await cookieDigest(request, flowName);
       const previous = await cookieDigest(request, sessionName);
       const rawState = url.searchParams.get("state");
       const state = await digestToken(rawState);
-      if (!browser || !state) return redirect();
+      if (!browser || !state) return redirect([], true);
       const callback = createGoogleCallback({
         clientId: env.GOOGLE_CLIENT_ID,
         clientSecret: env.GOOGLE_CLIENT_SECRET,
@@ -240,7 +261,7 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         verified.status !== "identity_verified" ||
         verified.identity.subject !== env.GOOGLE_TEST_SUBJECT
       )
-        return redirect();
+        return redirect([], true);
       const now = clock();
       const signedIn = await issueSession({
         store: {
@@ -255,7 +276,7 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       return redirect([signedIn, clearFlow()]);
     } catch {
       // Never echo callback parameters, provider payloads, or SQL errors.
-      if (path === "/api/auth/google/callback") return redirect();
+      if (path === "/api/auth/google/callback") return redirect([], true);
       return reply(503, { error: "unavailable" });
     }
   };

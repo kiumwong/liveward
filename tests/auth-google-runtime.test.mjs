@@ -228,6 +228,33 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     assert.equal((await run(post("/api/auth/logout", prior))).status, 200);
     assert.equal((await status(successor)).status, "anonymous");
   });
+  await t.test("failed rotation can be cancelled without revoking the prior session", async () => {
+    const first = await begin();
+    const initial = await run(req(first.path, { headers: { Cookie: first.cookies } }));
+    const prior = cookie(initial, "__Host-liveward_session");
+    assert.ok(prior);
+    const flow = await begin(prior, "unapproved-subject");
+    const failed = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    assert.equal(failed.headers.get("Location"), "/auth/test#signin-failed");
+    assert.equal((await status(prior)).status, "authenticated");
+    const cancelled = await run(post("/api/auth/google/cancel", flow.cookies));
+    assert.equal(cancelled.status, 200);
+    assert.equal(cookie(cancelled, "__Host-liveward_oauth"), "__Host-liveward_oauth=");
+    assert.equal(cookie(cancelled, "__Host-liveward_session"), undefined);
+    assert.equal((await status(prior)).status, "authenticated");
+    const next = await begin(prior);
+    assert.ok(next.flow);
+    await run(post("/api/auth/google/cancel", next.cookies));
+  });
+  await t.test("cancel during exchange fences the attempted login", async () => {
+    const flow = await begin();
+    duringExchange = async () => {
+      assert.equal((await run(post("/api/auth/google/cancel", flow.cookies))).status, 200);
+    };
+    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    duringExchange = null;
+    assert.equal(cookie(response, "__Host-liveward_session"), undefined);
+  });
   await t.test("non-allowlisted subject and wrong browser never get a session", async () => {
     const flow = await begin("", "unapproved-subject");
     const wrong = await run(req(flow.path));
