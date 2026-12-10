@@ -77,11 +77,10 @@ test("reject cross-origin writes and browser-supplied owner identifiers", async 
 });
 test("create and brief save forward idempotency key and expected version", async () => {
   const { run, calls } = fixture();
-  assert.equal(
-    (await run(request("/api/projects", "POST", { operationId, title: "Cafe", brief: "Hours" })))
-      .status,
-    201,
+  const created = await run(
+    request("/api/projects", "POST", { operationId, title: "Cafe", brief: "Hours" }),
   );
+  assert.equal(created.status, 201);
   assert.equal(
     (
       await run(
@@ -133,4 +132,51 @@ test("oversized input and raw HTML/revision mutations are not admitted", async (
     400,
   );
   assert.equal(calls.length, 0);
+});
+test("operation IDs must be strings, not coercible arrays", async () => {
+  const { run, calls } = fixture();
+  const response = await run(
+    request("/api/projects", "POST", { operationId: [operationId], title: "Cafe", brief: "Hours" }),
+  );
+  assert.equal(response.status, 400);
+  assert.equal(calls.length, 0);
+});
+test("authorization time is captured after consuming the mutation body", async () => {
+  let time = now;
+  const body = new ReadableStream({
+    pull(controller) {
+      time += 1000;
+      controller.enqueue(
+        new TextEncoder().encode(JSON.stringify({ operationId, title: "Cafe", brief: "Hours" })),
+      );
+      controller.close();
+    },
+  });
+  let received;
+  const run = createWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    clock: () => time,
+    store: {
+      create: async (value) => {
+        received = value;
+        return { status: "ok", project };
+      },
+    },
+  });
+  const response = await run(
+    new Request(origin + "/api/projects", {
+      method: "POST",
+      duplex: "half",
+      headers: {
+        Cookie: session,
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+      },
+      body,
+    }),
+  );
+  assert.equal(response.status, 201);
+  assert.equal(received.now, now + 1000);
 });

@@ -2,6 +2,7 @@ import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isUuid = (v) => typeof v === "string" && uuid.test(v);
 const maximumBody = 32768;
 const responseHeaders = {
   "Cache-Control": "no-store, private",
@@ -46,10 +47,12 @@ const validVersion = (v) => Number.isSafeInteger(v) && v >= 1;
 function projectView(value) {
   if (
     !value ||
-    !uuid.test(value.id ?? "") ||
+    !isUuid(value.id) ||
     typeof value.title !== "string" ||
+    !value.title.trim() ||
+    value.title.length > 120 ||
     !validVersion(value.inputVersion) ||
-    !(value.revisionId === null || uuid.test(value.revisionId ?? ""))
+    !(value.revisionId === null || isUuid(value.revisionId))
   )
     throw Error("Invalid project result");
   return {
@@ -122,6 +125,15 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
       const token = readSessionCookie(request.headers.get("Cookie"));
       if (!token) return error("session_ended", 401);
       const sessionDigest = await digestToken(token);
+      let body;
+      if (method !== "GET") {
+        try {
+          body = await boundedBody(request);
+        } catch {
+          return error("invalid_request", 400);
+        }
+      }
+      // Take the server timestamp after reading potentially slow request bodies.
       const now = clock();
       if (!sessionDigest || !Number.isSafeInteger(now) || now < 0)
         return error("outcome_unconfirmed", 503);
@@ -130,16 +142,10 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
         return resultResponse(await store.list({ ...context, limit: 50 }), action);
       if (action === "read")
         return resultResponse(await store.read({ ...context, projectId: match[1] }), action);
-      let body;
-      try {
-        body = await boundedBody(request);
-      } catch {
-        return error("invalid_request", 400);
-      }
       if (action === "create") {
         if (
           !exactKeys(body, ["operationId", "title", "brief"]) ||
-          !uuid.test(body.operationId ?? "") ||
+          !isUuid(body.operationId) ||
           typeof body.title !== "string" ||
           !body.title.trim() ||
           body.title.length > 120 ||
@@ -158,7 +164,7 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
       }
       if (
         !exactKeys(body, ["operationId", "expectedInputVersion", "brief"]) ||
-        !uuid.test(body.operationId ?? "") ||
+        !isUuid(body.operationId) ||
         !validVersion(body.expectedInputVersion) ||
         !validBrief(body.brief)
       )
