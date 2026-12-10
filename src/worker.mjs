@@ -29,6 +29,11 @@ import {
   claimDispatch,
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
+import {
+  generateSections,
+  sectionMessages,
+  structuredGenerationEnabled,
+} from "./section-generation.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -360,12 +365,12 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
-      const messages = generationMessages(
-        body.prompt,
-        body.html,
-        model,
-        evidenceContext(references),
-      );
+      // Section generation (V0.6, default off): new sites only, Workers AI
+      // only. Without the switch the request is byte-identical to before.
+      const structured = structuredGenerationEnabled(env) && body.structured === true && !body.html;
+      const messages = structured
+        ? sectionMessages(body.prompt, evidenceContext(references))
+        : generationMessages(body.prompt, body.html, model, evidenceContext(references));
       let neurons;
       try {
         neurons = dispatchBound(model, messages);
@@ -381,6 +386,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const autoModel = body.model === undefined || body.model === "auto";
       const fallback =
         !quota &&
+        !structured &&
         autoModel &&
         body.allowExternalFallback === true &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
@@ -416,6 +422,44 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         visualReferences: references.filter((e) => e.observations.visual).length,
       });
       try {
+        if (structured) {
+          progress("generate", "Planning editable sections with " + model.label + ".");
+          const result = await generateSections(
+            env.AI,
+            model,
+            messages,
+            "rev-" + crypto.randomUUID(),
+          );
+          // Same repair pipeline as the HTML path. The renderer's own CSP
+          // meta is removed by repair (served pages get SITE_CSP as a header,
+          // and publish repairs again), so that one change is expected; any
+          // other adjustment means the renderer drifted and fails closed.
+          const repaired = repairDocument(result.html);
+          const r = repaired.report;
+          const settled = repairDocument(repaired.html);
+          if (
+            !validHtml(repaired.html) ||
+            r.images + r.embeds + r.styles + r.unsupported !== 0 ||
+            r.navigation > 1 ||
+            settled.report.total !== 0
+          )
+            throw new GenerationError(
+              "structured_output",
+              "The model did not return an editable website. Try again.",
+              502,
+              result.metrics,
+            );
+          progress("ready", "Editable sections validated. Preparing preview.");
+          return json({
+            html: repaired.html,
+            model: model.id,
+            metrics: result.metrics,
+            quality: settled.report,
+            revision: result.revision,
+            sections: result.manifest,
+            attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
+          });
+        }
         progress("generate", "Generating website with " + model.label + ".");
         const result = await generateText(env.AI, model, messages, () =>
           progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
