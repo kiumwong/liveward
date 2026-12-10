@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { limitNotice, attemptsWarning } from "../public/limits.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -57,6 +58,8 @@ function studio() {
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
+    limitNotice,
+    attemptsWarning,
     analyzeProjection: async () => projectionResult,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
@@ -96,6 +99,17 @@ function studio() {
           });
         return Response.json({ evidence: { kind: "website", source: body.url } });
       }
+      if (url === "/api/generate" && body.prompt === "limit")
+        return Response.json(
+          { error: "Daily limit reached.", code: "pilot_limit", attemptsRemaining: 0 },
+          { status: 429 },
+        );
+      if (url === "/api/generate" && body.prompt === "low")
+        return Response.json({
+          html: "<!doctype html><html><body>OK</body></html>",
+          model: "mock",
+          attemptsRemaining: 2,
+        });
       return Response.json({ html: "<!doctype html><html><body>OK</body></html>", model: "mock" });
     },
     setInterval: () => 1,
@@ -387,4 +401,31 @@ test("oversized partial reference is visibly distinct from measured and failed r
   assert.match(entries, /Partial source evidence/);
   assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
   assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
+});
+
+test("Studio shows the limit screen on pilot_limit and clears it on the next success", async () => {
+  const s = studio();
+  s.get("limitPanel").hidden = true;
+  s.get("prompt").value = "limit";
+  await s.get("generate").onclick();
+  assert.equal(s.get("limitPanel").hidden, false);
+  assert.equal(s.get("limitTitle").textContent, "Today's free generations are used up");
+  assert.match(s.get("limitBody").textContent, /export or publish/);
+  assert.match(s.get("limitReset").textContent, /^Resets at /);
+  assert.match(s.get("metrics").textContent, /No generations left today\./);
+  assert.match(s.get("status").textContent, /previous draft is unchanged/);
+  s.get("prompt").value = "low";
+  await s.get("generate").onclick();
+  assert.equal(s.get("limitPanel").hidden, true);
+  assert.equal(s.get("limitTitle").textContent, "");
+  assert.match(s.get("metrics").textContent, /2 generations left today\./);
+});
+
+test("Studio keeps the limit screen hidden for other errors", async () => {
+  const s = studio();
+  s.get("limitPanel").hidden = true;
+  s.get("referenceConsent").checked = true;
+  s.get("prompt").value = "Build a shop";
+  await s.get("generate").onclick();
+  assert.equal(s.get("limitPanel").hidden, true);
 });

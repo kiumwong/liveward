@@ -1,6 +1,7 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
 import { analyzeProjection } from "/reference-visual.js";
+import { limitNotice, attemptsWarning } from "/limits.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -233,9 +234,19 @@ function showMetrics(data) {
     else parts.push("Neuron usage not reported");
     if (m.elapsedMs != null) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
   }
-  if (data?.attemptsRemaining != null)
-    parts.push(data.attemptsRemaining + " pilot attempts left today (UTC)");
+  if (data?.attemptsRemaining != null) {
+    const warning = attemptsWarning(data.attemptsRemaining);
+    parts.push(warning || data.attemptsRemaining + " pilot attempts left today (UTC)");
+  }
   $("metrics").textContent = parts.join(" · ");
+}
+function showLimit(code) {
+  const notice = limitNotice(code);
+  $("limitPanel").hidden = !notice;
+  $("limitTitle").textContent = notice?.title ?? "";
+  $("limitBody").textContent = notice?.body ?? "";
+  $("limitReset").textContent = notice?.reset ?? "";
+  $("limitReset").hidden = !notice?.reset;
 }
 async function generate(refine) {
   if (busy) return;
@@ -243,6 +254,7 @@ async function generate(refine) {
   if (!prompt) return status("Describe your idea or the changes you want.");
   setBusy(true);
   showMetrics(null);
+  showLimit(null);
   startActivity(refine ? "Refining website" : "Generating website");
   status("Generating…");
   try {
@@ -279,6 +291,7 @@ async function generate(refine) {
     endActivity(true, "Preview updated. Review your website." + referenceShortfall());
   } catch (e) {
     showMetrics(e.details);
+    showLimit(e.details?.code);
     status(e.message + " Your previous draft is unchanged.");
     endActivity(false, e.message + " Your previous draft is unchanged.");
   } finally {

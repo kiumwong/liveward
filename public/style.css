@@ -324,3 +324,14 @@ select:focus-visible {
 #opsContent a {
   color: var(--accent);
 }
+
+.limit-panel {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--panel);
+}
+.limit-panel h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}

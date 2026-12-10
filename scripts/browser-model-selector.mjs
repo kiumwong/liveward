@@ -18,6 +18,7 @@ for (const name of [
   "design.js",
   "content-csp.js",
   "reference-visual.js",
+  "limits.js",
   "curated-photos.js",
   "curated-photos-data.js",
 ]) {
