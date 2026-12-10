@@ -13,9 +13,12 @@
 // - Isolated credential. Only a separate deployer Worker holds the deploy
 //   token; the customer-facing Studio never does (docs, "Activation").
 // - Serialized, fenced deploys. One durable lease row; each deploy takes a
-//   new generation, and only the lease holder may record its result. The
-//   final upload is aborted well before the lease ends, so a stale deployer
-//   cannot land after a newer one starts.
+//   new generation, and only the lease holder may record its result or
+//   change the hash cache and removal list. Nothing is sent after the lease
+//   margin. A client-side abort can't prove that Cloudflare won't still
+//   apply a PUT it already received, so this is NOT a strict atomic external
+//   deploy: a late stale upload is caught by the scheduled serving audit,
+//   which marks the state unknown so the next run redeploys (LW104-REVIEW-16).
 // - Explicit states: pending -> deployed | unknown | failed. A lost response
 //   is "unknown" and the next run redeploys. A removal counts only once the
 //   public origin is verified to return 404 for it.
@@ -72,7 +75,10 @@ CREATE TRIGGER IF NOT EXISTS static_deploy_log_no_delete BEFORE DELETE ON static
 
 // Append-only deploy ledger (#94): one row per finished reconcile run, with
 // the deployer as actor. Content-free: no site ids, HTML or token. A failed
-// ledger write never changes the deploy outcome.
+// ledger write doesn't change the authoritative static_deploy row, but it is
+// never silent: the run reports audit "unavailable", releaseStatus refuses
+// to claim the release, and reconcileLedger backfills the row from the
+// confirmed static_deploy state on the next scheduled run.
 export const DEPLOY_ACTOR = "liveward-sites-deployer";
 async function logOutcome(store, row) {
   try {
@@ -90,8 +96,9 @@ async function logOutcome(store, row) {
         row.at,
       ],
     );
+    return "recorded";
   } catch {
-    // Best effort; the static_deploy row stays authoritative.
+    return "unavailable";
   }
 }
 
@@ -208,9 +215,20 @@ async function readDocument(projection, siteId, epoch) {
 }
 export const fingerprint = (rows) => rows.map((r) => r.site_id + ":" + r.epoch).join(",");
 
+// Cache and removal writes are fenced on the lease generation: a stale run
+// can't change them after a newer run takes over, and finds out it lost the
+// lease (lease_lost) instead of carrying on.
+const OWNS = "EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?9)";
+async function fencedWrite(store, generation, sql, params) {
+  const r = await run(store, sql, [...params, ...Array(8 - params.length).fill(null), generation]);
+  if (r.meta?.changes >= 1) return;
+  const [owner] = await all(store, "SELECT generation FROM static_deploy WHERE id = 1");
+  if (owner?.generation !== generation) throw new StaticDeployError("lease_lost");
+}
+
 // Hashes are cached by (site, epoch); a site is read in full only when new
 // or changed, one at a time.
-async function siteHashes(store, projection, rows) {
+async function siteHashes(store, projection, rows, generation) {
   const cached = new Map(
     (await all(store, "SELECT site_id, epoch, hash, size FROM static_assets")).map((r) => [
       r.site_id,
@@ -223,9 +241,12 @@ async function siteHashes(store, projection, rows) {
     if (!hit || hit.epoch !== epoch || !HASH.test(String(hit.hash))) {
       const body = await readDocument(projection, site_id, epoch);
       hit = { site_id, epoch, hash: await assetHash(body, "/x.html"), size: body.length };
-      await run(
+      await fencedWrite(
         store,
-        "INSERT INTO static_assets VALUES (?1, ?2, ?3, ?4) ON CONFLICT(site_id) DO UPDATE SET epoch = ?2, hash = ?3, size = ?4",
+        generation,
+        "INSERT INTO static_assets SELECT ?1, ?2, ?3, ?4 WHERE " +
+          OWNS +
+          " ON CONFLICT(site_id) DO UPDATE SET epoch = ?2, hash = ?3, size = ?4",
         [site_id, epoch, hit.hash, hit.size],
       );
     }
@@ -234,11 +255,40 @@ async function siteHashes(store, projection, rows) {
   return out;
 }
 
-async function readBounded(res) {
-  const text = await res.text();
-  if (text.length > MAX_RESPONSE_BYTES) return null;
+// Reads at most MAX_RESPONSE_BYTES from the body stream and cancels the rest,
+// so an oversized or endless response never gets buffered whole.
+export async function readBounded(res) {
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
   try {
-    return JSON.parse(text);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     return null;
   }
@@ -273,7 +323,7 @@ function apiClient({ accountId, token, fetch: fetchImpl, deadline, now }) {
 // target. Returns { files, uploaded } or throws StaticDeployError; a throw
 // from the final PUT is "deploy_*" and its outcome is unknown.
 export async function deployGeneration({ api, store, projection, rows, generation }) {
-  const sites = await siteHashes(store, projection, rows);
+  const sites = await siteHashes(store, projection, rows, generation);
   const manifest = {};
   const byHash = new Map();
   let total = 0;
@@ -362,8 +412,14 @@ export async function deployGeneration({ api, store, projection, rows, generatio
 // generation with this upload's manifest digest, and every removed site
 // returns 404 with the fixed headers. A newer generation on the origin is
 // reported as superseded and is never attributed to this upload.
+const DIGEST = /^[0-9a-f]{64}$/;
 export async function verifyServing({ origin, fetch: fetchImpl, generation, manifest, removed }) {
   if (!ORIGIN.test(String(origin))) throw new StaticDeployError("invalid_origin");
+  // Two absent or malformed digests must never compare equal as "verified".
+  if (typeof manifest !== "string" || !DIGEST.test(manifest))
+    throw new StaticDeployError("invalid_manifest");
+  if (!Number.isSafeInteger(generation) || generation < 1)
+    throw new StaticDeployError("invalid_generation");
   const get = (path) =>
     fetchImpl(origin + path, {
       redirect: "manual",
@@ -375,7 +431,13 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
   const served = marker?.generation;
   if (!Number.isSafeInteger(served)) return { verified: false, served: null };
   if (served > generation) return { verified: false, served, superseded: true };
-  if (served !== generation || marker.manifest !== manifest) return { verified: false, served };
+  if (
+    served !== generation ||
+    typeof marker.manifest !== "string" ||
+    !DIGEST.test(marker.manifest) ||
+    marker.manifest !== manifest
+  )
+    return { verified: false, served };
   for (const siteId of removed) {
     const res = await get("/" + siteId + "/");
     if (res.status !== 404 || res.headers.get("content-security-policy") !== SITE_CSP)
@@ -424,17 +486,30 @@ export async function reconcile({
     // A republished site is no longer a removal.
     for (const { site_id } of await all(store, "SELECT site_id FROM static_removals"))
       if (live.has(site_id))
-        await run(store, "DELETE FROM static_removals WHERE site_id = ?1", [site_id]);
+        await fencedWrite(
+          store,
+          generation,
+          "DELETE FROM static_removals WHERE site_id = ?1 AND " + OWNS,
+          [site_id],
+        );
     // Sites that were deployed before and are no longer live are removals.
     const cached = await all(store, "SELECT site_id FROM static_assets");
     for (const { site_id } of cached)
       if (!live.has(site_id)) {
-        await run(
+        await fencedWrite(
           store,
-          "INSERT INTO static_removals VALUES (?1, ?2, 'pending') ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending'",
+          generation,
+          "INSERT INTO static_removals SELECT ?1, ?2, 'pending' WHERE " +
+            OWNS +
+            " ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending'",
           [site_id, generation],
         );
-        await run(store, "DELETE FROM static_assets WHERE site_id = ?1", [site_id]);
+        await fencedWrite(
+          store,
+          generation,
+          "DELETE FROM static_assets WHERE site_id = ?1 AND " + OWNS,
+          [site_id],
+        );
       }
     const api = apiClient({ accountId, token, fetch: fetchImpl, deadline, now });
     deployed = await deployGeneration({ api, store, projection, rows, generation });
@@ -443,8 +518,8 @@ export async function reconcile({
     // A failed or interrupted final PUT may still have been applied.
     const state = code.startsWith("deploy") ? "unknown" : "failed";
     const owned = await fenced(state);
-    await logOutcome(store, { generation, state, code, at: now() });
-    return { state, code, generation, owned };
+    const audit = await logOutcome(store, { generation, state, code, at: now() });
+    return { state, code, generation, owned, audit };
   }
   const pending = (
     await all(store, "SELECT site_id FROM static_removals WHERE state = 'pending'")
@@ -465,7 +540,7 @@ export async function reconcile({
     // Never record this upload as deployed on another generation's evidence.
     const owned = await fenced("unknown");
     const code = check.superseded ? "superseded" : "not_verified";
-    await logOutcome(store, {
+    const audit = await logOutcome(store, {
       generation,
       state: "unknown",
       code,
@@ -473,7 +548,7 @@ export async function reconcile({
       manifest: deployed.manifest,
       at: now(),
     });
-    return { state: "unknown", code, generation, owned };
+    return { state: "unknown", code, generation, owned, audit };
   }
   const owned = await fenced(
     "deployed",
@@ -484,10 +559,10 @@ export async function reconcile({
     for (const siteId of pending)
       await run(
         store,
-        "UPDATE static_removals SET state = 'verified' WHERE site_id = ?1 AND generation <= ?2",
+        "UPDATE static_removals SET state = 'verified' WHERE site_id = ?1 AND generation <= ?2 AND EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?2)",
         [siteId, generation],
       );
-  await logOutcome(store, {
+  const audit = await logOutcome(store, {
     generation,
     state: owned ? "deployed" : "superseded",
     versionId: deployed.versionId,
@@ -495,7 +570,57 @@ export async function reconcile({
     sites: rows.length,
     at: now(),
   });
-  return { state: owned ? "deployed" : "superseded", generation, sites: rows.length, owned };
+  return {
+    state: owned ? "deployed" : "superseded",
+    generation,
+    sites: rows.length,
+    owned,
+    audit,
+  };
+}
+
+// Backfills a missing ledger row for the confirmed deployed generation from
+// the authoritative static_deploy row (code "backfill"). Returns "recorded"
+// when the ledger now has that row, "unavailable" if it still can't be
+// written, or "not_deployed".
+export async function reconcileLedger(store, now = Date.now) {
+  const [s] = await all(
+    store,
+    "SELECT state, deployed_generation, version_id, manifest, site_count FROM static_deploy WHERE id = 1",
+  );
+  if (!s) throw new StaticDeployError("store_unavailable");
+  if (s.state !== "deployed") return "not_deployed";
+  const [row] = await all(
+    store,
+    "SELECT seq FROM static_deploy_log WHERE generation = ?1 AND state = 'deployed' LIMIT 1",
+    [s.deployed_generation],
+  );
+  if (row) return "recorded";
+  return logOutcome(store, {
+    generation: s.deployed_generation,
+    state: "deployed",
+    code: "backfill",
+    versionId: s.version_id,
+    manifest: s.manifest,
+    sites: s.site_count,
+    at: now(),
+  });
+}
+
+// What a release claim may say. Only a deployed state whose generation has a
+// ledger row counts as released; deployed without one is "audit_pending".
+export async function releaseStatus(store) {
+  const [s] = await all(store, "SELECT state, deployed_generation FROM static_deploy WHERE id = 1");
+  if (!s) throw new StaticDeployError("store_unavailable");
+  if (s.state !== "deployed") return { released: false, state: s.state };
+  const [row] = await all(
+    store,
+    "SELECT seq FROM static_deploy_log WHERE generation = ?1 AND state = 'deployed' LIMIT 1",
+    [s.deployed_generation],
+  );
+  return row
+    ? { released: true, generation: s.deployed_generation }
+    : { released: false, state: "audit_pending", generation: s.deployed_generation };
 }
 
 // True when the projection has changed since the last verified deploy, or the

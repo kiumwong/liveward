@@ -8,7 +8,10 @@ import {
   LEASE_MARGIN_MS,
   LEASE_MS,
   needsReconcile,
+  readBounded,
   reconcile,
+  reconcileLedger,
+  releaseStatus,
   SCHEMA_STATIC,
   SITES_SCRIPT,
 } from "../src/static-sites.mjs";
@@ -435,4 +438,192 @@ test("each finished run appends one content-free ledger row that cannot be chang
     /append-only/,
   );
   assert.throws(() => w.sqlite.prepare("DELETE FROM static_deploy_log").run(), /append-only/);
+});
+
+test("a failed ledger write is reported, blocks the release claim and is backfilled", async () => {
+  const w = world();
+  w.put(1);
+  let ledgerDown = true;
+  const store = {
+    prepare(sql) {
+      const inner = w.db.prepare(sql);
+      return {
+        bind: (...params) => {
+          const b = inner.bind(...params);
+          return {
+            all: () => b.all(),
+            run: async () => {
+              if (ledgerDown && sql.startsWith("INSERT INTO static_deploy_log"))
+                throw Error("ledger down");
+              return b.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  const out = await reconcile(args(w, cloud(), { store }));
+  assert.equal(out.state, "deployed");
+  assert.equal(out.audit, "unavailable");
+  assert.deepEqual(await releaseStatus(store), {
+    released: false,
+    state: "audit_pending",
+    generation: out.generation,
+  });
+  assert.equal(await reconcileLedger(store), "unavailable");
+  ledgerDown = false;
+  assert.equal(await reconcileLedger(store), "recorded");
+  const rows = w.sqlite
+    .prepare("SELECT generation, state, code, manifest FROM static_deploy_log")
+    .all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].code, "backfill");
+  assert.equal(rows[0].generation, out.generation);
+  assert.equal(rows[0].manifest, w.deploy().manifest);
+  assert.deepEqual(await releaseStatus(store), { released: true, generation: out.generation });
+  assert.equal(await reconcileLedger(store), "recorded", "idempotent: no second row");
+  assert.equal(w.sqlite.prepare("SELECT COUNT(*) AS n FROM static_deploy_log").get().n, 1);
+});
+
+test("a recorded run reports audit recorded and the release is claimable", async () => {
+  const w = world();
+  w.put(1);
+  const out = await reconcile(args(w, cloud()));
+  assert.equal(out.audit, "recorded");
+  assert.equal((await releaseStatus(w.db)).released, true);
+});
+
+test("absent or malformed manifest digests never verify, even when both sides match", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  const marker = JSON.parse(c.state.served.get("/_liveward/generation.json"));
+  for (const bad of [null, "", "abc", "G".repeat(64), marker.manifest.toUpperCase()]) {
+    // Store and origin both carry the same bad value.
+    w.sqlite
+      .prepare("UPDATE static_deploy SET state = 'deployed', manifest = ? WHERE id = 1")
+      .run(bad);
+    c.state.served.set(
+      "/_liveward/generation.json",
+      JSON.stringify(
+        bad === null ? { generation: marker.generation } : { ...marker, manifest: bad },
+      ),
+    );
+    const audit = await auditServing(args(w, c));
+    assert.equal(audit.ok, false, String(bad));
+    assert.equal(w.deploy().state, "unknown");
+  }
+  // A valid recorded digest with a missing marker digest is not verified either.
+  w.sqlite
+    .prepare("UPDATE static_deploy SET state = 'deployed', manifest = ? WHERE id = 1")
+    .run(marker.manifest);
+  c.state.served.set(
+    "/_liveward/generation.json",
+    JSON.stringify({ generation: marker.generation }),
+  );
+  assert.equal((await auditServing(args(w, c))).ok, false);
+});
+
+test("response reads are bounded and never buffer an oversized body", async () => {
+  const big = (n) =>
+    new ReadableStream({
+      pull(controller) {
+        if (n-- <= 0) return controller.close();
+        controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+      },
+    });
+  let cancelled = false;
+  const endless = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  assert.equal(await readBounded(new Response(endless)), null);
+  assert.equal(cancelled, true, "the rest of the stream is cancelled");
+  assert.equal(await readBounded(new Response(big(5))), null);
+  assert.equal(
+    await readBounded(new Response("{}", { headers: { "content-length": String(10 ** 9) } })),
+    null,
+  );
+  assert.equal(await readBounded(new Response(new Uint8Array([0x7b, 0xff, 0x7d]))), null);
+  assert.equal(await readBounded(new Response("not json")), null);
+  assert.deepEqual(await readBounded(Response.json({ success: true })), { success: true });
+});
+
+test("a run that loses its lease can't change the hash cache or removal list", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  // First run caches both sites.
+  assert.equal((await reconcile(args(w, cloud()))).state, "deployed");
+  const before = w.sqlite.prepare("SELECT * FROM static_assets ORDER BY site_id").all();
+  // Site 2 changes; site 1 is unpublished. While this run reads the changed
+  // document, a newer run takes the lease (simulated by bumping generation).
+  w.put(2, "live", 2);
+  w.put(1, "revoked", 2);
+  const projection = {
+    prepare(sql) {
+      const inner = w.db.prepare(sql);
+      return {
+        bind: (...params) => ({
+          all: async () => {
+            if (sql.startsWith("SELECT html"))
+              w.sqlite.prepare("UPDATE static_deploy SET generation = generation + 1").run();
+            return inner.bind(...params).all();
+          },
+        }),
+      };
+    },
+  };
+  const c = cloud();
+  const out = await reconcile(args(w, c, { projection }));
+  assert.equal(out.state, "failed");
+  assert.equal(out.code, "lease_lost");
+  assert.equal(out.owned, false);
+  // The removal of site 1 was recorded before the takeover; the changed hash
+  // for site 2 was not written by the stale run.
+  const after = w.sqlite.prepare("SELECT * FROM static_assets ORDER BY site_id").all();
+  assert.deepEqual(
+    after,
+    before.filter((r) => r.site_id === id(2)),
+  );
+  assert.equal(c.calls.length, 0, "nothing sent to Cloudflare");
+});
+
+test("a stale run's removal writes are fenced once a newer run holds the lease", async () => {
+  const w = world();
+  w.put(1);
+  assert.equal((await reconcile(args(w, cloud()))).state, "deployed");
+  w.put(1, "revoked", 2);
+  // The newer run takes over just before the stale run records the removal.
+  const store = {
+    prepare(sql) {
+      const inner = w.db.prepare(sql);
+      return {
+        bind: (...params) => {
+          const b = inner.bind(...params);
+          return {
+            all: () => b.all(),
+            run: async () => {
+              if (sql.startsWith("INSERT INTO static_removals"))
+                w.sqlite.prepare("UPDATE static_deploy SET generation = generation + 1").run();
+              return b.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  const out = await reconcile(args(w, cloud(), { store }));
+  assert.equal(out.code, "lease_lost");
+  assert.equal(w.removal(1), undefined, "no removal row from the stale run");
+  assert.equal(
+    w.sqlite.prepare("SELECT COUNT(*) AS n FROM static_assets").get().n,
+    1,
+    "cache untouched",
+  );
 });
