@@ -21,7 +21,7 @@ CREATE TABLE auth_account_sessions (
 CREATE TABLE auth_login_write (
     digest TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
     candidate TEXT NOT NULL, previous_digest TEXT, expires_at INTEGER NOT NULL,
-    flow_digest TEXT
+    flow_digest TEXT NOT NULL
   ) STRICT;
 
 CREATE TRIGGER auth_login_commit AFTER INSERT ON auth_login_write BEGIN

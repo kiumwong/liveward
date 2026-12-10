@@ -114,6 +114,33 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     duringExchange = null;
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
   });
+  await t.test("prior session alone cancels a pending rotation", async () => {
+    const first = await begin();
+    const initial = await run(req(first.path, { headers: { Cookie: first.cookies } }));
+    const prior = cookie(initial, "__Host-liveward_session");
+    assert.ok(prior);
+    const flow = await begin(prior);
+    duringExchange = async () => {
+      assert.equal((await run(post("/api/auth/logout", prior))).status, 200);
+    };
+    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    duringExchange = null;
+    assert.equal(cookie(response, "__Host-liveward_session"), undefined);
+    assert.equal((await status(prior)).status, "anonymous");
+  });
+  await t.test("prior session alone revokes an already committed successor", async () => {
+    const first = await begin();
+    const initial = await run(req(first.path, { headers: { Cookie: first.cookies } }));
+    const prior = cookie(initial, "__Host-liveward_session");
+    assert.ok(prior);
+    const flow = await begin(prior);
+    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    const successor = cookie(response, "__Host-liveward_session");
+    assert.ok(successor);
+    assert.equal((await status(successor)).status, "authenticated");
+    assert.equal((await run(post("/api/auth/logout", prior))).status, 200);
+    assert.equal((await status(successor)).status, "anonymous");
+  });
   await t.test("non-allowlisted subject and wrong browser never get a session", async () => {
     const flow = await begin("", "unapproved-subject");
     const wrong = await run(req(flow.path));

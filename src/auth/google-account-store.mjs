@@ -25,7 +25,7 @@ export const googleAccountSchema = [
   `CREATE TABLE auth_login_write (
     digest TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
     candidate TEXT NOT NULL, previous_digest TEXT, expires_at INTEGER NOT NULL,
-    flow_digest TEXT
+    flow_digest TEXT NOT NULL
   ) STRICT`,
   `CREATE TRIGGER auth_login_commit AFTER INSERT ON auth_login_write BEGIN
     INSERT INTO auth_accounts(id, issuer, subject, active)
@@ -48,7 +48,7 @@ export function createD1GoogleAccountStore(db) {
   return {
     // Standalone sign-in and same-account rotation only. An active guest draft
     // needs the explicit claim transaction; do not treat a guest as an account.
-    async commitLogin({ identity, previousDigest, digest, now, expiresAt, flowDigest = null }) {
+    async commitLogin({ identity, previousDigest, digest, now, expiresAt, flowDigest }) {
       if (
         identity?.issuer !== google ||
         typeof identity.subject !== "string" ||
@@ -56,7 +56,7 @@ export function createD1GoogleAccountStore(db) {
         !isDigest(digest) ||
         (previousDigest !== null && !isDigest(previousDigest)) ||
         previousDigest === digest ||
-        (flowDigest !== null && !isDigest(flowDigest)) ||
+        !isDigest(flowDigest) ||
         !validTime(now) ||
         !validTime(expiresAt) ||
         expiresAt <= now ||
@@ -77,10 +77,10 @@ export function createD1GoogleAccountStore(db) {
               WHERE s.digest=?5 AND s.revoked=0 AND s.expires_at>?7
                 AND a.issuer=?2 AND a.subject=?3
             ))
-            AND (?8 IS NULL OR EXISTS (
+            AND EXISTS (
               SELECT 1 FROM auth_google_flows f WHERE f.state_digest=?8 AND f.phase=1
                 AND f.previous_digest IS ?5 AND f.expires_at>?7
-            ))
+            )
             RETURNING digest`,
           )
           .bind(

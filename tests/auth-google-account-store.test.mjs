@@ -53,10 +53,25 @@ test("verified Google account commits on one shared local D1", async (t) => {
     now,
     expiresAt: now + 500,
   });
+  const commit = async (store, value) => {
+    const flowDigest = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+    const browserDigest = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
+      "base64url",
+    );
+    await db
+      .prepare("INSERT INTO auth_google_flows VALUES (?,?,?,?,?,?,1,NULL)")
+      .bind(flowDigest, browserDigest, value.previousDigest, "fixture", "fixture", value.now + 500)
+      .run();
+    return store.commitLogin({ ...value, flowDigest });
+  };
   const account = async (d) => (await B.lookupActive(d.repeat(43)))?.principalId;
+  await t.test("an account write without a consumed flow is denied", async () => {
+    assert.equal(await A.commitLogin(login("unfenced", "x")), false);
+    assert.equal(await account("x"), undefined);
+  });
   await t.test("concurrent first sign-ins resolve to one member account", async () => {
     assert.deepEqual(
-      await Promise.all([A.commitLogin(login("alice", "a")), B.commitLogin(login("alice", "b"))]),
+      await Promise.all([commit(A, login("alice", "a")), commit(B, login("alice", "b"))]),
       [true, true],
     );
     assert.ok(await account("a"));
@@ -65,23 +80,23 @@ test("verified Google account commits on one shared local D1", async (t) => {
   });
   await t.test("one winner rotates the same current session", async () => {
     const results = await Promise.all([
-      A.commitLogin(login("alice", "c", "a")),
-      B.commitLogin(login("alice", "d", "a")),
+      commit(A, login("alice", "c", "a")),
+      commit(B, login("alice", "d", "a")),
     ]);
     assert.equal(results.filter(Boolean).length, 1);
     assert.equal(await account("a"), undefined);
     assert.equal(await account(results[0] ? "c" : "d"), await account("b"));
   });
   await t.test("unknown, expired and different-account prior sessions cannot rotate", async () => {
-    assert.equal(await A.commitLogin(login("other", "e", "b")), false);
-    assert.equal(await B.commitLogin(login("alice", "e", "z")), false);
-    assert.equal(await A.commitLogin(login("alice", "e", "b", 600)), false);
+    assert.equal(await commit(A, login("other", "e", "b")), false);
+    assert.equal(await commit(B, login("alice", "e", "z")), false);
+    assert.equal(await commit(A, login("alice", "e", "b", 600)), false);
     assert.ok(await account("b"));
     assert.equal(await account("e"), undefined);
   });
   await t.test("session insert collision rolls back new account and prior rotation", async () => {
-    assert.equal(await A.commitLogin(login("other", "b")), false);
-    assert.equal(await A.commitLogin(login("alice", "b", (await account("c")) ? "c" : "d")), false);
+    assert.equal(await commit(A, login("other", "b")), false);
+    assert.equal(await commit(A, login("alice", "b", (await account("c")) ? "c" : "d")), false);
     assert.equal(
       await db.prepare("SELECT id FROM auth_accounts WHERE subject='other'").first(),
       null,
@@ -92,7 +107,7 @@ test("verified Google account commits on one shared local D1", async (t) => {
     assert.equal(await A.revoke("b".repeat(43)), true);
     assert.equal(await account("b"), undefined);
     await db.prepare("UPDATE auth_accounts SET active=0 WHERE subject='alice'").run();
-    assert.equal(await A.commitLogin(login("alice", "f")), false);
+    assert.equal(await commit(A, login("alice", "f")), false);
     assert.equal(await account("f"), undefined);
   });
 });

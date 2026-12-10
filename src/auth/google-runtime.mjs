@@ -130,11 +130,16 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         const previous = await cookieDigest(request, sessionName);
         // One transaction: revoke the presented session and any session
         // committed by an in-flight callback, then remove that callback's fence.
+        // The prior session alone is sufficient during the retained flow window.
         const result = await db.batch([
-          db.prepare(
-            "UPDATE auth_account_sessions SET revoked=1 WHERE digest=?1 OR digest IN (SELECT next_digest FROM auth_google_flows WHERE browser_digest=?2)",
-          ).bind(previous, browser),
-          db.prepare("DELETE FROM auth_google_flows WHERE browser_digest=?").bind(browser),
+          db
+            .prepare(
+              "UPDATE auth_account_sessions SET revoked=1 WHERE digest=?1 OR digest IN (SELECT next_digest FROM auth_google_flows WHERE browser_digest=?2 OR previous_digest=?1)",
+            )
+            .bind(previous, browser),
+          db
+            .prepare("DELETE FROM auth_google_flows WHERE browser_digest=?2 OR previous_digest=?1")
+            .bind(previous, browser),
         ]);
         if (!Array.isArray(result) || result.length !== 2 || !result.every((x) => x.success === true))
           return reply(503, { error: "logout_unconfirmed" });
