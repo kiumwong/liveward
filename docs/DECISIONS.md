@@ -44,14 +44,17 @@ See [fallback providers](fallback-providers.md) and RFC-002 (#80). Founder decis
 
 ## Fallback order and Gemini (Dec 10, 2026)
 
-Founder decisions (Dave, project thread, 11:23 UTC; tracked in #112). These update the Dec 8 entry above:
+Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, implemented in #115). These update the Dec 8 entry above:
 
-- **Cerebras stays the first fallback.** It's free with no billing, its terms say it doesn't train on our data, and it runs GPT-OSS 120B, the same model we already offer on Workers AI. Its output cap is 8,192 tokens and it's very fast. Activation still requires #100 and the founder's separate switch-on.
-- **Gemini (free AI Studio tier) becomes the second fallback, after V0.6 ships.** The founder accepts that the free tier may use prompts for training. This reverses the Dec 8 exclusion for Gemini only, on two conditions:
-  - the per-request consent box (#100) and the privacy policy must disclose that a brief sent to Gemini may be used for training;
-  - the code allows training only for that provider, as an explicit founder exception. `eligibility()` keeps rejecting training providers by default.
+- **Gemini (free Google AI Studio tier, `gemini-2.5-flash`) is the first fallback, in V0.6.**
+  - The founder accepts that the free tier lets Google use prompts to improve its products and lets people at Google read them. This reverses the Dec 8 exclusion for Gemini only, on three conditions:
+    - the per-request consent box and the privacy policy must disclose this;
+    - the code allows training only for that provider, as an explicit founder exception. `eligibility()` keeps rejecting training providers by default;
+    - Google's terms require Paid Services for users in the EEA, Switzerland and the UK, so those requests, and requests of unknown origin, never use the free tier.
+  - It launches inside the existing cap of 25 a day. After about a week of measured real usage, Claude will propose a higher cap for the founder's approval.
+- **Cerebras is skipped for now.** Its account now requires a payment card, and the founder declined to add one. The code stays in place, off.
 - **Order after that: Groq, OpenRouter free models, then paid providers.**
-  - Groq still has the Dec 8 constraint: its free tokens-per-minute limit can't fit a full-document request, so it needs a smaller request shape before it's usable.
-  - OpenRouter free models are a last resort, because they're unreliable under load.
-  - Paid providers come in only once subscriptions bring in revenue. After launch they may move to the top for paying users, which needs a separate founder decision.
-- **Unchanged:** every fallback counts inside the shared daily caps (25 a day, 5 per signed-in person, 1 per guest). It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing enabled on free accounts.
+  - Groq's free tokens-per-minute limit can't fit a full-document request, so it needs a smaller request shape first.
+  - OpenRouter free models are a last resort.
+  - Paid providers come in only once subscriptions bring in revenue, as a separate founder decision.
+- **Unchanged:** every fallback counts inside the shared daily caps (25 a day, 5 per signed-in person, 1 per guest). It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing on free accounts.
