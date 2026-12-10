@@ -105,7 +105,7 @@ p{margin:0 0 16px;white-space:pre-line;max-width:70ch}
 .lw-header .lw-wrap{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
 .lw-header .lw-brand{font-weight:700;font-size:1.25rem;margin:0}
 .lw-hero{background:var(--lw-primary);color:var(--lw-on-primary);padding:88px 0}
-.lw-hero h1{color:inherit}
+.lw-hero h1,.lw-hero h2{color:inherit}
 .lw-alt{background:var(--lw-alt)}
 .lw-footer{padding:32px 0;font-size:.9rem;border-top:1px solid color-mix(in srgb,var(--lw-text) 12%,transparent)}
 .lw-footer h2{font-size:1rem;color:inherit}
