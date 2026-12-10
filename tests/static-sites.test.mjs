@@ -357,3 +357,64 @@ test("API contract violations fail, and errors never expose the token", async ()
     "invalid_account",
   );
 });
+
+test("a newer generation on the origin is superseded and never recorded for this upload", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud({
+    hooks: {
+      put: (apply) => {
+        apply();
+        const marker = JSON.parse(c.state.served.get("/_liveward/generation.json"));
+        c.state.served.set(
+          "/_liveward/generation.json",
+          JSON.stringify({ ...marker, generation: marker.generation + 1 }),
+        );
+        return Response.json({ success: true, result: { id: "v-x" } });
+      },
+    },
+  });
+  const out = await reconcile(args(w, c));
+  assert.equal(out.code, "superseded");
+  assert.notEqual(w.deploy().state, "deployed");
+  assert.equal(w.deploy().deployed_generation, 0);
+});
+
+test("the same generation with a different manifest is not verified", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud({
+    hooks: {
+      put: (apply) => {
+        apply();
+        const marker = JSON.parse(c.state.served.get("/_liveward/generation.json"));
+        c.state.served.set(
+          "/_liveward/generation.json",
+          JSON.stringify({ ...marker, manifest: "0".repeat(64) }),
+        );
+        return Response.json({ success: true, result: { id: "v-x" } });
+      },
+    },
+  });
+  const out = await reconcile(args(w, c));
+  assert.equal(out.code, "not_verified");
+  assert.equal(w.deploy().state, "unknown");
+});
+
+test("audit requires the exact recorded generation and manifest", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.match(w.deploy().manifest, /^[0-9a-f]{64}$/);
+  assert.equal((await auditServing(args(w, c))).ok, true);
+  const marker = JSON.parse(c.state.served.get("/_liveward/generation.json"));
+  c.state.served.set(
+    "/_liveward/generation.json",
+    JSON.stringify({ ...marker, generation: marker.generation + 1 }),
+  );
+  const audit = await auditServing(args(w, c));
+  assert.equal(audit.ok, false);
+  assert.equal(audit.superseded, true);
+  assert.equal(w.deploy().state, "unknown");
+});

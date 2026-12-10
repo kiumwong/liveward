@@ -20,7 +20,7 @@ const GONE = "removedSiteBBBBBBBBB";
 const html = "<!doctype html><html><body><h1>Live fixture</h1></body></html>";
 const dir = mkdtempSync(join(tmpdir(), "liveward-static-"));
 // GONE was unpublished: it is simply absent from the live projection.
-const files = fixedFiles(7);
+const files = fixedFiles(7, "f".repeat(64));
 files.set("/" + LIVE + "/index.html", { body: new TextEncoder().encode(html) });
 for (const [path, file] of files) {
   const target = join(dir, "public", path);
@@ -78,7 +78,7 @@ try {
   isolation(live, "live site");
   const gen = await get("/_liveward/generation.json");
   assert.equal(gen.status, 200);
-  assert.deepEqual(await gen.json(), { generation: 7 });
+  assert.deepEqual(await gen.json(), { generation: 7, manifest: "f".repeat(64) });
   isolation(gen, "generation file");
   const bare = await get("/" + LIVE);
   assert.equal(bare.status, 307);

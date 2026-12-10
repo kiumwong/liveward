@@ -53,8 +53,8 @@ CREATE TABLE IF NOT EXISTS static_deploy (
   generation INTEGER NOT NULL, lease_until INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('idle','pending','deployed','unknown','failed')),
   deployed_generation INTEGER NOT NULL, fingerprint TEXT,
-  deployed_at INTEGER, site_count INTEGER, version_id TEXT);
-INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL, NULL, NULL, NULL);
+  deployed_at INTEGER, site_count INTEGER, version_id TEXT, manifest TEXT);
+INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL, NULL, NULL, NULL, NULL);
 CREATE TABLE IF NOT EXISTS static_assets (
   site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS static_removals (
@@ -106,15 +106,28 @@ export async function assetHash(bytes, path) {
     .slice(0, 32);
 }
 
-const generationFile = (generation) => JSON.stringify({ generation });
-export const fixedFiles = (generation) =>
+const generationFile = (generation, manifest) => JSON.stringify({ generation, manifest });
+
+// Digest of the site entries (path and content hash) in an upload manifest.
+// The generation marker carries it, so the verifier can tell that the origin
+// serves exactly this upload, not just some generation number.
+export async function manifestDigest(entries) {
+  const lines = Object.keys(entries)
+    .sort()
+    .map((path) => path + "=" + entries[path].hash)
+    .join("\n");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(lines)));
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const fixedFiles = (generation, manifest) =>
   new Map([
     ["/404.html", { body: enc.encode(NOT_FOUND), type: "text/html" }],
     ["/_headers", { body: enc.encode(headersFile()), type: "application/null" }],
     // Lets the verifier read which generation the public origin serves.
     [
       "/_liveward/generation.json",
-      { body: enc.encode(generationFile(generation)), type: "application/json" },
+      { body: enc.encode(generationFile(generation, manifest)), type: "application/json" },
     ],
   ]);
 
@@ -228,7 +241,6 @@ function apiClient({ accountId, token, fetch: fetchImpl, deadline, now }) {
 // from the final PUT is "deploy_*" and its outcome is unknown.
 export async function deployGeneration({ api, store, projection, rows, generation }) {
   const sites = await siteHashes(store, projection, rows);
-  const fixed = fixedFiles(generation);
   const manifest = {};
   const byHash = new Map();
   let total = 0;
@@ -237,6 +249,8 @@ export async function deployGeneration({ api, store, projection, rows, generatio
     byHash.set(s.hash, { site: s });
     total += s.size;
   }
+  const evidence = await manifestDigest(manifest);
+  const fixed = fixedFiles(generation, evidence);
   for (const [path, file] of fixed) {
     const hash = await assetHash(file.body, path);
     manifest[path] = { hash, size: file.body.length };
@@ -308,12 +322,14 @@ export async function deployGeneration({ api, store, projection, rows, generatio
   const put = await api("/scripts/" + SITES_SCRIPT, { method: "PUT", body: form }, "deploy");
   // Content-free audit: the deployed version id only, when Cloudflare returns one.
   const versionId = typeof put?.id === "string" && put.id.length <= 64 ? put.id : null;
-  return { files: Object.keys(manifest).length, uploaded, versionId };
+  return { files: Object.keys(manifest).length, uploaded, versionId, manifest: evidence };
 }
 
-// Reads the public origin. Verified only when it serves this generation (or
-// a newer one) and every removed site returns 404 with the fixed headers.
-export async function verifyServing({ origin, fetch: fetchImpl, generation, removed }) {
+// Reads the public origin. Verified only when it serves exactly this
+// generation with this upload's manifest digest, and every removed site
+// returns 404 with the fixed headers. A newer generation on the origin is
+// reported as superseded and is never attributed to this upload.
+export async function verifyServing({ origin, fetch: fetchImpl, generation, manifest, removed }) {
   if (!ORIGIN.test(String(origin))) throw new StaticDeployError("invalid_origin");
   const get = (path) =>
     fetchImpl(origin + path, {
@@ -322,8 +338,11 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, remo
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   const g = await get("/_liveward/generation.json");
-  const served = g.ok ? (await readBounded(g))?.generation : null;
-  if (!Number.isSafeInteger(served) || served < generation) return { verified: false, served };
+  const marker = g.ok ? await readBounded(g) : null;
+  const served = marker?.generation;
+  if (!Number.isSafeInteger(served)) return { verified: false, served: null };
+  if (served > generation) return { verified: false, served, superseded: true };
+  if (served !== generation || marker.manifest !== manifest) return { verified: false, served };
   for (const siteId of removed) {
     const res = await get("/" + siteId + "/");
     if (res.status !== 404 || res.headers.get("content-security-policy") !== SITE_CSP)
@@ -398,18 +417,26 @@ export async function reconcile({
   ).map((r) => r.site_id);
   let check;
   try {
-    check = await verifyServing({ origin, fetch: fetchImpl, generation, removed: pending });
+    check = await verifyServing({
+      origin,
+      fetch: fetchImpl,
+      generation,
+      manifest: deployed.manifest,
+      removed: pending,
+    });
   } catch {
     check = { verified: false };
   }
   if (!check.verified) {
+    // Never record this upload as deployed on another generation's evidence.
     const owned = await fenced("unknown");
-    return { state: "unknown", code: "not_verified", generation, owned };
+    const code = check.superseded ? "superseded" : "not_verified";
+    return { state: "unknown", code, generation, owned };
   }
   const owned = await fenced(
     "deployed",
-    ", deployed_generation = ?3, fingerprint = ?4, deployed_at = ?5, site_count = ?6, version_id = ?7",
-    [generation, fingerprint(rows), now(), rows.length, deployed.versionId],
+    ", deployed_generation = ?3, fingerprint = ?4, deployed_at = ?5, site_count = ?6, version_id = ?7, manifest = ?8",
+    [generation, fingerprint(rows), now(), rows.length, deployed.versionId, deployed.manifest],
   );
   if (owned && pending.length)
     for (const siteId of pending)
@@ -431,14 +458,14 @@ export async function needsReconcile(store, projection) {
   return s.fingerprint !== fingerprint(await readLive(projection));
 }
 
-// Scheduled audit: the public origin must still serve the last verified
-// generation (or newer) with every recorded removal absent. Anything else,
+// Scheduled audit: the public origin must still serve exactly the last
+// verified generation and manifest, with every recorded removal absent. Anything else,
 // such as a stale upload that landed late, marks the state unknown so the
 // next reconcile redeploys. Fenced: it never overrides a newer run.
 export async function auditServing({ store, origin, fetch: fetchImpl = globalThis.fetch }) {
   const [s] = await all(
     store,
-    "SELECT generation, deployed_generation, state FROM static_deploy WHERE id = 1",
+    "SELECT generation, deployed_generation, state, manifest FROM static_deploy WHERE id = 1",
   );
   if (!s) throw new StaticDeployError("store_unavailable");
   if (s.state !== "deployed") return { ok: false, state: s.state };
@@ -453,6 +480,7 @@ export async function auditServing({ store, origin, fetch: fetchImpl = globalThi
       origin,
       fetch: fetchImpl,
       generation: s.deployed_generation,
+      manifest: s.manifest,
       removed,
     });
   } catch {
