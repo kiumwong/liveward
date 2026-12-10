@@ -56,7 +56,7 @@ const mf = new Miniflare({
           modules: {
             "src/sites-worker.mjs": { type: "esm", contents: source("src/sites-worker.mjs") },
             "src/site-csp.mjs": { type: "esm", contents: source("src/site-csp.mjs") },
-            "public/design.js": { type: "esm", contents: source("public/design.js") },
+            "public/content-csp.js": { type: "esm", contents: source("public/content-csp.js") },
           },
         },
       },
