@@ -107,7 +107,8 @@ test("only founder-activated providers with a key, fresh terms and acceptable te
   const stale = Date.parse(cerebras.terms.checked) + (TERMS_MAX_AGE_DAYS + 1) * 86400000;
   assert.deepEqual(enabledFallbacks(env, stale), []);
   for (const p of Object.values(FALLBACK_PROVIDERS)) {
-    assert.equal(p.terms.trainsOnData, false);
+    // Training is allowed only as an explicit, disclosed founder exception.
+    assert.ok(p.terms.trainsOnData === false || p.terms.trainingDisclosed === true, p.key);
     assert.equal(p.terms.commercialUse, true);
     assert.equal(p.terms.regionBlock, null);
     assert.match(p.endpoint, /^https:\/\//);
@@ -796,4 +797,75 @@ test("an oversized or unparseable provider body holds the provider", async () =>
     runner(new Response("busy", { status: 503 })).run("gpt-oss-120b", { messages: [] }),
   );
   assert.equal(holds, 2);
+});
+
+const gemini = FALLBACK_PROVIDERS.gemini;
+const GEMINI_ATTESTED = {
+  verifiedOn: "2026-12-10",
+  plan: "free",
+  billing: "none",
+  dedicatedAccount: true,
+  trainsOnData: true,
+  regionBlock: null,
+  requestsPerMinute: 5,
+  tokensPerMinute: 60000,
+  requestsPerDay: 200,
+};
+const GNOW = Date.parse("2026-12-10T12:00:30Z");
+const GEMINI_ENV = {
+  FALLBACK_PROVIDERS: "gemini@2026-12-10",
+  GEMINI_API_KEY: "g".repeat(39),
+  FALLBACK_KILL_SWITCH: "off",
+  FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: GEMINI_ATTESTED }),
+};
+
+test("Gemini: disclosed training exception, attested limits and paid-only regions", () => {
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US"), [gemini]);
+  // EEA, Switzerland, UK and unknown origin never reach the free tier.
+  for (const country of ["DE", "FR", "GB", "CH", "NO", undefined, "", "xx", "USA"])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [], String(country));
+  // The attestation must state training truthfully and meet every minimum.
+  for (const change of [
+    { trainsOnData: false },
+    { requestsPerDay: 199 },
+    { requestsPerDay: undefined },
+    { tokensPerMinute: 59999 },
+    { billing: "card" },
+  ]) {
+    const record = { ...GEMINI_ATTESTED, ...change };
+    const env = { ...GEMINI_ENV, FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: record }) };
+    assert.deepEqual(enabledFallbacks(env, GNOW, "US"), [], JSON.stringify(change));
+  }
+  // Order follows FALLBACK_PROVIDERS; Cerebras without a key is skipped.
+  assert.deepEqual(
+    enabledFallbacks(
+      { ...GEMINI_ENV, FALLBACK_PROVIDERS: "cerebras@2026-12-10,gemini@2026-12-10" },
+      GNOW,
+      "US",
+    ),
+    [gemini],
+  );
+  assert.equal(gemini.terms.trainsOnData, true);
+  assert.equal(gemini.terms.humanReview, true);
+  assert.equal(gemini.secret, "GEMINI_API_KEY");
+});
+
+test("Gemini request uses max_tokens and turns thinking off", async () => {
+  let sent;
+  const runner = fallbackRunner(gemini, GEMINI_ENV, BOUND, async (url, init) => {
+    sent = { url, init };
+    return ok200();
+  });
+  await runner.run(gemini.model.id, { messages: [{ role: "user", content: "x" }] });
+  assert.equal(
+    sent.url,
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+  assert.equal(sent.init.headers.Authorization, "Bearer " + GEMINI_ENV.GEMINI_API_KEY);
+  const body = JSON.parse(sent.init.body);
+  assert.equal(body.model, "gemini-2.5-flash");
+  assert.equal(body.max_tokens, 8192);
+  assert.equal(body.max_completion_tokens, undefined);
+  assert.equal(body.reasoning_effort, "none");
+  assert.equal(body.stream, false);
 });

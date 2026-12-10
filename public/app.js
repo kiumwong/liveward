@@ -257,7 +257,9 @@ async function generate(refine) {
       (data.provider
         ? "Today's Cloudflare allowance was used up, so your opted-in fallback generated this with " +
           data.model +
-          " on Cerebras."
+          " on " +
+          (data.provider === "gemini" ? "Google Gemini" : "Cerebras") +
+          "."
         : "Website generated with " + data.model + ".") +
         referenceShortfall() +
         " Review before publishing.",

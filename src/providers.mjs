@@ -9,8 +9,12 @@
 //     request (quotaExhaustion() === "exhausted"); an oversize request or a
 //     malformed/legacy ledger never falls back;
 //   - its terms, checked on the date below and no older than
-//     TERMS_MAX_AGE_DAYS, allow commercial use, do not train on
-//     inputs/outputs and do not block EU/UK users;
+//     TERMS_MAX_AGE_DAYS, allow commercial use and do not block EU/UK users
+//     outright; a provider that trains on inputs is allowed only with an
+//     explicit founder exception (trainingDisclosed, founder decision Dec 10,
+//     2026, #112) that the Studio consent text discloses, and a provider whose
+//     free tier is paid-only in some regions is skipped for requests from
+//     those regions or of unknown origin;
 //   - the founder activated it: FALLBACK_PROVIDERS lists "<key>@<date>"
 //     with an activation date on or after the terms check, AND its API key
 //     secret is configured;
@@ -25,6 +29,85 @@
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, GenerationError } from "./generation.mjs";
 
 export const FALLBACK_PROVIDERS = Object.freeze({
+  // Founder decision Dec 10, 2026 (#112): Google AI Studio free tier is the
+  // first fallback; the founder accepts that Google may use and have humans
+  // review what is sent, which the Studio consent text discloses.
+  // OpenAI-compatible endpoint (ai.google.dev/gemini-api/docs/openai, checked
+  // Dec 10, 2026). Thinking is turned off so usage stays prompt+completion
+  // and the whole output budget goes to HTML. Free-tier limits are shown per
+  // project in AI Studio and are not published per model, so the founder
+  // attests them; the budgets below are conservative.
+  gemini: Object.freeze({
+    key: "gemini",
+    label: "Google Gemini",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    secret: "GEMINI_API_KEY",
+    tokenParam: "max_tokens",
+    requestExtras: Object.freeze({ reasoning_effort: "none" }),
+    model: Object.freeze({
+      id: "gemini-2.5-flash",
+      label: "Gemini 2.5 Flash (Google)",
+      max: 8192,
+      contextWindow: 1048576,
+      style: "concise",
+    }),
+    tokensPerMinute: 60000,
+    requestsPerMinute: 5,
+    dailyTokenBudget: 1500000,
+    // RPD resets at midnight Pacific, not UTC, so the UTC-day budget is at
+    // most half the attested RPD (two adjacent UTC days fit one Pacific day).
+    dailyRequestBudget: 100,
+    attest: Object.freeze({ requestsPerMinute: 5, tokensPerMinute: 60000, requestsPerDay: 200 }),
+    terms: Object.freeze({
+      checked: "2026-12-10",
+      trainsOnData: true,
+      humanReview: true,
+      trainingDisclosed: true,
+      commercialUse: true,
+      regionBlock: null,
+      // "You may use only Paid Services when making API Clients available to
+      // users in the European Economic Area, Switzerland, or the UK."
+      paidOnlyRegions: Object.freeze([
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IE",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+        "IS",
+        "LI",
+        "NO",
+        "CH",
+        "GB",
+      ]),
+      sources: [
+        "https://ai.google.dev/gemini-api/terms",
+        "https://ai.google.dev/gemini-api/docs/openai",
+        "https://ai.google.dev/gemini-api/docs/rate-limits",
+      ],
+    }),
+  }),
   cerebras: Object.freeze({
     key: "cerebras",
     label: "Cerebras",
@@ -46,6 +129,8 @@ export const FALLBACK_PROVIDERS = Object.freeze({
     requestsPerMinute: 5,
     dailyTokenBudget: 500000,
     dailyRequestBudget: 60,
+    // Founder attestation minimums (FALLBACK_ELIGIBILITY), from the console.
+    attest: Object.freeze({ requestsPerMinute: 5, tokensPerMinute: 30000, tokensPerDay: 1000000 }),
     terms: Object.freeze({
       checked: "2026-12-08",
       trainsOnData: false,
@@ -92,20 +177,24 @@ export function eligibility(env, provider, now = Date.now()) {
     record.plan !== "free" ||
     record.billing !== "none" ||
     record.dedicatedAccount !== true ||
-    record.trainsOnData !== false ||
+    record.trainsOnData !== provider.terms.trainsOnData ||
     record.regionBlock !== null ||
-    !Number.isSafeInteger(record.requestsPerMinute) ||
-    record.requestsPerMinute < provider.requestsPerMinute ||
-    !Number.isSafeInteger(record.tokensPerMinute) ||
-    record.tokensPerMinute < provider.tokensPerMinute ||
-    !Number.isSafeInteger(record.tokensPerDay) ||
-    record.tokensPerDay < 2 * provider.dailyTokenBudget
+    !Object.entries(provider.attest).every(
+      ([field, minimum]) => Number.isSafeInteger(record[field]) && record[field] >= minimum,
+    )
   )
     return null;
   return record;
 }
 
-export function enabledFallbacks(env, now = Date.now()) {
+const paidOnlyFor = (p, country) =>
+  Array.isArray(p.terms.paidOnlyRegions) &&
+  (typeof country !== "string" ||
+    !/^[A-Z]{2}$/.test(country) ||
+    p.terms.paidOnlyRegions.includes(country));
+// country: the request's two-letter country (request.cf.country). Unknown
+// origin is treated as a paid-only region for providers that have any.
+export function enabledFallbacks(env, now = Date.now(), country) {
   // Kill switch: any value other than an explicit "off" disables every fallback.
   if (env?.FALLBACK_KILL_SWITCH !== "off") return [];
   const listed = String(env?.FALLBACK_PROVIDERS ?? "")
@@ -122,8 +211,9 @@ export function enabledFallbacks(env, now = Date.now()) {
     if (!(active >= checked && active <= now)) continue;
     if (!(now - checked <= TERMS_MAX_AGE_DAYS * DAY_MS)) continue;
     if (typeof env[p.secret] !== "string" || env[p.secret].length < 16) continue;
-    if (p.terms.trainsOnData !== false || p.terms.commercialUse !== true || p.terms.regionBlock)
-      continue;
+    if (p.terms.trainsOnData !== false && p.terms.trainingDisclosed !== true) continue;
+    if (p.terms.commercialUse !== true || p.terms.regionBlock) continue;
+    if (paidOnlyFor(p, country)) continue;
     if (!eligibility(env, p, now)) continue;
     if (!out.includes(p)) out.push(p);
   }
@@ -247,8 +337,8 @@ export async function claimDispatch(db, provider, reservation, reservedAt, now =
 
 // Picks the first enabled fallback whose per-minute limit fits one
 // worst-case request and whose daily ledger accepts the reservation.
-export async function reserveFirstFallback(db, env, now, messages) {
-  for (const provider of enabledFallbacks(env, now)) {
+export async function reserveFirstFallback(db, env, now, messages, country) {
+  for (const provider of enabledFallbacks(env, now, country)) {
     const bound = tokenBound(provider, messages);
     if (bound.total > provider.tokensPerMinute) continue;
     if (bound.input + provider.model.max > provider.model.contextWindow) continue;
@@ -276,8 +366,9 @@ export function fallbackRunner(
       const body = {
         model: provider.model.id,
         messages: options.messages,
-        max_completion_tokens: provider.model.max,
+        [provider.tokenParam ?? "max_completion_tokens"]: provider.model.max,
         stream: false,
+        ...provider.requestExtras,
       };
       let res;
       try {

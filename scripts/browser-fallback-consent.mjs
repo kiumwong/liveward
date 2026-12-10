@@ -1,5 +1,5 @@
 // Real Studio fallback-consent regression (PR #100, LW100-CONSENT-01).
-// Local stub API only: no Cloudflare, Cerebras or other provider calls.
+// Local stub API only: no Cloudflare, Gemini, Cerebras or other provider calls.
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
@@ -43,7 +43,7 @@ const server = http.createServer(async (req, res) => {
       res.end(
         JSON.stringify(
           nextGenerate === "fallback"
-            ? { html: DOC, model: "cerebras/gpt-oss-120b", provider: "cerebras" }
+            ? { html: DOC, model: "gemini-2.5-flash", provider: "gemini" }
             : { html: DOC, model: "@cf/google/gemma-4-26b-a4b-it" },
         ),
       );
@@ -205,7 +205,9 @@ try {
     assert.equal(s.hidden, false, "consent shown when fallback is available");
     assert.equal(s.checked, false, "unchecked by default");
     assert.equal(s.described, "fallbackNotice");
-    assert.match(s.notice, /Cerebras/);
+    assert.match(s.notice, /Google Gemini|Google receives/);
+    assert.match(s.notice.replace(/\s+/g, " "), /people at Google may read/);
+    assert.match(s.notice.replace(/\s+/g, " "), /EU, EEA, Switzerland or UK/);
     const notice = s.notice.replace(/\s+/g, " ");
     assert.match(notice, /current draft when refining/);
     assert.match(
@@ -229,7 +231,7 @@ try {
     assert.equal((await generateOnce()).allowExternalFallback, true);
     s = await state();
     assert.equal(s.checked, false, "cleared after a successful request");
-    assert.match(s.status, /Cerebras/);
+    assert.match(s.status, /on Google Gemini\./);
     nextGenerate = "ok";
     assert.equal(
       "allowExternalFallback" in (await generateOnce()),
