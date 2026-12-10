@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CONTENT_CSP } from "../public/design.js";
+import { CONTENT_CSP } from "../public/content-csp.js";
 import { escapeHtml, renderRevision, themeContrast } from "../src/section-render.mjs";
 import { previewEdit } from "../src/section.mjs";
 

@@ -14,7 +14,7 @@
 //   format (one selector, six known custom properties, hex values).
 // - Section ids are validated identifiers; they are used as element ids and
 //   in-page "#id" links only.
-import { CONTENT_CSP } from "../public/design.js";
+import { CONTENT_CSP } from "../public/content-csp.js";
 import { validateManifest } from "./section.mjs";
 
 export const RENDERER_VERSION = 1;
