@@ -120,7 +120,7 @@ export async function getSession({ store, cookieHeader, now, capacity = "unknown
       expiresAt: new Date(expiry).toISOString(),
       capacity: knownCapacity,
       capabilities: {
-        generate: knownCapacity === "available",
+        generate: knownCapacity === "available" && actor !== "guest",
         refine: knownCapacity === "available" && actor !== "guest",
         manageInvites: actor === "founder",
         publish: actor !== "guest",

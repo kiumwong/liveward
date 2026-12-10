@@ -77,7 +77,7 @@ test("guest expiry bounds session; no publish, admin, or refinement allowance", 
   assert.equal(value.actor, "guest");
   assert.equal(value.expiresAt, new Date(guest.expiresAt).toISOString());
   assert.deepEqual(value.capabilities, {
-    generate: true,
+    generate: false,
     refine: false,
     manageInvites: false,
     publish: false,
