@@ -57,6 +57,8 @@ function studio() {
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
+    listCuratedPhotos: () => [],
+    swapCuratedPhoto: () => ({ ok: false, reason: "no_photo" }),
     analyzeProjection: async () => projectionResult,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });

@@ -1,5 +1,6 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
+import { listCuratedPhotos, swapCuratedPhoto } from "/photo-swap.js";
 import { analyzeProjection } from "/reference-visual.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -75,6 +76,54 @@ function render(report = null) {
       : "";
   $("preview").srcdoc = previewDocument(repaired.html);
   if ($("code").value !== html) $("code").value = html;
+  renderPhotoSwap();
+}
+const SWAP_MESSAGES = {
+  already_used: "That photo is already on the page.",
+  does_not_fit: "That photo doesn't fit within the 160 KB page limit.",
+  not_allowed: "That photo isn't available for this site.",
+  no_photo: "That photo is no longer on the page.",
+};
+// Curated photo swap (#117 item 12): one select per curated photo, offering
+// the other licensed photos for the same kind of business, or no photo.
+function renderPhotoSwap() {
+  const photos = listCuratedPhotos(html);
+  $("photoSwap").hidden = !photos.length;
+  const items = photos.map((photo) => {
+    const item = document.createElement("li");
+    const label = document.createElement("label");
+    const id = "photoSwap" + photo.position;
+    label.htmlFor = id;
+    label.textContent = "Photo " + (photo.position + 1);
+    const select = document.createElement("select");
+    select.id = id;
+    for (const [value, text] of [
+      [photo.id, photo.title],
+      ...photo.alternatives.map((a) => [a.id, a.title]),
+      ["", "No photo"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = photo.id;
+    select.disabled = busy;
+    select.onchange = () => {
+      if (busy || select.value === photo.id) return;
+      const out = swapCuratedPhoto(html, photo.position, select.value || null);
+      if (!out.ok) {
+        select.value = photo.id;
+        return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+      }
+      html = out.html;
+      render();
+      status(select.value ? "Photo swapped. Review before publishing." : "Photo removed.");
+    };
+    item.append(label, select);
+    return item;
+  });
+  $("photoList").replaceChildren(...items);
 }
 function status(message) {
   $("status").textContent = message;
@@ -103,6 +152,7 @@ function setBusy(v) {
   ])
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const select of $("photoList").querySelectorAll("select")) select.disabled = v;
   updateCreationReady();
 }
 function complete(v) {

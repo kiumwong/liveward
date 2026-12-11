@@ -324,3 +324,25 @@ select:focus-visible {
 #opsContent a {
   color: var(--accent);
 }
+
+.photo-swap {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 0;
+}
+.photo-swap ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.photo-swap label {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.photo-swap select {
+  width: 100%;
+}

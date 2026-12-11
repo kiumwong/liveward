@@ -1,0 +1,91 @@
+// Curated photo swap (#117 item 12, founder decision: swap curated photos in
+// V0.6, uploads next release). Pure functions over a document; no network.
+//
+// A swap never weakens the #43 rules in curated-photos.js: the new photo is
+// written with its own slot, no data-subject (no specific product claim) and
+// the canonical illustrative-stock alt, then the whole document goes back
+// through resolveCuratedPhotos(), which re-validates every label, rebuilds
+// the credits footer and enforces the document size cap. Only photos of the
+// same industry, not already on the page, are offered.
+import {
+  CURATED_CATALOG,
+  DATA_URI_PREFIX,
+  illustrativeStockAlt,
+  photoDataUri,
+  resolveCuratedPhotos,
+} from "./curated-photos.js";
+
+const byUri = new Map();
+for (const asset of CURATED_CATALOG.assets)
+  for (const variant of asset.variants) byUri.set(photoDataUri(asset, variant), asset);
+
+const IMG = /<img\b[^>]*>/gi;
+const srcOf = (tag) => {
+  const m = tag.match(/\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
+};
+const escapeAttr = (v) =>
+  String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+function curatedTags(html) {
+  const out = [];
+  if (typeof html !== "string") return out;
+  for (const m of html.matchAll(IMG)) {
+    const src = srcOf(m[0]);
+    const asset = src.startsWith(DATA_URI_PREFIX) ? byUri.get(src) : undefined;
+    if (asset) out.push({ tag: m[0], index: m.index, asset });
+  }
+  return out;
+}
+
+// The curated photos on the page, in document order, each with the photos
+// it can be swapped for. Plain data for the Studio.
+export function listCuratedPhotos(html) {
+  const tags = curatedTags(html);
+  const onPage = new Set(tags.map((t) => t.asset.id));
+  return tags.map((t, position) => ({
+    position,
+    id: t.asset.id,
+    title: t.asset.title,
+    alternatives: CURATED_CATALOG.assets
+      .filter((a) => a.industry === t.asset.industry && !onPage.has(a.id))
+      .map((a) => ({ id: a.id, title: a.title })),
+  }));
+}
+
+// Swaps the photo at `position` for asset `assetId`, or removes it when
+// assetId is null. Returns { ok: true, html, used, unavailable } or
+// { ok: false, reason }.
+export function swapCuratedPhoto(html, position, assetId) {
+  const tags = curatedTags(html);
+  const target = Number.isInteger(position) ? tags[position] : undefined;
+  if (!target) return { ok: false, reason: "no_photo" };
+  let replacement = "";
+  if (assetId !== null) {
+    const asset = CURATED_CATALOG.assets.find((a) => a.id === assetId);
+    if (!asset || asset.industry !== target.asset.industry)
+      return { ok: false, reason: "not_allowed" };
+    if (asset.id !== target.asset.id && tags.some((t) => t.asset.id === asset.id))
+      return { ok: false, reason: "already_used" };
+    // Keep layout attributes (class, style, loading, id); replace everything
+    // that describes the photo.
+    const kept = target.tag
+      .replace(
+        /\s+(?:src|srcset|width|height|alt|data-slot|data-subject)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        "",
+      )
+      .replace(/\s*\/?>$/, "");
+    // Largest variant first; the resolver downgrades if the cap needs it.
+    const variant = [...asset.variants].sort((a, b) => b.base64.length - a.base64.length)[0];
+    replacement =
+      kept +
+      ` data-slot="${escapeAttr(asset.slot)}" alt="${escapeAttr(illustrativeStockAlt(asset))}"` +
+      ` src="${photoDataUri(asset, variant)}" width="${variant.width}" height="${variant.height}">`;
+  }
+  const next =
+    html.slice(0, target.index) + replacement + html.slice(target.index + target.tag.length);
+  const resolved = resolveCuratedPhotos(next);
+  if (assetId !== null && !resolved.used.some((u) => u.id === assetId))
+    return { ok: false, reason: "does_not_fit" };
+  return { ok: true, html: resolved.html, used: resolved.used, unavailable: resolved.unavailable };
+}

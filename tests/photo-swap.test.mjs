@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { listCuratedPhotos, swapCuratedPhoto } from "../public/photo-swap.js";
+import { resolveCuratedPhotos, CREDITS_ATTRIBUTE } from "../public/curated-photos.js";
+import { repairDocument } from "../public/design.js";
+
+const page = (body) =>
+  `<!doctype html><html><head><title>Ember cafe</title></head><body><h1>Ember bakery cafe</h1>${body}</body></html>`;
+const cafe = resolveCuratedPhotos(
+  page(
+    '<img data-slot="hero" class="hero" loading="lazy"><img data-slot="product-1" class="card">',
+  ),
+).html;
+
+test("lists curated photos with same-industry alternatives not already on the page", () => {
+  const photos = listCuratedPhotos(cafe);
+  assert.deepEqual(
+    photos.map((p) => p.id),
+    ["dessert-cafe.hero", "dessert-cafe.product-1"],
+  );
+  assert.deepEqual(
+    photos[0].alternatives.map((a) => a.id),
+    ["dessert-cafe.product-2", "dessert-cafe.product-3"],
+  );
+  assert.equal(listCuratedPhotos("<html></html>").length, 0);
+  assert.equal(listCuratedPhotos(null).length, 0);
+});
+
+test("a swap embeds the new photo truthfully and rebuilds the credits", () => {
+  const out = swapCuratedPhoto(cafe, 0, "dessert-cafe.product-2");
+  assert.equal(out.ok, true);
+  assert.deepEqual(
+    listCuratedPhotos(out.html).map((p) => p.id),
+    ["dessert-cafe.product-2", "dessert-cafe.product-1"],
+  );
+  const tag = out.html.match(/<img\b[^>]*>/i)[0];
+  assert.match(tag, /class="hero"/);
+  assert.match(tag, /loading="lazy"/);
+  assert.match(tag, /data-slot="product-2"/);
+  assert.match(tag, /alt="Illustrative stock photo: cake"/);
+  assert.doesNotMatch(tag, /data-subject/);
+  // One credits footer, naming the new photo and not the old one.
+  const footers = out.html.match(new RegExp(CREDITS_ATTRIBUTE, "g"));
+  assert.equal(footers.length, 1);
+  assert.match(out.html, /“cake”/);
+  assert.doesNotMatch(out.html, /Croissant Coffee/);
+  // Stable: resolving again changes nothing, and repair keeps the photo.
+  assert.equal(resolveCuratedPhotos(out.html).html, out.html);
+  const repaired = repairDocument(out.html);
+  assert.equal(repaired.report.unsupported, 0);
+  assert.equal(listCuratedPhotos(repaired.html).length, 2);
+  assert.ok(out.html.length <= 160000);
+});
+
+test("remove deletes the photo and its credit", () => {
+  const out = swapCuratedPhoto(cafe, 1, null);
+  assert.equal(out.ok, true);
+  assert.deepEqual(
+    listCuratedPhotos(out.html).map((p) => p.id),
+    ["dessert-cafe.hero"],
+  );
+  assert.doesNotMatch(out.html, /Homemade cookies/);
+  const none = swapCuratedPhoto(swapCuratedPhoto(out.html, 0, null).html, 0, null);
+  assert.deepEqual(none, { ok: false, reason: "no_photo" });
+});
+
+test("swaps outside the rules are refused without changing anything", () => {
+  assert.deepEqual(swapCuratedPhoto(cafe, 0, "florist.hero"), { ok: false, reason: "not_allowed" });
+  assert.deepEqual(swapCuratedPhoto(cafe, 0, "dessert-cafe.product-1"), {
+    ok: false,
+    reason: "already_used",
+  });
+  assert.deepEqual(swapCuratedPhoto(cafe, 0, "nope"), { ok: false, reason: "not_allowed" });
+  assert.deepEqual(swapCuratedPhoto(cafe, 5, "dessert-cafe.product-2"), {
+    ok: false,
+    reason: "no_photo",
+  });
+  assert.deepEqual(swapCuratedPhoto(cafe, "0", "dessert-cafe.product-2"), {
+    ok: false,
+    reason: "no_photo",
+  });
+  // Swapping a photo for itself is allowed and keeps the page valid.
+  assert.equal(swapCuratedPhoto(cafe, 0, "dessert-cafe.hero").ok, true);
+});
+
+test("a swap that cannot fit the document cap is refused; a smaller one fits", () => {
+  // Near the 160,000-char cap with the hero at its small variant.
+  const big = resolveCuratedPhotos(
+    page('<img data-slot="hero">' + "<p>" + "x".repeat(133000) + "</p>"),
+  ).html;
+  assert.deepEqual(
+    listCuratedPhotos(big).map((p) => p.id),
+    ["dessert-cafe.hero"],
+  );
+  assert.deepEqual(swapCuratedPhoto(big, 0, "dessert-cafe.product-1"), {
+    ok: false,
+    reason: "does_not_fit",
+  });
+  const smaller = swapCuratedPhoto(big, 0, "dessert-cafe.product-3");
+  assert.equal(smaller.ok, true);
+  assert.ok(smaller.html.length <= 160000);
+});
