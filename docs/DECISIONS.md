@@ -46,7 +46,7 @@ See [fallback providers](fallback-providers.md) and RFC-002 (#80). Founder decis
 
 Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, implemented in #115). These update the Dec 8 entry above:
 
-- **Gemini (free Google AI Studio tier, `gemini-2.5-flash`) is the first fallback, in V0.6.**
+- **Gemini (free Google AI Studio tier, `gemini-3.5-flash-lite`) is the first fallback, in V0.6.** Google has routed `gemini-2.5-flash`, the model first discussed, to 3.5 Flash-Lite since Dec 1, 2026, so the code names that model directly (LW115-REVIEW-01). Reasoning can't be turned off on Gemini 3, so its thinking tokens count against the fallback budget. The fallback is prompt-only: it is never used to refine an existing site, so a customer's existing HTML never goes to the free tier.
   - The founder accepts that the free tier lets Google use prompts to improve its products and lets people at Google read them. This reverses the Dec 8 exclusion for Gemini only, on three conditions:
     - the per-request consent box and the privacy policy must disclose this;
     - the code allows training only for that provider, as an explicit founder exception. `eligibility()` keeps rejecting training providers by default;
@@ -58,7 +58,7 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
     - it asks users not to include personal or confidential information.
     - Leaving the box unticked means nothing is sent to Gemini, the draft is preserved, and there's no silent rerouting.
     - Guests get the identical box, and declining never forces sign-up or discards the draft.
-  - The training exception waives nothing else. The commercial-use terms, the prohibition on under-18 audiences and the 90-day terms recheck still apply. The model (`gemini-2.5-flash`) and its rate limits are checked and dated in #115 and re-attested by the founder from AI Studio.
+  - The training exception waives nothing else. The commercial-use terms, the prohibition on under-18 audiences and the 90-day terms recheck still apply. The model (`gemini-3.5-flash-lite`) and its rate limits are checked and dated in #115. The founder re-attests them from AI Studio for that exact model ID, and the attestation names the model, so a model change needs a new one.
   - It launches inside the existing cap of 25 a day. After about a week of measured real usage, Claude will propose a higher cap for the founder's approval.
 - **Cerebras is skipped for now.** Its account now requires a payment card, and the founder declined to add one. The code stays in place, off.
 - **Order after that (ordering intent only): Groq, OpenRouter free models, then paid providers.** Each of them needs its own eligibility and terms check, a consent and privacy update, and a founder switch-on. Mistral stays excluded.
