@@ -100,3 +100,33 @@ test("a swap that cannot fit the document cap is refused; a smaller one fits", (
   assert.equal(smaller.ok, true);
   assert.ok(smaller.html.length <= 160000);
 });
+
+test("near the cap, a swap that would evict a different photo is refused", () => {
+  const near = (n) =>
+    resolveCuratedPhotos(
+      page(
+        '<img data-slot="product-1"><img data-slot="product-3">' + "<p>" + "x".repeat(n) + "</p>",
+      ),
+    ).html;
+  // Swapping product-3 for the larger product-2 pushes the page over the cap;
+  // the resolver would evict product-1 (the largest, unrelated) to make room.
+  const tight = near(116000);
+  assert.deepEqual(
+    listCuratedPhotos(tight).map((p) => p.id),
+    ["dessert-cafe.product-1", "dessert-cafe.product-3"],
+  );
+  assert.deepEqual(swapCuratedPhoto(tight, 1, "dessert-cafe.product-2"), {
+    ok: false,
+    reason: "does_not_fit",
+  });
+  // With room, the same swap keeps both photos, in order, and both credits.
+  const roomy = swapCuratedPhoto(near(110000), 1, "dessert-cafe.product-2");
+  assert.equal(roomy.ok, true);
+  assert.deepEqual(
+    listCuratedPhotos(roomy.html).map((p) => p.id),
+    ["dessert-cafe.product-1", "dessert-cafe.product-2"],
+  );
+  assert.match(roomy.html, /“Homemade cookies”/);
+  assert.match(roomy.html, /“cake”/);
+  assert.ok(roomy.html.length <= 160000);
+});

@@ -85,7 +85,14 @@ export function swapCuratedPhoto(html, position, assetId) {
   const next =
     html.slice(0, target.index) + replacement + html.slice(target.index + target.tag.length);
   const resolved = resolveCuratedPhotos(next);
-  if (assetId !== null && !resolved.used.some((u) => u.id === assetId))
+  // Every other photo must survive, in order, next to the requested one:
+  // near the size cap the resolver may evict a different image instead
+  // (ChatGPT on #121). Then the swap doesn't fit and the draft is kept.
+  const expected = tags.map((t) => t.asset.id);
+  if (assetId === null) expected.splice(position, 1);
+  else expected[position] = assetId;
+  const actual = curatedTags(resolved.html).map((t) => t.asset.id);
+  if (actual.length !== expected.length || actual.some((id, i) => id !== expected[i]))
     return { ok: false, reason: "does_not_fit" };
   return { ok: true, html: resolved.html, used: resolved.used, unavailable: resolved.unavailable };
 }
