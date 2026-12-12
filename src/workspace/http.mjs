@@ -1,5 +1,6 @@
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
+import { validateManifest } from "../section.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (v) => typeof v === "string" && uuid.test(v);
@@ -62,6 +63,41 @@ function projectView(value) {
     revisionId: value.revisionId,
   };
 }
+// The canonical draft (readCurrent) crossing the HTTP boundary. An empty
+// draft is exactly { revisionId: null, draftVersion: 0, revision: null }.
+// A stored revision must match its project's revision id, pass the shared
+// section contract, carry no unknown keys and stay within 64 KiB. Anything
+// else is malformed state: the caller answers 503 (LW60-HTTP-12).
+const REVISION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MAX_REVISION_BYTES = 65536;
+function currentProjectView(value, project) {
+  if (!validBrief(value.brief)) throw Error("Invalid brief");
+  const { draftVersion, revision } = value;
+  if (project.revisionId === null) {
+    if (draftVersion !== 0 || revision !== null) throw Error("Invalid empty draft");
+  } else {
+    if (
+      !REVISION_UUID.test(project.revisionId) ||
+      !validVersion(draftVersion) ||
+      draftVersion >= Number.MAX_SAFE_INTEGER ||
+      !exactKeys(revision, ["id", "sectionContractVersion", "sections"]) ||
+      revision.id !== "rev-" + project.revisionId
+    )
+      throw Error("Invalid draft");
+    validateManifest(revision);
+    if (
+      revision.sections.some((s) => !exactKeys(s, ["id", "kind", "fields"])) ||
+      new TextEncoder().encode(
+        JSON.stringify({
+          sectionContractVersion: revision.sectionContractVersion,
+          sections: revision.sections,
+        }),
+      ).byteLength > MAX_REVISION_BYTES
+    )
+      throw Error("Invalid draft shape");
+  }
+  return { ...project, brief: value.brief, draftVersion, revision };
+}
 function resultResponse(result, action, expectedProjectId = null) {
   if (result?.status === "session_ended") return error("session_ended", 401);
   if (result?.status === "not_found") return error("not_found", 404);
@@ -76,10 +112,7 @@ function resultResponse(result, action, expectedProjectId = null) {
   const project = projectView(result.project);
   if (expectedProjectId !== null && project.id !== expectedProjectId)
     throw Error("Mismatched project result");
-  if (action === "read") {
-    if (!validBrief(result.project.brief)) throw Error("Invalid brief");
-    return json({ project: { ...project, brief: result.project.brief } });
-  }
+  if (action === "read") return json({ project: currentProjectView(result.project, project) });
   return json({ project }, action === "create" ? 201 : 200);
 }
 
@@ -144,7 +177,7 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
         return resultResponse(await store.list({ ...context, limit: 50 }), action);
       if (action === "read")
         return resultResponse(
-          await store.read({ ...context, projectId: match[1] }),
+          await store.readCurrent({ ...context, projectId: match[1] }),
           action,
           match[1],
         );
