@@ -29,18 +29,33 @@ export function sectionById(revision, id) {
   return revision?.sections?.find((s) => s.id === id) ?? null;
 }
 
-// Only fields the user actually changed are sent. Empty means "no change":
-// the contract does not allow clearing a field.
-export function changedFields(section, values) {
-  const out = {};
-  if (!section) return out;
+// Edit state for the form (LW122 ChatGPT 1). `dirty` is any field that
+// differs from the draft, including one cleared to blank, so Cancel stays
+// available. `blanks` lists text fields cleared to blank: the contract can't
+// clear a field, so Preview is refused with a field-specific message rather
+// than silently dropping the blank and restoring the old text. `changes` is
+// what Preview sends, and only when there are no blanks.
+export function editState(section, values) {
+  const changes = {};
+  const blanks = [];
+  if (!section) return { changes, blanks, dirty: false };
   for (const key of SECTION_FIELDS[section.kind] ?? []) {
     if (!Object.hasOwn(values, key)) continue;
     const value = String(values[key]);
     const before = section.fields?.[key] ?? "";
-    if (value !== before && (key === "ctaTarget" || value.trim())) out[key] = value;
+    if (value === before) continue;
+    if (key !== "ctaTarget" && !value.trim()) blanks.push(key);
+    else if (key !== "ctaTarget" || value) changes[key] = value;
+    else blanks.push(key);
   }
-  return out;
+  return { changes, blanks, dirty: Object.keys(changes).length + blanks.length > 0 };
+}
+export function blankMessage(blanks) {
+  if (!blanks.length) return "";
+  const names = blanks.map((k) => FIELD_LABELS[k] ?? k);
+  return (
+    names.join(" and ") + " can't be empty" + ". Type new text, or Cancel to restore the original."
+  );
 }
 
 // Preview-only outline around the selected section. The id is checked

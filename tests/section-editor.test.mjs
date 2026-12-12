@@ -5,7 +5,8 @@ import { previewSectionEdit } from "../src/section-editor.mjs";
 import { renderRevision } from "../src/section-render.mjs";
 import {
   SECTION_FIELDS,
-  changedFields,
+  editState,
+  blankMessage,
   highlightSection,
   sectionById,
   validSectionId,
@@ -161,16 +162,32 @@ test("health reports section editing as a boolean only", async () => {
 test("client helpers: changed fields, ids and highlight", () => {
   const r = revision();
   const hero = sectionById(r, "hero");
-  assert.deepEqual(changedFields(hero, { title: "Corner Cafe", body: "Coffee & cake" }), {
-    body: "Coffee & cake",
+  assert.deepEqual(editState(hero, { title: "Corner Cafe", body: "Coffee & cake" }), {
+    changes: { body: "Coffee & cake" },
+    blanks: [],
+    dirty: true,
   });
-  assert.deepEqual(changedFields(hero, { title: "  " }), {}, "blank means no change");
-  assert.deepEqual(changedFields(hero, { ctaTarget: "menu" }), { ctaTarget: "menu" });
-  assert.deepEqual(
-    changedFields(sectionById(r, "menu"), { ctaLabel: "x" }),
-    {},
+  // Clearing a field is dirty (Cancel stays available) but never sent.
+  assert.deepEqual(editState(hero, { title: "  " }), {
+    changes: {},
+    blanks: ["title"],
+    dirty: true,
+  });
+  assert.deepEqual(editState(hero, { title: "", body: "New" }), {
+    changes: { body: "New" },
+    blanks: ["title"],
+    dirty: true,
+  });
+  assert.deepEqual(editState(hero, { ctaTarget: "" }).blanks, ["ctaTarget"]);
+  assert.deepEqual(editState(hero, { ctaTarget: "menu" }).changes, { ctaTarget: "menu" });
+  assert.equal(editState(hero, { title: "Corner Cafe" }).dirty, false);
+  assert.equal(
+    editState(sectionById(r, "menu"), { ctaLabel: "x" }).dirty,
+    false,
     "not a menu field",
   );
+  assert.match(blankMessage(["title", "body"]), /^Heading and Text can't be empty\. .*Cancel/);
+  assert.equal(blankMessage([]), "");
   assert.equal(sectionById(r, "nope"), null);
   assert.equal(validSectionId("menu-2"), true);
   for (const bad of ['a"]', "A", "1a", "", null, "a".repeat(65)])

@@ -14,7 +14,7 @@ import { repairDocument } from "../public/design.js";
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const MESSAGES = Object.freeze({
   invalid_request: "That edit could not be read. Reload the Studio and try again.",
-  stale_revision: "This draft changed since you opened the editor. Select the section again.",
+  stale_revision: "That section isn't in this draft. Select a section again.",
   invalid_field: "That field can't be edited for this section.",
   invalid_text:
     "Text must not be empty, use < or >, or exceed 160 characters (2,000 for body text).",
@@ -74,7 +74,12 @@ export function previewSectionEdit(body, newRevisionId) {
     if (/Stale or wrong scope/.test(m)) return sectionEditError("stale_revision");
     return sectionEditError("invalid_request");
   }
-  // A new id per candidate, so a later edit against an older draft is stale.
+  // A fresh id names the candidate only. This route validates the submitted
+  // snapshot and nothing else: it can't tell whether another tab already
+  // applied an edit, and a candidate is never evidence of a persisted
+  // revision. Once #118 is mounted, Apply carries the original base revision
+  // id and draft version and commits by owner-scoped compare-and-swap
+  // (LW122 ChatGPT 2).
   const candidate = { ...edited, id: newRevisionId };
   const rendered = tryRenderRevision(candidate);
   if (!rendered.ok) return sectionEditError("render_failed");

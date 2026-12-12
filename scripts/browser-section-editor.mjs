@@ -303,6 +303,26 @@ try {
       "cancel restores the field",
     );
 
+    // Clearing a heading alone: dirty (Cancel available), Preview refused
+    // with a field message; with a valid body edit too, still no partial
+    // Preview; Cancel restores the original (LW122 ChatGPT 1).
+    const disabled = (id) => evaluate('document.querySelector("#' + id + '").disabled');
+    await typeField("title", "");
+    assert.equal(await disabled("sectionPreview"), true, "blank heading blocks preview");
+    assert.equal(await disabled("sectionCancel"), false, "cancel available for a cleared field");
+    assert.match(await sectionStatus(), /Heading can't be empty/);
+    await typeField("body", "A valid new body.");
+    assert.equal(await disabled("sectionPreview"), true, "no partial preview");
+    assert.equal(await disabled("sectionApply"), true);
+    await click("sectionCancel");
+    assert.equal(await evaluate('document.querySelector("#sectionField-title").value'), "Menu");
+    assert.equal(
+      await evaluate('document.querySelector("#sectionField-body").value'),
+      "Espresso, pour-over and pastries.",
+    );
+    assert.equal(await code(), draft, "cancel leaves the draft unchanged");
+    assert.equal(await disabled("sectionCancel"), true);
+
     // Invalid text: typed message, draft unchanged.
     await typeField("title", "<b>Menu</b>");
     await click("sectionPreview");
