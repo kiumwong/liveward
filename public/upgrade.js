@@ -109,7 +109,7 @@ export async function mountUpgrade(
           const res = await fetchImpl("/api/billing/checkout", {
             method: "POST",
             credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Liveward-Mutation": "1" },
             body: JSON.stringify({ plan: card.id }),
           });
           const body = await res.json().catch(() => ({}));

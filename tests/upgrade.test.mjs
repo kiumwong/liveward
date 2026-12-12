@@ -122,9 +122,11 @@ test("mount stays hidden when billing is off or the request fails", async () => 
 
 test("choosing a plan posts once and opens only a Stripe checkout URL", async () => {
   const calls = [];
+  const headers = [];
   let checkoutReply = json(200, { url: "https://evil.example/" });
   const fetchImpl = async (url, init) => {
     calls.push([url, init?.method ?? "GET", init?.body]);
+    if (init?.method === "POST") headers.push(init.headers);
     return url === "/api/billing/plans" ? json(200, data()) : checkoutReply;
   };
   const assigned = [];
@@ -137,6 +139,14 @@ test("choosing a plan posts once and opens only a Stripe checkout URL", async ()
   assert.equal(creatorButton.textContent, "Choose Creator");
   await proButton.listeners.click();
   assert.deepEqual(calls.at(-1), ["/api/billing/checkout", "POST", '{"plan":"pro"}']);
+  assert.deepEqual(
+    headers.at(-1),
+    {
+      "Content-Type": "application/json",
+      "X-Liveward-Mutation": "1",
+    },
+    "passes the same-origin mutation guard",
+  );
   assert.deepEqual(assigned, [], "a non-Stripe URL is never opened");
   assert.match(doc.status().textContent, /Nothing was charged/);
   assert.equal(proButton.disabled, false);
