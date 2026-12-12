@@ -5,8 +5,7 @@ import { validateManifest } from "../section.mjs";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const digest = /^[A-Za-z0-9_-]{43}$/;
 const isUuid = (value) => typeof value === "string" && uuid.test(value);
-const revisionUuid =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const revisionUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const isRevisionUuid = (value) => typeof value === "string" && revisionUuid.test(value);
 const maxProjects = 50;
 const maxOperations = 5000;
