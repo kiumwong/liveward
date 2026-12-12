@@ -1,8 +1,10 @@
 // Plans and entitlements (#117 item 14, default off). Founder decisions
 // (Dec 10 and Dec 12): Free, Creator ($9.99/month) and Pro ($19.99/month);
 // AI section refinement and AI-generated images are paid features, for
-// Creator and Pro. What else separates Creator from Pro is an open founder
-// decision, so both paid plans unlock the same features for now.
+// Creator and Pro. Dave approved the plan table on Dec 12 (13:58 UTC): Pro
+// gets both more published sites and more AI than Creator. `limits` records
+// those allowances as data; enforcing each one is separate, later work, and
+// paid allowances are maximums when there is capacity, not guarantees.
 //
 // Storage is migrations/0008_entitlements.sql (proposed, not applied). With
 // ENTITLEMENTS absent, nothing reads it: paid features stay limited to the
@@ -16,18 +18,48 @@ export const PLANS = Object.freeze({
     name: "Free",
     priceCents: 0,
     features: Object.freeze([]),
+    limits: Object.freeze({
+      generationsPerMonth: null,
+      generationsPerDay: 5,
+      rewritesPerMonth: 0,
+      publishedSites: 1,
+      removeBadge: false,
+      htmlExport: true,
+      modelChoice: false,
+      customDomain: false,
+    }),
   }),
   creator: Object.freeze({
     id: "creator",
     name: "Creator",
     priceCents: 999,
     features: Object.freeze(["ai_refine", "ai_images"]),
+    limits: Object.freeze({
+      generationsPerMonth: 150,
+      generationsPerDay: 25,
+      rewritesPerMonth: 500,
+      publishedSites: 3,
+      removeBadge: true,
+      htmlExport: true,
+      modelChoice: false,
+      customDomain: false,
+    }),
   }),
   pro: Object.freeze({
     id: "pro",
     name: "Pro",
     priceCents: 1999,
     features: Object.freeze(["ai_refine", "ai_images"]),
+    limits: Object.freeze({
+      generationsPerMonth: 500,
+      generationsPerDay: 60,
+      rewritesPerMonth: 1500,
+      publishedSites: 10,
+      removeBadge: true,
+      htmlExport: true,
+      modelChoice: true,
+      customDomain: true,
+    }),
   }),
 });
 
@@ -97,5 +129,6 @@ export function publicPlans() {
     name: p.name,
     priceCents: p.priceCents,
     features: [...p.features],
+    limits: { ...p.limits },
   }));
 }
