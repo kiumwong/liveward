@@ -398,7 +398,15 @@
           <p id="reviewSavedBrief"></p>
           <div class="row">
             <button id="editButton" type="button">Edit website</button>
-            <button id="publish" class="primary" type="button">Publish website ↗</button>
+            <button
+              id="publish"
+              class="primary"
+              type="button"
+              disabled
+              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+            >
+              Publishing isn't available yet
+            </button>
           </div>
           <p id="reviewError" class="error" role="alert"></p>
           <div id="published"></div>
@@ -421,7 +429,15 @@
           <p id="publishDialogText"></p>
           <p id="publishDialogMeta" class="hint"></p>
           <div class="row">
-            <button id="publishConfirm" class="primary" type="button">Publish</button>
+            <button
+              id="publishConfirm"
+              class="primary"
+              type="button"
+              disabled
+              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+            >
+              Publishing isn't available yet
+            </button>
             <button id="publishCancel" type="button">Cancel</button>
           </div>
           <p id="publishError" class="error" role="alert"></p>

@@ -240,6 +240,32 @@ const PALETTES = [
   ["Midnight", "#202722", "#f2e9d6", "#adc69d"],
 ];
 const CLARIFY_MIN_LENGTH = 40;
+// V0.5.2 publish boundary (#124): review/publish is temporarily unavailable
+// in this frontend-only slice. Every state transition and handler must keep
+// it disabled — generation, refine, sample/import, candidate Apply/Discard,
+// undo/reopen and busy reset included. The legacy publish code below stays
+// dormant for V0.6 (#78); nothing here may dispatch publish/unpublish.
+const PUBLISHING_AVAILABLE = false;
+const PUBLISHING_UNAVAILABLE_COPY =
+  "Publishing isn't available yet — this is a temporary workspace for this session only.";
+function enforcePublishBoundary() {
+  if (PUBLISHING_AVAILABLE) return;
+  for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.disabled = true;
+    el.setAttribute("aria-disabled", "true");
+    el.title = PUBLISHING_UNAVAILABLE_COPY;
+  }
+  $("publishDialog").hidden = true;
+  $("reviewStage").hidden = true;
+  pinnedPublish = null;
+}
+function publishBoundaryBlocked() {
+  enforcePublishBoundary();
+  status(PUBLISHING_UNAVAILABLE_COPY);
+  return true;
+}
 let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
@@ -597,11 +623,8 @@ function setBusy(v) {
     "generate",
     "refine",
     "refineInput",
-    "publish",
-    "publishConfirm",
     "candidateApply",
     "candidateDiscard",
-    "reviewButton",
     "undoButton",
     "redoButton",
     "import",
@@ -621,12 +644,15 @@ function setBusy(v) {
     "projectsButton",
     "newProjectButton",
   ])
-    $(id).disabled = v || (id === "publishConfirm" && hasUnknownPublish());
+    $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   updateCreationReady();
+  enforcePublishBoundary();
 }
 async function api(path, body, onProgress) {
+  if (!PUBLISHING_AVAILABLE && (path === "publish" || path === "unpublish"))
+    throw new Error(PUBLISHING_UNAVAILABLE_COPY);
   const token = $("token").value.trim();
   if (!token) throw new Error("Enter the founder pilot token first.");
   const res = await fetch("/api/" + path, {
@@ -811,12 +837,17 @@ function updateFlow() {
   const hasBrief = Boolean($("prompt").value.trim());
   $("flow").hidden = !hasBrief;
   $("flowCustomize").disabled = draftRevision === 0;
-  $("flowReview").disabled = draftRevision === 0;
+  $("flowReview").disabled = true; // V0.5.2 boundary: never re-enabled by a draft
+  enforcePublishBoundary();
   $("flowBrief").classList.toggle("current", currentStage === "landing");
   $("flowCustomize").classList.toggle("current", currentStage === "editor");
   $("flowReview").classList.toggle("current", currentStage === "review");
 }
 function showStage(name) {
+  if (!PUBLISHING_AVAILABLE && name === "review") {
+    publishBoundaryBlocked();
+    name = draftRevision > 0 ? "editor" : "landing";
+  }
   currentStage = name;
   $("landing").hidden = name !== "landing";
   $("editor").hidden = name !== "editor";
@@ -1276,6 +1307,7 @@ function discardCandidate() {
 }
 // --- Review & publish (P0-1) -------------------------------------------------
 function openReview() {
+  if (!PUBLISHING_AVAILABLE) return publishBoundaryBlocked();
   if (pendingCode !== null) {
     $("reviewBlocked").hidden = false;
     $("reviewBlocked").textContent =
@@ -1330,6 +1362,7 @@ function populateReview() {
     : "No draft brief yet in this session.";
 }
 function openPublishDialog() {
+  if (!PUBLISHING_AVAILABLE) return publishBoundaryBlocked();
   if (pendingCode !== null) {
     $("reviewError").textContent =
       "You have uncommitted HTML edits. Click out of the editor to commit them, or discard them, before publishing.";
@@ -1397,7 +1430,7 @@ function openPublishDialog() {
   // different revision was blocked, and that disabled state must not leak
   // into this revision. (Any unknown outcome for this project returns
   // early above, so reaching here means publishing is allowed.)
-  $("publishConfirm").disabled = false;
+  $("publishConfirm").disabled = !PUBLISHING_AVAILABLE;
   $("publishError").textContent = "";
   $("publishDialog").hidden = false;
   $("publishConfirm").focus();
@@ -1413,6 +1446,7 @@ function voidPublishConfirmation(reason) {
   }
 }
 async function confirmPublish() {
+  if (!PUBLISHING_AVAILABLE) return publishBoundaryBlocked();
   if (busy || !pinnedPublish) return;
   if (hasUnknownPublish()) {
     // Defense in depth: the confirmation button is disabled while any
@@ -1541,7 +1575,10 @@ function renderPublished() {
     remove.type = "button";
     remove.textContent =
       unpublishArmedId === release.id ? "Click again to confirm removal" : "Unpublish this release";
+    remove.disabled = !PUBLISHING_AVAILABLE;
+    remove.title = PUBLISHING_AVAILABLE ? "" : PUBLISHING_UNAVAILABLE_COPY;
     remove.onclick = async () => {
+      if (!PUBLISHING_AVAILABLE) return publishBoundaryBlocked();
       if (unpublishArmedId !== release.id) {
         unpublishArmedId = release.id;
         renderPublished();
@@ -2340,3 +2377,4 @@ fetch("/api/health")
 renderReferences();
 updateAuthState();
 mobile(false);
+enforcePublishBoundary();
