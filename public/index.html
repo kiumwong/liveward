@@ -75,11 +75,29 @@
             <option value="glm">GLM 4.7 Flash</option>
             <option value="gpt">GPT-OSS 120B</option>
           </select>
+          <div id="sectionOption" hidden>
+            <label
+              ><input id="editableSections" type="checkbox" style="width: auto" /> Build as editable
+              sections (beta)</label
+            >
+            <p class="hint">
+              A simpler layout you can edit one section at a time. New websites only.
+            </p>
+          </div>
           <p id="creationHint" class="hint" aria-live="polite">
             Describe your project to begin. Inspiration is highly recommended.
           </p>
           <button id="generate" class="primary" disabled>Generate website</button
           ><button id="refine">Refine current website</button>
+          <fieldset id="sectionEditor" class="section-editor" hidden>
+            <legend>Edit sections</legend>
+            <ol id="sectionList" aria-label="Sections"></ol>
+            <div id="sectionFields"></div>
+            <button id="sectionPreview" type="button" disabled>Preview change</button
+            ><button id="sectionApply" type="button" class="primary" disabled>Apply</button
+            ><button id="sectionCancel" type="button" disabled>Cancel</button>
+            <p id="sectionStatus" class="hint" role="status" aria-live="polite"></p>
+          </fieldset>
           <hr />
           <label class="upload" for="import">Import HTML</label
           ><input id="import" type="file" accept=".html,.htm,text/html" /><label for="imageUpload"

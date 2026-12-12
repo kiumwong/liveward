@@ -29,6 +29,7 @@ import {
   claimDispatch,
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
+import { previewSectionEdit } from "./section-editor.mjs";
 import {
   generateSections,
   sectionMessages,
@@ -229,6 +230,9 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       status: "ok",
       version: "0.5.1",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
+      // A boolean only, never configuration: lets the Studio offer the
+      // editable-sections option (#117 item 11).
+      sectionEditing: structuredGenerationEnabled(env),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
@@ -327,6 +331,19 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
       }
+    }
+    if (url.pathname === "/api/sections/preview") {
+      // Stateless section edit preview: no inference, no storage, no quota.
+      if (!structuredGenerationEnabled(env))
+        return json({ error: "Section editing is not available.", code: "sections_off" }, 404);
+      const result = previewSectionEdit(body, "rev-" + crypto.randomUUID());
+      if (!result.ok) return json({ error: result.message, code: result.code }, 422);
+      return json({
+        html: result.html,
+        quality: result.quality,
+        revision: result.revision,
+        sections: result.sections,
+      });
     }
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");

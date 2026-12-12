@@ -7,6 +7,7 @@ const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"
   /^import[^\n]+\n/gm,
   "",
 );
+const editor = await import("../public/section-editor.js");
 const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 
 function studio() {
@@ -53,6 +54,7 @@ function studio() {
     // canonicalizes reference URLs with it.
     URL,
     document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
+    editor,
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),

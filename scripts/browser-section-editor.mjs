@@ -1,0 +1,381 @@
+// Studio section editor in Chromium (#117 item 11). Local fixtures and the
+// real Worker with mocked inference; no Cloudflare calls, no quota.
+import assert from "node:assert/strict";
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import worker from "../src/worker.mjs";
+
+const secret = "s".repeat(40);
+const reply = JSON.stringify({
+  sections: [
+    {
+      id: "hero",
+      kind: "hero",
+      fields: {
+        title: "Corner Cafe",
+        body: "Small-batch coffee on Main Street.",
+        ctaLabel: "Visit us",
+        ctaTarget: "contact",
+      },
+    },
+    {
+      id: "menu",
+      kind: "menu",
+      fields: { title: "Menu", body: "Espresso, pour-over and pastries." },
+    },
+    {
+      id: "contact",
+      kind: "contact",
+      fields: { title: "Find us", body: "1 Main St, open 7 to 3." },
+    },
+  ],
+});
+const DB = {
+  prepare() {
+    return {
+      bind(day, key, neurons) {
+        return {
+          all: async () => ({
+            success: true,
+            results: [
+              { day, count: 1 },
+              { day: key, count: neurons },
+            ],
+          }),
+        };
+      },
+    };
+  },
+};
+const env = {
+  PILOT_TOKEN: secret,
+  DB,
+  SECTION_GENERATION: "on",
+  AI: {
+    // Section plans get the JSON reply; the HTML path gets a plain page.
+    run: async (id, options) => ({
+      choices: [
+        {
+          message: {
+            content: /editable sections/.test(options.messages[0].content)
+              ? reply
+              : '<!doctype html><html lang="en"><head><title>Cafe</title></head><body><main><h1>Corner Cafe</h1><p>Coffee.</p></main></body></html>',
+          },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+  },
+};
+const requests = [];
+const assets = new Map();
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "content-csp.js",
+  "reference-visual.js",
+  "section-editor.js",
+  "curated-photos.js",
+  "curated-photos-data.js",
+]) {
+  assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/api/health" || url.pathname === "/api/model-default") {
+      const response = await worker.fetch(new Request("https://studio.test" + url.pathname), env);
+      res.writeHead(response.status, { "content-type": "application/json" });
+      res.end(await response.text());
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString();
+      requests.push({ path: url.pathname, body: JSON.parse(body) });
+      const response = await worker.fetch(
+        new Request("https://studio.test" + url.pathname, {
+          method: req.method,
+          headers: { ...req.headers, accept: "application/json" },
+          body,
+        }),
+        env,
+      );
+      res.writeHead(response.status, { "content-type": "application/json" });
+      res.end(await response.text());
+      return;
+    }
+    const path = url.pathname === "/" ? "/index.html" : url.pathname;
+    if (assets.has(path)) {
+      const type = path.endsWith(".js")
+        ? "text/javascript"
+        : path.endsWith(".css")
+          ? "text/css"
+          : "text/html";
+      res.setHeader("content-type", type);
+      res.end(assets.get(path));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  } catch {
+    res.writeHead(500);
+    res.end();
+  }
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = "http://127.0.0.1:" + server.address().port;
+const dir = await mkdtemp(join(tmpdir(), "liveward-section-editor-"));
+const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
+  "--headless",
+  "--no-sandbox",
+  "--disable-gpu",
+  "--disable-background-networking",
+  "--no-first-run",
+  "--remote-debugging-port=0",
+  "--user-data-dir=" + dir,
+  "about:blank",
+]);
+let ws;
+let endpoint = "";
+let stderr = "";
+let serial = 0;
+const closed = new Promise((resolve) => chrome.once("close", resolve));
+chrome.stdout.resume();
+chrome.stderr.on("data", (chunk) => {
+  stderr += chunk;
+  const match = stderr.match(/DevTools listening on ws:\/\/([^/]+)/);
+  if (match) endpoint = "http://" + match[1];
+});
+let spawnError;
+chrome.on("error", (error) => {
+  spawnError = error;
+});
+async function waitFor(fn, message) {
+  for (let i = 0; i < 200; i++) {
+    if (spawnError) throw spawnError;
+    const value = await fn();
+    if (value) return value;
+    await delay(50);
+  }
+  throw Error(message);
+}
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++serial;
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      ws.removeEventListener("message", receive);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const receive = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.id !== id) return;
+      finish(data.error ? Error(data.error.message) : null, data.result);
+    };
+    const timer = setTimeout(() => finish(Error("CDP timeout: " + method)), 10000);
+    ws.addEventListener("message", receive);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const data = await send("Runtime.evaluate", { expression, returnByValue: true });
+  if (data.exceptionDetails) throw Error(data.exceptionDetails.text);
+  return data.result.value;
+}
+async function open() {
+  await send("Page.navigate", { url: origin + "/?t=" + Date.now() });
+  await waitFor(
+    () => evaluate('document.querySelector("#sectionOption")?.hidden === false'),
+    "Studio did not offer editable sections",
+  );
+}
+const srcdoc = () => evaluate('document.querySelector("#preview").srcdoc');
+const code = () => evaluate('document.querySelector("#code").value');
+const sectionStatus = () => evaluate('document.querySelector("#sectionStatus").textContent');
+const idle = () =>
+  waitFor(() => evaluate('!document.querySelector("#generate").disabled'), "Studio stayed busy");
+async function typeField(field, value) {
+  await evaluate(
+    '(()=>{const f=document.querySelector("#sectionField-' +
+      field +
+      '");f.value=' +
+      JSON.stringify(value) +
+      ';f.dispatchEvent(new Event("input"));})()',
+  );
+}
+async function click(id) {
+  await evaluate('document.querySelector("#' + id + '").click()');
+}
+async function generate(editable) {
+  const before = requests.length;
+  await evaluate(
+    '(()=>{document.querySelector("#token").value=' +
+      JSON.stringify(secret) +
+      ';const p=document.querySelector("#prompt");p.value="A corner cafe";p.dispatchEvent(new Event("input"));document.querySelector("#editableSections").checked=' +
+      editable +
+      ';document.querySelector("#generate").click();})()',
+  );
+  await waitFor(() => requests.length > before, "No generate request");
+  await waitFor(
+    () => evaluate('/Website generated/.test(document.querySelector("#status").textContent)'),
+    "Generation did not finish",
+  ).catch(async (e) => {
+    throw Error(
+      e.message + ": " + (await evaluate('document.querySelector("#status").textContent')),
+    );
+  });
+  await idle();
+  return requests.at(-1).body;
+}
+try {
+  await waitFor(() => endpoint, "Chromium debugging endpoint did not start: " + stderr);
+  const targets = await fetch(endpoint + "/json/list").then((r) => r.json());
+  const page = targets.find((target) => target.type === "page");
+  assert.ok(page, "Missing Chromium page");
+  ws = new globalThis.WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error("WebSocket timeout")), 10000);
+    ws.addEventListener("open", () => (clearTimeout(timer), resolve()), { once: true });
+    ws.addEventListener("error", () => (clearTimeout(timer), reject(Error("WebSocket failed"))), {
+      once: true,
+    });
+  });
+  for (const width of [1440, 390]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: width === 390,
+    });
+    await open();
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
+
+    // Unticked: no structured flag and no editor.
+    assert.equal("structured" in (await generate(false)), false, "unticked sends no flag");
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
+
+    // Ticked: editable sections and the editor list.
+    assert.equal((await generate(true)).structured, true);
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), false);
+    const labels = await evaluate(
+      '[...document.querySelectorAll("#sectionList button")].map(b=>b.textContent)',
+    );
+    assert.deepEqual(labels, ["Hero: Corner Cafe", "Menu: Menu", "Contact: Find us"]);
+    const draft = await code();
+
+    // Select: highlighted in the preview only, never in the draft.
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    assert.equal(
+      await evaluate(
+        'document.querySelector("#sectionList button[data-section-id=menu]").getAttribute("aria-pressed")',
+      ),
+      "true",
+    );
+    assert.match(await srcdoc(), /data-liveward-highlight>\[data-section-id="menu"\]/);
+    assert.doesNotMatch(await code(), /data-liveward-highlight/);
+    assert.equal(await evaluate('document.querySelector("#sectionPreview").disabled'), true);
+    assert.equal(await evaluate('document.querySelector("#sectionApply").disabled'), true);
+
+    // Preview then Cancel: the draft is unchanged.
+    await typeField("title", "Our menu");
+    assert.equal(await evaluate('document.querySelector("#sectionPreview").disabled'), false);
+    await click("sectionPreview");
+    await waitFor(async () => /Previewing your change/.test(await sectionStatus()), "No preview");
+    assert.match(await srcdoc(), /Our menu/);
+    assert.equal(await code(), draft, "preview does not change the draft");
+    assert.equal(requests.at(-1).path, "/api/sections/preview");
+    assert.deepEqual(requests.at(-1).body.changes, { title: "Our menu" });
+    await click("sectionCancel");
+    assert.doesNotMatch(await srcdoc(), /Our menu/);
+    assert.equal(await code(), draft);
+    assert.equal(
+      await evaluate('document.querySelector("#sectionField-title").value'),
+      "Menu",
+      "cancel restores the field",
+    );
+
+    // Invalid text: typed message, draft unchanged.
+    await typeField("title", "<b>Menu</b>");
+    await click("sectionPreview");
+    await waitFor(async () => /must not .* use < or >/.test(await sectionStatus()), "No error");
+    assert.equal(await code(), draft);
+    assert.equal(await evaluate('document.querySelector("#sectionApply").disabled'), true);
+
+    // Preview then Apply: the draft changes, the other sections do not.
+    await typeField("title", "Our menu");
+    await typeField("body", "Espresso & pastries.");
+    await click("sectionPreview");
+    await waitFor(async () => /Previewing your change/.test(await sectionStatus()), "No preview");
+    await click("sectionApply");
+    const applied = await code();
+    assert.match(applied, /Our menu/);
+    assert.match(applied, /Espresso &amp; pastries\./);
+    assert.doesNotMatch(applied, /data-liveward-highlight/);
+    const hero = /<section[^>]*data-section-id="hero"[\s\S]*?<\/section>/;
+    assert.equal(applied.match(hero)[0], draft.match(hero)[0], "other sections unchanged");
+    assert.match(await sectionStatus(), /applied/);
+    assert.equal(
+      await evaluate(
+        'document.querySelector("#sectionList button[data-section-id=menu]").textContent',
+      ),
+      "Menu: Our menu",
+    );
+
+    // CTA target: a select of this page's sections.
+    await evaluate('document.querySelector("#sectionList button[data-section-id=hero]").click()');
+    const options = await evaluate(
+      '[...document.querySelector("#sectionField-ctaTarget").options].map(o=>o.value)',
+    );
+    assert.deepEqual(options, ["", "hero", "menu", "contact"]);
+
+    // Layout: the editor fits the viewport; desktop and mobile preview toggle.
+    const box = await evaluate(
+      '(()=>{const b=document.querySelector("#sectionEditor").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width};})()',
+    );
+    assert.ok(box.width > 0 && box.left >= 0 && box.right <= width + 1, "editor fits");
+    await click("mobile");
+    assert.equal(
+      await evaluate('document.querySelector("#preview").classList.contains("mobile")'),
+      true,
+    );
+    if (process.env.SCREENSHOT_DIR) {
+      await evaluate('document.querySelector("#sectionEditor").scrollIntoView()');
+      const shot = await send("Page.captureScreenshot", { format: "png" });
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(
+        join(process.env.SCREENSHOT_DIR, "section-editor-" + width + ".png"),
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    await click("desktop");
+
+    // Any change outside the editor ends section editing.
+    await evaluate(
+      '(()=>{const c=document.querySelector("#code");c.value=c.value.replace("Our menu","Hand edit");c.dispatchEvent(new Event("input"));})()',
+    );
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /Section editing is off/,
+    );
+    console.log(
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, outside-edit close at " +
+        width,
+    );
+  }
+} finally {
+  ws?.close();
+  chrome.kill();
+  await closed;
+  server.close();
+  await rm(dir, { recursive: true, force: true });
+}

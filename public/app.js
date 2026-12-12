@@ -1,12 +1,17 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
 import { analyzeProjection } from "/reference-visual.js";
+import * as editor from "/section-editor.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
 let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
+let sectionEditingAvailable = false;
+let sectionDraft = null; // { revision, sections, html }
+let selectedSection = null;
+let pendingSection = null; // { revision, sections, html } awaiting Apply
 // Websites that could not be analyzed. They stay visible in the reference
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
@@ -73,8 +78,15 @@ function render(report = null) {
             "."
           : "")
       : "";
-  $("preview").srcdoc = previewDocument(repaired.html);
   if ($("code").value !== html) $("code").value = html;
+  // Section editing applies only while the draft is exactly what the editor
+  // produced; any other change (HTML edit, import, refine, artwork) ends it.
+  if (sectionDraft && html !== sectionDraft.html) closeSectionEditor(true);
+  $("preview").srcdoc = previewDocument(
+    sectionDraft && selectedSection
+      ? editor.highlightSection(pendingSection?.html ?? repaired.html, selectedSection)
+      : repaired.html,
+  );
 }
 function status(message) {
   $("status").textContent = message;
@@ -103,6 +115,9 @@ function setBusy(v) {
   ])
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("sectionEditor").querySelectorAll("button,input,textarea,select"))
+    control.disabled = v;
+  if (!v) updateSectionButtons();
   updateCreationReady();
 }
 function complete(v) {
@@ -263,10 +278,16 @@ async function generate(refine) {
         model: $("model").value,
         references,
         ...(refine ? { html: stripped.html } : {}),
+        ...(!refine && sectionEditingAvailable && $("editableSections").checked
+          ? { structured: true }
+          : {}),
       },
       activity,
     );
     html = data.html;
+    closeSectionEditor(false);
+    if (!refine && data.revision && Array.isArray(data.sections))
+      openSectionEditor(data.revision, data.sections, data.html);
     render(data.quality);
     showMetrics(data);
     status(
@@ -394,6 +415,8 @@ fetch("/api/model-default")
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
+    sectionEditingAvailable = r.sectionEditing === true;
+    $("sectionOption").hidden = !sectionEditingAvailable;
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
@@ -644,3 +667,157 @@ $("clearReferences").onclick = () => {
   referenceStatus("Inspiration cleared.");
 };
 renderReferences();
+
+// Section editor (#117 item 11). Shown only after an editable-sections
+// generation. The server validates and renders every edit; nothing here
+// trusts field text as HTML.
+function sectionStatus(message) {
+  $("sectionStatus").textContent = message;
+}
+function openSectionEditor(revision, sections, draftHtml) {
+  sectionDraft = { revision, sections, html: draftHtml };
+  selectedSection = null;
+  pendingSection = null;
+  $("sectionEditor").hidden = false;
+  renderSectionList();
+  renderSectionFields();
+  sectionStatus("Select a section to edit it.");
+}
+function closeSectionEditor(changedElsewhere) {
+  const wasOpen = !!sectionDraft;
+  sectionDraft = null;
+  selectedSection = null;
+  pendingSection = null;
+  $("sectionEditor").hidden = true;
+  $("sectionList").replaceChildren();
+  $("sectionFields").replaceChildren();
+  if (wasOpen && changedElsewhere)
+    status("Section editing is off because the draft was changed outside the section editor.");
+}
+function renderSectionList() {
+  const items = sectionDraft.sections.map((entry) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.sectionId = entry.id;
+    const title = editor.sectionById(sectionDraft.revision, entry.id)?.fields?.title;
+    button.textContent = entry.label + (title ? ": " + title : "");
+    button.setAttribute("aria-pressed", String(entry.id === selectedSection));
+    button.onclick = () => selectSection(entry.id);
+    li.append(button);
+    return li;
+  });
+  $("sectionList").replaceChildren(...items);
+}
+function selectSection(id) {
+  if (busy || !sectionDraft || !editor.validSectionId(id)) return;
+  selectedSection = id;
+  pendingSection = null;
+  renderSectionList();
+  renderSectionFields();
+  render();
+  sectionStatus("Highlighted in the preview. Change a field, then preview it.");
+}
+function renderSectionFields() {
+  const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
+  if (!section) {
+    $("sectionFields").replaceChildren();
+    updateSectionButtons();
+    return;
+  }
+  const controls = [];
+  for (const key of editor.SECTION_FIELDS[section.kind] ?? []) {
+    const id = "sectionField-" + key;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = editor.FIELD_LABELS[key];
+    let control;
+    if (key === "ctaTarget") {
+      control = document.createElement("select");
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "Choose a section";
+      control.append(none);
+      for (const entry of sectionDraft.sections) {
+        const option = document.createElement("option");
+        option.value = entry.id;
+        option.textContent = entry.label + " (" + entry.id + ")";
+        control.append(option);
+      }
+    } else {
+      control = document.createElement(key === "body" ? "textarea" : "input");
+      if (key === "body") control.rows = 4;
+      control.maxLength = editor.FIELD_LIMITS[key];
+    }
+    control.id = id;
+    control.dataset.field = key;
+    control.value = section.fields?.[key] ?? "";
+    control.oninput = () => {
+      if (pendingSection) {
+        pendingSection = null;
+        render();
+      }
+      updateSectionButtons();
+    };
+    controls.push(label, control);
+  }
+  $("sectionFields").replaceChildren(...controls);
+  updateSectionButtons();
+}
+function sectionValues() {
+  const values = {};
+  for (const control of $("sectionFields").querySelectorAll("[data-field]"))
+    values[control.dataset.field] = control.value;
+  return values;
+}
+function updateSectionButtons() {
+  const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
+  const changed = section ? Object.keys(editor.changedFields(section, sectionValues())).length : 0;
+  $("sectionPreview").disabled = busy || !changed;
+  $("sectionApply").disabled = busy || !pendingSection;
+  $("sectionCancel").disabled = busy || (!pendingSection && !changed);
+}
+$("sectionPreview").onclick = async () => {
+  if (busy || !sectionDraft || !selectedSection) return;
+  const section = editor.sectionById(sectionDraft.revision, selectedSection);
+  const changes = editor.changedFields(section, sectionValues());
+  if (!Object.keys(changes).length) return sectionStatus("Change a field before previewing.");
+  setBusy(true);
+  sectionStatus("Previewing…");
+  try {
+    const data = await api("sections/preview", {
+      revision: sectionDraft.revision,
+      sectionId: selectedSection,
+      changes,
+    });
+    pendingSection = { revision: data.revision, sections: data.sections, html: data.html };
+    sectionStatus("Previewing your change. Apply to keep it, or Cancel.");
+  } catch (e) {
+    pendingSection = null;
+    sectionStatus(e.message + " Your draft is unchanged.");
+  } finally {
+    setBusy(false);
+    render();
+  }
+};
+$("sectionApply").onclick = () => {
+  if (busy || !pendingSection) return;
+  const applied = pendingSection;
+  const keep = selectedSection;
+  html = applied.html;
+  sectionDraft = { revision: applied.revision, sections: applied.sections, html: applied.html };
+  pendingSection = null;
+  selectedSection = keep;
+  renderSectionList();
+  renderSectionFields();
+  render();
+  sectionStatus("Change applied to your draft.");
+  status("Section updated. Review before publishing.");
+};
+$("sectionCancel").onclick = () => {
+  if (busy || !sectionDraft) return;
+  pendingSection = null;
+  renderSectionFields();
+  render();
+  sectionStatus("Change discarded. Your draft is unchanged.");
+};
