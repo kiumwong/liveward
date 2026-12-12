@@ -9,6 +9,7 @@ let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
 let sectionEditingAvailable = false;
+let sectionRefineAvailable = false;
 let sectionDraft = null; // { revision, sections, html }
 let selectedSection = null;
 let pendingSection = null; // { revision, sections, html } awaiting Apply
@@ -417,6 +418,7 @@ fetch("/api/health")
   .then((r) => {
     sectionEditingAvailable = r.sectionEditing === true;
     $("sectionOption").hidden = !sectionEditingAvailable;
+    sectionRefineAvailable = sectionEditingAvailable && r.sectionRefine === true;
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
@@ -776,7 +778,42 @@ function updateSectionButtons() {
   $("sectionPreview").disabled = busy || !changed;
   $("sectionApply").disabled = busy || !pendingSection;
   $("sectionCancel").disabled = busy || (!pendingSection && !changed);
+  $("sectionAi").hidden = !sectionRefineAvailable || !section;
+  $("sectionRefine").disabled =
+    busy || !section || !!changed || !$("sectionInstruction").value.trim();
 }
+$("sectionInstruction").addEventListener("input", () => updateSectionButtons());
+$("sectionRefine").onclick = async () => {
+  if (busy || !sectionDraft || !selectedSection || !sectionRefineAvailable) return;
+  const instruction = $("sectionInstruction").value.trim();
+  if (!instruction) return sectionStatus("Describe the change you want first.");
+  setBusy(true);
+  sectionStatus("Rewriting this section with AI…");
+  try {
+    const data = await api("sections/refine", {
+      revision: sectionDraft.revision,
+      sectionId: selectedSection,
+      instruction,
+      model: $("model").value,
+    });
+    pendingSection = { revision: data.revision, sections: data.sections, html: data.html };
+    const names = (data.changes ?? []).map((k) => editor.FIELD_LABELS[k] ?? k).join(", ");
+    sectionStatus(
+      "AI suggested a new " +
+        (names || "version").toLowerCase() +
+        ". Previewing it now. Apply to keep it, or Cancel." +
+        (data.attemptsRemaining != null
+          ? " " + data.attemptsRemaining + " generations left today."
+          : ""),
+    );
+  } catch (e) {
+    pendingSection = null;
+    sectionStatus(e.message + " Your draft is unchanged.");
+  } finally {
+    setBusy(false);
+    render();
+  }
+};
 $("sectionPreview").onclick = async () => {
   if (busy || !sectionDraft || !selectedSection) return;
   const section = editor.sectionById(sectionDraft.revision, selectedSection);

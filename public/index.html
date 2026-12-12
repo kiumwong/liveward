@@ -96,6 +96,17 @@
             <button id="sectionPreview" type="button" disabled>Preview change</button
             ><button id="sectionApply" type="button" class="primary" disabled>Apply</button
             ><button id="sectionCancel" type="button" disabled>Cancel</button>
+            <div id="sectionAi" hidden>
+              <label for="sectionInstruction">Ask AI to rewrite this section</label
+              ><textarea
+                id="sectionInstruction"
+                rows="2"
+                maxlength="500"
+                placeholder="For example: make it warmer and mention weekend brunch"
+              ></textarea
+              ><button id="sectionRefine" type="button" disabled>Rewrite with AI</button>
+              <p class="hint">Uses one of today's generations. Creator and Pro plans.</p>
+            </div>
             <p id="sectionStatus" class="hint" role="status" aria-live="polite"></p>
           </fieldset>
           <hr />

@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import worker from "../src/worker.mjs";
+import {
+  changesFromReply,
+  refineMessages,
+  sectionRefineEnabled,
+  validRefineRequest,
+} from "../src/section-refine.mjs";
+
+const secret = "a".repeat(40);
+const revision = () => ({
+  sectionContractVersion: 1,
+  id: "rev-1",
+  sections: [
+    {
+      id: "hero",
+      kind: "hero",
+      fields: { title: "Corner Cafe", body: "Coffee", ctaLabel: "Visit", ctaTarget: "contact" },
+    },
+    { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso" } },
+    { id: "contact", kind: "contact", fields: { title: "Find us", body: "1 Main St" } },
+  ],
+});
+const ON = { SECTION_GENERATION: "on", SECTION_REFINE: "on" };
+function quotaDb(count = 1) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      calls.push(sql);
+      return {
+        bind(day, key, neurons) {
+          return {
+            all: async () => ({
+              success: true,
+              results:
+                count === null
+                  ? []
+                  : [
+                      { day, count },
+                      { day: key, count: neurons },
+                    ],
+            }),
+          };
+        },
+      };
+    },
+  };
+}
+function ai(content, seen = [], finish = "stop") {
+  return {
+    run: async (id, options) => {
+      seen.push({ id, options });
+      return { choices: [{ message: { content }, finish_reason: finish }], usage: {} };
+    },
+  };
+}
+const refine = (body, env) =>
+  worker.fetch(
+    new Request("https://liveward.example/api/sections/refine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+      body: JSON.stringify(body),
+    }),
+    { PILOT_TOKEN: secret, ...env },
+  );
+const body = (extra = {}) => ({
+  revision: revision(),
+  sectionId: "menu",
+  instruction: "Make it warmer",
+  ...extra,
+});
+
+test("refinement needs both switches", () => {
+  assert.equal(sectionRefineEnabled({}), false);
+  assert.equal(sectionRefineEnabled({ SECTION_GENERATION: "on" }), false);
+  assert.equal(sectionRefineEnabled({ SECTION_REFINE: "on" }), false);
+  assert.equal(sectionRefineEnabled({ SECTION_GENERATION: "on", SECTION_REFINE: "yes" }), false);
+  assert.equal(sectionRefineEnabled(ON), true);
+});
+
+test("the model sees only the selected section, its allowed keys and the instruction", () => {
+  const messages = refineMessages(revision(), "hero", "Shorter");
+  assert.match(
+    messages[0].content,
+    /Allowed keys for this hero section: title, body, ctaLabel, ctaTarget/,
+  );
+  assert.match(messages[0].content, /ctaTarget must be one of: hero, menu, contact/);
+  const user = JSON.parse(messages[1].content);
+  assert.deepEqual(Object.keys(user), ["section", "instruction"]);
+  assert.equal(user.section.id, "hero");
+  assert.doesNotMatch(messages[1].content, /Espresso|1 Main St/, "other sections' text not sent");
+  assert.doesNotMatch(refineMessages(revision(), "menu", "x")[0].content, /ctaTarget/);
+});
+
+test("only an exact patch of allowed string fields is accepted", () => {
+  assert.deepEqual(changesFromReply('{"title":"Our menu"}', "menu"), { title: "Our menu" });
+  assert.deepEqual(changesFromReply('```json\n{"body":"Tea"}\n```', "menu"), { body: "Tea" });
+  for (const bad of [
+    'Sure! {"title":"x"}',
+    '{"ctaLabel":"Go"}',
+    '{"title":1}',
+    '{"title":"x","id":"evil"}',
+    "{}",
+    "[]",
+    "null",
+    "x".repeat(9000),
+    undefined,
+  ])
+    assert.equal(changesFromReply(bad, "menu"), null, String(bad).slice(0, 30));
+  assert.equal(changesFromReply('{"__proto__":{"title":"x"}}', "menu"), null);
+});
+
+test("request validation", () => {
+  assert.equal(validRefineRequest(body()), true);
+  assert.equal(validRefineRequest(body({ instruction: "  " })), false);
+  assert.equal(validRefineRequest(body({ instruction: "x".repeat(501) })), false);
+  assert.equal(validRefineRequest(body({ sectionId: "nope" })), false);
+  assert.equal(validRefineRequest(body({ revision: { id: "rev-1" } })), false);
+  assert.equal(validRefineRequest(null), false);
+});
+
+test("off by default: 404 and no inference or quota", async () => {
+  const seen = [];
+  const DB = quotaDb();
+  for (const env of [{}, { SECTION_GENERATION: "on" }]) {
+    const r = await refine(body(), { AI: ai("{}", seen), DB, ...env });
+    assert.equal(r.status, 404);
+    assert.equal((await r.json()).code, "refine_off");
+  }
+  assert.equal(seen.length, 0);
+  assert.equal(DB.calls.length, 0);
+});
+
+test("a valid patch is charged first, rendered and returned as a preview", async () => {
+  const seen = [];
+  const DB = quotaDb(3);
+  const r = await refine(body(), { AI: ai('{"title":"Our warm menu"}', seen), DB, ...ON });
+  assert.equal(r.status, 200);
+  const data = await r.json();
+  assert.equal(seen.length, 1, "one inference");
+  assert.equal(DB.calls.length, 1, "quota reserved once");
+  assert.match(data.revision.id, /^rev-[0-9a-f-]{36}$/);
+  assert.equal(data.revision.sections[1].fields.title, "Our warm menu");
+  assert.deepEqual(data.revision.sections[0], revision().sections[0]);
+  assert.deepEqual(data.changes, ["title"]);
+  assert.match(data.html, /Our warm menu/);
+  assert.equal(data.attemptsRemaining, 22);
+});
+
+test("no quota means no inference", async () => {
+  const seen = [];
+  const r = await refine(body(), { AI: ai("{}", seen), DB: quotaDb(null), ...ON });
+  assert.equal(r.status, 429);
+  assert.equal((await r.json()).code, "pilot_limit");
+  assert.equal(seen.length, 0);
+});
+
+test("unusable or unsafe model output fails typed; the charge stays", async () => {
+  for (const [reply, finish, status, code] of [
+    ["Here you go", "stop", 502, "section_output"],
+    ['{"title":"<script>x</script>"}', "stop", 502, "section_output"],
+    ['{"title":"x".repeat}', "stop", 502, "section_output"],
+    ['{"ctaLabel":"Go"}', "stop", 502, "section_output"],
+    ['{"title":"x"}', "length", 502, "truncated"],
+    ['{"title":"x"}', "content_filter", 422, "model_refusal"],
+  ]) {
+    const DB = quotaDb();
+    const r = await refine(body(), { AI: ai(reply, [], finish), DB, ...ON });
+    assert.equal(r.status, status, reply);
+    const data = await r.json();
+    assert.equal(data.code, code, reply);
+    assert.equal(DB.calls.length, 1, "charged before dispatch");
+    assert.doesNotMatch(JSON.stringify(data), /script|Espresso/);
+  }
+  // A CTA target outside the page fails the contract check.
+  const r = await refine(body({ sectionId: "hero" }), {
+    AI: ai('{"ctaTarget":"elsewhere"}'),
+    DB: quotaDb(),
+    ...ON,
+  });
+  assert.equal(r.status, 502);
+});
+
+test("bad requests are refused before any charge", async () => {
+  const DB = quotaDb();
+  const seen = [];
+  const r = await refine(body({ instruction: "" }), { AI: ai("{}", seen), DB, ...ON });
+  assert.equal(r.status, 400);
+  assert.equal(DB.calls.length, 0);
+  assert.equal(seen.length, 0);
+});
+
+test("health reports refinement as a boolean only", async () => {
+  const h = (env) =>
+    worker
+      .fetch(new Request("https://liveward.example/api/health"), { PILOT_TOKEN: secret, ...env })
+      .then((r) => r.json());
+  assert.equal((await h({})).sectionRefine, false);
+  assert.equal((await h(ON)).sectionRefine, true);
+});

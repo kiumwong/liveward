@@ -55,15 +55,18 @@ const env = {
   PILOT_TOKEN: secret,
   DB,
   SECTION_GENERATION: "on",
+  SECTION_REFINE: "on",
   AI: {
     // Section plans get the JSON reply; the HTML path gets a plain page.
     run: async (id, options) => ({
       choices: [
         {
           message: {
-            content: /editable sections/.test(options.messages[0].content)
-              ? reply
-              : '<!doctype html><html lang="en"><head><title>Cafe</title></head><body><main><h1>Corner Cafe</h1><p>Coffee.</p></main></body></html>',
+            content: /You edit one section/.test(options.messages[0].content)
+              ? JSON.stringify({ body: "Warm espresso and weekend brunch." })
+              : /editable sections/.test(options.messages[0].content)
+                ? reply
+                : '<!doctype html><html lang="en"><head><title>Cafe</title></head><body><main><h1>Corner Cafe</h1><p>Coffee.</p></main></body></html>',
           },
           finish_reason: "stop",
         },
@@ -330,6 +333,26 @@ try {
       "Menu: Our menu",
     );
 
+    // AI rewrite of one section: preview first, then Apply.
+    assert.equal(await evaluate('document.querySelector("#sectionAi").hidden'), false);
+    assert.equal(await evaluate('document.querySelector("#sectionRefine").disabled'), true);
+    await evaluate(
+      '(()=>{const t=document.querySelector("#sectionInstruction");t.value="Warmer, mention brunch";t.dispatchEvent(new Event("input"));})()',
+    );
+    const beforeAi = await code();
+    await click("sectionRefine");
+    await waitFor(
+      async () => /AI suggested a new text/.test(await sectionStatus()),
+      "No AI preview",
+    );
+    assert.equal(requests.at(-1).path, "/api/sections/refine");
+    assert.equal(requests.at(-1).body.sectionId, "menu");
+    assert.match(await srcdoc(), /weekend brunch/);
+    assert.equal(await code(), beforeAi, "AI preview does not change the draft");
+    await click("sectionApply");
+    assert.match(await code(), /Warm espresso and weekend brunch\./);
+    assert.match(await code(), /Our menu/, "earlier manual edit kept");
+
     // CTA target: a select of this page's sections.
     await evaluate('document.querySelector("#sectionList button[data-section-id=hero]").click()');
     const options = await evaluate(
@@ -368,7 +391,7 @@ try {
       /Section editing is off/,
     );
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, outside-edit close at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, outside-edit close at " +
         width,
     );
   }

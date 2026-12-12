@@ -31,6 +31,12 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { previewSectionEdit } from "./section-editor.mjs";
 import {
+  refineMessages,
+  refineSection,
+  sectionRefineEnabled,
+  validRefineRequest,
+} from "./section-refine.mjs";
+import {
   generateSections,
   sectionMessages,
   structuredGenerationEnabled,
@@ -233,6 +239,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // A boolean only, never configuration: lets the Studio offer the
       // editable-sections option (#117 item 11).
       sectionEditing: structuredGenerationEnabled(env),
+      sectionRefine: sectionRefineEnabled(env),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
@@ -344,6 +351,84 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         revision: result.revision,
         sections: result.sections,
       });
+    }
+    if (url.pathname === "/api/sections/refine") {
+      // AI refinement of one section (#117 item 13, default off, paid).
+      if (!sectionRefineEnabled(env))
+        return json({ error: "AI section refinement is not available.", code: "refine_off" }, 404);
+      if (!validRefineRequest(body))
+        return json(
+          {
+            error: "Select a section and describe the change in 1 to 500 characters.",
+            code: "invalid_request",
+          },
+          400,
+        );
+      const model = chooseModel(body.model, env.AI_MODEL);
+      if (!model) return json({ error: "Configured default unavailable" }, 503);
+      const section = body.revision.sections.find((s) => s.id === body.sectionId);
+      const messages = refineMessages(body.revision, body.sectionId, body.instruction.trim());
+      let neurons;
+      try {
+        neurons = dispatchBound(model, messages);
+      } catch (error) {
+        if (error instanceof GenerationError)
+          return json({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+      // Charged to the same daily caps as a generation, before dispatch.
+      const day = new Date().toISOString().slice(0, 10);
+      const quota = await reserveGeneration(env.DB, day, neurons);
+      if (!quota)
+        return json(
+          {
+            error: "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
+            code: "pilot_limit",
+            attemptsRemaining: 0,
+          },
+          429,
+        );
+      const attemptsRemaining = Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count);
+      try {
+        const result = await refineSection(env.AI, model, messages, section.kind);
+        const edit = previewSectionEdit(
+          { revision: body.revision, sectionId: body.sectionId, changes: result.changes },
+          "rev-" + crypto.randomUUID(),
+        );
+        if (!edit.ok)
+          throw new GenerationError(
+            "section_output",
+            "The model's edit did not pass the section checks. Try again.",
+            502,
+            result.metrics,
+          );
+        return json({
+          html: edit.html,
+          quality: edit.quality,
+          revision: edit.revision,
+          sections: edit.sections,
+          changes: Object.keys(result.changes),
+          model: model.id,
+          metrics: result.metrics,
+          attemptsRemaining,
+        });
+      } catch (error) {
+        const e =
+          error instanceof GenerationError
+            ? error
+            : new GenerationError("generation_error", "Section refinement failed.");
+        console.warn("Liveward section refine", model.id, e.code);
+        return json(
+          {
+            error: e.message,
+            code: e.code,
+            model: model.id,
+            metrics: e.metrics,
+            attemptsRemaining,
+          },
+          e.status,
+        );
+      }
     }
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");
