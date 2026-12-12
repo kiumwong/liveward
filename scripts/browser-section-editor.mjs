@@ -369,6 +369,16 @@ try {
     assert.equal(requests.at(-1).body.sectionId, "menu");
     assert.match(await srcdoc(), /weekend brunch/);
     assert.equal(await code(), beforeAi, "AI preview does not change the draft");
+    // While that candidate awaits Apply or Cancel, Rewrite is disabled and
+    // a forced second call sends nothing (LW123 ChatGPT 1).
+    assert.equal(await disabled("sectionRefine"), true, "rewrite disabled while pending");
+    const pendingCount = requests.length;
+    await evaluate(
+      '(()=>{const b=document.querySelector("#sectionRefine");b.disabled=false;b.click();})()',
+    );
+    await delay(200);
+    assert.equal(requests.length, pendingCount, "no second refine request or charge");
+    assert.match(await srcdoc(), /weekend brunch/, "first candidate still previewed");
     await click("sectionApply");
     assert.match(await code(), /Warm espresso and weekend brunch\./);
     assert.match(await code(), /Our menu/, "earlier manual edit kept");

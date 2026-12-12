@@ -31,6 +31,7 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { previewSectionEdit } from "./section-editor.mjs";
 import {
+  effectiveChanges,
   refineMessages,
   refineSection,
   sectionRefineEnabled,
@@ -391,8 +392,18 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const attemptsRemaining = Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count);
       try {
         const result = await refineSection(env.AI, model, messages, section.kind);
+        // A reply that repeats the current text is not a new revision. The
+        // completed inference stays charged.
+        const changes = effectiveChanges(section, result.changes);
+        if (!Object.keys(changes).length)
+          throw new GenerationError(
+            "no_change",
+            "The AI kept this section as it is. Try a more specific instruction.",
+            422,
+            result.metrics,
+          );
         const edit = previewSectionEdit(
-          { revision: body.revision, sectionId: body.sectionId, changes: result.changes },
+          { revision: body.revision, sectionId: body.sectionId, changes },
           "rev-" + crypto.randomUUID(),
         );
         if (!edit.ok)
@@ -407,7 +418,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           quality: edit.quality,
           revision: edit.revision,
           sections: edit.sections,
-          changes: Object.keys(result.changes),
+          changes: Object.keys(changes),
           model: model.id,
           metrics: result.metrics,
           attemptsRemaining,

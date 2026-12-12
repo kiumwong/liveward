@@ -78,6 +78,15 @@ export function changesFromReply(text, kind) {
   return Object.keys(out).length ? out : null;
 }
 
+// Keeps only fields that differ from the section's current values
+// (LW123 ChatGPT 2). Empty means the model proposed no real change.
+export function effectiveChanges(section, changes) {
+  const out = {};
+  for (const [key, value] of Object.entries(changes ?? {}))
+    if ((section?.fields?.[key] ?? "") !== value) out[key] = value;
+  return out;
+}
+
 export function validRefineRequest(body) {
   if (typeof body?.sectionId !== "string" || typeof body?.instruction !== "string") return false;
   const instruction = body.instruction.trim();

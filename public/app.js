@@ -781,11 +781,14 @@ function updateSectionButtons() {
   if (state.blanks.length) sectionStatus(editor.blankMessage(state.blanks));
   $("sectionAi").hidden = !sectionRefineAvailable || !section;
   $("sectionRefine").disabled =
-    busy || !section || state.dirty || !$("sectionInstruction").value.trim();
+    busy || !section || state.dirty || !!pendingSection || !$("sectionInstruction").value.trim();
 }
 $("sectionInstruction").addEventListener("input", () => updateSectionButtons());
 $("sectionRefine").onclick = async () => {
-  if (busy || !sectionDraft || !selectedSection || !sectionRefineAvailable) return;
+  // A pending candidate must be applied or cancelled first, so a second
+  // click never charges another attempt or loses the first preview.
+  if (busy || pendingSection || !sectionDraft || !selectedSection || !sectionRefineAvailable)
+    return;
   const instruction = $("sectionInstruction").value.trim();
   if (!instruction) return sectionStatus("Describe the change you want first.");
   setBusy(true);

@@ -200,3 +200,18 @@ test("health reports refinement as a boolean only", async () => {
   assert.equal((await h({})).sectionRefine, false);
   assert.equal((await h(ON)).sectionRefine, true);
 });
+
+test("a reply that repeats current text is a typed no-change; only real changes are kept", async () => {
+  let DB = quotaDb();
+  let r = await refine(body(), { AI: ai('{"title":"Menu","body":"Espresso"}'), DB, ...ON });
+  assert.equal(r.status, 422);
+  assert.equal((await r.json()).code, "no_change");
+  assert.equal(DB.calls.length, 1, "the completed inference stays charged");
+  DB = quotaDb();
+  r = await refine(body(), { AI: ai('{"title":"Menu","body":"Espresso and tea"}'), DB, ...ON });
+  assert.equal(r.status, 200);
+  const data = await r.json();
+  assert.deepEqual(data.changes, ["body"]);
+  assert.equal(data.revision.sections[1].fields.title, "Menu");
+  assert.equal(data.revision.sections[1].fields.body, "Espresso and tea");
+});
