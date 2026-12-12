@@ -1,8 +1,13 @@
 // Unmounted private-workspace storage. The caller passes a server-derived digest
 // and time, never an account ID. See tests for the proposed local-only schema.
+import { validateManifest } from "../section.mjs";
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const digest = /^[A-Za-z0-9_-]{43}$/;
 const isUuid = (value) => typeof value === "string" && uuid.test(value);
+const revisionUuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const isRevisionUuid = (value) => typeof value === "string" && revisionUuid.test(value);
 const maxProjects = 50;
 const maxOperations = 5000;
 const validVersion = (v) => Number.isSafeInteger(v) && v >= 1;
@@ -171,6 +176,79 @@ export function createD1WorkspaceStore(db) {
         if (found.length !== 1) return unknown();
         if (found[0].project_id === null) return { status: "not_found" };
         return { status: "ok", project: project(found[0], true) };
+      } catch {
+        return unknown();
+      }
+    },
+    // Unmounted integration seam. Call only with the reviewed revision schema.
+    // Brief and draft come from one owner/session-fenced SQLite snapshot.
+    async readCurrent(input) {
+      if (!validContext(input)) return ended();
+      if (!isUuid(input.projectId)) return { status: "not_found" };
+      try {
+        const found = rows(
+          await db
+            .prepare(
+              `WITH ${active}
+          SELECT p.id AS project_id,p.title,p.brief,p.input_version,
+                 p.revision_id,p.draft_version,r.content
+          FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+          LEFT JOIN workspace_revisions r
+            ON r.id=p.revision_id AND r.project_id=p.id AND r.owner=p.owner`,
+            )
+            .bind(input.sessionDigest, input.now, input.projectId)
+            .all(),
+        );
+        if (!found.length) return ended();
+        if (found.length !== 1) return unknown();
+        const row = found[0];
+        if (row.project_id === null) return { status: "not_found" };
+        if (
+          row.project_id !== input.projectId ||
+          !validVersion(row.input_version) ||
+          !validBrief(row.brief) ||
+          typeof row.title !== "string" ||
+          !row.title.trim() ||
+          row.title.length > 120 ||
+          !row.title.isWellFormed() ||
+          row.title.includes("\0")
+        )
+          return unknown();
+
+        const { revision_id: revisionId, draft_version: draftVersion, content } = row;
+        if (revisionId === null) {
+          if (draftVersion !== 0 || content !== null) return unknown();
+          return {
+            status: "ok",
+            project: { ...project(row, true), draftVersion, revision: null },
+          };
+        }
+        if (
+          !isRevisionUuid(revisionId) ||
+          !validVersion(draftVersion) ||
+          draftVersion >= Number.MAX_SAFE_INTEGER ||
+          typeof content !== "string" ||
+          new TextEncoder().encode(content).byteLength > 65536
+        )
+          return unknown();
+        const parsed = JSON.parse(content);
+        if (
+          !parsed ||
+          Object.keys(parsed).length !== 2 ||
+          !Object.hasOwn(parsed, "sectionContractVersion") ||
+          !Object.hasOwn(parsed, "sections")
+        )
+          return unknown();
+        const revision = {
+          id: "rev-" + revisionId,
+          sectionContractVersion: parsed.sectionContractVersion,
+          sections: parsed.sections,
+        };
+        validateManifest(revision);
+        return {
+          status: "ok",
+          project: { ...project(row, true), revisionId, draftVersion, revision },
+        };
       } catch {
         return unknown();
       }
