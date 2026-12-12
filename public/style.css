@@ -346,3 +346,7 @@ select:focus-visible {
 .photo-swap select {
   width: 100%;
 }
+.photo-upload {
+  margin-top: 6px;
+  width: 100%;
+}

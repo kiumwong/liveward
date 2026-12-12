@@ -25,7 +25,11 @@ const srcOf = (tag) => {
   return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
 };
 const escapeAttr = (v) =>
-  String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  String(v)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 
 function curatedTags(html) {
   const out = [];
@@ -93,6 +97,48 @@ export function swapCuratedPhoto(html, position, assetId) {
   else expected[position] = assetId;
   const actual = curatedTags(resolved.html).map((t) => t.asset.id);
   if (actual.length !== expected.length || actual.some((id, i) => id !== expected[i]))
+    return { ok: false, reason: "does_not_fit" };
+  return { ok: true, html: resolved.html, used: resolved.used, unavailable: resolved.unavailable };
+}
+
+const UPLOAD_URI = /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+// Replaces the curated photo at `position` with the person's own uploaded
+// image (a data URI already compressed in the browser). The upload carries
+// no data-slot, so the resolver never treats it as stock, and its credit
+// leaves the footer. Every other curated photo must survive in order, and
+// the page must stay under the cap. Returns { ok, html } or { ok: false,
+// reason }.
+export function replaceWithUpload(html, position, dataUri, { alt = "", width, height } = {}) {
+  const tags = curatedTags(html);
+  const target = Number.isInteger(position) ? tags[position] : undefined;
+  if (!target) return { ok: false, reason: "no_photo" };
+  if (typeof dataUri !== "string" || !UPLOAD_URI.test(dataUri))
+    return { ok: false, reason: "invalid_image" };
+  const kept = target.tag
+    .replace(
+      /\s+(?:src|srcset|width|height|alt|data-slot|data-subject)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+      "",
+    )
+    .replace(/\s*\/?>$/, "");
+  const size =
+    Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
+      ? ` width="${width}" height="${height}"`
+      : "";
+  const label = String(alt).slice(0, 120);
+  const replacement = kept + ` alt="${escapeAttr(label)}" src="${dataUri}"${size}>`;
+  const next =
+    html.slice(0, target.index) + replacement + html.slice(target.index + target.tag.length);
+  const resolved = resolveCuratedPhotos(next);
+  const expected = tags.map((t) => t.asset.id);
+  expected.splice(position, 1);
+  const actual = curatedTags(resolved.html).map((t) => t.asset.id);
+  if (
+    !resolved.html.includes(dataUri) ||
+    resolved.html.length > 160000 ||
+    actual.length !== expected.length ||
+    actual.some((id, i) => id !== expected[i])
+  )
     return { ok: false, reason: "does_not_fit" };
   return { ok: true, html: resolved.html, used: resolved.used, unavailable: resolved.unavailable };
 }

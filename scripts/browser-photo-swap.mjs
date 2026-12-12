@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -210,7 +210,35 @@ try {
       await evaluate('document.querySelector("#code").value'),
       /Homemade cookies/,
     );
-    console.log("PASS: curated photo swap and remove in the Studio at " + width);
+    // Replace the remaining photo with the person's own (real file input).
+    const png = join(dir, "own-photo.png");
+    await writeFile(
+      png,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const { root } = await send("DOM.getDocument", { depth: -1 });
+    const { nodeId } = await send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "#photoSwap0Upload",
+    });
+    assert.ok(nodeId, "Missing upload input");
+    await send("DOM.setFileInputFiles", { nodeId, files: [png] });
+    await waitFor(
+      () =>
+        evaluate('document.querySelector("#status").textContent.includes("Your photo replaced")'),
+      "Upload did not replace the photo",
+    );
+    const uploaded = await evaluate(
+      '({code:document.querySelector("#code").value,panel:document.querySelector("#photoSwap").hidden,credits:document.querySelector("#curatedStatus").textContent})',
+    );
+    assert.match(uploaded.code, /alt="own-photo" src="data:image\/webp;base64,/);
+    assert.doesNotMatch(uploaded.code, /Illustrative stock photo: cake/);
+    assert.equal(uploaded.panel, true, "no curated photos left to manage");
+    assert.equal(uploaded.credits, "");
+    console.log("PASS: curated photo swap, remove and own-photo upload in the Studio at " + width);
   }
 } finally {
   ws?.close();

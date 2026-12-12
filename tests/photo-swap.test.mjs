@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listCuratedPhotos, swapCuratedPhoto } from "../public/photo-swap.js";
+import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 import { resolveCuratedPhotos, CREDITS_ATTRIBUTE } from "../public/curated-photos.js";
 import { repairDocument } from "../public/design.js";
 
@@ -129,4 +129,40 @@ test("near the cap, a swap that would evict a different photo is refused", () =>
   assert.match(roomy.html, /“Homemade cookies”/);
   assert.match(roomy.html, /“cake”/);
   assert.ok(roomy.html.length <= 160000);
+});
+
+const UPLOAD = "data:image/webp;base64," + "QUJD".repeat(500);
+
+test("the person's own photo replaces a curated one and drops its stock credit", () => {
+  const out = replaceWithUpload(cafe, 0, UPLOAD, { alt: "Our <shop>", width: 800, height: 600 });
+  assert.equal(out.ok, true);
+  const tag = out.html.match(/<img\b[^>]*>/i)[0];
+  assert.match(tag, /class="hero"/);
+  assert.match(tag, /alt="Our &lt;shop&gt;"/);
+  assert.match(tag, /width="800" height="600"/);
+  assert.doesNotMatch(tag, /data-slot|data-subject/);
+  assert.ok(out.html.includes(UPLOAD));
+  // Only the remaining curated photo is listed and credited.
+  assert.deepEqual(
+    listCuratedPhotos(out.html).map((p) => p.id),
+    ["dessert-cafe.product-1"],
+  );
+  assert.doesNotMatch(out.html, /Croissant Coffee/);
+  assert.match(out.html, /Homemade cookies/);
+  // Stable under re-resolve and repair: the upload is never treated as stock.
+  assert.equal(resolveCuratedPhotos(out.html).html, out.html);
+  assert.ok(repairDocument(out.html).html.includes(UPLOAD));
+});
+
+test("uploads that are not images, too big, or for a missing photo are refused", () => {
+  for (const bad of [
+    "https://example.com/a.jpg",
+    "data:image/svg+xml;base64,PHN2Zz4=",
+    "data:image/webp;base64,@@",
+    null,
+  ])
+    assert.deepEqual(replaceWithUpload(cafe, 0, bad), { ok: false, reason: "invalid_image" });
+  assert.deepEqual(replaceWithUpload(cafe, 9, UPLOAD), { ok: false, reason: "no_photo" });
+  const huge = "data:image/webp;base64," + "A".repeat(170000);
+  assert.deepEqual(replaceWithUpload(cafe, 0, huge), { ok: false, reason: "does_not_fit" });
 });

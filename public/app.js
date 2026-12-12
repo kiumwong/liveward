@@ -1,6 +1,6 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
-import { listCuratedPhotos, swapCuratedPhoto } from "/photo-swap.js";
+import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { analyzeProjection } from "/reference-visual.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -81,6 +81,7 @@ function render(report = null) {
 const SWAP_MESSAGES = {
   already_used: "That photo is already on the page.",
   does_not_fit: "That photo doesn't fit within the 160 KB page limit.",
+  invalid_image: "That image couldn't be used. Choose a JPEG, PNG or WebP.",
   not_allowed: "That photo isn't available for this site.",
   no_photo: "That photo is no longer on the page.",
 };
@@ -120,7 +121,46 @@ function renderPhotoSwap() {
       render();
       status(select.value ? "Photo swapped. Review before publishing." : "Photo removed.");
     };
-    item.append(label, select);
+    // Replace this photo with the person's own, embedded locally.
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "image/jpeg,image/png,image/webp";
+    file.id = id + "Upload";
+    file.hidden = true;
+    const upload = document.createElement("button");
+    upload.type = "button";
+    upload.className = "photo-upload";
+    upload.textContent = "Use my own photo";
+    upload.setAttribute("aria-label", "Use my own photo for photo " + (photo.position + 1));
+    upload.disabled = busy;
+    upload.onclick = () => file.click();
+    file.onchange = async () => {
+      const chosen = file.files[0];
+      if (!chosen || busy) return;
+      setBusy(true);
+      try {
+        const image = await compressUpload(chosen);
+        const out = replaceWithUpload(html, photo.position, image.src, {
+          alt: chosen.name.replace(/\.[^.]+$/, ""),
+          width: image.width,
+          height: image.height,
+        });
+        if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+        html = out.html;
+        status(
+          "Your photo replaced photo " +
+            (photo.position + 1) +
+            ". It's embedded in the page, not uploaded anywhere. Edit its alt text in HTML if needed.",
+        );
+      } catch (e) {
+        status(e.message);
+      } finally {
+        file.value = "";
+        setBusy(false);
+        render();
+      }
+    };
+    item.append(label, select, upload, file);
     return item;
   });
   $("photoList").replaceChildren(...items);
@@ -152,7 +192,7 @@ function setBusy(v) {
   ])
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
-  for (const select of $("photoList").querySelectorAll("select")) select.disabled = v;
+  for (const control of $("photoList").querySelectorAll("select, button")) control.disabled = v;
   updateCreationReady();
 }
 function complete(v) {
@@ -488,24 +528,33 @@ $("insertArtwork").onclick = () => {
     status(e.message);
   }
 };
+// Compresses an uploaded image in the browser (nothing is sent anywhere):
+// JPEG, PNG or WebP under 8 MB, scaled to at most 1000 px, WebP at 0.72.
+async function compressUpload(file) {
+  if (
+    !file ||
+    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+    file.size > 8000000
+  )
+    throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const src = canvas.toDataURL("image/webp", 0.72);
+  if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src)) throw Error("Image conversion failed.");
+  return { src, width: canvas.width, height: canvas.height };
+}
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
   if (!file) return;
   setBusy(true);
   try {
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8000000)
-      throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-    const bitmap = await createImageBitmap(file);
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const src = canvas.toDataURL("image/webp", 0.72);
-    if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))
-      throw Error("Image conversion failed.");
+    const { src } = await compressUpload(file);
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
