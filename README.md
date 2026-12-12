@@ -8,7 +8,7 @@ Founder-only static website creation and publishing pilot. The pilot is not read
 
 Production: https://liveward.liveward-studio.workers.dev/ (Studio), [`/ops.html`](https://liveward.liveward-studio.workers.dev/ops.html) (founder dashboard), [`/api/health`](https://liveward.liveward-studio.workers.dev/api/health).
 
-The current version is 0.5.1, reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). What is on `main` today:
+The current version is 0.5.2, reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). What is on `main` today:
 
 - Describe or import standalone HTML, edit and preview it, generate or refine it with Workers AI, then publish to an HTTPS URL and unpublish. A failed generation keeps the existing draft.
 - Website inspiration: a required project summary plus up to three optional public HTTPS inspiration links, analyzed with bounded, read-only fetches and browser-measured layout signals. Oversized inspiration pages yield bounded partial evidence ([oversized-reference](docs/oversized-reference.md)).
