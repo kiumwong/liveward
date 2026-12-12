@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { BADGE_HTML, badgeRequired, publishable, withBadge } from "../src/badge.mjs";
+import { CONTENT_CSP } from "../public/content-csp.js";
+
+const DOC = "<!doctype html><html><head><title>t</title></head><body><main>Hi</main></body></html>";
+
+test("Free shows the badge; Creator and Pro may remove it; unknown plans show it", () => {
+  assert.deepEqual(["free", "creator", "pro", "enterprise", undefined].map(badgeRequired), [
+    true,
+    false,
+    false,
+    true,
+    true,
+  ]);
+  assert.equal(publishable(DOC, "pro"), DOC);
+  assert.equal(publishable(DOC, "creator"), DOC);
+  assert.ok(publishable(DOC, "free").includes(BADGE_HTML));
+});
+
+test("exactly one badge, at the end of the body, whatever the input", () => {
+  const once = withBadge(DOC);
+  assert.equal(once, DOC.replace("</main></body>", "</main>" + BADGE_HTML + "</body>"));
+  assert.equal(withBadge(once), once, "idempotent");
+  const spoofed = DOC.replace("<main>", "<p data-liveward-badge>fake</p><main>");
+  assert.equal(withBadge(spoofed), once, "an existing badge is replaced, not duplicated");
+  const nested = DOC.replace("<main>Hi</main>", "<main>Hi <code>&lt;/body&gt;</code></main>");
+  assert.ok(withBadge(nested).endsWith(BADGE_HTML + "</body></html>"));
+  assert.equal(withBadge("<p>x</p>"), "<p>x</p>" + BADGE_HTML);
+  assert.equal(withBadge("<html><p>x</p></html>"), "<html><p>x</p>" + BADGE_HTML + "</html>");
+});
+
+test("the badge fits the site CSP: no links, scripts, images or external styles", () => {
+  assert.ok(CONTENT_CSP.includes("style-src 'unsafe-inline'"));
+  assert.doesNotMatch(BADGE_HTML, /<(a|script|img|link|iframe)\b|url\(|https?:/i);
+  assert.match(BADGE_HTML, />Made with Liveward<\/p>$/);
+});
