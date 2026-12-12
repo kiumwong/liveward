@@ -8,9 +8,12 @@ import {
   classifyProviderError,
   GenerationError,
   inferenceOptions,
+  providerReply,
   usageMetrics,
 } from "./generation.mjs";
 import { tryRenderRevision } from "./section-render.mjs";
+import { repairDocument } from "../public/design.js";
+import { CONTENT_CSP } from "../public/content-csp.js";
 
 export const SECTION_KINDS = Object.freeze([
   "header",
@@ -136,8 +139,6 @@ export function sectionMessages(prompt, references = []) {
   ];
 }
 
-const FINISH_TRUNCATED = ["length", "max_tokens", "max_output_tokens"];
-
 // Runs one inference and returns { html, revision, manifest, metrics }.
 // Throws GenerationError with a fixed code on any failure.
 export async function generateSections(provider, model, messages, revisionId) {
@@ -149,23 +150,12 @@ export async function generateSections(provider, model, messages, revisionId) {
     throw classifyProviderError(error, usageMetrics(null, Date.now() - start));
   }
   const metrics = usageMetrics(result, Date.now() - start);
-  const choice = result?.choices?.[0];
-  const finish = choice?.finish_reason ?? result?.finish_reason;
-  if (FINISH_TRUNCATED.includes(finish))
-    throw new GenerationError(
-      "truncated",
-      "The model reached its output token limit. Try a shorter website prompt.",
-      502,
-      metrics,
-    );
-  if (finish === "content_filter" || choice?.message?.refusal)
-    throw new GenerationError(
-      "model_refusal",
-      "The selected model declined this request. Revise the prompt.",
-      422,
-      metrics,
-    );
-  const raw = choice?.message?.content ?? result?.response ?? result?.output_text;
+  const raw = providerReply(
+    result,
+    model,
+    metrics,
+    "The model reached its output token limit. Try a shorter website prompt.",
+  );
   const revision = revisionFromReply(raw, revisionId);
   const rendered = revision ? tryRenderRevision(revision) : { ok: false };
   if (!rendered.ok)
@@ -176,4 +166,21 @@ export async function generateSections(provider, model, messages, revisionId) {
       metrics,
     );
   return { html: rendered.html, revision, manifest: rendered.manifest, metrics };
+}
+
+// Exact repair gate for renderer output (LW119 Muse P1-1). The only change
+// repair may make is removing the renderer's own CSP meta (served pages get
+// SITE_CSP as a header, and publish repairs again). Counting adjustments was
+// not enough: embedArtwork splices a data: URI into text such as
+// "liveward-asset:landscape" without counting it. Returns
+// { html, quality } or null when the output differs in any other way.
+const RENDERER_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">`;
+export function exactRepair(html) {
+  if (typeof html !== "string" || html.split(RENDERER_CSP_META).length !== 2) return null;
+  const expected = html.replace(RENDERER_CSP_META, "");
+  const repaired = repairDocument(html);
+  if (repaired.html !== expected) return null;
+  const settled = repairDocument(repaired.html);
+  if (settled.html !== expected || settled.report.total !== 0) return null;
+  return { html: expected, quality: settled.report };
 }
