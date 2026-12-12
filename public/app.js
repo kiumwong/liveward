@@ -774,13 +774,14 @@ function sectionValues() {
 }
 function updateSectionButtons() {
   const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
-  const changed = section ? Object.keys(editor.changedFields(section, sectionValues())).length : 0;
-  $("sectionPreview").disabled = busy || !changed;
+  const state = editor.editState(section, sectionValues());
+  $("sectionPreview").disabled = busy || !state.dirty || state.blanks.length > 0;
   $("sectionApply").disabled = busy || !pendingSection;
-  $("sectionCancel").disabled = busy || (!pendingSection && !changed);
+  $("sectionCancel").disabled = busy || (!pendingSection && !state.dirty);
+  if (state.blanks.length) sectionStatus(editor.blankMessage(state.blanks));
   $("sectionAi").hidden = !sectionRefineAvailable || !section;
   $("sectionRefine").disabled =
-    busy || !section || !!changed || !$("sectionInstruction").value.trim();
+    busy || !section || state.dirty || !$("sectionInstruction").value.trim();
 }
 $("sectionInstruction").addEventListener("input", () => updateSectionButtons());
 $("sectionRefine").onclick = async () => {
@@ -817,7 +818,9 @@ $("sectionRefine").onclick = async () => {
 $("sectionPreview").onclick = async () => {
   if (busy || !sectionDraft || !selectedSection) return;
   const section = editor.sectionById(sectionDraft.revision, selectedSection);
-  const changes = editor.changedFields(section, sectionValues());
+  const state = editor.editState(section, sectionValues());
+  if (state.blanks.length) return sectionStatus(editor.blankMessage(state.blanks));
+  const changes = state.changes;
   if (!Object.keys(changes).length) return sectionStatus("Change a field before previewing.");
   setBusy(true);
   sectionStatus("Previewing…");
