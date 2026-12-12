@@ -523,6 +523,7 @@ test("without the token, Create opens Pilot access and generates nothing", async
   assert.match(s.get("status").textContent, /Enter the founder pilot token to generate/);
   assert.equal(s.get("profilePanel").hidden, false, "Pilot access panel opened");
   assert.equal(s.get("token").focused, true);
+  assert.deepEqual(s.requests, [], "no POST was sent without a token");
   assert.equal(s.get("draftState").textContent, "Sample preview — no draft yet");
 });
 

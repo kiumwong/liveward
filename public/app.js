@@ -1884,7 +1884,7 @@ function updateCreationReady() {
 function updateAuthState() {
   $("signinState").textContent = pilotTokenPresent()
     ? "Founder pilot token entered — generation and refinement are enabled. This is not account sign-in."
-    : "Founder pilot token not entered — generation and refinement are disabled.";
+    : "Founder pilot token not entered — enter it to generate or refine.";
   updateCreationReady();
 }
 // --- Images, import, export, sample ------------------------------------------
