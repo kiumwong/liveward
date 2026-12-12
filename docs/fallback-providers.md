@@ -42,7 +42,7 @@ Founder decision Dec 8, 2026 (RFC-002 #80). Terms and limits below were read fro
 4. Clear the release gates below, in order. Each needs its own founder OK:
    1. **Privacy notice.** Publish the privacy notice (#64) naming Google as a processor of descriptions and inspiration notes for new generations, and stating that Google's free tier may use them to train its models and that people at Google may read them. Liveward is not directed at people under 18, which Google's terms require.
    2. **Guest and per-person caps.** The fallback path must debit the guest pool (5 a day) and the per-person cap exactly as the Cloudflare path does. Until that is built and tested, a fallback is only safe with sign-in required for generation.
-   3. **Live smoke test.** A founder-approved synthetic request (no customer data) confirms the real usage shape, including thinking tokens, passes `validProviderResponse`, and that the ledger and hold behave as documented.
+   3. **Live smoke test.** A founder-approved synthetic request (no customer data) confirms the real usage shape, including thinking tokens, passes `validProviderResponse`, and that the ledger and hold behave as documented. This is a temporary, founder-only activation: switch the provider on, send the one synthetic request with the founder pilot token, then switch it straight back off (kill switch on) before any customer can reach it. Leaving it on is a separate founder approval.
 5. Set `FALLBACK_PROVIDERS` to `gemini@<activation date>` (Gemini alone) and `FALLBACK_KILL_SWITCH` to `off`, with founder release approval.
 6. To disable, set `FALLBACK_KILL_SWITCH` to anything else, or remove the secret.
 
