@@ -1542,22 +1542,18 @@ test.skip(
   },
 );
 
-test.skip(
-  "v0.5.2 slice: session-only honesty, publish disabled, no false sign-in",
-  { skip: "V0.5.2 publish boundary (#124); legacy publish flow preserved on #78 for V0.6" },
-  () => {
-    const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-    const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-    assert.match(index, /Temporary workspace — this session only/);
-    assert.match(index, /Session drafts/);
-    assert.match(index, /id="reviewButton"[^>]*disabled/);
-    assert.match(index, /Publishing isn't available yet/);
-    assert.match(index, /id="curatedStatus"/);
-    assert.doesNotMatch(index + app, /My projects|invite required|signedIn\(\)|Signed in with/);
-    assert.match(app, /stripCuratedPhotos\(html\)\.html/);
-    assert.match(app, /Illustrative stock photos:/);
-  },
-);
+test("v0.5.2 slice: session-only honesty, publish disabled, no false sign-in", () => {
+  const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(index, /Temporary workspace — this session only/);
+  assert.match(index, /Session drafts/);
+  assert.match(index, /id="reviewButton"[^>]*disabled/);
+  assert.match(index, /Publishing isn't available yet/);
+  assert.match(index, /id="curatedStatus"/);
+  assert.doesNotMatch(index + app, /My projects|invite required|signedIn\(\)|Signed in with/);
+  assert.match(app, /stripCuratedPhotos\(html\)\.html/);
+  assert.match(app, /Illustrative stock photos:/);
+});
 
 test("v0.5.2 publish boundary holds across every state transition", async () => {
   const s = studio();

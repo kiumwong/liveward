@@ -27,6 +27,7 @@ for (const name of [
 // Publish mock: each publish mints a NEW public URL (like the real worker),
 // so a second publish is a second release, not an update of the first.
 let publishCount = 0;
+let unpublishCount = 0;
 let refineCount = 0;
 const server = http.createServer(async (req, res) => {
   try {
@@ -88,6 +89,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/unpublish" && req.method === "POST") {
+      unpublishCount += 1;
       // Documented removal acknowledgment: 200 plus {removed: true}.
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ removed: true }));
@@ -283,6 +285,7 @@ async function creationChecks(width) {
   assert.equal(await evaluate("document.querySelector('#reviewStage').hidden"), true);
   assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), true);
   assert.equal(publishCount, 0);
+  assert.equal(unpublishCount, 0);
   // Preview toggle: aria-pressed and a visible viewport label.
   await evaluate("document.querySelector('#mobile').click()");
   assert.equal(
@@ -330,6 +333,7 @@ async function projectChecks(width) {
   await evaluate("document.querySelector('#reviewButton').click()");
   assert.equal(await evaluate("document.querySelector('#reviewStage').hidden"), true);
   assert.equal(publishCount, 0);
+  assert.equal(unpublishCount, 0);
   assert.match(await draftState(), /Draft revision 3 \(this session\)/);
 
   // 2. Monotonic revision IDs: undo to rev 2, new edit mints rev 4.
@@ -354,6 +358,7 @@ async function projectChecks(width) {
     "New edit after undo did not mint revision 4",
   );
   assert.equal(publishCount, 0);
+  assert.equal(unpublishCount, 0);
   await evaluate("document.querySelector('#showPreview').click()");
 
   // 3. A typed-only brief survives a project switch and reopen.
@@ -444,6 +449,7 @@ async function projectChecks(width) {
   await evaluate("document.querySelector('#publishConfirm').click()");
   assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), true);
   assert.equal(publishCount, 0);
+  assert.equal(unpublishCount, 0);
 
   // 7. Deleting the current project needs confirmation, never resurrects it,
   // and never unpublishes: the releases stay listed for the other project.
@@ -472,6 +478,9 @@ async function projectChecks(width) {
     "A typed-only brief for a bike shop.",
   );
   assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
+  // No publish or unpublish request reached the server at any point.
+  assert.equal(publishCount, 0, "publish POSTs");
+  assert.equal(unpublishCount, 0, "unpublish POSTs");
   console.log(
     "PASS: Publish boundary, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at " +
       width,
