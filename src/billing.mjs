@@ -1,0 +1,317 @@
+// Stripe in test mode (#117 item 15, default off). Checkout for the Creator
+// and Pro plans, and a signature-verified, idempotent webhook that keeps
+// account_entitlements (#125, migration 0008) in step with the
+// subscription. Test mode only: a live secret key, a live event, or any
+// mode other than "test" disables everything here. Live charges are a
+// separate founder decision.
+//
+// Secrets (founder-added, never in the repo): STRIPE_SECRET_KEY (sk_test_),
+// STRIPE_WEBHOOK_SECRET (whsec_). Variables: STRIPE_MODE=test,
+// STRIPE_PRICE_CREATOR and STRIPE_PRICE_PRO (price_ ids from the test
+// dashboard). Nothing here logs keys, signatures, emails or card data.
+import { digestToken, readSessionCookie } from "./auth/session.mjs";
+import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
+import { allowSessionMutation } from "./auth/request-security.mjs";
+
+const API = "https://api.stripe.com/v1/checkout/sessions";
+const TIMEOUT_MS = 10000;
+const MAX_RESPONSE = 64 * 1024;
+export const MAX_WEBHOOK_BODY = 64 * 1024;
+export const SIGNATURE_TOLERANCE_S = 300;
+const PRICE = /^price_[A-Za-z0-9]{8,64}$/;
+const PLAN_PRICE = { creator: "STRIPE_PRICE_CREATOR", pro: "STRIPE_PRICE_PRO" };
+
+export function billingEnabled(env) {
+  return (
+    env?.STRIPE_MODE === "test" &&
+    typeof env.STRIPE_SECRET_KEY === "string" &&
+    env.STRIPE_SECRET_KEY.startsWith("sk_test_") &&
+    typeof env.STRIPE_WEBHOOK_SECRET === "string" &&
+    env.STRIPE_WEBHOOK_SECRET.startsWith("whsec_")
+  );
+}
+
+// The signed-in account behind a request, or null. Same checks as the
+// session reader: an active account, an unrevoked and unexpired session.
+export async function accountFromRequest(req, db, now) {
+  try {
+    const token = readSessionCookie(req.headers.get("cookie"));
+    if (!token) return null;
+    const record = await createD1GoogleAccountStore(db).lookupActive(await digestToken(token));
+    if (!record || record.revoked !== false || record.principalKind !== "account") return null;
+    if (!Number.isSafeInteger(record.expiresAt) || record.expiresAt <= now) return null;
+    return typeof record.principalId === "string" ? record.principalId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBounded(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_RESPONSE) {
+      await reader.cancel();
+      throw Error("oversized");
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(
+    chunks.reduce((all, c) => {
+      const next = new Uint8Array(all.length + c.length);
+      next.set(all);
+      next.set(c, all.length);
+      return next;
+    }, new Uint8Array()),
+  );
+}
+
+// Creates a Checkout Session for one plan. Returns { ok, url } or
+// { ok: false, code }. The account id travels as client_reference_id and in
+// the subscription's metadata, so the webhook can attach the plan.
+export async function createCheckout({ env, accountId, plan, origin, fetchImpl = fetch }) {
+  if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
+  if (!Object.hasOwn(PLAN_PRICE, plan)) return { ok: false, code: "invalid_plan" };
+  const price = env[PLAN_PRICE[plan]];
+  if (typeof price !== "string" || !PRICE.test(price)) return { ok: false, code: "billing_off" };
+  if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
+  const form = new URLSearchParams({
+    mode: "subscription",
+    "line_items[0][price]": price,
+    "line_items[0][quantity]": "1",
+    client_reference_id: accountId,
+    "subscription_data[metadata][account_id]": accountId,
+    "subscription_data[metadata][plan]": plan,
+    success_url: origin + "/?billing=success",
+    cancel_url: origin + "/?billing=cancel",
+  });
+  try {
+    const res = await fetchImpl(API, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + env.STRIPE_SECRET_KEY,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const text = await readBounded(res);
+    if (!res.ok) return { ok: false, code: "provider_error" };
+    const data = JSON.parse(text);
+    if (data?.livemode !== false) return { ok: false, code: "not_test_mode" };
+    if (typeof data.url !== "string" || !data.url.startsWith("https://checkout.stripe.com/"))
+      return { ok: false, code: "provider_error" };
+    return { ok: true, url: data.url };
+  } catch {
+    return { ok: false, code: "provider_error" };
+  }
+}
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function equalHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Verifies a Stripe-Signature header ("t=...,v1=...") over the raw body:
+// HMAC-SHA256 of "t.body" with the endpoint secret, any v1 may match, and t
+// must be within the tolerance of now.
+export async function verifySignature(payload, header, secret, nowMs) {
+  if (typeof payload !== "string" || typeof header !== "string" || typeof secret !== "string")
+    return false;
+  let t = null;
+  const signatures = [];
+  for (const part of header.split(",")) {
+    const [k, v] = part.split("=", 2);
+    if (k === "t" && /^\d{1,12}$/.test(v ?? "")) t = Number(v);
+    if (k === "v1" && /^[0-9a-f]{64}$/.test(v ?? "")) signatures.push(v);
+  }
+  if (t === null || !signatures.length) return false;
+  if (Math.abs(nowMs / 1000 - t) > SIGNATURE_TOLERANCE_S) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const expected = hex(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + payload)),
+  );
+  return signatures.some((s) => equalHex(s, expected));
+}
+
+const SUBSCRIPTION_EVENTS = new Set([
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+]);
+const STATUS = {
+  active: "active",
+  trialing: "trialing",
+  past_due: "past_due",
+  unpaid: "past_due",
+  canceled: "canceled",
+  incomplete_expired: "canceled",
+};
+
+// Maps a subscription event to an entitlement row, or null to ignore it.
+export function entitlementFromEvent(event) {
+  if (!event || event.livemode !== false || !SUBSCRIPTION_EVENTS.has(event.type)) return null;
+  const sub = event.data?.object;
+  if (!sub || sub.object !== "subscription") return null;
+  const accountId = sub.metadata?.account_id;
+  const plan = sub.metadata?.plan;
+  if (typeof accountId !== "string" || !accountId || !Object.hasOwn(PLAN_PRICE, plan)) return null;
+  const status = event.type === "customer.subscription.deleted" ? "canceled" : STATUS[sub.status];
+  if (!status) return null;
+  // Newer API versions report the period on the subscription item.
+  const end = sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end;
+  if (!Number.isSafeInteger(end) || end <= 0) return null;
+  if (!Number.isSafeInteger(event.created) || event.created <= 0) return null;
+  return {
+    accountId,
+    plan,
+    status,
+    periodEnd: end * 1000,
+    customer: typeof sub.customer === "string" ? sub.customer : null,
+    subscription: typeof sub.id === "string" ? sub.id : null,
+    eventAt: event.created * 1000,
+  };
+}
+
+// Applies one verified event. Idempotent: the event id is recorded in the
+// same batch as the entitlement write, and an older event never overwrites
+// a newer one (Stripe can deliver out of order). Returns a fixed code.
+export async function applyEvent(db, event, nowMs) {
+  if (typeof event?.id !== "string" || !/^evt_[A-Za-z0-9]{8,64}$/.test(event.id))
+    return "invalid_event";
+  if (event.livemode !== false) return "not_test_mode";
+  const seen = await db
+    .prepare("SELECT 1 AS seen FROM billing_events WHERE event_id = ?1")
+    .bind(event.id)
+    .all();
+  if (seen?.results?.length) return "duplicate";
+  const row = entitlementFromEvent(event);
+  const record = db
+    .prepare(
+      "INSERT OR IGNORE INTO billing_events (event_id, type, received_at) VALUES (?1, ?2, ?3)",
+    )
+    .bind(event.id, String(event.type).slice(0, 64), nowMs);
+  if (!row) {
+    await db.batch([record]);
+    return "ignored";
+  }
+  const upsert = db
+    .prepare(
+      `INSERT INTO account_entitlements
+        (account_id, plan, status, source, current_period_end, stripe_customer, stripe_subscription, updated_at)
+       SELECT ?1, ?2, ?3, 'stripe_test', ?4, ?5, ?6, ?7
+       WHERE EXISTS (SELECT 1 FROM auth_accounts WHERE id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM billing_events WHERE event_id = ?8)
+       ON CONFLICT (account_id) DO UPDATE SET
+         plan = excluded.plan, status = excluded.status, source = excluded.source,
+         current_period_end = excluded.current_period_end,
+         stripe_customer = excluded.stripe_customer,
+         stripe_subscription = excluded.stripe_subscription,
+         updated_at = excluded.updated_at
+       WHERE excluded.updated_at >= account_entitlements.updated_at`,
+    )
+    .bind(
+      row.accountId,
+      row.plan,
+      row.status,
+      row.periodEnd,
+      row.customer,
+      row.subscription,
+      row.eventAt,
+      event.id,
+    );
+  // Upsert first (it checks the event isn't recorded yet), then record it.
+  await db.batch([upsert, record]);
+  return "applied";
+}
+
+// Worker routes. Both sit outside the founder pilot token: checkout needs a
+// signed-in account and a same-origin request; the webhook needs a valid
+// Stripe signature. Fixed error codes only.
+const reply = (status, body) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+
+export const isBillingPath = (path) =>
+  path === "/api/billing/checkout" || path === "/api/stripe/webhook";
+
+export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const path = new URL(req.url).pathname;
+  if (!billingEnabled(env) || !env.DB) return reply(404, { error: "not_found" });
+  if (req.method !== "POST") return reply(405, { error: "method" });
+  if (path === "/api/billing/checkout") {
+    if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
+    const accountId = await accountFromRequest(req, env.DB, now);
+    if (!accountId) return reply(401, { error: "sign_in_required" });
+    let body;
+    try {
+      const text = await req.text();
+      if (text.length > 1024) throw Error("big");
+      body = JSON.parse(text);
+    } catch {
+      return reply(400, { error: "invalid_request" });
+    }
+    const out = await createCheckout({
+      env,
+      accountId,
+      plan: body?.plan,
+      origin: env.STUDIO_ORIGIN,
+      fetchImpl,
+    });
+    if (!out.ok)
+      return reply(out.code === "invalid_plan" ? 400 : out.code === "billing_off" ? 404 : 502, {
+        error: out.code,
+      });
+    return reply(200, { url: out.url });
+  }
+  // Webhook: raw body, bounded, verified before parsing.
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY)
+    return reply(413, { error: "too_large" });
+  let payload;
+  try {
+    payload = await req.text();
+  } catch {
+    return reply(400, { error: "invalid_request" });
+  }
+  if (payload.length > MAX_WEBHOOK_BODY) return reply(413, { error: "too_large" });
+  const ok = await verifySignature(
+    payload,
+    req.headers.get("stripe-signature"),
+    env.STRIPE_WEBHOOK_SECRET,
+    now,
+  );
+  if (!ok) return reply(400, { error: "invalid_signature" });
+  let event;
+  try {
+    event = JSON.parse(payload);
+  } catch {
+    return reply(400, { error: "invalid_request" });
+  }
+  try {
+    const result = await applyEvent(env.DB, event, now);
+    if (result === "invalid_event" || result === "not_test_mode")
+      return reply(400, { error: result });
+    return reply(200, { received: true, result });
+  } catch {
+    // Stripe retries a non-2xx delivery, so a store failure isn't lost.
+    console.warn("Liveward billing webhook", "store_error");
+    return reply(500, { error: "store_error" });
+  }
+}
