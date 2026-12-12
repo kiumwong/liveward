@@ -1164,7 +1164,12 @@ async function createWebsite() {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
-  if (!pilotTokenPresent()) return status("Enter the founder pilot token to generate.");
+  if (!pilotTokenPresent()) {
+    openPilotAccess();
+    return status(
+      "Enter the founder pilot token to generate. The Pilot access panel is open (person icon, top right).",
+    );
+  }
   saveBrief();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
@@ -1857,12 +1862,14 @@ async function addInspiration() {
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
   const auth = pilotTokenPresent();
-  $("generate").disabled = busy || !hasSummary || !auth;
+  // Without the token, Create stays clickable and opens the Pilot access
+  // panel, so the gate is discoverable (V0.5.2 hid the token field).
+  $("generate").disabled = busy || !hasSummary;
   $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
     : !auth
-      ? "Enter the founder pilot token to generate or refine."
+      ? "Enter the founder pilot token (person icon, top right) to generate or refine."
       : !references.length
         ? "Ready to generate. Add inspiration to influence the design and outcome."
         : "Ready to generate with your selected website inspiration.";
@@ -2159,6 +2166,11 @@ $("projectsButton").onclick = () => {
   showStage("projects");
 };
 $("newProjectButton").onclick = () => newProject();
+function openPilotAccess() {
+  $("profilePanel").hidden = false;
+  $("profileButton").setAttribute("aria-expanded", "true");
+  $("token").focus();
+}
 $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
