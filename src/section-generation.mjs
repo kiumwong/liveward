@@ -31,7 +31,7 @@ export const SECTION_JSON_INSTRUCTION = [
   "id is lowercase letters, digits or hyphens, starts with a letter, unique.",
   "Fields: header has title, ctaLabel, ctaTarget; hero has title, body, ctaLabel, ctaTarget;",
   "every other kind has title and body. title at most 160 characters, body at most 2000.",
-  "ctaTarget must be the id of another section. Plain text only: no HTML and no angle brackets.",
+  "Every section needs visible text; a header needs its title. ctaLabel and ctaTarget always come together, and ctaTarget must be the id of another section. Plain text only: no HTML and no angle brackets.",
 ].join(" ");
 
 // Accepts the bare object, or one wrapped in a single ```json fence.
@@ -46,6 +46,27 @@ function extractJson(text) {
   } catch {
     return null;
   }
+}
+
+// Rules the #107 contract does not enforce yet (#69, LW110 Muse P1-3), so a
+// charged generation can't come back as a blank or broken page: every
+// section has visible text (a header needs its title), a button has both a
+// label and a target, and a button never targets its own section. Returns
+// fixed codes with section ids, never field values. The editor applies the
+// same rules to every candidate.
+export function revisionProblems(revision) {
+  const problems = [];
+  for (const s of revision?.sections ?? []) {
+    const f = s?.fields ?? {};
+    const text = s?.kind === "header" ? f.title : (f.title ?? f.body);
+    if (typeof text !== "string" || !text.trim())
+      problems.push({ code: "empty_section", id: s?.id });
+    if ((f.ctaLabel === undefined) !== (f.ctaTarget === undefined))
+      problems.push({ code: "partial_cta", id: s?.id });
+    else if (f.ctaTarget !== undefined && f.ctaTarget === s?.id)
+      problems.push({ code: "self_cta", id: s?.id });
+  }
+  return problems;
 }
 
 // Returns a revision accepted by validateManifest, or null.
@@ -78,7 +99,7 @@ export function revisionFromReply(text, revisionId) {
   } catch {
     return null;
   }
-  return revision;
+  return revisionProblems(revision).length ? null : revision;
 }
 
 // ---------------------------------------------------------------------------

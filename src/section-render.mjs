@@ -101,6 +101,7 @@ h2{font-size:clamp(1.5rem,4vw,2.25rem);color:var(--lw-primary)}
 p{margin:0 0 16px;white-space:pre-line;max-width:70ch}
 .lw-cta{display:inline-block;padding:12px 22px;border-radius:6px;background:var(--lw-accent);color:var(--lw-on-accent);text-decoration:none;font-weight:600}
 .lw-cta:focus-visible{outline:3px solid var(--lw-primary);outline-offset:3px}
+.lw-hero .lw-cta:focus-visible{outline-color:var(--lw-on-primary)}
 .lw-header{padding:16px 0;border-bottom:1px solid color-mix(in srgb,var(--lw-text) 12%,transparent)}
 .lw-header .lw-wrap{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
 .lw-header .lw-brand{font-weight:700;font-size:1.25rem;margin:0}

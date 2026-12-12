@@ -142,9 +142,55 @@ try {
     const low = rows.filter((r) => r.ratio < 4.5);
     assert.deepEqual(low, [], path + ": text below 4.5:1");
     assert.equal(await evaluate("document.querySelectorAll('h1').length"), 1, path);
+    // Keyboard focus ring on every CTA reaches 3:1 against the section
+    // it sits on (LW110 Muse P1-4: the hero ring was 1:1).
+    // Real keyboard Tab, so :focus-visible applies as it does for a visitor.
+    const ringOf = `(() => {
+      const rgb = (c) => (c.match(/[\\d.]+/g) || []).map(Number);
+      const lum = ([r, g, b]) => {
+        const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const ratio = (a, b) => { const x = [lum(a), lum(b)].sort((p, q) => q - p); return (x[0] + 0.05) / (x[1] + 0.05); };
+      const bg = (el) => {
+        for (let n = el; n; n = n.parentElement) {
+          const c = rgb(getComputedStyle(n).backgroundColor);
+          if (c.length === 3 || (c.length === 4 && c[3] > 0)) return c.slice(0, 3);
+        }
+        return [255, 255, 255];
+      };
+      const el = document.activeElement;
+      const s = getComputedStyle(el);
+      return {
+          cta: el.classList.contains("lw-cta"),
+          section: el.closest("[data-section-id]")?.dataset.sectionId,
+          visible: el.matches(":focus-visible") && s.outlineStyle !== "none",
+          ratio: Math.round(ratio(rgb(s.outlineColor).slice(0, 3), bg(el.parentElement)) * 100) / 100,
+      };
+    })()`;
+    const tab = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 };
+    const rings = [];
+    const count = await evaluate('document.querySelectorAll(".lw-cta").length');
+    for (let i = 0; i < count; i++) {
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...tab });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...tab });
+      rings.push(await evaluate(ringOf));
+    }
+    assert.ok(
+      rings.every((r) => r.cta),
+      path + ": Tab reaches each CTA " + JSON.stringify(rings),
+    );
+    assert.ok(
+      rings.some((r) => r.section?.startsWith("hero")),
+      path + ": a hero CTA is checked",
+    );
+    for (const ring of rings) {
+      assert.ok(ring.visible, path + " focus ring shown " + JSON.stringify(ring));
+      assert.ok(ring.ratio >= 3, path + " focus ring below 3:1 " + JSON.stringify(ring));
+    }
   }
   console.log(
-    "PASS: section renderer contrast in Chromium — every heading, paragraph and link at least 4.5:1 on its computed background (default and custom themes, second hero, tinted sections); exactly one h1",
+    "PASS: section renderer contrast in Chromium — every heading, paragraph and link at least 4.5:1 on its computed background (default and custom themes, second hero, tinted sections); CTA focus rings at least 3:1; exactly one h1",
   );
 } finally {
   ws?.close();
