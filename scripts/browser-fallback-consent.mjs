@@ -210,9 +210,11 @@ try {
     assert.equal(s.described, "fallbackNotice");
     assert.match(s.notice, /Google Gemini|Google receives/);
     assert.match(s.notice.replace(/\s+/g, " "), /people at Google may read/);
-    assert.match(s.notice.replace(/\s+/g, " "), /EU, EEA, Switzerland or UK/);
+    assert.match(s.notice.replace(/\s+/g, " "), /EEA \(which includes the EU\), Switzerland or UK/);
     const notice = s.notice.replace(/\s+/g, " ");
-    assert.match(notice, /current draft when refining/);
+    assert.doesNotMatch(notice, /current draft/);
+    assert.match(notice, /refining a draft never uses Gemini/);
+    assert.match(notice, /may use what you send to train/);
     assert.match(
       notice,
       /daily compute is used up and the shared daily limit of 25 still has room/,
@@ -271,6 +273,20 @@ try {
     );
     assert.match((await state()).status, /artwork inserted/i);
     assert.equal((await state()).checked, false, "inserting artwork clears consent");
+    // Ticked, then refine: refinement never sends the opt-in (LW115 Muse P1-3).
+    await tick();
+    const ticked = requests.length;
+    await evaluate('document.querySelector("#refine").click()');
+    await waitFor(() => requests.length > ticked, "No ticked refine request was sent");
+    await waitFor(
+      () => evaluate('!document.querySelector("#refine").disabled'),
+      "Studio stayed busy after ticked refine",
+    );
+    assert.equal(
+      "allowExternalFallback" in requests.at(-1),
+      false,
+      "a ticked refine sends no opt-in",
+    );
     const before = requests.length;
     await evaluate('document.querySelector("#refine").click()');
     await waitFor(() => requests.length > before, "No refine request was sent");

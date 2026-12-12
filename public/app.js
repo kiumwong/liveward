@@ -249,7 +249,9 @@ async function generate(refine) {
   if (!prompt) return status("Describe your idea or the changes you want.");
   // Consent covers this one submission only: read it, then clear it at once,
   // so a later generate or refine never reuses it (LW100-CONSENT-01).
-  const allowExternalFallback = fallbackOffered() && $("allowFallback").checked;
+  // Refinement never goes to an external fallback (LW115 Muse P1-3): the
+  // server ignores the flag there, and the client never sends it either.
+  const allowExternalFallback = !refine && fallbackOffered() && $("allowFallback").checked;
   resetFallbackConsent();
   setBusy(true);
   showMetrics(null);

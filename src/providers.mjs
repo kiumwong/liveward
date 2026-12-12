@@ -170,6 +170,14 @@ export function tokenBound(provider, messages) {
 export const outputCap = (provider) => provider.model.max + (provider.thinkingAllowance ?? 0);
 
 export const TERMS_MAX_AGE_DAYS = 90;
+// The provider the Studio consent text describes (public/index.html). The
+// Worker offers and dispatches a fallback only when the enabled provider is
+// this one, so the consent always names who receives the request.
+export const CONSENT_PROVIDER = "gemini";
+export function consentedFallback(env, now, country) {
+  const [only] = enabledFallbacks(env, now, country);
+  return only?.key === CONSENT_PROVIDER ? only : null;
+}
 const DAY_MS = 86400000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dateMs = (d) => (DATE.test(d) ? Date.parse(d + "T00:00:00Z") : NaN);
@@ -241,6 +249,9 @@ export function enabledFallbacks(env, now = Date.now(), country, { refine = fals
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  // One provider at a time (LW115 Muse P1-1): the Studio consent text names a
+  // single provider, so listing more than one enables none.
+  if (listed.length > 1) return [];
   const out = [];
   for (const entry of listed) {
     const [key, activated, extra] = entry.split("@");

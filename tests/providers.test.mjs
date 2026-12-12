@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
 import {
   FALLBACK_PROVIDERS,
+  consentedFallback,
   enabledFallbacks,
   reserveFallback,
   reserveFirstFallback,
@@ -72,6 +73,29 @@ const ELIGIBLE = {
   FALLBACK_ELIGIBILITY: JSON.stringify({ cerebras: ATTESTED }),
 };
 const BOUND = { input: 2000, total: 2000 + 8192 };
+const gemini = FALLBACK_PROVIDERS.gemini;
+const GEMINI_ATTESTED = {
+  verifiedOn: "2026-12-10",
+  plan: "free",
+  billing: "none",
+  dedicatedAccount: true,
+  trainsOnData: true,
+  humanReview: true,
+  regionBlock: null,
+  model: "gemini-3.5-flash-lite",
+  requestsPerMinute: 5,
+  tokensPerMinute: 60000,
+  requestsPerDay: 200,
+};
+const GNOW = Date.parse("2026-12-10T12:00:30Z");
+const GDAY = "2026-12-10";
+const GEMINI_ENV = {
+  FALLBACK_PROVIDERS: "gemini@2026-12-10",
+  GEMINI_API_KEY: "g".repeat(39),
+  FALLBACK_KILL_SWITCH: "off",
+  FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: GEMINI_ATTESTED }),
+};
+
 const ok200 = (
   content = html,
   finish = "stop",
@@ -99,9 +123,10 @@ test("only founder-activated providers with a key, fresh terms and acceptable te
     "cerebras@2026-12-08@x",
   ])
     assert.deepEqual(enabledFallbacks({ ...env, FALLBACK_PROVIDERS: bad }, NOW), [], bad);
+  // One provider at a time: listing two enables none, whatever their state.
   assert.deepEqual(
     enabledFallbacks({ ...env, FALLBACK_PROVIDERS: "gemini@2026-12-08, " + ACTIVE }, NOW),
-    [cerebras],
+    [],
   );
   assert.deepEqual(enabledFallbacks(env, NOW), [cerebras]);
   // Terms older than the freshness window disable the provider until rechecked.
@@ -311,15 +336,18 @@ test("provider responses are size-bounded and schema-checked", async () => {
   assert.equal(clean.choices[0].message.other, undefined);
 });
 
-function studioCall(body, env) {
-  return worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(body),
-    }),
-    { PILOT_TOKEN: secret, ...env },
-  );
+// A Studio request from an eligible country (request.cf.country).
+function studioRequest(body, country = "US") {
+  const req = new Request("https://liveward.example/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+    body: JSON.stringify(body),
+  });
+  Object.defineProperty(req, "cf", { value: { country } });
+  return req;
+}
+function studioCall(body, env, country) {
+  return worker.fetch(studioRequest(body, country), { PILOT_TOKEN: secret, ...env });
 }
 
 // Default: Cloudflare neurons exhausted with app attempts left, the only
@@ -327,10 +355,10 @@ function studioCall(body, env) {
 function setup(t, { attempts = 10, neurons = DAILY_NEURON_LIMIT } = {}) {
   const { sqlite, db } = sqliteDb();
   t.after(() => sqlite.close());
-  t.mock.method(Date, "now", () => NOW);
+  t.mock.method(Date, "now", () => GNOW);
   sqlite
     .prepare("INSERT INTO generation_quota VALUES (?, ?), (?, ?)")
-    .run(DAY, attempts, "!neurons:" + DAY, neurons);
+    .run(GDAY, attempts, "!neurons:" + GDAY, neurons);
   const realFetch = globalThis.fetch;
   const seen = [];
   let reply = () => ok200();
@@ -344,7 +372,8 @@ function setup(t, { attempts = 10, neurons = DAILY_NEURON_LIMIT } = {}) {
       throw Error("Cloudflare must not be called once its ceiling is reached");
     },
   };
-  const env = { DB: db, AI, ...ELIGIBLE };
+  // The Studio consent text names Gemini, so the Worker only falls back to it.
+  const env = { DB: db, AI, ...GEMINI_ENV };
   return { sqlite, env, seen, setReply: (f) => (reply = f) };
 }
 const optIn = { prompt: "a bakery site", allowExternalFallback: true };
@@ -354,11 +383,11 @@ test("auto generation falls back only with consent after verified exhaustion", a
   const r = await studioCall(optIn, env);
   const data = await r.json();
   assert.equal(r.status, 200);
-  assert.equal(data.provider, "cerebras");
-  assert.equal(data.model, "gpt-oss-120b");
+  assert.equal(data.provider, "gemini");
+  assert.equal(data.model, "gemini-3.5-flash-lite");
   assert.match(data.html, /Fallback/);
   assert.equal(data.metrics.totalTokens, 1300);
-  assert.deepEqual(seen, ["https://api.cerebras.ai/v1/chat/completions"]);
+  assert.deepEqual(seen, [gemini.endpoint]);
 
   // No explicit consent: no external transfer.
   for (const allow of [undefined, false, "true", 1]) {
@@ -378,7 +407,7 @@ test("auto generation falls back only with consent after verified exhaustion", a
 test("an ambiguous Cloudflare refusal never moves work to a fallback", async (t) => {
   // Legacy row: attempts recorded but no neuron history, so reserveGeneration refuses.
   const { sqlite, env, seen } = setup(t, { attempts: 3, neurons: 0 });
-  sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run("!neurons:" + DAY);
+  sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run("!neurons:" + GDAY);
   const r = await studioCall(optIn, env);
   assert.equal(r.status, 429);
   assert.deepEqual(seen, []);
@@ -391,7 +420,7 @@ test("fallback output gets the same validation and a truncation is not retried",
   const data = await r.json();
   assert.equal(r.status, 502);
   assert.equal(data.code, "truncated");
-  assert.equal(data.provider, "cerebras");
+  assert.equal(data.provider, "gemini");
   assert.equal(seen.length, 1);
 });
 
@@ -547,21 +576,14 @@ test("eligibility is rechecked at dispatch; the reservation stays charged", asyn
       };
     },
   };
-  const r = await worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(optIn),
-    }),
-    live,
-  );
+  const r = await worker.fetch(studioRequest(optIn), live);
   assert.equal(r.status, 503);
   assert.equal((await r.json()).code, "fallback_unavailable");
   assert.deepEqual(seen, []);
   assert.equal(
     sqlite
       .prepare("SELECT count FROM generation_quota WHERE day = ?")
-      .get("!fallback:cerebras:requests:" + DAY).count,
+      .get("!fallback:gemini:requests:" + GDAY).count,
     1,
   );
 });
@@ -735,7 +757,7 @@ test("a reserved request does not dispatch across a hold set after reservation",
             ...bound,
             all: async () => {
               const out = await bound.all();
-              await holdProvider(env.DB, cerebras);
+              await holdProvider(env.DB, gemini);
               return out;
             },
           };
@@ -743,20 +765,13 @@ test("a reserved request does not dispatch across a hold set after reservation",
       };
     },
   };
-  const r = await worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(optIn),
-    }),
-    live,
-  );
+  const r = await worker.fetch(studioRequest(optIn), live);
   assert.equal(r.status, 503);
   assert.deepEqual(seen, []);
   assert.equal(
     sqlite
       .prepare("SELECT count FROM generation_quota WHERE day = ?")
-      .get("!fallback:cerebras:requests:" + DAY).count,
+      .get("!fallback:gemini:requests:" + GDAY).count,
     1,
   );
 });
@@ -767,13 +782,13 @@ test("a fallback never extends the shared app attempt cap", async (t) => {
     sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
   const first = await studioCall(optIn, env);
   assert.equal(first.status, 200);
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
-  assert.equal(read("!neurons:" + DAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
+  assert.equal(read(GDAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
+  assert.equal(read("!neurons:" + GDAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
   const second = await studioCall(optIn, env);
   assert.equal(second.status, 429);
   assert.equal(seen.length, 1, "no second provider call");
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT);
-  assert.equal(read("!fallback:cerebras:requests:" + DAY), 1);
+  assert.equal(read(GDAY), DAILY_ATTEMPT_LIMIT);
+  assert.equal(read("!fallback:gemini:requests:" + GDAY), 1);
 });
 
 test("an oversized or unparseable provider body holds the provider", async () => {
@@ -801,28 +816,6 @@ test("an oversized or unparseable provider body holds the provider", async () =>
   assert.equal(holds, 2);
 });
 
-const gemini = FALLBACK_PROVIDERS.gemini;
-const GEMINI_ATTESTED = {
-  verifiedOn: "2026-12-10",
-  plan: "free",
-  billing: "none",
-  dedicatedAccount: true,
-  trainsOnData: true,
-  humanReview: true,
-  regionBlock: null,
-  model: "gemini-3.5-flash-lite",
-  requestsPerMinute: 5,
-  tokensPerMinute: 60000,
-  requestsPerDay: 200,
-};
-const GNOW = Date.parse("2026-12-10T12:00:30Z");
-const GEMINI_ENV = {
-  FALLBACK_PROVIDERS: "gemini@2026-12-10",
-  GEMINI_API_KEY: "g".repeat(39),
-  FALLBACK_KILL_SWITCH: "off",
-  FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: GEMINI_ATTESTED }),
-};
-
 test("Gemini: disclosed training exception, attested limits and paid-only regions", () => {
   assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US"), [gemini]);
   // EEA, Switzerland, UK and unknown origin never reach the free tier.
@@ -840,15 +833,15 @@ test("Gemini: disclosed training exception, attested limits and paid-only region
     const env = { ...GEMINI_ENV, FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: record }) };
     assert.deepEqual(enabledFallbacks(env, GNOW, "US"), [], JSON.stringify(change));
   }
-  // Order follows FALLBACK_PROVIDERS; Cerebras without a key is skipped.
-  assert.deepEqual(
-    enabledFallbacks(
-      { ...GEMINI_ENV, FALLBACK_PROVIDERS: "cerebras@2026-12-10,gemini@2026-12-10" },
-      GNOW,
-      "US",
-    ),
-    [gemini],
-  );
+  // One provider at a time: listing Cerebras too enables none, even keyless.
+  const both = { ...GEMINI_ENV, FALLBACK_PROVIDERS: "cerebras@2026-12-10,gemini@2026-12-10" };
+  assert.deepEqual(enabledFallbacks(both, GNOW, "US"), []);
+  assert.equal(consentedFallback(both, GNOW, "US"), null);
+  // The Studio consent names Gemini, so only Gemini can be the consented fallback.
+  assert.equal(consentedFallback(GEMINI_ENV, GNOW, "US"), gemini);
+  assert.equal(consentedFallback(GEMINI_ENV, GNOW, "DE"), null);
+  assert.equal(consentedFallback(ELIGIBLE, NOW), null);
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW), [cerebras]);
   assert.equal(gemini.terms.trainsOnData, true);
   assert.equal(gemini.terms.humanReview, true);
   assert.equal(gemini.secret, "GEMINI_API_KEY");
