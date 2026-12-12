@@ -12,6 +12,7 @@
 import { digestToken, readSessionCookie } from "./auth/session.mjs";
 import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
 import { allowSessionMutation } from "./auth/request-security.mjs";
+import { publicPlans, readPlan } from "./entitlements.mjs";
 
 const API = "https://api.stripe.com/v1/checkout/sessions";
 const TIMEOUT_MS = 10000;
@@ -249,11 +250,27 @@ const reply = (status, body) =>
   });
 
 export const isBillingPath = (path) =>
-  path === "/api/billing/checkout" || path === "/api/stripe/webhook";
+  path === "/api/billing/plans" ||
+  path === "/api/billing/checkout" ||
+  path === "/api/stripe/webhook";
 
 export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.now() } = {}) {
   const path = new URL(req.url).pathname;
   if (!billingEnabled(env) || !env.DB) return reply(404, { error: "not_found" });
+  if (path === "/api/billing/plans") {
+    // Plans for the upgrade screen, plus the caller's current plan when
+    // signed in. Read-only; an unreadable plan store reports known:false.
+    if (req.method !== "GET") return reply(405, { error: "method" });
+    const accountId = await accountFromRequest(req, env.DB, now);
+    const current = accountId ? await readPlan(env.DB, accountId, now) : null;
+    return reply(200, {
+      mode: "test",
+      signedIn: Boolean(accountId),
+      plan: current ? current.plan : null,
+      known: current ? current.known : true,
+      plans: publicPlans(),
+    });
+  }
   if (req.method !== "POST") return reply(405, { error: "method" });
   if (path === "/api/billing/checkout") {
     if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });

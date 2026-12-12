@@ -324,3 +324,32 @@ select:focus-visible {
 #opsContent a {
   color: var(--accent);
 }
+.upgrade h2 {
+  font-size: 18px;
+  margin: 24px 0 8px;
+}
+.plan-cards {
+  display: grid;
+  gap: 12px;
+}
+.plan-card {
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.plan-card.current {
+  border-width: 2px;
+}
+.plan-card h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.plan-card ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 14px;
+}
+.plan-price {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
