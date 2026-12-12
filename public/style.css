@@ -350,3 +350,11 @@ select:focus-visible {
   margin-top: 6px;
   width: 100%;
 }
+.photo-thumb {
+  display: block;
+  width: 96px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 4px;
+  margin: 8px 0 4px;
+}

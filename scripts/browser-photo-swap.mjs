@@ -166,7 +166,13 @@ try {
       before.map((s) => s.value),
       ["dessert-cafe.hero", "dessert-cafe.product-1"],
     );
-    assert.equal(before[0].label, "Photo 1");
+    assert.equal(before[0].label, "Main photo");
+    assert.equal(before[1].label, "Product photo 1");
+    assert.match(
+      await evaluate('document.querySelector("#photoList .photo-thumb").src'),
+      /^data:image\/webp;base64,/,
+      "thumbnail of the current photo",
+    );
     assert.deepEqual(before[0].options, [
       "dessert-cafe.hero",
       "dessert-cafe.product-2",
@@ -191,6 +197,11 @@ try {
       '({status:document.querySelector("#status").textContent,code:document.querySelector("#code").value,credits:document.querySelector("#curatedStatus").textContent})',
     );
     assert.match(after.status, /Photo swapped/);
+    assert.equal(await evaluate("document.activeElement.id"), "photoSwap0", "focus restored");
+    assert.equal(
+      await evaluate('document.querySelector("#status").getAttribute("aria-live")'),
+      "polite",
+    );
     assert.match(after.code, /alt="Illustrative stock photo: cake"/);
     assert.match(after.credits, /cake/);
     assert.doesNotMatch(after.credits, /Croissant Coffee/);
@@ -210,6 +221,36 @@ try {
       await evaluate('document.querySelector("#code").value'),
       /Homemade cookies/,
     );
+    assert.equal(await evaluate("document.activeElement.id"), "photoUndo", "focus on Undo");
+    // One-step undo brings the removed photo back, then remove it again.
+    await evaluate('document.querySelector("#photoUndo").click()');
+    await waitFor(
+      () => evaluate('document.querySelectorAll("#photoList select").length === 2'),
+      "Undo did not restore the photo",
+    );
+    assert.match(await evaluate('document.querySelector("#code").value'), /Homemade cookies/);
+    assert.equal(await evaluate('document.querySelector("#photoUndo").disabled'), true);
+    await evaluate(
+      '(()=>{const s=document.querySelectorAll("#photoList select")[1];s.value="";s.dispatchEvent(new Event("change"));})()',
+    );
+    await waitFor(
+      () => evaluate('document.querySelectorAll("#photoList select").length === 1'),
+      "Second remove did not re-render",
+    );
+    // Upload needs a description and the rights confirmation first.
+    await evaluate('document.querySelector("#photoSwap0UploadButton").click()');
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /Describe your photo first/,
+    );
+    assert.equal(await evaluate("document.activeElement.id"), "photoSwap0Alt");
+    await evaluate('document.querySelector("#photoSwap0Alt").value = "Our front counter"');
+    await evaluate('document.querySelector("#photoSwap0UploadButton").click()');
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /right to use photos/,
+    );
+    await evaluate('document.querySelector("#photoRights").checked = true');
     // Replace the remaining photo with the person's own (real file input).
     const png = join(dir, "own-photo.png");
     await writeFile(
@@ -234,11 +275,24 @@ try {
     const uploaded = await evaluate(
       '({code:document.querySelector("#code").value,panel:document.querySelector("#photoSwap").hidden,credits:document.querySelector("#curatedStatus").textContent})',
     );
-    assert.match(uploaded.code, /alt="own-photo" src="data:image\/webp;base64,/);
+    assert.match(uploaded.code, /alt="Our front counter" src="data:image\/webp;base64,/);
     assert.doesNotMatch(uploaded.code, /Illustrative stock photo: cake/);
-    assert.equal(uploaded.panel, true, "no curated photos left to manage");
+    assert.equal(uploaded.panel, false, "panel stays for Undo");
     assert.equal(uploaded.credits, "");
-    console.log("PASS: curated photo swap, remove and own-photo upload in the Studio at " + width);
+    // Undo the upload: the curated photo and its credit return.
+    await evaluate('document.querySelector("#photoUndo").click()');
+    await waitFor(
+      () => evaluate('document.querySelectorAll("#photoList select").length === 1'),
+      "Undo did not restore the curated photo",
+    );
+    assert.match(
+      await evaluate('document.querySelector("#code").value'),
+      /Illustrative stock photo: cake/,
+    );
+    console.log(
+      "PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo) in the Studio at " +
+        width,
+    );
   }
 } finally {
   ws?.close();

@@ -85,22 +85,41 @@ const SWAP_MESSAGES = {
   not_allowed: "That photo isn't available for this site.",
   no_photo: "That photo is no longer on the page.",
 };
-// Curated photo swap (#117 item 12): one select per curated photo, offering
-// the other licensed photos for the same kind of business, or no photo.
+// Curated photo swap (#117 item 12): one row per curated photo, with a
+// thumbnail and its place on the page, offering the other licensed photos
+// for the same kind of business, no photo, or the person's own photo.
+const SLOT_LABELS = { hero: "Main photo" };
+const slotLabel = (slot) =>
+  SLOT_LABELS[slot] ?? (/^product-(\d)$/.test(slot) ? "Product photo " + slot.slice(8) : "Photo");
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+let photoUndo = null; // { before, after } for one-step undo (LW121 Muse P2-5)
+let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
+function applyPhotoChange(next, message, focusId) {
+  photoUndo = { before: html, after: next };
+  html = next;
+  photoFocus = focusId;
+  render();
+  status(message);
+}
 function renderPhotoSwap() {
   const photos = listCuratedPhotos(html);
-  $("photoSwap").hidden = !photos.length;
+  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
   const items = photos.map((photo) => {
     const item = document.createElement("li");
-    const label = document.createElement("label");
     const id = "photoSwap" + photo.position;
+    const thumb = document.createElement("img");
+    thumb.className = "photo-thumb";
+    thumb.alt = "";
+    thumb.src = photo.src;
+    const label = document.createElement("label");
     label.htmlFor = id;
-    label.textContent = "Photo " + (photo.position + 1);
+    label.textContent = slotLabel(photo.slot);
     const select = document.createElement("select");
     select.id = id;
     for (const [value, text] of [
-      [photo.id, photo.title],
-      ...photo.alternatives.map((a) => [a.id, a.title]),
+      [photo.id, sentence(photo.title)],
+      ...photo.alternatives.map((a) => [a.id, sentence(a.title)]),
       ["", "No photo"],
     ]) {
       const option = document.createElement("option");
@@ -117,11 +136,25 @@ function renderPhotoSwap() {
         select.value = photo.id;
         return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
       }
-      html = out.html;
-      render();
-      status(select.value ? "Photo swapped. Review before publishing." : "Photo removed.");
+      applyPhotoChange(
+        out.html,
+        select.value
+          ? "Photo swapped. Review before publishing."
+          : "Photo removed. Use Undo to bring it back.",
+        select.value ? id : "photoUndo",
+      );
     };
-    // Replace this photo with the person's own, embedded locally.
+    // Replace this photo with the person's own, embedded locally. Needs a
+    // description (alt text) and the rights confirmation (P2-4, P2-5).
+    const altId = id + "Alt";
+    const altLabel = document.createElement("label");
+    altLabel.htmlFor = altId;
+    altLabel.textContent = "Describe your photo (for screen readers)";
+    const alt = document.createElement("input");
+    alt.id = altId;
+    alt.maxLength = 120;
+    alt.placeholder = "For example: our front counter";
+    alt.disabled = busy;
     const file = document.createElement("input");
     file.type = "file";
     file.accept = "image/jpeg,image/png,image/webp";
@@ -129,42 +162,71 @@ function renderPhotoSwap() {
     file.hidden = true;
     const upload = document.createElement("button");
     upload.type = "button";
+    upload.id = id + "UploadButton";
     upload.className = "photo-upload";
     upload.textContent = "Use my own photo";
-    upload.setAttribute("aria-label", "Use my own photo for photo " + (photo.position + 1));
+    upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
     upload.disabled = busy;
-    upload.onclick = () => file.click();
+    upload.onclick = () => {
+      if (!alt.value.trim()) {
+        alt.focus();
+        return status("Describe your photo first, so screen readers can announce it.");
+      }
+      if (!$("photoRights").checked) {
+        $("photoRights").focus();
+        return status("Confirm you have the right to use photos you upload.");
+      }
+      file.click();
+    };
     file.onchange = async () => {
       const chosen = file.files[0];
       if (!chosen || busy) return;
       setBusy(true);
+      let next = null;
       try {
         const image = await compressUpload(chosen);
         const out = replaceWithUpload(html, photo.position, image.src, {
-          alt: chosen.name.replace(/\.[^.]+$/, ""),
+          alt: alt.value.trim(),
           width: image.width,
           height: image.height,
         });
         if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
-        html = out.html;
-        status(
-          "Your photo replaced photo " +
-            (photo.position + 1) +
-            ". It's embedded in the page, not uploaded anywhere. Edit its alt text in HTML if needed.",
-        );
+        next = out.html;
       } catch (e) {
         status(e.message);
+        photoFocus = upload.id;
       } finally {
         file.value = "";
         setBusy(false);
-        render();
       }
+      if (next)
+        applyPhotoChange(
+          next,
+          "Your photo replaced the " +
+            slotLabel(photo.slot).toLowerCase() +
+            ". It's embedded in the page, not uploaded anywhere. Use Undo to switch back.",
+          "photoUndo",
+        );
+      else render();
     };
-    item.append(label, select, upload, file);
+    item.append(thumb, label, select, altLabel, alt, upload, file);
     return item;
   });
   $("photoList").replaceChildren(...items);
+  if (photoFocus) {
+    const target = $(photoFocus);
+    photoFocus = "";
+    if (target && !target.disabled) target.focus();
+  }
 }
+$("photoUndo").onclick = () => {
+  if (busy || !photoUndo || photoUndo.after !== html) return;
+  html = photoUndo.before;
+  photoUndo = null;
+  photoFocus = "photoSwap0";
+  render();
+  status("Photo change undone.");
+};
 function status(message) {
   $("status").textContent = message;
 }
@@ -192,7 +254,9 @@ function setBusy(v) {
   ])
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
-  for (const control of $("photoList").querySelectorAll("select, button")) control.disabled = v;
+  for (const control of $("photoSwap").querySelectorAll("select, button, input"))
+    control.disabled = v;
+  if (!v) $("photoUndo").disabled = !(photoUndo && photoUndo.after === html);
   updateCreationReady();
 }
 function complete(v) {
@@ -537,7 +601,13 @@ async function compressUpload(file) {
     file.size > 8000000
   )
     throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-  const bitmap = await createImageBitmap(file);
+  // Honour the camera's EXIF orientation, and refuse images too large to
+  // decode safely on a phone (LW121 Muse P3).
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  if (bitmap.width * bitmap.height > 40000000) {
+    bitmap.close();
+    throw Error("That image is too large to process. Choose one under 40 megapixels.");
+  }
   const canvas = document.createElement("canvas");
   const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));

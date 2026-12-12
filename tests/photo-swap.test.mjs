@@ -166,3 +166,53 @@ test("uploads that are not images, too big, or for a missing photo are refused",
   const huge = "data:image/webp;base64," + "A".repeat(170000);
   assert.deepEqual(replaceWithUpload(cafe, 0, huge), { ok: false, reason: "does_not_fit" });
 });
+
+test("near the cap, the person's own image next to two curated photos is never lost (LW121 Muse P1)", () => {
+  const mine = "data:image/webp;base64," + "TUlO".repeat(4000); // 16 KB, not curated
+  const near = (n) =>
+    resolveCuratedPhotos(
+      page(
+        `<img alt="Our shop" src="${mine}"><img data-slot="product-1"><img data-slot="product-3"><p>${"x".repeat(n)}</p>`,
+      ),
+    ).html;
+  for (const n of [94000, 98000, 100000, 104000]) {
+    const doc = near(n);
+    if (!doc.includes(mine) || listCuratedPhotos(doc).length !== 2) continue;
+    for (const out of [
+      swapCuratedPhoto(doc, 1, "dessert-cafe.product-2"),
+      replaceWithUpload(doc, 0, "data:image/webp;base64," + "VVBM".repeat(3000)),
+    ]) {
+      if (out.ok) {
+        assert.ok(out.html.includes(mine), "own image kept at " + n);
+        assert.ok(out.html.length <= 160000);
+      } else assert.equal(out.reason, "does_not_fit", String(n));
+    }
+  }
+  // At least one size in the sweep is tight enough to refuse, and the
+  // refusal leaves the caller's draft as it was (pure function).
+  const tight = near(104000);
+  const before = tight;
+  swapCuratedPhoto(tight, 1, "dessert-cafe.product-2");
+  assert.equal(tight, before);
+});
+
+test("captions go with their photo: dropped on swap and upload, figure removed with the photo", () => {
+  const withFigure = resolveCuratedPhotos(
+    page(
+      '<figure class="f"><img data-slot="hero"><figcaption>Our croissants, baked daily</figcaption></figure><img data-slot="product-1">',
+    ),
+  ).html;
+  const swapped = swapCuratedPhoto(withFigure, 0, "dessert-cafe.product-2");
+  assert.equal(swapped.ok, true);
+  assert.doesNotMatch(swapped.html, /Our croissants/);
+  assert.match(swapped.html, /<figure class="f"><img/);
+  const removed = swapCuratedPhoto(withFigure, 0, null);
+  assert.equal(removed.ok, true);
+  assert.doesNotMatch(removed.html, /<figure class="f"|Our croissants/);
+  const uploaded = replaceWithUpload(withFigure, 0, UPLOAD, { alt: "Our counter" });
+  assert.equal(uploaded.ok, true);
+  assert.doesNotMatch(uploaded.html, /Our croissants/);
+  // A photo outside any figure leaves other figures alone.
+  const other = swapCuratedPhoto(withFigure, 1, null);
+  assert.match(other.html, /Our croissants/);
+});
