@@ -60,6 +60,28 @@ test("plans and prices match the founder decision; paid plans unlock the paid fe
   assert.ok(Object.isFrozen(PLANS.pro.features));
 });
 
+test("Pro gets more sites and more AI than Creator (Dec 12 plan table)", () => {
+  const pick = (id) => publicPlans().find((p) => p.id === id).limits;
+  const [free, creator, pro] = ["free", "creator", "pro"].map(pick);
+  assert.deepEqual([free.publishedSites, creator.publishedSites, pro.publishedSites], [1, 3, 10]);
+  assert.deepEqual([creator.generationsPerMonth, pro.generationsPerMonth], [150, 500]);
+  assert.deepEqual(
+    [free.generationsPerDay, creator.generationsPerDay, pro.generationsPerDay],
+    [5, 25, 60],
+  );
+  assert.deepEqual(
+    [free.rewritesPerMonth, creator.rewritesPerMonth, pro.rewritesPerMonth],
+    [0, 500, 1500],
+  );
+  assert.deepEqual([free.removeBadge, creator.removeBadge, pro.removeBadge], [false, true, true]);
+  assert.equal(creator.modelChoice, false);
+  assert.equal(pro.modelChoice, true);
+  assert.equal(pro.customDomain, true);
+  assert.ok(Object.isFrozen(PLANS.pro.limits));
+  pick("pro").publishedSites = 99;
+  assert.equal(PLANS.pro.limits.publishedSites, 10, "publicPlans returns copies");
+});
+
 test("a stored row grants its plan only while it is current", () => {
   const row = (status, end, plan = "creator") => ({ plan, status, current_period_end: end });
   assert.equal(planFromRow(row("active", NOW + DAY), NOW), "creator");
