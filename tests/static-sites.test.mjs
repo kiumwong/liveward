@@ -627,3 +627,72 @@ test("a stale run's removal writes are fenced once a newer run holds the lease",
     "cache untouched",
   );
 });
+
+test("an audit downgrade before a delayed backfill never yields a receipt or release claim", async () => {
+  const w = world();
+  w.put(1);
+  let ledgerDown = true;
+  let downgradeBeforeInsert = false;
+  const store = {
+    prepare(sql) {
+      const inner = w.db.prepare(sql);
+      return {
+        bind: (...params) => {
+          const b = inner.bind(...params);
+          return {
+            all: () => b.all(),
+            run: async () => {
+              if (sql.startsWith("INSERT INTO static_deploy_log")) {
+                if (ledgerDown) throw Error("ledger down");
+                // The scheduled audit marks the generation unknown after the
+                // backfill decided to run but before its write lands.
+                if (downgradeBeforeInsert)
+                  w.sqlite.prepare("UPDATE static_deploy SET state = 'unknown' WHERE id = 1").run();
+              }
+              return b.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  const out = await reconcile(args(w, cloud(), { store }));
+  assert.equal(out.audit, "unavailable");
+  ledgerDown = false;
+  downgradeBeforeInsert = true;
+  assert.equal(await reconcileLedger(store), "not_deployed");
+  assert.equal(w.sqlite.prepare("SELECT COUNT(*) AS n FROM static_deploy_log").get().n, 0);
+  assert.deepEqual(await releaseStatus(store), { released: false, state: "unknown" });
+});
+
+test("concurrent backfills write exactly one receipt", async () => {
+  const w = world();
+  w.put(1);
+  let ledgerDown = true;
+  const store = {
+    prepare(sql) {
+      const inner = w.db.prepare(sql);
+      return {
+        bind: (...params) => {
+          const b = inner.bind(...params);
+          return {
+            all: () => b.all(),
+            run: async () => {
+              if (ledgerDown && sql.startsWith("INSERT INTO static_deploy_log"))
+                throw Error("ledger down");
+              return b.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  const out = await reconcile(args(w, cloud(), { store }));
+  ledgerDown = false;
+  const results = await Promise.all([1, 2, 3, 4].map(() => reconcileLedger(store)));
+  assert.deepEqual(results, ["recorded", "recorded", "recorded", "recorded"]);
+  const rows = w.sqlite.prepare("SELECT generation, code FROM static_deploy_log").all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].generation, out.generation);
+  assert.equal(rows[0].code, "backfill");
+});

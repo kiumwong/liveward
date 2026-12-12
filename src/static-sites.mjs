@@ -580,45 +580,46 @@ export async function reconcile({
 }
 
 // Backfills a missing ledger row for the confirmed deployed generation from
-// the authoritative static_deploy row (code "backfill"). Returns "recorded"
-// when the ledger now has that row, "unavailable" if it still can't be
-// written, or "not_deployed".
+// the authoritative static_deploy row (code "backfill"). One conditional
+// INSERT ... SELECT reads the current deployed state and the missing receipt
+// in the same statement, so a receipt is only ever written for a generation
+// that is deployed at that instant, and concurrent backfills write exactly
+// one row (LW104-REVIEW-17). Returns "recorded" when the deployed generation
+// has its row, "unavailable" if it can't be written, or "not_deployed".
+const EVIDENCED =
+  "EXISTS (SELECT 1 FROM static_deploy_log l WHERE l.generation = d.deployed_generation AND l.state = 'deployed')";
 export async function reconcileLedger(store, now = Date.now) {
-  const [s] = await all(
-    store,
-    "SELECT state, deployed_generation, version_id, manifest, site_count FROM static_deploy WHERE id = 1",
-  );
-  if (!s) throw new StaticDeployError("store_unavailable");
-  if (s.state !== "deployed") return "not_deployed";
-  const [row] = await all(
-    store,
-    "SELECT seq FROM static_deploy_log WHERE generation = ?1 AND state = 'deployed' LIMIT 1",
-    [s.deployed_generation],
-  );
-  if (row) return "recorded";
-  return logOutcome(store, {
-    generation: s.deployed_generation,
-    state: "deployed",
-    code: "backfill",
-    versionId: s.version_id,
-    manifest: s.manifest,
-    sites: s.site_count,
-    at: now(),
-  });
+  try {
+    await run(
+      store,
+      "INSERT INTO static_deploy_log (generation, state, code, actor, version_id, manifest, site_count, at) " +
+        "SELECT d.deployed_generation, 'deployed', 'backfill', ?1, d.version_id, d.manifest, d.site_count, ?2 " +
+        "FROM static_deploy d WHERE d.id = 1 AND d.state = 'deployed' AND NOT " +
+        EVIDENCED,
+      [DEPLOY_ACTOR, now()],
+    );
+  } catch {
+    return "unavailable";
+  }
+  const status = await releaseStatus(store);
+  if (status.released) return "recorded";
+  return status.state === "audit_pending" ? "unavailable" : "not_deployed";
 }
 
 // What a release claim may say. Only a deployed state whose generation has a
 // ledger row counts as released; deployed without one is "audit_pending".
+// State and receipt are read in one statement, so a downgrade between two
+// reads can't produce a release claim (LW104-REVIEW-17).
 export async function releaseStatus(store) {
-  const [s] = await all(store, "SELECT state, deployed_generation FROM static_deploy WHERE id = 1");
+  const [s] = await all(
+    store,
+    "SELECT d.state, d.deployed_generation, " +
+      EVIDENCED +
+      " AS evidenced FROM static_deploy d WHERE d.id = 1",
+  );
   if (!s) throw new StaticDeployError("store_unavailable");
   if (s.state !== "deployed") return { released: false, state: s.state };
-  const [row] = await all(
-    store,
-    "SELECT seq FROM static_deploy_log WHERE generation = ?1 AND state = 'deployed' LIMIT 1",
-    [s.deployed_generation],
-  );
-  return row
+  return s.evidenced
     ? { released: true, generation: s.deployed_generation }
     : { released: false, state: "audit_pending", generation: s.deployed_generation };
 }
