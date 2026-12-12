@@ -120,21 +120,17 @@ export async function submitReport({ store, body, now, siteExists }) {
   const { siteId, reason, note } = checked.report;
   if ((await siteExists(siteId)) !== true)
     return { ok: true, response: REPORT_RECEIVED, stored: false };
-  const day = Math.floor(now / DAY_MS);
-  const admitted = await store.admit({
-    siteId,
-    day,
-    perSite: REPORTS_PER_SITE_PER_DAY,
-    perDay: REPORTS_PER_DAY,
-  });
-  if (admitted !== true) return { ok: true, response: REPORT_RECEIVED, stored: false };
-  await store.insert({
+  const stored = await store.record({
     id: encode(crypto.getRandomValues(new Uint8Array(16))),
     siteId,
     reason,
     note,
     now,
+    day: Math.floor(now / DAY_MS),
+    perSite: REPORTS_PER_SITE_PER_DAY,
+    perDay: REPORTS_PER_DAY,
   });
+  if (stored !== true) return { ok: true, response: REPORT_RECEIVED, stored: false };
   return { ok: true, response: REPORT_RECEIVED, stored: true };
 }
 
@@ -148,27 +144,31 @@ export async function resolveReport({ store, id, outcome, now }) {
 }
 
 export function d1AbuseReportStore(db) {
-  const bump = (scope, day, limit) =>
-    db
-      .prepare(
-        `INSERT INTO abuse_report_counts (scope, day, count) VALUES (?1, ?2, 1)
-         ON CONFLICT (scope, day) DO UPDATE SET count = count + 1 WHERE count < ?3
-         RETURNING count`,
-      )
-      .bind(scope, day, limit)
-      .first();
+  const count = (scope) =>
+    `COALESCE((SELECT count FROM abuse_report_counts WHERE scope = ${scope} AND day = ?6), 0)`;
+  const bumpIfStored = (scope) =>
+    `INSERT INTO abuse_report_counts (scope, day, count)
+     SELECT ${scope}, ?2, 1 WHERE EXISTS (SELECT 1 FROM abuse_reports WHERE id = ?1)
+     ON CONFLICT (scope, day) DO UPDATE SET count = count + 1`;
   return {
-    async admit({ siteId, day, perSite, perDay }) {
-      if (!(await bump("site:" + siteId, day, perSite))) return false;
-      return Boolean(await bump("all", day, perDay));
-    },
-    async insert({ id, siteId, reason, note, now }) {
-      await db
-        .prepare(
-          "INSERT INTO abuse_reports (id, site_id, reason, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .bind(id, siteId, reason, note, now)
-        .run();
+    // Admission and insert in one D1 batch (one transaction): the report is
+    // written only while both the per-site and the shared daily counts are
+    // under their limits, and the counts move only if it was written. A
+    // failure leaves neither (closes open item 4 in V0.6-abuse-reports.md).
+    async record({ id, siteId, reason, note, now, day, perSite, perDay }) {
+      const site = "site:" + siteId;
+      const [inserted] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO abuse_reports (id, site_id, reason, note, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE ${count("?7")} < ?8 AND ${count("'all'")} < ?9`,
+          )
+          .bind(id, siteId, reason, note, now, day, site, perSite, perDay),
+        db.prepare(bumpIfStored("?3")).bind(id, day, site),
+        db.prepare(bumpIfStored("'all'")).bind(id, day),
+      ]);
+      return inserted?.meta?.changes === 1;
     },
     // Open reports grouped by site, most reported first.
     async listOpen(limit = 50) {

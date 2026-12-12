@@ -324,3 +324,22 @@ select:focus-visible {
 #opsContent a {
   color: var(--accent);
 }
+.report-page {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+}
+.report-page fieldset {
+  border: 0;
+  margin: 16px 0;
+  padding: 0;
+}
+.report-page .choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.report-page .choice input {
+  width: auto;
+}
