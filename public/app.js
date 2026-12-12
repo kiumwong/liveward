@@ -240,14 +240,29 @@ function showMetrics(data) {
   }
   $("metrics").textContent = parts.join(" · ");
 }
+let limitTimer = 0;
 function showLimit(code) {
   const notice = limitNotice(code);
+  clearTimeout(limitTimer);
   $("limitPanel").hidden = !notice;
   $("limitTitle").textContent = notice?.title ?? "";
   $("limitBody").textContent = notice?.body ?? "";
   $("limitReset").textContent = notice?.reset ?? "";
   $("limitReset").hidden = !notice?.reset;
+  if (!notice) return false;
+  // The panel is the one announcement (LW120 Muse P2-6): the other live
+  // regions stay quiet about the limit.
+  $("metrics").textContent = "";
+  // Bring it into view next to Generate without moving focus (P1-3).
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  $("limitPanel").scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+  // Clear itself at the next UTC midnight, when the limit resets (P2-7).
+  const now = new Date();
+  const reset = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  limitTimer = setTimeout(() => showLimit(null), Math.max(1000, reset - now.getTime()));
+  return true;
 }
+$("limitDismiss").onclick = () => showLimit(null);
 async function generate(refine) {
   if (busy) return;
   const prompt = $("prompt").value.trim();
@@ -291,8 +306,8 @@ async function generate(refine) {
     endActivity(true, "Preview updated. Review your website." + referenceShortfall());
   } catch (e) {
     showMetrics(e.details);
-    showLimit(e.details?.code);
-    status(e.message + " Your previous draft is unchanged.");
+    if (showLimit(e.details?.code)) status("");
+    else status(e.message + " Your previous draft is unchanged.");
     endActivity(false, e.message + " Your previous draft is unchanged.");
   } finally {
     setBusy(false);

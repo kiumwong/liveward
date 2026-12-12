@@ -80,6 +80,12 @@
           </p>
           <button id="generate" class="primary" disabled>Generate website</button
           ><button id="refine">Refine current website</button>
+          <div id="limitPanel" class="limit-panel" role="status" hidden>
+            <h2 id="limitTitle"></h2>
+            <p id="limitBody"></p>
+            <p id="limitReset"></p>
+            <button id="limitDismiss" type="button">Dismiss</button>
+          </div>
           <hr />
           <label class="upload" for="import">Import HTML</label
           ><input id="import" type="file" accept=".html,.htm,text/html" /><label for="imageUpload"
@@ -102,11 +108,6 @@
           </p>
           <button id="sample">Load sample</button><button id="download">Export HTML</button
           ><button id="publish" class="primary">Publish website ↗</button>
-          <div id="limitPanel" class="limit-panel" role="status" hidden>
-            <h2 id="limitTitle"></h2>
-            <p id="limitBody" class="hint"></p>
-            <p id="limitReset" class="hint"></p>
-          </div>
           <div id="status" aria-live="polite" class="hint"></div>
           <div id="metrics" class="hint" aria-live="polite"></div>
           <div id="published"></div>

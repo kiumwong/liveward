@@ -22,6 +22,9 @@ function studio() {
       listeners: {},
       classList: { toggle() {} },
       setAttribute() {},
+      scrollIntoView(options) {
+        this.scrolled = options;
+      },
       focus() {
         this.focused = true;
       },
@@ -113,6 +116,9 @@ function studio() {
       return Response.json({ html: "<!doctype html><html><body>OK</body></html>", model: "mock" });
     },
     setInterval: () => 1,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    matchMedia: () => ({ matches: false }),
     clearInterval: () => {},
   };
   get("token").value = "test-token";
@@ -409,16 +415,30 @@ test("Studio shows the limit screen on pilot_limit and clears it on the next suc
   s.get("prompt").value = "limit";
   await s.get("generate").onclick();
   assert.equal(s.get("limitPanel").hidden, false);
-  assert.equal(s.get("limitTitle").textContent, "Today's free generations are used up");
-  assert.match(s.get("limitBody").textContent, /export or publish/);
-  assert.match(s.get("limitReset").textContent, /^Resets at /);
-  assert.match(s.get("metrics").textContent, /No generations left today\./);
-  assert.match(s.get("status").textContent, /previous draft is unchanged/);
+  assert.equal(s.get("limitTitle").textContent, "Today's shared free generations are used up");
+  assert.match(s.get("limitBody").textContent, /didn't use a generation\. .*export or publish/);
+  assert.match(s.get("limitReset").textContent, /^Resets /);
+  // The panel is the one announcement; status and metrics stay quiet.
+  assert.equal(s.get("metrics").textContent, "");
+  assert.equal(s.get("status").textContent, "");
+  assert.equal(
+    JSON.stringify(s.get("limitPanel").scrolled),
+    JSON.stringify({ block: "nearest", behavior: "smooth" }),
+  );
   s.get("prompt").value = "low";
   await s.get("generate").onclick();
   assert.equal(s.get("limitPanel").hidden, true);
   assert.equal(s.get("limitTitle").textContent, "");
-  assert.match(s.get("metrics").textContent, /2 generations left today\./);
+  assert.match(s.get("metrics").textContent, /2 shared pilot generations left today \(UTC\)\./);
+});
+
+test("Dismiss hides the limit screen", async () => {
+  const s = studio();
+  s.get("prompt").value = "limit";
+  await s.get("generate").onclick();
+  assert.equal(s.get("limitPanel").hidden, false);
+  s.get("limitDismiss").onclick();
+  assert.equal(s.get("limitPanel").hidden, true);
 });
 
 test("Studio keeps the limit screen hidden for other errors", async () => {
