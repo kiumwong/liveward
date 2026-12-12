@@ -54,7 +54,7 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
   - **Default-off.** The founder adds the `GEMINI_API_KEY` secret, and switch-on needs separate founder approval, distinct from merging the implementation (#115) or this entry. No billing is enabled on the Google account. Before switch-on, the privacy policy (not yet on main) must be published with the same disclosure.
   - **Consent means:**
     - before anything is sent, an unticked per-request box names Gemini;
-    - it discloses that Google may use what is sent (the description, inspiration notes, and the current draft when refining) to improve its products, and that people at Google may read it;
+    - it discloses that Google may use what is sent (the description and inspiration notes of a new generation; refinement never uses Gemini) to train and improve its AI models, and that people at Google may read it;
     - it asks users not to include personal or confidential information.
     - Leaving the box unticked means nothing is sent to Gemini, the draft is preserved, and there's no silent rerouting.
     - Guests get the identical box, and declining never forces sign-up or discards the draft.
@@ -66,3 +66,11 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
   - OpenRouter free models are a last resort; the Dec 8 check found them too small.
   - Paid providers come in only once subscriptions bring in revenue, and each one is a separate founder decision.
 - **Unchanged:** every fallback counts inside the shared daily caps (25 total a day app-wide, 5 per signed-in person, and a guest pool of 5 a day at 1 per guest, inside the same 25; guest pool recorded in #58) and adds no extra capacity or second budget. The cap stays 25 until the founder approves a raise. It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing on free accounts.
+
+## Photos and AI-generated images (Dec 12, 2026)
+
+Founder decisions (Dave, project thread, Dec 12, 2026):
+
+- **Swap UI now, grow the catalog next.** Studio lets a customer swap, remove or upload a photo in a generated site (#121). The curated catalog grows after that (#43).
+- **Customers can upload their own photos.** An upload is compressed in the browser and embedded in the page, like curated photos. Nothing new is stored server-side.
+- **AI-generated images are for Creator and Pro plans only.** They sit behind the same paywall as AI section refinement, and are built only after plans and entitlements exist. Free and guest users get curated photos and their own uploads. Image generation needs its own cost check before switch-on (Workers AI FLUX.2 klein is about 80 neurons per 1024x768 image, inside the shared 10,000-neuron daily budget) and a founder switch-on.
