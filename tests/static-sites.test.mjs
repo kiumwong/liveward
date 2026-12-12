@@ -253,7 +253,7 @@ test("deploys are serialized: a second deployer during a lease does nothing", as
   });
   const first = reconcile(args(w, c));
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(await reconcile(args(w, c)), { state: "busy" });
+  assert.deepEqual(await reconcile(args(w, c)), { state: "busy", audit: "skipped" });
   release();
   assert.equal((await first).state, "deployed");
 });
@@ -480,6 +480,11 @@ test("a failed ledger write is reported, blocks the release claim and is backfil
   assert.equal(rows[0].code, "backfill");
   assert.equal(rows[0].generation, out.generation);
   assert.equal(rows[0].manifest, w.deploy().manifest);
+  assert.equal(
+    w.sqlite.prepare("SELECT at FROM static_deploy_log").get().at,
+    w.deploy().deployed_at,
+    "backfilled time is the original deploy time",
+  );
   assert.deepEqual(await releaseStatus(store), { released: true, generation: out.generation });
   assert.equal(await reconcileLedger(store), "recorded", "idempotent: no second row");
   assert.equal(w.sqlite.prepare("SELECT COUNT(*) AS n FROM static_deploy_log").get().n, 1);

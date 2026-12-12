@@ -220,6 +220,8 @@ export const fingerprint = (rows) => rows.map((r) => r.site_id + ":" + r.epoch).
 // lease (lease_lost) instead of carrying on.
 const OWNS = "EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?9)";
 async function fencedWrite(store, generation, sql, params) {
+  // ?9 is always the generation: callers bind at most 8 parameters.
+  if (params.length > 8) throw new StaticDeployError("fence_params");
   const r = await run(store, sql, [...params, ...Array(8 - params.length).fill(null), generation]);
   if (r.meta?.changes >= 1) return;
   const [owner] = await all(store, "SELECT generation FROM static_deploy WHERE id = 1");
@@ -440,6 +442,8 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
     return { verified: false, served };
   for (const siteId of removed) {
     const res = await get("/" + siteId + "/");
+    // Only status and headers matter; release the body.
+    await res.body?.cancel().catch(() => {});
     if (res.status !== 404 || res.headers.get("content-security-policy") !== SITE_CSP)
       return { verified: false, served, stillServed: siteId };
   }
@@ -463,7 +467,8 @@ export async function reconcile({
     "UPDATE static_deploy SET generation = generation + 1, lease_until = ?1, state = 'pending' WHERE id = 1 AND lease_until <= ?2 RETURNING generation, deployed_generation",
     [start + LEASE_MS, start],
   );
-  if (!lease) return { state: "busy" };
+  // A skipped run did nothing, so it has nothing to record.
+  if (!lease) return { state: "busy", audit: "skipped" };
   const generation = lease.generation;
   if (!Number.isSafeInteger(generation) || generation < 1)
     throw new StaticDeployError("store_unavailable");
@@ -593,7 +598,7 @@ export async function reconcileLedger(store, now = Date.now) {
     await run(
       store,
       "INSERT INTO static_deploy_log (generation, state, code, actor, version_id, manifest, site_count, at) " +
-        "SELECT d.deployed_generation, 'deployed', 'backfill', ?1, d.version_id, d.manifest, d.site_count, ?2 " +
+        "SELECT d.deployed_generation, 'deployed', 'backfill', ?1, d.version_id, d.manifest, d.site_count, COALESCE(d.deployed_at, ?2) " +
         "FROM static_deploy d WHERE d.id = 1 AND d.state = 'deployed' AND NOT " +
         EVIDENCED,
       [DEPLOY_ACTOR, now()],
