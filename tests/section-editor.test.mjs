@@ -198,3 +198,29 @@ test("client helpers: changed fields, ids and highlight", () => {
   assert.ok(lit.indexOf("data-liveward-highlight") < lit.indexOf("</head>"));
   assert.equal(highlightSection(doc, 'x"]{}*{display:none'), doc, "unsafe id ignored");
 });
+
+test("edits can't leave a half button or a self-targeting one (LW110 P1-3)", () => {
+  const noCta = revision();
+  noCta.sections[0].fields = { title: "Corner Cafe", body: "Coffee" };
+  let out = previewSectionEdit(
+    { revision: noCta, sectionId: "hero", changes: { ctaLabel: "Visit" } },
+    "rev-2",
+  );
+  assert.equal(out.code, "partial_cta");
+  out = previewSectionEdit(
+    { revision: noCta, sectionId: "hero", changes: { ctaLabel: "Visit", ctaTarget: "menu" } },
+    "rev-2",
+  );
+  assert.equal(out.ok, true);
+  out = previewSectionEdit(
+    { revision: revision(), sectionId: "hero", changes: { ctaTarget: "hero" } },
+    "rev-2",
+  );
+  assert.equal(out.code, "self_cta");
+  // Artwork-marker text is refused by the exact repair gate, not spliced.
+  out = previewSectionEdit(
+    { revision: revision(), sectionId: "menu", changes: { body: "liveward-asset:landscape" } },
+    "rev-2",
+  );
+  assert.equal(out.code, "render_failed");
+});

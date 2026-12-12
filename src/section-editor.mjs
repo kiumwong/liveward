@@ -9,7 +9,7 @@
 // field values.
 import { previewEdit } from "./section.mjs";
 import { tryRenderRevision } from "./section-render.mjs";
-import { repairDocument } from "../public/design.js";
+import { exactRepair, revisionProblems } from "./section-generation.mjs";
 
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const MESSAGES = Object.freeze({
@@ -20,26 +20,13 @@ const MESSAGES = Object.freeze({
     "Text must not be empty, use < or >, or exceed 160 characters (2,000 for body text).",
   invalid_cta_target: "Choose a section on this page for the button to link to.",
   empty_edit: "Change a field before previewing.",
+  partial_cta: "A button needs both a label and a section to link to.",
+  self_cta: "A button can't link to its own section. Choose another section.",
   render_failed: "The edited section could not be rendered. Your draft is unchanged.",
 });
 
 export function sectionEditError(code) {
   return { ok: false, code, message: MESSAGES[code] ?? MESSAGES.render_failed };
-}
-
-// Same repair gate as structured generation: only the renderer's own CSP
-// meta may be removed; any other adjustment means drift and fails closed.
-export function repairRendered(html) {
-  const repaired = repairDocument(html);
-  const r = repaired.report;
-  const settled = repairDocument(repaired.html);
-  if (
-    r.images + r.embeds + r.styles + r.unsupported !== 0 ||
-    r.navigation > 1 ||
-    settled.report.total !== 0
-  )
-    return null;
-  return { html: repaired.html, quality: settled.report };
 }
 
 function plain(value) {
@@ -74,6 +61,12 @@ export function previewSectionEdit(body, newRevisionId) {
     if (/Stale or wrong scope/.test(m)) return sectionEditError("stale_revision");
     return sectionEditError("invalid_request");
   }
+  // Same rules as generation (LW110 Muse P1-3): no half or self-targeting
+  // button. An edit can't empty a section, since fields can't be cleared.
+  const problem = revisionProblems(edited)[0];
+  if (problem?.code === "partial_cta") return sectionEditError("partial_cta");
+  if (problem?.code === "self_cta") return sectionEditError("self_cta");
+  if (problem) return sectionEditError("invalid_request");
   // A fresh id names the candidate only. This route validates the submitted
   // snapshot and nothing else: it can't tell whether another tab already
   // applied an edit, and a candidate is never evidence of a persisted
@@ -83,7 +76,7 @@ export function previewSectionEdit(body, newRevisionId) {
   const candidate = { ...edited, id: newRevisionId };
   const rendered = tryRenderRevision(candidate);
   if (!rendered.ok) return sectionEditError("render_failed");
-  const repaired = repairRendered(rendered.html);
+  const repaired = exactRepair(rendered.html);
   if (!repaired) return sectionEditError("render_failed");
   return {
     ok: true,

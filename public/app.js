@@ -740,7 +740,8 @@ function renderSectionFields() {
       none.value = "";
       none.textContent = "Choose a section";
       control.append(none);
-      for (const entry of sectionDraft.sections) {
+      // A button can't link to its own section.
+      for (const entry of sectionDraft.sections.filter((e) => e.id !== section.id)) {
         const option = document.createElement("option");
         option.value = entry.id;
         option.textContent = entry.label + " (" + entry.id + ")";

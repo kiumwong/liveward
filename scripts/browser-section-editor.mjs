@@ -388,7 +388,7 @@ try {
     const options = await evaluate(
       '[...document.querySelector("#sectionField-ctaTarget").options].map(o=>o.value)',
     );
-    assert.deepEqual(options, ["", "hero", "menu", "contact"]);
+    assert.deepEqual(options, ["", "menu", "contact"], "no self-target option");
 
     // Layout: the editor fits the viewport; desktop and mobile preview toggle.
     const box = await evaluate(
