@@ -253,7 +253,7 @@ async function creationChecks(width) {
   );
   assert.match(await evaluate("document.querySelector('#code').value"), /Generated site/);
   await evaluate("document.querySelector('#reviewButton').click()");
-  assert.equal(await evaluate("document.querySelector('#reviewBlocked').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#reviewStage').hidden"), true);
   await evaluate("document.querySelector('#candidateDiscard').click()");
   assert.equal(await evaluate("document.querySelector('#candidatePanel').hidden"), true);
   assert.match(await evaluate("document.querySelector('#code').value"), /Generated site/);
@@ -271,38 +271,18 @@ async function creationChecks(width) {
     "Draft revision 2 (this session) did not appear after applying the candidate",
   );
   assert.match(await evaluate("document.querySelector('#code').value"), /Refined site/);
-  // Publish confirmation names the exact revision.
+  // V0.5.2 publish boundary: disabled after generate/refine/Apply, handlers
+  // cannot open review/dialog, and no publish request reaches the server.
+  for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
+    assert.equal(await evaluate(`document.querySelector('#${id}').disabled`), true, id);
+  }
   await evaluate("document.querySelector('#reviewButton').click()");
-  await waitFor(
-    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
-    "Review stage did not open",
-  );
-  assert.match(
-    await evaluate("document.querySelector('#reviewDraftLabel').textContent"),
-    /Publishing draft revision 2/,
-  );
+  await evaluate("document.querySelector('#flowReview').click()");
   await evaluate("document.querySelector('#publish').click()");
-  assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), false);
-  assert.match(
-    await evaluate("document.querySelector('#publishDialogText').textContent"),
-    /Publish draft revision 2/,
-  );
-  assert.equal(
-    await evaluate("document.querySelector('#publishConfirm').textContent"),
-    "Publish revision 2 as a new release",
-  );
   await evaluate("document.querySelector('#publishConfirm').click()");
-  await waitFor(
-    () =>
-      evaluate(
-        "document.querySelector('#published').textContent.includes('/s/00000000-0000-4000-8000-')",
-      ),
-    "Published link did not appear",
-  );
-  assert.match(
-    await evaluate("document.querySelector('#liveState').textContent"),
-    /Live: revision 2/,
-  );
+  assert.equal(await evaluate("document.querySelector('#reviewStage').hidden"), true);
+  assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), true);
+  assert.equal(publishCount, 0);
   // Preview toggle: aria-pressed and a visible viewport label.
   await evaluate("document.querySelector('#mobile').click()");
   assert.equal(
@@ -320,31 +300,21 @@ async function creationChecks(width) {
   );
   assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   console.log(
-    "PASS: Creation landing, clarification, candidate gate and publish confirmation at " + width,
+    "PASS: Creation landing, clarification, candidate gate and publish boundary at " + width,
   );
 }
 async function projectChecks(width) {
   // Runs after creationChecks in the same page: draft rev 2, one release
   // (/s/<release-id>). Covers the LW59 review findings in a real browser.
-  const publishedText = () => evaluate("document.querySelector('#published').textContent");
   const draftState = () => evaluate("document.querySelector('#draftState').textContent");
-  // Release IDs are sequential server-side and the server is
-  // shared across widths, so read the actual URLs off the page instead of
-  // hardcoding them.
-  const releaseUrls = async () => {
-    const text = await publishedText();
-    return [...text.matchAll(/\/s\/[0-9a-f-]{36}/g)].map((m) => m[0]);
-  };
 
-  // 1. A second publish mints a NEW public URL; the first stays visible.
-  const firstUrl = (await releaseUrls())[0];
-  assert.ok(firstUrl, "First release link did not appear after creation checks");
+  // 1. Refine/Apply again: boundary still holds, no release is created.
   await evaluate("document.querySelector('#tabRefine').click()");
   await setValue("#refineInput", "Make the hero warmer still.");
   await evaluate("document.querySelector('#refine').click()");
   await waitFor(
     () => evaluate("document.querySelector('#candidatePanel').hidden === false"),
-    "Refinement candidate did not appear for the second publish",
+    "Refinement candidate did not appear",
   );
   await evaluate("document.querySelector('#candidateApply').click()");
   await waitFor(
@@ -354,38 +324,16 @@ async function projectChecks(width) {
       ),
     "Draft revision 3 (this session) did not appear",
   );
+  for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
+    assert.equal(await evaluate(`document.querySelector('#${id}').disabled`), true, id);
+  }
   await evaluate("document.querySelector('#reviewButton').click()");
-  await waitFor(
-    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
-    "Review stage did not open for the second publish",
-  );
-  assert.match(
-    await evaluate("document.querySelector('#publishDialogMeta').textContent"),
-    /new public URL/,
-  );
-  await evaluate("document.querySelector('#publish').click()");
-  assert.match(
-    await evaluate("document.querySelector('#publishDialogMeta').textContent"),
-    /does not change your existing live release/,
-  );
-  await evaluate("document.querySelector('#publishConfirm').click()");
-  await waitFor(
-    async () => (await releaseUrls()).length === 2,
-    "Second release link did not appear",
-  );
-  const secondUrls = await releaseUrls();
-  assert.equal(secondUrls.length, 2);
-  assert.equal(secondUrls[0], firstUrl);
-  assert.notEqual(secondUrls[1], firstUrl);
+  assert.equal(await evaluate("document.querySelector('#reviewStage').hidden"), true);
+  assert.equal(publishCount, 0);
   assert.match(await draftState(), /Draft revision 3 \(this session\)/);
-  assert.match(
-    await evaluate("document.querySelector('#liveState').textContent"),
-    /Live: revision 3/,
-  );
 
-  // 2. Monotonic revision IDs: publish rev 3, undo to rev 2, new edit mints
-  // rev 4 — the published rev 3 is never reused with different HTML.
-  await evaluate("document.querySelector('#editButton').click()");
+  // 2. Monotonic revision IDs: undo to rev 2, new edit mints rev 4.
+
   await evaluate("document.querySelector('#undoButton').click()");
   await waitFor(
     () =>
@@ -405,7 +353,7 @@ async function projectChecks(width) {
       ),
     "New edit after undo did not mint revision 4",
   );
-  assert.match(await publishedText(), /revision 3/);
+  assert.equal(publishCount, 0);
   await evaluate("document.querySelector('#showPreview').click()");
 
   // 3. A typed-only brief survives a project switch and reopen.
@@ -491,24 +439,11 @@ async function projectChecks(width) {
   );
   await evaluate("document.querySelector('#candidateDiscard').click()");
 
-  // 6. Delayed publish: same busy guard; the third release is a new URL.
-  await setValue("#title", "Slow Publish [slow]");
-  await evaluate("document.querySelector('#reviewButton').click()");
-  await waitFor(
-    () => evaluate("document.querySelector('#reviewStage').hidden === false"),
-    "Review stage did not open for the delayed publish",
-  );
+  // 6. Publish handlers remain blocked after busy reset.
   await evaluate("document.querySelector('#publish').click()");
   await evaluate("document.querySelector('#publishConfirm').click()");
-  assert.equal(await evaluate("document.querySelector('#projectsButton').disabled"), true);
-  await waitFor(
-    async () => (await releaseUrls()).length === 3,
-    "Third release link did not appear",
-  );
-  const thirdUrls = await releaseUrls();
-  assert.equal(thirdUrls.length, 3);
-  assert.equal(new Set(thirdUrls).size, 3);
-  assert.equal(thirdUrls[0], firstUrl);
+  assert.equal(await evaluate("document.querySelector('#publishDialog').hidden"), true);
+  assert.equal(publishCount, 0);
 
   // 7. Deleting the current project needs confirmation, never resurrects it,
   // and never unpublishes: the releases stay listed for the other project.
@@ -538,7 +473,7 @@ async function projectChecks(width) {
   );
   assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   console.log(
-    "PASS: Second publish is a new URL, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at " +
+    "PASS: Publish boundary, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at " +
       width,
   );
 }
