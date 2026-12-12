@@ -8,9 +8,12 @@ import {
   classifyProviderError,
   GenerationError,
   inferenceOptions,
+  providerReply,
   usageMetrics,
 } from "./generation.mjs";
 import { tryRenderRevision } from "./section-render.mjs";
+import { repairDocument } from "../public/design.js";
+import { CONTENT_CSP } from "../public/content-csp.js";
 
 export const SECTION_KINDS = Object.freeze([
   "header",
@@ -31,7 +34,7 @@ export const SECTION_JSON_INSTRUCTION = [
   "id is lowercase letters, digits or hyphens, starts with a letter, unique.",
   "Fields: header has title, ctaLabel, ctaTarget; hero has title, body, ctaLabel, ctaTarget;",
   "every other kind has title and body. title at most 160 characters, body at most 2000.",
-  "ctaTarget must be the id of another section. Plain text only: no HTML and no angle brackets.",
+  "Every section needs visible text; a header needs its title. ctaLabel and ctaTarget always come together, and ctaTarget must be the id of another section. Plain text only: no HTML and no angle brackets.",
 ].join(" ");
 
 // Accepts the bare object, or one wrapped in a single ```json fence.
@@ -46,6 +49,27 @@ function extractJson(text) {
   } catch {
     return null;
   }
+}
+
+// Rules the #107 contract does not enforce yet (#69, LW110 Muse P1-3), so a
+// charged generation can't come back as a blank or broken page: every
+// section has visible text (a header needs its title), a button has both a
+// label and a target, and a button never targets its own section. Returns
+// fixed codes with section ids, never field values. The editor applies the
+// same rules to every candidate.
+export function revisionProblems(revision) {
+  const problems = [];
+  for (const s of revision?.sections ?? []) {
+    const f = s?.fields ?? {};
+    const text = s?.kind === "header" ? f.title : (f.title ?? f.body);
+    if (typeof text !== "string" || !text.trim())
+      problems.push({ code: "empty_section", id: s?.id });
+    if ((f.ctaLabel === undefined) !== (f.ctaTarget === undefined))
+      problems.push({ code: "partial_cta", id: s?.id });
+    else if (f.ctaTarget !== undefined && f.ctaTarget === s?.id)
+      problems.push({ code: "self_cta", id: s?.id });
+  }
+  return problems;
 }
 
 // Returns a revision accepted by validateManifest, or null.
@@ -78,7 +102,7 @@ export function revisionFromReply(text, revisionId) {
   } catch {
     return null;
   }
-  return revision;
+  return revisionProblems(revision).length ? null : revision;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,8 +139,6 @@ export function sectionMessages(prompt, references = []) {
   ];
 }
 
-const FINISH_TRUNCATED = ["length", "max_tokens", "max_output_tokens"];
-
 // Runs one inference and returns { html, revision, manifest, metrics }.
 // Throws GenerationError with a fixed code on any failure.
 export async function generateSections(provider, model, messages, revisionId) {
@@ -128,23 +150,12 @@ export async function generateSections(provider, model, messages, revisionId) {
     throw classifyProviderError(error, usageMetrics(null, Date.now() - start));
   }
   const metrics = usageMetrics(result, Date.now() - start);
-  const choice = result?.choices?.[0];
-  const finish = choice?.finish_reason ?? result?.finish_reason;
-  if (FINISH_TRUNCATED.includes(finish))
-    throw new GenerationError(
-      "truncated",
-      "The model reached its output token limit. Try a shorter website prompt.",
-      502,
-      metrics,
-    );
-  if (finish === "content_filter" || choice?.message?.refusal)
-    throw new GenerationError(
-      "model_refusal",
-      "The selected model declined this request. Revise the prompt.",
-      422,
-      metrics,
-    );
-  const raw = choice?.message?.content ?? result?.response ?? result?.output_text;
+  const raw = providerReply(
+    result,
+    model,
+    metrics,
+    "The model reached its output token limit. Try a shorter website prompt.",
+  );
   const revision = revisionFromReply(raw, revisionId);
   const rendered = revision ? tryRenderRevision(revision) : { ok: false };
   if (!rendered.ok)
@@ -155,4 +166,21 @@ export async function generateSections(provider, model, messages, revisionId) {
       metrics,
     );
   return { html: rendered.html, revision, manifest: rendered.manifest, metrics };
+}
+
+// Exact repair gate for renderer output (LW119 Muse P1-1). The only change
+// repair may make is removing the renderer's own CSP meta (served pages get
+// SITE_CSP as a header, and publish repairs again). Counting adjustments was
+// not enough: embedArtwork splices a data: URI into text such as
+// "liveward-asset:landscape" without counting it. Returns
+// { html, quality } or null when the output differs in any other way.
+const RENDERER_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">`;
+export function exactRepair(html) {
+  if (typeof html !== "string" || html.split(RENDERER_CSP_META).length !== 2) return null;
+  const expected = html.replace(RENDERER_CSP_META, "");
+  const repaired = repairDocument(html);
+  if (repaired.html !== expected) return null;
+  const settled = repairDocument(repaired.html);
+  if (settled.html !== expected || settled.report.total !== 0) return null;
+  return { html: expected, quality: settled.report };
 }

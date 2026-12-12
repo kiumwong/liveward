@@ -34,6 +34,7 @@ import {
   generateSections,
   sectionMessages,
   structuredGenerationEnabled,
+  exactRepair,
 } from "./section-generation.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
@@ -451,15 +452,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           // meta is removed by repair (served pages get SITE_CSP as a header,
           // and publish repairs again), so that one change is expected; any
           // other adjustment means the renderer drifted and fails closed.
-          const repaired = repairDocument(result.html);
-          const r = repaired.report;
-          const settled = repairDocument(repaired.html);
-          if (
-            !validHtml(repaired.html) ||
-            r.images + r.embeds + r.styles + r.unsupported !== 0 ||
-            r.navigation > 1 ||
-            settled.report.total !== 0
-          )
+          const repaired = exactRepair(result.html);
+          if (!repaired || !validHtml(repaired.html))
             throw new GenerationError(
               "structured_output",
               "The model did not return an editable website. Try again.",
@@ -471,7 +465,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             html: repaired.html,
             model: model.id,
             metrics: result.metrics,
-            quality: settled.report,
+            quality: repaired.quality,
             revision: result.revision,
             sections: result.manifest,
             attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderRevision } from "../src/section-render.mjs";
-import { SECTION_JSON_INSTRUCTION, revisionFromReply } from "../src/section-generation.mjs";
+import {
+  SECTION_JSON_INSTRUCTION,
+  revisionFromReply,
+  revisionProblems,
+} from "../src/section-generation.mjs";
 
 const good = {
   sections: [
@@ -98,4 +102,48 @@ test("the instruction names every allowed kind and the plain-text rule", () => {
   ])
     assert.ok(SECTION_JSON_INSTRUCTION.includes(kind));
   assert.match(SECTION_JSON_INSTRUCTION, /no HTML/);
+});
+
+test("blank sections, half buttons and self-targeting buttons are refused (LW110 P1-3)", () => {
+  const withSection = (i, section) => ({
+    sections: good.sections.map((s, j) => (j === i ? section : s)),
+  });
+  const cases = [
+    [withSection(1, { id: "menu", kind: "menu", fields: {} }), "empty_section"],
+    [
+      withSection(0, { id: "hero", kind: "header", fields: { ctaLabel: "Go", ctaTarget: "menu" } }),
+      "empty_section",
+    ],
+    [
+      withSection(0, { id: "hero", kind: "hero", fields: { title: "Cafe", ctaLabel: "Visit" } }),
+      "partial_cta",
+    ],
+    [
+      withSection(0, { id: "hero", kind: "hero", fields: { title: "Cafe", ctaTarget: "menu" } }),
+      "partial_cta",
+    ],
+    [
+      withSection(0, {
+        id: "hero",
+        kind: "hero",
+        fields: { title: "Cafe", ctaLabel: "Top", ctaTarget: "hero" },
+      }),
+      "self_cta",
+    ],
+  ];
+  for (const [value, code] of cases) {
+    assert.equal(revisionFromReply(reply(value), "rev-x"), null, code);
+    const problems = revisionProblems({ sections: value.sections });
+    assert.deepEqual(
+      problems.map((p) => p.code),
+      [code],
+      code,
+    );
+    assert.doesNotMatch(JSON.stringify(problems), /Cafe|Visit|Top|Go"/);
+  }
+  // Body-only content sections are fine; so is a button-free hero.
+  const bodyOnly = withSection(1, { id: "menu", kind: "menu", fields: { body: "Espresso" } });
+  assert.ok(revisionFromReply(reply(bodyOnly), "rev-x"));
+  assert.deepEqual(revisionProblems(revisionFromReply(reply(good), "rev-x")), []);
+  assert.match(SECTION_JSON_INSTRUCTION, /ctaLabel and ctaTarget always come together/);
 });

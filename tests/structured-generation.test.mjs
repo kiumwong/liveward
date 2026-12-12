@@ -173,3 +173,64 @@ test("rendered section pages pass repair with only the CSP meta removed", async 
   );
   assert.equal(repairDocument(repaired.html).report.total, 0);
 });
+
+test("the repair gate requires byte-exact renderer output apart from its CSP meta (LW119 P1-1)", async () => {
+  const { exactRepair } = await import("../src/section-generation.mjs");
+  const { renderRevision } = await import("../src/section-render.mjs");
+  const base = { sectionContractVersion: 1, id: "rev-1", ...sections };
+  const ok = exactRepair(renderRevision(base).html);
+  assert.ok(ok);
+  assert.doesNotMatch(ok.html, /Content-Security-Policy/);
+  assert.equal(ok.quality.total, 0);
+  // Uncounted splice: artwork marker text in copy.
+  const marker = structuredClone(base);
+  marker.sections[1].fields.body = "liveward-asset:landscape";
+  assert.equal(exactRepair(renderRevision(marker).html), null);
+  // Missing or duplicated CSP meta, or any other drift.
+  const html = renderRevision(base).html;
+  assert.equal(exactRepair(html.replace(/<meta http-equiv[^>]+>/, "")), null);
+  assert.equal(exactRepair(html.replace(/(<meta http-equiv[^>]+>)/, "$1$1")), null);
+  assert.equal(
+    exactRepair(html.replace("</body>", '<img src="https://x.test/a.png"></body>')),
+    null,
+  );
+  assert.equal(exactRepair(null), null);
+  // End to end: a charged structured reply with marker text fails closed.
+  const reply = structuredClone(sections);
+  reply.sections[1].fields.body = "liveward-asset:landscape";
+  const r = await generate(
+    { prompt: "Cafe", structured: true },
+    { AI: aiReturning(JSON.stringify(reply)), SECTION_GENERATION: "on" },
+  );
+  assert.equal(r.status, 502);
+  assert.equal((await r.json()).code, "structured_output");
+});
+
+test("structured generation applies the Gemma reply contract (LW119 P1-2)", async () => {
+  const gemmaEnv = (result) => ({
+    AI_MODEL: MODELS.gemma.id,
+    SECTION_GENERATION: "on",
+    AI: { run: async () => result },
+  });
+  const content = JSON.stringify(sections);
+  const usage = { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 };
+  let r = await generate(
+    { prompt: "Cafe", structured: true },
+    gemmaEnv({ choices: [{ message: { content }, finish_reason: "stop" }] }),
+  );
+  assert.equal(r.status, 502);
+  assert.equal((await r.json()).code, "usage_unknown");
+  r = await generate(
+    { prompt: "Cafe", structured: true },
+    gemmaEnv({ choices: [{ message: { content }, finish_reason: "weird" }], usage }),
+  );
+  assert.equal((await r.json()).code, "provider_contract");
+  r = await generate({ prompt: "Cafe", structured: true }, gemmaEnv({ response: content, usage }));
+  assert.equal((await r.json()).code, "provider_contract", "Gemma needs choices[0].message");
+  r = await generate(
+    { prompt: "Cafe", structured: true },
+    gemmaEnv({ choices: [{ message: { content }, finish_reason: "stop" }], usage }),
+  );
+  assert.equal(r.status, 200);
+  assert.ok((await r.json()).revision);
+});
