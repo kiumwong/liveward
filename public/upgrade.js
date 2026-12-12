@@ -5,6 +5,7 @@
 export const RETURN_MESSAGES = Object.freeze({
   success: "Thanks! Your plan updates within a minute. This is Stripe test mode: no real charge.",
   cancel: "Checkout was cancelled. Nothing was charged.",
+  portal: "Back from billing. Plan changes can take a minute to show.",
 });
 
 const money = (cents) => (cents === 0 ? "$0" : "$" + (cents / 100).toFixed(2) + "/mo");
@@ -37,7 +38,8 @@ export function upgradeView(data) {
     cards: data.plans.map((p) => {
       const isCurrent = current === p.id;
       let action = null;
-      if (p.priceCents > 0 && !isCurrent)
+      if (p.priceCents > 0 && isCurrent) action = { kind: "portal", label: "Manage billing" };
+      else if (p.priceCents > 0)
         action = data.signedIn
           ? { kind: "checkout", label: "Choose " + p.name }
           : { kind: "sign_in", label: "Sign in to choose " + p.name };
@@ -58,9 +60,11 @@ export function returnMessage(search) {
   return Object.hasOwn(RETURN_MESSAGES, value) ? RETURN_MESSAGES[value] : "";
 }
 
-// Only a Stripe-hosted checkout page is ever opened.
+// Only Stripe-hosted checkout and billing pages are ever opened.
 export const safeCheckoutUrl = (url) =>
   typeof url === "string" && url.startsWith("https://checkout.stripe.com/");
+export const safePortalUrl = (url) =>
+  typeof url === "string" && url.startsWith("https://billing.stripe.com/");
 
 export async function mountUpgrade(
   doc,
@@ -103,26 +107,31 @@ export async function mountUpgrade(
           status.textContent = "Sign in with Google first, then choose a plan.";
           return;
         }
+        const portal = card.action.kind === "portal";
         button.disabled = true;
-        status.textContent = "Opening secure checkout…";
+        status.textContent = portal ? "Opening billing…" : "Opening secure checkout…";
         try {
-          const res = await fetchImpl("/api/billing/checkout", {
+          const res = await fetchImpl(portal ? "/api/billing/portal" : "/api/billing/checkout", {
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json", "X-Liveward-Mutation": "1" },
-            body: JSON.stringify({ plan: card.id }),
+            body: JSON.stringify(portal ? {} : { plan: card.id }),
           });
           const body = await res.json().catch(() => ({}));
-          if (res.ok && safeCheckoutUrl(body.url)) {
+          if (res.ok && (portal ? safePortalUrl(body.url) : safeCheckoutUrl(body.url))) {
             location.assign(body.url);
             return;
           }
           status.textContent =
             body.error === "sign_in_required"
               ? "Your session ended. Sign in again, then choose a plan."
-              : "Checkout isn't available right now. Nothing was charged.";
+              : portal
+                ? "Billing isn't available right now. Try again shortly."
+                : "Checkout isn't available right now. Nothing was charged.";
         } catch {
-          status.textContent = "Checkout isn't available right now. Nothing was charged.";
+          status.textContent = portal
+            ? "Billing isn't available right now. Try again shortly."
+            : "Checkout isn't available right now. Nothing was charged.";
         }
         button.disabled = false;
       });

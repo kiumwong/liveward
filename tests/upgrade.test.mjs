@@ -52,7 +52,7 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
     creator.cards.map((c) => [c.id, c.current, c.action?.kind ?? null]),
     [
       ["free", false, null],
-      ["creator", true, null],
+      ["creator", true, "portal"],
       ["pro", false, "checkout"],
     ],
   );
@@ -153,4 +153,33 @@ test("choosing a plan posts once and opens only a Stripe checkout URL", async ()
   checkoutReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
   await proButton.listeners.click();
   assert.deepEqual(assigned, ["https://checkout.stripe.com/c/pay/cs_test_1"]);
+});
+
+test("a paid account gets Manage billing, which opens only Stripe's billing portal", async () => {
+  const calls = [];
+  let portalReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
+  const fetchImpl = async (url, init) => {
+    calls.push([url, init?.method ?? "GET", init?.body]);
+    return url === "/api/billing/plans" ? json(200, data({ plan: "pro" })) : portalReply;
+  };
+  const assigned = [];
+  const doc = fakeDoc();
+  await mountUpgrade(doc, {
+    fetchImpl,
+    location: { search: "?billing=portal", assign: (u) => assigned.push(u) },
+  });
+  assert.match(doc.status().textContent, /Back from billing/);
+  const buttons = doc.buttons();
+  assert.deepEqual(
+    buttons.map((b) => b.textContent),
+    ["Choose Creator", "Manage billing"],
+  );
+  const manage = buttons[1];
+  await manage.listeners.click();
+  assert.deepEqual(calls.at(-1), ["/api/billing/portal", "POST", "{}"]);
+  assert.deepEqual(assigned, [], "a checkout URL is not accepted for the portal");
+  assert.match(doc.status().textContent, /Billing isn't available/);
+  portalReply = json(200, { url: "https://billing.stripe.com/p/session/test_1" });
+  await manage.listeners.click();
+  assert.deepEqual(assigned, ["https://billing.stripe.com/p/session/test_1"]);
 });

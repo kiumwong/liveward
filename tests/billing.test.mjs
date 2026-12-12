@@ -364,3 +364,52 @@ test("plans endpoint: off is 404; signed out lists plans; signed in shows the pl
   );
   assert.equal(post.status, 405);
 });
+
+test("portal: own test-mode customer only, signed-in and same-origin; Stripe URL checked", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  const calls = [];
+  let stripeReply = { livemode: false, url: "https://billing.stripe.com/p/session/test_1" };
+  const fetchImpl = async (url, init) => {
+    calls.push([url, String(init.body)]);
+    return new Response(JSON.stringify(stripeReply), { status: 200 });
+  };
+  const portal = (headers = {}) =>
+    handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+          ...headers,
+        },
+        body: "{}",
+      }),
+      env,
+      { now: NOW, fetchImpl },
+    );
+  assert.equal((await portal()).status, 404, "no subscription yet");
+  assert.equal(calls.length, 0);
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const ok = await portal();
+  assert.deepEqual([ok.status, await ok.json()], [200, { url: stripeReply.url }]);
+  assert.equal(calls[0][0], "https://api.stripe.com/v1/billing_portal/sessions");
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(calls[0][1])), {
+    customer: "cus_abc123",
+    return_url: ORIGIN + "/?billing=portal",
+  });
+  assert.equal((await portal({ cookie: "" })).status, 401);
+  assert.equal((await portal({ Origin: "https://evil.example" })).status, 403);
+  stripeReply = { livemode: true, url: "https://billing.stripe.com/p/session/live_1" };
+  assert.equal((await portal()).status, 502, "live-mode reply refused");
+  stripeReply = { livemode: false, url: "https://evil.example/" };
+  assert.equal((await portal()).status, 502, "foreign URL refused");
+  sqlite.exec("UPDATE account_entitlements SET source = 'founder'");
+  assert.equal((await portal()).status, 404, "founder grants have no Stripe portal");
+});

@@ -91,8 +91,14 @@ export async function createCheckout({ env, accountId, plan, origin, fetchImpl =
     success_url: origin + "/?billing=success",
     cancel_url: origin + "/?billing=cancel",
   });
+  return stripePost({ env, url: API, form, hostPrefix: "https://checkout.stripe.com/", fetchImpl });
+}
+
+// One bounded, timed POST to Stripe. The reply must be test mode and carry
+// a URL on the expected Stripe host; anything else is provider_error.
+async function stripePost({ env, url, form, hostPrefix, fetchImpl }) {
   try {
-    const res = await fetchImpl(API, {
+    const res = await fetchImpl(url, {
       method: "POST",
       headers: {
         Authorization: "Bearer " + env.STRIPE_SECRET_KEY,
@@ -105,12 +111,45 @@ export async function createCheckout({ env, accountId, plan, origin, fetchImpl =
     if (!res.ok) return { ok: false, code: "provider_error" };
     const data = JSON.parse(text);
     if (data?.livemode !== false) return { ok: false, code: "not_test_mode" };
-    if (typeof data.url !== "string" || !data.url.startsWith("https://checkout.stripe.com/"))
+    if (typeof data.url !== "string" || !data.url.startsWith(hostPrefix))
       return { ok: false, code: "provider_error" };
     return { ok: true, url: data.url };
   } catch {
     return { ok: false, code: "provider_error" };
   }
+}
+
+const PORTAL_API = "https://api.stripe.com/v1/billing_portal/sessions";
+const CUSTOMER = /^cus_[A-Za-z0-9]{6,64}$/;
+
+// Opens Stripe's customer portal (change card, cancel, invoices) for the
+// account's own test-mode customer. Only the customer recorded by the
+// verified webhook is used; an account without one gets no_subscription.
+export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch }) {
+  if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
+  if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
+  let customer;
+  try {
+    const row = await db
+      .prepare(
+        "SELECT stripe_customer FROM account_entitlements WHERE account_id = ?1 AND source = 'stripe_test'",
+      )
+      .bind(accountId)
+      .first();
+    customer = row?.stripe_customer;
+  } catch {
+    return { ok: false, code: "plan_unavailable" };
+  }
+  if (typeof customer !== "string" || !CUSTOMER.test(customer))
+    return { ok: false, code: "no_subscription" };
+  const form = new URLSearchParams({ customer, return_url: origin + "/?billing=portal" });
+  return stripePost({
+    env,
+    url: PORTAL_API,
+    form,
+    hostPrefix: "https://billing.stripe.com/",
+    fetchImpl,
+  });
 }
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -252,6 +291,7 @@ const reply = (status, body) =>
 export const isBillingPath = (path) =>
   path === "/api/billing/plans" ||
   path === "/api/billing/checkout" ||
+  path === "/api/billing/portal" ||
   path === "/api/stripe/webhook";
 
 export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.now() } = {}) {
@@ -272,6 +312,24 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     });
   }
   if (req.method !== "POST") return reply(405, { error: "method" });
+  if (path === "/api/billing/portal") {
+    if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
+    const accountId = await accountFromRequest(req, env.DB, now);
+    if (!accountId) return reply(401, { error: "sign_in_required" });
+    const out = await createPortal({
+      env,
+      db: env.DB,
+      accountId,
+      origin: env.STUDIO_ORIGIN,
+      fetchImpl,
+    });
+    if (!out.ok)
+      return reply(
+        out.code === "no_subscription" ? 404 : out.code === "plan_unavailable" ? 503 : 502,
+        { error: out.code },
+      );
+    return reply(200, { url: out.url });
+  }
   if (path === "/api/billing/checkout") {
     if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
     const accountId = await accountFromRequest(req, env.DB, now);
