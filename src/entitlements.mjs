@@ -1,0 +1,101 @@
+// Plans and entitlements (#117 item 14, default off). Founder decisions
+// (Dec 10 and Dec 12): Free, Creator ($9.99/month) and Pro ($19.99/month);
+// AI section refinement and AI-generated images are paid features, for
+// Creator and Pro. What else separates Creator from Pro is an open founder
+// decision, so both paid plans unlock the same features for now.
+//
+// Storage is migrations/0008_entitlements.sql (proposed, not applied). With
+// ENTITLEMENTS absent, nothing reads it: paid features stay limited to the
+// founder pilot, exactly as today. Every failure reads as the Free plan.
+
+export const FEATURES = Object.freeze(["ai_refine", "ai_images"]);
+
+export const PLANS = Object.freeze({
+  free: Object.freeze({
+    id: "free",
+    name: "Free",
+    priceCents: 0,
+    features: Object.freeze([]),
+  }),
+  creator: Object.freeze({
+    id: "creator",
+    name: "Creator",
+    priceCents: 999,
+    features: Object.freeze(["ai_refine", "ai_images"]),
+  }),
+  pro: Object.freeze({
+    id: "pro",
+    name: "Pro",
+    priceCents: 1999,
+    features: Object.freeze(["ai_refine", "ai_images"]),
+  }),
+});
+
+const PAID_STATUSES = new Set(["active", "trialing"]);
+// A past_due subscription keeps access for a short grace period, so a card
+// retry doesn't cut someone off mid-edit. Stripe reports "cancel at period
+// end" as active until then; a canceled subscription has ended.
+export const PAST_DUE_GRACE_MS = 3 * 86400000;
+
+export function entitlementsEnabled(env) {
+  return env?.ENTITLEMENTS === "on";
+}
+
+// Pure: the plan a stored row grants at `now`. Anything unexpected is Free.
+export function planFromRow(row, now) {
+  if (!row || typeof row !== "object") return "free";
+  if (row.plan !== "creator" && row.plan !== "pro") return "free";
+  const end = row.current_period_end;
+  if (!Number.isSafeInteger(end) || !Number.isSafeInteger(now)) return "free";
+  if (PAID_STATUSES.has(row.status) && end > now) return row.plan;
+  if (row.status === "past_due" && end + PAST_DUE_GRACE_MS > now) return row.plan;
+  return "free";
+}
+
+export const hasFeature = (plan, feature) =>
+  FEATURES.includes(feature) && (PLANS[plan]?.features ?? []).includes(feature);
+
+// Reads one account's plan. Returns { plan, known }: known is false when the
+// store couldn't be read, and the plan is then Free (fail closed).
+export async function readPlan(db, accountId, now) {
+  if (typeof accountId !== "string" || !accountId) return { plan: "free", known: true };
+  try {
+    const r = await db
+      .prepare(
+        "SELECT plan, status, current_period_end FROM account_entitlements WHERE account_id = ?1",
+      )
+      .bind(accountId)
+      .all();
+    if (r?.success !== true || !Array.isArray(r.results)) return { plan: "free", known: false };
+    return { plan: planFromRow(r.results[0], now), known: true };
+  } catch {
+    return { plan: "free", known: false };
+  }
+}
+
+// The one access decision for a paid feature. `pilot` is true for a request
+// carrying the founder pilot token. Returns { allowed, reason, plan }.
+export async function featureAccess({ env, db, accountId, pilot, now, feature }) {
+  if (!FEATURES.includes(feature))
+    return { allowed: false, reason: "unknown_feature", plan: "free" };
+  if (!entitlementsEnabled(env))
+    return pilot
+      ? { allowed: true, reason: "founder_pilot", plan: "pro" }
+      : { allowed: false, reason: "entitlements_off", plan: "free" };
+  if (!accountId) return { allowed: false, reason: "sign_in_required", plan: "free" };
+  const { plan, known } = await readPlan(db, accountId, now);
+  if (!known) return { allowed: false, reason: "plan_unavailable", plan };
+  return hasFeature(plan, feature)
+    ? { allowed: true, reason: "plan", plan }
+    : { allowed: false, reason: "upgrade_required", plan };
+}
+
+// Public plan list for an upgrade screen: names, prices and features only.
+export function publicPlans() {
+  return Object.values(PLANS).map((p) => ({
+    id: p.id,
+    name: p.name,
+    priceCents: p.priceCents,
+    features: [...p.features],
+  }));
+}
