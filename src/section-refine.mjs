@@ -11,6 +11,7 @@ import {
   classifyProviderError,
   GenerationError,
   inferenceOptions,
+  providerReply,
   usageMetrics,
 } from "./generation.mjs";
 import { validateManifest } from "./section.mjs";
@@ -18,7 +19,6 @@ import { SECTION_FIELDS } from "../public/section-editor.js";
 
 export const MAX_REFINE_INSTRUCTION = 500;
 const MAX_REPLY = 8000;
-const FINISH_TRUNCATED = ["length", "max_tokens", "max_output_tokens"];
 
 // Paid feature (founder decision Dec 10): needs its own switch on top of
 // SECTION_GENERATION. Item 14 adds the plan check; until then every route is
@@ -109,26 +109,14 @@ export async function refineSection(provider, model, messages, kind) {
     throw classifyProviderError(error, usageMetrics(null, Date.now() - start));
   }
   const metrics = usageMetrics(result, Date.now() - start);
-  const choice = result?.choices?.[0];
-  const finish = choice?.finish_reason ?? result?.finish_reason;
-  if (FINISH_TRUNCATED.includes(finish))
-    throw new GenerationError(
-      "truncated",
-      "The model ran out of room. Try a shorter instruction.",
-      502,
-      metrics,
-    );
-  if (finish === "content_filter" || choice?.message?.refusal)
-    throw new GenerationError(
-      "model_refusal",
-      "The model declined this request. Revise the instruction.",
-      422,
-      metrics,
-    );
-  const changes = changesFromReply(
-    choice?.message?.content ?? result?.response ?? result?.output_text,
-    kind,
+  // Shared checks, including the Gemma contract (LW119 Muse P1-2).
+  const raw = providerReply(
+    result,
+    model,
+    metrics,
+    "The model ran out of room. Try a shorter instruction.",
   );
+  const changes = changesFromReply(raw, kind);
   if (!changes)
     throw new GenerationError(
       "section_output",

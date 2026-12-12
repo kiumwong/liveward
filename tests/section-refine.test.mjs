@@ -215,3 +215,21 @@ test("a reply that repeats current text is a typed no-change; only real changes 
   assert.equal(data.revision.sections[1].fields.title, "Menu");
   assert.equal(data.revision.sections[1].fields.body, "Espresso and tea");
 });
+
+test("rewrite applies the Gemma reply contract", async () => {
+  const run = (result) =>
+    refine(body(), {
+      AI_MODEL: "@cf/google/gemma-4-26b-a4b-it",
+      AI: { run: async () => result },
+      DB: quotaDb(),
+      ...ON,
+    });
+  const content = '{"title":"Our menu"}';
+  let r = await run({ choices: [{ message: { content }, finish_reason: "stop" }] });
+  assert.equal((await r.json()).code, "usage_unknown");
+  const usage = { prompt_tokens: 10, completion_tokens: 10 };
+  r = await run({ choices: [{ message: { content }, finish_reason: "odd" }], usage });
+  assert.equal((await r.json()).code, "provider_contract");
+  r = await run({ choices: [{ message: { content }, finish_reason: "stop" }], usage });
+  assert.equal(r.status, 200);
+});
