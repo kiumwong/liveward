@@ -12,7 +12,7 @@
 import { digestToken, readSessionCookie } from "./auth/session.mjs";
 import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
 import { allowSessionMutation } from "./auth/request-security.mjs";
-import { publicPlans, readPlan } from "./entitlements.mjs";
+import { PAST_DUE_GRACE_MS, publicPlans, readPlan } from "./entitlements.mjs";
 
 const API = "https://api.stripe.com/v1/checkout/sessions";
 const TIMEOUT_MS = 10000;
@@ -96,7 +96,13 @@ export async function billingState(db, accountId, now) {
       .bind(accountId)
       .first();
     if (!row) return { current: false, source: null, customer: null };
-    const current = row.status !== "canceled" && Number(row.current_period_end) > now;
+    // Same rule as the plan itself: a past_due subscription keeps its plan
+    // through the grace period after its period end, so it is still current
+    // here and a second checkout is refused (LW130 Muse P2-3).
+    const end = Number(row.current_period_end);
+    const current =
+      row.status !== "canceled" &&
+      (end > now || (row.status === "past_due" && end + PAST_DUE_GRACE_MS > now));
     const customer =
       row.source === "stripe_test" && CUSTOMER.test(row.stripe_customer ?? "")
         ? row.stripe_customer
