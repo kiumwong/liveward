@@ -7,6 +7,7 @@ import {
   SECTION_FIELDS,
   editState,
   blankMessage,
+  countLabel,
   highlightSection,
   sectionById,
   validSectionId,
@@ -165,17 +166,20 @@ test("client helpers: changed fields, ids and highlight", () => {
   assert.deepEqual(editState(hero, { title: "Corner Cafe", body: "Coffee & cake" }), {
     changes: { body: "Coffee & cake" },
     blanks: [],
+    tooLong: [],
     dirty: true,
   });
   // Clearing a field is dirty (Cancel stays available) but never sent.
   assert.deepEqual(editState(hero, { title: "  " }), {
     changes: {},
     blanks: ["title"],
+    tooLong: [],
     dirty: true,
   });
   assert.deepEqual(editState(hero, { title: "", body: "New" }), {
     changes: { body: "New" },
     blanks: ["title"],
+    tooLong: [],
     dirty: true,
   });
   assert.deepEqual(editState(hero, { ctaTarget: "" }).blanks, ["ctaTarget"]);
@@ -188,6 +192,15 @@ test("client helpers: changed fields, ids and highlight", () => {
   );
   assert.match(blankMessage(["title", "body"]), /^Heading and Text can't be empty\. .*Cancel/);
   assert.equal(blankMessage([]), "");
+  // A cleared dropdown asks for a choice; over-long text names the limit.
+  assert.match(blankMessage(["ctaTarget"]), /^Choose a section for the button/);
+  assert.doesNotMatch(blankMessage(["ctaTarget"]), /Type new text/);
+  const long = editState(hero, { title: "x".repeat(161) });
+  assert.deepEqual([long.tooLong, long.changes, long.dirty], [["title"], {}, true]);
+  assert.match(blankMessage([], ["title"]), /Heading is too long: keep it to 160 characters/);
+  assert.equal(editState(hero, { title: "x".repeat(160) }).changes.title.length, 160);
+  assert.equal(countLabel("title", "abc"), "3 / 160");
+  assert.equal(countLabel("ctaTarget", "menu"), "");
   assert.equal(sectionById(r, "nope"), null);
   assert.equal(validSectionId("menu-2"), true);
   for (const bad of ['a"]', "A", "1a", "", null, "a".repeat(65)])

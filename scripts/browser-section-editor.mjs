@@ -266,6 +266,18 @@ try {
     // Ticked: editable sections and the editor list.
     assert.equal((await generate(true)).structured, true);
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), false);
+    // Opening scrolls the editor into view (Muse P2 3) and says edits aren't saved (P2 5).
+    await waitFor(
+      () =>
+        evaluate(
+          '(()=>{const b=document.querySelector("#sectionEditor").getBoundingClientRect();return b.top<innerHeight&&b.bottom>0;})()',
+        ),
+      "editor not scrolled into view",
+    );
+    assert.match(
+      await evaluate('document.querySelector("#sectionEditor").textContent'),
+      /aren't saved yet, and there's no undo/,
+    );
     const labels = await evaluate(
       '[...document.querySelectorAll("#sectionList button")].map(b=>b.textContent)',
     );
@@ -281,6 +293,9 @@ try {
       "true",
     );
     assert.match(await srcdoc(), /data-liveward-highlight>\[data-section-id="menu"\]/);
+    // Focus stays on the re-rendered section button (Muse P2 1).
+    assert.equal(await evaluate("document.activeElement?.dataset?.sectionId"), "menu");
+    assert.match(await sectionStatus(), /^Menu is outlined in the preview/);
     assert.doesNotMatch(await code(), /data-liveward-highlight/);
     assert.equal(await evaluate('document.querySelector("#sectionPreview").disabled'), true);
     assert.equal(await evaluate('document.querySelector("#sectionApply").disabled'), true);
@@ -291,10 +306,19 @@ try {
     await click("sectionPreview");
     await waitFor(async () => /Previewing your change/.test(await sectionStatus()), "No preview");
     assert.match(await srcdoc(), /Our menu/);
+    assert.equal(
+      await evaluate("document.activeElement?.id"),
+      "sectionApply",
+      "focus moves to Apply",
+    );
     assert.equal(await code(), draft, "preview does not change the draft");
     assert.equal(requests.at(-1).path, "/api/sections/preview");
     assert.deepEqual(requests.at(-1).body.changes, { title: "Our menu" });
+    // Typing after a preview clears it and says so (Muse P2 5).
+    await typeField("title", "Our menu!");
+    assert.match(await sectionStatus(), /preview was cleared/);
     await click("sectionCancel");
+    assert.equal(await evaluate("document.activeElement?.id"), "sectionField-title");
     assert.doesNotMatch(await srcdoc(), /Our menu/);
     assert.equal(await code(), draft);
     assert.equal(
@@ -311,6 +335,13 @@ try {
     assert.equal(await disabled("sectionPreview"), true, "blank heading blocks preview");
     assert.equal(await disabled("sectionCancel"), false, "cancel available for a cleared field");
     assert.match(await sectionStatus(), /Heading can't be empty/);
+    // The error is tied to its field (Muse P2 4).
+    assert.deepEqual(
+      await evaluate(
+        '(()=>{const f=document.querySelector("#sectionField-title");return [f.getAttribute("aria-invalid"),f.getAttribute("aria-describedby")];})()',
+      ),
+      ["true", "sectionField-title-count sectionStatus"],
+    );
     await typeField("body", "A valid new body.");
     assert.equal(await disabled("sectionPreview"), true, "no partial preview");
     assert.equal(await disabled("sectionApply"), true);
@@ -322,6 +353,29 @@ try {
     );
     assert.equal(await code(), draft, "cancel leaves the draft unchanged");
     assert.equal(await disabled("sectionCancel"), true);
+
+    // A long paste is kept and counted, never cut (Muse P2 4).
+    await typeField("title", "x".repeat(170));
+    assert.equal(await evaluate('document.querySelector("#sectionField-title").value.length'), 170);
+    assert.equal(
+      await evaluate('document.querySelector("#sectionField-title-count").textContent'),
+      "170 / 160",
+    );
+    assert.match(await sectionStatus(), /Heading is too long: keep it to 160 characters/);
+    assert.equal(await disabled("sectionPreview"), true);
+    await click("sectionCancel");
+
+    // Switching sections with unsaved edits says they were discarded (Muse P2 2).
+    await typeField("body", "Not kept");
+    await evaluate(
+      'document.querySelector("#sectionList button[data-section-id=contact]").click()',
+    );
+    assert.match(await sectionStatus(), /^Unsaved changes to Menu were discarded\./);
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    assert.equal(
+      await evaluate('document.querySelector("#sectionField-body").value'),
+      "Espresso, pour-over and pastries.",
+    );
 
     // Invalid text: typed message, draft unchanged.
     await typeField("title", "<b>Menu</b>");
@@ -342,7 +396,8 @@ try {
     assert.doesNotMatch(applied, /data-liveward-highlight/);
     const hero = /<section[^>]*data-section-id="hero"[\s\S]*?<\/section>/;
     assert.equal(applied.match(hero)[0], draft.match(hero)[0], "other sections unchanged");
-    assert.match(await sectionStatus(), /applied/);
+    assert.match(await sectionStatus(), /applied.*aren't saved yet/);
+    assert.equal(await evaluate("document.activeElement?.dataset?.sectionId"), "menu");
     assert.equal(
       await evaluate(
         'document.querySelector("#sectionList button[data-section-id=menu]").textContent',
@@ -378,14 +433,17 @@ try {
     }
     await click("desktop");
 
-    // Any change outside the editor ends section editing.
+    // Any change outside the editor ends section editing, and says unsaved
+    // section edits were lost (Muse P2 2).
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    await typeField("body", "Unsaved words");
     await evaluate(
       '(()=>{const c=document.querySelector("#code");c.value=c.value.replace("Our menu","Hand edit");c.dispatchEvent(new Event("input"));})()',
     );
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
     assert.match(
       await evaluate('document.querySelector("#status").textContent'),
-      /Section editing is off/,
+      /Section editing is off.*unsaved section edits were discarded/,
     );
     console.log(
       "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, outside-edit close at " +
