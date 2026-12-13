@@ -164,7 +164,8 @@ test("the webhook grants the plan once, ignores replays and older events", async
   let r = await webhook(body, sign(body), env);
   assert.equal(r.status, 200);
   assert.equal((await r.json()).result, "applied");
-  assert.deepEqual(await readPlan(db, "acct-1", NOW), { plan: "pro", known: true });
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, env), { plan: "pro", known: true });
+  assert.equal((await readPlan(db, "acct-1", NOW, {})).plan, "free", "test grant needs test mode");
   r = await webhook(body, sign(body), env);
   assert.equal((await r.json()).result, "duplicate");
   // An older event arriving late never overwrites the newer state.
@@ -173,13 +174,13 @@ test("the webhook grants the plan once, ignores replays and older events", async
   );
   r = await webhook(older, sign(older), env);
   assert.equal(r.status, 200);
-  assert.deepEqual(await readPlan(db, "acct-1", NOW), { plan: "pro", known: true });
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, env), { plan: "pro", known: true });
   // A newer cancellation ends it.
   const cancel = JSON.stringify(
     subEvent({ n: "cancel01", created: S + 60, type: "customer.subscription.deleted" }),
   );
   await webhook(cancel, sign(cancel), env);
-  assert.deepEqual(await readPlan(db, "acct-1", NOW), { plan: "free", known: true });
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, env), { plan: "free", known: true });
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM billing_events").get().n, 3);
   assert.equal(
     sqlite.prepare("SELECT source FROM account_entitlements").get().source,
