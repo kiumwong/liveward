@@ -251,3 +251,47 @@ test("failures report a fixed stage word only; success reports nothing", async (
     assert.deepEqual(stages, []);
   });
 });
+
+test("a clock change during token verification reports clock_changed and returns no identity", async () => {
+  const store = createIntentFixture();
+  const intent = await store.create({ sessionDigest, handoffId, now: start });
+  const token = await signed(intent.nonce);
+  let verifying = false;
+  const stages = [];
+  const callback = createGoogleCallback({
+    clientId,
+    clientSecret,
+    studioOrigin,
+    // The clock moves on only once the keys are in hand, i.e. across the
+    // verification step; every earlier read sees the start second.
+    clock: () => (verifying ? start + 1 : start),
+    fetchImpl: async (url) => {
+      if (url === "https://oauth2.googleapis.com/token") return json({ id_token: token });
+      return json({ keys: [key] }, { "Cache-Control": "public, max-age=300" });
+    },
+    consumeIntent: async (x) => {
+      const out = await store.consume(x);
+      return out;
+    },
+    report: (stage) => stages.push(stage),
+  });
+  const realVerify = crypto.subtle.verify.bind(crypto.subtle);
+  crypto.subtle.verify = async (...args) => {
+    const ok = await realVerify(...args);
+    verifying = true;
+    return ok;
+  };
+  try {
+    const result = await callback({
+      state: intent.state,
+      code: "fixture-code",
+      sessionDigest,
+      handoffId,
+    });
+    assert.deepEqual(result, { status: "restart_required" });
+    assert.deepEqual(stages, ["clock_changed"]);
+  } finally {
+    crypto.subtle.verify = realVerify;
+    store.close();
+  }
+});

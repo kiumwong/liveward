@@ -353,7 +353,17 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const flow = await begin();
     droppedLoginDigest = null;
     loseLoginAck = true;
-    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...args) => logged.push(args);
+    let response;
+    try {
+      response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    } finally {
+      console.warn = warn;
+    }
+    // A failed session write logs the commit stage only.
+    assert.deepEqual(logged, [["Liveward auth callback", "commit"]]);
     assert.equal(loseLoginAck, false);
     assert.ok(droppedLoginDigest);
     assert.equal(response.headers.get("Location"), "/auth/test#signin-failed");
