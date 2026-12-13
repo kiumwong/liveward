@@ -17,6 +17,7 @@ for (const name of [
   "app.js",
   "design.js",
   "reference-visual.js",
+  "limits.js",
   "starter-previews.js",
   "curated-photos.js",
   "curated-photos-data.js",

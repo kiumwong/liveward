@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
+import { limitNotice, attemptsWarning } from "../public/limits.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -28,6 +29,9 @@ function studio(origin = "https://example.liveward.test") {
       },
       getAttribute(name) {
         return this.attributes[name] ?? null;
+      },
+      scrollIntoView(options) {
+        this.scrolled = options;
       },
       focus() {
         this.focused = true;
@@ -334,6 +338,17 @@ function studio(origin = "https://example.liveward.test") {
         return Response.json({ removed: true });
       }
       if (body.prompt?.includes("corrupt")) return Response.json({ html: "broken", model: "mock" });
+      if (body.prompt?.includes("hit the limit"))
+        return Response.json(
+          { error: "Daily limit reached.", code: "pilot_limit", attemptsRemaining: 0 },
+          { status: 429 },
+        );
+      if (body.prompt?.includes("few left"))
+        return Response.json({
+          html: "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>",
+          model: "mock",
+          attemptsRemaining: 2,
+        });
       if (body.html)
         return Response.json({
           html: "<!doctype html><html><head><title>Refined</title></head><body>Refined site</body></html>",
@@ -350,6 +365,11 @@ function studio(origin = "https://example.liveward.test") {
     location: { origin },
     setInterval: () => 1,
     clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    matchMedia: () => ({ matches: false }),
+    limitNotice,
+    attemptsWarning,
   };
   get("token").value = "test-token";
   get("model").selectedOptions = [{ textContent: "Mock" }];
@@ -1621,4 +1641,46 @@ test("v0.5.2 publish boundary holds across every state transition", async () => 
   // Pilot capability + session honesty preserved.
   assert.equal(s.get("token").value, "test-token");
   assert.ok(s.get("curatedStatus"));
+});
+
+test("limit screen: shown once on pilot_limit, honest about what still works, cleared on success", async () => {
+  const s = studio();
+  s.typeBrief("please hit the limit for my cafe website");
+  await s.generate();
+  assert.equal(s.get("limitPanel").hidden, false);
+  assert.equal(s.get("limitTitle").textContent, "Today's shared free generations are used up");
+  const body = s.get("limitBody").textContent;
+  assert.match(body, /didn't use a generation\. You can still edit the text and HTML and export/);
+  // Publishing is off in V0.5.2 and photo swap isn't here yet (LW120 Muse P1).
+  assert.doesNotMatch(body, /publish|swap photos/i);
+  assert.match(s.get("limitReset").textContent, /^Resets /);
+  // The panel is the one announcement: status and metrics stay quiet, and
+  // the activity log only notes the stop (P2-3).
+  assert.equal(s.get("metrics").textContent, "");
+  assert.equal(s.get("status").textContent, "");
+  assert.equal(
+    JSON.stringify(s.get("limitPanel").scrolled),
+    JSON.stringify({ block: "nearest", behavior: "smooth" }),
+  );
+  s.typeBrief("few left: my cafe website please");
+  await s.generate();
+  assert.equal(s.get("limitPanel").hidden, true);
+  assert.match(s.get("metrics").textContent, /2 shared pilot generations left today \(UTC\)\./);
+});
+
+test("limit screen: Dismiss hides it and returns focus to Create", async () => {
+  const s = studio();
+  s.typeBrief("please hit the limit for my cafe website");
+  await s.generate();
+  s.get("generate").focused = false;
+  s.get("limitDismiss").onclick();
+  assert.equal(s.get("limitPanel").hidden, true);
+  assert.equal(s.get("generate").focused, true);
+});
+
+test("limit copy never promises publishing to anyone while it is off", () => {
+  for (const code of ["pilot_limit", "user_limit", "guest_limit", "guest_pool_limit"]) {
+    const n = limitNotice(code);
+    assert.doesNotMatch(n.body, /publish/i, code);
+  }
 });

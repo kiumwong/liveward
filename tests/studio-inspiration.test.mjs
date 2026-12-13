@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { limitNotice, attemptsWarning } from "../public/limits.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
@@ -58,6 +59,9 @@ function studio() {
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
+    limitNotice,
+    attemptsWarning,
+    matchMedia: () => ({ matches: false }),
     analyzeProjection: async () => projectionResult,
     STARTER_PREVIEWS,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
@@ -102,6 +106,8 @@ function studio() {
       return Response.json({ html: "<!doctype html><html><body>OK</body></html>", model: "mock" });
     },
     setInterval: () => 1,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
     clearInterval: () => {},
   };
   get("token").value = "test-token";
