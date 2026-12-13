@@ -39,7 +39,11 @@ export function upgradeView(data) {
     cards: data.plans.map((p) => {
       const isCurrent = current === p.id;
       let action = null;
-      if (p.priceCents > 0 && isCurrent) action = { kind: "portal", label: "Manage billing" };
+      // Manage billing only when the server says this account has its own
+      // Stripe subscription; a founder-granted plan has nothing to manage.
+      if (p.priceCents > 0 && isCurrent)
+        action =
+          data.canManageBilling === true ? { kind: "portal", label: "Manage billing" } : null;
       else if (p.priceCents > 0)
         action = data.signedIn
           ? { kind: "checkout", label: "Choose " + p.name }

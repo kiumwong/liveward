@@ -50,7 +50,7 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
     signedOut.cards.some((c) => c.current),
     false,
   );
-  const creator = upgradeView(data({ plan: "creator" }));
+  const creator = upgradeView(data({ plan: "creator", canManageBilling: true }));
   assert.deepEqual(
     creator.cards.map((c) => [c.id, c.current, c.action?.kind ?? null]),
     [
@@ -58,6 +58,12 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
       ["creator", true, "portal"],
       ["pro", false, "checkout"],
     ],
+  );
+  const granted = upgradeView(data({ plan: "creator" }));
+  assert.equal(
+    granted.cards.find((c) => c.id === "creator").action,
+    null,
+    "no Manage billing unless the server says so",
   );
   const unknown = upgradeView(data({ known: false }));
   assert.ok(unknown.note);
@@ -177,7 +183,9 @@ test("a paid account gets Manage billing, which opens only Stripe's billing port
   let portalReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
   const fetchImpl = async (url, init) => {
     calls.push([url, init?.method ?? "GET", init?.body]);
-    return url === "/api/billing/plans" ? json(200, data({ plan: "pro" })) : portalReply;
+    return url === "/api/billing/plans"
+      ? json(200, data({ plan: "pro", canManageBilling: true }))
+      : portalReply;
   };
   const assigned = [];
   const doc = fakeDoc();

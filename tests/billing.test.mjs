@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { upgradeView } from "../public/upgrade.js";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -358,6 +359,8 @@ test("plans endpoint: off is 404; signed out lists plans; signed in shows the pl
   const cookie = "__Host-liveward_session=" + TOKEN;
   const mine = await (await get({ ...ENV, DB: db }, cookie)).json();
   assert.deepEqual([mine.signedIn, mine.plan, mine.known], [true, "creator", true]);
+  assert.equal(mine.canManageBilling, false, "no recorded Stripe customer");
+  assert.equal(out.canManageBilling, false, "signed out");
   const post = await handleBilling(
     new Request(ORIGIN + "/api/billing/plans", { method: "POST" }),
     { ...ENV, DB: db },
@@ -413,4 +416,69 @@ test("portal: own test-mode customer only, signed-in and same-origin; Stripe URL
   assert.equal((await portal()).status, 502, "foreign URL refused");
   sqlite.exec("UPDATE account_entitlements SET source = 'founder'");
   assert.equal((await portal()).status, 404, "founder grants have no Stripe portal");
+});
+
+test("Manage billing shows exactly when the portal route accepts the account", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db, STUDIO_ORIGIN: ORIGIN };
+  const cookie = "__Host-liveward_session=" + TOKEN;
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/test_1" }),
+      { status: 200 },
+    );
+  const plans = async () =>
+    (
+      await handleBilling(
+        new Request(ORIGIN + "/api/billing/plans", { headers: { cookie } }),
+        env,
+        {
+          now: NOW,
+        },
+      )
+    ).json();
+  const portal = async () =>
+    (
+      await handleBilling(
+        new Request(ORIGIN + "/api/billing/portal", {
+          method: "POST",
+          headers: {
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            cookie,
+          },
+          body: "{}",
+        }),
+        env,
+        { now: NOW, fetchImpl },
+      )
+    ).status;
+  const put = (source, customer) => {
+    sqlite.prepare("DELETE FROM account_entitlements").run();
+    sqlite
+      .prepare(
+        "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', ?, ?, ?, ?)",
+      )
+      .run(source, NOW + 86400000, customer, NOW);
+  };
+  // Founder-granted Pro: the plan shows, but there is nothing to manage.
+  put("founder", null);
+  const granted = await plans();
+  assert.deepEqual([granted.plan, granted.canManageBilling], ["pro", false]);
+  assert.equal(await portal(), 404);
+  const grantedView = upgradeView(granted);
+  assert.equal(grantedView.cards.find((c) => c.id === "pro").current, true);
+  assert.equal(grantedView.cards.find((c) => c.id === "pro").action, null);
+  // A founder row carrying a customer id still has no test subscription.
+  put("founder", "cus_abc123");
+  assert.equal((await plans()).canManageBilling, false);
+  assert.equal(await portal(), 404);
+  // A Stripe test subscriber: the button shows and the route accepts.
+  put("stripe_test", "cus_abc123");
+  const subscriber = await plans();
+  assert.deepEqual([subscriber.plan, subscriber.canManageBilling], ["pro", true]);
+  assert.equal(await portal(), 200);
+  assert.equal(upgradeView(subscriber).cards.find((c) => c.id === "pro").action.kind, "portal");
+  assert.doesNotMatch(JSON.stringify(subscriber), /cus_/, "the customer id never leaves");
 });

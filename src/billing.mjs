@@ -125,10 +125,12 @@ const CUSTOMER = /^cus_[A-Za-z0-9]{6,64}$/;
 // Opens Stripe's customer portal (change card, cancel, invoices) for the
 // account's own test-mode customer. Only the customer recorded by the
 // verified webhook is used; an account without one gets no_subscription.
-export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch }) {
-  if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
-  if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
-  let customer;
+// The account's own test-mode Stripe customer, as recorded by the verified
+// webhook. Shared by the portal route and the plans response, so the
+// "Manage billing" button shows exactly when the route would accept it.
+// Returns { customer } (null when there is none) or { error }.
+export async function portalCustomer(db, accountId) {
+  if (typeof accountId !== "string" || !accountId) return { customer: null };
   try {
     const row = await db
       .prepare(
@@ -136,12 +138,20 @@ export async function createPortal({ env, db, accountId, origin, fetchImpl = fet
       )
       .bind(accountId)
       .first();
-    customer = row?.stripe_customer;
+    const customer = row?.stripe_customer;
+    return { customer: typeof customer === "string" && CUSTOMER.test(customer) ? customer : null };
   } catch {
-    return { ok: false, code: "plan_unavailable" };
+    return { error: "plan_unavailable" };
   }
-  if (typeof customer !== "string" || !CUSTOMER.test(customer))
-    return { ok: false, code: "no_subscription" };
+}
+
+export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch }) {
+  if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
+  if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
+  const found = await portalCustomer(db, accountId);
+  if (found.error) return { ok: false, code: found.error };
+  const customer = found.customer;
+  if (!customer) return { ok: false, code: "no_subscription" };
   const form = new URLSearchParams({ customer, return_url: origin + "/?billing=portal" });
   return stripePost({
     env,
@@ -303,11 +313,14 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     if (req.method !== "GET") return reply(405, { error: "method" });
     const accountId = await accountFromRequest(req, env.DB, now);
     const current = accountId ? await readPlan(env.DB, accountId, now, env) : null;
+    // Only a yes/no leaves the server; the customer id never does.
+    const portal = accountId ? await portalCustomer(env.DB, accountId) : { customer: null };
     return reply(200, {
       mode: "test",
       signedIn: Boolean(accountId),
       plan: current ? current.plan : null,
-      known: current ? current.known : true,
+      known: current ? current.known && !portal.error : true,
+      canManageBilling: Boolean(portal.customer),
       plans: publicPlans(),
     });
   }
