@@ -8,7 +8,7 @@ Founder-only static website creation and publishing pilot. The pilot is not read
 
 Production: https://liveward.liveward-studio.workers.dev/ (Studio), [`/ops.html`](https://liveward.liveward-studio.workers.dev/ops.html) (founder dashboard), [`/api/health`](https://liveward.liveward-studio.workers.dev/api/health).
 
-The current version is 0.5.2, reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). What is on `main` today:
+The current version is 0.5.3, reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). What is on `main` today:
 
 - Describe or import standalone HTML, edit and preview it, and generate or refine it with Workers AI. A failed generation keeps the existing draft.
 - Publishing and unpublishing are temporarily unavailable in the V0.5.2 Studio, including for the founder. The publish server routes and every site already published are unchanged; the new publish flow returns in V0.6 (#78, #59).
