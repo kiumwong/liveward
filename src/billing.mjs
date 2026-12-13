@@ -71,10 +71,53 @@ async function readBounded(res) {
   );
 }
 
+// The plan a configured price id sells, or null. The webhook takes the plan
+// from the subscription's price, never from metadata, so a plan switched in
+// the customer portal (or edited metadata) can't grant the wrong plan, and
+// a price we don't sell fails closed.
+export function planFromPrice(env, priceId) {
+  if (typeof priceId !== "string" || !PRICE.test(priceId)) return null;
+  for (const [plan, key] of Object.entries(PLAN_PRICE)) if (env?.[key] === priceId) return plan;
+  return null;
+}
+
+const CUSTOMER = /^cus_[A-Za-z0-9]{6,64}$/;
+
+// The account's entitlement row as checkout needs it: whether a plan is
+// current (any source), and a Stripe test customer to reuse. Fails closed:
+// a read error is reported as "unknown" so checkout is refused.
+export async function billingState(db, accountId, now) {
+  try {
+    const row = await db
+      .prepare(
+        "SELECT plan, status, source, current_period_end, stripe_customer FROM account_entitlements WHERE account_id = ?1",
+      )
+      .bind(accountId)
+      .first();
+    if (!row) return { current: false, source: null, customer: null };
+    const current = row.status !== "canceled" && Number(row.current_period_end) > now;
+    const customer =
+      row.source === "stripe_test" && CUSTOMER.test(row.stripe_customer ?? "")
+        ? row.stripe_customer
+        : null;
+    return { current, source: row.source, customer };
+  } catch {
+    return { unknown: true };
+  }
+}
+
 // Creates a Checkout Session for one plan. Returns { ok, url } or
 // { ok: false, code }. The account id travels as client_reference_id and in
-// the subscription's metadata, so the webhook can attach the plan.
-export async function createCheckout({ env, accountId, plan, origin, fetchImpl = fetch }) {
+// the subscription's metadata (account only; the plan comes from the price).
+// A returning customer is reused, so one account maps to one customer.
+export async function createCheckout({
+  env,
+  accountId,
+  plan,
+  origin,
+  customer = null,
+  fetchImpl = fetch,
+}) {
   if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
   if (!Object.hasOwn(PLAN_PRICE, plan)) return { ok: false, code: "invalid_plan" };
   const price = env[PLAN_PRICE[plan]];
@@ -86,10 +129,13 @@ export async function createCheckout({ env, accountId, plan, origin, fetchImpl =
     "line_items[0][quantity]": "1",
     client_reference_id: accountId,
     "subscription_data[metadata][account_id]": accountId,
-    "subscription_data[metadata][plan]": plan,
     success_url: origin + "/?billing=success",
     cancel_url: origin + "/?billing=cancel",
   });
+  if (customer !== null) {
+    if (!CUSTOMER.test(customer)) return { ok: false, code: "billing_off" };
+    form.set("customer", customer);
+  }
   try {
     const res = await fetchImpl(API, {
       method: "POST",
@@ -153,23 +199,42 @@ const SUBSCRIPTION_EVENTS = new Set([
   "customer.subscription.updated",
   "customer.subscription.deleted",
 ]);
+// Stripe status -> our status. past_due keeps a short grace (entitlements
+// PAST_DUE_GRACE_MS) while Stripe retries the card. unpaid (retries used
+// up) and paused (trial ended with no card) end access. incomplete (first
+// payment not done yet) grants nothing and is ignored; it becomes active or
+// incomplete_expired later.
 const STATUS = {
   active: "active",
   trialing: "trialing",
   past_due: "past_due",
-  unpaid: "past_due",
+  unpaid: "canceled",
+  paused: "canceled",
   canceled: "canceled",
   incomplete_expired: "canceled",
 };
 
+// The single plan the subscription's items sell, or null when there are no
+// items, more than one plan, or any price we don't sell (fail closed).
+function planFromItems(env, sub) {
+  const items = sub.items?.data;
+  if (!Array.isArray(items) || !items.length) return null;
+  const plans = new Set(items.map((item) => planFromPrice(env, item?.price?.id)));
+  if (plans.size !== 1 || plans.has(null)) return null;
+  return [...plans][0];
+}
+
 // Maps a subscription event to an entitlement row, or null to ignore it.
-export function entitlementFromEvent(event) {
+// The account comes from metadata (set by our checkout); the plan comes from
+// the subscription's price ids against STRIPE_PRICE_CREATOR / _PRO.
+export function entitlementFromEvent(event, env) {
   if (!event || event.livemode !== false || !SUBSCRIPTION_EVENTS.has(event.type)) return null;
   const sub = event.data?.object;
   if (!sub || sub.object !== "subscription") return null;
   const accountId = sub.metadata?.account_id;
-  const plan = sub.metadata?.plan;
-  if (typeof accountId !== "string" || !accountId || !Object.hasOwn(PLAN_PRICE, plan)) return null;
+  if (typeof accountId !== "string" || !accountId) return null;
+  const plan = planFromItems(env, sub);
+  if (!plan) return null;
   const status = event.type === "customer.subscription.deleted" ? "canceled" : STATUS[sub.status];
   if (!status) return null;
   // Newer API versions report the period on the subscription item.
@@ -190,7 +255,16 @@ export function entitlementFromEvent(event) {
 // Applies one verified event. Idempotent: the event id is recorded in the
 // same batch as the entitlement write, and an older event never overwrites
 // a newer one (Stripe can deliver out of order). Returns a fixed code.
-export async function applyEvent(db, event, nowMs) {
+//
+// A test event only ever writes a stripe_test row: a founder or stripe_live
+// grant is never overwritten. It also only updates the row for the same
+// subscription, or a row whose subscription has ended, so a late event for
+// an old, canceled subscription can't end a newer one.
+//
+// Ordering: Stripe's event.created has one-second resolution. Two events for
+// the same subscription in the same second are applied in delivery order
+// (">="); the later delivery is the one Stripe sent last.
+export async function applyEvent(db, event, nowMs, env = {}) {
   if (typeof event?.id !== "string" || !/^evt_[A-Za-z0-9]{8,64}$/.test(event.id))
     return "invalid_event";
   if (event.livemode !== false) return "not_test_mode";
@@ -199,7 +273,7 @@ export async function applyEvent(db, event, nowMs) {
     .bind(event.id)
     .all();
   if (seen?.results?.length) return "duplicate";
-  const row = entitlementFromEvent(event);
+  const row = entitlementFromEvent(event, env);
   const record = db
     .prepare(
       "INSERT OR IGNORE INTO billing_events (event_id, type, received_at) VALUES (?1, ?2, ?3)",
@@ -222,7 +296,11 @@ export async function applyEvent(db, event, nowMs) {
          stripe_customer = excluded.stripe_customer,
          stripe_subscription = excluded.stripe_subscription,
          updated_at = excluded.updated_at
-       WHERE excluded.updated_at >= account_entitlements.updated_at`,
+       WHERE account_entitlements.source = 'stripe_test'
+         AND (account_entitlements.stripe_subscription IS excluded.stripe_subscription
+              OR account_entitlements.status = 'canceled'
+              OR account_entitlements.current_period_end <= ?9)
+         AND excluded.updated_at >= account_entitlements.updated_at`,
     )
     .bind(
       row.accountId,
@@ -233,6 +311,7 @@ export async function applyEvent(db, event, nowMs) {
       row.subscription,
       row.eventAt,
       event.id,
+      nowMs,
     );
   // Upsert first (it checks the event isn't recorded yet), then record it.
   await db.batch([upsert, record]);
@@ -267,11 +346,21 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     } catch {
       return reply(400, { error: "invalid_request" });
     }
+    if (!Object.hasOwn(PLAN_PRICE, body?.plan)) return reply(400, { error: "invalid_plan" });
+    // One subscription per account: a current plan (from any source) is
+    // changed or canceled in the billing portal, never by a second checkout.
+    const state = await billingState(env.DB, accountId, now);
+    if (state.unknown) return reply(503, { error: "store_error" });
+    if (state.current)
+      return reply(409, {
+        error: state.source === "stripe_test" ? "already_subscribed" : "plan_granted",
+      });
     const out = await createCheckout({
       env,
       accountId,
-      plan: body?.plan,
+      plan: body.plan,
       origin: env.STUDIO_ORIGIN,
+      customer: state.customer,
       fetchImpl,
     });
     if (!out.ok)
@@ -305,7 +394,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     return reply(400, { error: "invalid_request" });
   }
   try {
-    const result = await applyEvent(env.DB, event, now);
+    const result = await applyEvent(env.DB, event, now, env);
     if (result === "invalid_event" || result === "not_test_mode")
       return reply(400, { error: result });
     return reply(200, { received: true, result });
