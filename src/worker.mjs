@@ -31,6 +31,8 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { allowSessionMutation } from "./auth/request-security.mjs";
+import { getSession } from "./auth/session.mjs";
+import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -354,6 +356,33 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       allowSessionMutation(req, env.STUDIO_ORIGIN);
     if (!guest && !authorized(req, env))
       return json({ error: "Pilot authorization required" }, 401);
+    // Only a confirmed signed-out caller is a guest (LW143 ChatGPT). A
+    // signed-in account never spends the guest allowance: until account
+    // generation exists it gets a typed refusal, and an unreadable session
+    // fails closed. Both happen before any reservation or inference.
+    if (guest) {
+      const session = await getSession({
+        store: createD1GoogleAccountStore(env.DB),
+        cookieHeader: req.headers.get("Cookie"),
+        now: Date.now(),
+      });
+      if (session.status === "authenticated")
+        return json(
+          {
+            error: "You're signed in. Generation for accounts opens soon; your draft is unchanged.",
+            code: "account_generation_unavailable",
+          },
+          403,
+        );
+      if (session.status !== "anonymous")
+        return json(
+          {
+            error: "We couldn't check your sign-in. Your draft is unchanged. Try again shortly.",
+            code: "session_unavailable",
+          },
+          503,
+        );
+    }
     if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
     let body;
     try {

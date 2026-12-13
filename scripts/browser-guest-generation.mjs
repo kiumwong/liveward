@@ -32,8 +32,17 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/health") {
       res.end(
-        JSON.stringify({ configured: true, version: "test", guestGeneration: mode === "on" }),
+        JSON.stringify({ configured: true, version: "test", guestGeneration: mode !== "off" }),
       );
+      return;
+    }
+    if (url.pathname === "/api/auth/session") {
+      if (mode === "down") {
+        res.writeHead(503);
+        res.end(JSON.stringify({ status: "unavailable" }));
+        return;
+      }
+      res.end(JSON.stringify({ status: mode === "signedin" ? "authenticated" : "anonymous" }));
       return;
     }
     if (url.pathname === "/api/generate" && req.method === "POST") {
@@ -203,7 +212,13 @@ try {
     assert.match(await text("#status"), /founder pilot token/);
     // Guest generation on: one tokenless request, default model, with the header.
     await open("on");
-    assert.match(await text("#creationHint"), /1 free website today/);
+    await waitFor(
+      () =>
+        evaluate(
+          'document.querySelector("#creationHint").textContent.includes("1 free website today")',
+        ),
+      "guest hint did not appear",
+    );
     await evaluate(
       '(()=>{const m=document.querySelector("#model");m.value="qwen";m.dispatchEvent(new Event("change"));})()',
     );
@@ -221,8 +236,27 @@ try {
     nextGenerate = "used";
     await generateOnce();
     assert.match(await text("#status"), /used your free generation/);
+    // Signed in, or the session can't be read: no request, no sign-in prompt.
+    for (const [mode, message] of [
+      ["signedin", /You're signed in/],
+      ["down", /couldn't check your sign-in/],
+    ]) {
+      await open(mode);
+      await delay(500);
+      const count = requests.length;
+      await evaluate('document.querySelector("#generate").click()');
+      await delay(300);
+      assert.equal(requests.length, count, mode + ": no generate request");
+      assert.match(await text("#status"), message);
+      assert.match(await text("#creationHint"), message);
+      assert.equal(
+        await evaluate('document.querySelector("#profilePanel").hidden'),
+        true,
+        mode + ": no sign-in or token prompt",
+      );
+    }
     console.log(
-      "PASS: Studio guest generation — off gate, tokenless default-model request, typed refusal at " +
+      "PASS: Studio guest generation — off gate, tokenless default-model request, typed refusal, signed-in and unknown sessions never prompt or send at " +
         width,
     );
   }

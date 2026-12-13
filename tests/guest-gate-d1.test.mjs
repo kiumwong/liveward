@@ -198,3 +198,95 @@ test("the generate route admits a guest only when on, from the Studio, for one n
   );
   assert.equal(r.status, 200);
 });
+
+test("only a confirmed signed-out caller spends the guest allowance (LW143 ChatGPT)", async (t) => {
+  const { digestToken } = await import("../src/auth/session.mjs");
+  const db = await localDb(t);
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE auth_accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1)), UNIQUE (issuer, subject)) STRICT",
+    ),
+    db.prepare(
+      "CREATE TABLE auth_account_sessions (digest TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES auth_accounts(id), expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL CHECK (revoked IN (0, 1))) STRICT",
+    ),
+  ]);
+  const token = "T".repeat(42) + "A";
+  const revokedToken = "R".repeat(42) + "A";
+  await db.batch([
+    db
+      .prepare("INSERT INTO auth_accounts VALUES (?, 'https://accounts.google.com', 'sub-1', 1)")
+      .bind("acct-1"),
+    db
+      .prepare("INSERT INTO auth_account_sessions VALUES (?, 'acct-1', ?, 0)")
+      .bind(await digestToken(token), Date.now() + 3600000),
+    db
+      .prepare("INSERT INTO auth_account_sessions VALUES (?, 'acct-1', ?, 1)")
+      .bind(await digestToken(revokedToken), Date.now() + 3600000),
+  ]);
+  let runs = 0;
+  const env = (DB = db) => ({
+    PILOT_TOKEN: secret,
+    STUDIO_ORIGIN: ORIGIN,
+    GUEST_GENERATION: "on",
+    DB,
+    AI: {
+      run: async () => {
+        runs++;
+        return { response: html };
+      },
+    },
+  });
+  const ip = "198.51.100.9";
+  const post = (cookie, DB) =>
+    worker.fetch(
+      new Request(ORIGIN + "/api/generate", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          "CF-Connecting-IP": ip,
+          ...(cookie ? { Cookie: "__Host-liveward_session=" + cookie } : {}),
+        },
+        body: JSON.stringify({ prompt: "Bakery" }),
+      }),
+      env(DB),
+    );
+  const guestRows = async () =>
+    await db
+      .prepare("SELECT COUNT(*) AS n FROM generation_quota WHERE day LIKE '!guest:%'")
+      .first("n");
+  // Signed in: a typed refusal, before any reservation or inference.
+  let r = await post(token);
+  assert.equal(r.status, 403);
+  assert.equal((await r.json()).code, "account_generation_unavailable");
+  // Session store unreadable: fails closed, nothing charged.
+  const broken = {
+    ...db,
+    prepare: (sql) => {
+      if (sql.includes("auth_account_sessions")) throw Error("d1 down");
+      return db.prepare(sql);
+    },
+    batch: (...a) => db.batch(...a),
+  };
+  r = await post(token, broken);
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).code, "session_unavailable");
+  assert.equal(await guestRows(), 0, "no guest rows for signed-in or unknown callers");
+  assert.equal(
+    await db.prepare("SELECT count FROM generation_quota WHERE day NOT LIKE '!%'").first("count"),
+    null,
+  );
+  assert.equal(runs, 0);
+  // A revoked session is signed out, so that caller is a guest; same IP.
+  r = await post(revokedToken);
+  assert.equal(r.status, 200);
+  assert.equal(await guestRows(), 2, "pool row and this guest's row");
+  // The same IP signed in is still refused as an account, not as a used guest.
+  r = await post(token);
+  assert.equal((await r.json()).code, "account_generation_unavailable");
+  // And an anonymous caller on that IP has already used the free generation.
+  r = await post(null);
+  assert.equal((await r.json()).code, "guest_used");
+  assert.equal(runs, 1);
+});
