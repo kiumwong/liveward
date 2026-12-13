@@ -276,7 +276,9 @@ let sectionEditingAvailable = false;
 let sectionDraft = null; // { revision, sections, html }
 let selectedSection = null;
 let pendingSection = null; // { revision, sections, html } awaiting Apply
-let sectionNotice = ""; // why the editor just closed, appended to this action's status
+let sectionNotice = ""; // why the editor just closed, appended to the next status
+let sectionNoticeAt = 0;
+const SECTION_NOTICE_MS = 120000; // long enough for a generation to finish
 let sectionProblemShown = false;
 // Websites that could not be analyzed. They stay visible in the reference
 // list (with the failure reason) until dismissed or added successfully, so a
@@ -629,9 +631,14 @@ function render(report = null) {
   }
 }
 function status(message) {
-  // A section-editor discard notice raised earlier in this same action is
-  // kept, so the action's own message never hides it.
-  $("status").textContent = sectionNotice ? message + " " + sectionNotice : message;
+  // A section-editor discard notice is appended to the next status written,
+  // even when the action that closed the editor finishes asynchronously
+  // (generate, import, artwork), so its own message never hides it. It is
+  // used once, and dropped if no status follows within a short window.
+  const notice =
+    sectionNotice && Date.now() - sectionNoticeAt <= SECTION_NOTICE_MS ? sectionNotice : "";
+  sectionNotice = "";
+  $("status").textContent = notice ? message + " " + notice : message;
 }
 function referenceStatus(message) {
   $("referenceStatus").textContent = message;
@@ -2072,8 +2079,8 @@ function loadProject(project) {
 }
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
-function resetWorkspace() {
-  closeSectionEditor("switched");
+function resetWorkspace(why = "switched") {
+  closeSectionEditor(why);
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2172,7 +2179,7 @@ function renderProjects() {
         // Reset WITHOUT saving: saveCurrentProject would resurrect the
         // project we just deleted.
         currentProjectId = null;
-        resetWorkspace();
+        resetWorkspace("deleted");
       }
       renderProjects();
       status("Project deleted from this session. Published releases stay live at their URLs.");
@@ -2463,9 +2470,10 @@ function hasUnsavedSectionEdits() {
 }
 // Closes the editor. `why` says what happened: "elsewhere" (the draft was
 // changed outside the editor: always said), "replaced" (a new generation)
-// or "switched" (project switch or new workspace), which are said only
+// "switched" (project switch or new workspace) or "deleted" (the open
+// project was deleted), which are said only
 // when unsaved section edits are lost. The notice is shown now and also
-// appended to the status the calling action writes next, in this same turn.
+// appended to the next status written (see status()).
 function closeSectionEditor(why) {
   const wasOpen = !!sectionDraft;
   const lost = hasUnsavedSectionEdits();
@@ -2487,14 +2495,13 @@ function closeSectionEditor(why) {
     notice =
       why === "replaced"
         ? "Your unsaved section edits were discarded by the new generation."
-        : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
+        : why === "deleted"
+          ? "Section editing ended because the project was deleted, and your unsaved section edits were discarded."
+          : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
   if (!notice) return;
   sectionNotice = notice;
+  sectionNoticeAt = Date.now();
   $("status").textContent = notice;
-  // Only this action's own status picks it up.
-  Promise.resolve().then(() => {
-    sectionNotice = "";
-  });
 }
 // Section edits wait while a refine candidate or uncommitted HTML exists, so
 // one change never silently replaces another.

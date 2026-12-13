@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile as writeFixture } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -134,6 +134,11 @@ const server = http.createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = "http://127.0.0.1:" + server.address().port;
 const dir = await mkdtemp(join(tmpdir(), "liveward-section-editor-"));
+const importFile = join(dir, "import.html");
+await writeFixture(
+  importFile,
+  "<!doctype html><html><head><title>i</title></head><body><main><h1>Imported</h1></main></body></html>",
+);
 const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
   "--headless",
   "--no-sandbox",
@@ -484,8 +489,30 @@ try {
       await evaluate('document.querySelector("#status").textContent'),
       /unsaved section edits were discarded/,
     );
+    // An action that finishes after an await (importing a file) still shows
+    // the discard notice beside its own message (LW122 Muse P2, 22a14fc).
+    await generate(true);
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    await typeField("body", "Lost on import");
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "#import",
+    });
+    await send("DOM.setFileInputFiles", { nodeId, files: [importFile] });
+    await waitFor(
+      () => evaluate('document.querySelector("#status").textContent.startsWith("HTML imported.")'),
+      "import did not finish",
+    );
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /HTML imported\. Section editing is off.*unsaved section edits were discarded/,
+    );
+    // The notice is used once: the next status is the action's own.
+    await evaluate('document.querySelector("#sample").click()');
+    assert.equal(await evaluate('document.querySelector("#status").textContent'), "Sample loaded.");
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync and after an import) at " +
         width,
     );
   }
