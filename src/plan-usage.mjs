@@ -16,19 +16,31 @@
 //                 input returns the original receipt; different input is a
 //                 conflict.
 //   markDispatched  reserved -> dispatched, once. Call it immediately before
-//                 the provider call and dispatch only on "dispatched".
+//                 the provider call and dispatch only on "dispatched". It
+//                 re-checks, inside the same write, that the session is
+//                 still live, the account active, the plan unchanged, the
+//                 UTC day the one reserved, and the reservation younger
+//                 than RESERVATION_TTL_MS. A reservation that fails any of
+//                 those is never dispatched; an expired or re-planned one
+//                 is released at once.
 //   releaseUsage  reserved -> released, once, for a try that failed before
 //                 dispatch. It names the operation, so it can't release
 //                 someone else's charge, and it uses the day stored at
 //                 reservation. Dispatched or unknown tries are never
 //                 released.
 //
-// Usage counts are rows not released. Nothing calls this until
+// Usage counts dispatched rows, and reserved rows still inside the TTL. An
+// abandoned reservation stops counting when it expires (the shared daily
+// budget it charged is never refunded). Nothing calls this until
 // ENTITLEMENTS=on and generation runs for a signed-in account.
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
 import { PAST_DUE_GRACE_MS, PLANS, grantSources } from "./entitlements.mjs";
 
 export const USAGE_KINDS = Object.freeze(["generation", "rewrite"]);
+// How long a reservation may wait for dispatch. A try reserves immediately
+// before its provider call, so minutes are plenty; a lost-ack retry inside
+// the window replays the same receipt.
+export const RESERVATION_TTL_MS = 10 * 60 * 1000;
 
 // The allowance a plan has for one kind: { perDay, perMonth }, where null
 // means no limit at that window and 0 means none at all.
@@ -77,9 +89,11 @@ used AS MATERIALIZED (
     CASE current.plan WHEN 'pro' THEN ?10 WHEN 'creator' THEN ?8 ELSE ?6 END AS day_limit,
     CASE current.plan WHEN 'pro' THEN ?11 WHEN 'creator' THEN ?9 ELSE ?7 END AS month_limit,
     (SELECT COUNT(*) FROM account_operations o WHERE o.account_id = current.account_id
-       AND o.kind = ?12 AND o.day = ?13 AND o.state <> 'released') AS day_used,
+       AND o.kind = ?12 AND o.day = ?13
+       AND (o.state = 'dispatched' OR (o.state = 'reserved' AND o.created_at > ?21))) AS day_used,
     (SELECT COUNT(*) FROM account_operations o WHERE o.account_id = current.account_id
-       AND o.kind = ?12 AND o.day BETWEEN ?14 AND ?13 AND o.state <> 'released') AS month_used
+       AND o.kind = ?12 AND o.day BETWEEN ?14 AND ?13
+       AND (o.state = 'dispatched' OR (o.state = 'reserved' AND o.created_at > ?21))) AS month_used
   FROM current),
 spent AS MATERIALIZED (
   SELECT COALESCE((SELECT count FROM generation_quota WHERE day = ?13), 0) AS attempts,
@@ -157,6 +171,7 @@ export async function reserveUsage(
         units,
         DAILY_ATTEMPT_LIMIT - 1,
         DAILY_NEURON_LIMIT - units,
+        now - RESERVATION_TTL_MS,
       )
       .all();
   } catch {
@@ -261,10 +276,91 @@ async function transition(db, { accountId, opKey, receipt, now }, to) {
   }
 }
 
-// Call immediately before the provider call. Dispatch only when this
-// returns "dispatched" with changed: true; anything else (already
-// dispatched by another request, released, unknown) means don't.
-export const markDispatched = (db, op) => transition(db, op, "dispatched");
+const DISPATCH = `
+UPDATE account_operations SET state = 'dispatched', updated_at = ?4
+WHERE op_key = ?2 AND receipt = ?3 AND state = 'reserved'
+  AND account_id = (
+    SELECT s.account_id FROM auth_account_sessions s JOIN auth_accounts a ON a.id = s.account_id
+    WHERE s.digest = ?1 AND s.revoked = 0 AND s.expires_at > ?4 AND a.active = 1)
+  AND day = ?5 AND created_at > ?6 AND created_at <= ?4
+  AND plan = COALESCE((
+    SELECT e.plan FROM account_entitlements e
+    WHERE e.account_id = account_operations.account_id AND e.source IN (?7, ?8)
+      AND ((e.status IN ('active', 'trialing') AND e.current_period_end > ?4)
+        OR (e.status = 'past_due' AND e.current_period_end + ?9 > ?4))), 'free')
+RETURNING account_id`;
+
+// Call immediately before the provider call, with the caller's live session
+// digest. Dispatch only when this returns changed: true. Otherwise `state`
+// says where the operation is and `reason` why it wasn't dispatched:
+//   sign_in_required  the session or account is no longer valid (the
+//                     reservation stays until it expires)
+//   expired           older than the TTL or from an earlier UTC day: released
+//   plan_changed      the plan differs from the one reserved under: released
+//   (none)            already dispatched or released, or not found
+// Returns null when the outcome is unknown: don't dispatch.
+export async function markDispatched(db, { sessionDigest, accountId, opKey, receipt, now, env }) {
+  if (
+    typeof sessionDigest !== "string" ||
+    !DIGEST.test(sessionDigest) ||
+    typeof accountId !== "string" ||
+    !accountId ||
+    typeof opKey !== "string" ||
+    !KEY.test(opKey) ||
+    typeof receipt !== "string" ||
+    !validNow(now)
+  )
+    return { state: "not_found", changed: false };
+  const [sourceA, sourceB = sourceA] = grantSources(env);
+  try {
+    const r = await db
+      .prepare(DISPATCH)
+      .bind(
+        sessionDigest,
+        opKey,
+        receipt,
+        now,
+        dayOf(now),
+        now - RESERVATION_TTL_MS,
+        sourceA,
+        sourceB,
+        PAST_DUE_GRACE_MS,
+      )
+      .all();
+    if (r?.success !== true || !Array.isArray(r.results)) return null;
+    if (r.results.length === 1) {
+      if (r.results[0].account_id !== accountId) return null;
+      return { state: "dispatched", changed: true };
+    }
+    // Not dispatched: find out why, without dispatching anything.
+    const row = await db
+      .prepare(
+        "SELECT state, day, plan, created_at FROM account_operations WHERE account_id = ?1 AND op_key = ?2 AND receipt = ?3",
+      )
+      .bind(accountId, opKey, receipt)
+      .first();
+    if (!row) return { state: "not_found", changed: false };
+    if (row.state !== "reserved") return { state: row.state, changed: false };
+    const actor = await db
+      .prepare(
+        `SELECT s.account_id FROM auth_account_sessions s JOIN auth_accounts a ON a.id = s.account_id
+         WHERE s.digest = ?1 AND s.revoked = 0 AND s.expires_at > ?2 AND a.active = 1`,
+      )
+      .bind(sessionDigest, now)
+      .first();
+    if (actor?.account_id !== accountId)
+      return { state: "reserved", changed: false, reason: "sign_in_required" };
+    const expired =
+      row.day !== dayOf(now) || row.created_at <= now - RESERVATION_TTL_MS || row.created_at > now;
+    const reason = expired ? "expired" : "plan_changed";
+    // The try will never run: give its allowance back now.
+    const out = await transition(db, { accountId, opKey, receipt, now }, "released");
+    if (!out) return null;
+    return { state: out.state, changed: false, reason };
+  } catch {
+    return null;
+  }
+}
 
 // Gives the allowance back for a try that failed before dispatch. Returns
 // "released" (now), "already_released" (a replay: same outcome), or a
@@ -277,6 +373,8 @@ export async function releaseUsage(db, op) {
   return out.state;
 }
 
+const COUNTED = "(state = 'dispatched' OR (state = 'reserved' AND created_at > ?5))";
+
 // Counts used so far today and this month (rows not released), or null.
 export async function usage(db, { accountId, kind, now }) {
   if (!validNow(now)) return null;
@@ -286,11 +384,11 @@ export async function usage(db, { accountId, kind, now }) {
       .prepare(
         `SELECT
            (SELECT COUNT(*) FROM account_operations WHERE account_id = ?1 AND kind = ?2
-              AND day = ?3 AND state <> 'released') AS day,
+              AND day = ?3 AND ${COUNTED}) AS day,
            (SELECT COUNT(*) FROM account_operations WHERE account_id = ?1 AND kind = ?2
-              AND day BETWEEN ?4 AND ?3 AND state <> 'released') AS month`,
+              AND day BETWEEN ?4 AND ?3 AND ${COUNTED}) AS month`,
       )
-      .bind(accountId, kind, day, monthStart(day))
+      .bind(accountId, kind, day, monthStart(day), now - RESERVATION_TTL_MS)
       .first();
     if (!Number.isSafeInteger(row?.day) || !Number.isSafeInteger(row?.month)) return null;
     return { day: row.day, month: row.month };

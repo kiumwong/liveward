@@ -6,6 +6,7 @@ import {
   allowance,
   markDispatched,
   releaseUsage,
+  RESERVATION_TTL_MS,
   reserveUsage,
   resets,
   usage,
@@ -152,14 +153,21 @@ test("release: only a reserved operation, once, on its own day; never after disp
   });
   assert.deepEqual(shared(sqlite), [1, 100], "the shared budget is never refunded");
   const d = await take(db, { opKey: "op-dispatched-001" });
-  const dop = { accountId: "acct-1", opKey: "op-dispatched-001", receipt: d.receipt, now: NOW };
+  const dop = {
+    accountId: "acct-1",
+    opKey: "op-dispatched-001",
+    receipt: d.receipt,
+    now: NOW,
+    sessionDigest: SESSION[1],
+    env: TEST_MODE,
+  };
   assert.deepEqual(await markDispatched(db, dop), { state: "dispatched", changed: true });
   assert.deepEqual(await markDispatched(db, dop), { state: "dispatched", changed: false });
   assert.equal(await releaseUsage(db, dop), "dispatched", "consumed attempts are never refunded");
   assert.equal(await releaseUsage(db, { ...dop, receipt: "wrong-receipt-00000" }), "not_found");
   assert.equal(await releaseUsage(db, { ...dop, accountId: "acct-2" }), "not_found");
   assert.equal(await releaseUsage(d1({ fail: true }).db, dop), "unknown");
-  assert.deepEqual(await markDispatched(db, { ...op, now: NOW }), {
+  assert.deepEqual(await markDispatched(db, { ...dop, ...op, now: NOW }), {
     state: "released",
     changed: false,
   });
@@ -218,8 +226,20 @@ test("monthly limit counts the UTC month; rewrites are separate and Free has non
   for (let d = 1; d <= 6; d++)
     for (let i = 0; i < 10; i++) {
       if (d === 6 && i === 9) break; // 59 this month
-      const r = await take(db, { now: Date.UTC(2026, 11, d, 12) });
+      const now = Date.UTC(2026, 11, d, 12);
+      const opKey = key("month");
+      const r = await take(db, { now, opKey });
       assert.equal(r.ok, true, `day ${d} #${i}`);
+      // Earlier days count only once dispatched (reservations expire).
+      const sent = await markDispatched(db, {
+        sessionDigest: SESSION[1],
+        accountId: "acct-1",
+        opKey,
+        receipt: r.receipt,
+        now,
+        env: TEST_MODE,
+      });
+      assert.equal(sent.changed, true);
       sqlite.prepare("DELETE FROM generation_quota").run(); // isolate from the shared cap
     }
   assert.equal((await take(db)).ok, true, "60th");
@@ -277,4 +297,84 @@ test("fails closed: unreadable store and bad input never reserve", async () => {
     await usage(d1({ fail: true }).db, { accountId: "acct-1", kind: "rewrite", now: NOW }),
     null,
   );
+});
+
+test("dispatch re-checks session, plan, day and age; expired reservations stop counting", async () => {
+  const { sqlite, db } = d1();
+  const reserve = async (label, over = {}) => {
+    const opKey = key(label);
+    const r = await take(db, { opKey, ...over });
+    assert.equal(r.ok, true, label);
+    return {
+      accountId: "acct-1",
+      opKey,
+      receipt: r.receipt,
+      now: over.now ?? NOW,
+      sessionDigest: SESSION[1],
+      env: TEST_MODE,
+    };
+  };
+  // Inside the TTL, same day, same plan, live session: dispatched once.
+  const fresh = await reserve("fresh");
+  assert.deepEqual(await markDispatched(db, { ...fresh, now: NOW + RESERVATION_TTL_MS - 1 }), {
+    state: "dispatched",
+    changed: true,
+  });
+  // Stockpiled past the TTL: never dispatched, and released at once.
+  const old = await reserve("old");
+  assert.deepEqual(await markDispatched(db, { ...old, now: NOW + RESERVATION_TTL_MS }), {
+    state: "released",
+    changed: false,
+    reason: "expired",
+  });
+  // Reserved just before UTC midnight, dispatched just after: expired.
+  const late = Date.UTC(2026, 11, 12, 23, 59);
+  const eve = await reserve("eve", { now: late });
+  assert.deepEqual(await markDispatched(db, { ...eve, now: late + 2 * 60000 }), {
+    state: "released",
+    changed: false,
+    reason: "expired",
+  });
+  // A dispatch time before the reservation is refused too.
+  const early = await reserve("early");
+  assert.equal((await markDispatched(db, { ...early, now: NOW - 1 })).changed, false);
+  await releaseUsage(db, early);
+  // Plan changed between reserve and dispatch (upgrade or downgrade).
+  const before = await reserve("plan");
+  grant(sqlite, "pro");
+  assert.deepEqual(await markDispatched(db, before), {
+    state: "released",
+    changed: false,
+    reason: "plan_changed",
+  });
+  sqlite.exec("DELETE FROM account_entitlements");
+  // A revoked session or deactivated account can't dispatch; another
+  // account's session can't dispatch this account's operation.
+  const revoked = await reserve("revoked");
+  assert.deepEqual(await markDispatched(db, { ...revoked, sessionDigest: SESSION[2] }), {
+    state: "reserved",
+    changed: false,
+    reason: "sign_in_required",
+  });
+  sqlite.prepare("UPDATE auth_account_sessions SET revoked = 1 WHERE digest = ?").run(SESSION[1]);
+  assert.deepEqual(await markDispatched(db, revoked), {
+    state: "reserved",
+    changed: false,
+    reason: "sign_in_required",
+  });
+  sqlite.prepare("UPDATE auth_account_sessions SET revoked = 0 WHERE digest = ?").run(SESSION[1]);
+  sqlite.exec("UPDATE auth_accounts SET active = 0 WHERE id = 'acct-1'");
+  assert.equal((await markDispatched(db, revoked)).reason, "sign_in_required");
+  sqlite.exec("UPDATE auth_accounts SET active = 1 WHERE id = 'acct-1'");
+  // Unknown store: null, never dispatch.
+  assert.equal(await markDispatched(d1({ fail: true }).db, revoked), null);
+  // The abandoned "revoked" reservation counts until its TTL, then not.
+  const counted = (now) => usage(db, { accountId: "acct-1", kind: "generation", now });
+  assert.deepEqual(await counted(NOW), { day: 2, month: 2 }, "fresh dispatched + revoked reserved");
+  assert.deepEqual(await counted(NOW + RESERVATION_TTL_MS), { day: 1, month: 1 });
+  // Free allows 5 a day: with expired reservations out of the count, the
+  // account can reserve again later the same day.
+  for (let i = 0; i < 4; i++) await reserve("fill" + i, { now: NOW + RESERVATION_TTL_MS });
+  assert.equal((await take(db, { now: NOW + RESERVATION_TTL_MS })).code, "plan_limit");
+  assert.equal((await take(db, { now: NOW + 2 * RESERVATION_TTL_MS + 1 })).ok, true);
 });
