@@ -5,7 +5,9 @@
 --
 -- One row per account with a paid plan. No row means the Free plan. The
 -- row is written only by the Stripe webhook (item 15, test mode first) or
--- by a founder grant; it holds no card or personal data, only Stripe ids.
+-- by a founder grant. It holds no card data; the Stripe customer and
+-- subscription ids are personal data linked to the account and are deleted
+-- with it. current_period_end and updated_at are epoch milliseconds (UTC).
 CREATE TABLE account_entitlements (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
     plan TEXT NOT NULL CHECK (plan IN ('creator', 'pro')),

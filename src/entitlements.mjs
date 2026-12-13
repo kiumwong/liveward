@@ -75,7 +75,8 @@ export function entitlementsEnabled(env) {
   return env?.ENTITLEMENTS === "on";
 }
 
-// Pure: the plan a stored row grants at `now`. Anything unexpected is Free.
+// Pure: the plan a stored row grants at `now`. `now`, current_period_end and
+// updated_at are epoch milliseconds (UTC). Anything unexpected is Free.
 export function planFromRow(row, now) {
   if (!row || typeof row !== "object") return "free";
   if (row.plan !== "creator" && row.plan !== "pro") return "free";
@@ -140,6 +141,9 @@ export async function featureAccess({ env, db, accountId, pilot, now, feature })
 }
 
 // Public plan list for an upgrade screen: names, prices and features only.
+// `limitsEnforced: false` marks the allowances as not yet enforced (LW125
+// Muse P1-1): a screen must not present them as live until enforcement is
+// wired and this flips.
 export function publicPlans() {
   return Object.values(PLANS).map((p) => ({
     id: p.id,
@@ -147,5 +151,6 @@ export function publicPlans() {
     priceCents: p.priceCents,
     features: [...p.features],
     limits: { ...p.limits },
+    limitsEnforced: false,
   }));
 }
