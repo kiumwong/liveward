@@ -50,6 +50,8 @@ test("an unknown mode or a malformed plan list shows nothing", () => {
   const plans = publicPlans();
   for (const broken of [
     [{ ...plans[1], priceCents: "999" }],
+    [{ ...plans[1], priceCents: 99 }],
+    [{ ...plans[2], priceCents: 999 }],
     [{ ...plans[1], name: undefined }],
     [{ ...plans[1], limits: { ...plans[1].limits, generationsPerDay: NaN } }],
     [{ ...plans[1], id: "gold" }],
@@ -310,5 +312,58 @@ test("mounted status follows the server after a success return", async () => {
     );
     assert.match(doc.status().textContent, expected);
     assert.doesNotMatch(doc.status().textContent, /minute/);
+  }
+});
+
+// Runs public/upgrade-boot.js with a stubbed mountUpgrade and DOM.
+async function boot(search, results) {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const { RETURN_VALUES } = await import("../public/upgrade.js");
+  const source = readFileSync(new URL("../public/upgrade-boot.js", import.meta.url), "utf8")
+    .replace(/^import[^\n]+\n/m, "")
+    .replace(/^export /gm, "");
+  const calls = [];
+  const listeners = [];
+  const panel = { hidden: true };
+  const button = {
+    attrs: {},
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    addEventListener: (_, fn) => listeners.push(fn),
+  };
+  const context = {
+    URLSearchParams,
+    RETURN_VALUES,
+    location: { search },
+    document: { getElementById: (id) => (id === "profilePanel" ? panel : button) },
+    mountUpgrade: async () => {
+      calls.push(1);
+      return results.shift() ?? false;
+    },
+  };
+  vm.runInNewContext(source, context);
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  await flush();
+  return { calls, panel, click: async () => (listeners.forEach((fn) => fn()), flush()) };
+}
+
+test("the upgrade screen retries on open until shown, and only known returns open it (LW127 Muse)", async () => {
+  let b = await boot("", [false, true, true]);
+  assert.equal(b.calls.length, 0, "nothing loads on a normal Studio load");
+  await b.click();
+  assert.equal(b.calls.length, 1);
+  await b.click();
+  assert.equal(b.calls.length, 2, "a failed load is retried on the next open");
+  await b.click();
+  assert.equal(b.calls.length, 2, "once shown it isn't reloaded");
+  b = await boot("?billing=success", [true]);
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.panel.hidden, false, "a known return opens the panel");
+  for (const search of ["?billing=evil", "?billing=", "?billing"]) {
+    b = await boot(search, [true]);
+    assert.equal(b.calls.length, 0, search);
+    assert.equal(b.panel.hidden, true, search);
   }
 });

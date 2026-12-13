@@ -25,6 +25,7 @@ export const SHARED_POOL =
   "Every plan generates on one shared daily capacity, so a busy day can pause generation for everyone.";
 
 const PLAN_IDS = new Set(["free", "creator", "pro"]);
+const APPROVED_PRICE_CENTS = { free: 0, creator: 999, pro: 1999 };
 const PAID = new Set(["creator", "pro"]);
 const whole = (n) => Number.isSafeInteger(n) && n >= 0;
 
@@ -37,6 +38,9 @@ function validPlan(p) {
   const l = p?.limits;
   return (
     PLAN_IDS.has(p?.id) &&
+    // Pinned to the approved plan table (Dec 12), so a server mistake can't
+    // show a wrong price on a checkout button.
+    p.priceCents === APPROVED_PRICE_CENTS[p.id] &&
     typeof p.name === "string" &&
     p.name.length > 0 &&
     p.name.length <= 40 &&
@@ -120,6 +124,10 @@ export function upgradeView(data) {
 
 // Return copy for ?billing=, by mode. Without a known mode only the
 // neutral cancel line is safe to show.
+// The ?billing= values Liveward's own return URLs use. Anything else is
+// ignored: it neither opens the panel nor writes a status.
+export const RETURN_VALUES = new Set(["success", "cancel"]);
+
 export function returnMessage(search, mode) {
   const value = new URLSearchParams(search).get("billing");
   if (value === "cancel") return CANCEL;
