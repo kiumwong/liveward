@@ -25,13 +25,13 @@ const runtime = createGoogleRuntime({
       throw Error("the tester page must not touch storage");
     },
   },
-  GOOGLE_CLIENT_ID: "fixture-client",
+  GOOGLE_CLIENT_ID: "123456789-fixture.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "fixture-secret",
   GOOGLE_TEST_SUBJECT: "fixture-subject",
   PILOT_TOKEN: "p".repeat(32),
 });
 const AUTH_URL =
-  "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture-client&state=s&nonce=n";
+  "https://accounts.google.com/o/oauth2/v2/auth?client_id=123456789-fixture.apps.googleusercontent.com&state=s&nonce=n";
 
 // Each endpoint answers from a queue; the last entry repeats.
 const mock = {};
@@ -159,7 +159,12 @@ try {
       await delay(25);
     }
     throw Error(
-      "Timed out waiting for " + label + "; status: " + (await status().catch(() => "?")),
+      "Timed out waiting for " +
+        label +
+        " at " +
+        (await evaluate("location.href").catch(() => "?")) +
+        "; status: " +
+        (await status().catch(() => "?")),
     );
   };
   const idle = () => until(() => evaluate("!document.getElementById('retry').disabled"), "idle");
@@ -172,9 +177,16 @@ try {
     await until(() => evaluate("document.readyState==='complete'"), "load");
     await idle();
   };
+  // Clear the status line first so a wait can never match the text left by
+  // an earlier step while this step's request is still in flight (the cause
+  // of an intermittent CI timeout: the bad-URL wait matched the previous
+  // start-failure text, and the in-flight request then received the next
+  // step's success mock and navigated away).
   const click = async (id) => {
     await idle();
-    await evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+    await evaluate(
+      `document.getElementById('status').textContent='';document.getElementById(${JSON.stringify(id)}).click()`,
+    );
   };
   const posts = () => seen.filter((s) => s.key.startsWith("POST")).map((s) => s.key);
   const noStorage = async () =>
@@ -212,6 +224,7 @@ try {
   await evaluate("document.getElementById('access').value='fixture-pilot-token'");
   await click("start");
   await until(async () => (await status()).startsWith("Could not start sign-in"), "bad url");
+  assert.equal(seen.filter((r) => r.key === "POST /api/auth/google/start").length, 2);
   assert.equal(providerHits.length, 0);
 
   // Successful start navigates to Google, intercepted locally.
