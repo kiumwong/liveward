@@ -445,6 +445,38 @@ test("portal: own test-mode customer only, signed-in and same-origin; Stripe URL
   assert.equal((await portal()).status, 404, "founder grants have no Stripe portal");
 });
 
+test("portal is 404 while billing is off, signed in or not, and never calls Stripe", async () => {
+  const { db } = await d1();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return new Response("{}");
+  };
+  for (const off of [
+    { STRIPE_MODE: undefined },
+    { STRIPE_MODE: "live" },
+    { STRIPE_SECRET_KEY: undefined },
+  ])
+    for (const cookie of ["__Host-liveward_session=" + TOKEN, ""]) {
+      const r = await handleBilling(
+        new Request(ORIGIN + "/api/billing/portal", {
+          method: "POST",
+          headers: {
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            cookie,
+          },
+          body: "{}",
+        }),
+        { ...ENV, ...off, DB: db },
+        { now: NOW, fetchImpl },
+      );
+      assert.equal(r.status, 404, JSON.stringify(off) + (cookie ? " signed in" : " signed out"));
+    }
+  assert.equal(calls.length, 0);
+});
+
 test("Manage billing shows exactly when the portal route accepts the account", async () => {
   const { sqlite, db } = await d1();
   const env = { ...ENV, DB: db, STUDIO_ORIGIN: ORIGIN };

@@ -87,6 +87,15 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
     ],
   );
   assert.match(creator.cards[2].hint, /Manage billing/);
+  assert.match(creator.cards[1].hint, /Change your card, cancel, or see invoices/);
+  // After a cancel or failed payment the account is Free but still has a
+  // Stripe customer: Manage billing stays on the Free card.
+  const lapsed = upgradeView(data({ plan: "free", canManageBilling: true }));
+  assert.deepEqual(
+    lapsed.cards.map((c) => c.action?.kind ?? null),
+    ["portal", "checkout", "checkout"],
+  );
+  assert.equal(upgradeView(data({ known: false, canManageBilling: true })).cards[0].action, null);
   const granted = upgradeView(data({ plan: "creator" }));
   assert.deepEqual(
     granted.cards.map((c) => c.action?.kind ?? null),
@@ -262,6 +271,12 @@ test("a paid account gets Manage billing, which opens only Stripe's billing port
   assert.deepEqual(calls.at(-1), ["/api/billing/portal", "POST", "{}"]);
   assert.deepEqual(assigned, [], "a checkout URL is not accepted for the portal");
   assert.match(doc.status().textContent, /Billing isn't available/);
+  portalReply = json(401, { error: "sign_in_required" });
+  await manage.listeners.click();
+  assert.equal(doc.status().textContent, "Your session ended. Sign in again to manage billing.");
+  portalReply = json(404, { error: "no_subscription" });
+  await manage.listeners.click();
+  assert.match(doc.status().textContent, /no billing account to manage/);
   portalReply = json(200, { url: "https://billing.stripe.com/p/session/test_1" });
   await manage.listeners.click();
   assert.deepEqual(assigned, ["https://billing.stripe.com/p/session/test_1"]);

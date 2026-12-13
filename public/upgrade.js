@@ -91,9 +91,12 @@ export function upgradeView(data) {
       // Manage billing only when the server says this account has its own
       // Stripe customer; a founder-granted plan has nothing to manage.
       const manage = data.canManageBilling === true;
-      if (known && p.priceCents > 0 && isCurrent && manage)
+      // Shown on the current card whatever its price, so an account that
+      // dropped to Free after a cancel or a failed payment can still fix it.
+      if (known && isCurrent && manage) {
         action = { kind: "portal", label: "Manage billing" };
-      else if (known && p.priceCents > 0 && !isCurrent) {
+        hint = "Change your card, cancel, or see invoices.";
+      } else if (known && p.priceCents > 0 && !isCurrent) {
         if (!data.signedIn) hint = "Customer sign-in opens soon. Plans can be chosen then.";
         else if (subscribed && manage) hint = "To switch plans, use Manage billing.";
         else if (!subscribed) action = { kind: "checkout", label: "Choose " + p.name };
@@ -136,6 +139,10 @@ export function statusMessage(data, search) {
   return returnMessage(search, data.mode);
 }
 
+export const PORTAL_ERRORS = Object.freeze({
+  sign_in_required: "Your session ended. Sign in again to manage billing.",
+  no_subscription: "There's no billing account to manage yet.",
+});
 export const CHECKOUT_ERRORS = Object.freeze({
   sign_in_required: "Your session ended. Sign in again, then choose a plan.",
   already_subscribed: "You already have a plan. To switch plans, use Manage billing.",
@@ -214,9 +221,8 @@ export async function mountUpgrade(
             location.assign(body.url);
             return;
           }
-          status.textContent = Object.hasOwn(CHECKOUT_ERRORS, body?.error)
-            ? CHECKOUT_ERRORS[body.error]
-            : down;
+          const errors = portal ? PORTAL_ERRORS : CHECKOUT_ERRORS;
+          status.textContent = Object.hasOwn(errors, body?.error) ? errors[body.error] : down;
         } catch {
           status.textContent = down;
         }
