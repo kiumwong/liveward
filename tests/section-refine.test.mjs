@@ -86,7 +86,13 @@ test("the model sees only the selected section, its allowed keys and the instruc
     messages[0].content,
     /Allowed keys for this hero section: title, body, ctaLabel, ctaTarget/,
   );
-  assert.match(messages[0].content, /ctaTarget must be one of: hero, menu, contact/);
+  // Only other sections are valid destinations (LW123 ChatGPT / Muse CTA P2).
+  assert.match(messages[0].content, /ctaTarget must be one of: menu, contact\./);
+  const alone = revision();
+  alone.sections = alone.sections.slice(0, 1);
+  const solo = refineMessages(alone, "hero", "Shorter")[0].content;
+  assert.match(solo, /Allowed keys for this hero section: title, body, ctaLabel\./);
+  assert.doesNotMatch(solo, /ctaTarget/, "no target offered without a destination");
   const user = JSON.parse(messages[1].content);
   assert.deepEqual(Object.keys(user), ["section", "instruction"]);
   assert.equal(user.section.id, "hero");
@@ -174,6 +180,23 @@ test("unusable or unsafe model output fails typed; the charge stays", async () =
     assert.equal(DB.calls.length, 1, "charged before dispatch");
     assert.doesNotMatch(JSON.stringify(data), /script|Espresso/);
   }
+  // An allowed target yields an applyable preview.
+  const ok = await refine(body({ sectionId: "hero" }), {
+    AI: ai('{"ctaTarget":"menu"}'),
+    DB: quotaDb(),
+    ...ON,
+  });
+  assert.equal(ok.status, 200);
+  const preview = await ok.json();
+  assert.deepEqual(preview.changes, ["ctaTarget"]);
+  assert.equal(preview.revision.sections[0].fields.ctaTarget, "menu");
+  // The server still rejects a section pointing at itself.
+  const self = await refine(body({ sectionId: "hero" }), {
+    AI: ai('{"ctaTarget":"hero"}'),
+    DB: quotaDb(),
+    ...ON,
+  });
+  assert.equal(self.status, 502);
   // A CTA target outside the page fails the contract check.
   const r = await refine(body({ sectionId: "hero" }), {
     AI: ai('{"ctaTarget":"elsewhere"}'),
