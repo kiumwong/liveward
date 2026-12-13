@@ -44,6 +44,7 @@ async function handle(msg) {
         const messages = gen.generationMessages(p.prompt, "", model);
         return {
           promptId: p.id,
+          messages, // the runner hashes these and derives its own bound
           bound: gen.dispatchBound(model, messages),
           systemHash: hash(messages[0].content),
           promptHash: hash(messages[1].content),

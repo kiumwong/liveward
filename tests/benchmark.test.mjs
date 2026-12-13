@@ -165,6 +165,7 @@ test("limit overrides can only be stricter than the approved defaults", () => {
     { reserve: 0 },
     { dailyFree: 20000 },
     { limit: 0 },
+    { limit: 9 },
     { limit: 25 },
     { limit: 2.5 },
   ])

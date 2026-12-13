@@ -6,7 +6,7 @@ export const DEFAULTS = Object.freeze({
   dailyFreeNeurons: 10000, // Workers AI free allowance per UTC day, account-wide
   reserveNeurons: 5000, // left untouched for the production app on the same account
   runBudgetNeurons: 3000, // hard ceiling for one benchmark run
-  maxGenerations: 8,
+  maxGenerations: 8, // also the pilot's total attempt allowance (scripts/benchmark/gate.mjs)
 });
 
 // Overrides may only make a run more conservative, so a typo cannot spend
@@ -19,8 +19,8 @@ export function validateLimits({ runBudget, reserve, dailyFree, limit }) {
     errors.push(`--reserve must be at least ${DEFAULTS.reserveNeurons}`);
   if (!(dailyFree > 0 && dailyFree <= DEFAULTS.dailyFreeNeurons))
     errors.push(`--daily-free must be between 1 and ${DEFAULTS.dailyFreeNeurons}`);
-  if (!(Number.isInteger(limit) && limit >= 1 && limit <= 24))
-    errors.push("--limit must be a whole number from 1 to 24");
+  if (!(Number.isInteger(limit) && limit >= 1 && limit <= DEFAULTS.maxGenerations))
+    errors.push(`--limit must be a whole number from 1 to ${DEFAULTS.maxGenerations}`);
   return errors;
 }
 

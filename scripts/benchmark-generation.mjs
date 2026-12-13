@@ -42,9 +42,20 @@ import {
   utcMidnight,
   validateLimits,
 } from "./benchmark/lib.mjs";
+import {
+  AttemptLedger,
+  DispatchGate,
+  PILOT_ATTEMPT_LIMIT,
+  messagesHash,
+  requestBound,
+} from "./benchmark/gate.mjs";
+// The runner's own (checked-out, trusted) model registry: rates and caps
+// for its bound checks never come from the benchmarked branch.
+import { MODELS } from "../src/generation.mjs";
 
 const API = "https://api.cloudflare.com/client/v4";
 const CALL_TIMEOUT_MS = 300000;
+const RETENTION_DAYS = 30;
 const WORKER = fileURLToPath(new URL("./benchmark/variant-worker.mjs", import.meta.url));
 
 const HELP = `Usage: node scripts/benchmark-generation.mjs --out <dir> [options]
@@ -53,7 +64,10 @@ const HELP = `Usage: node scripts/benchmark-generation.mjs --out <dir> [options]
   --refs <a,b>         Git refs to compare, in order (default: origin/main,HEAD)
   --prompts <set>      fixed | starters | all | <file.json> (default: fixed)
   --ids <a,b>          Only these prompt ids, in this order
-  --limit <n>          Max generations in this run, 1-24 (default: ${DEFAULTS.maxGenerations})
+  --ledger <file>      Attempt ledger shared by every run of this pilot (required
+                       for live runs; outside the repository). At most
+                       ${PILOT_ATTEMPT_LIMIT} attempts are ever dispatched per ledger.
+  --limit <n>          Max generations in this run, 1-${DEFAULTS.maxGenerations} (default: ${DEFAULTS.maxGenerations})
   --model <key>        Model key from MODELS (default: gemma)
   --run-budget <n>     Worst-case neurons for this run, at most ${DEFAULTS.runBudgetNeurons} (default)
   --reserve <n>        Daily neurons kept for production, at least ${DEFAULTS.reserveNeurons} (default)
@@ -91,6 +105,7 @@ function parseArgs(argv) {
     } else if (a === "--out") o.out = resolve(v());
     else if (a === "--refs") o.refs = v().split(",").filter(Boolean);
     else if (a === "--prompts") o.prompts = v();
+    else if (a === "--ledger") o.ledger = resolve(v());
     else if (a === "--ids") o.ids = v().split(",").filter(Boolean);
     else if (a === "--limit") o.limit = Number(v());
     else if (a === "--model") o.model = v();
@@ -103,6 +118,7 @@ function parseArgs(argv) {
     else throw new Error(`Unknown option ${a}\n\n${HELP}`);
   }
   if (!o.out) throw new Error(`--out is required\n\n${HELP}`);
+  if (!o.dryRun && !o.ledger) throw new Error(`--ledger is required for live runs\n\n${HELP}`);
   const errors = validateLimits(o);
   if (errors.length) throw new Error(errors.join("\n"));
   if (o.prompts !== "fixed" && o.prompts !== "starters" && o.prompts !== "all")
@@ -119,7 +135,7 @@ function assertOutsideRepo(out, repo) {
   const real = join(realpathSync(probe), relative(probe, out));
   const rel = relative(realpathSync(repo), real);
   if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
-    throw new Error("--out must be outside the repository so results are never committed");
+    throw new Error("Output and ledger paths must be outside the repository");
 }
 
 function authHeaders() {
@@ -173,21 +189,18 @@ async function runModel(accountId, modelId, options) {
   return { ok: true, result: body.result };
 }
 
-// One child process per variant; every network call goes through here.
-function startVariant(dir, getAccountId, allowedModelId) {
+// One child process per variant. Its only network path is gate.dispatch(),
+// and only for the job the runner is currently running.
+function startVariant(dir, getGate) {
   const child = fork(WORKER, [dir], { env: childEnv(process.env), cwd: dir, stdio: "inherit" });
   let waiter = null;
+  let currentJob = null;
   child.on("message", async (msg) => {
     if (msg.type === "run") {
-      // Only the planned model endpoint, never an arbitrary URL or model.
-      let reply;
-      if (msg.modelId !== allowedModelId()) reply = { ok: false, status: 400, message: "model" };
-      else
-        try {
-          reply = await runModel(getAccountId(), msg.modelId, msg.options);
-        } catch (e) {
-          reply = { ok: false, status: e?.name === "TimeoutError" ? 504 : 0, message: "network" };
-        }
+      const gate = getGate();
+      const reply = gate
+        ? await gate.dispatch(currentJob, msg.modelId, msg.options)
+        : { ok: false, status: 403, message: "no dispatch gate" };
       child.send({ type: "runResult", reqId: msg.reqId, ...reply });
     } else if (waiter) {
       const w = waiter;
@@ -198,10 +211,13 @@ function startVariant(dir, getAccountId, allowedModelId) {
   });
   child.on("exit", () => waiter?.reject(new Error("variant process exited")));
   return {
-    request(msg) {
+    request(msg, jobId = null) {
+      currentJob = jobId;
       return new Promise((res, rej) => {
         waiter = { resolve: res, reject: rej };
         child.send(msg);
+      }).finally(() => {
+        currentJob = null;
       });
     },
     stop() {
@@ -309,9 +325,12 @@ async function main() {
   const o = parseArgs(process.argv.slice(2));
   const repo = git("rev-parse", "--show-toplevel");
   assertOutsideRepo(o.out, repo);
+  if (o.ledger) assertOutsideRepo(o.ledger, repo);
+  if (o.ledger && !o.dryRun) mkdirSync(resolve(o.ledger, ".."), { recursive: true });
+  const ledger = o.ledger ? new AttemptLedger(o.ledger) : null;
+  let gate = null;
   const worktreeRoot = mkdtempSync(join(tmpdir(), "liveward-bench-"));
   const variants = [];
-  let accountId = null;
   try {
     for (const [i, ref] of o.refs.entries()) {
       const sha = git("rev-parse", "--verify", ref + "^{commit}");
@@ -322,11 +341,7 @@ async function main() {
       const dir = join(worktreeRoot, `v${i}-${sha.slice(0, 8)}`);
       git("worktree", "add", "--detach", "--quiet", dir, sha);
       const variant = { name: String.fromCharCode(65 + i), ref, sha, dir };
-      variant.proc = startVariant(
-        dir,
-        () => accountId,
-        () => variant.model?.id,
-      );
+      variant.proc = startVariant(dir, () => gate);
       variants.push(variant);
       const plan = await variant.proc.request({
         type: "plan",
@@ -350,7 +365,24 @@ async function main() {
         if (jobs.length >= o.limit) break;
         const vj = v.jobs.find((j) => j.promptId === promptId);
         if (!vj) throw new Error(`Prompt ${promptId} missing for ${v.ref}`);
-        jobs.push({ id: "g" + String(jobs.length + 1).padStart(2, "0"), variant: v, ...vj });
+        const trusted = MODELS[o.model];
+        if (!trusted || trusted.id !== v.model.id)
+          throw new Error(`${v.ref} maps ${o.model} to a model the runner does not know`);
+        // The runner derives the bound itself from the exact messages.
+        const bound = requestBound(MODELS, trusted.id, {
+          messages: vj.messages,
+          [trusted.completionParam ?? "max_tokens"]: trusted.max,
+        });
+        if (bound === null) throw new Error(`Cannot bound ${vj.promptId} for ${v.ref}`);
+        jobs.push({
+          id: "g" + String(jobs.length + 1).padStart(2, "0"),
+          variant: v,
+          promptId: vj.promptId,
+          systemHash: vj.systemHash,
+          promptHash: vj.promptHash,
+          messagesHash: messagesHash(vj.messages),
+          bound,
+        });
       }
 
     console.log(`Model ${o.model}; ${jobs.length} generation(s) planned`);
@@ -362,9 +394,23 @@ async function main() {
     console.log(
       `Worst-case total ${worst} neurons; run budget ${o.runBudget}; reserve ${o.reserve}; token ${process.env.CLOUDFLARE_AI_TOKEN ? "set" : "not set"}`,
     );
+    if (ledger) {
+      const used = ledger.snapshot().attempts.length;
+      console.log(
+        `Ledger: ${used} of ${PILOT_ATTEMPT_LIMIT} pilot attempts used; ${ledger.remaining()} remaining`,
+      );
+    }
     if (o.dryRun) return;
+    if (ledger.remaining() === 0) throw new Error("Pilot attempt allowance is used up.");
 
-    accountId = await resolveAccountId();
+    const accountId = await resolveAccountId();
+    const runId = new Date().toISOString().replace(/[:.]/g, "-");
+    gate = new DispatchGate({
+      ledger,
+      models: MODELS,
+      runId,
+      send: (modelId, options) => runModel(accountId, modelId, options),
+    });
     mkdirSync(join(o.out, "html"), { recursive: true });
     mkdirSync(join(o.out, "screens"), { recursive: true });
     const start = await accountNeuronsToday(accountId);
@@ -378,8 +424,10 @@ async function main() {
       seed,
     );
     const meta = {
-      runId: new Date().toISOString().replace(/[:.]/g, "-"),
+      runId,
       startedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + RETENTION_DAYS * 864e5).toISOString(),
+      ledger: o.ledger,
       model: `${o.model} (${variants[0].model.id})`,
       variants: variants.map(({ name, ref, sha, promptVersion }) => ({
         name,
@@ -397,7 +445,18 @@ async function main() {
       capacityChecks: [],
     };
     const rows = [];
+    // Results are written after every job, so a restart loses nothing.
+    const writeReports = () => {
+      writeFileSync(join(o.out, "results.json"), JSON.stringify({ meta, rows }, null, 2) + "\n");
+      writeFileSync(join(o.out, "results.csv"), toCsv(rows) + "\n");
+      writeFileSync(join(o.out, "summary.md"), summaryMarkdown(meta, rows));
+    };
     for (const [i, job] of jobs.entries()) {
+      if (ledger.remaining() === 0) {
+        meta.stoppedReason = `${job.id}: pilot attempt allowance used up`;
+        console.log(`STOP before ${job.id}: pilot attempt allowance used up`);
+        break;
+      }
       const usage = await accountNeuronsToday(accountId);
       const decision = capacityDecision({
         usedTodayAnalytics: usage.value,
@@ -427,7 +486,17 @@ async function main() {
         bound: job.bound,
       };
       const t0 = Date.now();
-      const r = await job.variant.proc.request({ type: "generate", promptId: job.promptId });
+      gate.authorize({
+        id: job.id,
+        ref: job.variant.ref,
+        modelId: job.variant.model.id,
+        messagesHash: job.messagesHash,
+        bound: job.bound,
+      });
+      const r = await job.variant.proc.request(
+        { type: "generate", promptId: job.promptId },
+        job.id,
+      );
       const m = r.metrics ?? {};
       const neurons = m.neurons ?? neuronsFromUsage(job.variant.model, m);
       if (r.ok) {
@@ -457,6 +526,7 @@ async function main() {
       // Unknown usage is charged at the worst-case bound.
       meta.runSpent += Number.isFinite(row.neurons) ? row.neurons : job.bound;
       rows.push(row);
+      writeReports();
       console.log(
         `${row.id} ${row.variant} ${row.status}${row.errorCode ? " " + row.errorCode : ""} ${row.latencyMs}ms in ${row.inputTokens ?? "?"} out ${row.outputTokens ?? "?"} neurons ${row.neurons ?? "?"}`,
       );
@@ -469,9 +539,7 @@ async function main() {
 
     if (o.render && rows.some((r) => r.status === "ok"))
       await render(jobs, rows, o.out, variants[0].csp);
-    writeFileSync(join(o.out, "results.json"), JSON.stringify({ meta, rows }, null, 2) + "\n");
-    writeFileSync(join(o.out, "results.csv"), toCsv(rows) + "\n");
-    writeFileSync(join(o.out, "summary.md"), summaryMarkdown(meta, rows));
+    writeReports();
     writeFileSync(join(o.out, "index.html"), galleryHtml(rows));
     console.log(`Spent ~${meta.runSpent} neurons. Results in ${o.out}`);
   } finally {
