@@ -83,6 +83,7 @@ for (const name of [
   "design.js",
   "content-csp.js",
   "reference-visual.js",
+  "starter-previews.js",
   "section-editor.js",
   "curated-photos.js",
   "curated-photos-data.js",
@@ -269,17 +270,17 @@ try {
     // Ticked: editable sections and the editor list.
     assert.equal((await generate(true)).structured, true);
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), false);
-    // Opening scrolls the editor into view (Muse P2 3) and says edits aren't saved (P2 5).
-    await waitFor(
-      () =>
-        evaluate(
-          '(()=>{const b=document.querySelector("#sectionEditor").getBoundingClientRect();return b.top<innerHeight&&b.bottom>0;})()',
-        ),
-      "editor not scrolled into view",
+    // The editor opens in the Sections tab of the editor stage, and says
+    // applied changes are undoable revisions kept in this tab (Muse P2 5).
+    assert.equal(await evaluate('document.querySelector("#editor").hidden'), false);
+    assert.equal(
+      await evaluate('document.querySelector("#tabSections").getAttribute("aria-selected")'),
+      "true",
     );
+    assert.equal(await evaluate('document.querySelector("#sectionsReadOnly").hidden'), true);
     assert.match(
       await evaluate('document.querySelector("#sectionEditor").textContent'),
-      /aren't saved yet, and there's no undo/,
+      /draft revision you can undo.*stay in this tab/s,
     );
     const labels = await evaluate(
       '[...document.querySelectorAll("#sectionList button")].map(b=>b.textContent)',
@@ -399,7 +400,7 @@ try {
     assert.doesNotMatch(applied, /data-liveward-highlight/);
     const hero = /<section[^>]*data-section-id="hero"[\s\S]*?<\/section>/;
     assert.equal(applied.match(hero)[0], draft.match(hero)[0], "other sections unchanged");
-    assert.match(await sectionStatus(), /applied.*aren't saved yet/);
+    assert.match(await sectionStatus(), /applied as draft revision \d+\. Undo reverts it/);
     assert.equal(await evaluate("document.activeElement?.dataset?.sectionId"), "menu");
     assert.equal(
       await evaluate(
@@ -435,8 +436,9 @@ try {
     assert.equal(requests.length, pendingCount, "no second refine request or charge");
     assert.match(await srcdoc(), /weekend brunch/, "first candidate still previewed");
     await click("sectionApply");
-    assert.match(await code(), /Warm espresso and weekend brunch\./);
-    assert.match(await code(), /Our menu/, "earlier manual edit kept");
+    const aiApplied = await code();
+    assert.match(aiApplied, /Warm espresso and weekend brunch\./);
+    assert.match(aiApplied, /Our menu/, "earlier manual edit kept");
 
     // CTA target: a select of this page's sections.
     await evaluate('document.querySelector("#sectionList button[data-section-id=hero]").click()');
@@ -466,20 +468,37 @@ try {
     }
     await click("desktop");
 
-    // Any change outside the editor ends section editing, and says unsaved
-    // section edits were lost (Muse P2 2).
+    // Uncommitted HTML edits block a section preview until committed or
+    // discarded, so one change never silently replaces another.
     await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
     await typeField("body", "Unsaved words");
+    const beforeBlocked = requests.length;
     await evaluate(
       '(()=>{const c=document.querySelector("#code");c.value=c.value.replace("Our menu","Hand edit");c.dispatchEvent(new Event("input"));})()',
     );
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), false);
+    await click("sectionPreview");
+    assert.match(await sectionStatus(), /Commit or discard your HTML edits/);
+    assert.equal(requests.length, beforeBlocked, "no request while HTML edits are uncommitted");
+    // Committing the HTML edit (blur) is a change outside the editor: section
+    // editing ends, and says unsaved section edits were lost (Muse P2 2).
+    await evaluate('document.querySelector("#code").dispatchEvent(new Event("change"))');
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
     assert.match(
       await evaluate('document.querySelector("#status").textContent'),
       /Section editing is off.*unsaved section edits were discarded/,
     );
+    // Undo walks back through the HTML edit and both applied section changes.
+    await click("undoButton");
+    assert.equal(await code(), aiApplied, "undo reverts the HTML edit");
+    await click("undoButton");
+    assert.doesNotMatch(await code(), /weekend brunch/, "undo reverts the AI rewrite");
+    await click("undoButton");
+    assert.equal(await code(), draft, "undo reverts the manual section change");
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
+    assert.equal(await evaluate('document.querySelector("#sectionsReadOnly").hidden'), false);
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, outside-edit close at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, HTML-edit block and close, undo at " +
         width,
     );
   }
