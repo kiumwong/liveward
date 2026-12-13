@@ -66,7 +66,9 @@ export function planLines(plan) {
     plan.features.includes("ai_images") ? "AI images (coming soon)" : null,
     `${sites} (when publishing opens)`,
     l.htmlExport ? "HTML export" : null,
-    l.removeBadge ? "Remove the Liveward badge (coming soon)" : null,
+    l.removeBadge
+      ? "Remove the Liveward badge (coming soon)"
+      : 'Shows a small "Made with Liveward" line at the end of your site',
     l.modelChoice ? "Choose any AI model for full generations" : null,
     l.customDomain ? "Custom domain (coming soon)" : null,
   ].filter(Boolean);
