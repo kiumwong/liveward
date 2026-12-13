@@ -20,7 +20,7 @@ const CANCEL = "Checkout was cancelled. Nothing was charged.";
 const PORTAL = "Back from billing. Any plan change shows here once Stripe confirms it.";
 
 export const TERMS =
-  "Cancel anytime from Manage billing; a paid plan runs to the end of the period you paid for. Plan allowances are a preview and aren't enforced yet.";
+  "You can cancel a paid plan anytime; it runs to the end of the period you paid for. Plan allowances are a preview and aren't enforced yet.";
 export const SHARED_POOL =
   "Every plan generates on one shared daily capacity, so a busy day can pause generation for everyone.";
 
