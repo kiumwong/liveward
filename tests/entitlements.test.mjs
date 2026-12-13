@@ -83,6 +83,10 @@ test("plans are built around one site; Pro gets more sites and more AI (Dec 13 p
     [false, true, true],
   );
   assert.ok(Object.isFrozen(PLANS.pro.limits));
+  assert.ok(
+    publicPlans().every((p) => p.limitsEnforced === false),
+    "allowances are marked as not yet enforced",
+  );
   pick("pro").publishedSites = 99;
   assert.equal(PLANS.pro.limits.publishedSites, 5, "publicPlans returns copies");
 });
