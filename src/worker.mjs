@@ -224,7 +224,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.1",
+      version: "0.5.5",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
       // Boolean only, so the Studio can offer per-request consent (PR #100).
       // Never exposes which provider, key or eligibility record is configured.

@@ -147,6 +147,15 @@ async function open(mode) {
       'document.querySelector("#prompt").value="A bakery website";' +
       'document.querySelector("#prompt").dispatchEvent(new Event("input"));})()',
   );
+  await toBrief();
+}
+// The consent control sits beside the model choice in the Brief stage's
+// options; a generation moves the Studio to the editor, so return first.
+async function toBrief() {
+  await evaluate(
+    '(()=>{if(document.querySelector("#landing").hidden)document.querySelector("#homeButton").click();' +
+      'if(document.querySelector("#options").hidden)document.querySelector("#optionsToggle").click();})()',
+  );
 }
 const state = () =>
   evaluate(
@@ -165,7 +174,25 @@ async function generateOnce() {
   );
   return requests.at(-1);
 }
-const tick = () => evaluate('document.querySelector("#allowFallback").click()');
+async function tick() {
+  await toBrief();
+  await evaluate('document.querySelector("#allowFallback").click()');
+}
+// Refinement makes a candidate; discard it so the next refine is accepted.
+async function refineOnce() {
+  const before = requests.length;
+  await evaluate(
+    '(()=>{const r=document.querySelector("#refineInput");r.value="Make the hero warmer.";' +
+      'r.dispatchEvent(new Event("input"));document.querySelector("#refine").click();})()',
+  );
+  await waitFor(() => requests.length > before, "No refine request was sent");
+  await waitFor(
+    () => evaluate('document.querySelector("#candidatePanel").hidden === false'),
+    "Refinement candidate did not appear",
+  );
+  await evaluate('document.querySelector("#candidateDiscard").click()');
+  return requests.at(-1);
+}
 try {
   await waitFor(() => endpoint, "Chromium debugging endpoint did not start: " + stderr);
   const targets = await fetch(endpoint + "/json/list").then((r) => r.json());
@@ -224,6 +251,7 @@ try {
     assert.equal("allowExternalFallback" in (await generateOnce()), false, "unchecked sends none");
 
     // Keyboard: Space on the focused checkbox ticks it.
+    await toBrief();
     await evaluate('document.querySelector("#allowFallback").focus()');
     assert.equal(await evaluate("document.activeElement.id"), "allowFallback");
     const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " };
@@ -275,33 +303,21 @@ try {
     assert.equal((await state()).checked, false, "inserting artwork clears consent");
     // Ticked, then refine: refinement never sends the opt-in (LW115 Muse P1-3).
     await tick();
-    const ticked = requests.length;
-    await evaluate('document.querySelector("#refine").click()');
-    await waitFor(() => requests.length > ticked, "No ticked refine request was sent");
-    await waitFor(
-      () => evaluate('!document.querySelector("#refine").disabled'),
-      "Studio stayed busy after ticked refine",
-    );
+    assert.equal((await state()).checked, true);
     assert.equal(
-      "allowExternalFallback" in requests.at(-1),
+      "allowExternalFallback" in (await refineOnce()),
       false,
       "a ticked refine sends no opt-in",
     );
-    const before = requests.length;
-    await evaluate('document.querySelector("#refine").click()');
-    await waitFor(() => requests.length > before, "No refine request was sent");
-    await waitFor(
-      () => evaluate('!document.querySelector("#refine").disabled'),
-      "Studio stayed busy after refine",
-    );
     assert.equal(
-      "allowExternalFallback" in requests.at(-1),
+      "allowExternalFallback" in (await refineOnce()),
       false,
       "refine after edits sends none",
     );
 
     // Context changes clear it: description edit, model change.
     await tick();
+    assert.equal((await state()).checked, true);
     await evaluate(
       '(()=>{const p=document.querySelector("#prompt");p.value+=" with prices";p.dispatchEvent(new Event("input"));})()',
     );

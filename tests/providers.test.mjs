@@ -256,12 +256,20 @@ test("runner calls only the allowlisted endpoint and model and hides provider bo
   const data = await ok.run("gpt-oss-120b", { messages: [{ role: "user", content: "hi" }] });
   assert.equal(data.choices[0].message.content, html);
   assert.equal(calls[0].url, "https://api.cerebras.ai/v1/chat/completions");
-  assert.equal(calls[0].init.redirect, "error");
+  assert.equal(calls[0].init.redirect, "manual");
   assert.equal(calls[0].init.headers.Authorization, "Bearer " + key);
   const sent = JSON.parse(calls[0].init.body);
   assert.equal(sent.model, "gpt-oss-120b");
   assert.equal(sent.max_completion_tokens, 8192);
   await assert.rejects(ok.run("other-model", { messages: [] }), /allowlisted/);
+  // A redirect is returned unfollowed (redirect: "manual") and refused.
+  const moved = fallbackRunner(
+    cerebras,
+    env,
+    BOUND,
+    async () => new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
+  );
+  await assert.rejects(moved.run("gpt-oss-120b", { messages: [] }));
   const limited = fallbackRunner(
     cerebras,
     env,

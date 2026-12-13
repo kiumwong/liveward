@@ -431,7 +431,9 @@ export function fallbackRunner(
             "Content-Type": "application/json",
           },
           body: JSON.stringify(body),
-          redirect: "error",
+          // Workers' fetch rejects redirect: "error"; "manual" returns a
+          // 3xx unfollowed, and any non-2xx is refused below.
+          redirect: "manual",
           signal: AbortSignal.timeout(120000),
         });
       } catch (e) {
