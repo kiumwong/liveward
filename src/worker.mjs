@@ -229,7 +229,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.1",
+      version: "0.5.3",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
       // A boolean only, never configuration: lets the Studio offer the
       // editable-sections option (#117 item 11).
