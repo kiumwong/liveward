@@ -7,6 +7,7 @@ import {
   PAST_DUE_GRACE_MS,
   PLANS,
   featureAccess,
+  grantSources,
   hasFeature,
   planFromRow,
   publicPlans,
@@ -33,12 +34,13 @@ function d1() {
   };
   return { sqlite, db };
 }
-const grant = (sqlite, account, plan, status, end) =>
+const grant = (sqlite, account, plan, status, end, source = "stripe_test") =>
   sqlite
     .prepare(
-      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, updated_at) VALUES (?, ?, ?, 'stripe_test', ?, ?)",
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
-    .run(account, plan, status, end, NOW);
+    .run(account, plan, status, source, end, NOW);
+const TEST_MODE = { STRIPE_MODE: "test" };
 
 test("plans and prices match the founder decision; paid plans unlock the paid features", () => {
   assert.deepEqual(
@@ -124,17 +126,23 @@ test("the migration enforces plans, statuses, sources and real accounts", () => 
 test("readPlan reads one account and fails closed to Free", async () => {
   const { sqlite, db } = d1();
   grant(sqlite, "acct-1", "creator", "active", NOW + DAY);
-  assert.deepEqual(await readPlan(db, "acct-1", NOW), { plan: "creator", known: true });
-  assert.deepEqual(await readPlan(db, "acct-2", NOW), { plan: "free", known: true });
-  assert.deepEqual(await readPlan(db, "", NOW), { plan: "free", known: true });
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, TEST_MODE), { plan: "creator", known: true });
+  assert.deepEqual(await readPlan(db, "acct-2", NOW, TEST_MODE), { plan: "free", known: true });
+  assert.deepEqual(await readPlan(db, "", NOW, TEST_MODE), { plan: "free", known: true });
   const broken = { prepare: () => ({ bind: () => ({ all: async () => ({ success: false }) }) }) };
-  assert.deepEqual(await readPlan(broken, "acct-1", NOW), { plan: "free", known: false });
+  assert.deepEqual(await readPlan(broken, "acct-1", NOW, TEST_MODE), {
+    plan: "free",
+    known: false,
+  });
   const throwing = {
     prepare: () => {
       throw Error("no such table");
     },
   };
-  assert.deepEqual(await readPlan(throwing, "acct-1", NOW), { plan: "free", known: false });
+  assert.deepEqual(await readPlan(throwing, "acct-1", NOW, TEST_MODE), {
+    plan: "free",
+    known: false,
+  });
 });
 
 test("feature access: founder pilot only while off; plans decide once on", async () => {
@@ -147,7 +155,7 @@ test("feature access: founder pilot only while off; plans decide once on", async
     plan: "pro",
   });
   assert.equal((await ask({ pilot: false, accountId: "acct-1" })).reason, "entitlements_off");
-  const on = { env: { ENTITLEMENTS: "on" } };
+  const on = { env: { ENTITLEMENTS: "on", ...TEST_MODE } };
   assert.equal((await ask({ ...on, accountId: "acct-1" })).allowed, true);
   assert.equal((await ask({ ...on, accountId: "acct-2" })).reason, "upgrade_required");
   assert.equal((await ask({ ...on, pilot: true })).reason, "sign_in_required");
@@ -162,4 +170,45 @@ test("feature access: founder pilot only while off; plans decide once on", async
     );
   const broken = { prepare: () => ({ bind: () => ({ all: async () => ({ success: false }) }) }) };
   assert.equal((await ask({ ...on, db: broken, accountId: "acct-1" })).reason, "plan_unavailable");
+});
+
+test("grant sources follow server mode: a kept test row grants nothing outside test mode", async () => {
+  const { sqlite, db } = d1();
+  grant(sqlite, "acct-1", "pro", "active", NOW + DAY, "stripe_test");
+  grant(sqlite, "acct-2", "creator", "active", NOW + DAY, "stripe_live");
+  sqlite.prepare("INSERT INTO auth_accounts VALUES ('acct-3', 'google', 'sub-3', 1)").run();
+  grant(sqlite, "acct-3", "pro", "active", NOW + DAY, "founder");
+  const access = async (accountId, mode) =>
+    featureAccess({
+      env: mode === undefined ? { ENTITLEMENTS: "on" } : { ENTITLEMENTS: "on", STRIPE_MODE: mode },
+      db,
+      accountId,
+      pilot: false,
+      now: NOW,
+      feature: "ai_refine",
+    });
+  const modes = [undefined, "test", "live", "TEST", "Test", "test ", "off", ""];
+  const grants = {
+    "acct-1": ["test"], // stripe_test: isolated test context only
+    "acct-2": ["live"], // stripe_live: live context only
+    "acct-3": modes, // founder: every context
+  };
+  for (const [account, allowedIn] of Object.entries(grants))
+    for (const mode of modes) {
+      const result = await access(account, mode);
+      const expected = allowedIn.includes(mode);
+      assert.equal(result.allowed, expected, `${account} in ${JSON.stringify(mode)}`);
+      assert.equal(result.reason, expected ? "plan" : "upgrade_required");
+      assert.equal(
+        (await readPlan(db, account, NOW, mode === undefined ? {} : { STRIPE_MODE: mode })).plan,
+        expected ? (account === "acct-2" ? "creator" : "pro") : "free",
+      );
+    }
+  // Same account, same stored row, test mode ends: access is withdrawn.
+  assert.equal((await access("acct-1", "test")).allowed, true);
+  assert.equal((await access("acct-1", undefined)).allowed, false);
+  assert.equal((await readPlan(db, "acct-1", NOW)).plan, "free", "no env admits founder only");
+  assert.deepEqual(grantSources(undefined), ["founder"]);
+  assert.deepEqual(grantSources({ STRIPE_MODE: "test" }), ["founder", "stripe_test"]);
+  assert.deepEqual(grantSources({ STRIPE_MODE: "live" }), ["founder", "stripe_live"]);
 });
