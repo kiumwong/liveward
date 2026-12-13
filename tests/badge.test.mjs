@@ -59,3 +59,12 @@ test("tags inside comments, scripts and textareas don't count; only the exact at
     "<p>x</p>" + BADGE_HTML,
   );
 });
+
+test("removing a badge never reaches past its own text", () => {
+  const input = "<p data-liveward-badge>Made with Liveward<p>Customer note</p>";
+  const out = withBadge(withBadge(input));
+  assert.equal(out, "<p>Customer note</p>" + BADGE_HTML);
+  const nested = '<div><p data-liveward-badge>x</div><p class="keep">Kept</p>';
+  assert.equal(withBadge(nested), '<div></div><p class="keep">Kept</p>' + BADGE_HTML);
+  assert.equal(withBadge("<p data-liveward-badge>tail"), BADGE_HTML);
+});

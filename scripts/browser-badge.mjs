@@ -30,6 +30,11 @@ const CASES = {
     "</body></html>",
   "spoofed-badge":
     head + '<body><p data-liveward-badge="x">fake</p><main>Hi</main>' + CUSTOMER + "</body></html>",
+  "implicitly-closed-badge":
+    head +
+    "<body><main>Hi</main><p data-liveward-badge>Made with Liveward" +
+    CUSTOMER +
+    "</body></html>",
   "no-body-tags": "<main>Hi</main>" + CUSTOMER,
   "unterminated-comment": head + "<body><main>Hi</main>" + CUSTOMER + "<!-- unfinished",
 };

@@ -103,13 +103,18 @@ function scan(html) {
 export function withBadge(html) {
   if (typeof html !== "string") return html;
   let { tags } = scan(html);
-  // Remove existing badges: from an exact-attribute <p> to its </p>.
+  // Remove existing badges. A badge is text only, so removal stops at the
+  // very next tag: an exact-attribute <p> and its text, plus a </p> only if
+  // that is the next tag. Any other tag (a new <p>, a <div>, a parent's end
+  // tag) closes the paragraph in the browser too, so nothing after it is
+  // ever removed.
   const cuts = [];
   for (let k = 0; k < tags.length; k++) {
     const t = tags[k];
     if (t.closing || t.name !== "p" || !t.attrs.includes(BADGE_ATTR)) continue;
-    const close = tags.slice(k + 1).find((u) => u.closing && u.name === "p");
-    cuts.push([t.start, close ? close.end : t.end]);
+    const next = tags[k + 1];
+    if (next?.closing && next.name === "p") cuts.push([t.start, next.end]);
+    else cuts.push([t.start, next ? next.start : html.length]);
   }
   let clean = html;
   for (const [from, to] of cuts.reverse()) clean = clean.slice(0, from) + clean.slice(to);
