@@ -1,15 +1,52 @@
--- V0.6 per-account plan allowances (#117). PROPOSED, NOT APPLIED.
+-- V0.6 per-account plan allowances (#117, #128). PROPOSED, NOT APPLIED.
 -- Applying this to any remote database needs the founder's explicit
--- approval for this exact file. Additive only: one new table. Depends on
--- 0007 (auth_accounts), which is applied.
+-- approval for this exact file. Additive only: one new table, an index and
+-- triggers. Depends on 0001 (generation_quota), 0007 (auth_accounts,
+-- auth_account_sessions), both applied, and 0008 (account_entitlements),
+-- proposed.
 --
--- One row per account, kind and UTC day, holding a count only: no prompts,
--- HTML or personal data. The month total is the sum of that month's days.
--- The shared daily pilot cap (generation_quota) still applies on top.
-CREATE TABLE account_usage (
+-- One row per charged operation, keyed by account and a stable operation
+-- key: no prompts, HTML or personal data, only a fingerprint of the input.
+-- Usage counts are a projection (rows not released), so there is no
+-- separate counter to drift. Kind, day, fingerprint, units, plan and
+-- receipt never change; state moves only reserved -> dispatched or
+-- reserved -> released, once. Rows are never deleted.
+CREATE TABLE account_operations (
     account_id TEXT NOT NULL REFERENCES auth_accounts(id),
+    op_key TEXT NOT NULL CHECK (length(op_key) BETWEEN 16 AND 128),
+    receipt TEXT NOT NULL UNIQUE CHECK (length(receipt) BETWEEN 16 AND 128),
     kind TEXT NOT NULL CHECK (kind IN ('generation', 'rewrite')),
     day TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    count INTEGER NOT NULL CHECK (count >= 0),
-    PRIMARY KEY (account_id, kind, day)
+    fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
+    units INTEGER NOT NULL CHECK (units > 0),
+    plan TEXT NOT NULL CHECK (plan IN ('free', 'creator', 'pro')),
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'dispatched', 'released')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, op_key)
   ) STRICT;
+
+CREATE INDEX account_operations_usage ON account_operations(account_id, kind, day, state);
+
+-- A new operation is charged to the shared daily budget in the same
+-- statement (attempts and neurons, as reserveGeneration does), so a shared
+-- cap refusal debits neither ledger. Releasing gives back only the account
+-- allowance; like today's path, the shared budget is never refunded.
+CREATE TRIGGER account_operations_charge AFTER INSERT ON account_operations BEGIN
+    INSERT INTO generation_quota(day, count) VALUES (NEW.day, 1), ('!neurons:' || NEW.day, NEW.units)
+      ON CONFLICT(day) DO UPDATE SET count = count + excluded.count;
+  END;
+
+CREATE TRIGGER account_operations_fixed BEFORE UPDATE ON account_operations
+  WHEN NEW.account_id IS NOT OLD.account_id OR NEW.op_key IS NOT OLD.op_key
+    OR NEW.receipt IS NOT OLD.receipt OR NEW.kind IS NOT OLD.kind OR NEW.day IS NOT OLD.day
+    OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.units IS NOT OLD.units
+    OR NEW.plan IS NOT OLD.plan OR NEW.created_at IS NOT OLD.created_at
+    OR OLD.state IS NOT 'reserved' OR NEW.state NOT IN ('dispatched', 'released')
+  BEGIN
+    SELECT RAISE(ABORT, 'account operation is immutable');
+  END;
+
+CREATE TRIGGER account_operations_kept BEFORE DELETE ON account_operations BEGIN
+    SELECT RAISE(ABORT, 'account operations are kept');
+  END;

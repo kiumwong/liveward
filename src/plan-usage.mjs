@@ -1,12 +1,32 @@
-// Per-account plan allowances (#117, default off). Uses the limits Dave
-// approved on Dec 12 (PLANS[*].limits in entitlements.mjs): site
-// generations per day and per month, and AI section rewrites per month.
-// Storage is migrations/0010_account_usage.sql (proposed, not applied).
+// Per-account plan allowances (#117, #128; default off). Limits are Dave's
+// Dec 13 plan table (PLANS[*].limits in entitlements.mjs): site generations
+// per day and per month, and AI section rewrites per month. Storage is
+// migrations/0010_account_usage.sql (proposed, not applied).
 //
-// Nothing calls this until ENTITLEMENTS=on and generation runs for a
-// signed-in account. Allowances are maximums when there is capacity: the
-// shared daily cap (reserveGeneration) is still checked after this.
-import { PLANS } from "./entitlements.mjs";
+// Every charged try is one row in account_operations, keyed by the account
+// and a stable operation key the caller chooses before its first attempt:
+//
+//   reserveUsage  one statement that derives the account from the live
+//                 session, reads the plan (with the server's grant-source
+//                 policy), checks the day and month allowance and the shared
+//                 daily budget, inserts the operation and charges the shared
+//                 budget. Nothing is read beforehand, so a downgrade, a
+//                 revoked session or another caller can't slip between a
+//                 check and the write. Replaying the same key with the same
+//                 input returns the original receipt; different input is a
+//                 conflict.
+//   markDispatched  reserved -> dispatched, once. Call it immediately before
+//                 the provider call and dispatch only on "dispatched".
+//   releaseUsage  reserved -> released, once, for a try that failed before
+//                 dispatch. It names the operation, so it can't release
+//                 someone else's charge, and it uses the day stored at
+//                 reservation. Dispatched or unknown tries are never
+//                 released.
+//
+// Usage counts are rows not released. Nothing calls this until
+// ENTITLEMENTS=on and generation runs for a signed-in account.
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
+import { PAST_DUE_GRACE_MS, PLANS, grantSources } from "./entitlements.mjs";
 
 export const USAGE_KINDS = Object.freeze(["generation", "rewrite"]);
 
@@ -31,88 +51,244 @@ export function resets(now) {
   };
 }
 const MAX = 1e9; // stands in for "no limit" inside SQL comparisons
+const KEY = /^[A-Za-z0-9_-]{16,128}$/;
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+const DIGEST = /^[A-Za-z0-9_+/=-]{16,128}$/;
+const validNow = (now) => Number.isSafeInteger(now) && now >= 0 && now < 8.64e15;
+const limitFor = (plan, kind, window) => {
+  const v = allowance(plan, kind)[window];
+  return v === null ? MAX : v;
+};
 
-// Takes one unit of an allowance, atomically, in a single statement. The
-// SELECT yields a row only while the month total is under the limit (no row
-// means no insert and no conflict), and the upsert bumps the day row only
-// while the day count is under the limit. Returns
-//   { ok: true, day, month }               reserved; counts after this use
-//   { ok: false, code: "plan_limit", window: "day" | "month", resetsAt }
-//   { ok: false, code: "usage_unavailable" }  store unreadable (fail closed)
-export async function reserveUsage(db, { accountId, plan, kind, now }) {
-  if (typeof accountId !== "string" || !accountId || !Number.isSafeInteger(now))
-    return { ok: false, code: "usage_unavailable" };
-  const { perDay, perMonth } = allowance(plan, kind);
+const RESERVE = `
+WITH actor AS MATERIALIZED (
+  SELECT s.account_id FROM auth_account_sessions s
+  JOIN auth_accounts a ON a.id = s.account_id
+  WHERE s.digest = ?1 AND s.revoked = 0 AND s.expires_at > ?2 AND a.active = 1),
+current AS MATERIALIZED (
+  SELECT actor.account_id, COALESCE((
+    SELECT e.plan FROM account_entitlements e
+    WHERE e.account_id = actor.account_id AND e.source IN (?3, ?4)
+      AND ((e.status IN ('active', 'trialing') AND e.current_period_end > ?2)
+        OR (e.status = 'past_due' AND e.current_period_end + ?5 > ?2))), 'free') AS plan
+  FROM actor),
+used AS MATERIALIZED (
+  SELECT current.account_id, current.plan,
+    CASE current.plan WHEN 'pro' THEN ?10 WHEN 'creator' THEN ?8 ELSE ?6 END AS day_limit,
+    CASE current.plan WHEN 'pro' THEN ?11 WHEN 'creator' THEN ?9 ELSE ?7 END AS month_limit,
+    (SELECT COUNT(*) FROM account_operations o WHERE o.account_id = current.account_id
+       AND o.kind = ?12 AND o.day = ?13 AND o.state <> 'released') AS day_used,
+    (SELECT COUNT(*) FROM account_operations o WHERE o.account_id = current.account_id
+       AND o.kind = ?12 AND o.day BETWEEN ?14 AND ?13 AND o.state <> 'released') AS month_used
+  FROM current),
+spent AS MATERIALIZED (
+  SELECT COALESCE((SELECT count FROM generation_quota WHERE day = ?13), 0) AS attempts,
+         (SELECT count FROM generation_quota WHERE day = '!neurons:' || ?13) AS units)
+INSERT INTO account_operations
+  (account_id, op_key, receipt, kind, day, fingerprint, units, plan, state, created_at, updated_at)
+SELECT used.account_id, ?15, ?16, ?12, ?13, ?17, ?18, used.plan, 'reserved', ?2, ?2
+FROM used, spent
+WHERE used.day_used < used.day_limit AND used.month_used < used.month_limit
+  AND spent.attempts BETWEEN 0 AND ?19
+  AND (spent.units IS NOT NULL OR spent.attempts = 0)
+  AND COALESCE(spent.units, 0) BETWEEN 0 AND ?20
+ON CONFLICT (account_id, op_key) DO NOTHING
+RETURNING account_id, receipt, plan`;
+
+// Reserves one unit for an operation. `sessionDigest` is the digest of the
+// caller's session token (the account comes from it, inside the write);
+// `opKey` is stable across retries of the same try; `fingerprint` is a
+// SHA-256 hex of the operation's input; `units` is the neuron estimate
+// charged to the shared budget. Returns
+//   { ok: true, accountId, receipt, plan, replay: false }   reserved now
+//   { ok: true, accountId, receipt, plan, replay: true, state }  same op seen
+//   { ok: false, code: "sign_in_required" }
+//   { ok: false, code: "conflict" }          same key, different input
+//   { ok: false, code: "plan_limit", window, resetsAt }
+//   { ok: false, code: "capacity" }          shared daily budget is full
+//   { ok: false, code: "invalid" }
+//   { ok: false, code: "unknown" }           outcome unknown: retry the SAME
+//                                            key; never dispatch on this
+export async function reserveUsage(
+  db,
+  { sessionDigest, opKey, kind, fingerprint, units, now, env, receipt = crypto.randomUUID() },
+) {
+  if (
+    typeof sessionDigest !== "string" ||
+    !DIGEST.test(sessionDigest) ||
+    typeof opKey !== "string" ||
+    !KEY.test(opKey) ||
+    !USAGE_KINDS.includes(kind) ||
+    typeof fingerprint !== "string" ||
+    !FINGERPRINT.test(fingerprint) ||
+    !Number.isSafeInteger(units) ||
+    units < 1 ||
+    units > DAILY_NEURON_LIMIT ||
+    !validNow(now) ||
+    typeof receipt !== "string" ||
+    receipt.length < 16 ||
+    receipt.length > 128
+  )
+    return { ok: false, code: "invalid" };
   const day = dayOf(now);
-  const r = resets(now);
-  if (perDay === 0 || perMonth === 0)
-    return {
-      ok: false,
-      code: "plan_limit",
-      window: perMonth === 0 ? "month" : "day",
-      resetsAt: perMonth === 0 ? r.month : r.day,
-    };
-  const dayLimit = perDay ?? MAX;
-  const monthLimit = perMonth ?? MAX;
+  const [sourceA, sourceB = sourceA] = grantSources(env);
+  let result;
   try {
-    const result = await db
-      .prepare(
-        `INSERT INTO account_usage (account_id, kind, day, count)
-         SELECT ?1, ?2, ?3, 1
-         WHERE (SELECT COALESCE(SUM(count), 0) FROM account_usage
-                WHERE account_id = ?1 AND kind = ?2 AND day >= ?4 AND day <= ?3) < ?6
-         ON CONFLICT (account_id, kind, day) DO UPDATE SET count = account_usage.count + 1
-         WHERE account_usage.count < ?5
-         RETURNING count,
-           (SELECT COALESCE(SUM(count), 0) FROM account_usage
-            WHERE account_id = ?1 AND kind = ?2 AND day >= ?4 AND day <= ?3) AS month`,
+    result = await db
+      .prepare(RESERVE)
+      .bind(
+        sessionDigest,
+        now,
+        sourceA,
+        sourceB,
+        PAST_DUE_GRACE_MS,
+        limitFor("free", kind, "perDay"),
+        limitFor("free", kind, "perMonth"),
+        limitFor("creator", kind, "perDay"),
+        limitFor("creator", kind, "perMonth"),
+        limitFor("pro", kind, "perDay"),
+        limitFor("pro", kind, "perMonth"),
+        kind,
+        day,
+        monthStart(day),
+        opKey,
+        receipt,
+        fingerprint,
+        units,
+        DAILY_ATTEMPT_LIMIT - 1,
+        DAILY_NEURON_LIMIT - units,
       )
-      .bind(accountId, kind, day, monthStart(day), dayLimit, monthLimit)
       .all();
-    if (result?.success !== true || !Array.isArray(result.results))
-      return { ok: false, code: "usage_unavailable" };
-    const row = result.results[0];
-    if (row) return { ok: true, day: row.count, month: row.month };
-    const used = await usage(db, { accountId, kind, now });
-    if (!used) return { ok: false, code: "usage_unavailable" };
-    const monthFull = used.month >= monthLimit;
-    return {
-      ok: false,
-      code: "plan_limit",
-      window: monthFull ? "month" : "day",
-      resetsAt: monthFull ? r.month : r.day,
-    };
   } catch {
-    return { ok: false, code: "usage_unavailable" };
+    return { ok: false, code: "unknown" };
+  }
+  if (result?.success !== true || !Array.isArray(result.results))
+    return { ok: false, code: "unknown" };
+  const row = result.results[0];
+  if (result.results.length === 1 && row?.receipt === receipt)
+    return { ok: true, accountId: row.account_id, receipt, plan: row.plan, replay: false };
+  if (result.results.length !== 0) return { ok: false, code: "unknown" };
+  // Nothing was written. The reads below only explain why; they never
+  // reserve or release anything.
+  return explainRefusal(db, { sessionDigest, opKey, kind, fingerprint, units, now, env, day });
+}
+
+async function explainRefusal(
+  db,
+  { sessionDigest, opKey, kind, fingerprint, units, now, env, day },
+) {
+  try {
+    const actor = await db
+      .prepare(
+        `SELECT s.account_id FROM auth_account_sessions s JOIN auth_accounts a ON a.id = s.account_id
+         WHERE s.digest = ?1 AND s.revoked = 0 AND s.expires_at > ?2 AND a.active = 1`,
+      )
+      .bind(sessionDigest, now)
+      .first();
+    if (!actor?.account_id) return { ok: false, code: "sign_in_required" };
+    const accountId = actor.account_id;
+    const existing = await db
+      .prepare(
+        "SELECT receipt, kind, fingerprint, units, plan, state FROM account_operations WHERE account_id = ?1 AND op_key = ?2",
+      )
+      .bind(accountId, opKey)
+      .first();
+    if (existing) {
+      if (
+        existing.kind !== kind ||
+        existing.fingerprint !== fingerprint ||
+        existing.units !== units
+      )
+        return { ok: false, code: "conflict" };
+      return {
+        ok: true,
+        accountId,
+        receipt: existing.receipt,
+        plan: existing.plan,
+        replay: true,
+        state: existing.state,
+      };
+    }
+    const [sourceA, sourceB = sourceA] = grantSources(env);
+    const planRow = await db
+      .prepare(
+        `SELECT plan FROM account_entitlements WHERE account_id = ?1 AND source IN (?3, ?4)
+           AND ((status IN ('active', 'trialing') AND current_period_end > ?2)
+             OR (status = 'past_due' AND current_period_end + ?5 > ?2))`,
+      )
+      .bind(accountId, now, sourceA, sourceB, PAST_DUE_GRACE_MS)
+      .first();
+    const plan = planRow?.plan ?? "free";
+    const used = await usage(db, { accountId, kind, now });
+    if (!used) return { ok: false, code: "unknown" };
+    const r = resets(now);
+    if (used.month >= limitFor(plan, kind, "perMonth"))
+      return { ok: false, code: "plan_limit", window: "month", resetsAt: r.month };
+    if (used.day >= limitFor(plan, kind, "perDay"))
+      return { ok: false, code: "plan_limit", window: "day", resetsAt: r.day };
+    return { ok: false, code: "capacity", day };
+  } catch {
+    return { ok: false, code: "unknown" };
   }
 }
 
-// Gives one unit back when a try failed before producing anything, so a
-// failed try doesn't use an allowance. Never goes below zero.
-export async function releaseUsage(db, { accountId, kind, now }) {
+// Moves one operation from reserved to `to`, exactly once. Returns the
+// state the operation is in afterwards with `changed`, or null if unknown.
+async function transition(db, { accountId, opKey, receipt, now }, to) {
+  if (typeof accountId !== "string" || !accountId || typeof opKey !== "string" || !KEY.test(opKey))
+    return { state: "not_found", changed: false };
+  if (typeof receipt !== "string" || !validNow(now)) return { state: "not_found", changed: false };
   try {
     const r = await db
       .prepare(
-        "UPDATE account_usage SET count = count - 1 WHERE account_id = ?1 AND kind = ?2 AND day = ?3 AND count > 0",
+        `UPDATE account_operations SET state = ?4, updated_at = ?5
+         WHERE account_id = ?1 AND op_key = ?2 AND receipt = ?3 AND state = 'reserved'
+         RETURNING state`,
       )
-      .bind(accountId, kind, dayOf(now))
-      .run();
-    return r?.meta?.changes === 1;
+      .bind(accountId, opKey, receipt, to, now)
+      .all();
+    if (r?.success !== true || !Array.isArray(r.results)) return null;
+    if (r.results.length === 1 && r.results[0].state === to) return { state: to, changed: true };
+    const row = await db
+      .prepare(
+        "SELECT state FROM account_operations WHERE account_id = ?1 AND op_key = ?2 AND receipt = ?3",
+      )
+      .bind(accountId, opKey, receipt)
+      .first();
+    return { state: row?.state ?? "not_found", changed: false };
   } catch {
-    return false;
+    return null;
   }
 }
 
-// Counts used so far today and this month, or null if unreadable.
+// Call immediately before the provider call. Dispatch only when this
+// returns "dispatched" with changed: true; anything else (already
+// dispatched by another request, released, unknown) means don't.
+export const markDispatched = (db, op) => transition(db, op, "dispatched");
+
+// Gives the allowance back for a try that failed before dispatch. Returns
+// "released" (now), "already_released" (a replay: same outcome), or a
+// refusal: "dispatched" (charged for good), "not_found", "unknown".
+export async function releaseUsage(db, op) {
+  const out = await transition(db, op, "released");
+  if (!out) return "unknown";
+  if (out.changed) return "released";
+  if (out.state === "released") return "already_released";
+  return out.state;
+}
+
+// Counts used so far today and this month (rows not released), or null.
 export async function usage(db, { accountId, kind, now }) {
+  if (!validNow(now)) return null;
   const day = dayOf(now);
   try {
     const row = await db
       .prepare(
         `SELECT
-           COALESCE((SELECT count FROM account_usage WHERE account_id = ?1 AND kind = ?2 AND day = ?3), 0) AS day,
-           (SELECT COALESCE(SUM(count), 0) FROM account_usage
-            WHERE account_id = ?1 AND kind = ?2 AND day >= ?4 AND day <= ?3) AS month`,
+           (SELECT COUNT(*) FROM account_operations WHERE account_id = ?1 AND kind = ?2
+              AND day = ?3 AND state <> 'released') AS day,
+           (SELECT COUNT(*) FROM account_operations WHERE account_id = ?1 AND kind = ?2
+              AND day BETWEEN ?4 AND ?3 AND state <> 'released') AS month`,
       )
       .bind(accountId, kind, day, monthStart(day))
       .first();
