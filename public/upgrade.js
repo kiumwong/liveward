@@ -24,7 +24,7 @@ export function planLines(plan) {
     `${l.publishedSites} published ${l.publishedSites === 1 ? "site" : "sites"}`,
     l.htmlExport ? "HTML export" : null,
     l.removeBadge ? "Remove the Liveward badge" : null,
-    l.modelChoice ? "Choose any AI model" : null,
+    l.modelChoice ? "Choose any AI model for full generations" : null,
     l.customDomain ? "Custom domain (coming soon)" : null,
   ].filter(Boolean);
 }
