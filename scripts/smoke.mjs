@@ -56,8 +56,14 @@ export async function runSmoke({
   assert.equal(session.status, 200, "session HTTP status");
   const sessionData = await session.json();
   assert.equal(sessionData.status, "anonymous", "signed-out session");
+  // The capabilities object and its known keys must be present and false;
+  // a missing object must not pass vacuously.
+  const capabilities = sessionData.capabilities;
+  assert.ok(capabilities && typeof capabilities === "object", "signed-out capabilities");
+  for (const key of ["generate", "refine", "manageInvites", "publish"])
+    assert.equal(capabilities[key], false, "signed-out capabilities: " + key);
   assert.ok(
-    Object.values(sessionData.capabilities ?? {}).every((v) => v === false),
+    Object.values(capabilities).every((v) => v === false),
     "signed-out capabilities",
   );
 

@@ -131,6 +131,16 @@ test("security headers, switches and a signed-out session are checked (v0.6 smok
       },
       /signed-out capabilities/,
     ],
+    [{ "/api/auth/session": Response.json({ status: "anonymous" }) }, /signed-out capabilities/],
+    [
+      {
+        "/api/auth/session": Response.json({
+          status: "anonymous",
+          capabilities: { generate: false },
+        }),
+      },
+      /signed-out capabilities: refine/,
+    ],
     [{ "/api/generate": new Response(null, { status: 200 }) }, /unauthorized generate/],
   ];
   for (const [over, error] of cases) {
