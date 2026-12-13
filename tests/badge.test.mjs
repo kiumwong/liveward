@@ -35,3 +35,27 @@ test("the badge fits the site CSP: no links, scripts, images or external styles"
   assert.doesNotMatch(BADGE_HTML, /<(a|script|img|link|iframe)\b|url\(|https?:/i);
   assert.match(BADGE_HTML, />Made with Liveward<\/p>$/);
 });
+
+test("tags inside comments, scripts and textareas don't count; only the exact attribute is a badge", () => {
+  const customer = '<p data-liveward-badge-note="keep">Customer note</p>';
+  const trailing = DOC + "<!-- </body> -->";
+  const once = withBadge(trailing);
+  assert.equal(
+    once,
+    DOC.replace("</main></body>", "</main>" + BADGE_HTML + "</body>") + "<!-- </body> -->",
+  );
+  assert.equal(withBadge(once), once, "idempotent");
+  const similar = DOC.replace("<main>", customer + "<main>");
+  assert.ok(withBadge(withBadge(similar)).includes(customer), "similar attribute kept");
+  const raw = DOC.replace(
+    "<main>Hi</main>",
+    "<textarea></body></textarea><script></body></script>",
+  );
+  assert.ok(withBadge(raw).endsWith(BADGE_HTML + "</body></html>"));
+  assert.equal(withBadge("<p>x</p><!-- open"), "<p>x</p><!-- open-->" + BADGE_HTML);
+  assert.equal(withBadge('<p>x</p><div title="a>b'), '<p>x</p><div title="a>b">' + BADGE_HTML);
+  assert.equal(
+    withBadge("<p DATA-LIVEWARD-BADGE>a</p><p data-liveward-badge=''>b</p>" + "<p>x</p>"),
+    "<p>x</p>" + BADGE_HTML,
+  );
+});

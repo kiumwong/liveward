@@ -18,17 +18,108 @@ export const BADGE_HTML =
 // removing it goes without.
 export const badgeRequired = (plan) => PLANS[plan]?.limits?.removeBadge !== true;
 
-const EXISTING = new RegExp(`<p\\s+${BADGE_ATTR}\\b[^>]*>[\\s\\S]*?<\\/p>`, "gi");
+// A small HTML tokenizer, enough to find real tags: it skips comments,
+// doctypes and other markup declarations, and the contents of raw-text
+// elements, the way a browser does. So "</body>" inside a comment, a script
+// or a textarea is never mistaken for the end of the body, and only an
+// attribute named exactly data-liveward-badge marks a badge.
+const RAW_TEXT = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+const ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?/g;
 
-// Returns the document with exactly one badge at the end of the body.
+function scan(html) {
+  const tags = [];
+  let i = 0;
+  let open = null; // what an unterminated construct at the end needs closing
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end === -1) {
+        open = "-->";
+        break;
+      }
+      i = end + 3;
+      continue;
+    }
+    const m = /^<(\/?)([A-Za-z][^\s/>]*)/.exec(html.slice(lt, lt + 64));
+    if (!m) {
+      if (/^<[!?]/.test(html.slice(lt, lt + 2))) {
+        const end = html.indexOf(">", lt);
+        if (end === -1) {
+          open = ">";
+          break;
+        }
+        i = end + 1;
+      } else i = lt + 1;
+      continue;
+    }
+    // The tag ends at the first ">" outside a quoted attribute value.
+    let j = lt + m[0].length;
+    let quote = null;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === ">") break;
+    }
+    if (j >= html.length) {
+      open = (quote ?? "") + ">";
+      break;
+    }
+    const name = m[2].toLowerCase();
+    const closing = m[1] === "/";
+    const attrs = closing
+      ? []
+      : [...html.slice(lt + m[0].length, j).matchAll(ATTR)].map((a) => a[1].toLowerCase());
+    tags.push({ start: lt, end: j + 1, name, closing, attrs });
+    i = j + 1;
+    if (!closing && RAW_TEXT.has(name)) {
+      const re = new RegExp(`</${name}[\\s/>]`, "ig");
+      re.lastIndex = i;
+      const close = re.exec(html);
+      if (!close) {
+        open = `</${name}>`;
+        break;
+      }
+      i = close.index;
+    }
+  }
+  return { tags, open };
+}
+
+// Returns the document with exactly one badge, appended to the real body.
 export function withBadge(html) {
   if (typeof html !== "string") return html;
-  const clean = html.replace(EXISTING, "");
-  const close = clean.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i);
-  if (close !== -1) return clean.slice(0, close) + BADGE_HTML + clean.slice(close);
-  const end = clean.search(/<\/html\s*>(?![\s\S]*<\/html\s*>)/i);
-  if (end !== -1) return clean.slice(0, end) + BADGE_HTML + clean.slice(end);
-  return clean + BADGE_HTML;
+  let { tags } = scan(html);
+  // Remove existing badges: from an exact-attribute <p> to its </p>.
+  const cuts = [];
+  for (let k = 0; k < tags.length; k++) {
+    const t = tags[k];
+    if (t.closing || t.name !== "p" || !t.attrs.includes(BADGE_ATTR)) continue;
+    const close = tags.slice(k + 1).find((u) => u.closing && u.name === "p");
+    cuts.push([t.start, close ? close.end : t.end]);
+  }
+  let clean = html;
+  for (const [from, to] of cuts.reverse()) clean = clean.slice(0, from) + clean.slice(to);
+  const scanned = scan(clean);
+  tags = scanned.tags;
+  const last = (name) => tags.findLast((t) => t.closing && t.name === name);
+  const at = last("body") ?? last("html");
+  if (at) return clean.slice(0, at.start) + BADGE_HTML + clean.slice(at.start);
+  // No closing tag: close whatever the document leaves open, then append.
+  return clean + (scanned.open ?? "") + BADGE_HTML;
 }
 
 // The document to publish for a plan.
