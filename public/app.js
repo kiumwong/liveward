@@ -277,6 +277,8 @@ let sectionRefineAvailable = false;
 let sectionDraft = null; // { revision, sections, html }
 let selectedSection = null;
 let pendingSection = null; // { revision, sections, html } awaiting Apply
+let sectionNotice = ""; // why the editor just closed, appended to this action's status
+let sectionProblemShown = false;
 // Websites that could not be analyzed. They stay visible in the reference
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
@@ -608,7 +610,7 @@ function render(report = null) {
     // Section editing applies only while the committed draft is exactly what
     // the editor produced; any other change (HTML edit, undo, refine,
     // photo, import) ends it.
-    if (sectionDraft && html !== sectionDraft.html) closeSectionEditor(true);
+    if (sectionDraft && html !== sectionDraft.html) closeSectionEditor("elsewhere");
     const outline =
       sectionDraft && selectedSection && !candidate && pendingCode === null
         ? selectedSection
@@ -628,7 +630,9 @@ function render(report = null) {
   }
 }
 function status(message) {
-  $("status").textContent = message;
+  // A section-editor discard notice raised earlier in this same action is
+  // kept, so the action's own message never hides it.
+  $("status").textContent = sectionNotice ? message + " " + sectionNotice : message;
 }
 function referenceStatus(message) {
   $("referenceStatus").textContent = message;
@@ -1194,6 +1198,9 @@ async function createWebsite() {
       "Enter the founder pilot token to generate. The Pilot access panel is open (person icon, top right).",
     );
   }
+  // The Generate button is hidden after a sectioned result: focus the
+  // first section instead (once the controls are enabled again).
+  let focusSections = false;
   saveBrief();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
@@ -1222,7 +1229,7 @@ async function createWebsite() {
           check.reason +
           "). Your previous draft is unchanged.",
       );
-    closeSectionEditor(false);
+    closeSectionEditor("replaced");
     commitDraft(data.html, "Generated website");
     render(data.quality);
     showMetrics(data);
@@ -1239,6 +1246,7 @@ async function createWebsite() {
     if (sectioned) {
       openSectionEditor(data.revision, data.sections, data.html);
       selectTab("Sections");
+      focusSections = true;
     }
   } catch (e) {
     showMetrics(e.details);
@@ -1246,6 +1254,7 @@ async function createWebsite() {
     endActivity(false, e.message + " Your previous draft is unchanged.");
   } finally {
     setBusy(false);
+    if (focusSections) $("sectionList").querySelector("button")?.focus();
   }
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
@@ -2016,11 +2025,11 @@ function saveCurrentProject() {
   else projects.push(snapshot);
 }
 function loadProject(project) {
-  closeSectionEditor(false);
   if (busy) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  closeSectionEditor("switched");
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2065,7 +2074,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
-  closeSectionEditor(false);
+  closeSectionEditor("switched");
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2437,6 +2446,7 @@ enforcePublishBoundary();
 // Apply commits a normal draft revision, so Undo covers it.
 function sectionStatus(message) {
   $("sectionStatus").textContent = message;
+  sectionProblemShown = false;
 }
 function openSectionEditor(revision, sections, draftHtml) {
   sectionDraft = { revision, sections, html: draftHtml };
@@ -2453,21 +2463,40 @@ function hasUnsavedSectionEdits() {
   const section = editor.sectionById(sectionDraft.revision, selectedSection);
   return !!pendingSection || editor.editState(section, sectionValues()).dirty;
 }
-function closeSectionEditor(changedElsewhere) {
+// Closes the editor. `why` says what happened: "elsewhere" (the draft was
+// changed outside the editor: always said), "replaced" (a new generation)
+// or "switched" (project switch or new workspace), which are said only
+// when unsaved section edits are lost. The notice is shown now and also
+// appended to the status the calling action writes next, in this same turn.
+function closeSectionEditor(why) {
   const wasOpen = !!sectionDraft;
   const lost = hasUnsavedSectionEdits();
   sectionDraft = null;
   selectedSection = null;
   pendingSection = null;
+  sectionProblemShown = false;
   $("sectionEditor").hidden = true;
   $("sectionsReadOnly").hidden = false;
   $("sectionList").replaceChildren();
   $("sectionFields").replaceChildren();
-  if (wasOpen && changedElsewhere)
-    status(
+  if (!wasOpen) return;
+  let notice = "";
+  if (why === "elsewhere")
+    notice =
       "Section editing is off because the draft was changed outside the section editor." +
-        (lost ? " Your unsaved section edits were discarded." : ""),
-    );
+      (lost ? " Your unsaved section edits were discarded." : "");
+  else if (lost)
+    notice =
+      why === "replaced"
+        ? "Your unsaved section edits were discarded by the new generation."
+        : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
+  if (!notice) return;
+  sectionNotice = notice;
+  $("status").textContent = notice;
+  // Only this action's own status picks it up.
+  Promise.resolve().then(() => {
+    sectionNotice = "";
+  });
 }
 // Section edits wait while a refine candidate or uncommitted HTML exists, so
 // one change never silently replaces another.
@@ -2511,9 +2540,12 @@ function selectSection(id) {
   renderSectionFields();
   render();
   focusSectionButton(id);
+  const blocked = sectionEditBlocked();
   sectionStatus(
     (lost ? `Unsaved changes to ${lost} were discarded. ` : "") +
-      `${sectionLabel(id)} is outlined in the preview. Change a field, then preview it.`,
+      (blocked
+        ? `${sectionLabel(id)} is selected. ${blocked}`
+        : `${sectionLabel(id)} is outlined in the preview. Change a field, then preview it.`),
   );
 }
 function renderSectionFields() {
@@ -2596,7 +2628,14 @@ function updateSectionButtons() {
     if (described.length) control.setAttribute("aria-describedby", described.join(" "));
     else control.removeAttribute("aria-describedby");
   }
-  if (problems.length) sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
+  if (problems.length) {
+    sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
+    sectionProblemShown = true;
+  } else if (sectionProblemShown) {
+    // The problem is fixed: clear its message (and only that message).
+    sectionProblemShown = false;
+    sectionStatus(state.dirty ? "Ready to preview your change." : "");
+  }
   $("sectionAi").hidden = !sectionRefineAvailable || !section;
   $("sectionRefine").disabled =
     busy || !section || state.dirty || !!pendingSection || !$("sectionInstruction").value.trim();

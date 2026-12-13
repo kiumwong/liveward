@@ -278,6 +278,11 @@ try {
       "true",
     );
     assert.equal(await evaluate('document.querySelector("#sectionsReadOnly").hidden'), true);
+    assert.equal(
+      await evaluate("document.activeElement?.dataset?.sectionId"),
+      "hero",
+      "focus lands on the first section after Generate",
+    );
     assert.match(
       await evaluate('document.querySelector("#sectionEditor").textContent'),
       /draft revision you can undo.*stay in this tab/s,
@@ -346,6 +351,10 @@ try {
       ),
       ["true", "sectionField-title-count sectionStatus"],
     );
+    // Fixing the problem clears its message (LW122 Muse P2-4).
+    await typeField("title", "Menu again");
+    assert.equal(await sectionStatus(), "Ready to preview your change.");
+    await typeField("title", "");
     await typeField("body", "A valid new body.");
     assert.equal(await disabled("sectionPreview"), true, "no partial preview");
     assert.equal(await disabled("sectionApply"), true);
@@ -497,8 +506,19 @@ try {
     assert.equal(await code(), draft, "undo reverts the manual section change");
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
     assert.equal(await evaluate('document.querySelector("#sectionsReadOnly").hidden'), false);
+    // An outside change that discards unsaved section edits says so, even
+    // when the action writes its own status (LW122 Muse P2-2).
+    await generate(true);
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    await typeField("body", "Never applied");
+    await click("undoButton");
+    assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /unsaved section edits were discarded/,
+    );
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, HTML-edit block and close, undo at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, HTML-edit block and close, undo, discard notices at " +
         width,
     );
   }
