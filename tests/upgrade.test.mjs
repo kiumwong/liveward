@@ -358,6 +358,8 @@ test("the upgrade screen retries on open until shown, and only known returns ope
   assert.equal(b.calls.length, 2, "a failed load is retried on the next open");
   await b.click();
   assert.equal(b.calls.length, 2, "once shown it isn't reloaded");
+  b = await boot("?billing=portal", [true]);
+  assert.equal(b.panel.hidden, false, "a portal return opens the panel");
   b = await boot("?billing=success", [true]);
   assert.equal(b.calls.length, 1);
   assert.equal(b.panel.hidden, false, "a known return opens the panel");

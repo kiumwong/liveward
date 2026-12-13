@@ -126,7 +126,7 @@ export function upgradeView(data) {
 // neutral cancel line is safe to show.
 // The ?billing= values Liveward's own return URLs use. Anything else is
 // ignored: it neither opens the panel nor writes a status.
-export const RETURN_VALUES = new Set(["success", "cancel"]);
+export const RETURN_VALUES = new Set(["success", "cancel", "portal"]);
 
 export function returnMessage(search, mode) {
   const value = new URLSearchParams(search).get("billing");
