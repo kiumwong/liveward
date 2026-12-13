@@ -30,11 +30,12 @@ export async function runSmoke({
     if (path === "/") {
       // The Studio page keeps its security headers.
       assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff", "nosniff");
-      assert.match(
-        res.headers.get("Content-Security-Policy") ?? "",
-        /frame-ancestors 'none'/,
-        "Studio CSP frame-ancestors",
-      );
+      // frame-ancestors must be exactly 'none', not 'none' among others.
+      const directive = (res.headers.get("Content-Security-Policy") ?? "")
+        .split(";")
+        .map((d) => d.trim().split(/\s+/))
+        .find(([name]) => name?.toLowerCase() === "frame-ancestors");
+      assert.deepEqual(directive?.slice(1), ["'none'"], "Studio CSP frame-ancestors");
     }
   }
   const health = await request("/api/health");
@@ -86,11 +87,13 @@ export async function runSmoke({
     });
     assert.equal(blocked.status, 401, "unauthorized publish");
     // A tokenless generate from outside the Studio is refused before any
-    // quota is charged, whether or not guest generation is on.
+    // quota is charged, whether or not guest generation is on. The body is
+    // empty, so even a broken auth check stops at validation (400, which
+    // fails this check) and never reaches a reservation or the model.
     const generate = await request("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: "smoke" }),
+      body: "{}",
     });
     assert.equal(generate.status, 401, "unauthorized generate");
   }

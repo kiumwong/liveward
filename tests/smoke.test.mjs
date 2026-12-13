@@ -29,6 +29,7 @@ function fixture(overrides = {}) {
     calls,
     fetchImpl: async (url, options) => {
       calls.push({ path: url.pathname, method: options.method || "GET" });
+      if (options.method === "POST") assert.equal(options.body, "{}", "POST bodies are empty");
       assert.equal(options.redirect, "error");
       assert.ok(options.signal instanceof AbortSignal);
       assert.ok(responses[url.pathname], `unexpected request: ${url.pathname}`);
@@ -142,6 +143,19 @@ test("security headers, switches and a signed-out session are checked (v0.6 smok
       /signed-out capabilities: refine/,
     ],
     [{ "/api/generate": new Response(null, { status: 200 }) }, /unauthorized generate/],
+    [{ "/api/generate": new Response(null, { status: 400 }) }, /unauthorized generate/],
+    [
+      {
+        "/": new Response("Liveward", {
+          headers: {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy":
+              "default-src 'self'; frame-ancestors 'none' https://evil.example",
+          },
+        }),
+      },
+      /frame-ancestors/,
+    ],
   ];
   for (const [over, error] of cases) {
     const { fetchImpl } = fixture(over);
