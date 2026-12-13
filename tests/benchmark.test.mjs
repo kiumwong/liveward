@@ -13,6 +13,9 @@ import {
   utcMidnight,
   summaryMarkdown,
   RESULT_COLUMNS,
+  validateLimits,
+  childEnv,
+  shuffled,
 } from "../scripts/benchmark/lib.mjs";
 import {
   FIXED_PROMPTS,
@@ -83,6 +86,8 @@ test("usage query and sum", () => {
   assert.equal(sumUsage(body([])), 0);
   assert.equal(sumUsage({ errors: [{ message: "no" }] }), null);
   assert.equal(sumUsage({}), null);
+  // A wrong account id or missing permission returns no account: unknown, not zero.
+  assert.equal(sumUsage({ data: { viewer: { accounts: [] } } }), null);
   assert.equal(utcMidnight(new Date("2026-12-13T23:59:00Z")), "2026-12-13T00:00:00Z");
 });
 
@@ -146,4 +151,43 @@ test("prompts: starters are extracted from app.js without running it", () => {
   );
   assert.throws(() => selectPrompts("fixed", ".", ["nope"]), /Unknown prompt id/);
   assert.equal(new Set(FIXED_PROMPTS.map((p) => p.id)).size, FIXED_PROMPTS.length);
+});
+
+test("limit overrides can only be stricter than the approved defaults", () => {
+  const ok = { runBudget: 3000, reserve: 5000, dailyFree: 10000, limit: 8 };
+  assert.deepEqual(validateLimits(ok), []);
+  assert.deepEqual(validateLimits({ ...ok, runBudget: 500, reserve: 7000, dailyFree: 9000 }), []);
+  for (const bad of [
+    { runBudget: 3001 },
+    { runBudget: 0 },
+    { runBudget: NaN },
+    { reserve: 4999 },
+    { reserve: 0 },
+    { dailyFree: 20000 },
+    { limit: 0 },
+    { limit: 25 },
+    { limit: 2.5 },
+  ])
+    assert.equal(validateLimits({ ...ok, ...bad }).length, 1, JSON.stringify(bad));
+});
+
+test("variant processes get no credentials", () => {
+  const env = childEnv({
+    PATH: "/bin",
+    HOME: "/home/x",
+    CLOUDFLARE_AI_TOKEN: "t",
+    CLOUDFLARE_ACCOUNT_ID: "a",
+    GITHUB_TOKEN: "g",
+    SOME_SECRET: "s",
+    NPM_API_KEY: "k",
+    AUTH_HEADER: "h",
+  });
+  assert.deepEqual(Object.keys(env).sort(), ["HOME", "PATH"]);
+});
+
+test("blind ids are a reproducible shuffle", () => {
+  const ids = ["s01", "s02", "s03", "s04", "s05", "s06"];
+  assert.deepEqual(shuffled(ids, 42), shuffled(ids, 42));
+  assert.deepEqual([...shuffled(ids, 42)].sort(), ids);
+  assert.notDeepEqual(shuffled(ids, 42), shuffled(ids, 7));
 });

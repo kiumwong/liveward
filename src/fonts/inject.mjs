@@ -68,27 +68,63 @@ export function fontMenuText() {
 
 // Families from the menu that the document's CSS names in a font-family
 // declaration, in order of first use, at most MAX_FAMILIES.
+// Families named in font-family, the font shorthand or a custom property
+// (for example --heading: "Fraunces", Georgia, serif), in document order.
 export function usedFamilies(html) {
+  const hits = [];
+  for (const m of html.matchAll(/(?:font-family|font|--[\w-]+)\s*:\s*([^;}<]*)/gi)) {
+    for (const family of Object.keys(FONT_MENU)) {
+      const name = family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const at = m[1].search(new RegExp(`(?:^|[\\s,"'])${name}(?=$|[\\s,"'])`, "i"));
+      if (at >= 0) hits.push([m.index + at, family]);
+    }
+  }
+  hits.sort((x, y) => x[0] - y[0]);
   const used = [];
-  const css = [...html.matchAll(/font-family\s*:\s*([^;}"]*(?:"[^"]*"[^;}"]*)*)/gi)]
-    .map((m) => m[1])
-    .join(",");
-  for (const raw of css.split(",")) {
-    const name = raw.trim().replace(/^["']|["']$/g, "");
-    const family = Object.keys(FONT_MENU).find((f) => f.toLowerCase() === name.toLowerCase());
-    if (family && !used.includes(family)) used.push(family);
+  for (const [, family] of hits) {
+    if (!used.includes(family)) used.push(family);
     if (used.length === MAX_FAMILIES) break;
   }
   return used;
 }
 
+// SIL OFL 1.1 asks for the copyright notice and license with each copy, so
+// every embedded family carries its notice and the license URL.
+export const FONT_COPYRIGHT = Object.freeze({
+  Fraunces: "Copyright 2020 The Fraunces Project Authors (github.com/undercasetype/Fraunces)",
+  "Cormorant Garamond":
+    "Copyright 2015 The Cormorant Project Authors (github.com/CatharsisFonts/Cormorant)",
+  "DM Serif Display":
+    "Copyright 2014-2017 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name 'Source'. Copyright 2019 Google LLC.",
+  "Instrument Serif":
+    "Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)",
+  Newsreader:
+    "Copyright 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader)",
+  "EB Garamond":
+    "Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)",
+  "Bodoni Moda":
+    "Copyright 2020 The Bodoni Moda Project Authors (https://github.com/indestructible-type/Bodoni)",
+  "Space Grotesk":
+    "Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)",
+  "Plus Jakarta Sans":
+    "Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans)",
+  "Inter Tight": "Copyright 2022 The Inter Project Authors (https://github.com/rsms/inter-tight)",
+  Syne: "Copyright 2019 The Syne Project Authors (https://gitlab.com/bonjour-monde/fonderie/syne-typeface)",
+  Anton: "Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)",
+});
+export function fontNotice(family) {
+  return `/* ${family}: ${FONT_COPYRIGHT[family]} Licensed under the SIL Open Font License 1.1, https://openfontlicense.org */`;
+}
 export function fontFaceCss(family) {
-  return FONT_MENU[family].faces
-    .map(
-      ([key, weight, style]) =>
-        `@font-face{font-family:"${family}";src:url(data:font/woff2;base64,${FONT_DATA[key]}) format("woff2");font-weight:${weight};font-style:${style};font-display:swap}`,
-    )
-    .join("");
+  return (
+    fontNotice(family) +
+    FONT_MENU[family].faces
+      .map(
+        ([key, weight, style]) =>
+          `@font-face{font-family:"${family}";src:url(data:font/woff2;base64,${FONT_DATA[key]}) format("woff2");font-weight:${weight};font-style:${style};font-display:swap}`,
+      )
+      .join("")
+  );
 }
 
 // Insert @font-face rules for the menu families the document uses. Returns

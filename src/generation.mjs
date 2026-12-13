@@ -133,17 +133,22 @@ export function photoGuidance(prompt) {
   if (!industry) return "";
   const slots = (CURATED_SLOT_ORDER[industry] ?? [])
     .map((slot) => {
-      const subject = CURATED_SUBJECT_PHRASES[industry + "." + slot]?.[0];
-      return subject ? `data-slot="${slot}" data-subject="${subject}"` : null;
+      const phrases = CURATED_SUBJECT_PHRASES[industry + "." + slot] ?? [];
+      if (!phrases.length) return null;
+      // The most descriptive allowlisted phrase gives the alt its words;
+      // the matcher ignores word order and connectors, so a natural
+      // sentence such as "Croissant and coffee on a wooden counter" passes.
+      const altWords = phrases.reduce((a, b) =>
+        b.split(" ").length > a.split(" ").length ? b : a,
+      );
+      return `data-slot="${slot}" data-subject="${phrases[0]}" (alt words: ${altWords})`;
     })
     .filter(Boolean);
   if (!slots.length) return "";
   return (
     "\n\nPHOTOS AVAILABLE for this business: " +
     slots.join("; ") +
-    '. Use these exact data-slot and data-subject pairs, each at most once, and make each alt text use only the subject words (for example alt="' +
-    CURATED_SUBJECT_PHRASES[industry + "." + CURATED_SLOT_ORDER[industry][0]][0] +
-    '"). Place the hero photo in the hero and the others in a gallery, menu or product section.'
+    '. Use these exact data-slot and data-subject pairs, each at most once. Write each alt as a short natural description that uses exactly the listed alt words, in any order, joined only by a, an, the, and, on, in, at, of or with (for example alt="Croissant and coffee on a wooden counter" for the words coffee counter croissant wooden). Place the hero photo in the hero and the others in a gallery, menu or product section.'
   );
 }
 

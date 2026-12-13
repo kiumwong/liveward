@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FONT_MENU, injectFonts, usedFamilies, fontMenuText } from "../src/fonts/inject.mjs";
+import {
+  FONT_MENU,
+  fontFaceCss,
+  fontNotice,
+  injectFonts,
+  usedFamilies,
+  fontMenuText,
+} from "../src/fonts/inject.mjs";
 import { FONT_DATA } from "../src/fonts/fonts-data.mjs";
 import { FONT_FILES } from "../src/fonts/font-files.mjs";
-import { repairDocument, stripInjectedFonts } from "../public/design.js";
+import { MAX_EMBEDDED_FONT_CHARS, repairDocument, stripInjectedFonts } from "../public/design.js";
+import { curatedSubjectMatches } from "../public/curated-photos.js";
 import { MODELS, generateText, generationMessages, photoGuidance } from "../src/generation.mjs";
 
 const doc = (css) =>
@@ -27,7 +35,10 @@ test("only menu families the CSS names are injected, at most two, idempotently",
   assert.deepEqual(usedFamilies(html), ["Fraunces", "Anton"]);
   const once = injectFonts(html);
   assert.deepEqual(once.families, ["Fraunces", "Anton"]);
-  assert.match(once.html, /<head><style data-liveward-fonts>@font-face\{font-family:"Fraunces"/);
+  assert.match(
+    once.html,
+    /<head><style data-liveward-fonts>\/\* Fraunces: Copyright 2020 [^*]* SIL Open Font License 1\.1, https:\/\/openfontlicense\.org \*\/@font-face\{font-family:"Fraunces"/,
+  );
   assert.equal(injectFonts(once.html).html, once.html);
   assert.equal(stripInjectedFonts(once.html), html);
   assert.equal(injectFonts(doc("h1{font-family:Georgia}")).families.length, 0);
@@ -66,5 +77,66 @@ test("generation embeds the chosen heading font", async () => {
     },
   };
   const out = await generateText(provider, MODELS.gemma, [{ role: "user", content: "x" }]);
-  assert.match(out.html, /<style data-liveward-fonts>@font-face\{font-family:"Plus Jakarta Sans"/);
+  assert.match(
+    out.html,
+    /<style data-liveward-fonts>\/\* Plus Jakarta Sans: [^*]*\*\/@font-face\{font-family:"Plus Jakarta Sans"/,
+  );
+});
+
+test("fonts named through CSS variables and the font shorthand are detected", () => {
+  assert.deepEqual(
+    usedFamilies(
+      doc(
+        ':root{--heading:"Inter Tight",system-ui}h1{font:600 3rem/1 Fraunces,serif}body{font-family:system-ui}',
+      ),
+    ),
+    ["Inter Tight", "Fraunces"],
+  );
+  assert.deepEqual(
+    usedFamilies(doc('h1{font-family:"EB Garamond"}p{font-family:"Cormorant Garamond"}')),
+    ["EB Garamond", "Cormorant Garamond"],
+  );
+  assert.deepEqual(usedFamilies(doc("h1{font-size:2rem;font-weight:700}")), []);
+});
+
+test("every embedded family carries its OFL copyright notice", () => {
+  for (const family of Object.keys(FONT_MENU)) {
+    const notice = fontNotice(family);
+    assert.match(
+      notice,
+      /^\/\* .+: Copyright \d{4}.* SIL Open Font License 1\.1, https:\/\/openfontlicense\.org \*\/$/,
+    );
+    assert.equal(notice.indexOf("*/"), notice.length - 2);
+    assert.ok(fontFaceCss(family).startsWith(notice));
+  }
+});
+
+test("repair strips oversized woff2 data URLs", () => {
+  const big = "A".repeat(MAX_EMBEDDED_FONT_CHARS);
+  const html = doc(`@font-face{font-family:X;src:url(data:font/woff2;base64,${big})}`);
+  assert.doesNotMatch(repairDocument(html).html, /data:font\/woff2/);
+});
+
+test("photo guidance asks for descriptive alt text that still matches the photo", () => {
+  const brief = photoGuidance("A cozy coffee shop and bakery");
+  assert.match(
+    brief,
+    /data-slot="hero" data-subject="coffee croissant" \(alt words: coffee counter croissant wooden\)/,
+  );
+  assert.doesNotMatch(brief, /only the subject words/);
+  for (const alt of ["Croissant and coffee on a wooden counter", "Homemade cookies"])
+    assert.ok(
+      curatedSubjectMatches(alt, {
+        id: alt.startsWith("Croissant") ? "dessert-cafe.hero" : "dessert-cafe.product-1",
+      }),
+      alt,
+    );
+});
+
+test("the brief forbids invented prices, hours and addresses", () => {
+  const brief = generationMessages("A plumber", null, MODELS.gemma)[0].content;
+  assert.match(
+    brief,
+    /Never invent prices, rates, fees, opening hours, addresses or service areas/,
+  );
 });

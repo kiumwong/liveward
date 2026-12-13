@@ -9,6 +9,48 @@ export const DEFAULTS = Object.freeze({
   maxGenerations: 8,
 });
 
+// Overrides may only make a run more conservative, so a typo cannot spend
+// the production reserve or exceed the approved testing budget.
+export function validateLimits({ runBudget, reserve, dailyFree, limit }) {
+  const errors = [];
+  if (!(runBudget > 0 && runBudget <= DEFAULTS.runBudgetNeurons))
+    errors.push(`--run-budget must be between 1 and ${DEFAULTS.runBudgetNeurons}`);
+  if (!(reserve >= DEFAULTS.reserveNeurons))
+    errors.push(`--reserve must be at least ${DEFAULTS.reserveNeurons}`);
+  if (!(dailyFree > 0 && dailyFree <= DEFAULTS.dailyFreeNeurons))
+    errors.push(`--daily-free must be between 1 and ${DEFAULTS.dailyFreeNeurons}`);
+  if (!(Number.isInteger(limit) && limit >= 1 && limit <= 24))
+    errors.push("--limit must be a whole number from 1 to 24");
+  return errors;
+}
+
+// Environment for a variant child process: no credentials of any kind.
+export function childEnv(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env))
+    if (!/^CLOUDFLARE_|TOKEN|SECRET|PASSWORD|API_?KEY|CREDENTIAL|AUTH/i.test(k)) out[k] = v;
+  return out;
+}
+
+// Deterministic shuffle (mulberry32) so blind labels are reproducible from
+// the recorded seed.
+export function shuffled(list, seed) {
+  let a = seed >>> 0;
+  const rand = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 // Neurons a finished call consumed, from its reported usage at the model's
 // published rates. Returns null when usage is missing.
 export function neuronsFromUsage(model, usage) {
@@ -62,9 +104,13 @@ export function usageQuery(accountId, sinceIso) {
   };
 }
 
+// Null (unknown) unless exactly one account answered: a wrong account id or
+// missing permission returns no account, which must not read as zero usage.
 export function sumUsage(body) {
   if (body?.errors?.length) return null;
-  const groups = body?.data?.viewer?.accounts?.[0]?.aiInferenceAdaptiveGroups;
+  const accounts = body?.data?.viewer?.accounts;
+  if (!Array.isArray(accounts) || accounts.length !== 1) return null;
+  const groups = accounts[0]?.aiInferenceAdaptiveGroups;
   if (!Array.isArray(groups)) return null;
   return groups.reduce((n, g) => n + (Number(g?.sum?.totalNeurons) || 0), 0);
 }
@@ -80,10 +126,13 @@ const csvCell = (v) => {
 
 export const RESULT_COLUMNS = [
   "id",
+  "blindId",
   "variant",
   "ref",
   "promptVersion",
   "promptId",
+  "systemHash",
+  "promptHash",
   "model",
   "status",
   "errorCode",
@@ -142,16 +191,16 @@ export function summaryMarkdown(meta, rows) {
   }
   lines.push(
     "",
-    "| Id | Variant | Prompt | Status | Latency ms | In/Out tokens | Neurons | Fonts | Photos | Overflow 1440/390 | Screens |",
+    "| Id | Blind id | Variant | Prompt | Status | Latency ms | In/Out tokens | Neurons | Fonts | Photos | Overflow 1440/390 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   );
   for (const r of rows)
     lines.push(
-      `| ${r.id} | ${r.variant} | ${r.promptId} | ${r.status}${r.errorCode ? " (" + r.errorCode + ")" : ""} | ${r.latencyMs ?? ""} | ${r.inputTokens ?? ""}/${r.outputTokens ?? ""} | ${r.neurons ?? ""} | ${r.fonts ?? ""} | ${r.photos ?? ""} | ${r.overflow1440 ?? ""}/${r.overflow390 ?? ""} | ${r.status === "ok" ? `${r.id}-1440.png, ${r.id}-390.png` : ""} |`,
+      `| ${r.id} | ${r.blindId ?? ""} | ${r.variant} | ${r.promptId} | ${r.status}${r.errorCode ? " (" + r.errorCode + ")" : ""} | ${r.latencyMs ?? ""} | ${r.inputTokens ?? ""}/${r.outputTokens ?? ""} | ${r.neurons ?? ""} | ${r.fonts ?? ""} | ${r.photos ?? ""} | ${r.overflow1440 ?? ""}/${r.overflow390 ?? ""} |`,
     );
   lines.push(
     "",
-    "Human quality scores (1–10, rubric in docs/V0.5.1-benchmark.md) go in the humanScore column of results.csv. Automated checks are not a quality score.",
+    "Score the blind gallery (index.html, shuffled blind ids) before reading this file, which reveals the variants. Human quality scores (1–10, rubric in docs/V0.5.1-benchmark.md) go in the humanScore column of results.csv. Automated checks are not a quality score.",
   );
   return lines.join("\n") + "\n";
 }
