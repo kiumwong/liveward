@@ -97,6 +97,13 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
     const db = env.DB;
     const account = createD1GoogleAccountStore(db);
     const seconds = () => Math.floor(clock() / 1000);
+    // Last callback stage reached, for controlled-mode diagnostics.
+    let stage = "callback";
+    // Controlled-mode diagnostics (LW61-ACCEPTANCE-31): one fixed stage word
+    // per failed callback, nothing else.
+    const diagnose = (word) => {
+      if (env.GOOGLE_AUTH_MODE === "test") console.warn("Liveward auth callback", word);
+    };
     try {
       if (path === "/auth/test") {
         if (request.method !== "GET") return reply(405, { error: "method" });
@@ -236,6 +243,10 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       const state = await digestToken(rawState);
       if (!browser || !state) return redirect([], true);
       const callback = createGoogleCallback({
+        report: (s) => {
+          stage = s;
+          diagnose(s);
+        },
         clientId: env.GOOGLE_CLIENT_ID,
         clientSecret: env.GOOGLE_CLIENT_SECRET,
         studioOrigin: origin,
@@ -265,11 +276,12 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         sessionDigest: browser,
         handoffId: state,
       });
-      if (
-        verified.status !== "identity_verified" ||
-        verified.identity.subject !== env.GOOGLE_TEST_SUBJECT
-      )
+      if (verified.status !== "identity_verified") return redirect([], true);
+      if (verified.identity.subject !== env.GOOGLE_TEST_SUBJECT) {
+        diagnose("allowlist");
         return redirect([], true);
+      }
+      stage = "commit";
       const now = clock();
       const signedIn = await issueSession({
         store: {
@@ -284,7 +296,10 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       return redirect([signedIn, clearFlow()]);
     } catch {
       // Never echo callback parameters, provider payloads, or SQL errors.
-      if (path === "/api/auth/google/callback") return redirect([], true);
+      if (path === "/api/auth/google/callback") {
+        if (stage === "commit") diagnose("commit");
+        return redirect([], true);
+      }
       return reply(503, { error: "unavailable" });
     }
   };

@@ -8,6 +8,19 @@ const SECRET = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const MAX_BODY = 65536;
 const MAX_CACHE = 3600;
 const failure = () => ({ status: "restart_required" });
+// Where a callback stopped, for controlled-mode diagnostics (LW61-ACCEPTANCE-31).
+// A fixed word from this list only: never a URL, code, token, identifier,
+// provider payload or secret.
+export const CALLBACK_STAGES = Object.freeze([
+  "input",
+  "intent",
+  "exchange",
+  "token_response",
+  "keys",
+  "clock",
+  "verify",
+  "clock_changed",
+]);
 const validClock = (n) => Number.isSafeInteger(n) && n >= 0;
 
 // Limit actual streamed bytes, not only the untrusted Content-Length.
@@ -73,7 +86,10 @@ export function createGoogleKeyCache({ fetchImpl, clock }) {
     if (!validClock(started)) throw Error("Invalid clock");
     const response = await fetchImpl(JWKS_URL, {
       method: "GET",
-      redirect: "error",
+      // Workers' fetch rejects redirect: "error" (it throws before any
+      // request). "manual" returns a 3xx as-is, and boundedJson refuses
+      // anything that isn't a 2xx, so a redirect is never followed.
+      redirect: "manual",
       credentials: "omit",
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
@@ -121,6 +137,7 @@ export function createGoogleCallback({
   fetchImpl,
   clock,
   consumeIntent,
+  report = () => {},
 }) {
   const origin = new URL(studioOrigin);
   if (
@@ -139,7 +156,16 @@ export function createGoogleCallback({
     throw Error("Invalid server configuration");
   const redirectUri = studioOrigin + "/api/auth/google/callback";
   const getKeys = createGoogleKeyCache({ fetchImpl, clock });
+  const fail = (stage) => {
+    try {
+      report(CALLBACK_STAGES.includes(stage) ? stage : "input");
+    } catch {
+      // Diagnostics never change the outcome.
+    }
+    return failure();
+  };
   return async function callback({ state, code, sessionDigest, handoffId }) {
+    let stage = "input";
     try {
       const now = clock();
       if (
@@ -153,7 +179,8 @@ export function createGoogleCallback({
         typeof handoffId !== "string" ||
         !/^[A-Za-z0-9_-]{16,128}$/.test(handoffId)
       )
-        return failure();
+        return fail("input");
+      stage = "intent";
       // Consume first: only one callback may exchange the authorization code.
       const intent = await consumeIntent({ state, sessionDigest, handoffId, now });
       if (
@@ -164,7 +191,8 @@ export function createGoogleCallback({
         intent.expiresAt <= now ||
         intent.expiresAt - now > 600
       )
-        return failure();
+        return fail("intent");
+      stage = "exchange";
       const body = new URLSearchParams({
         code,
         client_id: clientId,
@@ -175,7 +203,7 @@ export function createGoogleCallback({
       });
       const response = await fetchImpl(TOKEN_URL, {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         credentials: "omit",
         cache: "no-store",
         signal: AbortSignal.timeout(10000),
@@ -186,11 +214,14 @@ export function createGoogleCallback({
         body,
       });
       const result = await boundedJson(response);
-      if (typeof result.id_token !== "string" || result.id_token.length > 16384) return failure();
+      if (typeof result.id_token !== "string" || result.id_token.length > 16384)
+        return fail("token_response");
+      stage = "keys";
       const keys = await getKeys();
       const checkedAt = clock();
       if (!validClock(checkedAt) || checkedAt < now || checkedAt >= intent.expiresAt)
-        return failure();
+        return fail("clock");
+      stage = "verify";
       const identity = await verifyGoogleToken(result.id_token, {
         ...keys,
         clientId,
@@ -198,16 +229,18 @@ export function createGoogleCallback({
         now: checkedAt,
         intentExpiresAt: intent.expiresAt,
       });
+      if (!identity) return fail("verify");
       const finishedAt = clock();
-      if (!identity || !validClock(finishedAt) || finishedAt !== checkedAt) {
+      if (!validClock(finishedAt) || finishedAt !== checkedAt) {
         // Fail closed if the clock changes during verification; no identity
         // or tokens are returned after the checked time boundary.
-        return failure();
+        return fail("clock_changed");
       }
       return { status: "identity_verified", identity, handoffId, sessionDigest };
     } catch {
-      // Never return/log provider payloads, codes, verifiers or secrets.
-      return failure();
+      // Never return/log provider payloads, codes, verifiers or secrets:
+      // only the stage that threw.
+      return fail(stage);
     }
   };
 }

@@ -353,7 +353,17 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const flow = await begin();
     droppedLoginDigest = null;
     loseLoginAck = true;
-    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...args) => logged.push(args);
+    let response;
+    try {
+      response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    } finally {
+      console.warn = warn;
+    }
+    // A failed session write logs the commit stage only.
+    assert.deepEqual(logged, [["Liveward auth callback", "commit"]]);
     assert.equal(loseLoginAck, false);
     assert.ok(droppedLoginDigest);
     assert.equal(response.headers.get("Location"), "/auth/test#signin-failed");
@@ -393,7 +403,17 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const flow = await begin("", "unapproved-subject");
     const wrong = await run(req(flow.path));
     assert.equal(cookie(wrong, "__Host-liveward_session"), undefined);
-    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    // Controlled-mode diagnostics log one fixed stage word, nothing else.
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...args) => logged.push(args);
+    let response;
+    try {
+      response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(logged, [["Liveward auth callback", "allowlist"]]);
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
     assert.equal(
       (await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count,
