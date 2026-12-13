@@ -638,6 +638,10 @@ function applyPhotoChange(next, message, focusId, note) {
   commitDraft(next, note);
   status(message);
 }
+// Alt text typed for a photo row but not used yet, kept across re-renders
+// (LW121 Muse P3). Keyed by photo position; cleared on use and on a project
+// switch or new workspace.
+const photoAltDrafts = new Map();
 function renderPhotoSwap() {
   const photos = listCuratedPhotos(html);
   $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
@@ -697,6 +701,8 @@ function renderPhotoSwap() {
     alt.maxLength = 120;
     alt.placeholder = "For example: our front counter";
     alt.disabled = busy;
+    alt.value = photoAltDrafts.get(photo.position) ?? "";
+    alt.oninput = () => photoAltDrafts.set(photo.position, alt.value);
     const file = document.createElement("input");
     file.type = "file";
     file.accept = "image/jpeg,image/png,image/webp";
@@ -740,6 +746,7 @@ function renderPhotoSwap() {
         });
         if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
         next = out.html;
+        photoAltDrafts.delete(photo.position);
       } catch (e) {
         status(e.message);
         photoFocus = upload.id;
@@ -2151,6 +2158,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  photoAltDrafts.clear();
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2195,6 +2203,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  photoAltDrafts.clear();
   currentProjectId = null;
   savedBrief = "";
   references = [];
