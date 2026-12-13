@@ -1,5 +1,3 @@
-import { contentMessages, parseContent, ContentError } from "./site-templates/content.mjs";
-import { renderSite } from "./site-templates/render.mjs";
 import {
   readOps,
   recordMetric,
@@ -13,7 +11,7 @@ import {
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { repairDocument } from "../public/design.js";
+import { repairDocument, stripInjectedFonts } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -348,6 +346,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return body.model === undefined || body.model === "auto"
           ? json({ error: "Configured default unavailable" }, 503)
           : json({ error: "Unsupported model" }, 400);
+      // Embedded heading fonts are re-injected after generation; never send them to the model.
+      if (typeof body.html === "string") body.html = stripInjectedFonts(body.html);
       if (body.html && body.html.length > 48000)
         return json(
           {
@@ -362,13 +362,12 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
-      // Site templates (off unless SITE_TEMPLATES is "on"): new sites only.
-      // The model writes copy as JSON and a hand-designed template renders
-      // it. Refinements of existing HTML keep the freeform pipeline.
-      const templated = templatesEnabled(env) && !body.html;
-      const messages = templated
-        ? contentMessages(body.prompt)
-        : generationMessages(body.prompt, body.html, model, evidenceContext(references));
+      const messages = generationMessages(
+        body.prompt,
+        body.html,
+        model,
+        evidenceContext(references),
+      );
       let neurons;
       try {
         neurons = dispatchBound(model, messages);
@@ -383,7 +382,6 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const quota = await reserveGeneration(env.DB, day, neurons);
       const autoModel = body.model === undefined || body.model === "auto";
       const fallback =
-        !templated &&
         !quota &&
         autoModel &&
         body.allowExternalFallback === true &&
@@ -421,13 +419,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       });
       try {
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(
-          env.AI,
-          model,
-          messages,
-          () =>
-            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
-          templated ? parseTemplatedSite : undefined,
+        const result = await generateText(env.AI, model, messages, () =>
+          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -583,19 +576,6 @@ function streamOperation(req, env) {
       "X-Accel-Buffering": "no",
     },
   });
-}
-export function templatesEnabled(env) {
-  return env?.SITE_TEMPLATES === "on";
-}
-export function parseTemplatedSite(raw) {
-  let content;
-  try {
-    content = parseContent(raw);
-  } catch (e) {
-    if (e instanceof ContentError) throw new GenerationError("incomplete_content", e.message);
-    throw e;
-  }
-  return repairDocument(renderSite(content));
 }
 export default {
   async fetch(req, env) {
