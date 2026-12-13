@@ -27,7 +27,7 @@ test("each known limit code has a title, a way to keep working and the right res
   for (const code of ["guest_limit", "guest_pool_limit"]) {
     const notice = limitNotice(code, at);
     assert.doesNotMatch(notice.body, /or publish/, code);
-    assert.match(notice.body, /Sign in to save and publish\./, code);
+    assert.match(notice.body, /Sign in to save your work\./, code);
     assert.match(notice.body, /Sign in with Google/, code);
     assert.equal(notice.action, "sign_in", code);
   }

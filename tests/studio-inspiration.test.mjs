@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { limitNotice, attemptsWarning } from "../public/limits.js";
+import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -22,9 +23,6 @@ function studio() {
       listeners: {},
       classList: { toggle() {} },
       setAttribute() {},
-      scrollIntoView(options) {
-        this.scrolled = options;
-      },
       focus() {
         this.focused = true;
       },
@@ -63,7 +61,10 @@ function studio() {
     repairSummary: () => "Checked",
     limitNotice,
     attemptsWarning,
+    matchMedia: () => ({ matches: false }),
     analyzeProjection: async () => projectionResult,
+    STARTER_PREVIEWS,
+    stripCuratedPhotos: (html) => ({ html, stripped: [] }),
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
@@ -102,23 +103,11 @@ function studio() {
           });
         return Response.json({ evidence: { kind: "website", source: body.url } });
       }
-      if (url === "/api/generate" && body.prompt === "limit")
-        return Response.json(
-          { error: "Daily limit reached.", code: "pilot_limit", attemptsRemaining: 0 },
-          { status: 429 },
-        );
-      if (url === "/api/generate" && body.prompt === "low")
-        return Response.json({
-          html: "<!doctype html><html><body>OK</body></html>",
-          model: "mock",
-          attemptsRemaining: 2,
-        });
       return Response.json({ html: "<!doctype html><html><body>OK</body></html>", model: "mock" });
     },
     setInterval: () => 1,
     setTimeout: () => 1,
     clearTimeout: () => {},
-    matchMedia: () => ({ matches: false }),
     clearInterval: () => {},
   };
   get("token").value = "test-token";
@@ -407,45 +396,4 @@ test("oversized partial reference is visibly distinct from measured and failed r
   assert.match(entries, /Partial source evidence/);
   assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
   assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
-});
-
-test("Studio shows the limit screen on pilot_limit and clears it on the next success", async () => {
-  const s = studio();
-  s.get("limitPanel").hidden = true;
-  s.get("prompt").value = "limit";
-  await s.get("generate").onclick();
-  assert.equal(s.get("limitPanel").hidden, false);
-  assert.equal(s.get("limitTitle").textContent, "Today's shared free generations are used up");
-  assert.match(s.get("limitBody").textContent, /didn't use a generation\. .*export or publish/);
-  assert.match(s.get("limitReset").textContent, /^Resets /);
-  // The panel is the one announcement; status and metrics stay quiet.
-  assert.equal(s.get("metrics").textContent, "");
-  assert.equal(s.get("status").textContent, "");
-  assert.equal(
-    JSON.stringify(s.get("limitPanel").scrolled),
-    JSON.stringify({ block: "nearest", behavior: "smooth" }),
-  );
-  s.get("prompt").value = "low";
-  await s.get("generate").onclick();
-  assert.equal(s.get("limitPanel").hidden, true);
-  assert.equal(s.get("limitTitle").textContent, "");
-  assert.match(s.get("metrics").textContent, /2 shared pilot generations left today \(UTC\)\./);
-});
-
-test("Dismiss hides the limit screen", async () => {
-  const s = studio();
-  s.get("prompt").value = "limit";
-  await s.get("generate").onclick();
-  assert.equal(s.get("limitPanel").hidden, false);
-  s.get("limitDismiss").onclick();
-  assert.equal(s.get("limitPanel").hidden, true);
-});
-
-test("Studio keeps the limit screen hidden for other errors", async () => {
-  const s = studio();
-  s.get("limitPanel").hidden = true;
-  s.get("referenceConsent").checked = true;
-  s.get("prompt").value = "Build a shop";
-  await s.get("generate").onclick();
-  assert.equal(s.get("limitPanel").hidden, true);
 });

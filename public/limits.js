@@ -22,10 +22,13 @@ export function nextResetLabel(now = Date.now(), locale, timeZone) {
 // Every limit is checked before the model runs, so a blocked try never
 // counts (LW120 Muse P2-9).
 const NOT_COUNTED = "This try didn't use a generation.";
-const KEEP_WORKING =
-  "You can still edit the text and HTML, swap photos, export or publish what you have.";
+// State-honest (LW120 Muse P1): Studio publishing is off in V0.5.2 and
+// photo swapping isn't on main yet, so neither is promised. When
+// publishing returns for signed-in accounts, the publish line comes back
+// for user_limit only, with a test. Owner: Claude, with the publishing PR.
+const KEEP_WORKING = "You can still edit the text and HTML and export what you have.";
 const GUEST_KEEP_WORKING =
-  "You can still edit the text and HTML, swap photos and export what you have. Sign in to save and publish.";
+  "You can still edit the text and HTML and export what you have. Sign in to save your work.";
 
 export function limitNotice(code, now = Date.now(), locale, timeZone) {
   const reset = "Resets " + nextResetLabel(now, locale, timeZone) + ".";
