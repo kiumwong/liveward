@@ -82,8 +82,10 @@ const subEvent = (over = {}, sub = {}) => ({
       id: "sub_123",
       customer: "cus_123",
       status: "active",
-      metadata: { account_id: "acct-1", plan: "pro" },
-      items: { data: [{ current_period_end: S + 30 * 86400 }] },
+      metadata: { account_id: "acct-1" },
+      items: {
+        data: [{ current_period_end: S + 30 * 86400, price: { id: ENV.STRIPE_PRICE_PRO } }],
+      },
       ...sub,
     },
   },
@@ -127,7 +129,7 @@ test("webhook signatures: valid, tampered, stale, wrong secret, malformed", asyn
 });
 
 test("subscription events map to entitlements; anything else is ignored", () => {
-  const row = entitlementFromEvent(subEvent());
+  const row = entitlementFromEvent(subEvent(), ENV);
   assert.deepEqual(row, {
     accountId: "acct-1",
     plan: "pro",
@@ -138,23 +140,46 @@ test("subscription events map to entitlements; anything else is ignored", () => 
     eventAt: NOW,
   });
   assert.equal(
-    entitlementFromEvent(subEvent({ type: "customer.subscription.deleted" })).status,
+    entitlementFromEvent(subEvent({ type: "customer.subscription.deleted" }), ENV).status,
     "canceled",
   );
-  assert.equal(entitlementFromEvent(subEvent({}, { status: "unpaid" })).status, "past_due");
+  assert.equal(entitlementFromEvent(subEvent({}, { status: "past_due" }), ENV).status, "past_due");
+  for (const ended of ["unpaid", "paused", "incomplete_expired"])
+    assert.equal(entitlementFromEvent(subEvent({}, { status: ended }), ENV).status, "canceled");
   assert.equal(
-    entitlementFromEvent(subEvent({}, { current_period_end: S + 5 })).periodEnd,
+    entitlementFromEvent(subEvent({}, { current_period_end: S + 5 }), ENV).periodEnd,
     (S + 5) * 1000,
   );
+  const item = (id) => ({ current_period_end: S + 99, price: { id } });
   for (const bad of [
     subEvent({ livemode: true }),
     subEvent({ type: "invoice.paid" }),
-    subEvent({}, { metadata: { account_id: "acct-1", plan: "gold" } }),
     subEvent({}, { metadata: {} }),
-    subEvent({}, { status: "paused" }),
+    subEvent({}, { status: "incomplete" }),
     subEvent({}, { items: { data: [] } }),
+    // Unknown, missing or mixed prices fail closed.
+    subEvent({}, { items: { data: [item("price_unknown999")] } }),
+    subEvent({}, { items: { data: [{ current_period_end: S + 99 }] } }),
+    subEvent({}, { items: { data: [item(ENV.STRIPE_PRICE_PRO), item(ENV.STRIPE_PRICE_CREATOR)] } }),
+    subEvent({}, { items: { data: [item(ENV.STRIPE_PRICE_PRO), item("price_unknown999")] } }),
   ])
-    assert.equal(entitlementFromEvent(bad), null, JSON.stringify(bad).slice(0, 80));
+    assert.equal(entitlementFromEvent(bad, ENV), null, JSON.stringify(bad).slice(0, 80));
+  // Without configured prices nothing maps.
+  assert.equal(entitlementFromEvent(subEvent(), {}), null);
+});
+
+test("the plan comes from the price, never from metadata (portal plan switch)", () => {
+  const creator = {
+    data: [{ current_period_end: S + 99, price: { id: ENV.STRIPE_PRICE_CREATOR } }],
+  };
+  // Metadata says pro (left over from an old checkout, or edited): the price wins.
+  const switched = subEvent(
+    {},
+    { metadata: { account_id: "acct-1", plan: "pro" }, items: creator },
+  );
+  assert.equal(entitlementFromEvent(switched, ENV).plan, "creator");
+  const up = subEvent({}, { metadata: { account_id: "acct-1", plan: "creator" } });
+  assert.equal(entitlementFromEvent(up, ENV).plan, "pro");
 });
 
 test("the webhook grants the plan once, ignores replays and older events", async () => {
@@ -261,7 +286,9 @@ test("checkout: signed-in, same-origin, test mode, known plan; Stripe call is bo
   assert.equal(form.get("mode"), "subscription");
   assert.equal(form.get("line_items[0][price]"), "price_creator123");
   assert.equal(form.get("client_reference_id"), "acct-1");
-  assert.equal(form.get("subscription_data[metadata][plan]"), "creator");
+  assert.equal(form.get("subscription_data[metadata][account_id]"), "acct-1");
+  assert.equal(form.get("subscription_data[metadata][plan]"), null, "plan comes from the price");
+  assert.equal(form.get("customer"), null, "no customer yet");
   assert.equal(form.get("success_url"), ORIGIN + "/?billing=success");
   assert.equal((await checkout({ plan: "gold" })).status, 400);
   assert.equal((await checkout({ plan: "pro" }, { Cookie: "" })).status, 401);
@@ -364,4 +391,121 @@ test("plans endpoint: off is 404; signed out lists plans; signed in shows the pl
     { now: NOW },
   );
   assert.equal(post.status, 405);
+});
+
+const checkoutWith = (db, fetchImpl) =>
+  handleBilling(
+    new Request(ORIGIN + "/api/billing/checkout", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        Cookie: "__Host-liveward_session=" + TOKEN,
+      },
+      body: JSON.stringify({ plan: "pro" }),
+    }),
+    { ...ENV, DB: db },
+    { fetchImpl, now: NOW },
+  );
+const grant = (sqlite, source, status = "active", end = NOW + 86400000, customer = null) =>
+  sqlite
+    .prepare(
+      "INSERT OR REPLACE INTO account_entitlements VALUES ('acct-1', 'creator', ?, ?, ?, ?, ?, ?)",
+    )
+    .run(status, source, end, customer, customer ? "sub_old" : null, NOW - 1000);
+
+test("checkout refuses a second subscription and reuses the customer after it ends", async () => {
+  const { sqlite, db } = await d1();
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    sent.push(new URLSearchParams(String(init.body)));
+    return new Response(
+      JSON.stringify({ livemode: false, url: "https://checkout.stripe.com/c/pay/cs_test_2" }),
+    );
+  };
+  // A current test subscription: typed refusal, no Stripe call.
+  grant(sqlite, "stripe_test", "active", NOW + 86400000, "cus_abc123");
+  let r = await checkoutWith(db, fetchImpl);
+  assert.equal(r.status, 409);
+  assert.deepEqual(await r.json(), { error: "already_subscribed" });
+  // past_due and trialing are still current.
+  for (const status of ["past_due", "trialing"]) {
+    grant(sqlite, "stripe_test", status, NOW + 86400000, "cus_abc123");
+    assert.equal((await checkoutWith(db, fetchImpl)).status, 409, status);
+  }
+  // A founder or live grant is never stacked with a test subscription.
+  for (const source of ["founder", "stripe_live"]) {
+    grant(sqlite, source);
+    r = await checkoutWith(db, fetchImpl);
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: "plan_granted" });
+  }
+  assert.equal(sent.length, 0, "refusals never call Stripe");
+  // Ended (canceled, or past its period): checkout again, same customer.
+  grant(sqlite, "stripe_test", "canceled", NOW + 86400000, "cus_abc123");
+  assert.equal((await checkoutWith(db, fetchImpl)).status, 200);
+  grant(sqlite, "stripe_test", "active", NOW - 1, "cus_abc123");
+  assert.equal((await checkoutWith(db, fetchImpl)).status, 200);
+  assert.deepEqual(
+    sent.map((f) => f.get("customer")),
+    ["cus_abc123", "cus_abc123"],
+  );
+  // A founder row's (absent) customer is never reused; a read failure fails closed.
+  const broken = {
+    ...db,
+    prepare: (sql) =>
+      sql.includes("account_entitlements")
+        ? { bind: () => ({ first: () => Promise.reject(Error("d1 down")) }) }
+        : db.prepare(sql),
+  };
+  assert.equal((await checkoutWith(broken, fetchImpl)).status, 503);
+  assert.equal(sent.length, 2);
+});
+
+test("a test webhook never overwrites a founder or live grant", async () => {
+  for (const [source, status] of [
+    ["founder", "active"],
+    ["stripe_live", "active"],
+    // Even an ended founder or live row is left alone: only a person or the
+    // live webhook changes it.
+    ["founder", "canceled"],
+    ["stripe_live", "canceled"],
+  ]) {
+    const { sqlite, db } = await d1();
+    const env = { ...ENV, DB: db };
+    grant(sqlite, source, status);
+    for (const [n, type] of [
+      ["late0001", "customer.subscription.updated"],
+      ["late0002", "customer.subscription.deleted"],
+    ]) {
+      const body = JSON.stringify(subEvent({ n, type, created: S + 60 }));
+      assert.equal((await webhook(body, sign(body), env)).status, 200);
+    }
+    const row = sqlite.prepare("SELECT plan, status, source FROM account_entitlements").get();
+    assert.deepEqual({ ...row }, { plan: "creator", status, source }, source + " " + status);
+  }
+});
+
+test("a late event for an old subscription never ends the current one", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  // The account's first subscription ended; a new one (sub_123) is active.
+  grant(sqlite, "stripe_test", "canceled", NOW + 86400000, "cus_abc123");
+  const fresh = JSON.stringify(subEvent({ n: "fresh001" }));
+  await webhook(fresh, sign(fresh), env);
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, env), { plan: "pro", known: true });
+  // A newer-stamped event for the old subscription arrives: ignored.
+  const stale = JSON.stringify(
+    subEvent(
+      { n: "stale001", created: S + 60, type: "customer.subscription.deleted" },
+      { id: "sub_old" },
+    ),
+  );
+  assert.equal((await webhook(stale, sign(stale), env)).status, 200);
+  assert.deepEqual(await readPlan(db, "acct-1", NOW, env), { plan: "pro", known: true });
+  assert.equal(
+    sqlite.prepare("SELECT stripe_subscription AS s FROM account_entitlements").get().s,
+    "sub_123",
+  );
 });

@@ -8,63 +8,91 @@ import {
   statusMessage,
   safeCheckoutUrl,
   upgradeView,
+  CHECKOUT_ERRORS,
 } from "../public/upgrade.js";
 
 const data = (over = {}) => ({
   signedIn: true,
   plan: "free",
   known: true,
+  mode: "test",
   plans: publicPlans(),
   ...over,
 });
 
-test("plan cards describe the approved plan table", () => {
+test("plan cards describe the approved plan table and label unbuilt features", () => {
   const [free, creator, pro] = publicPlans().map(planLines);
   assert.deepEqual(free, [
-    "Up to 5 site generations a day (shared)",
-    "1 published site",
+    "Up to 5 site generations a day",
+    "1 published site (when publishing opens)",
     "HTML export",
   ]);
   assert.deepEqual(creator, [
-    "60 site generations a month, up to 10 a day",
+    "Up to 60 site generations a month, up to 10 a day",
     "300 AI section rewrites a month",
-    "AI images",
-    "1 published site",
+    "AI images (coming soon)",
+    "1 published site (when publishing opens)",
     "HTML export",
-    "Remove the Liveward badge",
+    "Remove the Liveward badge (coming soon)",
     "Custom domain (coming soon)",
   ]);
-  assert.ok(pro.includes("300 site generations a month, up to 30 a day"));
+  assert.ok(pro.includes("Up to 300 site generations a month, up to 30 a day"));
   assert.ok(pro.includes("1,000 AI section rewrites a month"));
-  assert.ok(pro.includes("5 published sites"));
+  assert.ok(pro.includes("5 published sites (when publishing opens)"));
   assert.ok(pro.includes("Choose any AI model for full generations"));
+  for (const line of [...free, ...creator, ...pro]) assert.doesNotMatch(line, /undefined|NaN/);
+});
+
+test("an unknown mode or a malformed plan list shows nothing", () => {
+  for (const mode of [undefined, "live", "", "Test"])
+    assert.equal(upgradeView(data({ mode })), null, String(mode));
+  const plans = publicPlans();
+  for (const broken of [
+    [{ ...plans[1], priceCents: "999" }],
+    [{ ...plans[1], name: undefined }],
+    [{ ...plans[1], limits: { ...plans[1].limits, generationsPerDay: NaN } }],
+    [{ ...plans[1], id: "gold" }],
+    [{ ...plans[1], features: null }],
+    [],
+  ])
+    assert.equal(upgradeView(data({ plans: broken })), null);
+  assert.match(upgradeView(data()).banner, /Test mode.*No real charge/);
 });
 
 test("buttons follow sign-in and the current plan; unknown plan offers nothing", () => {
   const signedOut = upgradeView(data({ signedIn: false, plan: null }));
   assert.deepEqual(
     signedOut.cards.map((c) => c.action?.kind ?? null),
-    [null, "sign_in", "sign_in"],
+    [null, null, null],
+    "no dead-end sign-in button",
   );
+  assert.match(signedOut.cards[1].hint, /sign-in opens soon/);
   assert.equal(
     signedOut.cards.some((c) => c.current),
     false,
   );
+  const free = upgradeView(data());
+  assert.deepEqual(
+    free.cards.map((c) => c.action?.kind ?? null),
+    [null, "checkout", "checkout"],
+  );
+  // A subscriber is sent to billing, never offered a second checkout.
   const creator = upgradeView(data({ plan: "creator" }));
   assert.deepEqual(
     creator.cards.map((c) => [c.id, c.current, c.action?.kind ?? null]),
     [
       ["free", false, null],
       ["creator", true, null],
-      ["pro", false, "checkout"],
+      ["pro", false, null],
     ],
   );
+  assert.match(creator.cards[2].hint, /Manage billing/);
   const unknown = upgradeView(data({ known: false }));
   assert.ok(unknown.note);
   assert.equal(
-    unknown.cards.some((c) => c.action),
+    unknown.cards.some((c) => c.action || c.current),
     false,
-    "fail closed: no checkout offered",
+    "fail closed: no checkout offered and no plan badged as yours",
   );
   assert.equal(upgradeView({}), null);
   assert.deepEqual(
@@ -87,10 +115,11 @@ test("a success return never claims a plan the server hasn't confirmed", () => {
 });
 
 test("return messages and checkout URLs are allow-listed", () => {
-  assert.match(returnMessage("?billing=success"), /test mode/);
-  assert.doesNotMatch(returnMessage("?billing=success"), /minute/);
+  assert.match(returnMessage("?billing=success", "test"), /test mode/);
+  assert.doesNotMatch(returnMessage("?billing=success", "test"), /minute/);
+  assert.equal(returnMessage("?billing=success", undefined), "", "no mode, no success claim");
   assert.match(returnMessage("?billing=cancel"), /Nothing was charged/);
-  assert.equal(returnMessage("?billing=<b>x</b>"), "");
+  assert.equal(returnMessage("?billing=<b>x</b>", "test"), "");
   assert.equal(safeCheckoutUrl("https://checkout.stripe.com/c/pay/cs_test_1"), true);
   assert.equal(safeCheckoutUrl("https://checkout.stripe.com.evil.example/"), false);
   assert.equal(safeCheckoutUrl("javascript:alert(1)"), false);
@@ -122,7 +151,7 @@ function fakeDoc() {
   return {
     root,
     buttons: () => all(root).filter((n) => n.tagName === "button"),
-    status: () => root.children[1],
+    status: () => root.children.find((n) => n.attrs?.role === "status"),
     getElementById: (id) => (id === "upgrade" ? root : null),
     createElement: make,
   };
@@ -154,7 +183,12 @@ test("choosing a plan posts once and opens only a Stripe checkout URL", async ()
   assert.match(doc.status().textContent, /cancelled/);
   const [creatorButton, proButton] = doc.buttons();
   assert.equal(creatorButton.textContent, "Choose Creator");
-  await proButton.listeners.click();
+  assert.match(doc.root.children[1].textContent, /Test mode/);
+  // A second click on another card while one is in flight does nothing.
+  const first = proButton.listeners.click();
+  assert.equal(creatorButton.disabled, true);
+  await creatorButton.listeners.click();
+  await first;
   assert.deepEqual(calls.at(-1), ["/api/billing/checkout", "POST", '{"plan":"pro"}']);
   assert.deepEqual(
     headers.at(-1),
@@ -167,9 +201,32 @@ test("choosing a plan posts once and opens only a Stripe checkout URL", async ()
   assert.deepEqual(assigned, [], "a non-Stripe URL is never opened");
   assert.match(doc.status().textContent, /Nothing was charged/);
   assert.equal(proButton.disabled, false);
+  checkoutReply = json(409, { error: "already_subscribed" });
+  await creatorButton.listeners.click();
+  assert.equal(doc.status().textContent, CHECKOUT_ERRORS.already_subscribed);
+  assert.equal(creatorButton.disabled, false);
   checkoutReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
   await proButton.listeners.click();
   assert.deepEqual(assigned, ["https://checkout.stripe.com/c/pay/cs_test_1"]);
+  assert.equal(calls.filter(([, method]) => method === "POST").length, 3);
+  assert.equal(creatorButton.disabled, true, "stays locked while the page leaves");
+});
+
+test("a return from Stripe is still answered when the plans request fails", async () => {
+  const doc = fakeDoc();
+  const fetchImpl = async () => Promise.reject(Error("down"));
+  assert.equal(
+    await mountUpgrade(doc, { fetchImpl, location: { search: "?billing=cancel" } }),
+    true,
+  );
+  assert.match(doc.status().textContent, /Nothing was charged/);
+  assert.equal(doc.buttons().length, 0);
+  const success = fakeDoc();
+  assert.equal(
+    await mountUpgrade(success, { fetchImpl, location: { search: "?billing=success" } }),
+    false,
+    "no mode known: no success claim",
+  );
 });
 
 test("mounted status follows the server after a success return", async () => {
