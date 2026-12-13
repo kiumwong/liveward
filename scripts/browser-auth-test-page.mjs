@@ -25,13 +25,13 @@ const runtime = createGoogleRuntime({
       throw Error("the tester page must not touch storage");
     },
   },
-  GOOGLE_CLIENT_ID: "fixture-client",
+  GOOGLE_CLIENT_ID: "123456789-fixture.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "fixture-secret",
   GOOGLE_TEST_SUBJECT: "fixture-subject",
   PILOT_TOKEN: "p".repeat(32),
 });
 const AUTH_URL =
-  "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture-client&state=s&nonce=n";
+  "https://accounts.google.com/o/oauth2/v2/auth?client_id=123456789-fixture.apps.googleusercontent.com&state=s&nonce=n";
 
 // Each endpoint answers from a queue; the last entry repeats.
 const mock = {};

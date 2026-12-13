@@ -89,6 +89,9 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
     } catch {
       return reply(503, { error: "unavailable" });
     }
+    // A tracking query on the tester page is discarded with the fixed
+    // redirect: never echoed, no cookie, no D1 (LW61-PATCH-29).
+    if (path === "/auth/test" && request.method === "GET" && url.search) return redirect();
     if (path !== "/api/auth/google/callback" && url.search)
       return reply(400, { error: "invalid_request" });
     const db = env.DB;
@@ -174,6 +177,11 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         if (!allowSessionMutation(request, origin)) return reply(403, { error: "forbidden" });
         if (request.headers.get("Authorization") !== "Bearer " + env.PILOT_TOKEN)
           return reply(403, { error: "forbidden" });
+        // A malformed Web client ID (e.g. pasted with whitespace) fails here,
+        // before any D1 intent or provider redirect. Session and logout stay
+        // usable (LW61-PATCH-29).
+        if (!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(env.GOOGLE_CLIENT_ID))
+          return reply(503, { error: "unavailable" });
         if (await cookieDigest(request, flowName))
           return reply(409, { error: "cancel_previous_attempt" });
         const previous = await cookieDigest(request, sessionName);
