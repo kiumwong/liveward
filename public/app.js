@@ -1,7 +1,7 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { stripCuratedPhotos } from "/curated-photos.js";
+import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -759,7 +759,7 @@ function renderPhotoSwap() {
           next,
           "Your photo replaced the " +
             slotLabel(photo.slot).toLowerCase() +
-            ". It's embedded in the page, not uploaded anywhere. Use Undo to switch back.",
+            ". It stays in this browser while you edit, and AI refinements never receive it. It's included when you export or publish. Use Undo to switch back.",
           "photoUndo",
           "Used my own photo",
         );
@@ -1423,6 +1423,9 @@ async function refineWebsite() {
   showMetrics(null);
   startActivity("Refining website");
   status("Refining…");
+  // Photos and other embedded images stay in this browser: the model gets
+  // numbered placeholders, and the candidate has them put back below.
+  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
   try {
     const data = await api(
       "generate",
@@ -1430,7 +1433,7 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
-        html: stripCuratedPhotos(html).html,
+        html: outbound.html,
       },
       activity,
     );
@@ -1440,14 +1443,15 @@ async function refineWebsite() {
       endActivity(false, "Result arrived after a project switch; not applied.");
       return;
     }
-    const check = validateDraft(data.html);
+    const restored = restoreLocalImages(data.html, outbound.held);
+    const check = validateDraft(restored);
     if (!check.ok)
       throw new Error(
         "The refinement was invalid (" +
           check.reason +
           "). Your draft and instruction are unchanged.",
       );
-    candidate = { html: data.html, baseRevision: draftRevision, instruction };
+    candidate = { html: restored, baseRevision: draftRevision, instruction };
     $("candidateDetail").textContent =
       "Based on draft revision " + draftRevision + ". The draft is unchanged until you apply it.";
     $("candidatePanel").hidden = false;

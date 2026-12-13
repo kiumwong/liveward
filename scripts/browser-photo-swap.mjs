@@ -16,6 +16,7 @@ for (const name of await readdir(publicDir))
 const cafe = resolveCuratedPhotos(
   '<!doctype html><html><head><title>Ember</title></head><body><h1>Ember bakery cafe</h1><img data-slot="hero" class="hero"><img data-slot="product-1"></body></html>',
 ).html;
+const refineBodies = [];
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -30,8 +31,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/generate") {
-      req.resume();
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
       res.setHeader("content-type", "application/json");
+      if (body.html) {
+        // A refinement: echo the draft it was given with one visible change.
+        refineBodies.push(raw);
+        const html = body.html.replace("</body>", '<p id="refined">Refined</p></body>');
+        res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
+        return;
+      }
       res.end(JSON.stringify({ html: cafe, model: "mock", quality: { total: 0 } }));
       return;
     }
@@ -279,6 +289,44 @@ try {
     assert.doesNotMatch(uploaded.code, /Illustrative stock photo: cake/);
     assert.equal(uploaded.panel, false, "panel stays for Undo");
     assert.equal(uploaded.credits, "");
+    // A whole-site refinement never sends the photo (LW121 ChatGPT): the
+    // model gets a placeholder, and the photo and its alt text come back in
+    // the preview, survive Cancel, and are in the applied draft.
+    const refineOnce = async () => {
+      const before = refineBodies.length;
+      await evaluate(
+        '(()=>{const r=document.querySelector("#refineInput");r.value="Make it warmer.";r.dispatchEvent(new Event("input"));document.querySelector("#refine").click();})()',
+      );
+      await waitFor(() => refineBodies.length > before, "No refine request was sent");
+      await waitFor(
+        () => evaluate('document.querySelector("#candidatePanel").hidden === false'),
+        "Refinement candidate did not appear",
+      );
+      return refineBodies.at(-1);
+    };
+    let outbound = await refineOnce();
+    assert.doesNotMatch(outbound, /base64,/, "no image bytes leave the browser");
+    assert.match(outbound, /liveward-local-1/);
+    assert.match(outbound, /Our front counter/, "alt text is kept for the model");
+    const preview = await evaluate('document.querySelector("#preview").srcdoc');
+    assert.match(preview, /alt="Our front counter"[^>]* src="data:image\/webp;base64,/);
+    assert.match(preview, /Refined/);
+    assert.doesNotMatch(preview, /liveward-local/);
+    await evaluate('document.querySelector("#candidateDiscard").click()');
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      uploaded.code,
+      "Cancel keeps the original draft",
+    );
+    outbound = await refineOnce();
+    assert.doesNotMatch(outbound, /base64,/);
+    await evaluate('document.querySelector("#candidateApply").click()');
+    const applied = await evaluate('document.querySelector("#code").value');
+    assert.match(applied, /alt="Our front counter"[^>]* src="data:image\/webp;base64,/);
+    assert.match(applied, /id="refined"/);
+    assert.doesNotMatch(applied, /liveward-local/);
+    await evaluate('document.querySelector("#undoButton").click()');
+    assert.equal(await evaluate('document.querySelector("#code").value'), uploaded.code);
     // Undo the upload: the curated photo and its credit return.
     await evaluate('document.querySelector("#photoUndo").click()');
     await waitFor(
@@ -290,7 +338,7 @@ try {
       /Illustrative stock photo: cake/,
     );
     console.log(
-      "PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo) in the Studio at " +
+      "PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo; refinement sends a placeholder, never the photo, and restores it on preview and apply) in the Studio at " +
         width,
     );
   }

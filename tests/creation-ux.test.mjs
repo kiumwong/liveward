@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 
@@ -115,6 +116,8 @@ function studio(origin = "https://example.liveward.test") {
     repairSummary: () => "Checked",
     analyzeProjection: async () => null,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
+    holdLocalImages,
+    restoreLocalImages,
     listCuratedPhotos,
     swapCuratedPhoto,
     replaceWithUpload,
