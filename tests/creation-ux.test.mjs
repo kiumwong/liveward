@@ -511,15 +511,19 @@ test("creation saves the brief and labels the four states", async () => {
   assert.equal(s.get("unsavedBrief").hidden, false);
 });
 
-test("signed-out users cannot generate and get a truthful reason", async () => {
+test("without the token, Create opens Pilot access and generates nothing", async () => {
   const s = studio();
   s.get("token").value = "";
   s.get("token").listeners.input();
+  s.get("profilePanel").hidden = true;
   s.typeBrief("A café website for Crumb & Craft with a menu and hours.");
-  assert.equal(s.get("generate").disabled, true);
-  assert.match(s.get("creationHint").textContent, /Enter the founder pilot token/);
+  assert.equal(s.get("generate").disabled, false, "clickable so the gate is discoverable");
+  assert.match(s.get("creationHint").textContent, /Enter the founder pilot token \(person icon/);
   await s.get("generate").onclick();
   assert.match(s.get("status").textContent, /Enter the founder pilot token to generate/);
+  assert.equal(s.get("profilePanel").hidden, false, "Pilot access panel opened");
+  assert.equal(s.get("token").focused, true);
+  assert.deepEqual(s.requests, [], "no POST was sent without a token");
   assert.equal(s.get("draftState").textContent, "Sample preview — no draft yet");
 });
 
