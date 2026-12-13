@@ -221,7 +221,17 @@ export function extractDocument(raw) {
     );
   return html;
 }
-export async function generateText(provider, model, messages, onOutput = () => {}) {
+// parse turns the model's raw text into { html, report }. The default is the
+// freeform-HTML pipeline; site templates pass their own (render from JSON,
+// then the same repairDocument pass).
+const parseHtml = (raw) => repairDocument(extractDocument(raw));
+export async function generateText(
+  provider,
+  model,
+  messages,
+  onOutput = () => {},
+  parse = parseHtml,
+) {
   const start = Date.now();
   let result;
   try {
@@ -273,7 +283,7 @@ export async function generateText(provider, model, messages, onOutput = () => {
     // truncation error look like it happened during validation (the
     // founder's 2026-12-05 log showed exactly that).
     onOutput();
-    const repaired = repairDocument(extractDocument(raw));
+    const repaired = parse(raw);
     if (repaired.html.length > 160000)
       throw new GenerationError(
         "document_limit",

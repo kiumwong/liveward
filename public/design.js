@@ -126,7 +126,9 @@ export function repairDocument(input) {
         return "";
       })
       .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi, (whole, a, b, c) => {
-        if (embedded((a ?? b ?? c ?? "").trim())) return whole;
+        const v = (a ?? b ?? c ?? "").trim();
+        // Embedded WOFF2 fonts are allowed by CONTENT_CSP (font-src data:).
+        if (embedded(v) || /^data:font\/woff2;base64,[a-z0-9+/=]+$/i.test(v)) return whole;
         report.styles++;
         return "none";
       });
