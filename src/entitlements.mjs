@@ -1,8 +1,10 @@
 // Plans and entitlements (#117 item 14, default off). Founder decisions
 // (Dec 10 and Dec 12): Free, Creator ($9.99/month) and Pro ($19.99/month);
 // AI section refinement and AI-generated images are paid features, for
-// Creator and Pro. Dave approved the plan table on Dec 12 (13:58 UTC): Pro
-// gets both more published sites and more AI than Creator. `limits` records
+// Creator and Pro. Dave approved the plan table on Dec 12 and revised it on
+// Dec 13 (09:42 UTC): plans are built around one site, since most businesses
+// publish one. Creator gets 1 live site with a custom domain; Pro gets up to
+// 5 sites and more AI. `limits` records
 // those allowances as data; enforcing each one is separate, later work, and
 // paid allowances are maximums when there is capacity, not guarantees.
 //
@@ -10,7 +12,7 @@
 // ENTITLEMENTS absent, nothing reads it: paid features stay limited to the
 // founder pilot, exactly as today. Every failure reads as the Free plan.
 
-export const FEATURES = Object.freeze(["ai_refine", "ai_images"]);
+export const FEATURES = Object.freeze(["ai_refine", "ai_images", "custom_domain", "remove_badge"]);
 
 export const PLANS = Object.freeze({
   free: Object.freeze({
@@ -33,28 +35,28 @@ export const PLANS = Object.freeze({
     id: "creator",
     name: "Creator",
     priceCents: 999,
-    features: Object.freeze(["ai_refine", "ai_images"]),
+    features: Object.freeze(["ai_refine", "ai_images", "custom_domain", "remove_badge"]),
     limits: Object.freeze({
-      generationsPerMonth: 150,
-      generationsPerDay: 25,
-      rewritesPerMonth: 500,
-      publishedSites: 3,
+      generationsPerMonth: 60,
+      generationsPerDay: 10,
+      rewritesPerMonth: 300,
+      publishedSites: 1,
       removeBadge: true,
       htmlExport: true,
       modelChoice: false,
-      customDomain: false,
+      customDomain: true,
     }),
   }),
   pro: Object.freeze({
     id: "pro",
     name: "Pro",
     priceCents: 1999,
-    features: Object.freeze(["ai_refine", "ai_images"]),
+    features: Object.freeze(["ai_refine", "ai_images", "custom_domain", "remove_badge"]),
     limits: Object.freeze({
-      generationsPerMonth: 500,
-      generationsPerDay: 60,
-      rewritesPerMonth: 1500,
-      publishedSites: 10,
+      generationsPerMonth: 300,
+      generationsPerDay: 30,
+      rewritesPerMonth: 1000,
+      publishedSites: 5,
       removeBadge: true,
       htmlExport: true,
       modelChoice: true,
