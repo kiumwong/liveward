@@ -26,6 +26,7 @@ test("plan cards describe the approved plan table and label unbuilt features", (
     "Up to 5 site generations a day",
     "1 published site (when publishing opens)",
     "HTML export",
+    'Shows a small "Made with Liveward" line at the end of your site',
   ]);
   assert.deepEqual(creator, [
     "Up to 60 site generations a month, up to 10 a day",
