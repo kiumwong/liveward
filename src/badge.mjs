@@ -9,10 +9,33 @@
 import { PLANS } from "./entitlements.mjs";
 
 export const BADGE_ATTR = "data-liveward-badge";
-export const BADGE_HTML =
-  `<p ${BADGE_ATTR} style="all:revert;display:block;margin:0;padding:12px 16px;` +
-  "font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center;" +
-  'color:#1f2421;background:#f4f4f0;border-top:1px solid #d9dbd3">Made with Liveward</p>';
+// Every declaration is inline and !important: an inline !important
+// declaration outranks any author stylesheet, !important and cascade
+// layers included, so a Free site's own CSS can't hide or shrink it.
+// Residual risk (documented in docs/V0.6-plans.md): CSS can still act on
+// ancestors (html/body clipping or transforms) or cover the badge with an
+// overlay. That hides the site's own content too, and is a policy matter
+// for review, not something markup can prevent.
+const BADGE_STYLE = [
+  "all:revert",
+  "display:block",
+  "position:static",
+  "visibility:visible",
+  "opacity:1",
+  "margin:0",
+  "padding:12px 16px",
+  "font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif",
+  "text-align:center",
+  "color:#1f2421",
+  "background:#f4f4f0",
+  "border-top:1px solid #d9dbd3",
+  "transform:none",
+  "clip-path:none",
+  "filter:none",
+]
+  .map((d) => d + " !important")
+  .join(";");
+export const BADGE_HTML = `<p ${BADGE_ATTR} style="${BADGE_STYLE}">Made with Liveward</p>`;
 
 // Fails toward showing the badge: only a plan that explicitly allows
 // removing it goes without.
@@ -99,10 +122,10 @@ function scan(html) {
   return { tags, open };
 }
 
-// Returns the document with exactly one badge, appended to the real body.
-export function withBadge(html) {
+// Returns the document with every badge removed.
+export function stripBadge(html) {
   if (typeof html !== "string") return html;
-  let { tags } = scan(html);
+  const { tags } = scan(html);
   // Remove existing badges. A badge is text only, so removal stops at the
   // very next tag: an exact-attribute <p> and its text, plus a </p> only if
   // that is the next tag. Any other tag (a new <p>, a <div>, a parent's end
@@ -118,8 +141,15 @@ export function withBadge(html) {
   }
   let clean = html;
   for (const [from, to] of cuts.reverse()) clean = clean.slice(0, from) + clean.slice(to);
+  return clean;
+}
+
+// Returns the document with exactly one badge, appended to the real body.
+export function withBadge(html) {
+  if (typeof html !== "string") return html;
+  const clean = stripBadge(html);
   const scanned = scan(clean);
-  tags = scanned.tags;
+  const tags = scanned.tags;
   const last = (name) => tags.findLast((t) => t.closing && t.name === name);
   const at = last("body") ?? last("html");
   if (at) return clean.slice(0, at.start) + BADGE_HTML + clean.slice(at.start);
@@ -127,5 +157,10 @@ export function withBadge(html) {
   return clean + (scanned.open ?? "") + BADGE_HTML;
 }
 
-// The document to publish for a plan.
-export const publishable = (html, plan) => (badgeRequired(plan) ? withBadge(html) : html);
+// The document to publish for a plan. It's decided on every publish from
+// the plan at that moment: a paid plan strips any badge (an upgrade
+// followed by a republish removes it), and Free adds exactly one (a
+// downgrade followed by a republish brings it back). Releases already live
+// keep the badge state they were published with until republished.
+export const publishable = (html, plan) =>
+  badgeRequired(plan) ? withBadge(html) : stripBadge(html);

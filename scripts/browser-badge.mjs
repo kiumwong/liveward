@@ -38,12 +38,35 @@ const CASES = {
   "no-body-tags": "<main>Hi</main>" + CUSTOMER,
   "unterminated-comment": head + "<body><main>Hi</main>" + CUSTOMER + "<!-- unfinished",
 };
+// A Free site's own CSS trying to hide or shrink the badge (LW131 Muse
+// P1-2). The badge's inline !important declarations must win over each.
+const hostile = (css) =>
+  "<!doctype html><html><head><title>Badge</title><style>" +
+  css +
+  "</style></head><body><main>Hi</main>" +
+  CUSTOMER +
+  "</body></html>";
+const HOSTILE = {
+  "css-display-none": "[data-liveward-badge]{display:none!important}",
+  "css-every-p":
+    "p{visibility:hidden!important;opacity:0!important;font-size:0!important;color:transparent!important;height:0!important;overflow:hidden!important;padding:0!important}",
+  "css-last-child":
+    "body>p:last-child{position:absolute!important;left:-9999px!important;transform:scale(0)!important}",
+  "css-layer": "@layer x{[data-liveward-badge]{display:none!important}}",
+  "css-clip": "[data-liveward-badge]{clip-path:inset(50%)!important;filter:opacity(0)!important}",
+};
+for (const [name, css] of Object.entries(HOSTILE)) CASES[name] = hostile(css);
+// The pre-fix badge (inline styles without !important) under hostile CSS.
+const OLD_BADGE = BADGE_HTML.replaceAll(" !important", "");
 // The pre-fix insertion: last raw "</body>" in the string.
 const naive = (html) => {
   const close = html.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i);
   return close === -1 ? html + BADGE_HTML : html.slice(0, close) + BADGE_HTML + html.slice(close);
 };
-const pages = { "/control": naive(CASES["trailing-comment"]) };
+const pages = {
+  "/control": naive(CASES["trailing-comment"]),
+  "/control-css": CASES["css-display-none"].replace("</body>", OLD_BADGE + "</body>"),
+};
 for (const [name, html] of Object.entries(CASES)) pages["/" + name] = withBadge(withBadge(html));
 
 const profile = mkdtempSync(join(tmpdir(), "liveward-badge-"));
@@ -125,7 +148,20 @@ try {
         const badges = [...document.querySelectorAll("[data-liveward-badge]")];
         const visible = badges.filter((b) => {
           const r = b.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && getComputedStyle(b).display !== "none";
+          const cs = getComputedStyle(b);
+          return (
+            r.width > 0 &&
+            r.height >= 20 &&
+            r.left >= 0 &&
+            cs.display !== "none" &&
+            cs.visibility === "visible" &&
+            cs.opacity === "1" &&
+            parseFloat(cs.fontSize) >= 12 &&
+            cs.color !== "rgba(0, 0, 0, 0)" &&
+            cs.clipPath === "none" &&
+            cs.filter === "none" &&
+            cs.transform === "none"
+          );
         });
         return {
           badges: badges.length,
@@ -143,6 +179,12 @@ try {
 
   const control = await inspect("/control");
   assert.equal(control.visible, 0, "negative control: the old insertion hides the badge");
+  const controlCss = await inspect("/control-css");
+  assert.equal(
+    controlCss.visible,
+    0,
+    "negative control: site CSS hides a badge without !important",
+  );
   for (const name of Object.keys(CASES)) {
     const r = await inspect("/" + name);
     assert.deepEqual(
@@ -160,7 +202,7 @@ try {
     );
   }
   console.log(
-    `PASS: badge placement in Chromium — ${Object.keys(CASES).length} hostile documents transformed twice under the site CSP; one visible badge in the body, customer text kept, no link; negative control hid the badge`,
+    `PASS: badge placement in Chromium — ${Object.keys(CASES).length} hostile documents (including ${Object.keys(HOSTILE).length} hostile stylesheets) transformed twice under the site CSP; one visible badge in the body, customer text kept, no link; negative controls hid the badge`,
   );
 } finally {
   ws?.close();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BADGE_HTML, badgeRequired, publishable, withBadge } from "../src/badge.mjs";
+import { BADGE_HTML, badgeRequired, publishable, stripBadge, withBadge } from "../src/badge.mjs";
 import { CONTENT_CSP } from "../public/content-csp.js";
 
 const DOC = "<!doctype html><html><head><title>t</title></head><body><main>Hi</main></body></html>";
@@ -67,4 +67,24 @@ test("removing a badge never reaches past its own text", () => {
   const nested = '<div><p data-liveward-badge>x</div><p class="keep">Kept</p>';
   assert.equal(withBadge(nested), '<div></div><p class="keep">Kept</p>' + BADGE_HTML);
   assert.equal(withBadge("<p data-liveward-badge>tail"), BADGE_HTML);
+});
+
+test("each publish follows the plan at that moment: upgrade strips, downgrade restores", () => {
+  const free = publishable(DOC, "free");
+  assert.equal((free.match(/data-liveward-badge/g) ?? []).length, 1);
+  // Free, then upgrade, then republish the same (badged) document: no badge.
+  for (const paid of ["creator", "pro"]) assert.equal(publishable(free, paid), DOC);
+  // Downgrade, then republish: exactly one badge again.
+  assert.equal(publishable(publishable(free, "pro"), "free"), free);
+  assert.equal(stripBadge(stripBadge(free)), DOC);
+  const customer = DOC.replace("<main>", '<p data-liveward-badge-note="k">note</p><main>');
+  assert.equal(publishable(customer, "pro"), customer, "similar attributes are kept");
+});
+
+test("every badge declaration is !important", () => {
+  const style = BADGE_HTML.match(/style="([^"]+)"/)[1].split(";");
+  assert.ok(style.length >= 10);
+  for (const d of style) assert.match(d, / !important$/, d);
+  for (const p of ["display:block", "visibility:visible", "opacity:1", "position:static"])
+    assert.ok(style.includes(p + " !important"), p);
 });
