@@ -89,19 +89,34 @@ export function planFromRow(row, now) {
 export const hasFeature = (plan, feature) =>
   FEATURES.includes(feature) && (PLANS[plan]?.features ?? []).includes(feature);
 
+// Which stored grants count, decided only by server configuration, never by
+// the request. A founder grant always counts. A Stripe grant counts only in
+// the matching Stripe mode: `stripe_test` rows only with STRIPE_MODE=test,
+// `stripe_live` rows only with STRIPE_MODE=live. So a test subscription kept
+// in the table grants nothing once test mode ends, and live and test grants
+// never mix. Anything else (absent, mistyped) admits founder grants only.
+export function grantSources(env) {
+  if (env?.STRIPE_MODE === "test") return ["founder", "stripe_test"];
+  if (env?.STRIPE_MODE === "live") return ["founder", "stripe_live"];
+  return ["founder"];
+}
+
 // Reads one account's plan. Returns { plan, known }: known is false when the
-// store couldn't be read, and the plan is then Free (fail closed).
-export async function readPlan(db, accountId, now) {
+// store couldn't be read, and the plan is then Free (fail closed). A row
+// whose source the server's mode doesn't admit reads as Free.
+export async function readPlan(db, accountId, now, env) {
   if (typeof accountId !== "string" || !accountId) return { plan: "free", known: true };
   try {
     const r = await db
       .prepare(
-        "SELECT plan, status, current_period_end FROM account_entitlements WHERE account_id = ?1",
+        "SELECT plan, status, source, current_period_end FROM account_entitlements WHERE account_id = ?1",
       )
       .bind(accountId)
       .all();
     if (r?.success !== true || !Array.isArray(r.results)) return { plan: "free", known: false };
-    return { plan: planFromRow(r.results[0], now), known: true };
+    const row = r.results[0];
+    if (!row || !grantSources(env).includes(row.source)) return { plan: "free", known: true };
+    return { plan: planFromRow(row, now), known: true };
   } catch {
     return { plan: "free", known: false };
   }
@@ -117,7 +132,7 @@ export async function featureAccess({ env, db, accountId, pilot, now, feature })
       ? { allowed: true, reason: "founder_pilot", plan: "pro" }
       : { allowed: false, reason: "entitlements_off", plan: "free" };
   if (!accountId) return { allowed: false, reason: "sign_in_required", plan: "free" };
-  const { plan, known } = await readPlan(db, accountId, now);
+  const { plan, known } = await readPlan(db, accountId, now, env);
   if (!known) return { allowed: false, reason: "plan_unavailable", plan };
   return hasFeature(plan, feature)
     ? { allowed: true, reason: "plan", plan }

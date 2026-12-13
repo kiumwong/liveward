@@ -302,7 +302,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     // signed in. Read-only; an unreadable plan store reports known:false.
     if (req.method !== "GET") return reply(405, { error: "method" });
     const accountId = await accountFromRequest(req, env.DB, now);
-    const current = accountId ? await readPlan(env.DB, accountId, now) : null;
+    const current = accountId ? await readPlan(env.DB, accountId, now, env) : null;
     return reply(200, {
       mode: "test",
       signedIn: Boolean(accountId),
