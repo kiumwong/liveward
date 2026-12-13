@@ -1,0 +1,49 @@
+-- PROPOSAL ONLY: additive, requires canonical auth migration 0007.
+-- Allocate migration number after checking latest main. Do not apply remotely.
+CREATE TABLE public_oauth_challenges (
+    intent TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
+    issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    CHECK (expires_at > issued_at AND expires_at-issued_at <= 300000)
+  ) STRICT;
+
+CREATE TABLE public_oauth_flows (
+    state_digest TEXT PRIMARY KEY, challenge_intent TEXT NOT NULL UNIQUE,
+    token_digest TEXT NOT NULL UNIQUE, browser_digest TEXT NOT NULL,
+    verifier TEXT NOT NULL, nonce TEXT NOT NULL,
+    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2,3)),
+    CHECK (expires_at > created_at AND expires_at-created_at <= 600000)
+  ) STRICT;
+
+CREATE INDEX public_oauth_created ON public_oauth_flows(created_at);
+
+CREATE INDEX public_oauth_browser_created ON public_oauth_flows(browser_digest,created_at);
+
+CREATE TABLE public_oauth_session_links (
+    state_digest TEXT PRIMARY KEY REFERENCES public_oauth_flows(state_digest),
+    digest TEXT NOT NULL UNIQUE REFERENCES auth_account_sessions(digest)
+  ) STRICT;
+
+CREATE TABLE public_oauth_login_write (
+    state_digest TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
+    digest TEXT NOT NULL, subject TEXT NOT NULL, candidate TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+CREATE TRIGGER public_oauth_login_commit AFTER INSERT ON public_oauth_login_write BEGIN
+    INSERT INTO auth_accounts(id,issuer,subject,active)
+      VALUES (NEW.candidate,'https://accounts.google.com',NEW.subject,1)
+      ON CONFLICT(issuer,subject) DO NOTHING;
+    INSERT INTO auth_account_sessions(digest,account_id,expires_at,revoked)
+      SELECT NEW.digest,id,NEW.expires_at,0 FROM auth_accounts
+      WHERE issuer='https://accounts.google.com' AND subject=NEW.subject AND active=1;
+    INSERT INTO public_oauth_session_links(state_digest,digest) VALUES (NEW.state_digest,NEW.digest);
+    UPDATE public_oauth_flows SET phase=2,verifier='',nonce='' WHERE state_digest=NEW.state_digest;
+    DELETE FROM public_oauth_login_write WHERE state_digest=NEW.state_digest;
+  END;
+
+CREATE INDEX public_oauth_challenge_issued ON public_oauth_challenges(issued_at);
+
+CREATE INDEX public_oauth_challenge_browser_issued ON public_oauth_challenges(browser_digest,issued_at);
+
+CREATE INDEX public_oauth_flow_expiry ON public_oauth_flows(expires_at);
