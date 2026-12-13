@@ -272,6 +272,12 @@ test("only a confirmed signed-out caller spends the guest allowance (LW143 ChatG
   r = await post(token, broken);
   assert.equal(r.status, 503);
   assert.equal((await r.json()).code, "session_unavailable");
+  // A malformed or duplicated session cookie is ambiguous: also refused.
+  for (const cookie of ["not-a-token", token + "; __Host-liveward_session=" + revokedToken]) {
+    r = await post(cookie);
+    assert.equal(r.status, 503, cookie);
+    assert.equal((await r.json()).code, "session_unavailable");
+  }
   assert.equal(await guestRows(), 0, "no guest rows for signed-in or unknown callers");
   assert.equal(
     await db.prepare("SELECT count FROM generation_quota WHERE day NOT LIKE '!%'").first("count"),

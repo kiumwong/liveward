@@ -31,7 +31,7 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { allowSessionMutation } from "./auth/request-security.mjs";
-import { getSession } from "./auth/session.mjs";
+import { getSession, readSessionCookie } from "./auth/session.mjs";
 import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -361,11 +361,20 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     // generation exists it gets a typed refusal, and an unreadable session
     // fails closed. Both happen before any reservation or inference.
     if (guest) {
-      const session = await getSession({
-        store: createD1GoogleAccountStore(env.DB),
-        cookieHeader: req.headers.get("Cookie"),
-        now: Date.now(),
-      });
+      const cookieHeader = req.headers.get("Cookie");
+      // A session cookie that is present but malformed, or sent twice, is
+      // ambiguous, not signed out: fail closed like an unreadable session.
+      const presented = (cookieHeader ?? "")
+        .split(";")
+        .filter((part) => part.trim().startsWith("__Host-liveward_session=")).length;
+      const ambiguous = presented > 1 || (presented === 1 && !readSessionCookie(cookieHeader));
+      const session = ambiguous
+        ? { status: "unavailable" }
+        : await getSession({
+            store: createD1GoogleAccountStore(env.DB),
+            cookieHeader,
+            now: Date.now(),
+          });
       if (session.status === "authenticated")
         return json(
           {
