@@ -49,7 +49,7 @@ test("plans and prices match the founder decision; paid plans unlock the paid fe
       ["pro", 1999],
     ],
   );
-  assert.deepEqual(FEATURES, ["ai_refine", "ai_images"]);
+  assert.deepEqual(FEATURES, ["ai_refine", "ai_images", "custom_domain", "remove_badge"]);
   for (const feature of FEATURES) {
     assert.equal(hasFeature("free", feature), false);
     assert.equal(hasFeature("creator", feature), true);
@@ -60,26 +60,29 @@ test("plans and prices match the founder decision; paid plans unlock the paid fe
   assert.ok(Object.isFrozen(PLANS.pro.features));
 });
 
-test("Pro gets more sites and more AI than Creator (Dec 12 plan table)", () => {
+test("plans are built around one site; Pro gets more sites and more AI (Dec 13 plan table)", () => {
   const pick = (id) => publicPlans().find((p) => p.id === id).limits;
   const [free, creator, pro] = ["free", "creator", "pro"].map(pick);
-  assert.deepEqual([free.publishedSites, creator.publishedSites, pro.publishedSites], [1, 3, 10]);
-  assert.deepEqual([creator.generationsPerMonth, pro.generationsPerMonth], [150, 500]);
+  assert.deepEqual([free.publishedSites, creator.publishedSites, pro.publishedSites], [1, 1, 5]);
+  assert.deepEqual([creator.generationsPerMonth, pro.generationsPerMonth], [60, 300]);
   assert.deepEqual(
     [free.generationsPerDay, creator.generationsPerDay, pro.generationsPerDay],
-    [5, 25, 60],
+    [5, 10, 30],
   );
   assert.deepEqual(
     [free.rewritesPerMonth, creator.rewritesPerMonth, pro.rewritesPerMonth],
-    [0, 500, 1500],
+    [0, 300, 1000],
   );
   assert.deepEqual([free.removeBadge, creator.removeBadge, pro.removeBadge], [false, true, true]);
   assert.equal(creator.modelChoice, false);
   assert.equal(pro.modelChoice, true);
-  assert.equal(pro.customDomain, true);
+  assert.deepEqual(
+    [free.customDomain, creator.customDomain, pro.customDomain],
+    [false, true, true],
+  );
   assert.ok(Object.isFrozen(PLANS.pro.limits));
   pick("pro").publishedSites = 99;
-  assert.equal(PLANS.pro.limits.publishedSites, 10, "publicPlans returns copies");
+  assert.equal(PLANS.pro.limits.publishedSites, 5, "publicPlans returns copies");
 });
 
 test("a stored row grants its plan only while it is current", () => {
