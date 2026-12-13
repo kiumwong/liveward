@@ -295,3 +295,82 @@ test("workspace HTTP over account-scoped D1 with section revisions (#109 + #114 
   assert.notEqual(mounted.status, 200, "no production route serves projects");
   assert.doesNotMatch(await mounted.text(), /"projects"/);
 });
+
+// Dot, LW138-RECOVERY-01: a real lost acknowledgement after commit, across
+// a session rotation, never regresses the authoritative GET.
+test("lost brief acknowledgement survives real local session rotation and cannot regress GET", async (t) => {
+  const db = await localD1(t);
+  const store = createD1WorkspaceStore(db);
+  const revisions = createRevisionStore(db);
+  let lose = true;
+  const run = createWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    clock: () => now,
+    store: {
+      ...store,
+      async saveBrief(input) {
+        const result = await store.saveBrief(input);
+        if (result.status === "ok" && lose) {
+          lose = false;
+          throw Error("synthetic lost acknowledgement after commit");
+        }
+        return result;
+      },
+    },
+  });
+  const earlier = client(run, TOKENS.a);
+  const created = await earlier("/api/projects", "POST", {
+    operationId: uid(),
+    title: "Ember cafe",
+    brief: "Original brief",
+  });
+  assert.equal(created.status, 201);
+  const projectId = (await created.json()).project.id;
+  const route = "/api/projects/" + projectId;
+  const firstSave = {
+    operationId: uid(),
+    expectedInputVersion: 1,
+    brief: "Spring menu 🍵",
+  };
+  assert.equal((await earlier(route, "PATCH", firstSave)).status, 503);
+  assert.equal((await (await earlier(route)).json()).project.brief, firstSave.brief);
+
+  const newToken = "C".repeat(42) + "A";
+  const newDigest = await digestToken(newToken);
+  await db.batch([
+    db
+      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+      .bind(newDigest, "account-A", now + 60000),
+    db
+      .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+      .bind(await digestToken(TOKENS.a)),
+  ]);
+  const later = client(run, newToken);
+  assert.equal((await earlier(route)).status, 401);
+  assert.equal((await (await later(route)).json()).project.brief, firstSave.brief);
+  const latest = {
+    operationId: uid(),
+    expectedInputVersion: 2,
+    brief: "Summer menu 🍵",
+  };
+  assert.equal((await later(route, "PATCH", latest)).status, 200);
+  const oldReceipt = await later(route, "PATCH", firstSave);
+  assert.equal(oldReceipt.status, 200);
+  assert.equal((await oldReceipt.json()).project.inputVersion, 2);
+  const applied = await revisions.apply({
+    sessionDigest: newDigest,
+    now,
+    projectId,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: revision("Summer website"),
+  });
+  assert.equal(applied.status, "ok");
+  const current = (await (await later(route)).json()).project;
+  assert.equal(current.inputVersion, 3);
+  assert.equal(current.brief, latest.brief);
+  assert.equal(current.revisionId, applied.revisionId);
+  assert.equal(current.revision.sections[0].fields.title, "Summer website");
+});
