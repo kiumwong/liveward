@@ -402,6 +402,10 @@ test("checkout refuses a second subscription and reuses the customer after it en
     grant(sqlite, "stripe_test", status, NOW + 86400000, "cus_abc123");
     assert.equal((await checkoutWith(db, fetchImpl)).status, 409, status);
   }
+  // past_due after its period end but inside the grace still holds the
+  // plan, so it is still current; after the grace it has ended.
+  grant(sqlite, "stripe_test", "past_due", NOW - 86400000, "cus_abc123");
+  assert.equal((await checkoutWith(db, fetchImpl)).status, 409, "past_due in grace");
   // A founder or live grant is never stacked with a test subscription.
   for (const source of ["founder", "stripe_live"]) {
     grant(sqlite, source);
