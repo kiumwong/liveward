@@ -26,11 +26,11 @@ test("plan cards describe the approved plan table and label unbuilt features", (
     "Up to 5 site generations a day",
     "1 published site (when publishing opens)",
     "HTML export",
-    'Shows a small "Made with Liveward" line at the end of your site',
+    'Shows a small "Made with Liveward" line at the end of your site (when publishing opens)',
   ]);
   assert.deepEqual(creator, [
     "Up to 60 site generations a month, up to 10 a day",
-    "300 AI section rewrites a month",
+    "300 AI section rewrites a month (coming soon)",
     "AI images (coming soon)",
     "1 published site (when publishing opens)",
     "HTML export",
@@ -38,9 +38,9 @@ test("plan cards describe the approved plan table and label unbuilt features", (
     "Custom domain (coming soon)",
   ]);
   assert.ok(pro.includes("Up to 300 site generations a month, up to 30 a day"));
-  assert.ok(pro.includes("1,000 AI section rewrites a month"));
+  assert.ok(pro.includes("1,000 AI section rewrites a month (coming soon)"));
   assert.ok(pro.includes("5 published sites (when publishing opens)"));
-  assert.ok(pro.includes("Choose any AI model for full generations"));
+  assert.ok(pro.includes("Choose any AI model for full generations (coming soon)"));
   for (const line of [...free, ...creator, ...pro]) assert.doesNotMatch(line, /undefined|NaN/);
 });
 
@@ -95,6 +95,18 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
     false,
     "fail closed: no checkout offered and no plan badged as yours",
   );
+  // A missing known flag or a plan this screen doesn't recognise is unknown,
+  // never shown as Free (LW127 Muse P2).
+  for (const over of [{ known: undefined }, { plan: "enterprise" }, { plan: null }]) {
+    const v = upgradeView(data(over));
+    assert.ok(v.note, JSON.stringify(over));
+    assert.equal(
+      v.cards.some((c) => c.action || c.current),
+      false,
+      "fail closed for " + JSON.stringify(over),
+    );
+  }
+  assert.equal(upgradeView(data({ signedIn: false, plan: null })).note, "");
   assert.equal(upgradeView({}), null);
   assert.deepEqual(
     upgradeView(data()).cards.map((c) => c.price),

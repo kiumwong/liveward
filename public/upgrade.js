@@ -60,15 +60,15 @@ export function planLines(plan) {
   return [
     generations,
     whole(l.rewritesPerMonth) && l.rewritesPerMonth > 0
-      ? `${count(l.rewritesPerMonth, "AI section rewrites")} a month`
+      ? `${count(l.rewritesPerMonth, "AI section rewrites")} a month (coming soon)`
       : null,
     plan.features.includes("ai_images") ? "AI images (coming soon)" : null,
     `${sites} (when publishing opens)`,
     l.htmlExport ? "HTML export" : null,
     l.removeBadge
       ? "Remove the Liveward badge (coming soon)"
-      : 'Shows a small "Made with Liveward" line at the end of your site',
-    l.modelChoice ? "Choose any AI model for full generations" : null,
+      : 'Shows a small "Made with Liveward" line at the end of your site (when publishing opens)',
+    l.modelChoice ? "Choose any AI model for full generations (coming soon)" : null,
     l.customDomain ? "Custom domain (coming soon)" : null,
   ].filter(Boolean);
 }
@@ -78,8 +78,10 @@ export function planLines(plan) {
 export function upgradeView(data) {
   if (!data || !Object.hasOwn(MODES, data.mode)) return null;
   if (!Array.isArray(data.plans) || !data.plans.length || !data.plans.every(validPlan)) return null;
-  const known = data.known !== false;
-  const current = data.signedIn && known ? (PLAN_IDS.has(data.plan) ? data.plan : "free") : null;
+  // Fail closed: a missing flag, or a plan this screen doesn't recognise, is
+  // treated as unknown rather than shown as Free.
+  const known = data.known === true && (!data.signedIn || PLAN_IDS.has(data.plan));
+  const current = data.signedIn && known ? data.plan : null;
   // A paid plan is changed or canceled in billing, never by a second checkout.
   const subscribed = PAID.has(current);
   return {
