@@ -66,6 +66,20 @@
         Temporary workspace — this session only. Account saving isn't available yet, and drafts are
         not saved across devices.
       </p>
+      <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
+        <h3 id="publicAccountHeading">Your account</h3>
+        <p id="publicAccountState" role="status"></p>
+        <a
+          id="publicAccountSignIn"
+          href="/sign-in.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          hidden
+          >Continue with Google (opens a new tab)</a
+        >
+        <button id="publicAccountRefresh" type="button">Refresh account status</button>
+        <button id="publicAccountLogout" type="button" hidden>Sign out</button>
+      </section>
       <button id="profileClose" type="button">Close</button>
     </section>
     <main>

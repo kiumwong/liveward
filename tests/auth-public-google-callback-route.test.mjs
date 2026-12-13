@@ -74,7 +74,7 @@ test("public callback emits secure cookie only after verified identity and commi
   const f = fixture();
   const r = await f.route(f.req());
   assert.equal(r.status, 303);
-  assert.equal(r.headers.get("location"), "/");
+  assert.equal(r.headers.get("location"), "/sign-in.html#complete");
   assert.match(r.headers.get("set-cookie"), /HttpOnly/);
   assert.deepEqual(
     f.events.map((v) => v[0]),
@@ -89,7 +89,7 @@ test("replay never emits a session cookie", async () => {
   const f = fixture();
   await f.route(f.req());
   const r = await f.route(f.req());
-  assert.equal(r.headers.get("location"), "/#signin-failed");
+  assert.equal(r.headers.get("location"), "/sign-in.html#signin-failed");
   assert.equal(r.headers.get("set-cookie"), null);
 });
 test("controlled mode never calls provider or store", async () => {
@@ -105,7 +105,7 @@ test("controlled cookie, existing account, duplicate flow and duplicate paramete
     f.req(undefined, `__Host-liveward_public_oauth=${flow}; __Host-liveward_public_oauth=${flow}`),
     f.req(`?code=one&code=two&state=${state}`),
   ])
-    assert.equal((await f.route(req)).headers.get("location"), "/#signin-failed");
+    assert.equal((await f.route(req)).headers.get("location"), "/sign-in.html#signin-failed");
   assert.equal(f.events.length, 0);
 });
 test("foreign origin and method are refused", async () => {
@@ -120,7 +120,7 @@ test("foreign origin and method are refused", async () => {
 test("unconfirmed commit does not issue cookie or leak error", async () => {
   const f = fixture({ store: { consume: async () => ({}), commit: async () => false } });
   const r = await f.route(f.req());
-  assert.equal(r.headers.get("location"), "/#signin-failed");
+  assert.equal(r.headers.get("location"), "/sign-in.html#signin-failed");
   assert.equal(r.headers.get("set-cookie"), null);
   assert.equal(await r.text(), "");
 });

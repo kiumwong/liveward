@@ -30,6 +30,10 @@ import {
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
+import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
+import { createGoogleCallback } from "./auth/google-callback.mjs";
+import { createGoogleIntent } from "./auth/google-identity.mjs";
+import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -249,10 +253,17 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(base)) headers.set(key, value);
+      const publicSignIn =
+        url.pathname === "/sign-in.html" &&
+        env.GOOGLE_AUTH_MODE === "public" &&
+        env.PUBLIC_GOOGLE_AUTH_ENABLED === "true";
       headers.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        publicSignIn
+          ? "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about: https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+          : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       );
+      if (publicSignIn) headers.set("Cross-Origin-Opener-Policy", "same-origin");
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -578,7 +589,14 @@ function streamOperation(req, env) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
-    if (isGoogleAuthPath(path)) return createGoogleRuntime(env)(req);
+    if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
+      return createAuthDispatcher(env, {
+        createGoogleRuntime,
+        createGoogleCallback,
+        createGoogleIntent,
+        digestToken,
+        issueSession,
+      })(req);
     if (
       req.method === "POST" &&
       ["/api/generate", "/api/publish"].includes(path) &&

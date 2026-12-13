@@ -18,7 +18,17 @@ const controlledPaths = new Set([
   callbackPath,
   ...sessionPaths,
 ]);
-export const isPublicGoogleAuthPath = (path) => path === challengePath || path === startPath;
+const statusPath = "/api/auth/google/public/status";
+const publicSessionPaths = new Set([
+  "/api/auth/google/public/session",
+  "/api/auth/google/public/logout",
+  "/api/auth/google/public/cancel",
+]);
+export const isPublicGoogleAuthPath = (path) =>
+  path === challengePath ||
+  path === startPath ||
+  path === statusPath ||
+  publicSessionPaths.has(path);
 const flowCookie = "__Host-liveward_public_oauth";
 const accountCookie = "__Host-liveward_session";
 const tokenPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
@@ -104,7 +114,7 @@ export function createAuthDispatcher(
         !env.DB
       )
         return reply(503, { status: "unavailable" });
-      if (sessionPaths.has(path))
+      if (sessionPaths.has(path) || publicSessionPaths.has(path))
         return createPublicSessionRoute({
           mode: "public",
           origin,
@@ -142,6 +152,19 @@ export function createAuthDispatcher(
       )
         return reply(503, { status: "unavailable" });
       const policy = policies(env);
+      if (path === statusPath) {
+        if (request.method !== "GET") return reply(405, { error: "method" });
+        const source = request.headers.get("Origin");
+        const site = request.headers.get("Sec-Fetch-Site");
+        if (
+          url.search ||
+          request.headers.has("Authorization") ||
+          (source !== null && source !== origin) ||
+          (site !== null && site !== "same-origin")
+        )
+          return reply(403, { error: "forbidden" });
+        return reply(200, { status: "available" });
+      }
       const challenge = createPublicGoogleChallenge({
         mode: "public",
         origin,

@@ -41,7 +41,12 @@ export function createPublicSessionRoute({
 }) {
   return async function handle(request) {
     const url = new URL(request.url);
-    const path = url.pathname;
+    const aliases = new Map([
+      ["/api/auth/google/public/session", "/api/auth/session"],
+      ["/api/auth/google/public/logout", "/api/auth/logout"],
+      ["/api/auth/google/public/cancel", "/api/auth/google/cancel"],
+    ]);
+    const path = aliases.get(url.pathname) ?? url.pathname;
     if (!["/api/auth/session", "/api/auth/logout", "/api/auth/google/cancel"].includes(path))
       return null;
     if (mode !== "public") return reply(404, { error: "not_found" });

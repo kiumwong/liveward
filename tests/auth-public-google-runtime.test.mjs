@@ -221,7 +221,7 @@ run("start denies missing cookie and cross-origin before provider", async (f) =>
 run("challenge to start to callback to session and logout", async (f) => {
   const a = await start(f);
   const r = await f.call(a.path, { cookie: a.cookie });
-  assert.equal(r.headers.get("Location"), "/");
+  assert.equal(r.headers.get("Location"), "/sign-in.html#complete");
   const cookie = cookieOf(r);
   assert.match(cookie, /^__Host-liveward_session=/);
   const status = await (await f.call(session, { cookie })).json();
@@ -234,31 +234,96 @@ run("challenge to start to callback to session and logout", async (f) => {
 run("returning login reuses account; callback replay denied", async (f) => {
   let a = await start(f);
   let r = await f.call(a.path, { cookie: a.cookie });
-  assert.equal(r.headers.get("Location"), "/");
+  assert.equal(r.headers.get("Location"), "/sign-in.html#complete");
   assert.equal(
     (await f.call(a.path, { cookie: a.cookie })).headers.get("Location"),
-    "/#signin-failed",
+    "/sign-in.html#signin-failed",
   );
   await f.call(logout, { method: "POST", cookie: cookieOf(r) });
   a = await start(f);
   r = await f.call(a.path, { cookie: a.cookie });
-  assert.equal(r.headers.get("Location"), "/");
+  assert.equal(r.headers.get("Location"), "/sign-in.html#complete");
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
 });
 run("cancel blocks callback", async (f) => {
   const a = await start(f);
   assert.equal((await f.call(cancel, { method: "POST", cookie: a.cookie })).status, 200);
   const r = await f.call(a.path, { cookie: a.cookie });
-  assert.equal(r.headers.get("Location"), "/#signin-failed");
+  assert.equal(r.headers.get("Location"), "/sign-in.html#signin-failed");
   assert.equal(r.headers.getSetCookie().length, 0);
 });
 run("lost commit acknowledgement does not issue session cookie", async (f) => {
   const a = await start(f);
   f.loseCommit();
   const r = await f.call(a.path, { cookie: a.cookie });
-  assert.equal(r.headers.get("Location"), "/#signin-failed");
+  assert.equal(r.headers.get("Location"), "/sign-in.html#signin-failed");
   assert.equal(r.headers.getSetCookie().length, 0);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_account_sessions").get().n, 1);
   assert.equal((await f.call(cancel, { method: "POST", cookie: a.cookie })).status, 200);
   assert.equal(f.sql.prepare("SELECT revoked FROM auth_account_sessions").get().revoked, 1);
+});
+
+const publicPrefix = "/api/auth/google/public/";
+run("public status and aliases never fall through to controlled mode", async (f) => {
+  for (const mode of ["test", "off", "public"]) {
+    const over = { GOOGLE_AUTH_MODE: mode, PUBLIC_GOOGLE_AUTH_ENABLED: "false" };
+    for (const [name, method] of [
+      ["status", "GET"],
+      ["session", "GET"],
+      ["logout", "POST"],
+      ["cancel", "POST"],
+    ]) {
+      assert.equal((await f.call(publicPrefix + name, { method, over })).status, 404);
+    }
+  }
+  assert.equal(f.controlled(), 0);
+  assert.equal(f.calls(), 0);
+});
+run("public status rejects cross-origin, query, bearer and missing configuration", async (f) => {
+  const path = publicPrefix + "status";
+  assert.deepEqual(await (await f.call(path)).json(), { status: "available" });
+  assert.equal(
+    (await f.call(path, { headers: { Origin: "https://foreign.example" } })).status,
+    403,
+  );
+  assert.equal((await f.call(path, { headers: { Authorization: "Bearer fixture" } })).status, 403);
+  assert.equal((await f.call(path + "?x=1")).status, 403);
+  assert.equal((await f.call(path, { method: "POST" })).status, 405);
+  assert.equal((await f.call(path, { over: { TURNSTILE_SECRET_KEY: undefined } })).status, 503);
+  assert.equal(f.calls(), 0);
+  assert.equal(f.provider(), 0);
+});
+run(
+  "Studio public-only session and logout endpoints work and remain fenced after switch",
+  async (f) => {
+    const a = await start(f);
+    const r = await f.call(a.path, { cookie: a.cookie });
+    const cookie = cookieOf(r);
+    assert.equal(r.headers.get("Location"), "/sign-in.html#complete");
+    assert.equal(
+      (await (await f.call(publicPrefix + "session", { cookie })).json()).status,
+      "authenticated",
+    );
+    assert.equal(
+      (await f.call(publicPrefix + "session", { cookie, over: { GOOGLE_AUTH_MODE: "test" } }))
+        .status,
+      404,
+    );
+    assert.equal((await f.call(publicPrefix + "logout", { method: "POST", cookie })).status, 200);
+    assert.equal(
+      (await (await f.call(publicPrefix + "session", { cookie })).json()).status,
+      "anonymous",
+    );
+  },
+);
+run("Studio public cancellation alias fences the callback", async (f) => {
+  const a = await start(f);
+  assert.equal(
+    (await f.call(publicPrefix + "cancel", { method: "POST", cookie: a.cookie })).status,
+    200,
+  );
+  assert.equal(
+    (await f.call(a.path, { cookie: a.cookie })).headers.get("Location"),
+    "/sign-in.html#signin-failed",
+  );
 });

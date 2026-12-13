@@ -21,7 +21,7 @@ function response(status, location, cookies = []) {
   for (const value of cookies) headers.append("Set-Cookie", value);
   return new Response(null, { status, headers });
 }
-const failed = () => response(303, "/#signin-failed");
+const failed = () => response(303, "/sign-in.html#signin-failed");
 export function createPublicGoogleCallbackRoute({
   mode,
   origin,
@@ -120,7 +120,7 @@ export function createPublicGoogleCallbackRoute({
             }),
         },
       });
-      return response(303, "/", [session, clearFlow]);
+      return response(303, "/sign-in.html#complete", [session, clearFlow]);
     } catch {
       return failed();
     }
