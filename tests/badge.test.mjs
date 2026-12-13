@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BADGE_HTML, badgeRequired, publishable, stripBadge, withBadge } from "../src/badge.mjs";
+import {
+  BADGE_HTML,
+  BadgePlacementError,
+  badgeRequired,
+  publishable,
+  stripBadge,
+  withBadge,
+} from "../src/badge.mjs";
 import { CONTENT_CSP } from "../public/content-csp.js";
 
 const DOC = "<!doctype html><html><head><title>t</title></head><body><main>Hi</main></body></html>";
@@ -87,4 +94,51 @@ test("every badge declaration is !important", () => {
   for (const d of style) assert.match(d, / !important$/, d);
   for (const p of ["display:block", "visibility:visible", "opacity:1", "position:static"])
     assert.ok(style.includes(p + " !important"), p);
+});
+
+test("markup that would hide the badge is refused, not published unbadged (LW131 P2)", () => {
+  const body = (inner) => DOC.replace("<main>Hi</main>", inner);
+  for (const [html, reason] of [
+    ["<html><frameset><frame></frameset></html>", "frameset"],
+    [body("<plaintext>rest"), "plaintext"],
+    [body("<template><p>t"), "template"],
+    [body("<svg><foreignObject>x"), "foreignobject"],
+    [body("<svg><desc>x"), "desc"],
+    [body("<svg><title>x"), "title"],
+    [body("<math><annotation-xml>x"), "annotation-xml"],
+    [body("<select><option>a"), "select"],
+    [body("<details><summary>s"), "details"],
+    [body("<dialog>d"), "dialog"],
+    [body("<div hidden>h"), "div"],
+    [body("<section inert>i"), "section"],
+    // A </body> inside an unclosed template is not the real end of the body.
+    [body("<template></body></template>").replace("</template></body>", "</body>"), "template"],
+    // Inside svg, style is an ordinary element, so a </body> in it is not
+    // skipped as raw text, and the open svg title still takes the badge in.
+    [body("<svg><title>t<style>a{}</body>"), "title"],
+  ]) {
+    assert.throws(
+      () => withBadge(html),
+      (e) =>
+        e instanceof BadgePlacementError && e.code === "badge_placement" && e.reason === reason,
+      html,
+    );
+    assert.throws(() => publishable(html, "free"), BadgePlacementError);
+    assert.equal(publishable(html, "pro"), html, "paid plans don't need placement");
+  }
+  // Closed containers and ordinary unclosed elements are fine.
+  for (const inner of [
+    "<template><p>t</p></template><svg><style>a</style></svg><math></math>",
+    "<details><summary>s</summary></details><select><option>a</select><dialog>d</dialog>",
+    "<div hidden>h</div><img hidden><p>unclosed<li>item",
+    "<svg><title></body></title></svg>",
+    // </svg> inside an svg style is a real end tag, as in a browser.
+    "<svg><style></svg>",
+    // A <p> breaks out of open svg or math content back into the body.
+    "<svg><text>x",
+    "<math><mi>x",
+  ]) {
+    const html = body(inner);
+    assert.ok(withBadge(html).endsWith(BADGE_HTML + "</body></html>"), inner);
+  }
 });

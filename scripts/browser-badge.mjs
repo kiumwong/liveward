@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { BADGE_HTML, withBadge } from "../src/badge.mjs";
+import { BADGE_HTML, BadgePlacementError, withBadge } from "../src/badge.mjs";
 import { SITE_CSP } from "../src/site-csp.mjs";
 
 const CUSTOMER = '<p data-liveward-badge-note="keep">Customer note stays</p>';
@@ -37,6 +37,37 @@ const CASES = {
     "</body></html>",
   "no-body-tags": "<main>Hi</main>" + CUSTOMER,
   "unterminated-comment": head + "<body><main>Hi</main>" + CUSTOMER + "<!-- unfinished",
+  // Closed containers before the end of the body don't hide the badge.
+  "closed-containers":
+    head +
+    "<body><main>Hi</main><template><p>t</p></template><svg><style>a{}</style></svg>" +
+    "<details><summary>s</summary></details><select><option>a</select><dialog>d</dialog>" +
+    "<div hidden>h</div>" +
+    CUSTOMER +
+    "</body></html>",
+  // Inside svg, </svg> in a style element is a real end tag.
+  "svg-style-end": head + "<body><main>Hi</main><svg><style></svg>" + CUSTOMER + "</body></html>",
+  // A <p> breaks out of open svg or math content back into the body.
+  "open-svg-math":
+    head + "<body><main>Hi</main>" + CUSTOMER + "<svg><text>x<math><mi>y</body></html>",
+};
+// Markup that hides anything appended at the end of the body (LW131 P2).
+// withBadge must refuse each, and Chromium must hide a badge put there
+// anyway, so each refusal is shown to be needed.
+const inBody = (inner) => head + "<body><main>Hi</main>" + CUSTOMER + inner + "</body></html>";
+const REFUSED = {
+  frameset: "<!doctype html><html><frameset><frame></frameset></html>",
+  plaintext: inBody("<plaintext>rest"),
+  template: inBody("<template><p>t"),
+  "svg-foreign-object": inBody("<svg width=0 height=0><foreignObject>x"),
+  "svg-desc": inBody("<svg><desc>x"),
+  "svg-title": inBody("<svg><title>t<style>a{}"),
+  "math-annotation": inBody("<math><annotation-xml encoding='text/html'>x"),
+  select: inBody("<select><option>a"),
+  details: inBody("<details><summary>s</summary>x"),
+  dialog: inBody("<dialog>d"),
+  hidden: inBody("<div hidden>h"),
+  inert: inBody("<section inert style='display:none'>i"),
 };
 // A Free site's own CSS trying to hide or shrink the badge (LW131 Muse
 // P1-2). The badge's inline !important declarations must win over each.
@@ -68,6 +99,10 @@ const pages = {
   "/control-css": CASES["css-display-none"].replace("</body>", OLD_BADGE + "</body>"),
 };
 for (const [name, html] of Object.entries(CASES)) pages["/" + name] = withBadge(withBadge(html));
+for (const [name, html] of Object.entries(REFUSED)) {
+  assert.throws(() => withBadge(html), BadgePlacementError, name);
+  pages["/refused-" + name] = naive(html);
+}
 
 const profile = mkdtempSync(join(tmpdir(), "liveward-badge-"));
 let server, chrome, ws;
@@ -147,7 +182,12 @@ try {
       expression: `(() => {
         const badges = [...document.querySelectorAll("[data-liveward-badge]")];
         const visible = badges.filter((b) => {
+          // Hit-testing the badge's centre catches clipping (a zero-size
+          // svg around a foreignObject) and covering, which a box can't.
+          b.scrollIntoView({ block: "center" });
           const r = b.getBoundingClientRect();
+          if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== b)
+            return false;
           const cs = getComputedStyle(b);
           return (
             r.width > 0 &&
@@ -185,6 +225,12 @@ try {
     0,
     "negative control: site CSS hides a badge without !important",
   );
+  for (const name of Object.keys(REFUSED))
+    assert.equal(
+      (await inspect("/refused-" + name)).visible,
+      0,
+      "Chromium hides a badge appended in " + name,
+    );
   for (const name of Object.keys(CASES)) {
     const r = await inspect("/" + name);
     assert.deepEqual(
@@ -202,7 +248,7 @@ try {
     );
   }
   console.log(
-    `PASS: badge placement in Chromium — ${Object.keys(CASES).length} hostile documents (including ${Object.keys(HOSTILE).length} hostile stylesheets) transformed twice under the site CSP; one visible badge in the body, customer text kept, no link; negative controls hid the badge`,
+    `PASS: badge placement in Chromium — ${Object.keys(CASES).length} hostile documents (including ${Object.keys(HOSTILE).length} hostile stylesheets) transformed twice under the site CSP; one visible badge in the body, customer text kept, no link; negative controls hid the badge; ${Object.keys(REFUSED).length} hiding documents refused, each confirmed hidden in Chromium`,
   );
 } finally {
   ws?.close();
