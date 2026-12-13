@@ -131,3 +131,119 @@ try {
 } finally {
   server.close();
 }
+
+// --- Creation landing (V0.6 #59, R8) ------------------------------------------
+// Static checks: serve the real Studio assets and dump the rendered DOM.
+// Landing renders, all 12 starter cards are visible by default, the stage
+// navigation stays hidden until the brief is non-empty, and the publish
+// dialog / clarification start hidden. Interactive checks live in
+// scripts/browser-model-selector.mjs.
+const studioAssets = new Map();
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "reference-visual.js",
+  "starter-previews.js",
+  "curated-photos.js",
+  "curated-photos-data.js",
+  "content-csp.js",
+  "photo-swap.js",
+]) {
+  studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
+}
+let studioUnexpected = 0;
+const studioServer = http.createServer((req, res) => {
+  if (req.url === "/api/model-default") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ label: "Gemma 4 26B" }));
+    return;
+  }
+  if (req.url === "/api/health") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ configured: true, version: "test" }));
+    return;
+  }
+  const path = req.url === "/" ? "/index.html" : req.url;
+  if (studioAssets.has(path)) {
+    const type = path.endsWith(".js")
+      ? "text/javascript"
+      : path.endsWith(".css")
+        ? "text/css"
+        : "text/html";
+    res.setHeader("content-type", type);
+    res.end(studioAssets.get(path));
+    return;
+  }
+  if (req.url === "/favicon.ico") {
+    res.statusCode = 404;
+    res.end();
+    return;
+  }
+  studioUnexpected++;
+  res.statusCode = 404;
+  res.end();
+});
+await new Promise((resolve) => studioServer.listen(0, "127.0.0.1", resolve));
+try {
+  const url = "http://127.0.0.1:" + studioServer.address().port + "/";
+  // Desktop and mobile widths, as for the generated-page fixtures above.
+  for (const size of ["1440,900", "390,844"]) {
+    const chrome = spawn(
+      process.env.CHROME_BIN ?? "google-chrome",
+      [
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-background-networking",
+        "--no-first-run",
+        "--virtual-time-budget=10000",
+        "--window-size=" + size,
+        "--dump-dom",
+        url,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let output = "",
+      errors = "";
+    chrome.stdout.on("data", (x) => (output += x));
+    chrome.stderr.on("data", (x) => (errors += x));
+    const exit = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        chrome.kill();
+        reject(Error("Browser integration timed out"));
+      }, 30000);
+      chrome.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      chrome.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(exit, 0, errors.slice(-1000));
+    assert.match(output, /What do you want to bring to life\?/);
+    assert.match(output, /liveward\./);
+    assert.equal((output.match(/class="starter"/g) ?? []).length, 12);
+    assert.match(output, /12 templates/);
+    // R8.2 gallery: 12 distinct illustrated thumbnails, action-only cards.
+    assert.equal((output.match(/data:image\/webp;base64,/g) ?? []).length, 12);
+    assert.doesNotMatch(output, /class="starter"[^>]*aria-pressed/);
+    assert.match(output, /id="search"/);
+    assert.match(output, /id="token"/);
+    assert.match(output, /id="flow"[^>]*hidden/);
+    assert.match(output, /id="editor"[^>]*hidden/);
+    assert.match(output, /id="reviewStage"[^>]*hidden/);
+    assert.match(output, /id="publishDialog"[^>]*hidden/);
+    assert.match(output, /id="clarification"[^>]*hidden/);
+    assert.match(output, /id="galleryReplace"[^>]*hidden/);
+    assert.equal(studioUnexpected, 0);
+  }
+  console.log(
+    "PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden",
+  );
+} finally {
+  studioServer.close();
+}

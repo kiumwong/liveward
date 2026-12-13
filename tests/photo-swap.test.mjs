@@ -188,6 +188,23 @@ test("near the cap, the person's own image next to two curated photos is never l
       } else assert.equal(out.reason, "does_not_fit", String(n));
     }
   }
+  // Pin the upload branch with a refusal (LW121 Muse P2): an upload larger
+  // than the curated photo it replaces, at a size where it can't fit
+  // without evicting something, is refused, and nothing else is lost.
+  let refusedUpload = 0;
+  for (const n of [94000, 98000, 100000, 104000]) {
+    const doc = near(n);
+    if (!doc.includes(mine) || listCuratedPhotos(doc).length !== 2) continue;
+    const big = "data:image/webp;base64," + "QklH".repeat(16000); // 64 KB
+    const out = replaceWithUpload(doc, 0, big);
+    if (out.ok) {
+      assert.ok(out.html.includes(mine) && out.html.length <= 160000, String(n));
+    } else {
+      assert.equal(out.reason, "does_not_fit", String(n));
+      refusedUpload++;
+    }
+  }
+  assert.ok(refusedUpload > 0, "the sweep includes a refused upload");
   // At least one size in the sweep is tight enough to refuse, and the
   // refusal leaves the caller's draft as it was (pure function).
   const tight = near(104000);

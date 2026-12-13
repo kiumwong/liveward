@@ -1,5 +1,13 @@
-// Curated photo swap (#117 item 12, founder decision: swap curated photos in
-// V0.6, uploads next release). Pure functions over a document; no network.
+// Curated photo swap and the person's own photos (#117 item 12; founder
+// decisions: swap curated photos in V0.6, and allow photo uploads, Dec 12).
+// Pure functions over a document; no network. Uploads are embedded in the
+// page as data URIs, never sent anywhere.
+//
+// Input invariant: documents come from resolveCuratedPhotos / the Studio
+// draft, so <img> and <figure> tags are well-formed and captions sit in
+// <figcaption> inside the photo's <figure>. Figure lookup is string-based
+// and conservative: when in doubt it drops a caption rather than keep one
+// that could describe the wrong photo.
 //
 // A swap never weakens the #43 rules in curated-photos.js: the new photo is
 // written with its own slot, no data-subject (no specific product claim) and
