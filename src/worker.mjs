@@ -30,6 +30,7 @@ import {
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
+import { handleBilling, isBillingPath } from "./billing.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -579,6 +580,7 @@ export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
     if (isGoogleAuthPath(path)) return createGoogleRuntime(env)(req);
+    if (isBillingPath(path)) return handleBilling(req, env);
     if (
       req.method === "POST" &&
       ["/api/generate", "/api/publish"].includes(path) &&
