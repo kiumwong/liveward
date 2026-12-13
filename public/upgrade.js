@@ -1,68 +1,124 @@
-// Upgrade screen (#117, default off). Shown only when GET /api/billing/plans
-// answers, which needs Stripe test mode switched on. Pure view logic first,
-// so it can be tested without a browser; mountUpgrade wires it to the page.
+// Upgrade screen (#117, default off). Lives in the profile panel and loads
+// only when that panel opens or a Stripe checkout returns, so a Studio load
+// never asks for plans while billing is off. Shown only when
+// GET /api/billing/plans answers in a known mode (test today). Pure view
+// logic first, so it can be tested without a browser; mountUpgrade wires it
+// to the page.
 
-export const RETURN_MESSAGES = Object.freeze({
-  success:
-    "Checkout finished. Your plan changes here once Stripe confirms it, so refresh to check. This is Stripe test mode: no real charge.",
-  cancel: "Checkout was cancelled. Nothing was charged.",
-  portal: "Back from billing. Any plan change shows here once Stripe confirms it.",
+// Per billing mode: the disclosure shown above the plans, and the copy a
+// return from Stripe gets. An unknown or missing mode shows nothing.
+export const MODES = Object.freeze({
+  test: Object.freeze({
+    banner:
+      "Test mode: checkout uses Stripe's test cards. No real charge is made and nothing is refunded.",
+    success:
+      "Checkout finished. Your plan changes here once Stripe confirms it, so refresh to check. Stripe test mode: no real charge.",
+    confirmed: "Stripe test mode: no real charge.",
+  }),
 });
+const CANCEL = "Checkout was cancelled. Nothing was charged.";
+const PORTAL = "Back from billing. Any plan change shows here once Stripe confirms it.";
+
+export const TERMS =
+  "Cancel anytime from Manage billing; a paid plan runs to the end of the period you paid for. Plan allowances are a preview and aren't enforced yet.";
+export const SHARED_POOL =
+  "Every plan generates on one shared daily capacity, so a busy day can pause generation for everyone.";
+
+const PLAN_IDS = new Set(["free", "creator", "pro"]);
+const PAID = new Set(["creator", "pro"]);
+const whole = (n) => Number.isSafeInteger(n) && n >= 0;
 
 const money = (cents) => (cents === 0 ? "$0" : "$" + (cents / 100).toFixed(2) + "/mo");
-const count = (n, unit) => (n === null ? null : n.toLocaleString("en-US") + " " + unit);
+const count = (n, unit) => n.toLocaleString("en-US") + " " + unit;
 
+// One plan from the server, checked field by field, so a malformed payload
+// can't print "undefined" or "$NaN".
+function validPlan(p) {
+  const l = p?.limits;
+  return (
+    PLAN_IDS.has(p?.id) &&
+    typeof p.name === "string" &&
+    p.name.length > 0 &&
+    p.name.length <= 40 &&
+    whole(p.priceCents) &&
+    Array.isArray(p.features) &&
+    !!l &&
+    whole(l.generationsPerDay) &&
+    (l.generationsPerMonth === null || whole(l.generationsPerMonth)) &&
+    whole(l.publishedSites)
+  );
+}
+
+// Card lines. Features that aren't built yet say so: nothing here reads as
+// available today unless it is.
 export function planLines(plan) {
-  const l = plan.limits ?? {};
+  const l = plan.limits;
   const generations =
     l.generationsPerMonth == null
-      ? `Up to ${l.generationsPerDay} site generations a day (shared)`
-      : `${count(l.generationsPerMonth, "site generations")} a month, up to ${l.generationsPerDay} a day`;
+      ? `Up to ${l.generationsPerDay} site generations a day`
+      : `Up to ${count(l.generationsPerMonth, "site generations")} a month, up to ${l.generationsPerDay} a day`;
+  const sites = `${l.publishedSites} published ${l.publishedSites === 1 ? "site" : "sites"}`;
   return [
     generations,
-    l.rewritesPerMonth ? `${count(l.rewritesPerMonth, "AI section rewrites")} a month` : null,
-    plan.features?.includes("ai_images") ? "AI images" : null,
-    `${l.publishedSites} published ${l.publishedSites === 1 ? "site" : "sites"}`,
+    whole(l.rewritesPerMonth) && l.rewritesPerMonth > 0
+      ? `${count(l.rewritesPerMonth, "AI section rewrites")} a month`
+      : null,
+    plan.features.includes("ai_images") ? "AI images (coming soon)" : null,
+    `${sites} (when publishing opens)`,
     l.htmlExport ? "HTML export" : null,
-    l.removeBadge ? "Remove the Liveward badge" : null,
+    l.removeBadge ? "Remove the Liveward badge (coming soon)" : null,
     l.modelChoice ? "Choose any AI model for full generations" : null,
     l.customDomain ? "Custom domain (coming soon)" : null,
   ].filter(Boolean);
 }
 
-// The view model: one card per plan, and what its button does.
+// The view model: one card per plan, and what its button does. Fails closed
+// (null) on an unknown mode or a malformed plan list.
 export function upgradeView(data) {
-  if (!data || !Array.isArray(data.plans)) return null;
-  const current = data.signedIn ? (data.plan ?? "free") : null;
+  if (!data || !Object.hasOwn(MODES, data.mode)) return null;
+  if (!Array.isArray(data.plans) || !data.plans.length || !data.plans.every(validPlan)) return null;
+  const known = data.known !== false;
+  const current = data.signedIn && known ? (PLAN_IDS.has(data.plan) ? data.plan : "free") : null;
+  // A paid plan is changed or canceled in billing, never by a second checkout.
+  const subscribed = PAID.has(current);
   return {
-    note: data.known === false ? "We couldn't load your current plan. Try again shortly." : "",
+    banner: MODES[data.mode].banner,
+    note: known ? "" : "We couldn't load your current plan. Try again shortly.",
     cards: data.plans.map((p) => {
       const isCurrent = current === p.id;
       let action = null;
+      let hint = "";
       // Manage billing only when the server says this account has its own
-      // Stripe subscription; a founder-granted plan has nothing to manage.
-      if (p.priceCents > 0 && isCurrent)
-        action =
-          data.canManageBilling === true ? { kind: "portal", label: "Manage billing" } : null;
-      else if (p.priceCents > 0)
-        action = data.signedIn
-          ? { kind: "checkout", label: "Choose " + p.name }
-          : { kind: "sign_in", label: "Sign in to choose " + p.name };
+      // Stripe customer; a founder-granted plan has nothing to manage.
+      const manage = data.canManageBilling === true;
+      if (known && p.priceCents > 0 && isCurrent && manage)
+        action = { kind: "portal", label: "Manage billing" };
+      else if (known && p.priceCents > 0 && !isCurrent) {
+        if (!data.signedIn) hint = "Customer sign-in opens soon. Plans can be chosen then.";
+        else if (subscribed && manage) hint = "To switch plans, use Manage billing.";
+        else if (!subscribed) action = { kind: "checkout", label: "Choose " + p.name };
+      }
       return {
         id: p.id,
         name: p.name,
         price: money(p.priceCents),
         lines: planLines(p),
         current: isCurrent,
-        action: data.known === false ? null : action,
+        hint,
+        action,
       };
     }),
   };
 }
 
-export function returnMessage(search) {
+// Return copy for ?billing=, by mode. Without a known mode only the
+// neutral cancel line is safe to show.
+export function returnMessage(search, mode) {
   const value = new URLSearchParams(search).get("billing");
-  return Object.hasOwn(RETURN_MESSAGES, value) ? RETURN_MESSAGES[value] : "";
+  if (value === "cancel") return CANCEL;
+  if (value === "portal") return PORTAL;
+  if (value === "success" && Object.hasOwn(MODES, mode)) return MODES[mode].success;
+  return "";
 }
 
 // What the status line says. The server's answer decides: a return link
@@ -70,20 +126,29 @@ export function returnMessage(search) {
 // a success return names the plan only once the server reports it.
 export function statusMessage(data, search) {
   const view = upgradeView(data);
-  if (view?.note) return view.note;
+  if (!view) return returnMessage(search, null);
+  if (view.note) return view.note;
   const value = new URLSearchParams(search).get("billing");
-  if (value === "success" && data?.signedIn && (data.plan === "creator" || data.plan === "pro")) {
+  if (value === "success" && data.signedIn && PAID.has(data.plan)) {
     const name = data.plans.find((p) => p.id === data.plan)?.name ?? data.plan;
-    return `You're on ${name}. This is Stripe test mode: no real charge.`;
+    return `You're on ${name}. ${MODES[data.mode].confirmed}`;
   }
-  return returnMessage(search);
+  return returnMessage(search, data.mode);
 }
+
+export const CHECKOUT_ERRORS = Object.freeze({
+  sign_in_required: "Your session ended. Sign in again, then choose a plan.",
+  already_subscribed: "You already have a plan. To switch plans, use Manage billing.",
+  plan_granted: "Your account already has a plan, so there's nothing to buy.",
+});
+const CHECKOUT_DOWN = "Checkout isn't available right now. Nothing was charged.";
 
 // Only Stripe-hosted checkout and billing pages are ever opened.
 export const safeCheckoutUrl = (url) =>
   typeof url === "string" && url.startsWith("https://checkout.stripe.com/");
 export const safePortalUrl = (url) =>
   typeof url === "string" && url.startsWith("https://billing.stripe.com/");
+const PORTAL_DOWN = "Billing isn't available right now. Try again shortly.";
 
 export async function mountUpgrade(
   doc,
@@ -91,26 +156,33 @@ export async function mountUpgrade(
 ) {
   const root = doc.getElementById("upgrade");
   if (!root) return false;
-  let data;
-  try {
-    const res = await fetchImpl("/api/billing/plans", { credentials: "same-origin" });
-    if (!res.ok) return false;
-    data = await res.json();
-  } catch {
-    return false;
-  }
-  const view = upgradeView(data);
-  if (!view) return false;
   const el = (tag, text, cls) => {
     const n = doc.createElement(tag);
     if (text) n.textContent = text;
     if (cls) n.className = cls;
     return n;
   };
-  const status = el("p", statusMessage(data, location.search), "hint");
+  const status = el("p", "", "hint");
   status.setAttribute("role", "status");
-  root.replaceChildren(el("h2", "Plans"), status);
+  let data = null;
+  try {
+    const res = await fetchImpl("/api/billing/plans", { credentials: "same-origin" });
+    if (res.ok) data = await res.json();
+  } catch {
+    data = null;
+  }
+  const view = upgradeView(data);
+  status.textContent = statusMessage(data, location.search);
+  if (!view) {
+    // Billing off or unreadable: still answer a return from Stripe.
+    if (!status.textContent) return false;
+    root.replaceChildren(el("h2", "Plans"), status);
+    root.hidden = false;
+    return true;
+  }
+  root.replaceChildren(el("h2", "Plans"), el("p", view.banner, "plan-banner"), status);
   const list = el("div", "", "plan-cards");
+  const buttons = [];
   for (const card of view.cards) {
     const box = el("article", "", "plan-card" + (card.current ? " current" : ""));
     box.append(el("h3", card.name), el("p", card.price, "plan-price"));
@@ -118,16 +190,17 @@ export async function mountUpgrade(
     for (const line of card.lines) ul.append(el("li", line));
     box.append(ul);
     if (card.current) box.append(el("p", "Your plan", "hint"));
+    if (card.hint) box.append(el("p", card.hint, "hint"));
     if (card.action) {
       const button = el("button", card.action.label, card.id === "pro" ? "primary" : "");
       button.type = "button";
+      buttons.push(button);
       button.addEventListener("click", async () => {
-        if (card.action.kind === "sign_in") {
-          status.textContent = "Sign in with Google first, then choose a plan.";
-          return;
-        }
+        // One checkout at a time, across every card.
+        if (buttons.some((b) => b.disabled)) return;
+        for (const b of buttons) b.disabled = true;
         const portal = card.action.kind === "portal";
-        button.disabled = true;
+        const down = portal ? PORTAL_DOWN : CHECKOUT_DOWN;
         status.textContent = portal ? "Opening billing…" : "Opening secure checkout…";
         try {
           const res = await fetchImpl(portal ? "/api/billing/portal" : "/api/billing/checkout", {
@@ -141,24 +214,19 @@ export async function mountUpgrade(
             location.assign(body.url);
             return;
           }
-          status.textContent =
-            body.error === "sign_in_required"
-              ? "Your session ended. Sign in again, then choose a plan."
-              : portal
-                ? "Billing isn't available right now. Try again shortly."
-                : "Checkout isn't available right now. Nothing was charged.";
+          status.textContent = Object.hasOwn(CHECKOUT_ERRORS, body?.error)
+            ? CHECKOUT_ERRORS[body.error]
+            : down;
         } catch {
-          status.textContent = portal
-            ? "Billing isn't available right now. Try again shortly."
-            : "Checkout isn't available right now. Nothing was charged.";
+          status.textContent = down;
         }
-        button.disabled = false;
+        for (const b of buttons) b.disabled = false;
       });
       box.append(button);
     }
     list.append(box);
   }
-  root.append(list);
+  root.append(list, el("p", SHARED_POOL, "hint"), el("p", TERMS, "hint"));
   root.hidden = false;
   return true;
 }
