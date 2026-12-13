@@ -5,6 +5,7 @@ import {
   mountUpgrade,
   planLines,
   returnMessage,
+  statusMessage,
   safeCheckoutUrl,
   upgradeView,
 } from "../public/upgrade.js";
@@ -72,8 +73,22 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
   );
 });
 
+test("a success return never claims a plan the server hasn't confirmed", () => {
+  const unreadable = statusMessage(data({ known: false, plan: "free" }), "?billing=success");
+  assert.match(unreadable, /couldn't load your current plan/);
+  assert.doesNotMatch(unreadable, /Checkout finished|You're on/);
+  const stillFree = statusMessage(data({ plan: "free" }), "?billing=success");
+  assert.match(stillFree, /once Stripe confirms it/);
+  assert.doesNotMatch(stillFree, /minute|You're on/);
+  assert.match(statusMessage(data({ plan: "pro" }), "?billing=success"), /^You're on Pro\./);
+  assert.match(statusMessage(data({ known: false }), "?billing=cancel"), /couldn't load/);
+  assert.match(statusMessage(data(), "?billing=cancel"), /Nothing was charged/);
+  assert.equal(statusMessage(data(), ""), "");
+});
+
 test("return messages and checkout URLs are allow-listed", () => {
   assert.match(returnMessage("?billing=success"), /test mode/);
+  assert.doesNotMatch(returnMessage("?billing=success"), /minute/);
   assert.match(returnMessage("?billing=cancel"), /Nothing was charged/);
   assert.equal(returnMessage("?billing=<b>x</b>"), "");
   assert.equal(safeCheckoutUrl("https://checkout.stripe.com/c/pay/cs_test_1"), true);
@@ -155,4 +170,22 @@ test("choosing a plan posts once and opens only a Stripe checkout URL", async ()
   checkoutReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
   await proButton.listeners.click();
   assert.deepEqual(assigned, ["https://checkout.stripe.com/c/pay/cs_test_1"]);
+});
+
+test("mounted status follows the server after a success return", async () => {
+  const cases = [
+    [{ known: false, plan: "free" }, /couldn't load your current plan/],
+    [{ plan: "free" }, /once Stripe confirms it/],
+    [{ plan: "creator" }, /^You're on Creator\./],
+  ];
+  for (const [over, expected] of cases) {
+    const doc = fakeDoc();
+    const fetchImpl = async () => json(200, data(over));
+    assert.equal(
+      await mountUpgrade(doc, { fetchImpl, location: { search: "?billing=success" } }),
+      true,
+    );
+    assert.match(doc.status().textContent, expected);
+    assert.doesNotMatch(doc.status().textContent, /minute/);
+  }
 });

@@ -3,7 +3,8 @@
 // so it can be tested without a browser; mountUpgrade wires it to the page.
 
 export const RETURN_MESSAGES = Object.freeze({
-  success: "Thanks! Your plan updates within a minute. This is Stripe test mode: no real charge.",
+  success:
+    "Checkout finished. Your plan changes here once Stripe confirms it, so refresh to check. This is Stripe test mode: no real charge.",
   cancel: "Checkout was cancelled. Nothing was charged.",
 });
 
@@ -58,6 +59,20 @@ export function returnMessage(search) {
   return Object.hasOwn(RETURN_MESSAGES, value) ? RETURN_MESSAGES[value] : "";
 }
 
+// What the status line says. The server's answer decides: a return link
+// alone never claims a plan. An unreadable plan wins over any return message;
+// a success return names the plan only once the server reports it.
+export function statusMessage(data, search) {
+  const view = upgradeView(data);
+  if (view?.note) return view.note;
+  const value = new URLSearchParams(search).get("billing");
+  if (value === "success" && data?.signedIn && (data.plan === "creator" || data.plan === "pro")) {
+    const name = data.plans.find((p) => p.id === data.plan)?.name ?? data.plan;
+    return `You're on ${name}. This is Stripe test mode: no real charge.`;
+  }
+  return returnMessage(search);
+}
+
 // Only a Stripe-hosted checkout page is ever opened.
 export const safeCheckoutUrl = (url) =>
   typeof url === "string" && url.startsWith("https://checkout.stripe.com/");
@@ -84,7 +99,7 @@ export async function mountUpgrade(
     if (cls) n.className = cls;
     return n;
   };
-  const status = el("p", returnMessage(location.search) || view.note, "hint");
+  const status = el("p", statusMessage(data, location.search), "hint");
   status.setAttribute("role", "status");
   root.replaceChildren(el("h2", "Plans"), status);
   const list = el("div", "", "plan-cards");
