@@ -10,8 +10,14 @@
 // Keys come from the environment (or a network secret the proxy adds):
 //   CLOUDFLARE_AI_TOKEN  Workers AI Read token
 //   GEMINI_API_KEY       Google AI Studio key
-// Usage: node scripts/compare-models.mjs <out-dir> [count]
-import { mkdir, writeFile } from "node:fs/promises";
+// Usage: node scripts/compare-models.mjs <out-dir> [count] [start] [providers]
+//   start      1-based first prompt (default 1)
+//   providers  "both" (default), "cloudflare" or "gemini". Run Cloudflare
+//              prompts a few at a time and check the account's remaining
+//              free daily neurons between runs, so the production reserve
+//              for the app's 25 daily attempts is never used.
+// Results are appended to <out-dir>/results.json, one entry per call.
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { MODELS, generationMessages, generateText } from "../src/generation.mjs";
@@ -20,6 +26,10 @@ import { FALLBACK_PROVIDERS } from "../src/providers.mjs";
 const ACCOUNT = "3ebd6e1ef3ec9a510212708e40c49302";
 const out = process.argv[2];
 const count = Number(process.argv[3] ?? 10);
+const startAt = Number(process.argv[4] ?? 1);
+const which = process.argv[5] ?? "both";
+if (!["both", "cloudflare", "gemini"].includes(which))
+  throw Error("providers: both|cloudflare|gemini");
 if (!out) throw Error("Usage: node scripts/compare-models.mjs <out-dir> [count]");
 
 export const PROMPTS = [
@@ -127,14 +137,17 @@ const gemini = FALLBACK_PROVIDERS.gemini;
 const cf = MODELS.gemma;
 // Same messages for both, as in the app's fallback path.
 const geminiModel = { ...gemini.model };
-const results = [];
+const results = JSON.parse(await readFile(join(out, "results.json"), "utf8").catch(() => "[]"));
 const browser = await chromium.launch();
-for (const [i, prompt] of PROMPTS.slice(0, count).entries()) {
+for (const [k, prompt] of PROMPTS.slice(startAt - 1, startAt - 1 + count).entries()) {
+  const i = startAt - 1 + k;
   const messages = generationMessages(prompt, null, cf);
   const pair = await Promise.all([
-    one("cloudflare-gemma", cloudflareRunner(), cf, messages),
-    one("gemini-flash-lite", geminiRunner(gemini), geminiModel, messages),
-  ]);
+    which !== "gemini" ? one("cloudflare-gemma", cloudflareRunner(), cf, messages) : null,
+    which !== "cloudflare"
+      ? one("gemini-flash-lite", geminiRunner(gemini), geminiModel, messages)
+      : null,
+  ]).then((list) => list.filter(Boolean));
   for (const r of pair) {
     const base = join(out, String(i + 1).padStart(2, "0") + "-" + r.name);
     if (r.ok) {
@@ -150,7 +163,13 @@ for (const [i, prompt] of PROMPTS.slice(0, count).entries()) {
       }
     }
     const { html, ...summary } = r;
-    results.push({ prompt: i + 1, ...summary, bytes: html?.length ?? 0 });
+    results.push({
+      prompt: i + 1,
+      promptVersion: "app generationMessages @ " + (process.env.PROMPT_VERSION ?? "branch head"),
+      at: new Date().toISOString(),
+      ...summary,
+      bytes: html?.length ?? 0,
+    });
     console.log(i + 1, r.name, r.ok ? "ok" : "failed " + r.code, Math.round(r.ms / 1000) + "s");
   }
 }
