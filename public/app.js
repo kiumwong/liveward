@@ -684,9 +684,17 @@ function openSectionEditor(revision, sections, draftHtml) {
   renderSectionList();
   renderSectionFields();
   sectionStatus("Select a section to edit it.");
+  // On a phone the editor sits below the controls: bring it into view.
+  $("sectionEditor").scrollIntoView({ block: "nearest" });
+}
+function hasUnsavedSectionEdits() {
+  if (!sectionDraft || !selectedSection) return false;
+  const section = editor.sectionById(sectionDraft.revision, selectedSection);
+  return !!pendingSection || editor.editState(section, sectionValues()).dirty;
 }
 function closeSectionEditor(changedElsewhere) {
   const wasOpen = !!sectionDraft;
+  const lost = hasUnsavedSectionEdits();
   sectionDraft = null;
   selectedSection = null;
   pendingSection = null;
@@ -694,7 +702,10 @@ function closeSectionEditor(changedElsewhere) {
   $("sectionList").replaceChildren();
   $("sectionFields").replaceChildren();
   if (wasOpen && changedElsewhere)
-    status("Section editing is off because the draft was changed outside the section editor.");
+    status(
+      "Section editing is off because the draft was changed outside the section editor." +
+        (lost ? " Your unsaved section edits were discarded." : ""),
+    );
 }
 function renderSectionList() {
   const items = sectionDraft.sections.map((entry) => {
@@ -711,14 +722,29 @@ function renderSectionList() {
   });
   $("sectionList").replaceChildren(...items);
 }
+function sectionLabel(id) {
+  return sectionDraft?.sections.find((e) => e.id === id)?.label ?? id;
+}
+function focusSectionButton(id) {
+  $("sectionList").querySelector(`button[data-section-id="${id}"]`)?.focus();
+}
+function focusFirstSectionField() {
+  $("sectionFields").querySelector("[data-field]")?.focus();
+}
 function selectSection(id) {
   if (busy || !sectionDraft || !editor.validSectionId(id)) return;
+  if (id === selectedSection) return focusFirstSectionField();
+  const lost = hasUnsavedSectionEdits() ? sectionLabel(selectedSection) : null;
   selectedSection = id;
   pendingSection = null;
   renderSectionList();
   renderSectionFields();
   render();
-  sectionStatus("Highlighted in the preview. Change a field, then preview it.");
+  focusSectionButton(id);
+  sectionStatus(
+    (lost ? `Unsaved changes to ${lost} were discarded. ` : "") +
+      `${sectionLabel(id)} is outlined in the preview. Change a field, then preview it.`,
+  );
 }
 function renderSectionFields() {
   const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
@@ -750,19 +776,28 @@ function renderSectionFields() {
     } else {
       control = document.createElement(key === "body" ? "textarea" : "input");
       if (key === "body") control.rows = 4;
-      control.maxLength = editor.FIELD_LIMITS[key];
     }
     control.id = id;
     control.dataset.field = key;
     control.value = section.fields?.[key] ?? "";
+    let count = null;
+    if (editor.FIELD_LIMITS[key]) {
+      count = document.createElement("p");
+      count.className = "hint field-count";
+      count.id = id + "-count";
+      count.textContent = editor.countLabel(key, control.value);
+    }
     control.oninput = () => {
+      if (count) count.textContent = editor.countLabel(key, control.value);
       if (pendingSection) {
         pendingSection = null;
         render();
+        sectionStatus("Your preview was cleared because you changed a field. Preview it again.");
       }
       updateSectionButtons();
     };
     controls.push(label, control);
+    if (count) controls.push(count);
   }
   $("sectionFields").replaceChildren(...controls);
   updateSectionButtons();
@@ -776,10 +811,23 @@ function sectionValues() {
 function updateSectionButtons() {
   const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
   const state = editor.editState(section, sectionValues());
-  $("sectionPreview").disabled = busy || !state.dirty || state.blanks.length > 0;
+  const problems = [...state.blanks, ...state.tooLong];
+  $("sectionPreview").disabled = busy || !state.dirty || problems.length > 0;
   $("sectionApply").disabled = busy || !pendingSection;
   $("sectionCancel").disabled = busy || (!pendingSection && !state.dirty);
-  if (state.blanks.length) sectionStatus(editor.blankMessage(state.blanks));
+  // Tie each problem to its field, so a screen reader hears it there too.
+  for (const control of $("sectionFields").querySelectorAll("[data-field]")) {
+    const bad = problems.includes(control.dataset.field);
+    const count = $(control.id + "-count");
+    if (bad) control.setAttribute("aria-invalid", "true");
+    else control.removeAttribute("aria-invalid");
+    control.setAttribute(
+      "aria-describedby",
+      [count ? count.id : "", bad ? "sectionStatus" : ""].filter(Boolean).join(" ") || "",
+    );
+    if (!control.getAttribute("aria-describedby")) control.removeAttribute("aria-describedby");
+  }
+  if (problems.length) sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
   $("sectionAi").hidden = !sectionRefineAvailable || !section;
   $("sectionRefine").disabled =
     busy || !section || state.dirty || !!pendingSection || !$("sectionInstruction").value.trim();
@@ -817,13 +865,15 @@ $("sectionRefine").onclick = async () => {
   } finally {
     setBusy(false);
     render();
+    (pendingSection ? $("sectionApply") : $("sectionRefine")).focus();
   }
 };
 $("sectionPreview").onclick = async () => {
   if (busy || !sectionDraft || !selectedSection) return;
   const section = editor.sectionById(sectionDraft.revision, selectedSection);
   const state = editor.editState(section, sectionValues());
-  if (state.blanks.length) return sectionStatus(editor.blankMessage(state.blanks));
+  if (state.blanks.length || state.tooLong.length)
+    return sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
   const changes = state.changes;
   if (!Object.keys(changes).length) return sectionStatus("Change a field before previewing.");
   setBusy(true);
@@ -842,6 +892,8 @@ $("sectionPreview").onclick = async () => {
   } finally {
     setBusy(false);
     render();
+    // Preview was disabled while busy; put focus where the next step is.
+    (pendingSection ? $("sectionApply") : $("sectionPreview")).focus();
   }
 };
 $("sectionApply").onclick = () => {
@@ -855,7 +907,10 @@ $("sectionApply").onclick = () => {
   renderSectionList();
   renderSectionFields();
   render();
-  sectionStatus("Change applied to your draft.");
+  focusSectionButton(keep);
+  sectionStatus(
+    "Change applied to your draft. Edits aren't saved yet: publish or export before you leave.",
+  );
   status("Section updated. Review before publishing.");
 };
 $("sectionCancel").onclick = () => {
@@ -863,5 +918,6 @@ $("sectionCancel").onclick = () => {
   pendingSection = null;
   renderSectionFields();
   render();
+  focusFirstSectionField();
   sectionStatus("Change discarded. Your draft is unchanged.");
 };

@@ -38,25 +38,43 @@ export function sectionById(revision, id) {
 export function editState(section, values) {
   const changes = {};
   const blanks = [];
-  if (!section) return { changes, blanks, dirty: false };
+  const tooLong = [];
+  if (!section) return { changes, blanks, tooLong, dirty: false };
   for (const key of SECTION_FIELDS[section.kind] ?? []) {
     if (!Object.hasOwn(values, key)) continue;
     const value = String(values[key]);
     const before = section.fields?.[key] ?? "";
     if (value === before) continue;
     if (key !== "ctaTarget" && !value.trim()) blanks.push(key);
-    else if (key !== "ctaTarget" || value) changes[key] = value;
-    else blanks.push(key);
+    else if (key === "ctaTarget" && !value) blanks.push(key);
+    else if (FIELD_LIMITS[key] && value.length > FIELD_LIMITS[key]) tooLong.push(key);
+    else changes[key] = value;
   }
-  return { changes, blanks, dirty: Object.keys(changes).length + blanks.length > 0 };
+  return {
+    changes,
+    blanks,
+    tooLong,
+    dirty: Object.keys(changes).length + blanks.length + tooLong.length > 0,
+  };
 }
-export function blankMessage(blanks) {
-  if (!blanks.length) return "";
-  const names = blanks.map((k) => FIELD_LABELS[k] ?? k);
-  return (
-    names.join(" and ") + " can't be empty" + ". Type new text, or Cancel to restore the original."
-  );
+// The message for fields Preview can't send. A cleared dropdown asks for a
+// choice, not text; over-long text names the limit instead of being cut.
+export function blankMessage(blanks, tooLong = []) {
+  const parts = [];
+  const text = blanks.filter((k) => k !== "ctaTarget").map((k) => FIELD_LABELS[k] ?? k);
+  if (text.length)
+    parts.push(
+      text.join(" and ") + " can't be empty. Type new text, or Cancel to restore the original.",
+    );
+  if (blanks.includes("ctaTarget"))
+    parts.push("Choose a section for the button to link to, or Cancel to restore the original.");
+  for (const k of tooLong)
+    parts.push(`${FIELD_LABELS[k] ?? k} is too long: keep it to ${FIELD_LIMITS[k]} characters.`);
+  return parts.join(" ");
 }
+// "12 / 160" under a text field, so a long paste is visible, never cut.
+export const countLabel = (key, value) =>
+  FIELD_LIMITS[key] ? `${String(value ?? "").length} / ${FIELD_LIMITS[key]}` : "";
 
 // Preview-only outline around the selected section. The id is checked
 // against the contract's id pattern before it reaches the selector, and the
