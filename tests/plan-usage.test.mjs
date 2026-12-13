@@ -37,11 +37,11 @@ const take = (db, plan, kind, now = NOW, accountId = "acct-1") =>
 
 test("allowances follow the approved plan table", () => {
   assert.deepEqual(allowance("free", "generation"), { perDay: 5, perMonth: null });
-  assert.deepEqual(allowance("creator", "generation"), { perDay: 25, perMonth: 150 });
-  assert.deepEqual(allowance("pro", "generation"), { perDay: 60, perMonth: 500 });
+  assert.deepEqual(allowance("creator", "generation"), { perDay: 10, perMonth: 60 });
+  assert.deepEqual(allowance("pro", "generation"), { perDay: 30, perMonth: 300 });
   assert.deepEqual(allowance("free", "rewrite"), { perDay: null, perMonth: 0 });
-  assert.deepEqual(allowance("creator", "rewrite"), { perDay: null, perMonth: 500 });
-  assert.deepEqual(allowance("pro", "rewrite"), { perDay: null, perMonth: 1500 });
+  assert.deepEqual(allowance("creator", "rewrite"), { perDay: null, perMonth: 300 });
+  assert.deepEqual(allowance("pro", "rewrite"), { perDay: null, perMonth: 1000 });
   assert.deepEqual(allowance("enterprise", "generation"), { perDay: 0, perMonth: 0 });
   assert.deepEqual(allowance("pro", "images"), { perDay: 0, perMonth: 0 });
   assert.deepEqual(resets(NOW), { day: Date.UTC(2026, 11, 13), month: Date.UTC(2027, 0, 1) });
@@ -69,16 +69,15 @@ test("the monthly limit counts every day of the UTC month only", async () => {
   const { sqlite, db } = d1();
   const put = sqlite.prepare("INSERT INTO account_usage VALUES ('acct-1', 'generation', ?, ?)");
   put.run("2026-11-30", 25); // last month: ignored
-  for (let d = 1; d <= 11; d++)
-    put.run("2026-12-" + String(d).padStart(2, "0"), d === 11 ? 39 : 11); // 149
-  assert.deepEqual(await take(db, "creator", "generation"), { ok: true, day: 1, month: 150 });
+  for (let d = 1; d <= 11; d++) put.run("2026-12-" + String(d).padStart(2, "0"), d === 11 ? 9 : 5); // 59
+  assert.deepEqual(await take(db, "creator", "generation"), { ok: true, day: 1, month: 60 });
   assert.deepEqual(await take(db, "creator", "generation"), {
     ok: false,
     code: "plan_limit",
     window: "month",
     resetsAt: Date.UTC(2027, 0, 1),
   });
-  assert.equal((await take(db, "pro", "generation")).ok, true, "Pro allows 500 a month");
+  assert.equal((await take(db, "pro", "generation")).ok, true, "Pro allows 300 a month");
   assert.equal((await take(db, "creator", "generation", Date.UTC(2027, 0, 1, 0, 0, 1))).ok, true);
 });
 
