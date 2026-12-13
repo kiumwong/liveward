@@ -25,16 +25,18 @@ test("plan cards describe the approved plan table", () => {
     "HTML export",
   ]);
   assert.deepEqual(creator, [
-    "150 site generations a month, up to 25 a day",
-    "500 AI section rewrites a month",
+    "60 site generations a month, up to 10 a day",
+    "300 AI section rewrites a month",
     "AI images",
-    "3 published sites",
+    "1 published site",
     "HTML export",
     "Remove the Liveward badge",
+    "Custom domain (coming soon)",
   ]);
-  assert.ok(pro.includes("1,500 AI section rewrites a month"));
-  assert.ok(pro.includes("10 published sites"));
-  assert.ok(pro.includes("Choose any AI model"));
+  assert.ok(pro.includes("300 site generations a month, up to 30 a day"));
+  assert.ok(pro.includes("1,000 AI section rewrites a month"));
+  assert.ok(pro.includes("5 published sites"));
+  assert.ok(pro.includes("Choose any AI model for full generations"));
 });
 
 test("buttons follow sign-in and the current plan; unknown plan offers nothing", () => {
