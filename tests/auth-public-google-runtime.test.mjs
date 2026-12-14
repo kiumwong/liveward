@@ -331,15 +331,14 @@ run("Studio public cancellation alias fences the callback", async (f) => {
 run("malformed cookie names cannot bypass public auth boundaries", async (f) => {
   const accountName = "__Host-liveward_session";
   const flowName = "__Host-liveward_public_oauth";
-  assert.equal(
-    (await f.call(challengePath, { method: "POST", cookie: accountName })).status,
-    409,
-  );
+  const malformedChallenge = await f.call(challengePath, { method: "POST", cookie: accountName });
+  assert.equal(malformedChallenge.status, 409);
   const a = await start(f);
-  assert.equal(
-    (await f.call(startPath, { method: "POST", cookie: a.cookie + "; " + flowName })).status,
-    409,
-  );
+  const malformedStart = await f.call(startPath, {
+    method: "POST",
+    cookie: a.cookie + "; " + flowName,
+  });
+  assert.equal(malformedStart.status, 409);
   const denied = await f.call(a.path, { cookie: a.cookie + "; " + accountName });
   assert.equal(denied.headers.get("Location"), "/sign-in.html#signin-failed");
   assert.equal(denied.headers.getSetCookie().length, 0);
@@ -347,9 +346,10 @@ run("malformed cookie names cannot bypass public auth boundaries", async (f) => 
   const cookie = cookieOf(accepted);
   assert.match(cookie, /^__Host-liveward_session=/);
   assert.equal((await f.call(session, { cookie: cookie + "; " + accountName })).status, 503);
-  assert.equal(
-    (await f.call(logout, { method: "POST", cookie: cookie + "; " + accountName })).status,
-    503,
-  );
+  const malformedLogout = await f.call(logout, {
+    method: "POST",
+    cookie: cookie + "; " + accountName,
+  });
+  assert.equal(malformedLogout.status, 503);
   assert.equal((await (await f.call(session, { cookie })).json()).status, "authenticated");
 });
