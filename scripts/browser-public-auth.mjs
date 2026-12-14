@@ -225,6 +225,9 @@ try {
         return;
       }
       const response = authResponse ?? (await worker.fetch(request, config));
+      if (path.startsWith("/api/auth/") && response.status >= 400) {
+        console.log("Auth fixture response:", req.method, path, response.status);
+      }
       res.statusCode = response.status;
       for (const [name, value] of response.headers) {
         if (name !== "set-cookie") res.setHeader(name, value);
@@ -337,7 +340,7 @@ try {
     const url = new URL(request.url);
     if (url.hostname === "challenges.cloudflare.com") {
       const script =
-        "window.turnstile={render(_el,options){setTimeout(()=>options.callback(options.cData),25);return 1},remove(){}};";
+        "window.turnstile={render(_el,options){window.completeFixtureChallenge=()=>options.callback(options.cData);return 1},remove(){delete window.completeFixtureChallenge}};";
       const headers = [{ name: "Content-Type", value: "text/javascript" }];
       void fulfill(requestId, 200, headers, script).catch((e) => unexpected.push(e.message));
     } else if (url.hostname === "accounts.google.com") {
@@ -363,7 +366,13 @@ try {
   const loginStatus = () => {
     return login.evaluate("document.getElementById('accountStatus')?.textContent");
   };
-  const waitStatus = (value) => until(async () => (await loginStatus())?.includes(value), value);
+  const waitStatus = async (value) => {
+    try {
+      await until(async () => (await loginStatus())?.includes(value), value);
+    } catch (error) {
+      throw Error(error.message + "; actual UI status: " + (await loginStatus()));
+    }
+  };
   const click = (id) => {
     const expression = "document.getElementById(" + JSON.stringify(id) + ").click()";
     return login.evaluate(expression);
@@ -376,6 +385,12 @@ try {
   };
   const begin = async () => {
     await click("beginSignIn");
+    await waitStatus("Complete the security check");
+    await until(
+      () => login.evaluate("typeof window.completeFixtureChallenge === 'function'"),
+      "fixture challenge rendered",
+    );
+    await login.evaluate("window.completeFixtureChallenge()");
     await waitStatus("Security check complete");
   };
   const studioStatus = (value) => {
@@ -428,8 +443,7 @@ try {
   }
   await click("cancelSignIn");
   await waitStatus("Sign-in cancelled");
-  await click("beginSignIn");
-  await waitStatus("Security check complete");
+  await begin();
   const abandoned = new URL(await login.evaluate("document.getElementById('googleContinue').href"));
   await click("cancelSignIn");
   await waitStatus("Sign-in cancelled");
