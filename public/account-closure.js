@@ -53,7 +53,9 @@ export function mountAccountClosure({
         stage = "waiting";
         phrase.value = "";
         section.hidden = false;
-        render("Verification is pending or has been cancelled. Try again after the request expires.");
+        render(
+          "Verification is pending or has been cancelled. Try again after the request expires.",
+        );
       } else if (result?.status === "available" && result?.available === true) {
         reset("Verify your Google identity before requesting account deletion.");
         section.hidden = false;

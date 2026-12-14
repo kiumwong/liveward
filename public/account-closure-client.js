@@ -56,10 +56,7 @@ export function createAccountClosureClient({ origin, fetchImpl = fetch, navigate
   return Object.freeze({
     async status() {
       const value = await request(root + "status");
-      if (
-        value?.available !== true ||
-        !["available", "waiting", "verified"].includes(value.status)
-      )
+      if (value?.available !== true || !["available", "waiting", "verified"].includes(value.status))
         return { available: false };
       return { available: true, status: value.status };
     },

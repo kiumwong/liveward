@@ -141,9 +141,8 @@ async function routeFixture(f) {
   const raw = token(90);
   const digest = await digestToken(raw);
   f.sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?").run(token(1));
-  f.sql
-    .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
-    .run(digest, "a", f.now + 3600000);
+  const insertSession = "INSERT INTO auth_account_sessions VALUES (?,?,?,0)";
+  f.sql.prepare(insertSession).run(digest, "a", f.now + 3600000);
   f.sql
     .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
     .run(token(91), "c90", token(92), token(93), "", "", f.now, f.now + 600000);
@@ -201,6 +200,7 @@ run("real SQLite cancellation invalidates a verified proof", async (f) => {
   assert.equal((await request("cancel", {})).status, 200);
   assert.equal((await request("confirm", { confirmation: "DELETE" })).status, 403);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
-  const row = f.sql.prepare("SELECT verifier,nonce FROM public_account_reconfirmation WHERE phase=3");
+  const query = "SELECT verifier,nonce FROM public_account_reconfirmation WHERE phase=3";
+  const row = f.sql.prepare(query);
   assert.deepEqual({ ...row.get() }, { verifier: "", nonce: "" });
 });
