@@ -25,6 +25,7 @@ import {
   RESTORE_PAGE_LIMIT,
   reapplyRestoredClosures,
   verifyRestoreCoverage,
+  verifyRestoreSweep,
 } from "../src/auth/closure-restore-executor.mjs";
 
 const SOURCE_ID = "92345678-1234-4234-8234-123456789abc";
@@ -215,6 +216,7 @@ test("restore drill: closed and erased account restored live is re-closed, verif
     assert.deepEqual(result, {
       reclosed: 1,
       absent: 0,
+      contradictory: 0,
       unavailable: 0,
       dependencies: "clear",
       next: null,
@@ -250,6 +252,7 @@ test("restore drill: closed and erased account restored live is re-closed, verif
       closed: 1,
       absent: 0,
       open: 0,
+      contradictory: 0,
       unavailable: 0,
       dependencies: "clear",
       ready: true,
@@ -346,6 +349,152 @@ test("executor pages receipts within the query budget", async () => {
     const second = await reapplyRestoredClosures({ ...ctx.args(), after: first.next });
     assert.equal(second.absent, 2);
     assert.equal(second.next, null);
+  });
+});
+
+// A restore that lands after closure but before erasure brings back the queue row.
+async function restoredQueued(ctx) {
+  assert.equal(await closeA(ctx), true);
+  ctx.snapshot();
+  const [receipt] = await ctx.adapter().readPage();
+  freeze(ctx.ledger, 1);
+  ctx.restore();
+  return receipt;
+}
+
+test("restore between closure and erasure: requeue keeps first closure time and a fresh fence", async () => {
+  await drill(async (ctx) => {
+    const receipt = await restoredQueued(ctx);
+    const s = ctx.source;
+    // Simulate a restored row whose fence already passed and which was deferred,
+    // with a later (re-close) timestamp than the ledger's first closure.
+    s.prepare(
+      "UPDATE public_account_erasure_queue SET closed_at=?,eligible_at=unixepoch()-5,retry_after=unixepoch()+3600",
+    ).run(receipt.closed_at + 30);
+    assert.equal(
+      (await verifyRestoreCoverage(ctx.args())).ready,
+      false,
+      "stale fence is not ready",
+    );
+    const result = await reapplyRestoredClosures(ctx.args());
+    assert.equal(result.reclosed, 1);
+    const q = s.prepare("SELECT * FROM public_account_erasure_queue").get();
+    assert.equal(q.closed_at, receipt.closed_at);
+    assert.ok(q.eligible_at >= Math.floor(Date.now() / 1000) + 600);
+    assert.equal(q.retry_after, 0);
+    // A longer existing fence is never shortened.
+    s.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()+5000");
+    await reapplyRestoredClosures(ctx.args());
+    assert.ok(
+      s.prepare("SELECT eligible_at e FROM public_account_erasure_queue").get().e >=
+        Math.floor(Date.now() / 1000) + 4990,
+    );
+    assert.equal((await verifyRestoreCoverage(ctx.args())).ready, true);
+  });
+});
+
+test("restore with earlier contradictory queue evidence is left untouched and never ready", async () => {
+  await drill(async (ctx) => {
+    const receipt = await restoredQueued(ctx);
+    ctx.source
+      .prepare("UPDATE public_account_erasure_queue SET closed_at=?,eligible_at=1")
+      .run(receipt.closed_at - 1);
+    const result = await reapplyRestoredClosures(ctx.args());
+    assert.equal(result.contradictory, 1);
+    assert.equal(result.reclosed, 0);
+    const q = ctx.source
+      .prepare("SELECT closed_at,eligible_at FROM public_account_erasure_queue")
+      .get();
+    assert.deepEqual({ ...q }, { closed_at: receipt.closed_at - 1, eligible_at: 1 });
+    const coverage = await verifyRestoreCoverage(ctx.args());
+    assert.equal(coverage.contradictory, 1);
+    assert.equal(coverage.ready, false);
+  });
+});
+
+test("an incomplete batch acknowledgment counts as unavailable, not re-closed", async () => {
+  await drill(async (ctx) => {
+    ctx.snapshot();
+    assert.equal(await closeA(ctx), true);
+    freeze(ctx.ledger, 1);
+    ctx.restore();
+    const args = ctx.args();
+    const real = args.source;
+    for (const acks of [
+      async (statements) => (await real.batch(statements)).slice(1),
+      async (statements) => {
+        const out = await real.batch(statements);
+        out[5] = { success: false };
+        return out;
+      },
+      async () => {
+        throw Error("lost acknowledgment");
+      },
+    ]) {
+      const source = { ...real, batch: acks };
+      const result = await reapplyRestoredClosures({ ...args, source });
+      assert.equal(result.unavailable, 1);
+      assert.equal(result.reclosed, 0);
+    }
+    // A separate verification pass then inspects the actual state.
+    assert.equal((await verifyRestoreCoverage(args)).closed, 1);
+  });
+});
+
+test("coverage negative controls: surviving proof, unscrubbed flow, wrong closure time, open flow past the fence", async () => {
+  await drill(async (ctx) => {
+    ctx.snapshot();
+    assert.equal(await closeA(ctx), true);
+    freeze(ctx.ledger, 1);
+    ctx.restore();
+    await reapplyRestoredClosures(ctx.args());
+    const s = ctx.source;
+    const ready = async () => (await verifyRestoreCoverage(ctx.args())).ready;
+    assert.equal(await ready(), true);
+    const start = Math.floor(Date.now() / 1000);
+    const proof = s.prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)");
+    proof.run(token(1), token(90), "member", "", "", start, start + 300);
+    assert.equal(await ready(), false, "surviving proof");
+    s.exec("DELETE FROM public_account_reconfirmation");
+    s.prepare("UPDATE public_oauth_flows SET verifier='v' WHERE state_digest=?").run(token(11));
+    assert.equal(await ready(), false, "unscrubbed linked flow");
+    s.prepare("UPDATE public_oauth_flows SET verifier='' WHERE state_digest=?").run(token(11));
+    const queued = s
+      .prepare("SELECT closed_at,eligible_at FROM public_account_erasure_queue")
+      .get();
+    s.prepare("UPDATE public_account_erasure_queue SET closed_at=?").run(queued.closed_at + 1);
+    assert.equal(await ready(), false, "queue closure time differs from ledger");
+    s.prepare("UPDATE public_account_erasure_queue SET closed_at=?").run(queued.closed_at);
+    // An open (phase 1) public flow expiring within 60 s of the fence: not ready.
+    s.prepare("UPDATE public_oauth_flows SET phase=1 WHERE state_digest=?").run(token(13));
+    assert.equal(await ready(), true, "fresh fence outlasts every allowed flow");
+    s.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()+600");
+    assert.equal(await ready(), false, "fence does not outlast an open flow by 60 s");
+    s.prepare("UPDATE public_account_erasure_queue SET eligible_at=?").run(queued.eligible_at);
+    s.prepare("UPDATE public_oauth_flows SET phase=2 WHERE state_digest=?").run(token(13));
+    assert.equal(await ready(), true);
+  });
+});
+
+test("full sweep: ready only when every page is ready and the sweep reaches the end", async () => {
+  await drill(async (ctx) => {
+    freeze(ctx.ledger, 1);
+    await reapplyRestoredClosures(ctx.args()); // pins the source marker frozen
+    for (let i = 0; i < 7; i++)
+      ctx.ledger
+        .prepare("INSERT INTO closure_restore_ledger VALUES (?,1,NULL)")
+        .run(`4${i}345678-1234-4234-8234-123456789abc`);
+    const partial = await verifyRestoreSweep({ ...ctx.args(), maxPages: 1 });
+    assert.equal(partial.complete, false);
+    assert.equal(partial.ready, false);
+    const full = await verifyRestoreSweep(ctx.args());
+    assert.equal(full.complete, true);
+    assert.equal(full.ready, true);
+    assert.equal(full.absent, 7);
+    assert.equal(full.pages, 2);
+    ctx.source.exec("UPDATE deployment_identity SET restore_ready=1");
+    assert.equal((await verifyRestoreSweep(ctx.args())).ready, false, "source unfrozen");
+    assert.equal(await verifyRestoreSweep({ ...ctx.args(), maxPages: 6 }), null);
   });
 });
 

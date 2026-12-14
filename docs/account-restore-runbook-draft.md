@@ -56,42 +56,44 @@ Maintenance review follow-up: source readiness is checked before both operations
 
 ## Operator restore executor (staged draft, Claude)
 
-`src/auth/closure-restore-executor.mjs` is operator-only. The Worker and the closure route never import it (a test checks this), and it is not routed or scheduled. Run it only after a source restore, with the independent ledger frozen for the exact source UUID.
+`src/auth/closure-restore-executor.mjs` is operator-only. The Worker and the closure route never import it (a test checks this), and it is not routed or scheduled. Run it only after the external freeze and drain steps above, after a source restore, and with the independent ledger frozen for the exact source UUID. A source without the expected marker is refused.
 
-- `reapplyRestoredClosures({ source, ledger, expectedSourceId, after, limit })` refuses before any write if:
-  - the ledger control row is missing, unfrozen, or keyed to another source;
-  - the source marker does not carry the expected UUID.
+- **`reapplyRestoredClosures({ source, ledger, expectedSourceId, after, limit })`**
+  - Refuses before any write unless the ledger control is frozen for the expected source and the source marker carries that UUID.
+  - Pins the restored source marker to frozen (`restore_ready=0`), because a restore can rewind it.
+  - Handles each ledger receipt in pages of at most 5, by exact internal UUID only, never by email or Google subject. For each one it:
+    1. rechecks the ledger freeze;
+    2. runs one atomic six-statement batch. The batch **revokes every session first**, then deletes reconfirmation proofs, retires and scrubs linked OAuth flows, deletes the restored profile and marks the account inactive. Last, it performs a **bounded idempotent requeue**:
+       - the queue's `closed_at` becomes the ledger's first verified closure time;
+       - `eligible_at` becomes at least now + 660 s and is never shortened;
+       - `retry_after` is cleared;
+       - a restored queue row with an _earlier_, contradictory `closed_at` is left untouched and counted as `contradictory`;
+    3. inspects the acknowledgment, which counts only when all six statements report success. A short, failed or thrown batch counts as `unavailable` and is not verified in the same pass; a separate `verifyRestoreCoverage` run inspects the real state.
+  - Never deletes accounts, never writes the ledger, and never unfreezes.
+- **`verifyRestoreCoverage(...)`** is read-only and checks a single page. An account counts as **closed** only when every one of these holds:
+  - the account is inactive;
+  - it has no live session;
+  - no reconfirmation proof survives;
+  - every linked flow is retired (phase 3) and scrubbed;
+  - it has no profile;
+  - its queue `closed_at` equals the ledger's;
+  - its fence outlasts every open public flow by at least 60 s.
 
-  Otherwise it pins the restored source marker to frozen (`restore_ready=0`, because a restore may have rewound it to enabled). Then, for each ledger receipt in pages of at most 5, it handles the account by exact internal UUID, never by email or Google subject:
-  1. Rechecks the ledger freeze.
-  2. In one atomic batch, **revokes every session first**. It then deletes reconfirmation proofs, retires linked OAuth flows, deletes the restored profile, marks the account inactive, and requeues it with the ledger's first closure time and a fresh 11-minute callback fence.
-  3. Every statement in the batch also requires the frozen source marker.
+  The page is `ready` only when both freezes hold, the shared dependency fence is clear, and every account is absent or closed.
 
-  It never deletes accounts, never writes the ledger, and never unfreezes. It returns aggregate counts plus the dependency fence state.
+- **`verifyRestoreSweep(...)`** is the reopen check. It sweeps from the first receipt for up to 5 pages, at most 45 queries. It reports `ready` only when it reaches the last receipt and every page was ready. A larger ledger is never `ready` here; sweep it from an operator path without the Worker per-invocation limit, with no executor run in between.
+- **Reopening** is manual and needs both signals: ledger `frozen=0` and source `restore_ready=1`. It comes only after a ready full sweep and the external drain checks. The normal erasure pass then erases the re-closed accounts, and their receipts complete again with the first closure time.
+- **Budget:** at most 44 D1 queries per executor call (4 preflight + 8 per account × 5) and 9 per coverage page.
+- **Unknown dependencies:** an account with an unknown dependency is still re-closed, because closing is protective, but the result reports `dependencies: "blocked"` and the account is never ready.
 
-- `verifyRestoreCoverage(...)` is read-only. A page reports `ready` only if all of these hold:
-  - both the ledger and the source are frozen;
-  - the shared dependency fence is clear;
-  - every receipt's account is absent or fully closed (inactive, no live session, no profile, queued).
+**Synthetic drill** (`tests/auth-closure-restore-executor.test.mjs`, two SQLite files, restore by `VACUUM INTO`) covers:
 
-  The operator must see `ready` on every page before reopening.
+- restore after erasure: re-close → ready → manual reopen → re-erase;
+- restore between closure and erasure: fresh fence, first closure time, deferral cleared, fence never shortened;
+- contradictory earlier evidence;
+- incomplete, failed and thrown batch acknowledgments;
+- coverage negative controls (surviving proof, unscrubbed flow, wrong closure time, fence too short for an open flow);
+- full sweep versus partial sweep;
+- dependency block, account absent after restore, paging, and refusal of bad input or identity.
 
-- Reopening is manual and needs both signals: ledger `frozen=0` and source `restore_ready=1`. After that, the normal erasure pass erases the re-closed accounts, and their receipts complete again with the first closure time.
-- Budget: at most 44 D1 queries per call (4 preflight + 8 per account × 5).
-- An unknown account dependency still re-closes (closing is protective), but it reports `dependencies: "blocked"`, and coverage is never ready.
-
-The synthetic drill is `tests/auth-closure-restore-executor.test.mjs`. It uses two SQLite files, and a restore is a `VACUUM INTO` snapshot taken before closure. The drill covers:
-
-- close and erase;
-- refusal when the ledger is unfrozen;
-- freeze and restore (account live again, marker rewound);
-- refusal on wrong identity;
-- re-close, with the unrelated account untouched and idempotency checked;
-- ready, with nothing reopened;
-- manual reopen, then re-erasure;
-- the dependency block;
-- an account absent after restore;
-- paging;
-- input refusal.
-
-Negative controls: disabling session revocation or the ledger-freeze check each fails two tests. This is not a hosted D1 restore drill. Real D1 batch and pragma behavior, the operator invocation path and separate database IDs remain gates.
+Negative controls: reverting the requeue to `DO NOTHING`, dropping the acknowledgment check, or dropping the proof check each fails its test. This is not a hosted D1 restore. Real D1 batch and pragma behaviour, the operator invocation path, and separate database IDs remain gates.

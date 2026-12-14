@@ -74,20 +74,36 @@ async function receiptPage(ledger, after, limit) {
   return page.results;
 }
 
-// absent: no account row. closed: inactive, no live session, no profile, queued.
-async function accountState(source, accountId) {
+// absent: no account row. closed: inactive, no live session, no reconfirmation
+// proof, every linked flow retired and scrubbed, no profile, and queued with
+// the ledger's first closure time behind a fence that outlasts every open
+// public flow (plus 60 s). contradictory: the queue carries a closure time
+// earlier than the ledger's first verified closure. open: anything else.
+async function accountState(source, accountId, closedAt) {
+  const sessions = "SELECT digest FROM auth_account_sessions WHERE account_id=?1";
   const row = await source
     .prepare(
       `SELECT
         NOT EXISTS (SELECT 1 FROM auth_accounts WHERE id=?1) AS absent,
+        EXISTS (SELECT 1 FROM public_account_erasure_queue
+          WHERE account_id=?1 AND closed_at<?2) AS contradictory,
         EXISTS (SELECT 1 FROM auth_accounts WHERE id=?1 AND active=0)
           AND NOT EXISTS (SELECT 1 FROM auth_account_sessions WHERE account_id=?1 AND revoked<>1)
+          AND NOT EXISTS (SELECT 1 FROM public_account_reconfirmation
+            WHERE session_digest IN (${sessions}))
+          AND NOT EXISTS (SELECT 1 FROM public_oauth_flows f
+            JOIN public_oauth_session_links l ON l.state_digest=f.state_digest
+            WHERE l.digest IN (${sessions}) AND (f.phase<>3 OR f.verifier<>'' OR f.nonce<>''))
           AND NOT EXISTS (SELECT 1 FROM auth_google_profiles WHERE account_id=?1)
-          AND EXISTS (SELECT 1 FROM public_account_erasure_queue WHERE account_id=?1) AS closed`,
+          AND EXISTS (SELECT 1 FROM public_account_erasure_queue q
+            WHERE q.account_id=?1 AND q.closed_at=?2
+              AND q.eligible_at*1000>=60000+COALESCE((SELECT max(expires_at)
+                FROM public_oauth_flows WHERE phase IN (0,1)),0)) AS closed`,
     )
-    .bind(accountId)
+    .bind(accountId, closedAt)
     .first();
   if (row?.absent === 1) return "absent";
+  if (row?.contradictory === 1) return "contradictory";
   if (row?.closed === 1) return "closed";
   return row && row.absent === 0 ? "open" : null;
 }
@@ -121,7 +137,7 @@ export async function reapplyRestoredClosures({
     const dependencies = (await dependenciesClear(source)) ? "clear" : "blocked";
     const page = await receiptPage(ledger, after, limit);
     if (!page) return { refused: "ledger_page" };
-    const counts = { reclosed: 0, absent: 0, unavailable: 0 };
+    const counts = { reclosed: 0, absent: 0, contradictory: 0, unavailable: 0 };
     for (const { account_id: id, closed_at: closedAt } of page) {
       try {
         // The freeze is rechecked per account: an operator unfreeze stops the run.
@@ -131,7 +147,7 @@ export async function reapplyRestoredClosures({
         }
         const bind = (sql) => source.prepare(sql).bind(id, expectedSourceId);
         const sessions = "SELECT digest FROM auth_account_sessions WHERE account_id=?1";
-        await source.batch([
+        const statements = [
           // Session revocation first.
           bind(
             `UPDATE auth_account_sessions SET revoked=1 WHERE account_id=?1 AND ${SOURCE_FROZEN}`,
@@ -147,19 +163,36 @@ export async function reapplyRestoredClosures({
           ),
           bind(`DELETE FROM auth_google_profiles WHERE account_id=?1 AND ${SOURCE_FROZEN}`),
           bind(`UPDATE auth_accounts SET active=0 WHERE id=?1 AND ${SOURCE_FROZEN}`),
-          // First closure time from the ledger; a fresh callback fence from now.
+          // Bounded idempotent requeue: the ledger's first verified closure time and
+          // a fresh callback fence from now (never shortened). A restored queue row
+          // with an earlier, contradictory closure time is left untouched.
           source
             .prepare(
               `INSERT INTO public_account_erasure_queue(account_id,closed_at,eligible_at)
               SELECT ?1,?3,unixepoch()+660
               WHERE EXISTS (SELECT 1 FROM auth_accounts WHERE id=?1) AND ${SOURCE_FROZEN}
-              ON CONFLICT(account_id) DO NOTHING`,
+              ON CONFLICT(account_id) DO UPDATE SET closed_at=excluded.closed_at,
+                eligible_at=max(public_account_erasure_queue.eligible_at,excluded.eligible_at),
+                retry_after=0
+              WHERE public_account_erasure_queue.closed_at>=excluded.closed_at`,
             )
             .bind(id, expectedSourceId, closedAt),
-        ]);
-        const state = await accountState(source, id);
+        ];
+        const acks = await source.batch(statements);
+        // Every statement must acknowledge. An ambiguous batch stays unavailable
+        // until a separate verifyRestoreCoverage pass inspects the account.
+        if (
+          !Array.isArray(acks) ||
+          acks.length !== statements.length ||
+          acks.some((ack) => ack?.success !== true)
+        ) {
+          counts.unavailable++;
+          continue;
+        }
+        const state = await accountState(source, id, closedAt);
         if (state === "absent") counts.absent++;
         else if (state === "closed") counts.reclosed++;
+        else if (state === "contradictory") counts.contradictory++;
         else counts.unavailable++;
       } catch {
         counts.unavailable++;
@@ -175,10 +208,10 @@ export async function reapplyRestoredClosures({
   }
 }
 
-// Read-only. ready is true for this page only when the ledger and source are
-// both frozen, dependencies are clear, and every receipt's account is absent
-// or fully closed. The operator must see ready on every page (next === null at
-// the end) before manually reopening. Nothing here reopens.
+// Read-only, one page. ready is true for this page only when the ledger and
+// source are both frozen, dependencies are clear, and every receipt's account
+// is absent or fully closed. Use verifyRestoreSweep for the reopen decision.
+// Nothing here reopens.
 export async function verifyRestoreCoverage({
   source,
   ledger,
@@ -197,9 +230,9 @@ export async function verifyRestoreCoverage({
     const dependencies = (await dependenciesClear(source)) ? "clear" : "blocked";
     const page = await receiptPage(ledger, after, limit);
     if (!page) return null;
-    const counts = { closed: 0, absent: 0, open: 0, unavailable: 0 };
-    for (const { account_id: id } of page) {
-      const state = await accountState(source, id).catch(() => null);
+    const counts = { closed: 0, absent: 0, open: 0, contradictory: 0, unavailable: 0 };
+    for (const { account_id: id, closed_at: closedAt } of page) {
+      const state = await accountState(source, id, closedAt).catch(() => null);
       counts[state ?? "unavailable"]++;
     }
     return {
@@ -210,10 +243,40 @@ export async function verifyRestoreCoverage({
         sourceOk &&
         dependencies === "clear" &&
         counts.open === 0 &&
+        counts.contradictory === 0 &&
         counts.unavailable === 0,
       next: page.length === limit ? page[page.length - 1].account_id : null,
     };
   } catch {
     return null;
   }
+}
+
+// Read-only full sweep from the first receipt: up to RESTORE_SWEEP_PAGES pages
+// (9 queries each, 45 at most). ready is true only when the sweep reached the
+// last receipt (next === null) and every page was ready. A sweep that needs
+// more pages is never ready here; run it from an operator path without the
+// Worker per-invocation limit, with no executor run in between. Reopening
+// stays a manual step (ledger frozen=0 and source restore_ready=1) after a
+// ready sweep and the external freeze/drain checks in the runbook.
+export const RESTORE_SWEEP_PAGES = 5;
+export async function verifyRestoreSweep({ source, ledger, expectedSourceId, maxPages = 5 }) {
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > RESTORE_SWEEP_PAGES)
+    return null;
+  const total = { closed: 0, absent: 0, open: 0, contradictory: 0, unavailable: 0, pages: 0 };
+  let after = "";
+  let ready = true;
+  let dependencies = "clear";
+  for (let i = 0; i < maxPages; i++) {
+    const page = await verifyRestoreCoverage({ source, ledger, expectedSourceId, after });
+    if (!page) return null;
+    total.pages++;
+    for (const key of ["closed", "absent", "open", "contradictory", "unavailable"])
+      total[key] += page[key];
+    if (page.dependencies !== "clear") dependencies = page.dependencies;
+    ready &&= page.ready;
+    if (page.next === null) return { ...total, dependencies, ready, complete: true };
+    after = page.next;
+  }
+  return { ...total, dependencies, ready: false, complete: false };
 }
