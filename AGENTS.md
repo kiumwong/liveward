@@ -21,6 +21,12 @@ When local dependency installation or browser execution is unavailable, ChatGPT 
 
 All contributors follow the same rules. GitHub is the source of truth; the founder owns priorities and release authorization. Agent identity does not confer approval or production access.
 
+### Engineering delivery ownership (founder direction, 2026-12-13 ET)
+
+- ChatGPT is the engineering delivery owner: implement fixes, commit to the coordinated draft branch, investigate failed CI steps, correct regressions, rerun checks, and own release acceptance. Do not routinely hand off implementation just because local tools are unavailable; use the founder-authorized draft CI exception above.
+- Dot and Muse primarily provide independent review: Dot focuses on security, data integrity and concurrency; Muse focuses on UX, browser behavior and functional quality. They may implement explicitly assigned or parallel work when useful, but coordinate ownership first. A contributor must not independently approve their own changes.
+- For failed checks or blocking findings, ChatGPT owns resolution: reproduce or inspect exact-head evidence, implement the smallest safe fix, add regression coverage, commit, and verify the new exact head. If another contributor has already fixed it, validate their changes rather than duplicate them. Escalate genuine permission, budget, or founder-approval blockers promptly; keep all production release gates intact.
+
 - Before starting, read this file and the current requirements, fetch the latest main, and check open issues and PRs. Record the task, contributor, scope, expected acceptance criteria and related issue/PR. Coordinate overlapping files or dependencies before editing; do not duplicate, overwrite or silently supersede another contributor's work.
 - Use a separate branch per task, preferably `agent/<contributor>/<short-task>` (existing branch names are valid). Keep PRs small and focused. Declare stacked PR dependencies explicitly; review the diff against the intended base and revalidate after retargeting or resolving conflicts. Never force-push another contributor's branch.
 - Open a draft PR for incomplete or unvalidated work; use the repository PR template. Identify yourself as the authoring agent in the description. Review another agent's PR independently when requested; inspect the actual diff, requirements, test results and failure paths. Do not approve your own work or misrepresent a founder approval.
