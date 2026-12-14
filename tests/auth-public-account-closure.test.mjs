@@ -4,7 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { closePublicAccount, publicClosureSchema } from "../src/auth/public-account-closure.mjs";
-import { publicReconfirmationSchema } from "../src/auth/public-account-reconfirmation.mjs";
+import {
+  createPublicReconfirmationStore,
+  publicReconfirmationSchema,
+} from "../src/auth/public-account-reconfirmation.mjs";
+import { createAccountClosureRoute } from "../src/auth/public-account-closure-route.mjs";
+import { digestToken } from "../src/auth/session.mjs";
 
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 function fixture() {
@@ -48,6 +53,10 @@ function fixture() {
       return {
         bind(...args) {
           return {
+            async first() {
+              const values = Object.fromEntries(args.map((value, i) => [String(i + 1), value]));
+              return sql.prepare(query).get(values) ?? null;
+            },
             async all() {
               const values = Object.fromEntries(args.map((value, i) => [String(i + 1), value]));
               return { success: true, results: sql.prepare(query).all(values) };
@@ -66,7 +75,7 @@ function fixture() {
       confirmed: true,
       ...over,
     });
-  return { sql, close, now };
+  return { sql, db, close, now };
 }
 const run = (name, fn) =>
   test(name, async () => {
@@ -118,4 +127,80 @@ run("closure requires a verified proof for the exact session", async (f) => {
   assert.equal(await f.close(), false);
   assert.equal(await f.close({ sessionDigest: token(2) }), false);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
+});
+
+run("closure refuses unresolved dependency schemas without mutation", async (f) => {
+  f.sql.exec("CREATE TABLE account_entitlements(account_id TEXT PRIMARY KEY)");
+  assert.equal(await f.close(), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_reconfirmation").get().n, 2);
+});
+
+async function routeFixture(f) {
+  const raw = token(90);
+  const digest = await digestToken(raw);
+  f.sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?").run(token(1));
+  f.sql
+    .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+    .run(digest, "a", f.now + 3600000);
+  f.sql
+    .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
+    .run(token(91), "c90", token(92), token(93), "", "", f.now, f.now + 600000);
+  f.sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(token(91), digest);
+  const store = createPublicReconfirmationStore(f.db);
+  const intent = {
+    sessionDigest: digest,
+    stateDigest: token(94),
+    verifier: token(95),
+    nonce: token(96),
+  };
+  assert.ok(await store.issue(intent));
+  assert.ok(await store.consume(intent));
+  assert.equal(await store.markVerified({ ...intent, subject: "member" }), true);
+  const origin = "https://studio.example";
+  const route = createAccountClosureRoute({
+    enabled: true,
+    approved: true,
+    origin,
+    protectedSubject: "founder",
+    store,
+    close: (context) => closePublicAccount(f.db, context),
+  });
+  return (operation, body) =>
+    route(
+      new Request(origin + "/api/auth/account/closure/" + operation, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          Cookie: "__Host-liveward_session=" + raw,
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+}
+
+run("real SQLite closure route consumes proof and cannot close a second time", async (f) => {
+  const request = await routeFixture(f);
+  assert.deepEqual(await (await request("status")).json(), {
+    available: true,
+    status: "verified",
+  });
+  assert.equal((await request("confirm", { confirmation: "delete" })).status, 403);
+  const result = await request("confirm", { confirmation: "DELETE" });
+  assert.deepEqual(await result.json(), { status: "closed" });
+  assert.equal((await request("confirm", { confirmation: "DELETE" })).status, 403);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_reconfirmation").get().n, 0);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='b'").get().active, 1);
+});
+
+run("real SQLite cancellation invalidates a verified proof", async (f) => {
+  const request = await routeFixture(f);
+  assert.equal((await request("cancel", {})).status, 200);
+  assert.equal((await request("confirm", { confirmation: "DELETE" })).status, 403);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+  const row = f.sql.prepare("SELECT verifier,nonce FROM public_account_reconfirmation WHERE phase=3");
+  assert.deepEqual({ ...row.get() }, { verifier: "", nonce: "" });
 });

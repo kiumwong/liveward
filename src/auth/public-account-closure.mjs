@@ -37,7 +37,8 @@ export async function closePublicAccount(db, context) {
     return false;
   try {
     // A single write and trigger, fenced by DB time and the verified subject.
-    // Refuse any account with non-public session history (including controlled mode).
+    // Refuse non-public session history and known future dependency schemas.
+    // This conservative fence is removed only by a reviewed integrated erasure transaction.
     const result = await db
       .prepare(
         `INSERT INTO public_account_closure_write(account_id)
@@ -51,6 +52,12 @@ export async function closePublicAccount(db, context) {
           AND EXISTS (SELECT 1 FROM public_account_reconfirmation p
             WHERE p.session_digest=s.digest AND p.subject=a.subject AND p.phase=2
               AND p.expires_at>unixepoch())
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
+              'account_entitlements','billing_events','account_operations',
+              'workspace_projects','workspace_operations','workspace_revisions'
+            )
+          )
           AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions other
             WHERE other.account_id=a.id AND NOT EXISTS (
