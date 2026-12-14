@@ -121,6 +121,8 @@ function studio(origin = "https://example.liveward.test") {
     listCuratedPhotos,
     swapCuratedPhoto,
     replaceWithUpload,
+    createPublicAuthClient: () => ({}),
+    mountPublicAccount: () => {},
     STARTER_PREVIEWS,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });

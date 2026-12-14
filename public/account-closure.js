@@ -1,0 +1,137 @@
+// Draft UI controller. Not mounted by Studio; no default network client.
+// An approved, independently reviewed client must supply authoritative status.
+export function mountAccountClosure({
+  enabled = false,
+  client,
+  section,
+  status,
+  begin,
+  confirm,
+  phrase,
+  submit,
+  cancel,
+}) {
+  section.hidden = true;
+  confirm.hidden = true;
+  cancel.hidden = true;
+  submit.disabled = true;
+  phrase.value = "";
+  if (enabled !== true || !client) return null;
+  let stage = "idle";
+  let busy = false;
+  let generation = 0;
+  function render(message) {
+    status.textContent = message;
+    begin.hidden = stage !== "idle";
+    begin.disabled = busy;
+    confirm.hidden = stage !== "verified";
+    cancel.hidden = stage === "idle" || stage === "closed" || stage === "uncertain";
+    cancel.disabled = busy;
+    phrase.disabled = busy || stage !== "verified";
+    submit.disabled = busy || stage !== "verified" || phrase.value !== "DELETE";
+  }
+  function reset(message) {
+    generation++;
+    stage = "idle";
+    busy = false;
+    phrase.value = "";
+    render(message);
+  }
+  async function sync() {
+    if (busy || stage === "closed" || stage === "uncertain") return;
+    const request = ++generation;
+    try {
+      const result = await client.status();
+      if (request !== generation) return;
+      if (result?.status === "verified" && result?.available === true) {
+        stage = "verified";
+        section.hidden = false;
+        render(
+          "Identity verified. Review the consequences and confirm only if you want to proceed.",
+        );
+      } else if (result?.status === "waiting" && result?.available === true) {
+        stage = "waiting";
+        phrase.value = "";
+        section.hidden = false;
+        render(
+          "Verification is pending or has been cancelled. Try again after the request expires.",
+        );
+      } else if (result?.status === "available" && result?.available === true) {
+        reset("Verify your Google identity before requesting account deletion.");
+        section.hidden = false;
+      } else {
+        reset("Account deletion is unavailable.");
+        section.hidden = true;
+      }
+    } catch {
+      if (request !== generation) return;
+      reset("Account deletion is unavailable.");
+      section.hidden = true;
+    }
+  }
+  begin.addEventListener("click", async () => {
+    if (busy || stage !== "idle" || section.hidden) return;
+    generation++;
+    busy = true;
+    render("Starting identity verification…");
+    try {
+      await client.begin();
+      // The client handles trusted Google navigation. A successful start
+      // alone never unlocks confirmation; only the server status can do so.
+      stage = "waiting";
+      render("Complete Google verification, then return to this account.");
+    } catch {
+      reset("Unable to start verification. No deletion was requested.");
+    } finally {
+      busy = false;
+      render(status.textContent);
+    }
+  });
+  phrase.addEventListener("input", () => render(status.textContent));
+  cancel.addEventListener("click", async () => {
+    if (busy || stage === "closed" || stage === "uncertain") return;
+    generation++;
+    busy = true;
+    phrase.value = "";
+    render("Cancelling…");
+    try {
+      await client.cancel();
+      reset("Account deletion cancelled.");
+    } catch {
+      reset("Cancellation could not be confirmed. Check account status before retrying.");
+      section.hidden = true;
+    }
+  });
+  submit.addEventListener("click", async () => {
+    if (busy || stage !== "verified" || phrase.value !== "DELETE" || section.hidden) return;
+    generation++;
+    busy = true;
+    render("Submitting account deletion request…");
+    try {
+      const result = await client.confirm();
+      phrase.value = "";
+      if (result?.status === "closed" || result?.status === "closed_pending_confirmation") {
+        stage = "closed";
+        render(
+          result.status === "closed"
+            ? "Your account is closed. Permanent data erasure is pending."
+            : "Your account is closed. Deletion confirmation is pending; do not submit again.",
+        );
+      } else if (result?.status === "not_closed") {
+        reset("This request did not close your account. Check account status before retrying.");
+      } else {
+        throw Error("Unconfirmed");
+      }
+    } catch {
+      stage = "uncertain";
+      phrase.value = "";
+      render(
+        "We could not confirm the outcome. Do not submit again until account status is checked.",
+      );
+    } finally {
+      busy = false;
+      render(status.textContent);
+    }
+  });
+  return Object.freeze({ sync });
+}
