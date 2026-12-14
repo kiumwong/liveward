@@ -84,8 +84,8 @@ export async function dispatchClosure(request, env, { fetchImpl = fetch, clock =
       .first();
     if (ready?.ready !== 1) return reply(503, "unavailable");
     const store = createPublicReconfirmationStore(source);
-    if (url.pathname.startsWith("/api/auth/google/reconfirm/"))
-      return createPublicReconfirmationRoute({
+    if (url.pathname.startsWith("/api/auth/google/reconfirm/")) {
+      const result = await createPublicReconfirmationRoute({
         enabled: true,
         origin,
         clientId: env.GOOGLE_CLIENT_ID,
@@ -94,6 +94,14 @@ export async function dispatchClosure(request, env, { fetchImpl = fetch, clock =
         clock,
         fetchImpl,
       })(request);
+      if (url.pathname !== "/api/auth/google/reconfirm/callback" || request.method !== "GET")
+        return result;
+      // No provider parameters or identity data enter the fixed return location.
+      const headers = new Headers(result.headers);
+      headers.delete("Content-Type");
+      headers.set("Location", "/reconfirm.html#" + (result.status === 200 ? "complete" : "failed"));
+      return new Response(null, { status: 303, headers });
+    }
     const receiptLedger = createClosureRestoreLedger({ source, ledger, expectedSourceId });
     return createAccountClosureRoute({
       enabled: true,
