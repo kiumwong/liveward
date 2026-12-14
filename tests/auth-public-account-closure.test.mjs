@@ -437,7 +437,10 @@ run("lost source acknowledgment is not represented as closed", async (f) => {
         bind(...args) {
           return {
             async all() {
-              await f.db.prepare(query).bind(...args).all();
+              await f.db
+                .prepare(query)
+                .bind(...args)
+                .all();
               throw Error("Fixture lost source acknowledgment");
             },
           };
