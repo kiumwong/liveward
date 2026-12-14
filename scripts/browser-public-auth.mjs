@@ -142,44 +142,42 @@ try {
       },
     },
   };
-  const provider =
-    (clock) =>
-    async (url, init) => {
-      assert.equal(init.redirect, "manual");
-      if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
-        const body = JSON.parse(init.body);
-        return Response.json({
-          success: true,
-          hostname: "localhost",
-          action: "google_signin",
-          cdata: body.response,
-          challenge_ts: new Date(clock() - 1000).toISOString(),
-        });
-      }
-      if (url === "https://www.googleapis.com/oauth2/v3/certs") {
-        return Response.json({ keys: [jwk] }, { headers: { "Cache-Control": "max-age=300" } });
-      }
-      assert.equal(url, "https://oauth2.googleapis.com/token");
-      assert.equal(init.body.get("code"), "browser-fixture-code");
-      assert.equal(init.body.get("redirect_uri"), origin + "/api/auth/google/callback");
-      const verifier = init.body.get("code_verifier");
-      const challenge = createHash("sha256").update(verifier).digest("base64url");
-      assert.equal(challenge, intent.searchParams.get("code_challenge"));
-      exchanges++;
-      const now = Math.floor(clock() / 1000);
-      const claims = {
-        iss: "https://accounts.google.com",
-        aud: clientId,
-        sub: "browser-fixture-account",
-        nonce: intent.searchParams.get("nonce"),
-        iat: now - 1,
-        exp: now + 300,
-      };
-      const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc(claims);
-      const bytes = sign("RSA-SHA256", Buffer.from(token), pair.privateKey);
-      const signature = bytes.toString("base64url");
-      return Response.json({ id_token: token + "." + signature });
+  const provider = (clock) => async (url, init) => {
+    assert.equal(init.redirect, "manual");
+    if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+      const body = JSON.parse(init.body);
+      return Response.json({
+        success: true,
+        hostname: "localhost",
+        action: "google_signin",
+        cdata: body.response,
+        challenge_ts: new Date(clock() - 1000).toISOString(),
+      });
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/certs") {
+      return Response.json({ keys: [jwk] }, { headers: { "Cache-Control": "max-age=300" } });
+    }
+    assert.equal(url, "https://oauth2.googleapis.com/token");
+    assert.equal(init.body.get("code"), "browser-fixture-code");
+    assert.equal(init.body.get("redirect_uri"), origin + "/api/auth/google/callback");
+    const verifier = init.body.get("code_verifier");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    assert.equal(challenge, intent.searchParams.get("code_challenge"));
+    exchanges++;
+    const now = Math.floor(clock() / 1000);
+    const claims = {
+      iss: "https://accounts.google.com",
+      aud: clientId,
+      sub: "browser-fixture-account",
+      nonce: intent.searchParams.get("nonce"),
+      iat: now - 1,
+      exp: now + 300,
     };
+    const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc(claims);
+    const bytes = sign("RSA-SHA256", Buffer.from(token), pair.privateKey);
+    const signature = bytes.toString("base64url");
+    return Response.json({ id_token: token + "." + signature });
+  };
   server = https.createServer({ key: readFileSync(keyPath), cert }, async (req, res) => {
     try {
       const path = new URL(req.url, origin).pathname;
