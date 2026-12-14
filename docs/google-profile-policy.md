@@ -43,3 +43,7 @@ Hidden Studio markup and an unmounted controller require authoritative server ve
 ## Expired reconfirmation cleanup (draft)
 
 Scheduled cleanup deletes expired reconfirmation records of every phase using database time, ordered by expiry and bounded by the existing batch limit. Unexpired proofs remain intact. A supporting expiry index is included. The five-minute validity window is enforced independently of cleanup; physical removal is subject to the hourly schedule and backlog. The cleanup flag and approved retention configuration remain prerequisites. No production cleanup is enabled.
+
+## Closure HTTP boundary (draft)
+
+A separate unmounted status/cancel/confirm adapter returns only a session-owned status, requires approved policy and exact same-origin typed confirmation, and invokes an injected atomic closure primitive. Cancellation retains a scrubbed phase-3 fence until expiry. Closure returns `closed`, not `deleted`: data erasure is not yet complete. A production client, callback landing experience, dependency checks and full erasure remain gated. No actual account action is enabled.

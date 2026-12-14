@@ -9,7 +9,7 @@ export const publicReconfirmationSchema = [
     nonce TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2)),
+    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2,3)),
     CHECK (expires_at=started_at+300)
   ) STRICT`,
   "CREATE INDEX public_account_reconfirmation_expiry ON public_account_reconfirmation(expires_at)",
@@ -51,6 +51,39 @@ export function createPublicReconfirmationStore(db) {
         return { startedAt: row.started_at, expiresAt: row.expires_at };
       } catch {
         return null;
+      }
+    },
+    async status({ sessionDigest }) {
+      if (!token(sessionDigest)) return null;
+      try {
+        return await db
+          .prepare(
+            `SELECT a.subject,p.phase,p.expires_at FROM auth_accounts a
+            JOIN auth_account_sessions s ON s.account_id=a.id
+            LEFT JOIN public_account_reconfirmation p ON p.session_digest=s.digest
+              AND p.expires_at>unixepoch()
+            WHERE s.digest=?1 AND EXISTS (${validSession})`,
+          )
+          .bind(sessionDigest)
+          .first();
+      } catch {
+        return null;
+      }
+    },
+    async cancel({ sessionDigest }) {
+      if (!token(sessionDigest)) return false;
+      try {
+        const result = await db
+          .prepare(
+            `UPDATE public_account_reconfirmation SET phase=3,verifier='',nonce=''
+            WHERE session_digest=?1 AND expires_at>unixepoch()
+              AND EXISTS (${validSession}) RETURNING session_digest`,
+          )
+          .bind(sessionDigest)
+          .all();
+        return result?.success === true && result.results?.length === 1;
+      } catch {
+        return false;
       }
     },
     async isActive({ sessionDigest, subject }) {

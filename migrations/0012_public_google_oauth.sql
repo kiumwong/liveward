@@ -86,7 +86,7 @@ CREATE TABLE public_account_reconfirmation (
     nonce TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2)),
+    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2,3)),
     CHECK (expires_at=started_at+300)
   ) STRICT;
 

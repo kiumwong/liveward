@@ -49,6 +49,11 @@ export function mountAccountClosure({
         render(
           "Identity verified. Review the consequences and confirm only if you want to proceed.",
         );
+      } else if (result?.status === "waiting" && result?.available === true) {
+        stage = "waiting";
+        phrase.value = "";
+        section.hidden = false;
+        render("Verification is pending or has been cancelled. Try again after the request expires.");
       } else if (result?.status === "available" && result?.available === true) {
         reset("Verify your Google identity before requesting account deletion.");
         section.hidden = false;
@@ -99,10 +104,10 @@ export function mountAccountClosure({
     render("Submitting account deletion request…");
     try {
       const result = await client.confirm();
-      if (result?.status !== "deleted") throw Error("Unconfirmed");
+      if (result?.status !== "closed") throw Error("Unconfirmed");
       stage = "closed";
       phrase.value = "";
-      render("Account deletion confirmed.");
+      render("Account closure confirmed. Data erasure is a separate process.");
       section.hidden = true;
     } catch {
       reset("Deletion could not be confirmed. Check account status before retrying.");

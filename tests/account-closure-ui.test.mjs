@@ -27,7 +27,7 @@ function fixture() {
     },
     async confirm() {
       confirmations++;
-      return { status: "deleted" };
+      return { status: "closed" };
     },
   };
   return {
