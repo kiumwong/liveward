@@ -2,7 +2,7 @@
 
 Status: review-only, not customer-facing. Do not publish until every statement matches the deployed release and the founder-approved privacy/support mailbox and manual request process are verified. This is a product copy draft, not a legal-compliance determination.
 
-## V0.5.7 sign-in-only customer copy (draft)
+## V0.5.8 sign-in-only customer copy (draft)
 
 The sign-in and security sections below remain applicable, except references to self-service closure, reconfirmation and closure audit records. Replace the full-lifecycle closure section with:
 

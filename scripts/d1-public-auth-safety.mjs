@@ -9,8 +9,10 @@ import { createPublicOAuthAllocator } from "../src/auth/public-oauth-allocation.
 import { createPublicOAuthCallbackStore } from "../src/auth/public-oauth-callback-store.mjs";
 import { createPublicSessionRoute } from "../src/auth/public-session-route.mjs";
 import { digestToken } from "../src/auth/session.mjs";
-import { eraseClosedPublicAccounts } from "../src/auth/public-account-closure.mjs";
-import worker from "../src/worker.mjs";
+import {
+  closePublicAccount,
+  eraseClosedPublicAccounts,
+} from "../src/auth/public-account-closure.mjs";
 import { createClosureRestoreLedger } from "../src/auth/closure-restore-ledger.mjs";
 import { allowSessionMutation } from "../src/auth/request-security.mjs";
 import { createPublicReconfirmationRoute } from "../src/auth/public-account-reconfirmation-route.mjs";
@@ -371,46 +373,14 @@ try {
     0,
   );
   console.log("PASS: signed reconfirmation, wrong-session denial and single-use proof in local D1");
-  const config = {
-    DB: A,
-    CLOSURE_LEDGER: ledgerDb,
-    CLOSURE_SOURCE_ID: sourceId,
-    GOOGLE_TEST_SUBJECT: "controlled-fixture",
-    GOOGLE_AUTH_MODE: "public",
-    PUBLIC_GOOGLE_AUTH_ENABLED: "true",
-    PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
-    PUBLIC_AUTH_CLEANUP_ENABLED: "true",
-    ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "true",
-    PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "24",
-    PUBLIC_AUTH_SESSION_RETENTION_HOURS: "168",
-    STUDIO_ORIGIN: origin,
+  const closeContext = {
+    sessionDigest: closureSession,
+    verifiedSubject: "erase-fixture",
+    protectedSubject: "controlled-fixture",
+    approved: true,
+    confirmed: true,
   };
-  const closeRequest = () =>
-    new Request(origin + "/api/auth/account/closure/confirm", {
-      method: "POST",
-      headers: {
-        Cookie: cookie,
-        Origin: origin,
-        "Content-Type": "application/json",
-        "X-Liveward-Mutation": "1",
-      },
-      body: JSON.stringify({ confirmation: "DELETE" }),
-    });
-  assert.equal(
-    (await worker.fetch(closeRequest(), { ...config, PUBLIC_ACCOUNT_CLOSURE_ENABLED: undefined }))
-      .status,
-    404,
-  );
-  await ledgerDb.prepare("UPDATE closure_lifecycle_control SET frozen=1").run();
-  assert.equal((await worker.fetch(closeRequest(), config)).status, 503);
-  await ledgerDb.prepare("UPDATE closure_lifecycle_control SET frozen=0").run();
-  const closed = await worker.fetch(closeRequest(), config);
-  assert.equal(closed.status, 200);
-  assert.deepEqual(await closed.json(), { status: "closed" });
-  assert.equal((await worker.fetch(closeRequest(), config)).status, 403);
-  console.log(
-    "PASS: actual Worker closure dispatch default-off, frozen ledger, confirmed and replay denial",
-  );
+  assert.equal(await closePublicAccount(A, closeContext, receiptLedger), true);
   assert.equal(
     (await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active,
     0,

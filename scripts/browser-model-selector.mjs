@@ -22,8 +22,6 @@ for (const name of [
   "curated-photos-data.js",
   "content-csp.js",
   "studio-public-auth.js",
-  "account-closure.js",
-  "account-closure-client.js",
 ]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }

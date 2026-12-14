@@ -2,7 +2,7 @@
 
 Owner: ChatGPT. This is a read-only operator contract, not a public endpoint or automatic release authority. The preflight module checks configuration categories and requires external evidence. It does not retrieve secret values into reports, provision databases, change runtime flags, or activate public sign-in.
 
-## V0.5.7 sign-in-only release (founder direction, December 14)
+## V0.5.8 sign-in-only release (founder direction, December 14)
 
 Public Google registration, persistent sessions, profile, logout and abuse protection only. Self-service closure, automated account erasure, separate ledger and recovery automation are deferred to V0.6.0. Use `inspectAuthLaunch(env, evidence, "signin-only")` with a proposed configuration snapshot; the default full-scope preflight remains unchanged.
 
@@ -18,7 +18,7 @@ Public Google registration, persistent sessions, profile, logout and abuse prote
 - Keep a restricted, independently retained deletion record outside the source database and GitHub. Record only the internal account ID, a keyed subject digest, request/closure/erasure timestamps, and minimal case status. Protect the digest key separately; confirm retention and access policy. This is an operator record, not a new database requirement. Do not claim completion before the independent record and source outcome are verified.
 - Before any restore, disable public sign-in and account access, stop in-flight auth writes and cleanup, and verify the disabled state. Restore only offline. If record completeness, identity matching or restore scope cannot be established, keep the database offline and escalate.
 - Revoke all restored sessions before reopening, including controlled sessions if the shared account session table is restored. Invalidate outstanding OAuth flows and reconfirmation proofs. Replay all deletion records that may overlap the restore point, matching exact internal ID and keyed subject digest; never infer a match from email. Inspect dependency coverage and verify no matching active account, public profile or live session survives. Preserve unrelated account data. Reconcile pending cases as well as confirmed ones; do not reopen on uncertainty.
-- Confirm actual D1 recovery window for the deployed plan and align the notice and record retention. Keep records through the entire recoverable window plus a reviewed safety margin. Reopen only with independently verified replay, session invalidation, source schema and explicit authorization.
+- Confirm actual D1 recovery window for the deployed plan and align the notice and record retention. Keep records through the entire recoverable window plus a reviewed safety margin. Wait through the 660-second erasure safety interval where applicable and verify actual erasure before reopening. Reopen only with independently verified replay, session invalidation, source schema and explicit authorization.
 - Require separate evidence for the hosted hourly auth cleanup, the hosted synthetic restore drill and the independent record process. A local test or a configured schedule is not hosted evidence. No production deletion or restore is authorized by this draft.
 
 ## Full account lifecycle configuration proposal (V0.6.0 follow-up)

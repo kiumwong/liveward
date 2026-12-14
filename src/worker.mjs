@@ -35,7 +35,6 @@ import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
-import { dispatchClosure, isClosurePath } from "./auth/closure-runtime.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -229,7 +228,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.7",
+      version: "0.5.8",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
@@ -603,7 +602,6 @@ export default {
   },
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
-    if (isClosurePath(path)) return dispatchClosure(req, env);
     if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
       return createAuthDispatcher(env, {
         createGoogleRuntime,

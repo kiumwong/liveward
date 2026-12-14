@@ -8,20 +8,12 @@ function fixture() {
       hidden: false,
       value: "",
       handlers: {},
-      focused: false,
-      events: [],
-      dispatchEvent(event) {
-        this.events.push(event);
-      },
-      focus() {
-        this.focused = true;
-      },
       addEventListener(name, fn) {
         this.handlers[name] = fn;
       },
     };
   }
-  const names = ["section", "status", "begin", "confirm", "phrase", "submit", "cancel", "refresh"];
+  const names = ["section", "status", "begin", "confirm", "phrase", "submit", "cancel"];
   const fields = Object.fromEntries(names.map((name) => [name, element()]));
   let current = "available";
   let confirmations = 0;
@@ -82,10 +74,6 @@ test("closure UI requires authoritative verification and typed confirmation", as
   assert.equal(submit.disabled, true);
   assert.equal(begin.hidden, true);
   assert.match(f.fields.status.textContent, /account is closed/);
-  assert.equal(f.fields.section.events.length, 1);
-  assert.equal(f.fields.section.events[0].type, "liveward:closure-outcome");
-  assert.equal(f.fields.section.events[0].detail, "closed");
-  assert.equal(f.fields.section.events[0].bubbles, true);
 });
 
 test("pending receipt remains visible and cannot resubmit or disappear on sync", async () => {
@@ -115,7 +103,6 @@ test("unknown closure outcome does not claim closure or enable retry", async () 
   assert.equal(f.fields.begin.hidden, true);
   assert.equal(f.fields.submit.disabled, true);
   assert.match(f.fields.status.textContent, /could not confirm the outcome/);
-  assert.equal(f.fields.section.events[0].detail, "uncertain");
 });
 
 test("a stale verification response cannot reopen closure controls after submission", async () => {
@@ -133,56 +120,4 @@ test("a stale verification response cannot reopen closure controls after submiss
   assert.equal(f.fields.submit.disabled, true);
   assert.equal(f.fields.begin.hidden, true);
   assert.match(f.fields.status.textContent, /account is closed/);
-});
-
-test("known refusal locks mutations until a fresh authoritative status check", async () => {
-  const f = fixture();
-  let attempts = 0;
-  f.client.confirm = async () => {
-    attempts++;
-    return { status: "not_closed" };
-  };
-  const ui = mountAccountClosure({ ...f.fields, client: f.client, enabled: true });
-  f.verified();
-  await ui.sync();
-  f.fields.phrase.value = "DELETE";
-  await f.fields.submit.handlers.click();
-  assert.equal(f.fields.status.focused, true);
-  assert.equal(f.fields.refresh.hidden, false);
-  assert.equal(f.fields.begin.hidden, true);
-  assert.equal(f.fields.cancel.hidden, true);
-  assert.equal(f.fields.submit.disabled, true);
-  await f.fields.submit.handlers.click();
-  await f.fields.begin.handlers.click();
-  await f.fields.cancel.handlers.click();
-  assert.equal(attempts, 1);
-  assert.equal(f.fields.section.events.length, 0);
-  await f.fields.refresh.handlers.click();
-  assert.equal(f.fields.refresh.hidden, true);
-  assert.equal(f.fields.confirm.hidden, false);
-  assert.equal(f.fields.phrase.value, "");
-  assert.equal(f.fields.submit.disabled, true);
-});
-
-test("Studio opens a separate verification tab without allocating an intent", async () => {
-  const f = fixture();
-  let opened = 0;
-  f.client.begin = async () => assert.fail("Studio must not allocate an OAuth intent");
-  const ui = mountAccountClosure({
-    ...f.fields,
-    client: f.client,
-    enabled: true,
-    openVerification: () => opened++,
-  });
-  await ui.sync();
-  await f.fields.begin.handlers.click();
-  assert.equal(opened, 1);
-  assert.equal(f.fields.confirm.hidden, true);
-  assert.equal(f.fields.refresh.hidden, false);
-  f.verified();
-  await ui.sync();
-  assert.equal(f.fields.confirm.hidden, false);
-  ui.suspend();
-  assert.equal(f.fields.section.hidden, true);
-  assert.equal(f.fields.submit.disabled, true);
 });

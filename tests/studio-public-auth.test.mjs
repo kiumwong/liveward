@@ -169,68 +169,6 @@ test("profile refresh does not reload or inspect draft", async () => {
   assert.equal(landingSignIn.hidden, false);
 });
 
-test("terminal closure suppresses stale profile, sign-in and logout in the current tab", async () => {
-  const el = () => ({
-    hidden: false,
-    textContent: "",
-    handlers: {},
-    addEventListener(type, fn) {
-      this.handlers[type] = fn;
-    },
-  });
-  for (const detail of ["closed", "uncertain"]) {
-    const section = el(),
-      state = el(),
-      signIn = el(),
-      landingSignIn = el(),
-      refresh = el(),
-      logout = el(),
-      details = el(),
-      win = el();
-    let reads = 0;
-    let mutations = 0;
-    let release;
-    const profile = { status: "authenticated", profile: { name: "Example Member" } };
-    mountPublicAccount({
-      client: {
-        session: async () => {
-          reads++;
-          return reads === 1 ? profile : new Promise((resolve) => (release = resolve));
-        },
-        logout: async () => {
-          mutations++;
-          return { status: "anonymous" };
-        },
-      },
-      section,
-      state,
-      signIn,
-      landingSignIn,
-      refresh,
-      logout,
-      details,
-      win,
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(details.textContent, "Example Member");
-    const pending = win.handlers.focus();
-    section.handlers["liveward:closure-outcome"]({ detail });
-    release(profile);
-    await pending;
-    await refresh.handlers.click();
-    await logout.handlers.click();
-    assert.equal(reads, 2);
-    assert.equal(mutations, 0);
-    assert.equal(details.textContent, "");
-    assert.equal(details.hidden, true);
-    assert.equal(signIn.hidden, true);
-    assert.equal(landingSignIn.hidden, true);
-    assert.equal(logout.hidden, true);
-    assert.equal(refresh.hidden, true);
-    assert.match(state.textContent, detail === "closed" ? /Account closed/ : /status uncertain/);
-  }
-});
-
 test("landing sign-in stays hidden for disabled or unavailable public auth", async () => {
   const el = () => ({ hidden: false, textContent: "", addEventListener() {} });
   for (const status of ["disabled", "unavailable"]) {

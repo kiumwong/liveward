@@ -165,11 +165,9 @@ export function mountPublicAccount({
   refresh,
   logout,
   details,
-  closure,
   win = window,
 }) {
   let busy = false;
-  let closureTerminal = false;
   function showSignIn(visible) {
     signIn.hidden = !visible;
     if (landingSignIn) landingSignIn.hidden = !visible;
@@ -186,26 +184,11 @@ export function mountPublicAccount({
     details.textContent = rows.join("\n");
     details.hidden = rows.length === 0;
   }
-  // A terminal closure outcome only restricts this tab's account UI.
-  // It grants no authority and must not be used as server-side session evidence.
-  section.addEventListener("liveward:closure-outcome", (event) => {
-    if (event.detail !== "closed" && event.detail !== "uncertain") return;
-    closureTerminal = true;
-    showProfile(null);
-    showSignIn(false);
-    logout.hidden = true;
-    refresh.hidden = true;
-    state.textContent =
-      event.detail === "closed"
-        ? "Account closed. Your current draft is unchanged."
-        : "Account status uncertain. Do not repeat the closure request.";
-  });
   async function sync() {
-    if (busy || closureTerminal) return;
+    if (busy) return;
     busy = true;
     try {
       const result = await client.session();
-      if (closureTerminal) return;
       section.hidden = result.status === "disabled";
       showSignIn(result.status === "anonymous");
       logout.hidden = result.status !== "authenticated";
@@ -216,23 +199,19 @@ export function mountPublicAccount({
           : result.status === "anonymous"
             ? "Sign in or create an account in a separate tab. Your current draft stays here."
             : "Account status unavailable. Refresh to check again.";
-      if (result.status === "authenticated") await closure?.sync();
-      else closure?.suspend();
     } finally {
       busy = false;
     }
   }
   refresh.addEventListener("click", sync);
   logout.addEventListener("click", async () => {
-    if (busy || closureTerminal) return;
+    if (busy) return;
     busy = true;
     logout.disabled = true;
     showSignIn(false);
     showProfile(null);
-    closure?.suspend();
     try {
       const result = await client.logout();
-      if (closureTerminal) return;
       logout.hidden = result.status === "anonymous";
       showSignIn(result.status === "anonymous");
       state.textContent =
