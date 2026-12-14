@@ -118,7 +118,7 @@ export function mountAccountClosure({
             : "Your account is closed. Deletion confirmation is pending; do not submit again.",
         );
       } else if (result?.status === "not_closed") {
-        reset("Your account was not closed. Verify your identity again before retrying.");
+        reset("This request did not close your account. Check account status before retrying.");
       } else {
         throw Error("Unconfirmed");
       }
