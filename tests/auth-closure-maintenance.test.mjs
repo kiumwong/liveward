@@ -106,3 +106,31 @@ test("maintenance query budgets require distinct invocations", () => {
   assert.ok(maintenanceQueryBudget.reconcile < 50);
   assert.ok(maintenanceQueryBudget.erase + maintenanceQueryBudget.reconcile > 50);
 });
+
+test("source freeze is detected before either maintenance pass", async () => {
+  await fixture(async ({ env, source }) => {
+    source.exec("UPDATE deployment_identity SET restore_ready=0");
+    assert.deepEqual(await runClosureMaintenance(env, "erase"), {
+      status: "source_unavailable",
+    });
+    assert.deepEqual(await runClosureMaintenance(env, "reconcile"), {
+      status: "source_unavailable",
+    });
+  });
+});
+
+test("a failed earlier page prevents pruning when a later page completes", async () => {
+  await fixture(async ({ env, ledger }) => {
+    const insert = ledger.prepare("INSERT INTO closure_restore_ledger VALUES (?,?,?)");
+    const now = Math.floor(Date.now() / 1000);
+    insert.run(accountId(99), now - 900000, now - 800000);
+    ledger.exec("UPDATE closure_reconcile_cursor SET sweep_failed=1");
+    const result = await runClosureMaintenance(env, "reconcile");
+    assert.equal(result.status, "incomplete");
+    assert.equal(result.sweepComplete, true);
+    assert.equal(ledger.prepare("SELECT count(*) n FROM closure_restore_ledger").get().n, 1);
+    const next = await runClosureMaintenance(env, "reconcile");
+    assert.equal(next.status, "completed");
+    assert.equal(ledger.prepare("SELECT count(*) n FROM closure_restore_ledger").get().n, 0);
+  });
+});

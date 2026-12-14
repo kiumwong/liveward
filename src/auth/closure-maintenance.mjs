@@ -12,8 +12,8 @@ import {
 import { sourceIdValid } from "./closure-source-identity.mjs";
 
 export const maintenanceQueryBudget = Object.freeze({
-  erase: 34,
-  reconcile: 28,
+  erase: 35,
+  reconcile: 29,
 });
 
 export async function runClosureMaintenance(env, operation) {
@@ -24,6 +24,13 @@ export async function runClosureMaintenance(env, operation) {
     return { status: "invalid_configuration" };
   try {
     if (!(await closureLifecycleEnabled(ledger, expectedSourceId))) return { status: "frozen" };
+    const ready = await source
+      .prepare(
+        "SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1",
+      )
+      .bind(expectedSourceId)
+      .first();
+    if (ready?.ready !== 1) return { status: "source_unavailable" };
     const adapter = createClosureRestoreLedger({ source, ledger, expectedSourceId });
     if (operation === "erase") {
       const ok = await eraseClosedPublicAccounts(source, adapter);
@@ -38,13 +45,16 @@ export async function runClosureMaintenance(env, operation) {
     // A provisioned singleton is mandatory. CAS prevents stale overlapping
     // invocations from overwriting a more recent sweep checkpoint.
     const checkpoint = await ledger
-      .prepare("SELECT cursor,revision FROM closure_reconcile_cursor WHERE singleton=1")
+      .prepare(
+        "SELECT cursor,revision,sweep_failed FROM closure_reconcile_cursor WHERE singleton=1",
+      )
       .first();
     if (
       !checkpoint ||
       (checkpoint.cursor !== "" && !sourceIdValid(checkpoint.cursor)) ||
       !Number.isSafeInteger(checkpoint.revision) ||
-      checkpoint.revision < 0
+      checkpoint.revision < 0 ||
+      ![0, 1].includes(checkpoint.sweep_failed)
     )
       return { status: "invalid_checkpoint" };
     const result = await reconcilePendingReceipts({
@@ -55,21 +65,27 @@ export async function runClosureMaintenance(env, operation) {
       limit: 10,
     });
     if (!result) return { status: "unavailable" };
+    const sweepFailed = checkpoint.sweep_failed === 1 || result.unavailable > 0;
     const saved = await ledger
       .prepare(
-        `UPDATE closure_reconcile_cursor SET cursor=?1,revision=revision+1
+        `UPDATE closure_reconcile_cursor SET cursor=?1,revision=revision+1,sweep_failed=?4
         WHERE singleton=1 AND revision=?2 AND EXISTS (
           SELECT 1 FROM closure_lifecycle_control WHERE singleton=1
           AND source_id=?3 AND frozen=0) RETURNING revision`,
       )
-      .bind(result.next ?? "", checkpoint.revision, expectedSourceId)
+      .bind(
+        result.next ?? "",
+        checkpoint.revision,
+        expectedSourceId,
+        result.next && sweepFailed ? 1 : 0,
+      )
       .all();
     if (saved?.success !== true || saved.results?.length !== 1)
       return { status: "unavailable" };
-    // Prune only after a complete, error-free page and confirmed source readiness.
+    // Prune only after an entire error-free sweep and confirmed source readiness.
     // A completed sweep can still have pending receipts; these never age out.
     let pruned = true;
-    if (result.next === null && result.unavailable === 0) {
+    if (result.next === null && !sweepFailed) {
       const ready = await source
         .prepare(
           "SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1",
@@ -79,7 +95,7 @@ export async function runClosureMaintenance(env, operation) {
       pruned = ready?.ready === 1 && (await adapter.prune());
     }
     return {
-      status: result.unavailable === 0 && pruned ? "completed" : "incomplete",
+      status: !sweepFailed && pruned ? "completed" : "incomplete",
       completed: result.completed,
       pending: result.pending,
       unavailable: result.unavailable,
