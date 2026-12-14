@@ -214,7 +214,9 @@ try {
         }
         const url = new URL(req.url, "https://accounts.google.com");
         if (req.method !== "GET" || url.pathname !== "/o/oauth2/v2/auth") {
-          unexpected.push("Unexpected synthetic Google request: " + req.method + " " + url.pathname);
+          unexpected.push(
+            "Unexpected synthetic Google request: " + req.method + " " + url.pathname,
+          );
           res.writeHead(404).end();
           return;
         }
