@@ -100,3 +100,36 @@ test("valid signature cannot override bad audience nonce or expired claims", asy
   ])
     assert.equal(await verifyGoogleToken(await sign({ ...claims, ...c }), options), null);
 });
+
+test("public profile excludes non-allowlisted claims and tolerates optional data", async () => {
+  const token = await sign({
+    ...claims,
+    email: "member@example.invalid",
+    email_verified: true,
+    name: "Example Member",
+    picture: "javascript:alert(1)",
+    hd: "EXAMPLE.INVALID",
+    locale: "en-us",
+    access_token: "never-store",
+    phone_number: "never-store",
+  });
+  const result = await verifyGoogleToken(token, { ...options, includeProfile: true });
+  assert.deepEqual(result, {
+    issuer: claims.iss,
+    subject: claims.sub,
+    profile: {
+      email: "member@example.invalid",
+      email_verified: true,
+      name: "Example Member",
+      given_name: null,
+      family_name: null,
+      picture: null,
+      hd: "example.invalid",
+      locale: "en-US",
+    },
+  });
+  assert.deepEqual(await verifyGoogleToken(token, options), {
+    issuer: claims.iss,
+    subject: claims.sub,
+  });
+});

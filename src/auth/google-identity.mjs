@@ -69,7 +69,7 @@ export function googleProfile(claims = {}) {
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= max &&
-    !/[\x00-\x1f\x7f]/.test(value)
+    !Array.from(value).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
       ? value
       : null;
   const email = safe(claims?.email, 320);
