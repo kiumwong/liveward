@@ -34,16 +34,23 @@ export function createClosureRestoreLedger({ source, ledger }) {
         const result = await ledger
           .prepare(
             `INSERT INTO closure_restore_ledger(account_id,closed_at)
-            VALUES (?1,?2) ON CONFLICT(account_id) DO NOTHING RETURNING account_id`,
+            VALUES (?1,?2) ON CONFLICT(account_id) DO UPDATE SET erased_at=NULL
+            WHERE excluded.closed_at>=closure_restore_ledger.closed_at RETURNING account_id`,
           )
           .bind(accountId, evidence.closed_at)
           .all();
         if (result?.success !== true) return false;
         const receipt = await ledger
-          .prepare("SELECT closed_at FROM closure_restore_ledger WHERE account_id=?1")
+          .prepare("SELECT closed_at,erased_at FROM closure_restore_ledger WHERE account_id=?1")
           .bind(accountId)
           .first();
-        return receipt?.closed_at === evidence.closed_at;
+        // Preserve first closure time across a verified re-close after restoration.
+        // Reset the completion marker so the receipt cannot expire while queued.
+        return (
+          validTime(receipt?.closed_at) &&
+          receipt.closed_at <= evidence.closed_at &&
+          receipt.erased_at === null
+        );
       } catch {
         return false;
       }
