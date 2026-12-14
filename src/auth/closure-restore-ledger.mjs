@@ -1,5 +1,6 @@
 // Draft for a separately retained D1 database. Never mount on the source DB.
 // Store only internal UUIDs and timestamps, not Google identity or profile data.
+import { sourceIdValid } from "./closure-source-identity.mjs";
 export const closureLedgerSchema = [
   `CREATE TABLE closure_restore_ledger (
     account_id TEXT PRIMARY KEY,
@@ -15,10 +16,12 @@ const validId = (value) => typeof value === "string" && uuid.test(value);
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const retentionSeconds = 8 * 86400;
 
-export function createClosureRestoreLedger({ source, ledger }) {
-  if (!source || !ledger || source === ledger) throw Error("Independent ledger required");
+export function createClosureRestoreLedger({ source, ledger, expectedSourceId }) {
+  if (!source || !ledger || source === ledger || !sourceIdValid(expectedSourceId))
+    throw Error("Independent ledger and verified source identity required");
 
   return Object.freeze({
+    expectedSourceId,
     async recordClosed(accountId) {
       if (!validId(accountId)) return false;
       try {
@@ -26,9 +29,11 @@ export function createClosureRestoreLedger({ source, ledger }) {
           .prepare(
             `SELECT q.closed_at
             FROM public_account_erasure_queue q JOIN auth_accounts a ON a.id=q.account_id
-            WHERE q.account_id=?1 AND a.active=0 AND a.issuer='https://accounts.google.com'`,
+            WHERE q.account_id=?1 AND a.active=0 AND a.issuer='https://accounts.google.com'
+            AND EXISTS (SELECT 1 FROM deployment_identity
+              WHERE singleton=1 AND id=?2 AND restore_ready=1)`,
           )
-          .bind(accountId)
+          .bind(accountId, expectedSourceId)
           .first();
         if (!validTime(evidence?.closed_at)) return false;
         const result = await ledger
@@ -60,10 +65,15 @@ export function createClosureRestoreLedger({ source, ledger }) {
       if (!validId(accountId)) return false;
       try {
         const sourceRow = await source
-          .prepare("SELECT 1 AS present FROM auth_accounts WHERE id=?1")
-          .bind(accountId)
+          .prepare(
+            `SELECT EXISTS(SELECT 1 FROM auth_accounts WHERE id=?1) AS present
+            FROM deployment_identity WHERE singleton=1 AND id=?2 AND restore_ready=1
+            AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+              AND name='public_account_erasure_queue')`,
+          )
+          .bind(accountId, expectedSourceId)
           .first();
-        if (sourceRow !== null) return false;
+        if (sourceRow?.present !== 0) return false;
         const result = await ledger
           .prepare(
             `UPDATE closure_restore_ledger SET erased_at=COALESCE(erased_at,unixepoch())

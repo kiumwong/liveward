@@ -8,6 +8,7 @@ import {
 
 const id = "12345678-1234-4234-8234-123456789abc";
 const other = "22345678-1234-4234-8234-123456789abc";
+const expectedSourceId = "92345678-1234-4234-8234-123456789abc";
 function adapt(sql) {
   return {
     prepare(query) {
@@ -32,7 +33,9 @@ async function fixture(fn) {
   const ledger = new DatabaseSync(":memory:");
   try {
     source.exec(`CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT,active INTEGER);
-      CREATE TABLE public_account_erasure_queue(account_id TEXT PRIMARY KEY,closed_at INTEGER,eligible_at INTEGER);`);
+      CREATE TABLE public_account_erasure_queue(account_id TEXT PRIMARY KEY,closed_at INTEGER,eligible_at INTEGER);
+      CREATE TABLE deployment_identity(singleton INTEGER PRIMARY KEY,id TEXT,restore_ready INTEGER);`);
+    source.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(expectedSourceId);
     for (const sql of closureLedgerSchema) ledger.exec(sql);
     const insert = source.prepare(
       "INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',?)",
@@ -42,7 +45,11 @@ async function fixture(fn) {
     source
       .prepare("INSERT INTO public_account_erasure_queue VALUES (?,unixepoch(),unixepoch()+660)")
       .run(id);
-    const adapter = createClosureRestoreLedger({ source: adapt(source), ledger: adapt(ledger) });
+    const adapter = createClosureRestoreLedger({
+      source: adapt(source),
+      ledger: adapt(ledger),
+      expectedSourceId,
+    });
     await fn({ source, ledger, adapter });
   } finally {
     source.close();
@@ -130,5 +137,17 @@ test("earlier contradictory closure evidence cannot reset a completed receipt", 
     source.prepare(update).run(original.closed_at - 1);
     assert.equal(await adapter.recordClosed(id), false);
     assert.deepEqual(await adapter.readPage(), [completed]);
+  });
+});
+
+test("frozen source cannot record closure or erasure", async () => {
+  await fixture(async ({ source, adapter }) => {
+    assert.equal(await adapter.recordClosed(id), true);
+    const original = await adapter.readPage();
+    source.exec("UPDATE deployment_identity SET restore_ready=0");
+    assert.equal(await adapter.recordClosed(id), false);
+    source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
+    assert.equal(await adapter.recordErased(id), false);
+    assert.deepEqual(await adapter.readPage(), original);
   });
 });
