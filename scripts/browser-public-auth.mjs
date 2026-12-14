@@ -117,6 +117,7 @@ try {
     "starter-previews.js",
     "curated-photos.js",
     "curated-photos-data.js",
+    "photo-swap.js",
     "content-csp.js",
     "studio-public-auth.js",
     "sign-in.html",

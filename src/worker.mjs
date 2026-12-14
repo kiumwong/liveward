@@ -228,7 +228,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.6",
+      version: "0.5.7",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {

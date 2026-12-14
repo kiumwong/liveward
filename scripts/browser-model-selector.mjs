@@ -19,6 +19,7 @@ for (const name of [
   "reference-visual.js",
   "starter-previews.js",
   "curated-photos.js",
+  "photo-swap.js",
   "curated-photos-data.js",
   "content-csp.js",
   "studio-public-auth.js",

@@ -360,8 +360,21 @@
               <option>culinary</option>
             </select>
             <button id="insertArtwork" disabled>Insert illustration</button>
+            <fieldset id="photoSwap" class="photo-swap" hidden>
+              <legend>Photos</legend>
+              <ul id="photoList"></ul>
+              <label
+                ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
+                permission to use photos I upload.</label
+              >
+              <button id="photoUndo" type="button" disabled>Undo last photo change</button>
+            </fieldset>
             <p class="hint">
-              Images are embedded locally, not uploaded to a third party. Document limit: 160 KB.
+              Photos and images you add here stay in this browser while you edit: AI refinements get
+              a placeholder instead, and the image is put back in the result. The photo's
+              description is sent so the AI knows what belongs there. Images you paste into the HTML
+              yourself (for example in CSS) are sent as written. Everything is included when you
+              export or publish. Document limit: 160,000 characters.
             </p>
             <button id="sample" type="button">Load sample</button>
             <button id="download" type="button">Export HTML</button>
