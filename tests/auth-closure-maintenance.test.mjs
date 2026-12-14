@@ -2,10 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { closureLedgerSchema } from "../src/auth/closure-restore-ledger.mjs";
-import {
-  maintenanceQueryBudget,
-  runClosureMaintenance,
-} from "../src/auth/closure-maintenance.mjs";
+import { maintenanceQueryBudget, runClosureMaintenance } from "../src/auth/closure-maintenance.mjs";
 
 const sourceId = "92345678-1234-4234-8234-123456789abc";
 const accountId = (n) => `${n.toString(16).padStart(8, "0")}-1234-4234-8234-123456789abc`;
@@ -22,7 +19,10 @@ function adapt(sql, count) {
           },
           async all() {
             count.calls++;
-            return { success: true, results: args.length ? statement.all(values) : statement.all() };
+            return {
+              success: true,
+              results: args.length ? statement.all(values) : statement.all(),
+            };
           },
         };
       };

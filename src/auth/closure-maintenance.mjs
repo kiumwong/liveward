@@ -1,14 +1,8 @@
 // Unmounted, default-off maintenance runner. Separate invocations only.
 // Never emit account identifiers or cursor values to logs or public responses.
-import {
-  closureLifecycleEnabled,
-  createClosureRestoreLedger,
-} from "./closure-restore-ledger.mjs";
+import { closureLifecycleEnabled, createClosureRestoreLedger } from "./closure-restore-ledger.mjs";
 import { reconcilePendingReceipts } from "./closure-restore-reconcile.mjs";
-import {
-  eraseClosedPublicAccounts,
-  readErasureBacklog,
-} from "./public-account-closure.mjs";
+import { eraseClosedPublicAccounts, readErasureBacklog } from "./public-account-closure.mjs";
 import { sourceIdValid } from "./closure-source-identity.mjs";
 
 export const maintenanceQueryBudget = Object.freeze({
@@ -80,8 +74,7 @@ export async function runClosureMaintenance(env, operation) {
         result.next && sweepFailed ? 1 : 0,
       )
       .all();
-    if (saved?.success !== true || saved.results?.length !== 1)
-      return { status: "unavailable" };
+    if (saved?.success !== true || saved.results?.length !== 1) return { status: "unavailable" };
     // Prune only after an entire error-free sweep and confirmed source readiness.
     // A completed sweep can still have pending receipts; these never age out.
     let pruned = true;
