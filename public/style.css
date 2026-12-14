@@ -727,3 +727,8 @@ footer {
   margin: 2px 0 0;
   font-weight: 600;
 }
+
+.public-account-details {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
