@@ -70,6 +70,12 @@ test("reconfirmation is session bound and single use", async () => {
     assert.equal(result.verifier, intent.verifier);
     assert.equal(result.nonce, intent.nonce);
     assert.equal(await f.store.consume(intent), null);
+    assert.equal(await f.store.markVerified({ ...intent, subject: "other" }), false);
+    assert.equal(await f.store.markVerified({ ...intent, subject: "member" }), true);
+    assert.equal(await f.store.markVerified({ ...intent, subject: "member" }), false);
+    assert.equal(await f.store.issue(intent), null);
+    const row = f.sql.prepare("SELECT phase,verifier,nonce FROM public_account_reconfirmation");
+    assert.deepEqual({ ...row.get() }, { phase: 2, verifier: "", nonce: "" });
   } finally {
     f.sql.close();
   }

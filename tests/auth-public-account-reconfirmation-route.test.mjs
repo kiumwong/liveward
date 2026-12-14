@@ -31,7 +31,7 @@ function fixture(enabled = true) {
       record = null;
       return { reconfirmation: { subject: "member" }, expiresAt: 1700000300 };
     },
-    async isActive() {
+    async markVerified() {
       return active;
     },
   };

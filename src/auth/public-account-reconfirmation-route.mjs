@@ -125,11 +125,11 @@ export function createPublicReconfirmationRoute({
         result.identity?.issuer !== "https://accounts.google.com" ||
         result.identity?.subject !== consumed.reconfirmation.subject ||
         consumed.expiresAt <= Math.floor(clock() / 1000) ||
-        !(await store.isActive({ sessionDigest, subject: result.identity.subject }))
+        !(await store.markVerified({ sessionDigest, stateDigest, subject: result.identity.subject }))
       )
         return denied();
-      // No reusable approval, cookie, token, identity or destructive operation.
-      // A separate atomic one-use proof and final confirmation are still needed.
+      // The proof stays server-side and is bound to this session and expiry.
+      // No cookie, token, identity or destructive operation is returned.
       return reply(200, { status: "identity_verified" });
     } catch {
       return reply(503, { status: "unavailable" });

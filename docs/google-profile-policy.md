@@ -31,3 +31,7 @@ One active, five-minute server-owned intent per public session, bound to its can
 ## Reconfirmation HTTP adapter (draft)
 
 Dedicated POST start and GET callback adapters are unmounted. Start requires same-origin cookie-authenticated mutation; callback consumes session-bound state, uses the signed recent-authentication verifier, checks the session again and returns only a non-authorizing status. The new callback URL must be registered in Google; account selection alone cannot establish fresh authentication. No deletion, approval token or product privileges are issued. Atomic closure proof, customer confirmation and browser/provider acceptance remain open.
+
+## Atomic closure authorization (draft)
+
+Reconfirmation now records a claimed phase before exchange, a verified phase after signed identity checks, and scrubs secrets on verification. A proof stays server-side, bound to the original public session, exact subject and database expiry. The closure transaction requires that proof plus explicit confirmation and approved policy; it removes all account proofs atomically with revocation/profile removal. A failed exchange cannot retry its claimed intent. Expired or failed intents still require bounded cleanup. No public deletion route, no actual erasure or production activation is authorized.

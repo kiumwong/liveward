@@ -70,6 +70,8 @@ CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_clos
     UPDATE auth_accounts SET active=0 WHERE id=NEW.account_id;
     UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;
     DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_reconfirmation WHERE session_digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
@@ -84,5 +86,6 @@ CREATE TABLE public_account_reconfirmation (
     nonce TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
+    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2)),
     CHECK (expires_at=started_at+300)
   ) STRICT;

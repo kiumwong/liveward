@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { closePublicAccount, publicClosureSchema } from "../src/auth/public-account-closure.mjs";
+import { publicReconfirmationSchema } from "../src/auth/public-account-reconfirmation.mjs";
 
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 function fixture() {
@@ -11,8 +12,13 @@ function fixture() {
   sql.exec("PRAGMA foreign_keys=ON");
   sql.exec(`CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,active INTEGER NOT NULL,UNIQUE(issuer,subject)) STRICT;
     CREATE TABLE auth_account_sessions(digest TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id),expires_at INTEGER NOT NULL,revoked INTEGER NOT NULL) STRICT;`);
-  for (const ddl of [...publicOAuthSchema, ...publicCallbackSchema, ...publicClosureSchema])
-    sql.exec(ddl);
+  const schema = [
+    ...publicOAuthSchema,
+    ...publicCallbackSchema,
+    ...publicReconfirmationSchema,
+    ...publicClosureSchema,
+  ];
+  for (const ddl of schema) sql.exec(ddl);
   const now = Date.now();
   for (const [n, account, subject] of [
     [1, "a", "member"],
@@ -33,6 +39,12 @@ function fixture() {
       .run(token(n + 10), "c" + n, token(n + 20), token(n + 30), "", "", now - 1000, now + 590000);
     sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(token(n + 10), token(n));
   }
+  const start = Math.floor(now / 1000);
+  const proof = sql.prepare(
+    "INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)",
+  );
+  proof.run(token(1), token(80), "member", "", "", start, start + 300);
+  proof.run(token(2), token(81), "member", "", "", start, start + 300);
   const db = {
     prepare(query) {
       return {
@@ -53,6 +65,7 @@ function fixture() {
       verifiedSubject: "member",
       protectedSubject: "founder",
       approved: true,
+      confirmed: true,
       ...over,
     });
   return { sql, close, now };
@@ -82,6 +95,7 @@ run("closure removes profile and revokes only the verified account", async (f) =
 run("closure rejects missing approval, wrong identity and protected subject", async (f) => {
   for (const over of [
     { approved: false },
+    { confirmed: false },
     { verifiedSubject: "other" },
     { protectedSubject: "member" },
     { protectedSubject: "" },
@@ -93,11 +107,18 @@ run("closure rejects missing approval, wrong identity and protected subject", as
 
 run("closure rejects stale or controlled session history", async (f) => {
   f.sql
-    .prepare("UPDATE auth_account_sessions SET expires_at=? WHERE digest=?")
-    .run(f.now + 1000, token(1));
+    .prepare("UPDATE public_account_reconfirmation SET started_at=1,expires_at=301 WHERE session_digest=?")
+    .run(token(1));
   assert.equal(await f.close(), false);
   f.sql
     .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
     .run(token(4), "a", f.now + 60000);
   assert.equal(await f.close({ sessionDigest: token(2) }), false);
+});
+
+run("closure requires a verified proof for the exact session", async (f) => {
+  f.sql.prepare("UPDATE public_account_reconfirmation SET phase=1").run();
+  assert.equal(await f.close(), false);
+  assert.equal(await f.close({ sessionDigest: token(2) }), false);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
 });

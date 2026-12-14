@@ -9,6 +9,8 @@ export const publicClosureSchema = [
     UPDATE auth_accounts SET active=0 WHERE id=NEW.account_id;
     UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;
     DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_reconfirmation WHERE session_digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
@@ -20,9 +22,10 @@ const digest = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const now = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
 
 export async function closePublicAccount(db, context) {
-  const { sessionDigest, verifiedSubject, protectedSubject, approved } = context ?? {};
+  const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
     approved !== true ||
+    confirmed !== true ||
     typeof sessionDigest !== "string" ||
     !digest.test(sessionDigest) ||
     typeof verifiedSubject !== "string" ||
@@ -45,7 +48,9 @@ export async function closePublicAccount(db, context) {
         WHERE s.digest=?1 AND a.issuer='https://accounts.google.com'
           AND a.subject=?2 AND a.subject<>?3 AND a.active=1
           AND s.revoked=0 AND s.expires_at>${now} AND f.phase=2
-          AND s.expires_at-3600000>=${now}-300000
+          AND EXISTS (SELECT 1 FROM public_account_reconfirmation p
+            WHERE p.session_digest=s.digest AND p.subject=a.subject AND p.phase=2
+              AND p.expires_at>unixepoch())
           AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions other
             WHERE other.account_id=a.id AND NOT EXISTS (
