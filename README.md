@@ -8,12 +8,13 @@ Founder-only static website creation and publishing pilot. The pilot is not read
 
 Production: https://liveward.liveward-studio.workers.dev/ (Studio), [`/ops.html`](https://liveward.liveward-studio.workers.dev/ops.html) (founder dashboard), [`/api/health`](https://liveward.liveward-studio.workers.dev/api/health).
 
-This source version is 0.5.7. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
+This source version is 0.5.8. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
 
 - Describe or import standalone HTML, edit and preview it, and generate or refine it with Workers AI. A failed generation keeps the existing draft.
 - Publishing and unpublishing are temporarily unavailable in the V0.5.2 Studio, including for the founder. The publish server routes and every site already published are unchanged; the new publish flow returns in V0.6 (#78, #59).
 - Website inspiration: a required project summary plus up to three optional public HTTPS inspiration links, analyzed with bounded, read-only fetches and browser-measured layout signals. Oversized inspiration pages yield bounded partial evidence ([oversized-reference](docs/oversized-reference.md)).
 - Photos: swap a curated photo, remove one, or upload your own (with alt text and a rights confirmation). Uploaded photos stay in the browser and are held back from AI refinement, then restored.
+- Generation quality: a structured design brief, 12 embedded OFL heading fonts, exact curated photo slots for cafés and florists, sharper starter prompts, and placeholders instead of invented prices, hours or addresses ([generation quality](docs/generation-quality.md)). An operator-only benchmark runner with a persistent attempt ledger measures changes ([benchmark runner](docs/benchmark-runner.md)).
 - Models: Gemma 4 26B (configured default), Qwen 2.5 Coder 32B, GLM 4.7 Flash and GPT-OSS 120B ([model catalog](docs/model-catalog.md)).
 - Limits: 25 generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound).
 - Founder operations dashboard with D1-backed product and reference metrics ([V0.4 operations](docs/V0.4-operations.md)).
