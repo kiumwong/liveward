@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Report a website — Liveward</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/report.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="/">liveward<span>.</span></a>
+    </header>
+    <main class="report-page">
+      <h1>Report a website</h1>
+      <p class="hint">
+        Tell us about a website made with Liveward that breaks our rules. We don't ask who you are
+        and we don't store it.
+      </p>
+      <form id="reportForm" novalidate>
+        <label for="reportSite">Website link</label>
+        <input id="reportSite" type="url" required autocomplete="off" placeholder="https://…" />
+        <fieldset id="reportReasons">
+          <legend>What's wrong?</legend>
+        </fieldset>
+        <label for="reportNote">Anything else we should know? (optional)</label>
+        <textarea id="reportNote" maxlength="1000" rows="4"></textarea>
+        <button id="reportSend" class="primary" type="submit">Send report</button>
+        <p id="reportStatus" class="hint" role="status" aria-live="polite"></p>
+      </form>
+    </main>
+  </body>
+</html>

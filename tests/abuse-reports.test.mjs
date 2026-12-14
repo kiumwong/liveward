@@ -167,7 +167,9 @@ test("founder can read each report for a site, with labels for every reason", as
 });
 
 test("invalid input writes nothing", async () => {
-  const store = { admit: () => assert.fail("write"), insert: () => assert.fail("write") };
+  const store = {
+    record: () => assert.fail("write"),
+  };
   assert.deepEqual(
     await submitReport({ store, siteExists: yes, body: { site: "x", reason: "other" }, now }),
     {
@@ -190,4 +192,27 @@ test("prune drops old counters and old resolved reports, keeps open ones", async
     left.map((r) => r.site_id),
     [legacy],
   );
+});
+
+test("admission and insert are one transaction: a failed count leaves no report", async () => {
+  const { db } = setup();
+  const failing = {
+    ...db,
+    batch: db.batch,
+    prepare(sql) {
+      const real = db.prepare(sql);
+      if (!sql.includes("SELECT 'all', ?2")) return real;
+      return { bind: () => ({ run: async () => Promise.reject(Error("counter write failed")) }) };
+    },
+  };
+  await assert.rejects(
+    submitReport({
+      store: d1AbuseReportStore(failing),
+      siteExists: yes,
+      body: { site: legacy, reason: "other" },
+      now,
+    }),
+  );
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_reports").get().n, 0);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_report_counts").get().n, 0);
 });

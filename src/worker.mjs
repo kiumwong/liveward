@@ -1,3 +1,4 @@
+import { handleReport } from "./report-route.mjs";
 import {
   readOps,
   recordMetric,
@@ -610,6 +611,7 @@ export default {
         digestToken,
         issueSession,
       })(req);
+    if (path === "/api/report") return handleReport(req, env);
     if (
       req.method === "POST" &&
       ["/api/generate", "/api/publish"].includes(path) &&
