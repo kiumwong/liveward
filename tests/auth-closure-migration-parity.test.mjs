@@ -22,7 +22,10 @@ test("closure and source control DDL matches actual source migration", () => {
     ),
   );
   assert.deepEqual(actual.sort(), expected.sort());
-  assert.equal(source.some((sql) => /CREATE TABLE closure_(?:lifecycle|restore)/.test(sql)), false);
+  assert.equal(
+    source.some((sql) => /CREATE TABLE closure_(?:lifecycle|restore)/.test(sql)),
+    false,
+  );
 });
 
 test("independent ledger migration matches runtime schema exactly", () => {

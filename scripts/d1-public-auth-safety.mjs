@@ -300,9 +300,8 @@ try {
     0,
   );
   assert.equal(
-    (
-      await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", closureSession)
-    ).revoked,
+    (await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", closureSession))
+      .revoked,
     1,
   );
   await A.prepare("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1").run();
