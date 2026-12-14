@@ -19,6 +19,7 @@ import { digestToken, issueSession } from "../src/auth/session.mjs";
 import { createAccountClosureRoute } from "../src/auth/public-account-closure-route.mjs";
 import { closePublicAccountResult } from "../src/auth/public-account-closure.mjs";
 import { createPublicReconfirmationStore } from "../src/auth/public-account-reconfirmation.mjs";
+import { dispatchClosure, isClosurePath } from "../src/auth/closure-runtime.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "lw-public-browser-"));
 const mf = new Miniflare({
@@ -28,7 +29,10 @@ const mf = new Miniflare({
       config: {
         name: "auth-browser-local",
         compatibilityDate: "2025-05-05",
-        env: { DB: { type: "d1", id: "auth-browser-local" } },
+        env: {
+          DB: { type: "d1", id: "auth-browser-local" },
+          LEDGER: { type: "d1", id: "closure-browser-ledger" },
+        },
         manifest: {
           mainModule: "m.mjs",
           modules: {
@@ -76,6 +80,12 @@ async function until(check, label) {
 }
 try {
   const db = await mf.getD1Database("DB");
+  const ledger = await mf.getD1Database("LEDGER");
+  await ledger.batch(ddl("ledger-migrations/0001_closure_ledger.sql").map((sql) => ledger.prepare(sql)));
+  await ledger
+    .prepare("INSERT INTO closure_lifecycle_control(singleton,source_id,frozen) VALUES (1,?,0)")
+    .bind(closureSourceId)
+    .run();
   for (const path of [
     "migrations/0007_google_auth_test.sql",
     "migrations/0012_public_google_oauth.sql",
@@ -170,7 +180,9 @@ try {
     }
     assert.equal(url, "https://oauth2.googleapis.com/token");
     assert.equal(init.body.get("code"), "browser-fixture-code");
-    assert.equal(init.body.get("redirect_uri"), origin + "/api/auth/google/callback");
+    const reconfirm = intent.searchParams.get("scope") === "openid";
+    const callbackPath = reconfirm ? "/api/auth/google/reconfirm/callback" : "/api/auth/google/callback";
+    assert.equal(init.body.get("redirect_uri"), origin + callbackPath);
     const verifier = init.body.get("code_verifier");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     assert.equal(challenge, intent.searchParams.get("code_challenge"));
@@ -179,7 +191,7 @@ try {
     const claims = {
       iss: "https://accounts.google.com",
       aud: clientId,
-      sub: "browser-fixture-account",
+      sub: reconfirm ? "closure-browser-fixture-4" : "browser-fixture-account",
       email: "alex@example.invalid",
       email_verified: true,
       name: "Alex Example",
@@ -189,7 +201,8 @@ try {
       hd: "example.invalid",
       locale: "en-US",
       nonce: intent.searchParams.get("nonce"),
-      iat: now - 1,
+      iat: reconfirm ? now : now - 1,
+      ...(reconfirm ? { auth_time: now } : {}),
       exp: now + 300,
     };
     const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc(claims);
@@ -238,9 +251,14 @@ try {
           return;
         }
         intent = url;
+        const callbackPath =
+          url.searchParams.get("scope") === "openid"
+            ? "/api/auth/google/reconfirm/callback"
+            : "/api/auth/google/callback";
         lastCallback =
           origin +
-          "/api/auth/google/callback?code=browser-fixture-code&state=" +
+          callbackPath +
+          "?code=browser-fixture-code&state=" +
           url.searchParams.get("state");
         res.writeHead(302, { Location: lastCallback, "Cache-Control": "no-store" }).end();
         return;
@@ -281,7 +299,7 @@ try {
       });
       // Test-only route mount: real D1 closure with an injected receipt outage
       // or lost write acknowledgment. Never mounted in the deployed Worker.
-      const closure = closureScenario
+      const closure = closureScenario && closureScenario !== "signed"
         ? createAccountClosureRoute({
             enabled: true,
             approved: true,
@@ -318,7 +336,25 @@ try {
             },
           })
         : null;
-      const authResponse = (await closure?.(request)) ?? (await auth(request));
+      const signedClosure =
+        closureScenario === "signed" && isClosurePath(path)
+          ? await dispatchClosure(
+              request,
+              {
+                ...config,
+                CLOSURE_LEDGER: ledger,
+                CLOSURE_SOURCE_ID: closureSourceId,
+                GOOGLE_TEST_SUBJECT: "protected-fixture",
+                PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
+                PUBLIC_AUTH_CLEANUP_ENABLED: "true",
+                ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "true",
+                PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "24",
+                PUBLIC_AUTH_SESSION_RETENTION_HOURS: "168",
+              },
+              { fetchImpl: provider(Date.now), clock: Date.now },
+            )
+          : null;
+      const authResponse = signedClosure ?? (await closure?.(request)) ?? (await auth(request));
       const allowed =
         assets.has(path) ||
         ["/api/health", "/api/model-default", "/api/auth/account/closure/status"].includes(path);
@@ -552,15 +588,14 @@ try {
     );
     await checkDraft();
   }
-  // Fixture-only mount with real production markup and client, actual D1
-  // closure route/store and a synthetic five-minute verified proof. This
-  // exercises confirmation outcomes, not hosted Google reconfirmation.
+  // Four injected fault/receipt outcomes plus a real closure dispatcher with
+  // signed synthetic Google reconfirmation and an independent local D1 ledger.
   mode = "public";
   await db.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").bind(closureSourceId).run();
   const fixtureToken = (n) => Buffer.alloc(32, n).toString("base64url");
   const closureState = (id) =>
     studio.evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
-  for (const [index, scenario] of ["pending", "unknown", "confirmed", "refused"].entries()) {
+  for (const [index, scenario] of ["pending", "unknown", "confirmed", "refused", "signed"].entries()) {
     closureScenario = scenario;
     const accountId = `1234567${index}-1234-4234-8234-123456789abc`;
     const subject = "closure-browser-fixture-" + index;
@@ -597,18 +632,20 @@ try {
       .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
       .bind(flow, session)
       .run();
-    await db
-      .prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
-      .bind(
-        session,
-        fixtureToken(220 + index),
-        subject,
-        "",
-        "",
-        Math.floor(stamp / 1000),
-        Math.floor(stamp / 1000) + 300,
-      )
-      .run();
+    if (scenario !== "signed") {
+      await db
+        .prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
+        .bind(
+          session,
+          fixtureToken(220 + index),
+          subject,
+          "",
+          "",
+          Math.floor(stamp / 1000),
+          Math.floor(stamp / 1000) + 300,
+        )
+        .run();
+    }
     const cookie = await studio.send("Network.setCookie", {
       name: "__Host-liveward_session",
       value: raw,
@@ -630,6 +667,43 @@ try {
       "Closure Fixture",
     );
     await studio.evaluate("document.getElementById('profileButton').click()");
+    if (scenario === "signed") {
+      await until(
+        () => studio.evaluate("!document.getElementById('accountClosure').hidden"),
+        "closure available without proof",
+      );
+      assert.equal(await studio.evaluate("document.getElementById('accountClosureConfirm').hidden"), true);
+      await studio.evaluate(
+        "document.getElementById('prompt').value=" + JSON.stringify(draft) +
+          ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));",
+      );
+      const previousExchanges = exchanges;
+      await studio.evaluate("document.getElementById('accountClosureBegin').click()");
+      let verificationTarget;
+      await until(async () => {
+        verificationTarget = (await targets()).find(
+          (target) => target.type === "page" && target.url.includes("/reconfirm.html"),
+        );
+        return verificationTarget;
+      }, "separate verification tab");
+      const verification = await attach(verificationTarget);
+      await until(
+        () => verification.evaluate("!document.getElementById('beginVerification').hidden"),
+        "verification available",
+      );
+      await verification.evaluate("document.getElementById('beginVerification').click()");
+      await until(
+        () => verification.evaluate("location.hash === '#complete' && document.getElementById('verificationStatus').textContent.includes('Identity verified')"),
+        "signed verification return",
+      );
+      assert.equal(exchanges, previousExchanges + 1);
+      await checkDraft();
+      await studio.evaluate("window.dispatchEvent(new Event('focus'))");
+      assert.equal(
+        (await db.prepare("SELECT active FROM auth_accounts WHERE id=?").bind(accountId).first()).active,
+        1,
+      );
+    }
     await until(
       () => studio.evaluate("!document.getElementById('accountClosureConfirm').hidden"),
       "verified closure controls",
@@ -660,6 +734,7 @@ try {
       unknown: "We could not confirm the outcome",
       confirmed: "Your account is closed. Permanent data erasure is pending",
       refused: "Your account was not closed",
+      signed: "Your account is closed. Permanent data erasure is pending",
     }[scenario];
     await until(
       async () => (await closureState("accountClosureStatus")).includes(expected),
@@ -694,7 +769,7 @@ try {
       document.getElementById("accountClosureBegin").click();
       document.getElementById("accountClosureCancel").click()`);
     await pause(100);
-    assert.equal(closureCalls, index + 1);
+    assert.equal(closureCalls, scenario === "signed" ? index : index + 1);
     const account = await db
       .prepare("SELECT active FROM auth_accounts WHERE id=?")
       .bind(accountId)
@@ -710,6 +785,11 @@ try {
       .bind(accountId)
       .first();
     assert.equal(Boolean(queued), scenario !== "refused");
+    if (scenario === "signed") {
+      await checkDraft();
+      assert.ok(await ledger.prepare("SELECT 1 FROM closure_restore_ledger WHERE account_id=?").bind(accountId).first());
+      console.log("PASS: separate signed verification tab, authoritative proof, preserved draft and independent closure receipt");
+    }
     if (scenario === "refused") {
       assert.equal(
         await studio.evaluate("document.getElementById('accountClosureRefresh').hidden"),
