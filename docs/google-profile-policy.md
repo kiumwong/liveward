@@ -23,3 +23,7 @@ The unmounted server-only transaction closes a recently issued public account se
 ## Identity reconfirmation verifier (draft)
 
 Deletion requires a separate short-lived server-owned intent bound to the existing public session and exact Google subject. The verifier accepts only cryptographically verified `auth_time` within the intent window and no later than token issue time. A new token or account selection alone is insufficient. Google requires enabling the auth_time claim in settings and requesting `claims={"id_token":{"auth_time":{"essential":true}}}`. See [Google security guidance](https://developers.google.com/identity/siwg/security-bundle). Missing or stale evidence denies closure; no fallback. The verifier is not yet mounted: separate one-use intent storage, start/callback routes, session binding and live Google claim verification remain required. No Google settings or production changes in this draft.
+
+## Reconfirmation intent storage (draft)
+
+One active, five-minute server-owned intent per public session, bound to its canonical Google subject, state digest, nonce and PKCE verifier. Database-clock checks reject revoked, expired or controlled sessions. Atomic consume removes the secrets before exchange; repeated or cross-session callbacks fail. Expired records require bounded cleanup before activation. No public routes or closure calls are mounted. Separate Google callback configuration and final confirmation remain open.

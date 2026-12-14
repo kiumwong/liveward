@@ -75,3 +75,14 @@ CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_clos
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
     DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
   END;
+
+CREATE TABLE public_account_reconfirmation (
+    session_digest TEXT PRIMARY KEY REFERENCES auth_account_sessions(digest) ON DELETE CASCADE,
+    state_digest TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    CHECK (expires_at=started_at+300)
+  ) STRICT;

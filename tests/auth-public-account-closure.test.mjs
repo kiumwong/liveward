@@ -75,10 +75,8 @@ run("closure removes profile and revokes only the verified account", async (f) =
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 0);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='b'").get().active, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 1);
-  assert.equal(
-    f.sql.prepare("SELECT count(*) n FROM auth_account_sessions WHERE revoked=1").get().n,
-    2,
-  );
+  const revoked = f.sql.prepare("SELECT count(*) n FROM auth_account_sessions WHERE revoked=1");
+  assert.equal(revoked.get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_oauth_flows WHERE phase=3").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_closure_write").get().n, 0);
 });

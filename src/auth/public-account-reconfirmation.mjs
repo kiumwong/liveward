@@ -1,0 +1,81 @@
+// Unmounted, purpose-specific reconfirmation intent. No account mutation.
+// All arguments come from trusted cookie/intent adapters, never request JSON.
+export const publicReconfirmationSchema = [
+  `CREATE TABLE public_account_reconfirmation (
+    session_digest TEXT PRIMARY KEY REFERENCES auth_account_sessions(digest) ON DELETE CASCADE,
+    state_digest TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    CHECK (expires_at=started_at+300)
+  ) STRICT`,
+];
+
+const token = (value) =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+const validSession = `SELECT 1 FROM auth_account_sessions s
+  JOIN auth_accounts a ON a.id=s.account_id
+  JOIN public_oauth_session_links l ON l.digest=s.digest
+  JOIN public_oauth_flows f ON f.state_digest=l.state_digest
+  WHERE s.digest=?1 AND s.revoked=0 AND a.active=1 AND f.phase=2
+    AND a.issuer='https://accounts.google.com'
+    AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)`;
+
+export function createPublicReconfirmationStore(db) {
+  return {
+    async issue({ sessionDigest, stateDigest, verifier, nonce }) {
+      if (![sessionDigest, stateDigest, verifier, nonce].every(token)) return null;
+      try {
+        const result = await db
+          .prepare(
+            `INSERT INTO public_account_reconfirmation
+            (session_digest,state_digest,subject,verifier,nonce,started_at,expires_at)
+            SELECT ?1,?2,a.subject,?3,?4,unixepoch(),unixepoch()+300
+            FROM auth_accounts a JOIN auth_account_sessions s ON s.account_id=a.id
+            WHERE s.digest=?1 AND EXISTS (${validSession})
+            ON CONFLICT(session_digest) DO UPDATE SET
+              state_digest=excluded.state_digest,subject=excluded.subject,
+              verifier=excluded.verifier,nonce=excluded.nonce,
+              started_at=excluded.started_at,expires_at=excluded.expires_at
+            WHERE public_account_reconfirmation.expires_at<=unixepoch()
+            RETURNING started_at,expires_at`,
+          )
+          .bind(sessionDigest, stateDigest, verifier, nonce)
+          .all();
+        if (result?.success !== true || result.results?.length !== 1) return null;
+        const row = result.results[0];
+        return { startedAt: row.started_at, expiresAt: row.expires_at };
+      } catch {
+        return null;
+      }
+    },
+    async consume({ sessionDigest, stateDigest }) {
+      if (![sessionDigest, stateDigest].every(token)) return null;
+      try {
+        // A single database statement consumes the intent and removes secrets.
+        // Logout, expiry and cross-session callbacks cannot consume it.
+        const result = await db
+          .prepare(
+            `DELETE FROM public_account_reconfirmation
+            WHERE session_digest=?1 AND state_digest=?2 AND expires_at>unixepoch()
+              AND EXISTS (${validSession})
+            RETURNING subject,verifier,nonce,started_at,expires_at`,
+          )
+          .bind(sessionDigest, stateDigest)
+          .all();
+        if (result?.success !== true || result.results?.length !== 1) return null;
+        const row = result.results[0];
+        return {
+          verifier: row.verifier,
+          nonce: row.nonce,
+          expiresAt: row.expires_at,
+          reconfirmation: { subject: row.subject, startedAt: row.started_at },
+        };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
