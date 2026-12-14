@@ -78,8 +78,7 @@ function fixture({ googleProvider = null } = {}) {
     PUBLIC_OAUTH_CHALLENGE_GLOBAL: "10",
   };
   const fixedClock = Math.floor(Date.now() / 1000) * 1000 - 1000;
-  const clock = () =>
-    googleProvider ? fixedClock : Math.floor(Date.now() / 1000) * 1000 - 1000;
+  const clock = () => (googleProvider ? fixedClock : Math.floor(Date.now() / 1000) * 1000 - 1000);
   const deps = {
     clock,
     digestToken,
@@ -176,7 +175,11 @@ async function start(f) {
   const url = new URL((await r.json()).authorizationUrl);
   assert.equal(url.origin, "https://accounts.google.com");
   assert.equal(url.searchParams.get("redirect_uri"), origin + callback);
-  return { cookie, url, path: callback + "?code=fixture-code&state=" + url.searchParams.get("state") };
+  return {
+    cookie,
+    url,
+    path: callback + "?code=fixture-code&state=" + url.searchParams.get("state"),
+  };
 }
 run("default off and exclusive test dispatch", async (f) => {
   assert.equal(
@@ -361,7 +364,7 @@ run("malformed cookie names cannot bypass public auth boundaries", async (f) => 
   assert.equal((await (await f.call(session, { cookie })).json()).status, "authenticated");
 });
 
-test("public callback verifies signed Google identity and PKCE before creating a session", async () => {
+test("public callback verifies signed identity and PKCE before login", async () => {
   const pair = await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
@@ -391,7 +394,10 @@ test("public callback verifies signed Google identity and PKCE before creating a
     assert.equal(init.body.get("redirect_uri"), origin + callback);
     const verifier = init.body.get("code_verifier");
     const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-    assert.equal(Buffer.from(hash).toString("base64url"), intent.searchParams.get("code_challenge"));
+    assert.equal(
+      Buffer.from(hash).toString("base64url"),
+      intent.searchParams.get("code_challenge"),
+    );
     const claims = {
       iss: "https://accounts.google.com",
       aud: "123-test.apps.googleusercontent.com",
