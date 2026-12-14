@@ -22,6 +22,7 @@ for (const name of [
   "curated-photos-data.js",
   "content-csp.js",
   "section-editor.js",
+  "studio-public-auth.js",
 ]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
@@ -94,6 +95,11 @@ const server = http.createServer(async (req, res) => {
       // Documented removal acknowledgment: 200 plus {removed: true}.
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ removed: true }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/auth/google/public/status") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
       return;
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;

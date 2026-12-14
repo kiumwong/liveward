@@ -63,6 +63,8 @@ function studio() {
     analyzeProjection: async () => projectionResult,
     STARTER_PREVIEWS,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
+    createPublicAuthClient: () => ({}),
+    mountPublicAccount: () => {},
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });

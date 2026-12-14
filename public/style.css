@@ -723,3 +723,8 @@ footer {
   display: block;
   margin-top: 8px;
 }
+
+.public-account-details {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

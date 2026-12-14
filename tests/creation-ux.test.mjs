@@ -115,6 +115,8 @@ function studio(origin = "https://example.liveward.test") {
     repairSummary: () => "Checked",
     analyzeProjection: async () => null,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
+    createPublicAuthClient: () => ({}),
+    mountPublicAccount: () => {},
     STARTER_PREVIEWS,
     editor,
     fetch: async (url, options) => {
