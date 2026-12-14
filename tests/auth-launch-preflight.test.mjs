@@ -151,8 +151,10 @@ const signInEvidence = {
   sourceSchemaVerified: true,
   manualPrivacyIntakeVerified: true,
   manualDeletionProcedureVerified: true,
+  hostedRestoreVerified: true,
+  independentDeletionRecordVerified: true,
+  hostedAuthCleanupVerified: true,
   providerSmokeVerified: true,
-  hostedMaintenanceVerified: true,
   freeCapacityVerified: true,
   admissionPolicyApproved: true,
   privacyNoticeVerified: true,
@@ -194,15 +196,31 @@ test("sign-in-only preflight cannot waive privacy intake, schema, or disabled cl
 test("sign-in-only preflight requires retention and rejects unknown scopes", async () => {
   const result = await inspectAuthLaunch(
     { ...signInEnv, PUBLIC_AUTH_CLEANUP_ENABLED: "false" },
-    { ...signInEvidence, schedules: [], hostedMaintenanceVerified: false },
+    { ...signInEvidence, schedules: [], hostedAuthCleanupVerified: false },
     "signin-only",
   );
   assert.deepEqual(result, {
     ready: false,
-    blockers: ["activation_flags", "separate_schedules", "hosted_maintenance_evidence"],
+    blockers: ["activation_flags", "separate_schedules", "hosted_auth_cleanup_evidence"],
   });
   assert.deepEqual(await inspectAuthLaunch(signInEnv, signInEvidence, "other"), {
     ready: false,
     blockers: ["invalid_scope"],
+  });
+});
+
+test("sign-in-only requires independent deletion records and a verified restore drill", async () => {
+  const result = await inspectAuthLaunch(
+    signInEnv,
+    {
+      ...signInEvidence,
+      hostedRestoreVerified: false,
+      independentDeletionRecordVerified: false,
+    },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: ["hosted_restore_evidence", "independent_deletion_record"],
   });
 });
