@@ -2,7 +2,22 @@
 
 Status: review-only, not customer-facing. Do not publish until every statement matches the deployed release and a verified privacy/support contact is supplied. This is a product copy draft, not a legal-compliance determination.
 
-## Proposed customer copy
+## V0.5.7 sign-in-only customer copy (draft)
+
+The sign-in and security sections below remain applicable, except references to self-service closure, reconfirmation and closure audit records. Replace the full-lifecycle closure section with:
+
+> To request access to, correction of, or deletion of your account information, contact Liveward using the verified privacy/support contact in this notice. We handle these requests manually and may need to verify account ownership. Self-service account deletion is not available in this release. We will explain the outcome, applicable retention requirements and any backup limitations when responding to your request.
+
+**Publication blocker:** founder-approved contact is not yet supplied. Do not publish this draft or an invented address. No legal-compliance claim is made.
+
+### Manual request procedure — internal draft
+
+- Assign a responsible operator and verify that the private request channel receives messages; never request passwords, Google tokens or pilot secrets. Record only necessary request details and verify identity via an approved method tied to the requesting account, not an unverified email assertion.
+- Before deletion, inspect account dependencies and confirm that account-owned projects, billing and publishing are disabled for this release. Preserve the founder identity. Revoke the verified account's sessions, disable its login, remove eligible account data in a reviewed transaction, and verify the resulting state. Do not run an unreviewed database command against customer data.
+- Establish an appropriately protected record of completed requests and a restoration procedure that prevents reactivation of deleted accounts; test the manual procedure on synthetic data and agree the retention policy before accepting public registrations. Escalate any unexpected dependency or uncertain outcome; do not report deletion as complete until verified.
+- Confirm applicable obligations and approved response handling with the responsible owner before launch. Do not promise automatic erasure or an unsupported deadline. Keep the full-lifecycle design below for V0.6.0.
+
+## Proposed full-lifecycle customer copy (V0.6.0)
 
 ### Signing in with Google
 
