@@ -61,3 +61,17 @@ CREATE INDEX public_oauth_challenge_browser_issued ON public_oauth_challenges(br
 CREATE INDEX public_oauth_flow_expiry ON public_oauth_flows(expires_at);
 
 CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT;
+
+CREATE TABLE public_account_closure_write (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
+  ) STRICT;
+
+CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_closure_write BEGIN
+    UPDATE auth_accounts SET active=0 WHERE id=NEW.account_id;
+    UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;
+    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;
+    UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
+      SELECT l.state_digest FROM public_oauth_session_links l
+      JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
+    DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
+  END;

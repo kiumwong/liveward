@@ -13,4 +13,9 @@ Privacy notice, retention periods, account deletion, independent reviews and exa
 are required before public activation. No remote migration or additional spend authorized.
 
 ## Scheduled cleanup (draft)
+
 Hourly Worker cron, one transaction of at most 50 records per statement. Disabled unless PUBLIC_AUTH_CLEANUP_ENABLED is true and explicit retention-hour settings pass bounds. Session retention is measured from expiry, not logout, to preserve replay/provenance and avoid deleting controlled sessions. Proposed 48h attempts and 168h sessions are test values only. No account/profile deletion by this job. No deployed schedule or production retention promise until policy, independent review and release approval.
+
+## Account closure transaction (draft)
+
+The unmounted server-only transaction closes a recently issued public account session after a confirmed identity check, revokes all sessions, removes Google profile data, and retains the inactive canonical identity to fence concurrent callbacks. It is not a complete account deletion flow. No public route or UI is exposed. The identity reconfirmation flow, protected-account inventory, account/project/site/billing dependency handling, final erasure or justified tombstone retention, backups, privacy notice and founder policy approval must be completed before activation.

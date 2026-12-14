@@ -163,10 +163,7 @@ run("approved cleanup deletes only eligible public sessions and preserves accoun
   f.sql
     .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,?)")
     .run("controlled", "acct", f.now - 8 * day, 1);
-  assert.equal(
-    await prunePublicOAuth(f.db, { attemptAge: 2 * day, sessionAge: 7 * day }),
-    true,
-  );
+  assert.equal(await prunePublicOAuth(f.db, { attemptAge: 2 * day, sessionAge: 7 * day }), true);
   assert.equal(f.count("auth_account_sessions"), 3);
   assert.equal(f.count("public_oauth_session_links"), 2);
   assert.equal(f.count("auth_accounts"), 1);
