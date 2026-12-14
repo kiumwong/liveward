@@ -39,3 +39,7 @@ Reconfirmation now records a claimed phase before exchange, a verified phase aft
 ## Account deletion interface (draft)
 
 Hidden Studio markup and an unmounted controller require authoritative server verification before typed DELETE confirmation. Start alone cannot unlock deletion. Cancellation and ambiguous outcomes fail closed; no account data or credentials are persisted in the browser. The controller requires an injected approved client and is not imported by Studio. Final copy must explain approved deletion scope, export, subscriptions, retained records and backups. No destructive API or real account deletion is exposed.
+
+## Expired reconfirmation cleanup (draft)
+
+Scheduled cleanup deletes expired reconfirmation records of every phase using database time, ordered by expiry and bounded by the existing batch limit. Unexpired proofs remain intact. A supporting expiry index is included. The five-minute validity window is enforced independently of cleanup; physical removal is subject to the hourly schedule and backlog. The cleanup flag and approved retention configuration remain prerequisites. No production cleanup is enabled.

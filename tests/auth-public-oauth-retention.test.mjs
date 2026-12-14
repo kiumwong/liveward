@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
+import { publicReconfirmationSchema } from "../src/auth/public-account-reconfirmation.mjs";
 import {
   publicRetentionSchema,
   prunePublicOAuth,
@@ -14,8 +15,13 @@ function fixture() {
   sql.exec("PRAGMA foreign_keys=ON");
   sql.exec(`CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,active INTEGER NOT NULL,UNIQUE(issuer,subject)) STRICT;
  CREATE TABLE auth_account_sessions(digest TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id),expires_at INTEGER NOT NULL,revoked INTEGER NOT NULL) STRICT;`);
-  for (const s of [...publicOAuthSchema, ...publicCallbackSchema, ...publicRetentionSchema])
-    sql.exec(s);
+  const schema = [
+    ...publicOAuthSchema,
+    ...publicCallbackSchema,
+    ...publicReconfirmationSchema,
+    ...publicRetentionSchema,
+  ];
+  for (const s of schema) sql.exec(s);
   const now = Date.now();
   let fail = false,
     lost = false;
@@ -190,4 +196,36 @@ test("scheduled cleanup is explicitly gated and validates policy", async () => {
   assert.equal(calls.length, 0);
   assert.equal(await runPublicAuthCleanup(config, prune), "completed");
   assert.deepEqual(calls, [[db, { limit: 50, attemptAge: 2 * day, sessionAge: 7 * day }]]);
+});
+
+run("scheduled cleanup removes expired reconfirmation proofs in bounded batches", async (f) => {
+  const now = Math.floor(f.now / 1000);
+  const insert = f.sql.prepare(
+    "INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,?)",
+  );
+  for (let n = 1; n <= 4; n++) {
+    f.seed(n, 1000, 2, { expires: f.now + 60000 });
+    const start = n === 4 ? now : now - 400 - n;
+    insert.run("s" + n, "proof" + n, "sub", "secret", "nonce", start, start + 300, n % 3);
+  }
+  const options = { limit: 1, attemptAge: 2 * day, sessionAge: 7 * day };
+  assert.equal(await prunePublicOAuth(f.db, options), true);
+  assert.equal(f.count("public_account_reconfirmation"), 3);
+  assert.equal(await prunePublicOAuth(f.db, options), true);
+  assert.equal(await prunePublicOAuth(f.db, options), true);
+  assert.equal(f.count("public_account_reconfirmation"), 1);
+  const row = f.sql.prepare("SELECT session_digest FROM public_account_reconfirmation").get();
+  assert.equal(row.session_digest, "s4");
+  assert.equal(f.count("auth_account_sessions"), 4);
+  assert.equal(f.count("auth_accounts"), 1);
+});
+
+run("failed cleanup rolls back expired proof removal", async (f) => {
+  f.seed(1, 1000, 2, { expires: f.now + 60000 });
+  const insert = "INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,?)";
+  f.sql.prepare(insert).run("s1", "proof1", "sub", "secret", "nonce", 1, 301, 1);
+  f.fail();
+  const options = { attemptAge: 2 * day, sessionAge: 7 * day };
+  assert.equal(await prunePublicOAuth(f.db, options), false);
+  assert.equal(f.count("public_account_reconfirmation"), 1);
 });

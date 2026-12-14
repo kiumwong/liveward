@@ -42,7 +42,11 @@ export async function prunePublicOAuth(db, options = {}) {
         "DELETE FROM public_oauth_session_links WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)";
       const clearSessions =
         "DELETE FROM auth_account_sessions WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)";
+      const clearExpiredProofs = `DELETE FROM public_account_reconfirmation WHERE session_digest IN (
+        SELECT session_digest FROM public_account_reconfirmation
+        WHERE expires_at<=unixepoch() ORDER BY expires_at,session_digest LIMIT ?1)`;
       statements.push(
+        db.prepare(clearExpiredProofs).bind(limit),
         db.prepare(select).bind(sessionAge, attemptAge, limit),
         db.prepare(clearLinks).bind(),
         db.prepare(clearSessions).bind(),

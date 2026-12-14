@@ -46,7 +46,9 @@ export function mountAccountClosure({
       if (result?.status === "verified" && result?.available === true) {
         stage = "verified";
         section.hidden = false;
-        render("Identity verified. Review the consequences and confirm only if you want to proceed.");
+        render(
+          "Identity verified. Review the consequences and confirm only if you want to proceed.",
+        );
       } else if (result?.status === "available" && result?.available === true) {
         reset("Verify your Google identity before requesting account deletion.");
         section.hidden = false;

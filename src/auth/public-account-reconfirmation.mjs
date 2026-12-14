@@ -12,6 +12,7 @@ export const publicReconfirmationSchema = [
     phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2)),
     CHECK (expires_at=started_at+300)
   ) STRICT`,
+  "CREATE INDEX public_account_reconfirmation_expiry ON public_account_reconfirmation(expires_at)",
 ];
 
 const token = (value) =>
