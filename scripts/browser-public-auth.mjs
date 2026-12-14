@@ -213,6 +213,13 @@ try {
           return;
         }
         const url = new URL(req.url, "https://accounts.google.com");
+        // Chrome itself probes Google's account-consistency endpoint after navigation.
+        // Reject that exact housekeeping route locally, without reading its payload.
+        if (req.method === "POST" && url.pathname === "/ListAccounts") {
+          req.resume();
+          res.writeHead(403, { "Cache-Control": "no-store" }).end();
+          return;
+        }
         if (req.method !== "GET" || url.pathname !== "/o/oauth2/v2/auth") {
           unexpected.push(
             "Unexpected synthetic Google request: " + req.method + " " + url.pathname,
