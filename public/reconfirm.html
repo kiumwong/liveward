@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Verify account closure — Liveward</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/reconfirm.js"></script>
+  </head>
+  <body>
+    <main>
+      <section class="card" aria-labelledby="verificationHeading">
+        <h1 id="verificationHeading">Verify your identity</h1>
+        <p>
+          Keep your original Studio tab open. Verification does not close your account or erase your
+          data.
+        </p>
+        <p id="verificationStatus" role="status" aria-live="polite">Checking account status…</p>
+        <button id="beginVerification" type="button" hidden>Verify with Google</button>
+        <p class="hint">
+          Return to your original Studio tab to review and confirm account closure.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>
