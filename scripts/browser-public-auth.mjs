@@ -474,6 +474,23 @@ try {
       JSON.stringify(draft) +
       ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));",
   );
+  await studio.evaluate("document.getElementById('publicAccountPrivacy').click()");
+  let privacyTab;
+  await until(async () => {
+    privacyTab = (await targets()).find((t) => t.type === "page" && t.url.includes("/privacy.html"));
+    return privacyTab;
+  }, "Studio privacy notice tab");
+  const privacyPage = await attach(privacyTab);
+  await until(
+    () => privacyPage.evaluate("document.getElementById('privacyHeading')?.textContent"),
+    "Studio privacy notice content",
+  );
+  assert.equal(
+    await privacyPage.evaluate("document.querySelector('a[href^=\"mailto:\"]').getAttribute('href')"),
+    "mailto:job1000@muse.ai",
+  );
+  assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  await privacyPage.send("Page.navigate", { url: "about:blank" });
   assert.equal(
     await studio.evaluate("document.getElementById('publicAccountSignIn').target"),
     "_blank",
