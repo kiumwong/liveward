@@ -133,11 +133,15 @@ test("profile refresh does not reload or inspect draft", async () => {
     signIn = el(),
     refresh = el(),
     logout = el(),
+    details = el(),
     win = el();
   let count = 0;
   mountPublicAccount({
     client: {
-      session: async () => ({ status: ++count === 1 ? "anonymous" : "authenticated" }),
+      session: async () =>
+        ++count === 1
+          ? { status: "anonymous" }
+          : { status: "authenticated", profile: { name: "Example Member" } },
       logout: async () => ({ status: "anonymous" }),
     },
     section,
@@ -145,12 +149,17 @@ test("profile refresh does not reload or inspect draft", async () => {
     signIn,
     refresh,
     logout,
+    details,
     win,
   });
   await new Promise((r) => setImmediate(r));
   assert.equal(signIn.hidden, false);
   await win.handlers.focus();
   assert.equal(logout.hidden, false);
+  assert.equal(details.textContent, "Example Member");
+  assert.equal(details.hidden, false);
   await logout.handlers.click();
+  assert.equal(details.textContent, "");
+  assert.equal(details.hidden, true);
   assert.equal(signIn.hidden, false);
 });

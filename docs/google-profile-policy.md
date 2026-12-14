@@ -8,6 +8,6 @@ A successful public login updates the profile snapshot in the same atomic D1 tri
 as account reuse and session creation. Record first and latest public login timestamps.
 Never link accounts by email, grant roles by domain, infer location from locale,
 or log/store raw provider payloads, ID/access/refresh tokens. No People API or additional scope.
-Google profile data stays server-side in this slice; authenticated account UI/API is follow-up.
+Public authenticated session response exposes only name, email, verification, domain and locale to the same-origin session owner. Studio renders these as text, clears them on logout/unknown state, and does not fetch the stored picture URL or expose provider identifiers. Other claims remain server-side.
 Privacy notice, retention periods, account deletion, independent reviews and exact-head CI
 are required before public activation. No remote migration or additional spend authorized.

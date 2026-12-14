@@ -1,4 +1,5 @@
-// Unmounted public-mode session and logout routes. No product entitlements.
+// Public-mode session and logout routes. No product entitlements.
+import { googleProfile } from "./google-identity.mjs";
 const sessionName = "__Host-liveward_session";
 const flowName = "__Host-liveward_public_oauth";
 const empty = (name) => `${name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
@@ -72,14 +73,23 @@ export function createPublicSessionRoute({
         // Do not use a lookup that swallows database exceptions as anonymous.
         const row = await db
           .prepare(
-            `SELECT s.expires_at FROM public_oauth_session_links l JOIN auth_account_sessions s ON s.digest=l.digest JOIN auth_accounts a ON a.id=s.account_id WHERE s.digest=?1 AND s.revoked=0 AND a.active=1 AND s.expires_at>?2 AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)`,
+            `SELECT s.expires_at,p.profile_json FROM public_oauth_session_links l JOIN auth_account_sessions s ON s.digest=l.digest JOIN auth_accounts a ON a.id=s.account_id LEFT JOIN auth_google_profiles p ON p.account_id=a.id WHERE s.digest=?1 AND s.revoked=0 AND a.active=1 AND s.expires_at>?2 AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)`,
           )
           .bind(digest, now)
           .first();
         if (!row) return reply(200, status("anonymous"));
         if (!Number.isSafeInteger(row.expires_at)) throw Error("Invalid expiry");
+        const profile = googleProfile(row.profile_json ? JSON.parse(row.profile_json) : {});
+        // Return only fields used by the account UI; never send provider IDs or image URLs.
         return reply(200, {
           ...status("authenticated"),
+          profile: {
+            name: profile.name,
+            email: profile.email,
+            email_verified: profile.email_verified,
+            hd: profile.hd,
+            locale: profile.locale,
+          },
           actor: "member",
           expiresAt: new Date(row.expires_at).toISOString(),
         });

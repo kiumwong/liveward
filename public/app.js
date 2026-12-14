@@ -2396,6 +2396,7 @@ mountPublicAccount({
   signIn: $("publicAccountSignIn"),
   refresh: $("publicAccountRefresh"),
   logout: $("publicAccountLogout"),
+  details: $("publicAccountDetails"),
 });
 mobile(false);
 enforcePublishBoundary();

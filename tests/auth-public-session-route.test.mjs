@@ -70,7 +70,17 @@ function fixture() {
   const commit = () =>
     store.commit({
       ...ctx,
-      identity: { issuer: "https://accounts.google.com", subject: "synthetic" },
+      identity: {
+        issuer: "https://accounts.google.com",
+        subject: "synthetic",
+        profile: {
+          name: "Example Member",
+          email: "member@example.invalid",
+          email_verified: true,
+          hd: "example.invalid",
+          locale: "en-US",
+        },
+      },
       previousDigest: null,
       sessionDigest: tok(51),
       expiresAt: now + 3600000,
@@ -134,6 +144,13 @@ run("public session is authenticated but has no product permissions", async (f) 
   const v = await r.json();
   assert.equal(v.status, "authenticated");
   assert.equal(v.actor, "member");
+  assert.deepEqual(v.profile, {
+    name: "Example Member",
+    email: "member@example.invalid",
+    email_verified: true,
+    hd: "example.invalid",
+    locale: "en-US",
+  });
   assert.ok(Object.values(v.capabilities).every((x) => x === false));
   assert.equal(r.headers.get("Cache-Control"), "no-store, private");
 });
@@ -231,4 +248,17 @@ run("session-only logout marks linked browser unused challenges", async (f) => {
       .get().cancelled,
     1,
   );
+});
+
+run("profile is not exposed to anonymous, cross-origin, revoked or unrelated sessions", async (f) => {
+  await login(f);
+  const anonymous = await (await f.call(get)).json();
+  assert.equal(anonymous.profile, undefined);
+  const other = await (await f.call(get, session(52))).json();
+  assert.equal(other.profile, undefined);
+  const foreign = await f.call(get, session(51), "GET", { Origin: "https://other.example" });
+  assert.equal(foreign.status, 403);
+  assert.equal((await foreign.json()).profile, undefined);
+  await f.call(logout, session(51), "POST");
+  assert.equal((await (await f.call(get, session(51))).json()).profile, undefined);
 });

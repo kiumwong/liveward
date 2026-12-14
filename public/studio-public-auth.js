@@ -42,7 +42,18 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
         expiry <= clock()
       )
         return unavailable();
-      return { status: "authenticated" };
+      const result = { status: "authenticated" };
+      if (value.profile && typeof value.profile === "object") {
+        const safe = (field) => (typeof field === "string" ? field : null);
+        result.profile = {
+          name: safe(value.profile.name),
+          email: safe(value.profile.email),
+          email_verified: value.profile.email_verified === true,
+          hd: safe(value.profile.hd),
+          locale: safe(value.profile.locale),
+        };
+      }
+      return result;
     } catch {
       return unavailable();
     }
@@ -152,9 +163,22 @@ export function mountPublicAccount({
   signIn,
   refresh,
   logout,
+  details,
   win = window,
 }) {
   let busy = false;
+  function showProfile(profile) {
+    if (!details) return;
+    const rows = [
+      profile?.name,
+      profile?.email &&
+        (profile.email_verified ? profile.email + " (Google verified)" : profile.email),
+      profile?.hd && "Workspace: " + profile.hd,
+      profile?.locale && "Language: " + profile.locale,
+    ].filter(Boolean);
+    details.textContent = rows.join("\n");
+    details.hidden = rows.length === 0;
+  }
   async function sync() {
     if (busy) return;
     busy = true;
@@ -163,6 +187,7 @@ export function mountPublicAccount({
       section.hidden = result.status === "disabled";
       signIn.hidden = result.status !== "anonymous";
       logout.hidden = result.status !== "authenticated";
+      showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
         result.status === "authenticated"
           ? "Signed in with Google. Account saving and publishing are not available yet."
@@ -179,6 +204,7 @@ export function mountPublicAccount({
     busy = true;
     logout.disabled = true;
     signIn.hidden = true;
+    showProfile(null);
     try {
       const result = await client.logout();
       logout.hidden = result.status === "anonymous";

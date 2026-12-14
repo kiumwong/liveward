@@ -397,6 +397,9 @@ try {
     await waitStatus("You are signed in");
     await refresh();
     await studioStatus("Signed in with Google");
+    const details = "document.getElementById('publicAccountDetails')";
+    assert.ok((await studio.evaluate(details + ".textContent")).includes("Alex Example"));
+    assert.ok((await studio.evaluate(details + ".textContent")).includes("alex@example.invalid"));
     await checkDraft();
     assert.equal(await login.evaluate("document.cookie"), "");
     const count = await db.prepare("SELECT COUNT(*) AS n FROM auth_accounts").first();
@@ -414,6 +417,7 @@ try {
     });
     await studio.evaluate("document.getElementById('publicAccountLogout').click()");
     await studioStatus("Signed out");
+    assert.equal(await studio.evaluate(details + ".textContent"), "");
     await checkDraft();
     const active = await db
       .prepare("SELECT COUNT(*) AS n FROM auth_account_sessions WHERE revoked=0")
