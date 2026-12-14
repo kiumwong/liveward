@@ -37,6 +37,7 @@ async function fixture(fn) {
       CREATE TABLE deployment_identity(singleton INTEGER PRIMARY KEY,id TEXT,restore_ready INTEGER);`);
     source.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(expectedSourceId);
     for (const sql of closureLedgerSchema) ledger.exec(sql);
+    ledger.prepare("INSERT INTO closure_lifecycle_control VALUES (1,?,0)").run(expectedSourceId);
     const insert = source.prepare(
       "INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',?)",
     );
@@ -149,5 +150,21 @@ test("frozen source cannot record closure or erasure", async () => {
     source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
     assert.equal(await adapter.recordErased(id), false);
     assert.deepEqual(await adapter.readPage(), original);
+  });
+});
+
+test("ledger freeze blocks receipts and pruning even when restored source is ready", async () => {
+  await fixture(async ({ source, ledger, adapter }) => {
+    assert.equal(await adapter.recordClosed(id), true);
+    source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
+    assert.equal(await adapter.recordErased(id), true);
+    ledger.exec(
+      "UPDATE closure_restore_ledger SET closed_at=unixepoch()-900000,erased_at=unixepoch()-800000",
+    );
+    ledger.exec("UPDATE closure_lifecycle_control SET frozen=1");
+    assert.equal(await adapter.isEnabled(), false);
+    assert.equal(await adapter.recordErased(id), false);
+    assert.equal(await adapter.prune(), false);
+    assert.equal((await adapter.readPage()).length, 1);
   });
 });

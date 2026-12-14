@@ -1,5 +1,6 @@
 // Offline operator-only coordinator. No HTTP route or scheduled activation.
 // A page cursor is for trusted orchestration only; never return it to a user.
+import { closureLifecycleEnabled } from "./closure-restore-ledger.mjs";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const validId = (value) => typeof value === "string" && uuid.test(value);
 const time = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -26,6 +27,7 @@ export async function reconcilePendingReceipts({
   )
     return null;
   try {
+    if (!(await closureLifecycleEnabled(ledger, expectedSourceId))) return null;
     const page = await ledger
       .prepare(
         `SELECT account_id,closed_at FROM closure_restore_ledger
@@ -68,9 +70,11 @@ export async function reconcilePendingReceipts({
         const result = await ledger
           .prepare(
             `UPDATE closure_restore_ledger SET erased_at=unixepoch()
-            WHERE account_id=?1 AND closed_at=?2 AND erased_at IS NULL RETURNING account_id`,
+            WHERE account_id=?1 AND closed_at=?2 AND erased_at IS NULL
+            AND EXISTS (SELECT 1 FROM closure_lifecycle_control
+              WHERE singleton=1 AND source_id=?3 AND frozen=0) RETURNING account_id`,
           )
-          .bind(row.account_id, row.closed_at)
+          .bind(row.account_id, row.closed_at, expectedSourceId)
           .all();
         if (result?.success === true && result.results?.length === 1) completed++;
         else unavailable++;

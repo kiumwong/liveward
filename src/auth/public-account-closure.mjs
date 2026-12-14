@@ -77,6 +77,7 @@ export async function closePublicAccount(db, context, receiptLedger) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
+    typeof receiptLedger?.isEnabled !== "function" ||
     !sourceIdValid(receiptLedger.expectedSourceId) ||
     approved !== true ||
     confirmed !== true ||
@@ -90,6 +91,7 @@ export async function closePublicAccount(db, context, receiptLedger) {
   )
     return false;
   try {
+    if ((await receiptLedger.isEnabled()) !== true) return false;
     // A single write and trigger, fenced by DB time and the verified subject.
     // Refuse non-public session history and known future dependency schemas.
     // This conservative fence is removed only by a reviewed integrated erasure transaction.
@@ -151,6 +153,7 @@ export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
     typeof receiptLedger?.recordErased !== "function" ||
+    typeof receiptLedger?.isEnabled !== "function" ||
     !sourceIdValid(receiptLedger.expectedSourceId) ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
@@ -158,6 +161,7 @@ export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
   )
     return false;
   try {
+    if ((await receiptLedger.isEnabled()) !== true) return false;
     const selected = await db
       .prepare(`SELECT q.account_id ${eligible} ORDER BY q.eligible_at,q.account_id LIMIT ?2`)
       .bind(receiptLedger.expectedSourceId, limit)

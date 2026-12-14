@@ -35,6 +35,7 @@ async function fixture(fn) {
       CREATE TABLE deployment_identity(singleton INTEGER PRIMARY KEY,id TEXT,restore_ready INTEGER)`);
     source.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(expectedSourceId);
     for (const ddl of closureLedgerSchema) ledger.exec(ddl);
+    ledger.prepare("INSERT INTO closure_lifecycle_control VALUES (1,?,0)").run(expectedSourceId);
     const insertSql = "INSERT INTO closure_restore_ledger VALUES (?,unixepoch()-60,NULL)";
     const insert = ledger.prepare(insertSql);
     for (let n = 1; n <= 3; n++) insert.run(id(n));
@@ -85,7 +86,10 @@ test("unknown source result never marks a receipt erased", async () => {
 
 test("unsafe reconciliation limits or identical bindings are rejected", async () => {
   await fixture(async ({ source, ledger }) => {
-    assert.equal(await reconcilePendingReceipts({ source, ledger, expectedSourceId, limit: 11 }), null);
+    assert.equal(
+      await reconcilePendingReceipts({ source, ledger, expectedSourceId, limit: 11 }),
+      null,
+    );
     const invalid = await reconcilePendingReceipts({
       source,
       ledger,
@@ -93,17 +97,29 @@ test("unsafe reconciliation limits or identical bindings are rejected", async ()
       after: "invalid",
     });
     assert.equal(invalid, null);
-    assert.equal(await reconcilePendingReceipts({ source, ledger: source, expectedSourceId }), null);
+    assert.equal(
+      await reconcilePendingReceipts({ source, ledger: source, expectedSourceId }),
+      null,
+    );
   });
 });
 
 test("wrong source marker or restore freeze prevents completion", async () => {
   await fixture(async ({ source, ledger, sourceSql, ledgerSql }) => {
     const wrong = await reconcilePendingReceipts({ source, ledger, expectedSourceId: id(8) });
-    assert.deepEqual(wrong, { completed: 0, pending: 0, unavailable: 3, next: null });
+    assert.equal(wrong, null);
     sourceSql.exec("UPDATE deployment_identity SET restore_ready=0");
     const frozen = await reconcilePendingReceipts({ source, ledger, expectedSourceId });
     assert.deepEqual(frozen, { completed: 0, pending: 0, unavailable: 3, next: null });
+    const query = "SELECT count(*) AS n FROM closure_restore_ledger WHERE erased_at IS NULL";
+    assert.equal(ledgerSql.prepare(query).get().n, 3);
+  });
+});
+
+test("independent ledger freeze survives a ready source", async () => {
+  await fixture(async ({ source, ledger, ledgerSql }) => {
+    ledgerSql.exec("UPDATE closure_lifecycle_control SET frozen=1");
+    assert.equal(await reconcilePendingReceipts({ source, ledger, expectedSourceId }), null);
     const query = "SELECT count(*) AS n FROM closure_restore_ledger WHERE erased_at IS NULL";
     assert.equal(ledgerSql.prepare(query).get().n, 3);
   });
