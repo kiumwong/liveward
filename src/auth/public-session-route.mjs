@@ -24,9 +24,9 @@ async function cookieDigest(request, name, digestToken) {
   const values = (request.headers.get("Cookie") ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part.startsWith(name + "="));
+    .filter((part) => part.split("=", 1)[0].trim() === name);
   if (!values.length) return null;
-  if (values.length !== 1) throw Error("Invalid cookie");
+  if (values.length !== 1 || !values[0].startsWith(name + "=")) throw Error("Invalid cookie");
   const digest = await digestToken(values[0].slice(name.length + 1));
   if (!digest) throw Error("Invalid cookie");
   return digest;
