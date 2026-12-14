@@ -76,9 +76,18 @@ export async function closePublicAccount(db, context) {
               AND p.expires_at>unixepoch())
           AND NOT EXISTS (
             SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
-              'account_entitlements','billing_events','account_operations',
+              'account_entitlements','account_operations',
               'workspace_projects','workspace_operations','workspace_revisions'
             )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema AS t
+            JOIN pragma_foreign_key_list(t.name) AS fk
+            WHERE t.type='table' AND fk."table" IN ('auth_accounts','auth_account_sessions')
+            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
+              'public_oauth_session_links','public_account_reconfirmation',
+              'public_account_closure_write','public_account_erasure_queue',
+              'public_account_erasure_write')
           )
           AND NOT EXISTS (
             SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')
@@ -114,9 +123,18 @@ export async function eraseClosedPublicAccounts(db, limit = 50) {
           AND a.issuer='https://accounts.google.com'
           AND NOT EXISTS (
             SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
-              'account_entitlements','billing_events','account_operations',
+              'account_entitlements','account_operations',
               'workspace_projects','workspace_operations','workspace_revisions'
             )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema AS t
+            JOIN pragma_foreign_key_list(t.name) AS fk
+            WHERE t.type='table' AND fk."table" IN ('auth_accounts','auth_account_sessions')
+            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
+              'public_oauth_session_links','public_account_reconfirmation',
+              'public_account_closure_write','public_account_erasure_queue',
+              'public_account_erasure_write')
           )
           AND NOT EXISTS (
             SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')

@@ -191,3 +191,23 @@ run("cancelled challenge with valid proof denies allocation", async (f) => {
   assert.equal(await f.alloc()(p), false);
   assert.equal(f.count(), 0);
 });
+
+run("future Worker timestamp cannot extend a public flow beyond the DB fence", async (f) => {
+  f.advance(120000);
+  const p = f.proof(44);
+  f.seed(p);
+  assert.equal(await f.alloc()(p), false);
+  assert.equal(f.count(), 0);
+});
+
+run("allocated flow expires no later than ten minutes from DB time", async (f) => {
+  const p = f.proof(45);
+  f.seed(p);
+  assert.equal(await f.alloc()(p), true);
+  const row = f.a
+    .prepare(
+      "SELECT expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER)+600000 AS bounded FROM public_oauth_flows",
+    )
+    .get();
+  assert.equal(row.bounded, 1);
+});

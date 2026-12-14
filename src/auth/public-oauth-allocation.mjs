@@ -75,7 +75,7 @@ export function createPublicOAuthAllocator({ db, clock, policy, createFlow }) {
           `INSERT INTO public_oauth_flows
         (state_digest,challenge_intent,token_digest,browser_digest,verifier,nonce,created_at,expires_at,phase)
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0
-        WHERE ?7<=${dbNow} AND ?8>${dbNow} AND ?9>${dbNow}
+        WHERE ?7<=${dbNow} AND ?8>${dbNow} AND ?8<=${dbNow}+600000 AND ?9>${dbNow}
         AND EXISTS (SELECT 1 FROM public_oauth_challenges c
           WHERE c.intent=?2 AND c.browser_digest=?4 AND c.cancelled=0 AND c.issued_at<=?7
             AND c.expires_at>?7 AND c.expires_at>${dbNow} AND c.expires_at>=?9)

@@ -239,3 +239,29 @@ run("hard erasure rechecks dependencies after closure", async (f) => {
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
 });
+
+run("unknown account foreign key blocks closure before mutation", async (f) => {
+  f.sql.exec("CREATE TABLE future_content(id TEXT,owner TEXT REFERENCES auth_accounts(id))");
+  assert.equal(await f.close(), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
+});
+
+run("non-account-linked billing event table does not prevent closure", async (f) => {
+  f.sql.exec("CREATE TABLE billing_events(id TEXT PRIMARY KEY,type TEXT,time INTEGER)");
+  assert.equal(await f.close(), true);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+});
+
+run("unknown session dependency introduced after closure blocks erasure", async (f) => {
+  assert.equal(await f.close(), true);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  f.sql.exec(
+    "CREATE TABLE future_session_data(id TEXT,session TEXT REFERENCES auth_account_sessions(digest))",
+  );
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
+});
