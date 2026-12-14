@@ -114,9 +114,11 @@ export function createAccountClosureRoute({
       });
       // The injected closure primitive must recheck the proof atomically.
       // Never describe a partial closure as complete erasure.
-      return closed === true
-        ? reply(200, { status: "closed" })
-        : reply(409, { status: "unconfirmed" });
+      if (closed === true || closed === "closed") return reply(200, { status: "closed" });
+      if (closed === "closed_pending_confirmation")
+        return reply(202, { status: "closed_pending_confirmation" });
+      if (closed === "not_closed") return reply(409, { status: "not_closed" });
+      return reply(409, { status: "unconfirmed" });
     } catch {
       return reply(503, { status: "unavailable" });
     }

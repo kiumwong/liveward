@@ -74,7 +74,7 @@ export const dependencyFence = `AND NOT EXISTS (
               'public_account_erasure_write')
           )`;
 
-export async function closePublicAccount(db, context, receiptLedger) {
+export async function closePublicAccountResult(db, context, receiptLedger) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
@@ -90,9 +90,9 @@ export async function closePublicAccount(db, context, receiptLedger) {
     !protectedSubject ||
     verifiedSubject === protectedSubject
   )
-    return false;
+    return "not_closed";
   try {
-    if ((await receiptLedger.isEnabled()) !== true) return false;
+    if ((await receiptLedger.isEnabled()) !== true) return "not_closed";
     // A single write and trigger, fenced by DB time and the verified subject.
     // Refuse non-public session history and known future dependency schemas.
     // This conservative fence is removed only by a reviewed integrated erasure transaction.
@@ -122,13 +122,28 @@ export async function closePublicAccount(db, context, receiptLedger) {
       )
       .bind(sessionDigest, verifiedSubject, protectedSubject, receiptLedger.expectedSourceId)
       .all();
-    if (result?.success !== true || result.results?.length !== 1) return false;
+    if (result?.success !== true || !Array.isArray(result.results)) return "unconfirmed";
+    if (result.results.length === 0) return "not_closed";
+    if (result.results.length !== 1 || typeof result.results[0].account_id !== "string")
+      return "unconfirmed";
     // The source closure committed; its durable queue survives ledger outages.
     // Never acknowledge confirmed closure until the independent receipt is verified.
-    return (await receiptLedger.recordClosed(result.results[0].account_id)) === true;
+    try {
+      return (await receiptLedger.recordClosed(result.results[0].account_id)) === true
+        ? "closed"
+        : "closed_pending_confirmation";
+    } catch {
+      return "closed_pending_confirmation";
+    }
   } catch {
-    return false;
+    // A lost source write acknowledgment is not proof that closure occurred.
+    return "unconfirmed";
   }
+}
+
+// Existing boolean callers retain their strict receipt-confirmed contract.
+export async function closePublicAccount(db, context, receiptLedger) {
+  return (await closePublicAccountResult(db, context, receiptLedger)) === "closed";
 }
 
 // Unmounted hard-erasure candidate. Never remove an active or controlled account.

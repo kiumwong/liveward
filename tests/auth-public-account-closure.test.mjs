@@ -5,6 +5,7 @@ import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import {
   closePublicAccount,
+  closePublicAccountResult,
   eraseClosedPublicAccounts,
   publicClosureSchema,
   readErasureBacklog,
@@ -409,4 +410,48 @@ run("source freeze prevents new closure and queued erasure writes", async (f) =>
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   f.sql.exec("UPDATE deployment_identity SET restore_ready=1");
   assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
+});
+
+const closureContext = {
+  sessionDigest: token(1),
+  verifiedSubject: "member",
+  protectedSubject: "founder",
+  approved: true,
+  confirmed: true,
+};
+
+run("closure result distinguishes committed source with missing receipt", async (f) => {
+  const ledger = { ...f.ledger, recordClosed: async () => false };
+  assert.equal(
+    await closePublicAccountResult(f.db, closureContext, ledger),
+    "closed_pending_confirmation",
+  );
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
+});
+
+run("lost source acknowledgment is not represented as closed", async (f) => {
+  const db = {
+    prepare(query) {
+      return {
+        bind(...args) {
+          return {
+            async all() {
+              await f.db.prepare(query).bind(...args).all();
+              throw Error("Fixture lost source acknowledgment");
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.equal(await closePublicAccountResult(db, closureContext, f.ledger), "unconfirmed");
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
+});
+
+run("closure result reports not closed when the protected identity is denied", async (f) => {
+  const context = { ...closureContext, protectedSubject: "member" };
+  assert.equal(await closePublicAccountResult(f.db, context, f.ledger), "not_closed");
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
 });

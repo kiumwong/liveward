@@ -4,7 +4,7 @@ import { createAccountClosureRoute } from "../src/auth/public-account-closure-ro
 
 const origin = "https://studio.example";
 const cookie = "__Host-liveward_session=" + Buffer.alloc(32, 1).toString("base64url");
-function fixture(approved = true) {
+function fixture(approved = true, outcome = true) {
   let phase = 2;
   let calls = 0;
   const handle = createAccountClosureRoute({
@@ -27,7 +27,7 @@ function fixture(approved = true) {
       if (phase !== 2) return false;
       phase = 3;
       calls++;
-      return true;
+      return outcome;
     },
   });
   const request = (path, body, headers = {}) =>
@@ -71,4 +71,18 @@ test("cancelled closure proof cannot be used", async () => {
   assert.equal((await f.request("cancel", {})).status, 200);
   assert.equal((await f.request("confirm", { confirmation: "DELETE" })).status, 403);
   assert.equal(f.calls(), 0);
+});
+
+test("closure API distinguishes pending receipt from an unknown source outcome", async () => {
+  for (const [outcome, status] of [
+    ["closed_pending_confirmation", 202],
+    ["not_closed", 409],
+    ["unconfirmed", 409],
+  ]) {
+    const f = fixture(true, outcome);
+    const response = await f.request("confirm", { confirmation: "DELETE" });
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { status: outcome });
+    assert.equal(response.headers.get("Cache-Control"), "no-store, private");
+  }
 });
