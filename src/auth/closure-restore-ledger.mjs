@@ -24,7 +24,7 @@ export function createClosureRestoreLedger({ source, ledger }) {
       try {
         const evidence = await source
           .prepare(
-            `SELECT q.eligible_at-660 AS closed_at
+            `SELECT q.closed_at
             FROM public_account_erasure_queue q JOIN auth_accounts a ON a.id=q.account_id
             WHERE q.account_id=?1 AND a.active=0 AND a.issuer='https://accounts.google.com'`,
           )

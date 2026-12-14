@@ -64,6 +64,7 @@ CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT;
 
 CREATE TABLE public_account_erasure_queue (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
+    closed_at INTEGER NOT NULL,
     eligible_at INTEGER NOT NULL,
     retry_after INTEGER NOT NULL DEFAULT 0
   ) STRICT;
@@ -99,8 +100,8 @@ CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_clos
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
-    INSERT INTO public_account_erasure_queue(account_id,eligible_at)
-      VALUES (NEW.account_id,unixepoch()+660);
+    INSERT INTO public_account_erasure_queue(account_id,closed_at,eligible_at)
+      VALUES (NEW.account_id,unixepoch(),unixepoch()+660);
     DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
   END;
 

@@ -5,6 +5,7 @@
 export const publicClosureSchema = [
   `CREATE TABLE public_account_erasure_queue (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
+    closed_at INTEGER NOT NULL,
     eligible_at INTEGER NOT NULL,
     retry_after INTEGER NOT NULL DEFAULT 0
   ) STRICT`,
@@ -35,8 +36,8 @@ export const publicClosureSchema = [
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
-    INSERT INTO public_account_erasure_queue(account_id,eligible_at)
-      VALUES (NEW.account_id,unixepoch()+660);
+    INSERT INTO public_account_erasure_queue(account_id,closed_at,eligible_at)
+      VALUES (NEW.account_id,unixepoch(),unixepoch()+660);
     DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
   END`,
 ];
@@ -70,9 +71,10 @@ const dependencyFence = `AND NOT EXISTS (
               'public_account_erasure_write')
           )`;
 
-export async function closePublicAccount(db, context) {
+export async function closePublicAccount(db, context, receiptLedger) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
+    typeof receiptLedger?.recordClosed !== "function" ||
     approved !== true ||
     confirmed !== true ||
     typeof sessionDigest !== "string" ||
@@ -112,7 +114,10 @@ export async function closePublicAccount(db, context) {
       )
       .bind(sessionDigest, verifiedSubject, protectedSubject)
       .all();
-    return result?.success === true && result.results?.length === 1;
+    if (result?.success !== true || result.results?.length !== 1) return false;
+    // The source closure committed; its durable queue survives ledger outages.
+    // Never acknowledge confirmed closure until the independent receipt is verified.
+    return (await receiptLedger.recordClosed(result.results[0].account_id)) === true;
   } catch {
     return false;
   }
@@ -133,8 +138,17 @@ const eligible = `FROM public_account_erasure_queue q
             ))
           )`;
 
-export async function eraseClosedPublicAccounts(db, limit = 50) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return false;
+// At most five accounts per pass: source selection plus at most six queries
+// per account for receipt verification, erasure and acknowledgment.
+export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
+  if (
+    typeof receiptLedger?.recordClosed !== "function" ||
+    typeof receiptLedger?.recordErased !== "function" ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 5
+  )
+    return false;
   try {
     const selected = await db
       .prepare(`SELECT q.account_id ${eligible} ORDER BY q.eligible_at,q.account_id LIMIT ?1`)
@@ -146,6 +160,8 @@ export async function eraseClosedPublicAccounts(db, limit = 50) {
       // Each account has its own transaction. Recheck every eligibility predicate
       // at write time, including the schema, revocation and database clock.
       try {
+        if ((await receiptLedger.recordClosed(row.account_id)) !== true)
+          throw Error("Independent receipt unavailable");
         const result = await db
           .prepare(
             `INSERT INTO public_account_erasure_write(account_id)
@@ -153,7 +169,10 @@ export async function eraseClosedPublicAccounts(db, limit = 50) {
           )
           .bind(row.account_id)
           .all();
-        if (result?.success === true && result.results?.length === 1) continue;
+        if (result?.success === true && result.results?.length === 1) {
+          if ((await receiptLedger.recordErased(row.account_id)) !== true) ok = false;
+          continue;
+        }
       } catch {
         // An unknown acknowledgment is not retried here.
       }
@@ -183,13 +202,19 @@ export async function readErasureBacklog(db) {
     const row = await db
       .prepare(
         `SELECT count(*) AS pending,
-        count(CASE WHEN eligible_at<=unixepoch()-86400 THEN 1 END) AS overdue
+        count(CASE WHEN eligible_at<=unixepoch()-86400 THEN 1 END) AS overdue,
+        count(CASE WHEN eligible_at<=unixepoch() THEN 1 END) AS due
         FROM public_account_erasure_queue`,
       )
       .bind()
       .first();
-    if (!Number.isSafeInteger(row?.pending) || !Number.isSafeInteger(row?.overdue)) return null;
-    return { pending: row.pending, overdue: row.overdue };
+    if (
+      !Number.isSafeInteger(row?.pending) ||
+      !Number.isSafeInteger(row?.overdue) ||
+      !Number.isSafeInteger(row?.due)
+    )
+      return null;
+    return { pending: row.pending, overdue: row.overdue, due: row.due };
   } catch {
     return null;
   }

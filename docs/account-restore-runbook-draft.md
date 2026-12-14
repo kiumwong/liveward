@@ -8,7 +8,7 @@ Use an independently retained database for minimal closure receipts: internal ac
 
 ## Required ordering
 
-A closure commit must produce durable source evidence. Copy its exact receipt to the independent ledger and verify acknowledgment before reporting confirmed closure or permitting hard erasure. Acknowledgment loss fails closed; reconcile from the durable queue. Cross-database atomicity is not available. The draft adapter does not yet enforce these gates in the route or erasure worker.
+A closure commit must produce durable source evidence. Copy its exact receipt to the independent ledger and verify acknowledgment before reporting confirmed closure or permitting hard erasure. Acknowledgment loss fails closed; reconcile from the durable queue. Cross-database atomicity is not available. The unmounted closure and erasure primitives now require a server-injected independent ledger adapter and verify its receipt before acknowledging closure or deleting the account. The runtime route and scheduler are still not mounted.
 
 An independent ledger cannot prove that no closure committed during an outage before its receipt was copied. Before restoring, freeze writes and access, drain all pending source receipts and verify a reconciliation checkpoint. If source evidence is unavailable or coverage cannot be established, do not reopen account traffic automatically.
 
@@ -21,3 +21,9 @@ An independent ledger cannot prove that no closure committed during an outage be
 5. Review aggregate evidence, schema and exact release version before authorizing reopening.
 
 The operator reconciliation executor, missing-receipt recovery, real D1 permission tests and full restore drill remain deliverables. This draft adds only the adapter and local tests. No live restore, production mutation or paid resource is authorized.
+
+## Bounded receipt gate
+
+The source queue stores an immutable closure timestamp separately from eligibility/retry times. Erasure attempts are capped at five accounts per invocation to reserve query headroom on Workers Free; verify the actual combined request/cron budget before mounting. Missing or ambiguous receipt acknowledgment leaves the inactive account queued; no hard erasure is attempted. Confirmed erasure updates the independent receipt. If that update fails after source deletion, the receipt stays pending for operator reconciliation and cannot age out prematurely. Aggregate backlog exposes pending, due and overdue counts without account identifiers. A due queue with no eligible rows requires investigation; do not treat it as proof of erasure. Migration 0006 remains excluded from deployment; its generation_jobs.owner_id would deliberately trigger the unknown ownership fence.
+
+Separate database IDs, restore-safe coverage, source outage handling, real Workerd/remote D1 tests, alert transport and the restore reconciliation executor remain release gates.

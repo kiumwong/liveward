@@ -32,14 +32,16 @@ async function fixture(fn) {
   const ledger = new DatabaseSync(":memory:");
   try {
     source.exec(`CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT,active INTEGER);
-      CREATE TABLE public_account_erasure_queue(account_id TEXT PRIMARY KEY,eligible_at INTEGER);`);
+      CREATE TABLE public_account_erasure_queue(account_id TEXT PRIMARY KEY,closed_at INTEGER,eligible_at INTEGER);`);
     for (const sql of closureLedgerSchema) ledger.exec(sql);
     const insert = source.prepare(
       "INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',?)",
     );
     insert.run(id, 0);
     insert.run(other, 1);
-    source.prepare("INSERT INTO public_account_erasure_queue VALUES (?,unixepoch()+660)").run(id);
+    source
+      .prepare("INSERT INTO public_account_erasure_queue VALUES (?,unixepoch(),unixepoch()+660)")
+      .run(id);
     const adapter = createClosureRestoreLedger({ source: adapt(source), ledger: adapt(ledger) });
     await fn({ source, ledger, adapter });
   } finally {

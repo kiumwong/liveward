@@ -15,9 +15,13 @@ import {
 } from "../src/auth/public-account-reconfirmation.mjs";
 import { createAccountClosureRoute } from "../src/auth/public-account-closure-route.mjs";
 import { digestToken } from "../src/auth/session.mjs";
+import {
+  closureLedgerSchema,
+  createClosureRestoreLedger,
+} from "../src/auth/closure-restore-ledger.mjs";
 
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
-function fixture() {
+function fixture(accountA = "a", accountB = "b") {
   const sql = new DatabaseSync(":memory:");
   sql.exec("PRAGMA foreign_keys=ON");
   sql.exec(`CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,active INTEGER NOT NULL,UNIQUE(issuer,subject)) STRICT;
@@ -31,9 +35,9 @@ function fixture() {
   for (const ddl of schema) sql.exec(ddl);
   const now = Date.now();
   for (const [n, account, subject] of [
-    [1, "a", "member"],
-    [2, "a", "member"],
-    [3, "b", "other"],
+    [1, accountA, "member"],
+    [2, accountA, "member"],
+    [3, accountB, "other"],
   ]) {
     sql
       .prepare("INSERT OR IGNORE INTO auth_accounts VALUES (?,?,?,1)")
@@ -71,16 +75,29 @@ function fixture() {
       };
     },
   };
-  const close = (over = {}) =>
-    closePublicAccount(db, {
-      sessionDigest: token(1),
-      verifiedSubject: "member",
-      protectedSubject: "founder",
-      approved: true,
-      confirmed: true,
-      ...over,
-    });
-  return { sql, db, close, now };
+  // Unit-only receipt stub; a separate integration test uses a real ledger DB.
+  const ledger = {
+    async recordClosed(id) {
+      return !!sql.prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?").get(id);
+    },
+    async recordErased(id) {
+      return !sql.prepare("SELECT 1 FROM auth_accounts WHERE id=?").get(id);
+    },
+  };
+  const close = (over = {}, receipt = ledger) =>
+    closePublicAccount(
+      db,
+      {
+        sessionDigest: token(1),
+        verifiedSubject: "member",
+        protectedSubject: "founder",
+        approved: true,
+        confirmed: true,
+        ...over,
+      },
+      receipt,
+    );
+  return { sql, db, close, now, ledger };
 }
 const run = (name, fn) =>
   test(name, async () => {
@@ -169,7 +186,7 @@ async function routeFixture(f) {
     origin,
     protectedSubject: "founder",
     store,
-    close: (context) => closePublicAccount(f.db, context),
+    close: (context) => closePublicAccount(f.db, context, f.ledger),
   });
   return (operation, body) =>
     route(
@@ -219,24 +236,24 @@ run("closure refuses future account-owned sites without an erasure plan", async 
 
 run("hard erasure waits for callback fence and preserves unrelated accounts", async (f) => {
   assert.equal(await f.close(), true);
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_account_sessions").get().n, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_oauth_session_links").get().n, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 0);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_write").get().n, 0);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='b'").get().active, 1);
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
 });
 
 run("hard erasure rechecks dependencies after closure", async (f) => {
   assert.equal(await f.close(), true);
   f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
   f.sql.exec("CREATE TABLE sites(id TEXT PRIMARY KEY,owner_id TEXT)");
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
 });
@@ -252,7 +269,7 @@ run("non-account-linked billing event table does not prevent closure", async (f)
   f.sql.exec("CREATE TABLE billing_events(id TEXT PRIMARY KEY,type TEXT,time INTEGER)");
   assert.equal(await f.close(), true);
   f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
 });
 
@@ -262,7 +279,7 @@ run("unknown session dependency introduced after closure blocks erasure", async 
   f.sql.exec(
     "CREATE TABLE future_session_data(id TEXT,session TEXT REFERENCES auth_account_sessions(digest))",
   );
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
 });
@@ -282,18 +299,78 @@ run("one failed erasure does not block other accounts or expose identifiers", as
   f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-90000");
   f.sql.exec(`CREATE TRIGGER fixture_block_a BEFORE DELETE ON auth_accounts
     WHEN OLD.id='a' BEGIN SELECT RAISE(ABORT,'fixture failure'); END`);
-  assert.deepEqual(await readErasureBacklog(f.db), { pending: 2, overdue: 2 });
-  assert.equal(await eraseClosedPublicAccounts(f.db), false);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 2, overdue: 2, due: 2 });
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), false);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
   assert.equal(f.sql.prepare("SELECT id FROM auth_accounts").get().id, "a");
   const query = "SELECT retry_after>unixepoch() AS deferred FROM public_account_erasure_queue";
   const row = f.sql.prepare(query).get();
   assert.equal(row.deferred, 1);
-  assert.deepEqual(await readErasureBacklog(f.db), { pending: 1, overdue: 1 });
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 1, overdue: 1, due: 1 });
   f.sql.exec("DROP TRIGGER fixture_block_a");
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
   f.sql.exec("UPDATE public_account_erasure_queue SET retry_after=0");
-  assert.equal(await eraseClosedPublicAccounts(f.db), true);
-  assert.deepEqual(await readErasureBacklog(f.db), { pending: 0, overdue: 0 });
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 0, overdue: 0, due: 0 });
+});
+
+run("ledger outage blocks acknowledgment and hard erasure; queue survives", async (f) => {
+  const unavailable = {
+    recordClosed: async () => false,
+    recordErased: async () => false,
+  };
+  assert.equal(await f.close({}, unavailable), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 0);
+  assert.equal(await eraseClosedPublicAccounts(f.db), false);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  assert.equal(await eraseClosedPublicAccounts(f.db, unavailable), false);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 1, overdue: 0, due: 1 });
+  f.sql.exec("UPDATE public_account_erasure_queue SET retry_after=0");
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+});
+
+test("actual independent SQLite ledger receipt gates closure and hard erasure", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const other = "22345678-1234-4234-8234-123456789abc";
+  const f = fixture(id, other);
+  const sql = new DatabaseSync(":memory:");
+  try {
+    for (const ddl of closureLedgerSchema) sql.exec(ddl);
+    const binding = {
+      prepare(query) {
+        return {
+          bind(...args) {
+            const values = Object.fromEntries(args.map((value, i) => [String(i + 1), value]));
+            return {
+              async first() {
+                return sql.prepare(query).get(values) ?? null;
+              },
+              async all() {
+                return { success: true, results: sql.prepare(query).all(values) };
+              },
+            };
+          },
+        };
+      },
+    };
+    const ledger = createClosureRestoreLedger({ source: f.db, ledger: binding });
+    assert.equal(await f.close({}, ledger), true);
+    const rows = await ledger.readPage();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].account_id, id);
+    assert.equal(rows[0].erased_at, null);
+    f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+    assert.equal(await eraseClosedPublicAccounts(f.db, ledger, 6), false);
+    assert.equal(await eraseClosedPublicAccounts(f.db, ledger), true);
+    const erased = await ledger.readPage();
+    assert.equal(erased[0].closed_at, rows[0].closed_at);
+    assert.ok(erased[0].erased_at >= erased[0].closed_at);
+    assert.equal(f.sql.prepare("SELECT id FROM auth_accounts").get().id, other);
+  } finally {
+    sql.close();
+    f.sql.close();
+  }
 });
