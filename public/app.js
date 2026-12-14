@@ -760,7 +760,7 @@ function renderPhotoSwap() {
           next,
           "Your photo replaced the " +
             slotLabel(photo.slot).toLowerCase() +
-            ". It stays in this browser while you edit, and AI refinements never receive it. It's included when you export or publish. Use Undo to switch back.",
+            ". It stays in this browser while you edit, and AI refinements never receive the image itself (only its description). It's included when you export or publish. Use Undo to switch back.",
           "photoUndo",
           "Used my own photo",
         );
