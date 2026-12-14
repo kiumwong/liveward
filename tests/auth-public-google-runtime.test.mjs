@@ -450,14 +450,14 @@ test("public callback verifies signed identity and PKCE before login", async () 
       assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
       const row = f.sql.prepare("SELECT profile_json FROM auth_google_profiles").get();
       assert.deepEqual(JSON.parse(row.profile_json), {
-      email: "alex@example.invalid",
-      email_verified: true,
-      name: "Alex Example",
-      given_name: "Alex",
-      family_name: "Example",
-      picture: "https://lh3.googleusercontent.com/fixture",
-      hd: "example.invalid",
-      locale: "en-US",
+        email: "alex@example.invalid",
+        email_verified: true,
+        name: "Alex Example",
+        given_name: "Alex",
+        family_name: "Example",
+        picture: "https://lh3.googleusercontent.com/fixture",
+        hd: "example.invalid",
+        locale: "en-US",
       });
       assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 1);
       const replay = await f.call(attempt.path, { cookie: attempt.cookie });
