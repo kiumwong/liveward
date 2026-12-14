@@ -15,7 +15,11 @@ export async function prunePublicOAuth(db, options = {}) {
   const { limit = 50, attemptAge = age, sessionAge = null } = options;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) return false;
   if (!Number.isSafeInteger(attemptAge) || attemptAge < age || attemptAge > 30 * age) return false;
-  if (sessionAge !== null && (!Number.isSafeInteger(sessionAge) || sessionAge < attemptAge || sessionAge > 90 * age)) return false;
+  if (
+    sessionAge !== null &&
+    (!Number.isSafeInteger(sessionAge) || sessionAge < attemptAge || sessionAge > 90 * age)
+  )
+    return false;
   try {
     const statements = [
       db
@@ -29,30 +33,36 @@ export async function prunePublicOAuth(db, options = {}) {
     if (sessionAge !== null) {
       // Preserve ownership evidence until the session is eligible for deletion.
       // Queue the exact bounded set within this atomic D1 batch; no controlled sessions.
-      statements.push(
-        db.prepare(`INSERT INTO public_oauth_cleanup_sessions(digest)
+      const select = `INSERT INTO public_oauth_cleanup_sessions(digest)
           SELECT s.digest FROM auth_account_sessions s JOIN public_oauth_session_links l ON l.digest=s.digest
           JOIN public_oauth_flows f ON f.state_digest=l.state_digest
           WHERE s.expires_at<=${now}-?1 AND f.created_at<=${now}-?2
-          ORDER BY s.expires_at,s.digest LIMIT ?3`).bind(sessionAge, attemptAge, limit),
-        db.prepare("DELETE FROM public_oauth_session_links WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)").bind(),
-        db.prepare("DELETE FROM auth_account_sessions WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)").bind(),
+          ORDER BY s.expires_at,s.digest LIMIT ?3`;
+      const clearLinks =
+        "DELETE FROM public_oauth_session_links WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)";
+      const clearSessions =
+        "DELETE FROM auth_account_sessions WHERE digest IN (SELECT digest FROM public_oauth_cleanup_sessions)";
+      statements.push(
+        db.prepare(select).bind(sessionAge, attemptAge, limit),
+        db.prepare(clearLinks).bind(),
+        db.prepare(clearSessions).bind(),
         db.prepare("DELETE FROM public_oauth_cleanup_sessions").bind(),
       );
-    }
-    if (sessionAge === null) statements.push(
-      db
-        .prepare(
-          `DELETE FROM public_oauth_session_links WHERE state_digest IN (
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM public_oauth_session_links WHERE state_digest IN (
         SELECT l.state_digest FROM public_oauth_session_links l
         JOIN public_oauth_flows f ON f.state_digest=l.state_digest
         JOIN auth_account_sessions s ON s.digest=l.digest
         WHERE f.created_at<=${now}-?1 AND f.expires_at<=${now}
         AND (s.revoked=1 OR s.expires_at<=${now})
         ORDER BY f.created_at LIMIT ?2)`,
-        )
-        .bind(attemptAge, limit),
-    );
+          )
+          .bind(attemptAge, limit),
+      );
+    }
     statements.push(
       db
         .prepare(
@@ -74,7 +84,11 @@ export async function prunePublicOAuth(db, options = {}) {
         .bind(attemptAge, limit),
     );
     const batch = await db.batch(statements);
-    return Array.isArray(batch) && batch.length === statements.length && batch.every((r) => r?.success === true);
+    return (
+      Array.isArray(batch) &&
+      batch.length === statements.length &&
+      batch.every((r) => r?.success === true)
+    );
   } catch {
     return false;
   }
