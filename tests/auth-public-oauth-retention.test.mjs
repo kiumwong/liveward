@@ -186,7 +186,7 @@ test("scheduled cleanup is explicitly gated and validates policy", async () => {
   const config = {
     DB: db,
     PUBLIC_AUTH_CLEANUP_ENABLED: "true",
-    PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "48",
+    PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "24",
     PUBLIC_AUTH_SESSION_RETENTION_HOURS: "168",
   };
   assert.equal(await runPublicAuthCleanup({ DB: db }, prune), "disabled");
@@ -196,7 +196,7 @@ test("scheduled cleanup is explicitly gated and validates policy", async () => {
   );
   assert.equal(calls.length, 0);
   assert.equal(await runPublicAuthCleanup(config, prune), "completed");
-  assert.deepEqual(calls, [[db, { limit: 50, attemptAge: 2 * day, sessionAge: 7 * day }]]);
+  assert.deepEqual(calls, [[db, { limit: 50, attemptAge: day, sessionAge: 7 * day }]]);
 });
 
 run("scheduled cleanup removes expired reconfirmation proofs in bounded batches", async (f) => {
@@ -243,4 +243,14 @@ run("cleanup never detaches retained public session provenance", async (f) => {
   const retained = f.sql.prepare("SELECT digest FROM public_oauth_session_links").get();
   assert.equal(retained.digest, "s2");
   assert.equal(f.count("auth_accounts"), 1);
+});
+
+run("24-hour retention preserves the rolling admission window", async (f) => {
+  f.seed(1, day - 60000, 3);
+  f.seed(2, day + 60000, 3);
+  const options = { attemptAge: day, sessionAge: 7 * day };
+  assert.equal(await prunePublicOAuth(f.db, options), true);
+  assert.equal(f.count("public_oauth_flows"), 1);
+  const row = f.sql.prepare("SELECT state_digest FROM public_oauth_flows").get();
+  assert.equal(row.state_digest, "f1");
 });

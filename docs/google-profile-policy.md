@@ -57,3 +57,7 @@ Until integrated erasure is implemented and approved, the closure transaction re
 ## Session provenance retention correction (staging draft)
 
 Without an explicit session retention policy, cleanup preserves both the canonical session and its public provenance link. Removing a link alone would make an expired public session indistinguishable from controlled history and could wrongly deny account closure. With an approved session policy, eligible links and sessions are removed together in one bounded atomic batch. Tests cover expired and revoked sessions and transition from conservative cleanup to explicit retention. No retention duration is newly approved by this change.
+
+## Retention direction approved (Dec 13, 2026 ET)
+
+Founder approved revised policy: 24h eligible OAuth attempts, 7d expired public sessions, up to 30d necessary minimal audit, five-minute proof, account-lifetime approved profile and email, 30-day internal deletion target, hard erasure with re-registration. Marketing is deferred to #146. The draft bounded hard-erasure queue keeps an inactive identity only for an 11-minute minimum callback fence and is not mounted. Remaining capacity, backup, dependent erasure, review and release gates are unchanged. See [account retention decision](account-retention-release-decision.md).

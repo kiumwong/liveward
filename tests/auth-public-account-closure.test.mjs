@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
-import { closePublicAccount, publicClosureSchema } from "../src/auth/public-account-closure.mjs";
+import {
+  closePublicAccount,
+  eraseClosedPublicAccounts,
+  publicClosureSchema,
+} from "../src/auth/public-account-closure.mjs";
 import {
   createPublicReconfirmationStore,
   publicReconfirmationSchema,
@@ -210,4 +214,28 @@ run("closure refuses future account-owned sites without an erasure plan", async 
   assert.equal(await f.close(), false);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
+});
+
+run("hard erasure waits for callback fence and preserves unrelated accounts", async (f) => {
+  assert.equal(await f.close(), true);
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_account_sessions").get().n, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_oauth_session_links").get().n, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_write").get().n, 0);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='b'").get().active, 1);
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+});
+
+run("hard erasure rechecks dependencies after closure", async (f) => {
+  assert.equal(await f.close(), true);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  f.sql.exec("CREATE TABLE sites(id TEXT PRIMARY KEY,owner_id TEXT)");
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
 });

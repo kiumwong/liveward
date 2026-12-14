@@ -62,6 +62,29 @@ CREATE INDEX public_oauth_flow_expiry ON public_oauth_flows(expires_at);
 
 CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT;
 
+CREATE TABLE public_account_erasure_queue (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
+    eligible_at INTEGER NOT NULL
+  ) STRICT;
+
+CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(eligible_at);
+
+CREATE TABLE public_account_erasure_write (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
+  ) STRICT;
+
+CREATE TRIGGER public_account_erasure_commit AFTER INSERT ON public_account_erasure_write BEGIN
+    DELETE FROM public_account_reconfirmation WHERE session_digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
+    DELETE FROM public_oauth_session_links WHERE digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
+    DELETE FROM auth_account_sessions WHERE account_id=NEW.account_id;
+    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_erasure_queue WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_erasure_write WHERE account_id=NEW.account_id;
+    DELETE FROM auth_accounts WHERE id=NEW.account_id AND active=0;
+  END;
+
 CREATE TABLE public_account_closure_write (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
   ) STRICT;
@@ -75,6 +98,8 @@ CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_clos
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
+    INSERT INTO public_account_erasure_queue(account_id,eligible_at)
+      VALUES (NEW.account_id,unixepoch()+660);
     DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
   END;
 

@@ -1,7 +1,27 @@
 // Unmounted draft closure primitive. No public HTTP route or production activation.
 // Caller must have completed a separate identity reconfirmation and policy approval.
-// Retains canonical identity as an inactive fence; not full account erasure.
+// Retains an inactive identity only until in-flight public flows have expired.
+// Separate bounded erasure remains unmounted until independent acceptance.
 export const publicClosureSchema = [
+  `CREATE TABLE public_account_erasure_queue (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
+    eligible_at INTEGER NOT NULL
+  ) STRICT`,
+  "CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(eligible_at)",
+  `CREATE TABLE public_account_erasure_write (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
+  ) STRICT`,
+  `CREATE TRIGGER public_account_erasure_commit AFTER INSERT ON public_account_erasure_write BEGIN
+    DELETE FROM public_account_reconfirmation WHERE session_digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
+    DELETE FROM public_oauth_session_links WHERE digest IN (
+      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);
+    DELETE FROM auth_account_sessions WHERE account_id=NEW.account_id;
+    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_erasure_queue WHERE account_id=NEW.account_id;
+    DELETE FROM public_account_erasure_write WHERE account_id=NEW.account_id;
+    DELETE FROM auth_accounts WHERE id=NEW.account_id AND active=0;
+  END`,
   `CREATE TABLE public_account_closure_write (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
   ) STRICT`,
@@ -14,6 +34,8 @@ export const publicClosureSchema = [
     UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (
       SELECT l.state_digest FROM public_oauth_session_links l
       JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);
+    INSERT INTO public_account_erasure_queue(account_id,eligible_at)
+      VALUES (NEW.account_id,unixepoch()+660);
     DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;
   END`,
 ];
@@ -72,6 +94,45 @@ export async function closePublicAccount(db, context) {
       .bind(sessionDigest, verifiedSubject, protectedSubject)
       .all();
     return result?.success === true && result.results?.length === 1;
+  } catch {
+    return false;
+  }
+}
+
+// Unmounted hard-erasure candidate. Never remove an active or controlled account.
+// The 11-minute database-clock fence exceeds the 10-minute maximum public flow.
+// Unknown dependency schemas fail closed; a restore-safe ledger remains required.
+export async function eraseClosedPublicAccounts(db, limit = 50) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return false;
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO public_account_erasure_write(account_id)
+        SELECT q.account_id FROM public_account_erasure_queue q
+        JOIN auth_accounts a ON a.id=q.account_id
+        WHERE q.eligible_at<=unixepoch() AND a.active=0
+          AND a.issuer='https://accounts.google.com'
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
+              'account_entitlements','billing_events','account_operations',
+              'workspace_projects','workspace_operations','workspace_revisions'
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM auth_account_sessions s WHERE s.account_id=a.id
+            AND (s.revoked<>1 OR NOT EXISTS (
+              SELECT 1 FROM public_oauth_session_links p WHERE p.digest=s.digest
+            ))
+          )
+        ORDER BY q.eligible_at,q.account_id LIMIT ?1
+        RETURNING account_id`,
+      )
+      .bind(limit)
+      .all();
+    return result?.success === true && Array.isArray(result.results);
   } catch {
     return false;
   }
