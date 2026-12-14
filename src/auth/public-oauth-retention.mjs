@@ -52,21 +52,9 @@ export async function prunePublicOAuth(db, options = {}) {
         db.prepare(clearSessions).bind(),
         db.prepare("DELETE FROM public_oauth_cleanup_sessions").bind(),
       );
-    } else {
-      statements.push(
-        db
-          .prepare(
-            `DELETE FROM public_oauth_session_links WHERE state_digest IN (
-        SELECT l.state_digest FROM public_oauth_session_links l
-        JOIN public_oauth_flows f ON f.state_digest=l.state_digest
-        JOIN auth_account_sessions s ON s.digest=l.digest
-        WHERE f.created_at<=${now}-?1 AND f.expires_at<=${now}
-        AND (s.revoked=1 OR s.expires_at<=${now})
-        ORDER BY f.created_at LIMIT ?2)`,
-          )
-          .bind(attemptAge, limit),
-      );
     }
+    // Without explicit session retention, keep both the session and its provenance.
+    // Detaching a public link alone would make a public session look controlled.
     statements.push(
       db
         .prepare(

@@ -128,18 +128,19 @@ run("retains live provenance even after tombstone window", async (f) => {
   ])
     assert.equal(f.count(t), 1);
 });
-run(
-  "removes expired links before flows without deleting canonical accounts or sessions",
-  async (f) => {
-    f.seed(1, day + 1000, 2, { expires: f.now - 1000 });
-    f.seed(2, day + 2000, 2, { expires: f.now + 1000, revoked: 1 });
-    await prunePublicOAuth(f.db);
-    for (const t of ["public_oauth_flows", "public_oauth_session_links", "public_oauth_challenges"])
-      assert.equal(f.count(t), 0);
-    assert.equal(f.count("auth_account_sessions"), 2);
-    assert.equal(f.count("auth_accounts"), 1);
-  },
-);
+run("preserves expired and revoked session provenance without explicit policy", async (f) => {
+  f.seed(1, day + 1000, 2, { expires: f.now - 1000 });
+  f.seed(2, day + 2000, 2, { expires: f.now + 1000, revoked: 1 });
+  assert.equal(await prunePublicOAuth(f.db), true);
+  for (const table of [
+    "public_oauth_flows",
+    "public_oauth_session_links",
+    "public_oauth_challenges",
+    "auth_account_sessions",
+  ])
+    assert.equal(f.count(table), 2);
+  assert.equal(f.count("auth_accounts"), 1);
+});
 run("bounds deletions per pass", async (f) => {
   for (let n = 1; n <= 3; n++) f.seed(n, day + 1000 * n, 3);
   assert.equal(await prunePublicOAuth(f.db, { limit: 1 }), true);
@@ -228,4 +229,18 @@ run("failed cleanup rolls back expired proof removal", async (f) => {
   const options = { attemptAge: 2 * day, sessionAge: 7 * day };
   assert.equal(await prunePublicOAuth(f.db, options), false);
   assert.equal(f.count("public_account_reconfirmation"), 1);
+});
+
+run("cleanup never detaches retained public session provenance", async (f) => {
+  f.seed(1, 9 * day, 2, { expires: f.now - 8 * day });
+  f.seed(2, 3 * day, 2, { expires: f.now - 2 * day });
+  assert.equal(await prunePublicOAuth(f.db), true);
+  assert.equal(f.count("public_oauth_session_links"), 2);
+  const policy = { attemptAge: 2 * day, sessionAge: 7 * day };
+  assert.equal(await prunePublicOAuth(f.db, policy), true);
+  assert.equal(f.count("auth_account_sessions"), 1);
+  assert.equal(f.count("public_oauth_session_links"), 1);
+  const retained = f.sql.prepare("SELECT digest FROM public_oauth_session_links").get();
+  assert.equal(retained.digest, "s2");
+  assert.equal(f.count("auth_accounts"), 1);
 });

@@ -53,3 +53,7 @@ The draft client validates exact Google origin, path, callback, scope, claims an
 ## Dependency safety fence (staging draft)
 
 Until integrated erasure is implemented and approved, the closure transaction refuses to run if known billing, entitlement, usage or workspace dependency tables exist, even if they are empty. This is a conservative stopgap, not a complete dependency detector. Current legacy sites have no account ownership link, so no website deletion is promised or attempted. The final design must reconcile the exact applied schema, external subscriptions, usage history, content ownership, exports, backup retention and future re-registration policy before enabling closure. Integrated SQLite tests exercise the real status/cancel/confirm boundary and proof consumption; no production data is touched.
+
+## Session provenance retention correction (staging draft)
+
+Without an explicit session retention policy, cleanup preserves both the canonical session and its public provenance link. Removing a link alone would make an expired public session indistinguishable from controlled history and could wrongly deny account closure. With an approved session policy, eligible links and sessions are removed together in one bounded atomic batch. Tests cover expired and revoked sessions and transition from conservative cleanup to explicit retention. No retention duration is newly approved by this change.
