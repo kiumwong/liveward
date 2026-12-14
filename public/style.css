@@ -699,3 +699,8 @@ footer {
   width: auto;
   margin-top: 3px;
 }
+
+.public-account-details {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

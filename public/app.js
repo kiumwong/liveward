@@ -2,6 +2,7 @@ import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/d
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
+import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
 // Declared before the first render(), which clears fallback consent.
 let fallbackAvailable = false;
@@ -2429,5 +2430,14 @@ fetch("/api/health")
   });
 renderReferences();
 updateAuthState();
+mountPublicAccount({
+  client: createPublicAuthClient({ origin: globalThis.location?.origin ?? "" }),
+  section: $("publicAccount"),
+  state: $("publicAccountState"),
+  signIn: $("publicAccountSignIn"),
+  refresh: $("publicAccountRefresh"),
+  logout: $("publicAccountLogout"),
+  details: $("publicAccountDetails"),
+});
 mobile(false);
 enforcePublishBoundary();

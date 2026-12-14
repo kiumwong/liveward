@@ -138,6 +138,8 @@ export function createGoogleCallback({
   clock,
   consumeIntent,
   report = () => {},
+  includeProfile = false,
+  requireReconfirmation = false,
 }) {
   const origin = new URL(studioOrigin);
   if (
@@ -154,7 +156,9 @@ export function createGoogleCallback({
     typeof consumeIntent !== "function"
   )
     throw Error("Invalid server configuration");
-  const redirectUri = studioOrigin + "/api/auth/google/callback";
+  const redirectUri =
+    studioOrigin +
+    (requireReconfirmation ? "/api/auth/google/reconfirm/callback" : "/api/auth/google/callback");
   const getKeys = createGoogleKeyCache({ fetchImpl, clock });
   const fail = (stage) => {
     try {
@@ -192,6 +196,8 @@ export function createGoogleCallback({
         intent.expiresAt - now > 600
       )
         return fail("intent");
+      // In reconfirmation mode, the consumed server-owned intent must bind the target identity.
+      if (requireReconfirmation && !intent.reconfirmation) return fail("intent");
       stage = "exchange";
       const body = new URLSearchParams({
         code,
@@ -228,6 +234,8 @@ export function createGoogleCallback({
         nonce: intent.nonce,
         now: checkedAt,
         intentExpiresAt: intent.expiresAt,
+        includeProfile,
+        reconfirmation: requireReconfirmation ? intent.reconfirmation : null,
       });
       if (!identity) return fail("verify");
       const finishedAt = clock();
