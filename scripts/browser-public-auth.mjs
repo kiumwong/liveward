@@ -503,7 +503,10 @@ try {
   await waitStatus("Ready to sign in");
   await login.evaluate("document.querySelector('a[href=\"/privacy.html\"]').click()");
   await until(
-    () => login.evaluate("document.getElementById('privacyHeading')?.textContent === 'Account privacy'"),
+    () =>
+      login.evaluate(
+        "document.getElementById('privacyHeading')?.textContent === 'Account privacy'",
+      ),
     "privacy notice before Google sign-in",
   );
   assert.equal(
