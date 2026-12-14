@@ -137,6 +137,17 @@ test("the brief forbids invented prices, hours and addresses", () => {
   const brief = generationMessages("A plumber", null, MODELS.gemma)[0].content;
   assert.match(
     brief,
-    /Never invent prices, rates, fees, opening hours, addresses or service areas/,
+    /Never invent prices, rates, fees, opening hours, days or times, street addresses, postcodes or service areas/,
   );
+});
+
+test("when the full family won't fit, the regular face is still embedded", () => {
+  const html = doc('h1{font-family:"Instrument Serif",serif}');
+  const full = injectFonts(html).html.length;
+  const regular = html.length + fontFaceCss("Instrument Serif", true).length + 64;
+  assert.ok(regular < full);
+  const r = injectFonts(html, regular + 10);
+  assert.deepEqual(r.families, ["Instrument Serif"]);
+  assert.doesNotMatch(r.html, /font-style:italic/);
+  assert.match(injectFonts(html).html, /font-style:italic/);
 });

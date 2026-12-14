@@ -115,10 +115,12 @@ export const FONT_COPYRIGHT = Object.freeze({
 export function fontNotice(family) {
   return `/* ${family}: ${FONT_COPYRIGHT[family]} Licensed under the SIL Open Font License 1.1, https://openfontlicense.org */`;
 }
-export function fontFaceCss(family) {
+// regularOnly drops the italic face, used when the full family won't fit.
+export function fontFaceCss(family, regularOnly = false) {
+  const faces = FONT_MENU[family].faces.filter(([, , style]) => !regularOnly || style === "normal");
   return (
     fontNotice(family) +
-    FONT_MENU[family].faces
+    faces
       .map(
         ([key, weight, style]) =>
           `@font-face{font-family:"${family}";src:url(data:font/woff2;base64,${FONT_DATA[key]}) format("woff2");font-weight:${weight};font-style:${style};font-display:swap}`,
@@ -136,8 +138,11 @@ export function injectFonts(html, budgetChars = Infinity) {
   let css = "";
   const injected = [];
   for (const family of families) {
-    const next = fontFaceCss(family);
-    if (clean.length + css.length + next.length + 64 > budgetChars) continue;
+    const fits = (block) => clean.length + css.length + block.length + 64 <= budgetChars;
+    let next = fontFaceCss(family);
+    // Photo-heavy pages: keep the regular face when the italic won't fit.
+    if (!fits(next)) next = fontFaceCss(family, true);
+    if (!fits(next)) continue;
     css += next;
     injected.push(family);
   }
