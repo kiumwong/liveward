@@ -11,11 +11,15 @@ const integer = (value, min, max) =>
   Number(value) >= min &&
   Number(value) <= max;
 
-export async function inspectAuthLaunch(env, evidence = {}) {
+export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
   const blockers = [];
   const check = (ok, code) => {
     if (!ok) blockers.push(code);
   };
+  if (scope !== "full" && scope !== "signin-only") {
+    return { ready: false, blockers: ["invalid_scope"] };
+  }
+  const signInOnly = scope === "signin-only";
   const origin = env.STUDIO_ORIGIN;
   let secureOrigin = false;
   try {
@@ -28,9 +32,12 @@ export async function inspectAuthLaunch(env, evidence = {}) {
   check(
     env.GOOGLE_AUTH_MODE === "public" &&
       env.PUBLIC_GOOGLE_AUTH_ENABLED === "true" &&
-      env.PUBLIC_ACCOUNT_CLOSURE_ENABLED === "true" &&
       env.PUBLIC_AUTH_CLEANUP_ENABLED === "true" &&
-      env.ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED === "true",
+      (signInOnly
+        ? [undefined, "false"].includes(env.PUBLIC_ACCOUNT_CLOSURE_ENABLED) &&
+          [undefined, "false"].includes(env.ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED)
+        : env.PUBLIC_ACCOUNT_CLOSURE_ENABLED === "true" &&
+          env.ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED === "true"),
     "activation_flags",
   );
   check(
@@ -68,22 +75,52 @@ export async function inspectAuthLaunch(env, evidence = {}) {
       Number(env.PUBLIC_OAUTH_CHALLENGE_PER_BROWSER) <= Number(env.PUBLIC_OAUTH_CHALLENGE_GLOBAL),
     "launch_admission_policy",
   );
+  const requiredSchedules = signInOnly ? [cron[0]] : cron;
   check(
     Array.isArray(evidence.schedules) &&
-      evidence.schedules.length === cron.length &&
-      cron.every((value) => evidence.schedules.includes(value)),
+      evidence.schedules.length === requiredSchedules.length &&
+      requiredSchedules.every((value) => evidence.schedules.includes(value)),
     "separate_schedules",
   );
-  check(evidence.distinctDatabaseIdsVerified === true, "database_identity_evidence");
-  check(evidence.hostedRestoreVerified === true, "hosted_restore_evidence");
-  check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
-  check(evidence.hostedClosureVerified === true, "hosted_closure_evidence");
+  if (signInOnly) {
+    check(evidence.sourceSchemaVerified === true, "source_schema_evidence");
+    check(evidence.manualPrivacyIntakeVerified === true, "manual_privacy_intake_evidence");
+    check(evidence.manualDeletionProcedureVerified === true, "manual_deletion_evidence");
+    check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
+  } else {
+    check(evidence.distinctDatabaseIdsVerified === true, "database_identity_evidence");
+    check(evidence.hostedRestoreVerified === true, "hosted_restore_evidence");
+    check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
+    check(evidence.hostedClosureVerified === true, "hosted_closure_evidence");
+  }
   check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
   check(evidence.freeCapacityVerified === true, "free_capacity_evidence");
   check(evidence.admissionPolicyApproved === true, "admission_policy_approval");
   check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");
   check(evidence.independentAcceptanceVerified === true, "independent_acceptance_evidence");
   const { DB: source, CLOSURE_LEDGER: ledger, CLOSURE_SOURCE_ID: sourceId } = env;
+  if (signInOnly) {
+    if (!source) {
+      blockers.push("database_bindings");
+      return { ready: false, blockers };
+    }
+    try {
+      // Cleanup still needs the reconfirmation table from the additive migration.
+      const state = await source
+        .prepare(
+          `SELECT COUNT(*) AS ready FROM sqlite_schema WHERE name IN (
+            'auth_accounts','auth_account_sessions','auth_google_profiles',
+            'public_oauth_challenges','public_oauth_flows','public_oauth_session_links',
+            'public_oauth_login_write','public_oauth_login_commit',
+            'public_oauth_cleanup_sessions','public_account_reconfirmation')`,
+        )
+        .first();
+      check(state?.ready === 10, "auth_schema_objects");
+    } catch {
+      blockers.push("database_probe_unavailable");
+    }
+    return { ready: blockers.length === 0, blockers };
+  }
   if (!source || !ledger || source === ledger || !sourceIdValid(sourceId)) {
     blockers.push("database_bindings");
     return { ready: false, blockers };
