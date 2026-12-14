@@ -206,9 +206,15 @@ try {
         return;
       }
       if (host === "accounts.google.com") {
+        // Chromium may request the navigation origin's favicon independently.
+        // Answer only the exact harmless GET locally; keep other routes strict.
+        if (req.method === "GET" && req.url === "/favicon.ico") {
+          res.writeHead(404, { "Cache-Control": "no-store" }).end();
+          return;
+        }
         const url = new URL(req.url, "https://accounts.google.com");
         if (req.method !== "GET" || url.pathname !== "/o/oauth2/v2/auth") {
-          unexpected.push("Unexpected synthetic Google request");
+          unexpected.push("Unexpected synthetic Google request: " + req.method + " " + url.pathname);
           res.writeHead(404).end();
           return;
         }
