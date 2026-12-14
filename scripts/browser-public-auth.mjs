@@ -296,7 +296,10 @@ try {
                           bind(...args) {
                             return {
                               async all() {
-                                await db.prepare(query).bind(...args).all();
+                                await db
+                                  .prepare(query)
+                                  .bind(...args)
+                                  .all();
                                 throw Error("Fixture lost source acknowledgment");
                               },
                             };
@@ -586,7 +589,10 @@ try {
         stamp + 590000,
       )
       .run();
-    await db.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").bind(flow, session).run();
+    await db
+      .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
+      .bind(flow, session)
+      .run();
     await db
       .prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
       .bind(
