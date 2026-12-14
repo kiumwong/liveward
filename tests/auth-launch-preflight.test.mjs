@@ -3,18 +3,27 @@ import assert from "node:assert/strict";
 import { inspectAuthLaunch } from "../src/auth/auth-launch-preflight.mjs";
 
 const id = "92345678-1234-4234-8234-123456789abc";
-const binding = (row) => ({
-  prepare() {
+const binding = (row, dependenciesReady = true) => ({
+  prepare(sql) {
     return {
       bind(value) {
         assert.equal(value, id);
-        return { first: async () => row };
+        return {
+          first: async () =>
+            sql.includes("pragma_foreign_key_list") ? (dependenciesReady ? { ready: 1 } : null) : row,
+        };
       },
     };
   },
 });
 const env = {
   STUDIO_ORIGIN: "https://studio.example.invalid",
+  GOOGLE_AUTH_MODE: "public",
+  PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+  PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
+  PUBLIC_AUTH_CLEANUP_ENABLED: "true",
+  ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "true",
+  GOOGLE_TEST_SUBJECT: "protected-fixture",
   GOOGLE_CLIENT_ID: "1234-fixture.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "fixture-secret",
   TURNSTILE_SECRET_KEY: "fixture-bot-secret",
@@ -36,6 +45,10 @@ const evidence = {
   distinctDatabaseIdsVerified: true,
   hostedRestoreVerified: true,
   providerSmokeVerified: true,
+  hostedClosureVerified: true,
+  hostedMaintenanceVerified: true,
+  freeCapacityVerified: true,
+  admissionPolicyApproved: true,
   privacyNoticeVerified: true,
   independentAcceptanceVerified: true,
 };
@@ -76,4 +89,42 @@ test("wrong or shared bindings and unavailable probes fail closed", async () => 
   assert.deepEqual(same, { ready: false, blockers: ["database_bindings"] });
   const unavailable = await inspectAuthLaunch({ ...env, DB: {} }, evidence);
   assert.deepEqual(unavailable, { ready: false, blockers: ["database_probe_unavailable"] });
+});
+
+test("proposed activation must match runtime switches and protected subject", async () => {
+  for (const key of [
+    "GOOGLE_AUTH_MODE",
+    "PUBLIC_GOOGLE_AUTH_ENABLED",
+    "PUBLIC_ACCOUNT_CLOSURE_ENABLED",
+    "PUBLIC_AUTH_CLEANUP_ENABLED",
+    "ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED",
+  ]) {
+    const result = await inspectAuthLaunch({ ...env, [key]: undefined }, evidence);
+    assert.deepEqual(result, { ready: false, blockers: ["activation_flags"] });
+  }
+  const result = await inspectAuthLaunch({ ...env, GOOGLE_TEST_SUBJECT: "" }, evidence);
+  assert.deepEqual(result, { ready: false, blockers: ["protected_subject"] });
+});
+
+test("closure dependency fence and separate hosted evidence cannot be skipped", async () => {
+  const result = await inspectAuthLaunch(
+    { ...env, DB: binding({ restore_ready: 1 }, false) },
+    {
+      ...evidence,
+      hostedClosureVerified: false,
+      hostedMaintenanceVerified: false,
+      freeCapacityVerified: false,
+      admissionPolicyApproved: false,
+    },
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: [
+      "hosted_closure_evidence",
+      "hosted_maintenance_evidence",
+      "free_capacity_evidence",
+      "admission_policy_approval",
+      "closure_dependency_fence",
+    ],
+  });
 });
