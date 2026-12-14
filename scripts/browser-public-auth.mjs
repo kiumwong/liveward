@@ -410,6 +410,38 @@ try {
   assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
   await privacyPage.send("Page.navigate", { url: "about:blank" });
   assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountDeletion').getAttribute('href')"),
+    "/privacy.html#account-deletion",
+  );
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountDeletion').target"),
+    "_blank",
+  );
+  await studio.evaluate("document.getElementById('publicAccountDeletion').click()");
+  let deletionTab;
+  await until(async () => {
+    deletionTab = (await targets()).find(
+      (t) => t.type === "page" && t.url.includes("/privacy.html#account-deletion"),
+    );
+    return deletionTab;
+  }, "manual account deletion information tab");
+  const deletionPage = await attach(deletionTab);
+  await until(
+    () =>
+      deletionPage.evaluate(
+        "document.getElementById('account-deletion')?.textContent === 'Request account deletion'",
+      ),
+    "manual account deletion information",
+  );
+  assert.equal(
+    await deletionPage.evaluate(
+      "document.querySelector('a[href^=\"mailto:job1000@muse.ai?subject=\"]').getAttribute('href')",
+    ),
+    "mailto:job1000@muse.ai?subject=Liveward%20account%20deletion%20request",
+  );
+  assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  await deletionPage.send("Page.navigate", { url: "about:blank" });
+  assert.equal(
     await studio.evaluate("document.getElementById('publicAccountSignIn').target"),
     "_blank",
   );
