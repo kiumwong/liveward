@@ -47,3 +47,45 @@ The source marker table is included in the unapplied 0012 migration. No live mar
 ## Migration and local D1 acceptance
 
 The independent ledger DDL is staged separately in ledger-migrations/0001_closure_ledger.sql, with no seeded control row. Never apply it to the primary database. CI checks exact normalized DDL parity and exercises real local D1 source/ledger migrations, receipt-gated closure, session revocation, independent freeze and erasure. Hosted D1 permission validation and the actual restore drill remain required. Provisioning order: create the separate ledger only after founder authorization and free capacity verification; apply its schema and initialize its frozen control; initialize the source marker frozen; verify actual database IDs and restore coverage; then independently authorize enabling both controls. Stop new admission and schedules and confirm all in-flight operations have drained before restoring. No fixed elapsed time alone proves drain.
+
+## Operator restore executor (staged draft, Claude)
+
+`src/auth/closure-restore-executor.mjs` is operator-only. The Worker and the closure route never import it (a test checks this), and it is not routed or scheduled. Run it only after a source restore, with the independent ledger frozen for the exact source UUID.
+
+- `reapplyRestoredClosures({ source, ledger, expectedSourceId, after, limit })` refuses before any write if:
+  - the ledger control row is missing, unfrozen, or keyed to another source;
+  - the source marker does not carry the expected UUID.
+
+  Otherwise it pins the restored source marker to frozen (`restore_ready=0`, because a restore may have rewound it to enabled). Then, for each ledger receipt in pages of at most 5, it handles the account by exact internal UUID, never by email or Google subject:
+  1. Rechecks the ledger freeze.
+  2. In one atomic batch, **revokes every session first**. It then deletes reconfirmation proofs, retires linked OAuth flows, deletes the restored profile, marks the account inactive, and requeues it with the ledger's first closure time and a fresh 11-minute callback fence.
+  3. Every statement in the batch also requires the frozen source marker.
+
+  It never deletes accounts, never writes the ledger, and never unfreezes. It returns aggregate counts plus the dependency fence state.
+
+- `verifyRestoreCoverage(...)` is read-only. A page reports `ready` only if all of these hold:
+  - both the ledger and the source are frozen;
+  - the shared dependency fence is clear;
+  - every receipt's account is absent or fully closed (inactive, no live session, no profile, queued).
+
+  The operator must see `ready` on every page before reopening.
+
+- Reopening is manual and needs both signals: ledger `frozen=0` and source `restore_ready=1`. After that, the normal erasure pass erases the re-closed accounts, and their receipts complete again with the first closure time.
+- Budget: at most 44 D1 queries per call (4 preflight + 8 per account × 5).
+- An unknown account dependency still re-closes (closing is protective), but it reports `dependencies: "blocked"`, and coverage is never ready.
+
+The synthetic drill is `tests/auth-closure-restore-executor.test.mjs`. It uses two SQLite files, and a restore is a `VACUUM INTO` snapshot taken before closure. The drill covers:
+
+- close and erase;
+- refusal when the ledger is unfrozen;
+- freeze and restore (account live again, marker rewound);
+- refusal on wrong identity;
+- re-close, with the unrelated account untouched and idempotency checked;
+- ready, with nothing reopened;
+- manual reopen, then re-erasure;
+- the dependency block;
+- an account absent after restore;
+- paging;
+- input refusal.
+
+Negative controls: disabling session revocation or the ledger-freeze check each fails two tests. This is not a hosted D1 restore drill. Real D1 batch and pragma behavior, the operator invocation path and separate database IDs remain gates.

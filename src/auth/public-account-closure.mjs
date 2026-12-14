@@ -46,7 +46,8 @@ export const publicClosureSchema = [
 
 const digest = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const now = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
-const dependencyFence = `AND NOT EXISTS (
+// Exported for the operator-only restore executor; same fence as closure and erasure.
+export const dependencyFence = `AND NOT EXISTS (
             SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
               'account_entitlements','account_operations',
               'workspace_projects','workspace_operations','workspace_revisions'
