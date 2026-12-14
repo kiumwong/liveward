@@ -85,7 +85,10 @@ test("unknown source result never marks a receipt erased", async () => {
 
 test("unsafe reconciliation limits or identical bindings are rejected", async () => {
   await fixture(async ({ source, ledger }) => {
-    assert.equal(await reconcilePendingReceipts({ source, ledger, expectedSourceId, limit: 11 }), null);
+    assert.equal(
+      await reconcilePendingReceipts({ source, ledger, expectedSourceId, limit: 11 }),
+      null,
+    );
     const invalid = await reconcilePendingReceipts({
       source,
       ledger,
@@ -93,7 +96,10 @@ test("unsafe reconciliation limits or identical bindings are rejected", async ()
       after: "invalid",
     });
     assert.equal(invalid, null);
-    assert.equal(await reconcilePendingReceipts({ source, ledger: source, expectedSourceId }), null);
+    assert.equal(
+      await reconcilePendingReceipts({ source, ledger: source, expectedSourceId }),
+      null,
+    );
   });
 });
 
