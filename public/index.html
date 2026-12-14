@@ -54,7 +54,7 @@
     <section id="profilePanel" class="profile-panel" hidden aria-labelledby="profileHeading">
       <h2 id="profileHeading">Pilot access</h2>
       <p id="signinState" role="status">
-        Founder pilot token not entered — generation and refinement are disabled.
+        Founder pilot token not entered — enter it to generate or refine.
       </p>
       <label for="token">Founder pilot token (legacy access gate)</label>
       <input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
@@ -66,6 +66,33 @@
         Temporary workspace — this session only. Account saving isn't available yet, and drafts are
         not saved across devices.
       </p>
+      <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
+        <h3 id="publicAccountHeading">Your account</h3>
+        <p id="publicAccountState" role="status"></p>
+        <p id="publicAccountDetails" class="hint public-account-details" hidden></p>
+        <a
+          id="publicAccountSignIn"
+          href="/sign-in.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          hidden
+          >Continue with Google (opens a new tab)</a
+        >
+        <button id="publicAccountRefresh" type="button">Refresh account status</button>
+        <button id="publicAccountLogout" type="button" hidden>Sign out</button>
+        <section id="accountClosure" aria-labelledby="accountClosureHeading" hidden>
+          <h4 id="accountClosureHeading">Delete your account</h4>
+          <p class="hint">This action cannot be undone. Review the impact before continuing.</p>
+          <p id="accountClosureStatus" role="status" aria-live="polite"></p>
+          <button id="accountClosureBegin" type="button">Review account deletion</button>
+          <div id="accountClosureConfirm" hidden>
+            <label for="accountClosurePhrase">Type DELETE to confirm</label>
+            <input id="accountClosurePhrase" type="text" autocomplete="off" />
+            <button id="accountClosureSubmit" type="button" disabled>Delete account</button>
+          </div>
+          <button id="accountClosureCancel" type="button" hidden>Cancel</button>
+        </section>
+      </section>
       <button id="profileClose" type="button">Close</button>
     </section>
     <main>

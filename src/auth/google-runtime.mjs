@@ -89,11 +89,21 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
     } catch {
       return reply(503, { error: "unavailable" });
     }
+    // A tracking query on the tester page is discarded with the fixed
+    // redirect: never echoed, no cookie, no D1 (LW61-PATCH-29).
+    if (path === "/auth/test" && request.method === "GET" && url.search) return redirect();
     if (path !== "/api/auth/google/callback" && url.search)
       return reply(400, { error: "invalid_request" });
     const db = env.DB;
     const account = createD1GoogleAccountStore(db);
     const seconds = () => Math.floor(clock() / 1000);
+    // Last callback stage reached, for controlled-mode diagnostics.
+    let stage = "callback";
+    // Controlled-mode diagnostics (LW61-ACCEPTANCE-31): one fixed stage word
+    // per failed callback, nothing else.
+    const diagnose = (word) => {
+      if (env.GOOGLE_AUTH_MODE === "test") console.warn("Liveward auth callback", word);
+    };
     try {
       if (path === "/auth/test") {
         if (request.method !== "GET") return reply(405, { error: "method" });
@@ -174,6 +184,11 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         if (!allowSessionMutation(request, origin)) return reply(403, { error: "forbidden" });
         if (request.headers.get("Authorization") !== "Bearer " + env.PILOT_TOKEN)
           return reply(403, { error: "forbidden" });
+        // A malformed Web client ID (e.g. pasted with whitespace) fails here,
+        // before any D1 intent or provider redirect. Session and logout stay
+        // usable (LW61-PATCH-29).
+        if (!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(env.GOOGLE_CLIENT_ID))
+          return reply(503, { error: "unavailable" });
         if (await cookieDigest(request, flowName))
           return reply(409, { error: "cancel_previous_attempt" });
         const previous = await cookieDigest(request, sessionName);
@@ -228,6 +243,10 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       const state = await digestToken(rawState);
       if (!browser || !state) return redirect([], true);
       const callback = createGoogleCallback({
+        report: (s) => {
+          stage = s;
+          diagnose(s);
+        },
         clientId: env.GOOGLE_CLIENT_ID,
         clientSecret: env.GOOGLE_CLIENT_SECRET,
         studioOrigin: origin,
@@ -257,11 +276,12 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
         sessionDigest: browser,
         handoffId: state,
       });
-      if (
-        verified.status !== "identity_verified" ||
-        verified.identity.subject !== env.GOOGLE_TEST_SUBJECT
-      )
+      if (verified.status !== "identity_verified") return redirect([], true);
+      if (verified.identity.subject !== env.GOOGLE_TEST_SUBJECT) {
+        diagnose("allowlist");
         return redirect([], true);
+      }
+      stage = "commit";
       const now = clock();
       const signedIn = await issueSession({
         store: {
@@ -276,7 +296,10 @@ export function createGoogleRuntime(env, { fetchImpl = fetch, clock = Date.now }
       return redirect([signedIn, clearFlow()]);
     } catch {
       // Never echo callback parameters, provider payloads, or SQL errors.
-      if (path === "/api/auth/google/callback") return redirect([], true);
+      if (path === "/api/auth/google/callback") {
+        if (stage === "commit") diagnose("commit");
+        return redirect([], true);
+      }
       return reply(503, { error: "unavailable" });
     }
   };
