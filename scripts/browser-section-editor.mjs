@@ -87,6 +87,7 @@ for (const name of [
   "section-editor.js",
   "curated-photos.js",
   "curated-photos-data.js",
+  "studio-public-auth.js",
 ]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }

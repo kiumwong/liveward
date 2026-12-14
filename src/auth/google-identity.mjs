@@ -62,6 +62,46 @@ export function identityFromVerifiedClaims(claims, { clientId, nonce, now, inten
   return { issuer: ISSUER, subject: claims.sub };
 }
 
+// Allowlisted profile snapshot only. Optional/invalid provider fields are null;
+// no tokens, raw claims, permissions or inferred domain/location are retained.
+export function googleProfile(claims = {}) {
+  const safe = (value, max) =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    !Array.from(value).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+      ? value
+      : null;
+  const email = safe(claims?.email, 320);
+  const domain = safe(claims?.hd, 253);
+  const locale = safe(claims?.locale, 64);
+  let picture = null;
+  try {
+    const url = new URL(safe(claims?.picture, 2048));
+    if (url.protocol === "https:" && !url.username && !url.password) picture = url.href;
+  } catch {
+    // Missing or invalid optional picture.
+  }
+  let language = null;
+  try {
+    if (locale) language = Intl.getCanonicalLocales(locale)[0] ?? null;
+  } catch {
+    // Missing or invalid optional locale.
+  }
+  const address = email && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null;
+  return {
+    email: address,
+    email_verified:
+      address && typeof claims.email_verified === "boolean" ? claims.email_verified : null,
+    name: safe(claims?.name, 256),
+    given_name: safe(claims?.given_name, 128),
+    family_name: safe(claims?.family_name, 128),
+    picture,
+    hd: domain && /^[a-z0-9.-]+$/i.test(domain) ? domain.toLowerCase() : null,
+    locale: language,
+  };
+}
+
 // Founder access may only come from an explicitly authorized, server-side
 // binding of the stable issuer/subject. No default founder, email-only grant,
 // or user-provided role. This is a predicate, not the audited bootstrap write.

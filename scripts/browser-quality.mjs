@@ -150,6 +150,7 @@ for (const name of [
   "curated-photos-data.js",
   "content-csp.js",
   "section-editor.js",
+  "studio-public-auth.js",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
@@ -158,6 +159,12 @@ const studioServer = http.createServer((req, res) => {
   if (req.url === "/api/model-default") {
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ label: "Gemma 4 26B" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/api/auth/google/public/status") {
+    res.statusCode = 404;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ error: "not_found" }));
     return;
   }
   if (req.url === "/api/health") {
