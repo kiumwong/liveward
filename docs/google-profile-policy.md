@@ -27,3 +27,7 @@ Deletion requires a separate short-lived server-owned intent bound to the existi
 ## Reconfirmation intent storage (draft)
 
 One active, five-minute server-owned intent per public session, bound to its canonical Google subject, state digest, nonce and PKCE verifier. Database-clock checks reject revoked, expired or controlled sessions. Atomic consume removes the secrets before exchange; repeated or cross-session callbacks fail. Expired records require bounded cleanup before activation. No public routes or closure calls are mounted. Separate Google callback configuration and final confirmation remain open.
+
+## Reconfirmation HTTP adapter (draft)
+
+Dedicated POST start and GET callback adapters are unmounted. Start requires same-origin cookie-authenticated mutation; callback consumes session-bound state, uses the signed recent-authentication verifier, checks the session again and returns only a non-authorizing status. The new callback URL must be registered in Google; account selection alone cannot establish fresh authentication. No deletion, approval token or product privileges are issued. Atomic closure proof, customer confirmation and browser/provider acceptance remain open.

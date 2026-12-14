@@ -51,6 +51,20 @@ export function createPublicReconfirmationStore(db) {
         return null;
       }
     },
+    async isActive({ sessionDigest, subject }) {
+      if (!token(sessionDigest) || typeof subject !== "string" || !subject) return false;
+      try {
+        const row = await db
+          .prepare(
+            `SELECT 1 AS active WHERE EXISTS (${validSession} AND a.subject=?2)`,
+          )
+          .bind(sessionDigest, subject)
+          .first();
+        return row?.active === 1;
+      } catch {
+        return false;
+      }
+    },
     async consume({ sessionDigest, stateDigest }) {
       if (![sessionDigest, stateDigest].every(token)) return null;
       try {

@@ -156,7 +156,9 @@ export function createGoogleCallback({
     typeof consumeIntent !== "function"
   )
     throw Error("Invalid server configuration");
-  const redirectUri = studioOrigin + "/api/auth/google/callback";
+  const redirectUri =
+    studioOrigin +
+    (requireReconfirmation ? "/api/auth/google/reconfirm/callback" : "/api/auth/google/callback");
   const getKeys = createGoogleKeyCache({ fetchImpl, clock });
   const fail = (stage) => {
     try {
