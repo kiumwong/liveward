@@ -81,7 +81,9 @@ async function until(check, label) {
 try {
   const db = await mf.getD1Database("DB");
   const ledger = await mf.getD1Database("LEDGER");
-  await ledger.batch(ddl("ledger-migrations/0001_closure_ledger.sql").map((sql) => ledger.prepare(sql)));
+  await ledger.batch(
+    ddl("ledger-migrations/0001_closure_ledger.sql").map((sql) => ledger.prepare(sql)),
+  );
   await ledger
     .prepare("INSERT INTO closure_lifecycle_control(singleton,source_id,frozen) VALUES (1,?,0)")
     .bind(closureSourceId)
@@ -181,7 +183,9 @@ try {
     assert.equal(url, "https://oauth2.googleapis.com/token");
     assert.equal(init.body.get("code"), "browser-fixture-code");
     const reconfirm = intent.searchParams.get("scope") === "openid";
-    const callbackPath = reconfirm ? "/api/auth/google/reconfirm/callback" : "/api/auth/google/callback";
+    const callbackPath = reconfirm
+      ? "/api/auth/google/reconfirm/callback"
+      : "/api/auth/google/callback";
     assert.equal(init.body.get("redirect_uri"), origin + callbackPath);
     const verifier = init.body.get("code_verifier");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -299,43 +303,44 @@ try {
       });
       // Test-only route mount: real D1 closure with an injected receipt outage
       // or lost write acknowledgment. Never mounted in the deployed Worker.
-      const closure = closureScenario && closureScenario !== "signed"
-        ? createAccountClosureRoute({
-            enabled: true,
-            approved: true,
-            origin,
-            protectedSubject: "protected-fixture",
-            store: createPublicReconfirmationStore(db),
-            close: async (context) => {
-              closureCalls++;
-              const source =
-                closureScenario === "unknown"
-                  ? {
-                      prepare(query) {
-                        return {
-                          bind(...args) {
-                            return {
-                              async all() {
-                                await db
-                                  .prepare(query)
-                                  .bind(...args)
-                                  .all();
-                                throw Error("Fixture lost source acknowledgment");
-                              },
-                            };
-                          },
-                        };
-                      },
-                    }
-                  : db;
-              return closePublicAccountResult(source, context, {
-                expectedSourceId: closureSourceId,
-                isEnabled: async () => closureScenario !== "refused",
-                recordClosed: async () => closureScenario === "confirmed",
-              });
-            },
-          })
-        : null;
+      const closure =
+        closureScenario && closureScenario !== "signed"
+          ? createAccountClosureRoute({
+              enabled: true,
+              approved: true,
+              origin,
+              protectedSubject: "protected-fixture",
+              store: createPublicReconfirmationStore(db),
+              close: async (context) => {
+                closureCalls++;
+                const source =
+                  closureScenario === "unknown"
+                    ? {
+                        prepare(query) {
+                          return {
+                            bind(...args) {
+                              return {
+                                async all() {
+                                  await db
+                                    .prepare(query)
+                                    .bind(...args)
+                                    .all();
+                                  throw Error("Fixture lost source acknowledgment");
+                                },
+                              };
+                            },
+                          };
+                        },
+                      }
+                    : db;
+                return closePublicAccountResult(source, context, {
+                  expectedSourceId: closureSourceId,
+                  isEnabled: async () => closureScenario !== "refused",
+                  recordClosed: async () => closureScenario === "confirmed",
+                });
+              },
+            })
+          : null;
       const signedClosure =
         closureScenario === "signed" && isClosurePath(path)
           ? await dispatchClosure(
@@ -595,7 +600,13 @@ try {
   const fixtureToken = (n) => Buffer.alloc(32, n).toString("base64url");
   const closureState = (id) =>
     studio.evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
-  for (const [index, scenario] of ["pending", "unknown", "confirmed", "refused", "signed"].entries()) {
+  for (const [index, scenario] of [
+    "pending",
+    "unknown",
+    "confirmed",
+    "refused",
+    "signed",
+  ].entries()) {
     closureScenario = scenario;
     const accountId = `1234567${index}-1234-4234-8234-123456789abc`;
     const subject = "closure-browser-fixture-" + index;
@@ -672,9 +683,13 @@ try {
         () => studio.evaluate("!document.getElementById('accountClosure').hidden"),
         "closure available without proof",
       );
-      assert.equal(await studio.evaluate("document.getElementById('accountClosureConfirm').hidden"), true);
+      assert.equal(
+        await studio.evaluate("document.getElementById('accountClosureConfirm').hidden"),
+        true,
+      );
       await studio.evaluate(
-        "document.getElementById('prompt').value=" + JSON.stringify(draft) +
+        "document.getElementById('prompt').value=" +
+          JSON.stringify(draft) +
           ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));",
       );
       const previousExchanges = exchanges;
@@ -693,14 +708,18 @@ try {
       );
       await verification.evaluate("document.getElementById('beginVerification').click()");
       await until(
-        () => verification.evaluate("location.hash === '#complete' && document.getElementById('verificationStatus').textContent.includes('Identity verified')"),
+        () =>
+          verification.evaluate(
+            "location.hash === '#complete' && document.getElementById('verificationStatus').textContent.includes('Identity verified')",
+          ),
         "signed verification return",
       );
       assert.equal(exchanges, previousExchanges + 1);
       await checkDraft();
       await studio.evaluate("window.dispatchEvent(new Event('focus'))");
       assert.equal(
-        (await db.prepare("SELECT active FROM auth_accounts WHERE id=?").bind(accountId).first()).active,
+        (await db.prepare("SELECT active FROM auth_accounts WHERE id=?").bind(accountId).first())
+          .active,
         1,
       );
     }
@@ -787,8 +806,15 @@ try {
     assert.equal(Boolean(queued), scenario !== "refused");
     if (scenario === "signed") {
       await checkDraft();
-      assert.ok(await ledger.prepare("SELECT 1 FROM closure_restore_ledger WHERE account_id=?").bind(accountId).first());
-      console.log("PASS: separate signed verification tab, authoritative proof, preserved draft and independent closure receipt");
+      assert.ok(
+        await ledger
+          .prepare("SELECT 1 FROM closure_restore_ledger WHERE account_id=?")
+          .bind(accountId)
+          .first(),
+      );
+      console.log(
+        "PASS: separate signed verification tab, authoritative proof, preserved draft and independent closure receipt",
+      );
     }
     if (scenario === "refused") {
       assert.equal(
