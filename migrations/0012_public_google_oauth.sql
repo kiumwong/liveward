@@ -59,3 +59,5 @@ CREATE INDEX public_oauth_challenge_issued ON public_oauth_challenges(issued_at)
 CREATE INDEX public_oauth_challenge_browser_issued ON public_oauth_challenges(browser_digest,issued_at);
 
 CREATE INDEX public_oauth_flow_expiry ON public_oauth_flows(expires_at);
+
+CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT;

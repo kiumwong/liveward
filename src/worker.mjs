@@ -33,6 +33,7 @@ import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
 import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
+import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -587,6 +588,11 @@ function streamOperation(req, env) {
   });
 }
 export default {
+  async scheduled(_event, env) {
+    const result = await runPublicAuthCleanup(env);
+    if (result === "disabled" || result === "completed") return;
+    throw Error("Public authentication cleanup: " + result);
+  },
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
     if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))

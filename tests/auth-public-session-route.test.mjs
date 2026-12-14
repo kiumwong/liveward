@@ -250,7 +250,7 @@ run("session-only logout marks linked browser unused challenges", async (f) => {
   );
 });
 
-run("profile is not exposed to anonymous, cross-origin, revoked or unrelated sessions", async (f) => {
+run("profile denied to unauthorized sessions", async (f) => {
   await login(f);
   const anonymous = await (await f.call(get)).json();
   assert.equal(anonymous.profile, undefined);

@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
-import { publicRetentionSchema, prunePublicOAuth } from "../src/auth/public-oauth-retention.mjs";
+import {
+  publicRetentionSchema,
+  prunePublicOAuth,
+  runPublicAuthCleanup,
+} from "../src/auth/public-oauth-retention.mjs";
 const day = 86400000;
 function fixture() {
   const sql = new DatabaseSync(":memory:");
@@ -150,4 +154,43 @@ run("unknown acknowledgment fails closed and invalid bound performs no work", as
   f.lose();
   assert.equal(await prunePublicOAuth(f.db), false);
   assert.equal(f.count("public_oauth_flows"), 0);
+});
+
+run("approved cleanup deletes only eligible public sessions and preserves accounts", async (f) => {
+  f.seed(1, 9 * day, 2, { expires: f.now - 8 * day });
+  f.seed(2, 3 * day, 2, { expires: f.now - 2 * day });
+  f.seed(3, 1000, 2, { expires: f.now + 60000 });
+  f.sql
+    .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,?)")
+    .run("controlled", "acct", f.now - 8 * day, 1);
+  assert.equal(
+    await prunePublicOAuth(f.db, { attemptAge: 2 * day, sessionAge: 7 * day }),
+    true,
+  );
+  assert.equal(f.count("auth_account_sessions"), 3);
+  assert.equal(f.count("public_oauth_session_links"), 2);
+  assert.equal(f.count("auth_accounts"), 1);
+  assert.equal(f.count("public_oauth_cleanup_sessions"), 0);
+});
+test("scheduled cleanup is explicitly gated and validates policy", async () => {
+  const calls = [];
+  const db = {};
+  const prune = async (...args) => {
+    calls.push(args);
+    return true;
+  };
+  const config = {
+    DB: db,
+    PUBLIC_AUTH_CLEANUP_ENABLED: "true",
+    PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "48",
+    PUBLIC_AUTH_SESSION_RETENTION_HOURS: "168",
+  };
+  assert.equal(await runPublicAuthCleanup({ DB: db }, prune), "disabled");
+  assert.equal(
+    await runPublicAuthCleanup({ ...config, PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS: "1" }, prune),
+    "invalid_policy",
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(await runPublicAuthCleanup(config, prune), "completed");
+  assert.deepEqual(calls, [[db, { limit: 50, attemptAge: 2 * day, sessionAge: 7 * day }]]);
 });

@@ -11,3 +11,6 @@ or log/store raw provider payloads, ID/access/refresh tokens. No People API or a
 Public authenticated session response exposes only name, email, verification, domain and locale to the same-origin session owner. Studio renders these as text, clears them on logout/unknown state, and does not fetch the stored picture URL or expose provider identifiers. Other claims remain server-side.
 Privacy notice, retention periods, account deletion, independent reviews and exact-head CI
 are required before public activation. No remote migration or additional spend authorized.
+
+## Scheduled cleanup (draft)
+Hourly Worker cron, one transaction of at most 50 records per statement. Disabled unless PUBLIC_AUTH_CLEANUP_ENABLED is true and explicit retention-hour settings pass bounds. Session retention is measured from expiry, not logout, to preserve replay/provenance and avoid deleting controlled sessions. Proposed 48h attempts and 168h sessions are test values only. No account/profile deletion by this job. No deployed schedule or production retention promise until policy, independent review and release approval.
