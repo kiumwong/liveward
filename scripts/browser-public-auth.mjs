@@ -551,6 +551,7 @@ try {
   // Fixture-only mount with real production markup and client, actual D1
   // closure route/store and a synthetic five-minute verified proof. This
   // exercises confirmation outcomes, not hosted Google reconfirmation.
+  mode = "public";
   await db.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").bind(closureSourceId).run();
   const fixtureToken = (n) => Buffer.alloc(32, n).toString("base64url");
   const closureState = (id) =>
@@ -577,16 +578,31 @@ try {
     const flow = fixtureToken(190 + index);
     await db
       .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
-      .bind(flow, "closure-challenge-" + index, fixtureToken(200 + index),
-        fixtureToken(210 + index), "", "", stamp - 1000, stamp + 590000)
+      .bind(
+        flow,
+        "closure-challenge-" + index,
+        fixtureToken(200 + index),
+        fixtureToken(210 + index),
+        "",
+        "",
+        stamp - 1000,
+        stamp + 590000,
+      )
       .run();
     await db.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").bind(flow, session).run();
     await db
       .prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
-      .bind(session, fixtureToken(220 + index), subject, "", "",
-        Math.floor(stamp / 1000), Math.floor(stamp / 1000) + 300)
+      .bind(
+        session,
+        fixtureToken(220 + index),
+        subject,
+        "",
+        "",
+        Math.floor(stamp / 1000),
+        Math.floor(stamp / 1000) + 300,
+      )
       .run();
-    await studio.send("Network.setCookie", {
+    const cookie = await studio.send("Network.setCookie", {
       name: "__Host-liveward_session",
       value: raw,
       url: origin,
@@ -595,19 +611,19 @@ try {
       httpOnly: true,
       sameSite: "Lax",
     });
-    // Navigate to reset any prior controller. Keep production markup intact.
+    assert.equal(cookie.success, true);
+    // A blank navigation guarantees the previous controller is gone.
+    await studio.send("Page.navigate", { url: "about:blank" });
+    await until(() => studio.evaluate("location.href === 'about:blank'"), "closure blank tab");
     await studio.send("Page.navigate", { url: origin + "/" });
-    await until(
-      () => studio.evaluate("document.readyState === 'complete' && !!document.getElementById('accountClosure')"),
-      "closure markup ready",
-    );
+    await studioStatus("Signed in with Google");
+    assert.equal(await studio.evaluate("document.getElementById('publicAccount').hidden"), false);
     await studio.evaluate(`(async () => {
       const { mountAccountClosure } = await import("/account-closure.js");
       const { createAccountClosureClient } = await import("/account-closure-client.js");
       const $ = (id) => document.getElementById(id);
       // Explicit fixture mount only; production remains default-off.
       $("profileButton").click();
-      $("publicAccount").hidden = false;
       window.fixtureClosure = mountAccountClosure({
         enabled:true, client:createAccountClosureClient({origin:location.origin}),
         section:$("accountClosure"), status:$("accountClosureStatus"),
@@ -625,7 +641,9 @@ try {
       document.getElementById("accountClosurePhrase").dispatchEvent(new Event("input",{bubbles:true}));
       document.getElementById("accountClosureSubmit").click()`);
     const expected =
-      scenario === "pending" ? "Your account is closed. Deletion confirmation is pending" : "We could not confirm the outcome";
+      scenario === "pending"
+        ? "Your account is closed. Deletion confirmation is pending"
+        : "We could not confirm the outcome";
     await until(
       async () => (await closureState("accountClosureStatus")).includes(expected),
       "terminal closure outcome",
@@ -640,14 +658,31 @@ try {
       })()`),
       true,
     );
+    await studio.evaluate(`document.getElementById("accountClosureSubmit").click();
+      document.getElementById("accountClosureBegin").click();
+      document.getElementById("accountClosureCancel").click()`);
+    await pause(100);
     assert.equal(closureCalls, index + 1);
-    const account = await db.prepare("SELECT active FROM auth_accounts WHERE id=?").bind(accountId).first();
+    const account = await db
+      .prepare("SELECT active FROM auth_accounts WHERE id=?")
+      .bind(accountId)
+      .first();
     assert.equal(account.active, 0);
-    const revoked = await db.prepare("SELECT revoked FROM auth_account_sessions WHERE digest=?").bind(session).first();
+    const revoked = await db
+      .prepare("SELECT revoked FROM auth_account_sessions WHERE digest=?")
+      .bind(session)
+      .first();
     assert.equal(revoked.revoked, 1);
-    assert.ok(await db.prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?").bind(accountId).first());
+    assert.ok(
+      await db
+        .prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?")
+        .bind(accountId)
+        .first(),
+    );
   }
-  console.log("PASS: mounted closure browser pending receipt and unknown acknowledgment, actual local D1, no repeat mutation");
+  console.log(
+    "PASS: mounted closure browser pending receipt and unknown acknowledgment, actual local D1, no repeat mutation",
+  );
   closureScenario = null;
   assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");
   assert.deepEqual(unexpected, []);
