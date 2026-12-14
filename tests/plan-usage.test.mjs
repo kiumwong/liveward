@@ -378,3 +378,13 @@ test("dispatch re-checks session, plan, day and age; expired reservations stop c
   assert.equal((await take(db, { now: NOW + RESERVATION_TTL_MS })).code, "plan_limit");
   assert.equal((await take(db, { now: NOW + 2 * RESERVATION_TTL_MS + 1 })).ok, true);
 });
+
+test("only the operator runbook writes cleanup grants: the Worker never names the table", async () => {
+  const { readdirSync } = await import("node:fs");
+  const dir = new URL("../src/", import.meta.url);
+  const offenders = readdirSync(dir, { recursive: true })
+    .filter((f) => /\.(m?js)$/.test(f))
+    .filter((f) => readFileSync(new URL(f, dir), "utf8").includes("account_operations_cleanup"));
+  assert.deepEqual(offenders, []);
+  assert.match(migration("0010_account_usage.sql"), /CREATE TABLE account_operations_cleanup/);
+});

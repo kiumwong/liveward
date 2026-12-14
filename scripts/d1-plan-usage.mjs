@@ -153,6 +153,75 @@ try {
   );
   await assert.rejects(db.prepare("DELETE FROM account_operations").run(), /kept/);
 
+  // 3b. Retention: only the privileged cleanup path deletes, and only closed
+  // months (before the previous UTC month) or one account's rows.
+  const today = new Date();
+  const ymd = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  const previousMonth = ymd(today.getUTCFullYear(), today.getUTCMonth() - 1);
+  const closedDay = ymd(today.getUTCFullYear(), today.getUTCMonth() - 2);
+  await db.prepare("INSERT INTO auth_accounts VALUES ('acct-2', 'google', 'sub-2', 1)").run();
+  const raw = (account, key, day) =>
+    db
+      .prepare(
+        "INSERT INTO account_operations VALUES (?1, ?2, ?3, 'generation', ?4, ?5, 100, 'pro', 'dispatched', 1, 1)",
+      )
+      .bind(account, key, "receipt-" + key, day, "f".repeat(64));
+  await db.batch([
+    raw("acct-1", "old-closed-0000001", closedDay),
+    raw("acct-1", "old-prev-000000001", previousMonth),
+    raw("acct-2", "acct2-closed-00001", closedDay),
+    raw("acct-2", "acct2-current-0001", today.toISOString().slice(0, 10)),
+  ]);
+  const count = async (where = "1") =>
+    (await db.prepare("SELECT COUNT(*) AS n FROM account_operations WHERE " + where).first()).n;
+  const bounded =
+    "DELETE FROM account_operations WHERE day < date('now', 'start of month', '-1 month')";
+  const grant = (scope) =>
+    db.prepare("INSERT INTO account_operations_cleanup VALUES (?1, 1)").bind(scope);
+  const revoke = (scope) =>
+    db.prepare("DELETE FROM account_operations_cleanup WHERE scope = ?1").bind(scope);
+  // Without a grant, even a closed-month row is kept (negative control).
+  await assert.rejects(db.prepare(bounded).run(), /kept/);
+  assert.equal(await count(), 6);
+  // A closed-months grant never reaches the previous or current month.
+  await assert.rejects(
+    db.batch([
+      grant("closed_months"),
+      db.prepare("DELETE FROM account_operations"),
+      revoke("closed_months"),
+    ]),
+    /kept/,
+  );
+  assert.equal(await count(), 6);
+  assert.equal(
+    (await db.prepare("SELECT COUNT(*) AS n FROM account_operations_cleanup").first()).n,
+    0,
+  );
+  await db.batch([grant("closed_months"), db.prepare(bounded), revoke("closed_months")]);
+  assert.equal(await count("day = '" + closedDay + "'"), 0);
+  assert.equal(await count("day = '" + previousMonth + "'"), 1);
+  assert.equal(await count(), 4);
+  // Account deletion: same path, scoped to one account, any month.
+  await db.batch([
+    grant("account:acct-2"),
+    db.prepare("DELETE FROM account_operations WHERE account_id = 'acct-2'"),
+    revoke("account:acct-2"),
+  ]);
+  assert.equal(await count("account_id = 'acct-2'"), 0);
+  assert.equal(await count("account_id = 'acct-1'"), 3);
+  await assert.rejects(
+    db.prepare("DELETE FROM account_operations WHERE account_id = 'acct-1'").run(),
+    /kept/,
+  );
+  await assert.rejects(grant("account:").run(), /CHECK/);
+  await assert.rejects(grant("everything").run(), /CHECK/);
+  // Clean up the retention fixtures so the counts below are unchanged.
+  await db.batch([
+    grant("account:acct-1"),
+    db.prepare("DELETE FROM account_operations WHERE op_key = 'old-prev-000000001'"),
+    revoke("account:acct-1"),
+  ]);
+
   // 4. Refusal at the shared daily capacity: nothing written to either ledger.
   await db
     .prepare("UPDATE generation_quota SET count = ?1 WHERE day = ?2")
@@ -183,7 +252,7 @@ try {
     changed: false,
   });
   console.log(
-    "PASS: local D1 plan ledger — reserve, replay and conflict, write-once dispatch, expiry release, capacity refusal, immutability, restart",
+    "PASS: local D1 plan ledger — reserve, replay and conflict, write-once dispatch, expiry release, capacity refusal, immutability, retention cleanup, restart",
   );
 } finally {
   await mf.dispose();

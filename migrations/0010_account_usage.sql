@@ -10,7 +10,16 @@
 -- Usage counts are a projection (rows not released), so there is no
 -- separate counter to drift. Kind, day, fingerprint, units, plan and
 -- receipt never change; state moves only reserved -> dispatched or
--- reserved -> released, once. Rows are never deleted.
+-- reserved -> released, once.
+--
+-- Retention (founder decision, Dec 13, #128): rows are kept for the current
+-- and previous UTC month only. Deletion is refused except through the
+-- privileged cleanup path below: an operator, never the Worker, writes a
+-- short-lived grant in account_operations_cleanup and deletes in the same
+-- D1 batch (one transaction), then removes the grant. Closed-month cleanup
+-- can only reach rows dated before the first day of the previous UTC month,
+-- so no open op key or current count changes. Account deletion uses the same
+-- path with an account-scoped grant.
 CREATE TABLE account_operations (
     account_id TEXT NOT NULL REFERENCES auth_accounts(id),
     op_key TEXT NOT NULL CHECK (length(op_key) BETWEEN 16 AND 128),
@@ -47,6 +56,22 @@ CREATE TRIGGER account_operations_fixed BEFORE UPDATE ON account_operations
     SELECT RAISE(ABORT, 'account operation is immutable');
   END;
 
-CREATE TRIGGER account_operations_kept BEFORE DELETE ON account_operations BEGIN
+-- Cleanup grants. Written only by the operator runbook (docs/V0.6-plans.md),
+-- inside the same batch as the delete. D1 has no roles, so "privileged" is
+-- enforced by the Worker never referencing this table (a test checks src/).
+CREATE TABLE account_operations_cleanup (
+    scope TEXT PRIMARY KEY CHECK (
+      scope = 'closed_months' OR (scope GLOB 'account:*' AND length(scope) > 8)
+    ),
+    created_at INTEGER NOT NULL
+  ) STRICT;
+
+CREATE TRIGGER account_operations_kept BEFORE DELETE ON account_operations
+  WHEN NOT (
+    (OLD.day < date('now', 'start of month', '-1 month')
+      AND EXISTS (SELECT 1 FROM account_operations_cleanup WHERE scope = 'closed_months'))
+    OR EXISTS (SELECT 1 FROM account_operations_cleanup WHERE scope = 'account:' || OLD.account_id)
+  )
+  BEGIN
     SELECT RAISE(ABORT, 'account operations are kept');
   END;
