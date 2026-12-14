@@ -14,17 +14,23 @@ function loadProvider() {
     const script = document.createElement("script");
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
-    const timeout = setTimeout(() => reject(Error("Unavailable")), 10000);
-    script.onload = () => {
+    const fail = () => {
       clearTimeout(timeout);
-      if (window.turnstile?.render) resolve(window.turnstile);
-      else reject(Error("Unavailable"));
-    };
-    script.onerror = () => {
-      clearTimeout(timeout);
+      script.remove();
       reject(Error("Unavailable"));
     };
+    const timeout = setTimeout(fail, 10000);
+    script.onload = () => {
+      clearTimeout(timeout);
+      if (typeof window.turnstile?.render === "function") resolve(window.turnstile);
+      else fail();
+    };
+    script.onerror = fail;
     document.head.append(script);
+  }).catch((error) => {
+    // Do not cache a failed load forever; explicit cancellation can permit a new attempt.
+    provider = null;
+    throw error;
   });
   return provider;
 }
@@ -59,35 +65,19 @@ $("beginSignIn").onclick = async () => {
   busy = true;
   $("beginSignIn").hidden = true;
   $("cancelSignIn").hidden = false;
+  let stage = "challenge";
   try {
     challenge = await client.challenge();
     if (challenge.status !== "challenge") throw Error("Unavailable");
     const issued = challenge;
+    stage = "provider";
     const api = await loadProvider();
-    status("Complete the security check to continue.");
+    stage = "render";
     widget = api.render($("botChallenge"), {
       sitekey: challenge.siteKey,
       action: challenge.action,
       cData: challenge.intent,
-      callback: async (token) => {
-        if (busy || challenge !== issued) return;
-        busy = true;
-        const current = challenge;
-        challenge = null;
-        $("cancelSignIn").disabled = true;
-        try {
-          const result = await client.start(current, token);
-          if (result.status !== "allocated") throw Error("Unavailable");
-          $("googleContinue").href = result.authorizationUrl;
-          $("googleContinue").hidden = false;
-          status("Security check complete. Continue with Google.");
-        } catch {
-          status("Sign-in could not be started. Cancel before trying again.");
-        } finally {
-          busy = false;
-          $("cancelSignIn").disabled = false;
-        }
-      },
+      callback: (token) => queueMicrotask(() => void complete(token)),
       "error-callback": () => {
         if (challenge === issued) {
           challenge = null;
@@ -101,8 +91,34 @@ $("beginSignIn").onclick = async () => {
         }
       },
     });
+    if (challenge === issued) status("Complete the security check to continue.");
+    async function complete(token) {
+      if (busy || challenge !== issued) return;
+      busy = true;
+      const current = challenge;
+      challenge = null;
+      $("cancelSignIn").disabled = true;
+      try {
+        const result = await client.start(current, token);
+        if (result.status !== "allocated") throw Error("Unavailable");
+        $("googleContinue").href = result.authorizationUrl;
+        $("googleContinue").hidden = false;
+        status("Security check complete. Continue with Google.");
+      } catch {
+        status("Sign-in could not be started. Cancel before trying again.");
+      } finally {
+        busy = false;
+        $("cancelSignIn").disabled = false;
+      }
+    }
   } catch {
-    status("Sign-in unavailable. Cancel before trying again.");
+    const message =
+      stage === "challenge"
+        ? "Sign-in challenge unavailable."
+        : stage === "provider"
+          ? "Security check service could not load."
+          : "Security check could not be displayed.";
+    status(message + " Cancel before trying again.");
   } finally {
     busy = false;
   }

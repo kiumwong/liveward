@@ -34,6 +34,7 @@ import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-goog
 import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
+import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -588,7 +589,13 @@ function streamOperation(req, env) {
   });
 }
 export default {
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
+    if (Object.values(closureSchedules).includes(event?.cron)) {
+      const result = await dispatchClosureSchedule(event, env);
+      if (result.status === "disabled" || result.status === "completed") return;
+      throw Error("Account lifecycle maintenance: " + result.status);
+    }
+    if (event?.cron !== "17 * * * *") throw Error("Unknown maintenance schedule");
     const result = await runPublicAuthCleanup(env);
     if (result === "disabled" || result === "completed") return;
     throw Error("Public authentication cleanup: " + result);
