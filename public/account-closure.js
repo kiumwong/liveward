@@ -25,7 +25,7 @@ export function mountAccountClosure({
     begin.hidden = stage !== "idle";
     begin.disabled = busy;
     confirm.hidden = stage !== "verified";
-    cancel.hidden = stage === "idle" || stage === "closed";
+    cancel.hidden = stage === "idle" || stage === "closed" || stage === "uncertain";
     cancel.disabled = busy;
     phrase.disabled = busy || stage !== "verified";
     submit.disabled = busy || stage !== "verified" || phrase.value !== "DELETE";
@@ -38,7 +38,7 @@ export function mountAccountClosure({
     render(message);
   }
   async function sync() {
-    if (busy) return;
+    if (busy || stage === "closed" || stage === "uncertain") return;
     const request = ++generation;
     try {
       const result = await client.status();
@@ -71,6 +71,7 @@ export function mountAccountClosure({
   }
   begin.addEventListener("click", async () => {
     if (busy || stage !== "idle" || section.hidden) return;
+    generation++;
     busy = true;
     render("Starting identity verification…");
     try {
@@ -88,7 +89,8 @@ export function mountAccountClosure({
   });
   phrase.addEventListener("input", () => render(status.textContent));
   cancel.addEventListener("click", async () => {
-    if (busy) return;
+    if (busy || stage === "closed" || stage === "uncertain") return;
+    generation++;
     busy = true;
     phrase.value = "";
     render("Cancelling…");
@@ -102,20 +104,31 @@ export function mountAccountClosure({
   });
   submit.addEventListener("click", async () => {
     if (busy || stage !== "verified" || phrase.value !== "DELETE" || section.hidden) return;
+    generation++;
     busy = true;
     render("Submitting account deletion request…");
     try {
       const result = await client.confirm();
-      if (result?.status !== "closed") throw Error("Unconfirmed");
-      stage = "closed";
       phrase.value = "";
-      render("Account closure confirmed. Data erasure is a separate process.");
-      section.hidden = true;
+      if (result?.status === "closed" || result?.status === "closed_pending_confirmation") {
+        stage = "closed";
+        render(
+          result.status === "closed"
+            ? "Your account is closed. Permanent data erasure is pending."
+            : "Your account is closed. Deletion confirmation is pending; do not submit again.",
+        );
+      } else if (result?.status === "not_closed") {
+        reset("This request did not close your account. Check account status before retrying.");
+      } else {
+        throw Error("Unconfirmed");
+      }
     } catch {
-      reset("Deletion could not be confirmed. Check account status before retrying.");
-      section.hidden = true;
+      stage = "uncertain";
+      phrase.value = "";
+      render("We could not confirm the outcome. Do not submit again until account status is checked.");
     } finally {
       busy = false;
+      render(status.textContent);
     }
   });
   return Object.freeze({ sync });

@@ -69,6 +69,55 @@ test("closure UI requires authoritative verification and typed confirmation", as
   assert.equal(submit.disabled, false);
   await submit.handlers.click();
   assert.equal(f.confirmations(), 1);
-  assert.equal(section.hidden, true);
+  assert.equal(section.hidden, false);
   assert.equal(phrase.value, "");
+  assert.equal(submit.disabled, true);
+  assert.equal(begin.hidden, true);
+  assert.match(f.fields.status.textContent, /account is closed/);
+});
+
+test("pending receipt remains visible and cannot resubmit or disappear on sync", async () => {
+  const f = fixture();
+  f.client.confirm = async () => ({ status: "closed_pending_confirmation" });
+  const ui = mountAccountClosure({ ...f.fields, client: f.client, enabled: true });
+  f.verified();
+  await ui.sync();
+  f.fields.phrase.value = "DELETE";
+  await f.fields.submit.handlers.click();
+  await ui.sync();
+  assert.equal(f.fields.section.hidden, false);
+  assert.equal(f.fields.submit.disabled, true);
+  assert.equal(f.fields.cancel.hidden, true);
+  assert.match(f.fields.status.textContent, /confirmation is pending/);
+});
+
+test("unknown closure outcome does not claim closure or enable retry", async () => {
+  const f = fixture();
+  f.client.confirm = async () => ({ status: "unconfirmed" });
+  const ui = mountAccountClosure({ ...f.fields, client: f.client, enabled: true });
+  f.verified();
+  await ui.sync();
+  f.fields.phrase.value = "DELETE";
+  await f.fields.submit.handlers.click();
+  await ui.sync();
+  assert.equal(f.fields.begin.hidden, true);
+  assert.equal(f.fields.submit.disabled, true);
+  assert.match(f.fields.status.textContent, /could not confirm the outcome/);
+});
+
+test("a stale verification response cannot reopen closure controls after submission", async () => {
+  const f = fixture();
+  const ui = mountAccountClosure({ ...f.fields, client: f.client, enabled: true });
+  f.verified();
+  await ui.sync();
+  let release;
+  f.client.status = () => new Promise((resolve) => (release = resolve));
+  const pending = ui.sync();
+  f.fields.phrase.value = "DELETE";
+  await f.fields.submit.handlers.click();
+  release({ available: true, status: "verified" });
+  await pending;
+  assert.equal(f.fields.submit.disabled, true);
+  assert.equal(f.fields.begin.hidden, true);
+  assert.match(f.fields.status.textContent, /account is closed/);
 });
