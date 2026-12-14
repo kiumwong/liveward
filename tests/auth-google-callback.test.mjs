@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createGoogleCallback, createGoogleKeyCache } from "../src/auth/google-callback.mjs";
+import {
+  CALLBACK_STAGES,
+  createGoogleCallback,
+  createGoogleKeyCache,
+} from "../src/auth/google-callback.mjs";
 import { createIntentFixture } from "./fixtures/oauth-intent-fixture.mjs";
 const start = 1800000000;
 const sessionDigest = "A".repeat(43);
@@ -58,6 +62,7 @@ async function fixture(fn, options = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init });
+    if (options.throwOn === url) throw TypeError("synthetic fetch failure");
     if (url === "https://oauth2.googleapis.com/token") {
       if (options.tokenResponse) return options.tokenResponse();
       if (options.advance) now += options.advance;
@@ -68,8 +73,10 @@ async function fixture(fn, options = {}) {
       });
     }
     assert.equal(url, "https://www.googleapis.com/oauth2/v3/certs");
+    if (options.keysResponse) return options.keysResponse();
     return json({ keys: [key] }, { "Cache-Control": "public, max-age=300", Age: "10" });
   };
+  const stages = [];
   const callback = createGoogleCallback({
     clientId,
     clientSecret,
@@ -77,10 +84,11 @@ async function fixture(fn, options = {}) {
     fetchImpl,
     clock: () => now,
     consumeIntent: (x) => store.consume(x),
+    report: (stage) => stages.push(stage),
   });
   const req = { state: intent.state, code: "fixture-code", sessionDigest, handoffId };
   try {
-    await fn({ callback, req, calls, intent });
+    await fn({ callback, req, calls, intent, stages });
   } finally {
     store.close();
   }
@@ -96,13 +104,13 @@ test("callback exchanges only at fixed endpoints with server-held PKCE and retur
     });
     assert.equal(calls.length, 2);
     const post = calls[0].init;
-    assert.equal(post.redirect, "error");
+    assert.equal(post.redirect, "manual");
     assert.equal(post.method, "POST");
     assert.equal(post.body.get("redirect_uri"), studioOrigin + "/api/auth/google/callback");
     assert.equal(post.body.get("client_secret"), clientSecret);
     assert.match(post.body.get("code_verifier"), /^[A-Za-z0-9_-]{43}$/);
     assert.equal(post.body.get("code"), req.code);
-    assert.equal(calls[1].init.redirect, "error");
+    assert.equal(calls[1].init.redirect, "manual");
   }));
 test("wrong initiating session or handoff cannot exchange; correct one still works", async () =>
   fixture(async ({ callback, req, calls }) => {
@@ -201,4 +209,89 @@ test("ambiguous or no-store cache policy and untrusted origin are rejected", asy
       consumeIntent: () => {},
     }),
   );
+});
+
+// LW61-ACCEPTANCE-31: each synthetic fault reports one fixed stage word and
+// nothing else, and the caller still sees only restart_required.
+test("failures report a fixed stage word only; success reports nothing", async () => {
+  const TOKEN = "https://oauth2.googleapis.com/token";
+  const KEYS = "https://www.googleapis.com/oauth2/v3/certs";
+  const cases = [
+    ["exchange", { throwOn: TOKEN }],
+    ["exchange", { tokenResponse: () => new Response("echo", { status: 400 }) }],
+    [
+      "exchange",
+      {
+        tokenResponse: () =>
+          new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
+      },
+    ],
+    ["token_response", { tokenResponse: () => json({ access_token: "only" }) }],
+    ["keys", { throwOn: KEYS }],
+    ["keys", { keysResponse: () => json({ keys: [key] }, { "Cache-Control": "no-store" }) }],
+    ["clock", { advance: 601 }],
+    ["verify", { wrongNonce: true }],
+  ];
+  for (const [expected, options] of cases)
+    await fixture(async ({ callback, req, stages }) => {
+      assert.deepEqual(await callback(req), { status: "restart_required" });
+      assert.deepEqual(stages, [expected], JSON.stringify(Object.keys(options)));
+      assert.ok(CALLBACK_STAGES.includes(stages[0]));
+    }, options);
+  await fixture(async ({ callback, req, stages }) => {
+    assert.deepEqual(await callback({ ...req, sessionDigest: "B".repeat(43) }), {
+      status: "restart_required",
+    });
+    assert.deepEqual(stages, ["intent"]);
+    stages.length = 0;
+    assert.deepEqual(await callback({ ...req, state: "bad" }), { status: "restart_required" });
+    assert.deepEqual(stages, ["input"]);
+    stages.length = 0;
+    assert.equal((await callback(req)).status, "identity_verified");
+    assert.deepEqual(stages, []);
+  });
+});
+
+test("a clock change during token verification reports clock_changed and returns no identity", async () => {
+  const store = createIntentFixture();
+  const intent = await store.create({ sessionDigest, handoffId, now: start });
+  const token = await signed(intent.nonce);
+  let verifying = false;
+  const stages = [];
+  const callback = createGoogleCallback({
+    clientId,
+    clientSecret,
+    studioOrigin,
+    // The clock moves on only once the keys are in hand, i.e. across the
+    // verification step; every earlier read sees the start second.
+    clock: () => (verifying ? start + 1 : start),
+    fetchImpl: async (url) => {
+      if (url === "https://oauth2.googleapis.com/token") return json({ id_token: token });
+      return json({ keys: [key] }, { "Cache-Control": "public, max-age=300" });
+    },
+    consumeIntent: async (x) => {
+      const out = await store.consume(x);
+      return out;
+    },
+    report: (stage) => stages.push(stage),
+  });
+  const realVerify = crypto.subtle.verify.bind(crypto.subtle);
+  crypto.subtle.verify = async (...args) => {
+    const ok = await realVerify(...args);
+    verifying = true;
+    return ok;
+  };
+  try {
+    const result = await callback({
+      state: intent.state,
+      code: "fixture-code",
+      sessionDigest,
+      handoffId,
+    });
+    assert.deepEqual(result, { status: "restart_required" });
+    assert.deepEqual(stages, ["clock_changed"]);
+  } finally {
+    crypto.subtle.verify = realVerify;
+    store.close();
+  }
 });
