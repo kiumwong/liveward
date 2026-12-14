@@ -164,6 +164,7 @@ export function mountPublicAccount({
   refresh,
   logout,
   details,
+  closure,
   win = window,
 }) {
   let busy = false;
@@ -210,6 +211,8 @@ export function mountPublicAccount({
           : result.status === "anonymous"
             ? "Sign in or create an account in a separate tab. Your current draft stays here."
             : "Account status unavailable. Refresh to check again.";
+      if (result.status === "authenticated") await closure?.sync();
+      else closure?.suspend();
     } finally {
       busy = false;
     }
@@ -221,6 +224,7 @@ export function mountPublicAccount({
     logout.disabled = true;
     signIn.hidden = true;
     showProfile(null);
+    closure?.suspend();
     try {
       const result = await client.logout();
       if (closureTerminal) return;

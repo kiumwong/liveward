@@ -163,3 +163,26 @@ test("known refusal locks mutations until a fresh authoritative status check", a
   assert.equal(f.fields.phrase.value, "");
   assert.equal(f.fields.submit.disabled, true);
 });
+
+test("Studio opens a separate verification tab without allocating an intent", async () => {
+  const f = fixture();
+  let opened = 0;
+  f.client.begin = async () => assert.fail("Studio must not allocate an OAuth intent");
+  const ui = mountAccountClosure({
+    ...f.fields,
+    client: f.client,
+    enabled: true,
+    openVerification: () => opened++,
+  });
+  await ui.sync();
+  await f.fields.begin.handlers.click();
+  assert.equal(opened, 1);
+  assert.equal(f.fields.confirm.hidden, true);
+  assert.equal(f.fields.refresh.hidden, false);
+  f.verified();
+  await ui.sync();
+  assert.equal(f.fields.confirm.hidden, false);
+  ui.suspend();
+  assert.equal(f.fields.section.hidden, true);
+  assert.equal(f.fields.submit.disabled, true);
+});

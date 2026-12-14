@@ -123,6 +123,8 @@ try {
     "sign-in.js",
     "account-closure.js",
     "account-closure-client.js",
+    "reconfirm.html",
+    "reconfirm.js",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -317,7 +319,9 @@ try {
           })
         : null;
       const authResponse = (await closure?.(request)) ?? (await auth(request));
-      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      const allowed =
+        assets.has(path) ||
+        ["/api/health", "/api/model-default", "/api/auth/account/closure/status"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
@@ -625,21 +629,7 @@ try {
       await studio.evaluate("document.getElementById('publicAccountDetails').textContent"),
       "Closure Fixture",
     );
-    await studio.evaluate(`(async () => {
-      const { mountAccountClosure } = await import("/account-closure.js");
-      const { createAccountClosureClient } = await import("/account-closure-client.js");
-      const $ = (id) => document.getElementById(id);
-      // Explicit fixture mount only; production remains default-off.
-      $("profileButton").click();
-      window.fixtureClosure = mountAccountClosure({
-        enabled:true, client:createAccountClosureClient({origin:location.origin}),
-        section:$("accountClosure"), status:$("accountClosureStatus"),
-        begin:$("accountClosureBegin"), confirm:$("accountClosureConfirm"),
-        phrase:$("accountClosurePhrase"), submit:$("accountClosureSubmit"),
-        cancel:$("accountClosureCancel"), refresh:$("accountClosureRefresh")
-      });
-      await window.fixtureClosure.sync();
-    })()`);
+    await studio.evaluate("document.getElementById('profileButton').click()");
     await until(
       () => studio.evaluate("!document.getElementById('accountClosureConfirm').hidden"),
       "verified closure controls",
@@ -690,7 +680,7 @@ try {
         true,
       );
     }
-    if (scenario !== "refused") await studio.evaluate("window.fixtureClosure.sync()");
+    if (scenario !== "refused") await studio.evaluate("window.dispatchEvent(new Event('focus'))");
     assert.equal(
       await studio.evaluate(`(() => {
         const $ = (id) => document.getElementById(id);

@@ -1,4 +1,4 @@
-// Draft UI controller. Not mounted by Studio; no default network client.
+// Account closure controller; only authoritative server status reveals actions.
 // An approved, independently reviewed client must supply authoritative status.
 export function mountAccountClosure({
   enabled = false,
@@ -11,6 +11,7 @@ export function mountAccountClosure({
   submit,
   cancel,
   refresh,
+  openVerification,
 }) {
   section.hidden = true;
   confirm.hidden = true;
@@ -28,7 +29,7 @@ export function mountAccountClosure({
     begin.disabled = busy;
     confirm.hidden = stage !== "verified";
     cancel.hidden = stage !== "waiting" && stage !== "verified";
-    refresh.hidden = stage !== "recheck";
+    refresh.hidden = stage !== "recheck" && stage !== "waiting";
     refresh.disabled = busy;
     cancel.disabled = busy;
     phrase.disabled = busy || stage !== "verified";
@@ -80,11 +81,12 @@ export function mountAccountClosure({
     busy = true;
     render("Starting identity verification…");
     try {
-      await client.begin();
-      // The client handles trusted Google navigation. A successful start
+      if (openVerification) openVerification();
+      else await client.begin();
+      // Opening the separate tab does not establish proof. A successful start
       // alone never unlocks confirmation; only the server status can do so.
       stage = "waiting";
-      render("Complete Google verification, then return to this account.");
+      render("Complete Google verification in the separate tab, then check closure status here.");
     } catch {
       reset("Unable to start verification. No closure was requested.");
     } finally {
@@ -145,5 +147,12 @@ export function mountAccountClosure({
       status.focus();
     }
   });
-  return Object.freeze({ sync });
+  function suspend() {
+    if (stage === "closed" || stage === "uncertain") return;
+    generation++;
+    phrase.value = "";
+    section.hidden = true;
+    if (!busy) reset("Account closure is unavailable.");
+  }
+  return Object.freeze({ sync, suspend });
 }
