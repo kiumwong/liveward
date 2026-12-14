@@ -3,6 +3,7 @@
 CREATE TABLE public_oauth_challenges (
     intent TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
     issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0,1)),
     CHECK (expires_at > issued_at AND expires_at-issued_at <= 300000)
   ) STRICT;
 

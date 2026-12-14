@@ -160,6 +160,12 @@ const studioServer = http.createServer((req, res) => {
     res.end(JSON.stringify({ label: "Gemma 4 26B" }));
     return;
   }
+  if (req.method === "GET" && req.url === "/api/auth/google/public/status") {
+    res.statusCode = 404;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ error: "not_found" }));
+    return;
+  }
   if (req.url === "/api/health") {
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ configured: true, version: "test" }));

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { createPublicGoogleStartIntegration } from "../src/auth/public-google-start-integration.mjs";
 const origin = "https://studio.example.invalid";
-const now = 1800000000000;
+const now = Math.floor(Date.now() / 1000) * 1000;
 const tok = (n) => Buffer.alloc(32, n).toString("base64url");
 const digestState = async (state) => createHash("sha256").update(state).digest("base64url");
 const browserDigest = tok(1);
@@ -28,7 +28,9 @@ function fixture(options = {}) {
   const sql = new DatabaseSync(":memory:");
   for (const statement of publicOAuthSchema) sql.exec(statement);
   sql
-    .prepare("INSERT INTO public_oauth_challenges VALUES (?,?,?,?)")
+    .prepare(
+      "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+    )
     .run(challenge, browserDigest, now - 1, now + 100000);
   const db = {
     prepare(statement) {

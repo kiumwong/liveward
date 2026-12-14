@@ -5,6 +5,7 @@ export const publicOAuthSchema = [
   `CREATE TABLE public_oauth_challenges (
     intent TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
     issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0,1)),
     CHECK (expires_at > issued_at AND expires_at-issued_at <= 300000)
   ) STRICT`,
   `CREATE TABLE public_oauth_flows (
@@ -68,21 +69,23 @@ export function createPublicOAuthAllocator({ db, clock, policy, createFlow }) {
         return false;
       // One SQLite statement: replay uniqueness + current challenge + rate
       // fences + actual flow allocation. No SELECT/INSERT race or second permit.
+      const dbNow = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
       const result = await db
         .prepare(
           `INSERT INTO public_oauth_flows
         (state_digest,challenge_intent,token_digest,browser_digest,verifier,nonce,created_at,expires_at,phase)
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0
-        WHERE EXISTS (SELECT 1 FROM public_oauth_challenges c
-          WHERE c.intent=?2 AND c.browser_digest=?4 AND c.issued_at<=?7
-            AND c.expires_at>?7 AND c.expires_at>=?9)
+        WHERE ?7<=${dbNow} AND ?8>${dbNow} AND ?9>${dbNow}
+        AND EXISTS (SELECT 1 FROM public_oauth_challenges c
+          WHERE c.intent=?2 AND c.browser_digest=?4 AND c.cancelled=0 AND c.issued_at<=?7
+            AND c.expires_at>?7 AND c.expires_at>${dbNow} AND c.expires_at>=?9)
         AND NOT EXISTS (SELECT 1 FROM public_oauth_flows f
           WHERE f.challenge_intent=?2 OR f.token_digest=?3)
         AND NOT EXISTS (SELECT 1 FROM public_oauth_flows f
-          WHERE f.browser_digest=?4 AND f.phase IN (0,1) AND f.expires_at>?7)
-        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE created_at>?10 AND browser_digest=?4) < ?11
-        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE created_at>?10) < ?12
-        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE phase IN (0,1) AND expires_at>?7) < ?13
+          WHERE f.browser_digest=?4 AND f.phase IN (0,1,2) AND f.expires_at>${dbNow})
+        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE created_at>${dbNow}-?10 AND browser_digest=?4) < ?11
+        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE created_at>${dbNow}-?10) < ?12
+        AND (SELECT COUNT(*) FROM public_oauth_flows WHERE phase IN (0,1) AND expires_at>${dbNow}) < ?13
         RETURNING state_digest`,
         )
         .bind(
@@ -95,7 +98,7 @@ export function createPublicOAuthAllocator({ db, clock, policy, createFlow }) {
           now,
           flow.expiresAt,
           proof.expiresAt,
-          now - windowMs,
+          windowMs,
           perBrowser,
           globalStarts,
           activeGlobal,

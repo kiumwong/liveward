@@ -199,3 +199,36 @@ run("duplicate malformed cookie cannot authorize or revoke", async (f) => {
   assert.equal((await f.call(logout, session(51) + "; " + session(51), "POST")).status, 503);
   assert.equal((await (await f.call(get, session(51))).json()).status, "authenticated");
 });
+run("cancel marks only target browser unused challenges without deletion", async (f) => {
+  const ins = f.sql.prepare(
+    "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+  );
+  ins.run("unused-target", tok(21), f.now - 1000, f.now + 120000);
+  ins.run("unused-other", tok(22), f.now - 1000, f.now + 120000);
+  assert.equal((await f.call(cancel, flow(21), "POST")).status, 200);
+  const rows = f.sql
+    .prepare("SELECT intent,cancelled FROM public_oauth_challenges ORDER BY intent")
+    .all();
+  assert.deepEqual(
+    rows.map((r) => [r.intent, r.cancelled]),
+    [
+      ["unused-other", 0],
+      ["unused-target", 1],
+    ],
+  );
+});
+run("session-only logout marks linked browser unused challenges", async (f) => {
+  await login(f);
+  f.sql
+    .prepare(
+      "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+    )
+    .run("unused-linked", tok(21), f.now - 1000, f.now + 120000);
+  assert.equal((await f.call(logout, session(51), "POST")).status, 200);
+  assert.equal(
+    f.sql
+      .prepare("SELECT cancelled FROM public_oauth_challenges WHERE intent='unused-linked'")
+      .get().cancelled,
+    1,
+  );
+});

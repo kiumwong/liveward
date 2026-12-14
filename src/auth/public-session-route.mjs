@@ -95,6 +95,11 @@ export function createPublicSessionRoute({
       const result = await db.batch([
         db
           .prepare(
+            `UPDATE public_oauth_challenges SET cancelled=1 WHERE cancelled=0 AND (browser_digest=?2 OR browser_digest IN (SELECT f.browser_digest FROM public_oauth_flows f JOIN public_oauth_session_links l ON l.state_digest=f.state_digest WHERE l.digest=?1))`,
+          )
+          .bind(session, browser),
+        db
+          .prepare(
             `UPDATE auth_account_sessions SET revoked=1 WHERE digest=?1 OR digest IN (SELECT l.digest FROM public_oauth_session_links l JOIN public_oauth_flows f ON f.state_digest=l.state_digest WHERE f.browser_digest=?2)`,
           )
           .bind(session, browser),
@@ -106,7 +111,7 @@ export function createPublicSessionRoute({
       ]);
       if (
         !Array.isArray(result) ||
-        result.length !== 2 ||
+        result.length !== 3 ||
         !result.every((entry) => entry?.success === true)
       )
         throw Error("Unknown write outcome");

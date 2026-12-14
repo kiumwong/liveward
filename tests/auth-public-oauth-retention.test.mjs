@@ -46,7 +46,9 @@ function fixture() {
   const seed = (n, age, phase = 0, session = null) => {
     const t = now - age;
     sql
-      .prepare("INSERT INTO public_oauth_challenges VALUES (?,?,?,?)")
+      .prepare(
+        "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+      )
       .run("c" + n, "b" + n, t, t + 300000);
     sql
       .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,?)")

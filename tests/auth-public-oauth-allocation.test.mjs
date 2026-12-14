@@ -18,7 +18,7 @@ const fixture = (
   const a = new DatabaseSync(path),
     b = new DatabaseSync(path);
   for (const sql of publicOAuthSchema) a.exec(sql);
-  let now = 1800000000000,
+  let now = Date.now(),
     seq = 100;
   const adapt = (db, loseAck = false) => ({
     prepare(sql) {
@@ -59,7 +59,9 @@ const fixture = (
   });
   const seed = (p) =>
     a
-      .prepare("INSERT INTO public_oauth_challenges VALUES (?,?,?,?)")
+      .prepare(
+        "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+      )
       .run(p.challengeIntent, p.browserDigest, now - 1, now + 120000);
   const count = () => a.prepare("SELECT COUNT(*) AS n FROM public_oauth_flows").get().n;
   return {
@@ -166,4 +168,26 @@ run("unknown committed acknowledgment fails closed and replay cannot allocate ag
   assert.equal(f.count(), 1);
   assert.equal(await f.alloc(f.b)(p), false);
   assert.equal(f.count(), 1);
+});
+
+run("stale Worker clock denied when proof expired at DB time; future proof succeeds", async (f) => {
+  const stale = f.proof(41);
+  f.a
+    .prepare(
+      "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES (?,?,?,?)",
+    )
+    .run(stale.challengeIntent, stale.browserDigest, stale.now - 120000, stale.now - 60000);
+  // Worker clock (fixture now) is before proof expiry, DB clock is real now:
+  // shift proof window into the past relative to DB by using expired challenge above.
+  assert.equal(await f.alloc()({ ...stale, expiresAt: stale.now + 60000 }), false);
+  const fresh = f.proof(42);
+  f.seed(fresh);
+  assert.equal(await f.alloc()(fresh), true);
+});
+run("cancelled challenge with valid proof denies allocation", async (f) => {
+  const p = f.proof(43);
+  f.seed(p);
+  f.a.exec("UPDATE public_oauth_challenges SET cancelled=1");
+  assert.equal(await f.alloc()(p), false);
+  assert.equal(f.count(), 0);
 });

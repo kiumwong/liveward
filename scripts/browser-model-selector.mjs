@@ -96,6 +96,11 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ removed: true }));
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/auth/google/public/status") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+      return;
+    }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
     if (assets.has(path)) {
       const type = path.endsWith(".js")

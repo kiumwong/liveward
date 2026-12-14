@@ -59,7 +59,7 @@ export function createPublicGoogleChallenge({
       return null;
     const row = await db
       .prepare(
-        `SELECT c.expires_at FROM public_oauth_challenges c WHERE c.intent=?1 AND c.browser_digest=?2 AND c.issued_at<=?3 AND c.expires_at>?3 AND c.expires_at>${dbNow} AND NOT EXISTS (SELECT 1 FROM public_oauth_flows f WHERE f.challenge_intent=c.intent OR (f.browser_digest=c.browser_digest AND f.phase IN (0,1,2) AND f.expires_at>${dbNow}))`,
+        `SELECT c.expires_at FROM public_oauth_challenges c WHERE c.intent=?1 AND c.browser_digest=?2 AND c.cancelled=0 AND c.issued_at<=?3 AND c.expires_at>?3 AND c.expires_at>${dbNow} AND NOT EXISTS (SELECT 1 FROM public_oauth_flows f WHERE f.challenge_intent=c.intent OR (f.browser_digest=c.browser_digest AND f.phase IN (0,1,2) AND f.expires_at>${dbNow}))`,
       )
       .bind(intent, browserDigest, now)
       .first();
