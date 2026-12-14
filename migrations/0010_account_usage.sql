@@ -12,7 +12,8 @@
 -- receipt never change; state moves only reserved -> dispatched or
 -- reserved -> released, once.
 --
--- Retention (founder decision, Dec 13, #128): rows are kept for the current
+-- Retention (PROVISIONAL, Dec 13, #128; to be revisited with the founder
+-- before this is applied, wired or charged): rows are kept for the current
 -- and previous UTC month only. Deletion is refused except through the
 -- privileged cleanup path below: an operator, never the Worker, writes a
 -- short-lived grant in account_operations_cleanup and deletes in the same
