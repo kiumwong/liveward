@@ -125,7 +125,9 @@ export function mountAccountClosure({
     } catch {
       stage = "uncertain";
       phrase.value = "";
-      render("We could not confirm the outcome. Do not submit again until account status is checked.");
+      render(
+        "We could not confirm the outcome. Do not submit again until account status is checked.",
+      );
     } finally {
       busy = false;
       render(status.textContent);
