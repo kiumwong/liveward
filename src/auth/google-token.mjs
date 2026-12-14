@@ -1,4 +1,4 @@
-import { identityFromVerifiedClaims } from "./google-identity.mjs";
+import { googleProfile, identityFromVerifiedClaims } from "./google-identity.mjs";
 
 // Offline verifier. The caller must supply fresh keys from a separately
 // trusted Google JWKS fetch/cache, never a URL or key from the JWT itself.
@@ -31,7 +31,17 @@ function objectPart(value, maxBytes) {
 
 export async function verifyGoogleToken(
   token,
-  { jwks, fetchedAt, validUntil, clientId, nonce, now, intentExpiresAt },
+  {
+    jwks,
+    fetchedAt,
+    validUntil,
+    clientId,
+    nonce,
+    now,
+    intentExpiresAt,
+    includeProfile = false,
+    reconfirmation = null,
+  },
 ) {
   try {
     // Freshness uses server-owned Unix seconds, with a bounded cache age.
@@ -97,12 +107,35 @@ export async function verifyGoogleToken(
       ))
     )
       return null;
-    return identityFromVerifiedClaims(objectPart(payloadPart, 8192), {
+    const claims = objectPart(payloadPart, 8192);
+    const identity = identityFromVerifiedClaims(claims, {
       clientId,
       nonce,
       now,
       intentExpiresAt,
     });
+    if (!identity) return null;
+    // A freshly issued token is not proof of fresh Google authentication.
+    // Only a trusted server-side deletion intent may supply these constraints.
+    if (reconfirmation !== null) {
+      const { subject, startedAt } = reconfirmation;
+      if (
+        subject !== identity.subject ||
+        !Number.isSafeInteger(startedAt) ||
+        startedAt < 0 ||
+        startedAt > now ||
+        now - startedAt > 300 ||
+        !Number.isSafeInteger(claims.auth_time) ||
+        claims.auth_time < startedAt ||
+        claims.auth_time > now ||
+        claims.auth_time > claims.iat
+      )
+        return null;
+      // Do not propagate profile data or authorization claims in this mode.
+      return identity;
+    }
+    if (!includeProfile) return identity;
+    return { ...identity, profile: googleProfile(claims) };
   } catch {
     return null;
   }

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sign in — Liveward</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/sign-in.js"></script>
+  </head>
+  <body>
+    <main>
+      <section class="card" aria-labelledby="accountHeading">
+        <h1 id="accountHeading">Your Liveward account</h1>
+        <p>
+          Sign in or create an account with Google. Keep your original Studio tab open to preserve
+          your work.
+        </p>
+        <p id="accountStatus" role="status" aria-live="polite">Checking account availability…</p>
+        <button id="beginSignIn" type="button" hidden>Verify and continue with Google</button>
+        <div id="botChallenge"></div>
+        <a id="googleContinue" hidden>Continue with Google</a
+        ><button id="cancelSignIn" type="button" hidden>Cancel sign-in</button>
+        <p class="hint">
+          Signing in does not yet enable website saving, generation or publishing. After signing in,
+          return to your original Studio tab.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

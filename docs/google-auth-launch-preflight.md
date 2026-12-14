@@ -1,0 +1,21 @@
+# Public Google sign-in: launch preflight (draft)
+
+Owner: ChatGPT. This is a read-only operator contract, not a public endpoint or automatic release authority. The preflight module checks configuration categories and requires external evidence. It does not retrieve secret values into reports, provision databases, change runtime flags, or activate public sign-in.
+
+## Release configuration proposal
+
+Keep Google mode in test and public auth disabled until explicit activation approval. Preserve existing Google and AI credentials and runtime configuration. Proposed initial admission window is one hour, with at most 20 starts and 30 challenges globally, 4 per browser, and 10 active starts. These are conservative proposed launch limits, not a founder-approved production rate policy. Hourly retention batches can process up to 50 per category; monitor backlog and actual account-wide quota. Use 24-hour OAuth attempt retention and 168-hour expired public-session retention, as approved.
+
+Run three distinct cron triggers at minute 17, 37 and 57 UTC. The first is retention, then erasure, then reconciliation. Do not enable any trigger until verified bindings, approved configuration, drain and restore evidence, and independent acceptance are available.
+
+## Required evidence before activation
+
+- Verify separate physical D1 database IDs, schema, cursor and marker rows, free resource and query headroom, and reviewed migrations. Do not rely on binding object identity alone. Provision only after authorization.
+- Verify real Google and Turnstile configuration, OAuth callback allowlists, fresh signed authentication evidence for closure, and hosted end-to-end smoke using an authorized test identity. Never paste credentials into GitHub.
+- Verify the operator restore procedure, provider-compatible D1 queries and data dependency inventory in a non-production drill. Never restore the live source for a test.
+- Verify an accessible privacy notice with actual support/deletion request channel and implemented retention, plus independent security and UX acceptance for the exact candidate.
+- Review the live deployment, rollback controls and approved release scope. A ready preflight result is evidence, not authorization. No provider sign-in, account closure route, or schedule activation is performed by the module.
+
+## Current read-only account evidence
+
+The December 13 ET preflight found one D1 database, one Worker, no active cron triggers, Google mode test and no independent ledger or Turnstile bindings. Resource counts leave headroom, but hosted provider/restore checks and ledger provisioning are still outstanding. No spending or production changes were initiated.
