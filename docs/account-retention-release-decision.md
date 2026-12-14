@@ -8,16 +8,14 @@ Public Google sign-in and profile display may be activated only after an approve
 
 ## Proposed retention schedule
 
-| Record | Proposed retention | Rationale |
-| --- | --- | --- |
-| Google account identity and approved profile fields | Active account lifetime | Authentication and account display |
-| Provider tokens | Never persist | Minimize credentials |
-| Reconfirmation proof | Five-minute validity; bounded cleanup at next eligible run | One-use sensitive action |
-| OAuth attempts | 48 hours after creation, subject to expiry and session provenance | Abuse and replay fence |
-| Expired public sessions | Seven days after expiry | Security and operational cleanup |
-| Minimal security audit | Up to 30 days if necessary; no raw tokens or provider payload | Investigate abuse |
-| Account deletion request | Resolve within 30 days, subject to justified exceptions and applicable law | Target, not a legal guarantee |
-| Billing and legal records | Documented applicable retention, separately restricted | Compliance and accounting |
+- **Google account identity and approved profile fields:** Active account lifetime. Authentication and account display.
+- **Provider tokens:** Never persist. Minimize credentials.
+- **Reconfirmation proof:** Five-minute validity; bounded cleanup at next eligible run. One-use sensitive action.
+- **OAuth attempts:** 48 hours after creation, subject to expiry and session provenance. Abuse and replay fence.
+- **Expired public sessions:** Seven days after expiry. Security and operational cleanup.
+- **Minimal security audit:** Up to 30 days if necessary; no raw tokens or provider payload. Investigate abuse.
+- **Account deletion request:** Resolve within 30 days, subject to justified exceptions and applicable law. Target, not a legal guarantee.
+- **Billing and legal records:** Documented applicable retention, separately restricted. Compliance and accounting.
 
 Backups and restored data require a documented restoration/erasure procedure. Verify actual Cloudflare retention and legal requirements before customer-facing promises. Do not retain the raw Google subject indefinitely solely to prevent quota reset. A bounded pseudonymous anti-abuse record needs separate approval and review; it remains personal data where linkable. Re-registration, deletion scope and backup policy are unresolved.
 
