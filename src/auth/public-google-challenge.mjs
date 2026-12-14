@@ -11,8 +11,8 @@ function values(request, name) {
   return (request.headers.get("Cookie") ?? "")
     .split(";")
     .map((v) => v.trim())
-    .filter((v) => v.startsWith(name + "="))
-    .map((v) => v.slice(name.length + 1));
+    .filter((v) => v.split("=", 1)[0].trim() === name)
+    .map((v) => (v.startsWith(name + "=") ? v.slice(name.length + 1) : ""));
 }
 function randomToken() {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
