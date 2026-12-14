@@ -296,10 +296,7 @@ try {
                           bind(...args) {
                             return {
                               async all() {
-                                await db
-                                  .prepare(query)
-                                  .bind(...args)
-                                  .all();
+                                await db.prepare(query).bind(...args).all();
                                 throw Error("Fixture lost source acknowledgment");
                               },
                             };
