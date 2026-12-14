@@ -21,15 +21,25 @@ function fixture() {
     claims: JSON.stringify({ id_token: { auth_time: { essential: true } } }),
   });
   let result = { status: "allocated", authorizationUrl: url.href };
+  let status = 200;
   const client = createAccountClosureClient({
     origin,
     navigate: (value) => destinations.push(value),
     async fetchImpl(path, init) {
       requests.push({ path, init });
-      return Response.json(result);
+      return Response.json(result, { status });
     },
   });
-  return { client, url, requests, destinations, set: (value) => (result = value) };
+  return {
+    client,
+    url,
+    requests,
+    destinations,
+    set(value, code = 200) {
+      result = value;
+      status = code;
+    },
+  };
 }
 
 test("closure client validates verification URL and denies alternate scopes", async () => {
@@ -54,5 +64,21 @@ test("closure client sends exact same-origin confirmation and does not claim era
   assert.equal(request.init.headers["X-Liveward-Mutation"], "1");
   assert.deepEqual(JSON.parse(request.init.body), { confirmation: "DELETE" });
   f.set({ status: "deleted" });
+  await assert.rejects(f.client.confirm());
+});
+
+test("client accepts only exact closure outcome and HTTP status combinations", async () => {
+  const f = fixture();
+  for (const [status, code] of [
+    ["closed_pending_confirmation", 202],
+    ["not_closed", 409],
+    ["unconfirmed", 409],
+  ]) {
+    f.set({ status }, code);
+    assert.deepEqual(await f.client.confirm(), { status });
+  }
+  f.set({ status: "closed" }, 202);
+  await assert.rejects(f.client.confirm());
+  f.set({ status: "closed_pending_confirmation" }, 200);
   await assert.rejects(f.client.confirm());
 });

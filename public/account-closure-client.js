@@ -42,7 +42,7 @@ function verifiedUrl(value, origin) {
 }
 
 export function createAccountClosureClient({ origin, fetchImpl = fetch, navigate }) {
-  async function request(path, body) {
+  async function request(path, body, confirmation = false) {
     const response = await fetchImpl(path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
@@ -50,8 +50,17 @@ export function createAccountClosureClient({ origin, fetchImpl = fetch, navigate
       redirect: "error",
       ...(body === undefined ? {} : { headers: mutation, body: JSON.stringify(body) }),
     });
-    if (!response.ok || response.redirected) throw Error("Account action unavailable");
-    return response.json();
+    if (response.redirected || (!response.ok && !(confirmation && response.status === 409)))
+      throw Error("Account action unavailable");
+    const value = await response.json();
+    if (!confirmation) return value;
+    const expected = {
+      200: ["closed"],
+      202: ["closed_pending_confirmation"],
+      409: ["not_closed", "unconfirmed"],
+    };
+    if (!expected[response.status]?.includes(value?.status)) throw Error("Closure unconfirmed");
+    return { status: value.status };
   }
   return Object.freeze({
     async status() {
@@ -72,9 +81,7 @@ export function createAccountClosureClient({ origin, fetchImpl = fetch, navigate
       if (value?.status !== "cancelled") throw Error("Cancellation unconfirmed");
     },
     async confirm() {
-      const value = await request(root + "confirm", { confirmation: "DELETE" });
-      if (value?.status !== "closed") throw Error("Closure unconfirmed");
-      return { status: "closed" };
+      return request(root + "confirm", { confirmation: "DELETE" }, true);
     },
   });
 }
