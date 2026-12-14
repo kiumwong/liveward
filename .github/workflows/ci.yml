@@ -28,3 +28,7 @@ jobs:
         run: npm run check
       - name: Real Workerd and Chromium integration
         run: npm run test:browser
+      # Draft-only production verification; never merge this rehearsal branch.
+      - name: V0.5.7 production smoke (no credentials or inference)
+        if: github.event_name == 'pull_request' && github.head_ref == 'agent/chatgpt/v058-preintegration'
+        run: node scripts/smoke.mjs --expect-guest off --expected-version 0.5.7
