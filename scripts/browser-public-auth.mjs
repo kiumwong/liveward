@@ -383,7 +383,9 @@ try {
       await until(async () => (await loginStatus())?.includes(value), value);
     } catch (error) {
       const diagnostics = JSON.stringify({ challengeLoads, networkFailures });
-      throw Error(error.message + "; actual UI status: " + (await loginStatus()) + "; " + diagnostics);
+      throw Error(
+        error.message + "; actual UI status: " + (await loginStatus()) + "; " + diagnostics,
+      );
     }
   };
   const click = (id) => {
