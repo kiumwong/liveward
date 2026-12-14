@@ -52,7 +52,7 @@ export function createPublicGoogleStartIntegration({
             client_id: clientId,
             redirect_uri: origin + "/api/auth/google/callback",
             response_type: "code",
-            scope: "openid",
+            scope: "openid email profile",
             state: intent.state,
             nonce: intent.nonce,
             code_challenge: intent.challenge,

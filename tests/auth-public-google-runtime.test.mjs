@@ -402,6 +402,14 @@ test("public callback verifies signed identity and PKCE before login", async () 
       iss: "https://accounts.google.com",
       aud: "123-test.apps.googleusercontent.com",
       sub: "signed-public-fixture",
+      email: "alex@example.invalid",
+      email_verified: true,
+      name: "Alex Example",
+      given_name: "Alex",
+      family_name: "Example",
+      picture: "https://lh3.googleusercontent.com/fixture",
+      hd: "example.invalid",
+      locale: "en-US",
       nonce: invalid === "nonce" ? "wrong-nonce" : intent.searchParams.get("nonce"),
       iat: now - 1,
       exp: now + 300,
@@ -424,11 +432,13 @@ test("public callback verifies signed identity and PKCE before login", async () 
       invalid = fault;
       const attempt = await start(f);
       intent = attempt.url;
+      assert.equal(intent.searchParams.get("scope"), "openid email profile");
       const r = await f.call(attempt.path, { cookie: attempt.cookie });
       if (fault) {
         assert.equal(r.headers.get("Location"), "/sign-in.html#signin-failed");
         assert.equal(r.headers.getSetCookie().length, 0);
         assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 0);
+        assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 0);
         await f.call(cancel, { method: "POST", cookie: attempt.cookie });
         continue;
       }
@@ -438,6 +448,18 @@ test("public callback verifies signed identity and PKCE before login", async () 
       assert.equal(state.status, "authenticated");
       assert.ok(Object.values(state.capabilities).every((value) => !value));
       assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+      const row = f.sql.prepare("SELECT profile_json FROM auth_google_profiles").get();
+      assert.deepEqual(JSON.parse(row.profile_json), {
+      email: "alex@example.invalid",
+      email_verified: true,
+      name: "Alex Example",
+      given_name: "Alex",
+      family_name: "Example",
+      picture: "https://lh3.googleusercontent.com/fixture",
+      hd: "example.invalid",
+      locale: "en-US",
+      });
+      assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 1);
       const replay = await f.call(attempt.path, { cookie: attempt.cookie });
       assert.equal(replay.headers.getSetCookie().length, 0);
       assert.equal((await f.call(logout, { method: "POST", cookie })).status, 200);

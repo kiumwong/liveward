@@ -111,7 +111,7 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
         ) ||
         u.searchParams.get("redirect_uri") !== origin + "/api/auth/google/callback" ||
         u.searchParams.get("response_type") !== "code" ||
-        u.searchParams.get("scope") !== "openid" ||
+        u.searchParams.get("scope") !== "openid email profile" ||
         u.searchParams.get("code_challenge_method") !== "S256" ||
         ["state", "nonce", "code_challenge"].some((k) => !secret.test(u.searchParams.get(k) ?? ""))
       )

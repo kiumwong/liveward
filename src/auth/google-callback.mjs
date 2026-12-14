@@ -138,6 +138,7 @@ export function createGoogleCallback({
   clock,
   consumeIntent,
   report = () => {},
+  includeProfile = false,
 }) {
   const origin = new URL(studioOrigin);
   if (
@@ -228,6 +229,7 @@ export function createGoogleCallback({
         nonce: intent.nonce,
         now: checkedAt,
         intentExpiresAt: intent.expiresAt,
+        includeProfile,
       });
       if (!identity) return fail("verify");
       const finishedAt = clock();

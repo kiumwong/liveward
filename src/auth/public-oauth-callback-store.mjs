@@ -1,7 +1,15 @@
+import { googleProfile } from "./google-identity.mjs";
+
 // Proposed additive schema, not a production migration. Uses canonical
 // auth_accounts/auth_account_sessions, but marks public-session provenance.
 // Only standalone login from a browser with no account cookie is supported.
 export const publicCallbackSchema = [
+  `CREATE TABLE auth_google_profiles (
+    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE,
+    profile_json TEXT NOT NULL CHECK (json_valid(profile_json) AND json_type(profile_json)='object'),
+    first_public_login_at INTEGER NOT NULL,
+    last_public_login_at INTEGER NOT NULL
+  ) STRICT`,
   `CREATE TABLE public_oauth_session_links (
     state_digest TEXT PRIMARY KEY REFERENCES public_oauth_flows(state_digest),
     digest TEXT NOT NULL UNIQUE REFERENCES auth_account_sessions(digest)
@@ -9,12 +17,16 @@ export const publicCallbackSchema = [
   `CREATE TABLE public_oauth_login_write (
     state_digest TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
     digest TEXT NOT NULL, subject TEXT NOT NULL, candidate TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL, profile_json TEXT NOT NULL
   ) STRICT`,
   `CREATE TRIGGER public_oauth_login_commit AFTER INSERT ON public_oauth_login_write BEGIN
     INSERT INTO auth_accounts(id,issuer,subject,active)
       VALUES (NEW.candidate,'https://accounts.google.com',NEW.subject,1)
       ON CONFLICT(issuer,subject) DO NOTHING;
+    INSERT INTO auth_google_profiles(account_id,profile_json,first_public_login_at,last_public_login_at)
+      SELECT id,NEW.profile_json,CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER)
+      FROM auth_accounts WHERE issuer='https://accounts.google.com' AND subject=NEW.subject AND active=1
+      ON CONFLICT(account_id) DO UPDATE SET profile_json=excluded.profile_json,last_public_login_at=excluded.last_public_login_at;
     INSERT INTO auth_account_sessions(digest,account_id,expires_at,revoked)
       SELECT NEW.digest,id,NEW.expires_at,0 FROM auth_accounts
       WHERE issuer='https://accounts.google.com' AND subject=NEW.subject AND active=1;
@@ -80,7 +92,7 @@ export function createPublicOAuthCallbackStore(db) {
         const r = await db
           .prepare(
             `INSERT INTO public_oauth_login_write
-          SELECT ?1,?2,?3,?4,?5,?6
+          SELECT ?1,?2,?3,?4,?5,?6,?8
           WHERE EXISTS (SELECT 1 FROM public_oauth_flows
             WHERE state_digest=?1 AND browser_digest=?2 AND phase=1 AND expires_at>?7 AND expires_at>${dbNow})
           AND ?6>${dbNow}
@@ -95,6 +107,7 @@ export function createPublicOAuthCallbackStore(db) {
             crypto.randomUUID(),
             expiresAt,
             now,
+            JSON.stringify(googleProfile(identity.profile)),
           )
           .all();
         return one(r) && r.results[0].digest === sessionDigest;

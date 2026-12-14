@@ -18,7 +18,7 @@ url.search = new URLSearchParams({
   client_id: "123-abc.apps.googleusercontent.com",
   redirect_uri: origin + "/api/auth/google/callback",
   response_type: "code",
-  scope: "openid",
+  scope: "openid email profile",
   state: intent,
   nonce: intent,
   code_challenge: intent,

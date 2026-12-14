@@ -1,0 +1,13 @@
+# Google sign-in profile requirements (founder approved, Dec 13, 2026 ET)
+
+Public sign-in requests openid email profile; controlled testing remains openid-only.
+Persist only the stable issuer/subject and allowlisted optional Google profile claims:
+email, email_verified, name, given_name, family_name, picture (HTTPS URL, not image bytes),
+hd (Workspace domain), locale (language tag). Missing/invalid values become null.
+A successful public login updates the profile snapshot in the same atomic D1 trigger
+as account reuse and session creation. Record first and latest public login timestamps.
+Never link accounts by email, grant roles by domain, infer location from locale,
+or log/store raw provider payloads, ID/access/refresh tokens. No People API or additional scope.
+Google profile data stays server-side in this slice; authenticated account UI/API is follow-up.
+Privacy notice, retention periods, account deletion, independent reviews and exact-head CI
+are required before public activation. No remote migration or additional spend authorized.

@@ -1,4 +1,4 @@
-import { identityFromVerifiedClaims } from "./google-identity.mjs";
+import { googleProfile, identityFromVerifiedClaims } from "./google-identity.mjs";
 
 // Offline verifier. The caller must supply fresh keys from a separately
 // trusted Google JWKS fetch/cache, never a URL or key from the JWT itself.
@@ -31,7 +31,7 @@ function objectPart(value, maxBytes) {
 
 export async function verifyGoogleToken(
   token,
-  { jwks, fetchedAt, validUntil, clientId, nonce, now, intentExpiresAt },
+  { jwks, fetchedAt, validUntil, clientId, nonce, now, intentExpiresAt, includeProfile = false },
 ) {
   try {
     // Freshness uses server-owned Unix seconds, with a bounded cache age.
@@ -97,12 +97,15 @@ export async function verifyGoogleToken(
       ))
     )
       return null;
-    return identityFromVerifiedClaims(objectPart(payloadPart, 8192), {
+    const claims = objectPart(payloadPart, 8192);
+    const identity = identityFromVerifiedClaims(claims, {
       clientId,
       nonce,
       now,
       intentExpiresAt,
     });
+    if (!identity || !includeProfile) return identity;
+    return { ...identity, profile: googleProfile(claims) };
   } catch {
     return null;
   }

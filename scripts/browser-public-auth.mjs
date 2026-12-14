@@ -169,6 +169,14 @@ try {
       iss: "https://accounts.google.com",
       aud: clientId,
       sub: "browser-fixture-account",
+      email: "alex@example.invalid",
+      email_verified: true,
+      name: "Alex Example",
+      given_name: "Alex",
+      family_name: "Example",
+      picture: "https://lh3.googleusercontent.com/fixture",
+      hd: "example.invalid",
+      locale: "en-US",
       nonce: intent.searchParams.get("nonce"),
       iat: now - 1,
       exp: now + 300,
@@ -393,6 +401,17 @@ try {
     assert.equal(await login.evaluate("document.cookie"), "");
     const count = await db.prepare("SELECT COUNT(*) AS n FROM auth_accounts").first();
     assert.equal(count.n, 1);
+    const profile = await db.prepare("SELECT profile_json FROM auth_google_profiles").first();
+    assert.deepEqual(JSON.parse(profile.profile_json), {
+      email: "alex@example.invalid",
+      email_verified: true,
+      name: "Alex Example",
+      given_name: "Alex",
+      family_name: "Example",
+      picture: "https://lh3.googleusercontent.com/fixture",
+      hd: "example.invalid",
+      locale: "en-US",
+    });
     await studio.evaluate("document.getElementById('publicAccountLogout').click()");
     await studioStatus("Signed out");
     await checkDraft();

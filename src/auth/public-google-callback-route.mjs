@@ -72,6 +72,7 @@ export function createPublicGoogleCallbackRoute({
       const callback = createGoogleCallback({
         clientId,
         clientSecret,
+        includeProfile: true,
         studioOrigin: origin,
         fetchImpl,
         clock: () => Math.floor(clock() / 1000),
