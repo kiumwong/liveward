@@ -8,6 +8,11 @@ import { createPublicOAuthAllocator } from "../src/auth/public-oauth-allocation.
 import { createPublicOAuthCallbackStore } from "../src/auth/public-oauth-callback-store.mjs";
 import { createPublicSessionRoute } from "../src/auth/public-session-route.mjs";
 import { digestToken } from "../src/auth/session.mjs";
+import {
+  closePublicAccount,
+  eraseClosedPublicAccounts,
+} from "../src/auth/public-account-closure.mjs";
+import { createClosureRestoreLedger } from "../src/auth/closure-restore-ledger.mjs";
 import { allowSessionMutation } from "../src/auth/request-security.mjs";
 const origin = "https://studio.example.invalid";
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
@@ -22,7 +27,10 @@ const start = (label) =>
         config: {
           name: "public-auth-local",
           compatibilityDate: "2025-05-05",
-          env: { DB: { type: "d1", id: "public-auth-local" } },
+          env: {
+            DB: { type: "d1", id: "public-auth-local" },
+            LEDGER: { type: "d1", id: "closure-ledger-local" },
+          },
           manifest: {
             mainModule: "m.mjs",
             modules: {
@@ -223,6 +231,96 @@ try {
     (await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", token(250))).revoked,
     0,
   );
+  const sourceId = "92345678-1234-4234-8234-123456789abc";
+  const ledgerDb = await a.getD1Database("LEDGER");
+  await ledgerDb.batch(
+    ddl("../ledger-migrations/0001_closure_ledger.sql").map((s) => ledgerDb.prepare(s)),
+  );
+  await A.prepare("INSERT INTO deployment_identity(singleton,id) VALUES (1,?)")
+    .bind(sourceId)
+    .run();
+  await ledgerDb
+    .prepare("INSERT INTO closure_lifecycle_control(singleton,source_id) VALUES (1,?)")
+    .bind(sourceId)
+    .run();
+  const receiptLedger = createClosureRestoreLedger({
+    source: A,
+    ledger: ledgerDb,
+    expectedSourceId: sourceId,
+  });
+  assert.equal(await receiptLedger.isEnabled(), false);
+  await A.prepare("UPDATE deployment_identity SET restore_ready=1").run();
+  await ledgerDb.prepare("UPDATE closure_lifecycle_control SET frozen=0").run();
+
+  const closureNow = await dbClock();
+  const closureChallenge = await seed(20, closureNow, closureNow + 120000);
+  const closureState = token(140);
+  const closureSession = token(220);
+  assert.equal(await alloc(A, closureChallenge, closureState), true);
+  const closureStore = createPublicOAuthCallbackStore(A);
+  const closureContext = {
+    mode: "public",
+    stateDigest: closureState,
+    browserDigest: closureChallenge.browserDigest,
+    now: closureNow,
+  };
+  assert.ok(await closureStore.consume(closureContext));
+  assert.equal(
+    await closureStore.commit({
+      ...closureContext,
+      identity: { issuer: "https://accounts.google.com", subject: "erase-fixture" },
+      previousDigest: null,
+      sessionDigest: closureSession,
+      expiresAt: closureNow + 3600000,
+    }),
+    true,
+  );
+  const account = await read(A, "SELECT id FROM auth_accounts WHERE subject=?", "erase-fixture");
+  await A.prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
+    .bind(
+      closureSession,
+      token(221),
+      "erase-fixture",
+      "",
+      "",
+      Math.floor(closureNow / 1000),
+      Math.floor(closureNow / 1000) + 300,
+    )
+    .run();
+  const closeContext = {
+    sessionDigest: closureSession,
+    verifiedSubject: "erase-fixture",
+    protectedSubject: "controlled-fixture",
+    approved: true,
+    confirmed: true,
+  };
+  assert.equal(await closePublicAccount(A, closeContext, receiptLedger), true);
+  assert.equal(
+    (await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active,
+    0,
+  );
+  assert.equal(
+    (
+      await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", closureSession)
+    ).revoked,
+    1,
+  );
+  await A.prepare("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1").run();
+  await ledgerDb.prepare("UPDATE closure_lifecycle_control SET frozen=1").run();
+  assert.equal(await eraseClosedPublicAccounts(A, receiptLedger), false);
+  assert.ok(await read(B, "SELECT id FROM auth_accounts WHERE id=?", account.id));
+  await ledgerDb.prepare("UPDATE closure_lifecycle_control SET frozen=0").run();
+  assert.equal(await eraseClosedPublicAccounts(A, receiptLedger), true);
+  assert.equal(await read(B, "SELECT id FROM auth_accounts WHERE id=?", account.id), null);
+  const receipts = await receiptLedger.readPage();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].account_id, account.id);
+  assert.ok(receipts[0].erased_at >= receipts[0].closed_at);
+  assert.equal(
+    (await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", token(250))).revoked,
+    0,
+  );
+  console.log("PASS: actual source and ledger migrations, independent freeze, closure and erasure");
   console.log(
     "PASS: local D1 DB-time expiry, replay contention, cancellation before allocation, callback/cancel ordering, canonical account preservation",
   );
