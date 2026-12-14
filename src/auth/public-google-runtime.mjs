@@ -37,8 +37,8 @@ const values = (req, name) =>
   (req.headers.get("Cookie") ?? "")
     .split(";")
     .map((p) => p.trim())
-    .filter((p) => p.startsWith(name + "="))
-    .map((p) => p.slice(name.length + 1));
+    .filter((p) => p.split("=", 1)[0].trim() === name)
+    .map((p) => (p.startsWith(name + "=") ? p.slice(name.length + 1) : ""));
 const reply = (status, body) =>
   new Response(JSON.stringify(body), {
     status,
