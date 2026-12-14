@@ -635,6 +635,40 @@ footer {
 #opsContent a {
   color: var(--accent);
 }
+
+.photo-swap {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 0;
+}
+.photo-swap ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.photo-swap label {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.photo-swap select {
+  width: 100%;
+}
+.photo-upload {
+  margin-top: 6px;
+  width: 100%;
+}
+.photo-thumb {
+  display: block;
+  width: 96px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 4px;
+  margin: 8px 0 4px;
+}
 @media (max-width: 800px) {
   .split {
     grid-template-columns: 1fr;
@@ -688,4 +722,9 @@ footer {
   .card {
     padding: 15px;
   }
+}
+
+.public-account-details {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }

@@ -1,7 +1,9 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { stripCuratedPhotos } from "/curated-photos.js";
+import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
+import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
+import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -603,10 +605,186 @@ function render(report = null) {
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
     $("discardCode").hidden = pendingCode === null;
     updateLabels();
+    renderPhotoSwap();
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
   }
 }
+const SWAP_MESSAGES = {
+  already_used: "That photo is already on the page.",
+  does_not_fit: "That photo doesn't fit within the page limit of 160,000 characters.",
+  invalid_image: "That image couldn't be used. Choose a JPEG, PNG or WebP.",
+  not_allowed: "That photo isn't available for this site.",
+  no_photo: "That photo is no longer on the page.",
+};
+// Curated photo swap (#117 item 12): one row per curated photo, with a
+// thumbnail and its place on the page, offering the other licensed photos
+// for the same kind of business, no photo, or the person's own photo.
+const SLOT_LABELS = { hero: "Main photo" };
+const slotLabel = (slot) =>
+  SLOT_LABELS[slot] ?? (/^product-(\d)$/.test(slot) ? "Product photo " + slot.slice(8) : "Photo");
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+let photoUndo = null; // { before, after } for one-step undo (LW121 Muse P2-5)
+let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
+// Photo changes edit the committed draft, so they get a revision and the
+// Studio's own undo history; uncommitted HTML edits must be settled first.
+function photoEditBlocked() {
+  if (pendingCode === null && !candidate) return false;
+  status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
+  return true;
+}
+function applyPhotoChange(next, message, focusId, note) {
+  photoUndo = { before: html, after: next };
+  photoFocus = focusId;
+  commitDraft(next, note);
+  status(message);
+}
+// Alt text typed for a photo row but not used yet, kept across re-renders
+// (LW121 Muse P3). Keyed by photo position; cleared on use and on a project
+// switch or new workspace.
+const photoAltDrafts = new Map();
+function renderPhotoSwap() {
+  const photos = listCuratedPhotos(html);
+  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
+  const items = photos.map((photo) => {
+    const item = document.createElement("li");
+    const id = "photoSwap" + photo.position;
+    const thumb = document.createElement("img");
+    thumb.className = "photo-thumb";
+    thumb.alt = "";
+    thumb.src = photo.src;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = slotLabel(photo.slot);
+    const select = document.createElement("select");
+    select.id = id;
+    for (const [value, text] of [
+      [photo.id, sentence(photo.title)],
+      ...photo.alternatives.map((a) => [a.id, sentence(a.title)]),
+      ["", "No photo"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = photo.id;
+    select.disabled = busy;
+    select.onchange = () => {
+      if (busy || select.value === photo.id) return;
+      if (photoEditBlocked()) {
+        select.value = photo.id;
+        return;
+      }
+      const out = swapCuratedPhoto(html, photo.position, select.value || null);
+      if (!out.ok) {
+        select.value = photo.id;
+        return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+      }
+      applyPhotoChange(
+        out.html,
+        select.value
+          ? "Photo swapped. Review before publishing."
+          : "Photo removed. Use Undo to bring it back.",
+        select.value ? id : "photoUndo",
+        select.value ? "Swapped photo" : "Removed photo",
+      );
+    };
+    // Replace this photo with the person's own, embedded locally. Needs a
+    // description (alt text) and the rights confirmation (P2-4, P2-5).
+    const altId = id + "Alt";
+    const altLabel = document.createElement("label");
+    altLabel.htmlFor = altId;
+    altLabel.textContent = "Describe your photo (for screen readers)";
+    const alt = document.createElement("input");
+    alt.id = altId;
+    alt.maxLength = 120;
+    alt.placeholder = "For example: our front counter";
+    alt.disabled = busy;
+    alt.value = photoAltDrafts.get(photo.position) ?? "";
+    alt.oninput = () => photoAltDrafts.set(photo.position, alt.value);
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "image/jpeg,image/png,image/webp";
+    file.id = id + "Upload";
+    file.hidden = true;
+    const upload = document.createElement("button");
+    upload.type = "button";
+    upload.id = id + "UploadButton";
+    upload.className = "photo-upload";
+    upload.textContent = "Use my own photo";
+    upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
+    upload.disabled = busy;
+    upload.onclick = () => {
+      if (photoEditBlocked()) return;
+      if (!alt.value.trim()) {
+        alt.focus();
+        return status("Describe your photo first, so screen readers can announce it.");
+      }
+      if (!$("photoRights").checked) {
+        $("photoRights").focus();
+        return status("Confirm you have the right to use photos you upload.");
+      }
+      file.click();
+    };
+    file.onchange = async () => {
+      const chosen = file.files[0];
+      if (!chosen || busy) return;
+      // The page may change while the photo is processed; apply only to
+      // the exact document the row was built from (LW121 Muse P3).
+      const startHtml = html;
+      setBusy(true);
+      let next = null;
+      try {
+        const image = await compressUpload(chosen);
+        if (html !== startHtml || pendingCode !== null || candidate)
+          throw Error("The page changed while your photo was processing. Choose it again.");
+        const out = replaceWithUpload(html, photo.position, image.src, {
+          alt: alt.value.trim(),
+          width: image.width,
+          height: image.height,
+        });
+        if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+        next = out.html;
+        photoAltDrafts.delete(photo.position);
+      } catch (e) {
+        status(e.message);
+        photoFocus = upload.id;
+      } finally {
+        file.value = "";
+        setBusy(false);
+      }
+      if (next)
+        applyPhotoChange(
+          next,
+          "Your photo replaced the " +
+            slotLabel(photo.slot).toLowerCase() +
+            ". It stays in this browser while you edit, and AI refinements never receive the image itself (only its description). It's included when you export or publish. Use Undo to switch back.",
+          "photoUndo",
+          "Used my own photo",
+        );
+      else render();
+    };
+    item.append(thumb, label, select, altLabel, alt, upload, file);
+    return item;
+  });
+  $("photoList").replaceChildren(...items);
+  if (photoFocus) {
+    const target = $(photoFocus);
+    photoFocus = "";
+    if (target && !target.disabled) target.focus();
+  }
+}
+$("photoUndo").onclick = () => {
+  if (busy || !photoUndo || photoUndo.after !== html) return;
+  undo();
+  if (html !== photoUndo.before) return; // undo refused; its status explains why
+  photoUndo = null;
+  photoFocus = "photoSwap0";
+  render();
+  status("Photo change undone.");
+};
 function status(message) {
   $("status").textContent = message;
 }
@@ -647,6 +825,9 @@ function setBusy(v) {
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("photoSwap").querySelectorAll("select, button, input"))
+    control.disabled = v;
+  if (!v) $("photoUndo").disabled = !(photoUndo && photoUndo.after === html);
   updateCreationReady();
   enforcePublishBoundary();
 }
@@ -1243,6 +1424,9 @@ async function refineWebsite() {
   showMetrics(null);
   startActivity("Refining website");
   status("Refining…");
+  // Photos and other embedded images stay in this browser: the model gets
+  // numbered placeholders, and the candidate has them put back below.
+  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
   try {
     const data = await api(
       "generate",
@@ -1250,7 +1434,7 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
-        html: stripCuratedPhotos(html).html,
+        html: outbound.html,
       },
       activity,
     );
@@ -1260,14 +1444,15 @@ async function refineWebsite() {
       endActivity(false, "Result arrived after a project switch; not applied.");
       return;
     }
-    const check = validateDraft(data.html);
+    const restored = restoreLocalImages(data.html, outbound.held);
+    const check = validateDraft(restored);
     if (!check.ok)
       throw new Error(
         "The refinement was invalid (" +
           check.reason +
           "). Your draft and instruction are unchanged.",
       );
-    candidate = { html: data.html, baseRevision: draftRevision, instruction };
+    candidate = { html: restored, baseRevision: draftRevision, instruction };
     $("candidateDetail").textContent =
       "Based on draft revision " + draftRevision + ". The draft is unchanged until you apply it.";
     $("candidatePanel").hidden = false;
@@ -1985,6 +2170,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  photoAltDrafts.clear();
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2029,6 +2215,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  photoAltDrafts.clear();
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2319,24 +2506,39 @@ $("insertArtwork").onclick = () => {
     status(e.message);
   }
 };
+// Compresses an uploaded image in the browser (nothing is sent anywhere):
+// JPEG, PNG or WebP under 8 MB, scaled to at most 1000 px, WebP at 0.72.
+async function compressUpload(file) {
+  if (
+    !file ||
+    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+    file.size > 8000000
+  )
+    throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+  // Honour the camera's EXIF orientation, and refuse images too large to
+  // decode safely on a phone (LW121 Muse P3).
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  if (bitmap.width * bitmap.height > 40000000) {
+    bitmap.close();
+    throw Error("That image is too large to process. Choose one under 40 megapixels.");
+  }
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const src = canvas.toDataURL("image/webp", 0.72);
+  if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src)) throw Error("Image conversion failed.");
+  return { src, width: canvas.width, height: canvas.height };
+}
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
   if (!file) return;
   setBusy(true);
   try {
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8000000)
-      throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-    const bitmap = await createImageBitmap(file);
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const src = canvas.toDataURL("image/webp", 0.72);
-    if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))
-      throw Error("Image conversion failed.");
+    const { src } = await compressUpload(file);
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
@@ -2388,5 +2590,14 @@ fetch("/api/health")
   });
 renderReferences();
 updateAuthState();
+mountPublicAccount({
+  client: createPublicAuthClient({ origin: globalThis.location?.origin ?? "" }),
+  section: $("publicAccount"),
+  state: $("publicAccountState"),
+  signIn: $("publicAccountSignIn"),
+  refresh: $("publicAccountRefresh"),
+  logout: $("publicAccountLogout"),
+  details: $("publicAccountDetails"),
+});
 mobile(false);
 enforcePublishBoundary();
