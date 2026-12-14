@@ -36,7 +36,9 @@ async function confirmation(request) {
       bytes.set(value, count);
       count += value.byteLength;
     }
-    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, count)));
+    const value = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, count)),
+    );
     return value && Object.keys(value).length === 1 && value.confirmation === "DELETE";
   } catch {
     return false;
@@ -59,7 +61,7 @@ export function createAccountClosureRoute({
       if (!url.pathname.startsWith(root)) return null;
       const operation = url.pathname.slice(root.length);
       if (!operations.has(operation)) return null;
-      if (!enabled || approved !== true) return reply(404, { status: "disabled" });
+      if (enabled !== true || approved !== true) return reply(404, { status: "disabled" });
       if (
         new URL(origin).protocol !== "https:" ||
         new URL(origin).origin !== origin ||

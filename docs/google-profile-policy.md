@@ -47,3 +47,5 @@ Scheduled cleanup deletes expired reconfirmation records of every phase using da
 ## Closure HTTP boundary (draft)
 
 A separate unmounted status/cancel/confirm adapter returns only a session-owned status, requires approved policy and exact same-origin typed confirmation, and invokes an injected atomic closure primitive. Cancellation retains a scrubbed phase-3 fence until expiry. Closure returns `closed`, not `deleted`: data erasure is not yet complete. A production client, callback landing experience, dependency checks and full erasure remain gated. No actual account action is enabled.
+
+The draft client validates exact Google origin, path, callback, scope, claims and PKCE parameters, uses same-origin mutations, and accepts only an acknowledged closure. It requires injected navigation and remains unmounted. The final callback landing and draft preservation need browser acceptance.
