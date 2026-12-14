@@ -8,12 +8,16 @@ function fixture() {
       hidden: false,
       value: "",
       handlers: {},
+      focused: false,
+      focus() {
+        this.focused = true;
+      },
       addEventListener(name, fn) {
         this.handlers[name] = fn;
       },
     };
   }
-  const names = ["section", "status", "begin", "confirm", "phrase", "submit", "cancel"];
+  const names = ["section", "status", "begin", "confirm", "phrase", "submit", "cancel", "refresh"];
   const fields = Object.fromEntries(names.map((name) => [name, element()]));
   let current = "available";
   let confirmations = 0;
@@ -120,4 +124,32 @@ test("a stale verification response cannot reopen closure controls after submiss
   assert.equal(f.fields.submit.disabled, true);
   assert.equal(f.fields.begin.hidden, true);
   assert.match(f.fields.status.textContent, /account is closed/);
+});
+
+test("known refusal locks mutations until a fresh authoritative status check", async () => {
+  const f = fixture();
+  let attempts = 0;
+  f.client.confirm = async () => {
+    attempts++;
+    return { status: "not_closed" };
+  };
+  const ui = mountAccountClosure({ ...f.fields, client: f.client, enabled: true });
+  f.verified();
+  await ui.sync();
+  f.fields.phrase.value = "DELETE";
+  await f.fields.submit.handlers.click();
+  assert.equal(f.fields.status.focused, true);
+  assert.equal(f.fields.refresh.hidden, false);
+  assert.equal(f.fields.begin.hidden, true);
+  assert.equal(f.fields.cancel.hidden, true);
+  assert.equal(f.fields.submit.disabled, true);
+  await f.fields.submit.handlers.click();
+  await f.fields.begin.handlers.click();
+  await f.fields.cancel.handlers.click();
+  assert.equal(attempts, 1);
+  await f.fields.refresh.handlers.click();
+  assert.equal(f.fields.refresh.hidden, true);
+  assert.equal(f.fields.confirm.hidden, false);
+  assert.equal(f.fields.phrase.value, "");
+  assert.equal(f.fields.submit.disabled, true);
 });

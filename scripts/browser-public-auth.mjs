@@ -310,8 +310,8 @@ try {
                   : db;
               return closePublicAccountResult(source, context, {
                 expectedSourceId: closureSourceId,
-                isEnabled: async () => true,
-                recordClosed: async () => false,
+                isEnabled: async () => closureScenario !== "refused",
+                recordClosed: async () => closureScenario === "confirmed",
               });
             },
           })
@@ -556,7 +556,7 @@ try {
   const fixtureToken = (n) => Buffer.alloc(32, n).toString("base64url");
   const closureState = (id) =>
     studio.evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
-  for (const [index, scenario] of ["pending", "unknown"].entries()) {
+  for (const [index, scenario] of ["pending", "unknown", "confirmed", "refused"].entries()) {
     closureScenario = scenario;
     const accountId = `1234567${index}-1234-4234-8234-123456789abc`;
     const subject = "closure-browser-fixture-" + index;
@@ -632,7 +632,7 @@ try {
         section:$("accountClosure"), status:$("accountClosureStatus"),
         begin:$("accountClosureBegin"), confirm:$("accountClosureConfirm"),
         phrase:$("accountClosurePhrase"), submit:$("accountClosureSubmit"),
-        cancel:$("accountClosureCancel")
+        cancel:$("accountClosureCancel"), refresh:$("accountClosureRefresh")
       });
       await window.fixtureClosure.sync();
     })()`);
@@ -661,15 +661,18 @@ try {
     await studio.evaluate(`document.getElementById("accountClosurePhrase").value="DELETE";
       document.getElementById("accountClosurePhrase").dispatchEvent(new Event("input",{bubbles:true}));
       document.getElementById("accountClosureSubmit").click()`);
-    const expected =
-      scenario === "pending"
-        ? "Your account is closed. Closure confirmation is pending"
-        : "We could not confirm the outcome";
+    const expected = {
+      pending: "Your account is closed. Closure confirmation is pending",
+      unknown: "We could not confirm the outcome",
+      confirmed: "Your account is closed. Permanent data erasure is pending",
+      refused: "Your account was not closed",
+    }[scenario];
     await until(
       async () => (await closureState("accountClosureStatus")).includes(expected),
       "terminal closure outcome",
     );
-    await studio.evaluate("window.fixtureClosure.sync()");
+    assert.equal(await studio.evaluate("document.activeElement.id"), "accountClosureStatus");
+    if (scenario !== "refused") await studio.evaluate("window.fixtureClosure.sync()");
     assert.equal(
       await studio.evaluate(`(() => {
         const $ = (id) => document.getElementById(id);
@@ -688,21 +691,35 @@ try {
       .prepare("SELECT active FROM auth_accounts WHERE id=?")
       .bind(accountId)
       .first();
-    assert.equal(account.active, 0);
+    assert.equal(account.active, scenario === "refused" ? 1 : 0);
     const revoked = await db
       .prepare("SELECT revoked FROM auth_account_sessions WHERE digest=?")
       .bind(session)
       .first();
-    assert.equal(revoked.revoked, 1);
-    assert.ok(
-      await db
-        .prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?")
-        .bind(accountId)
-        .first(),
-    );
+    assert.equal(revoked.revoked, scenario === "refused" ? 0 : 1);
+    const queued = await db
+      .prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?")
+      .bind(accountId)
+      .first();
+    assert.equal(Boolean(queued), scenario !== "refused");
+    if (scenario === "refused") {
+      assert.equal(
+        await studio.evaluate("document.getElementById('accountClosureRefresh').hidden"),
+        false,
+      );
+      await studio.evaluate("document.getElementById('accountClosureRefresh').click()");
+      await until(
+        () => studio.evaluate("!document.getElementById('accountClosureConfirm').hidden"),
+        "fresh closure status after refusal",
+      );
+      assert.equal(
+        await studio.evaluate("document.getElementById('accountClosureSubmit').disabled"),
+        true,
+      );
+    }
   }
   console.log(
-    "PASS: mounted closure browser pending receipt and unknown acknowledgment, actual local D1, no repeat mutation",
+    "PASS: mounted closure browser confirmed/pending/unknown/refused, focus and status recheck, actual local D1",
   );
   closureScenario = null;
   assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");

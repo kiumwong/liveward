@@ -88,13 +88,14 @@
             <li>Permanent data erasure is separate; our target is within 30 days.</li>
             <li>You can register again only after permanent erasure is complete.</li>
           </ul>
-          <p id="accountClosureStatus" role="status" aria-live="polite"></p>
+          <p id="accountClosureStatus" role="status" aria-live="polite" tabindex="-1"></p>
           <button id="accountClosureBegin" type="button">Review account closure</button>
           <div id="accountClosureConfirm" hidden>
             <label for="accountClosurePhrase">Type DELETE to confirm account closure</label>
             <input id="accountClosurePhrase" type="text" autocomplete="off" />
             <button id="accountClosureSubmit" type="button" disabled>Close account</button>
           </div>
+          <button id="accountClosureRefresh" type="button" hidden>Check closure status</button>
           <button id="accountClosureCancel" type="button" hidden>Cancel</button>
         </section>
       </section>

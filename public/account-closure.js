@@ -10,10 +10,12 @@ export function mountAccountClosure({
   phrase,
   submit,
   cancel,
+  refresh,
 }) {
   section.hidden = true;
   confirm.hidden = true;
   cancel.hidden = true;
+  refresh.hidden = true;
   submit.disabled = true;
   phrase.value = "";
   if (enabled !== true || !client) return null;
@@ -25,7 +27,9 @@ export function mountAccountClosure({
     begin.hidden = stage !== "idle";
     begin.disabled = busy;
     confirm.hidden = stage !== "verified";
-    cancel.hidden = stage === "idle" || stage === "closed" || stage === "uncertain";
+    cancel.hidden = stage !== "waiting" && stage !== "verified";
+    refresh.hidden = stage !== "recheck";
+    refresh.disabled = busy;
     cancel.disabled = busy;
     phrase.disabled = busy || stage !== "verified";
     submit.disabled = busy || stage !== "verified" || phrase.value !== "DELETE";
@@ -69,6 +73,7 @@ export function mountAccountClosure({
       section.hidden = true;
     }
   }
+  refresh.addEventListener("click", sync);
   begin.addEventListener("click", async () => {
     if (busy || stage !== "idle" || section.hidden) return;
     generation++;
@@ -89,7 +94,7 @@ export function mountAccountClosure({
   });
   phrase.addEventListener("input", () => render(status.textContent));
   cancel.addEventListener("click", async () => {
-    if (busy || stage === "closed" || stage === "uncertain") return;
+    if (busy || (stage !== "waiting" && stage !== "verified")) return;
     generation++;
     busy = true;
     phrase.value = "";
@@ -118,7 +123,8 @@ export function mountAccountClosure({
             : "Your account is closed. Closure confirmation is pending; do not submit again.",
         );
       } else if (result?.status === "not_closed") {
-        reset("This request did not close your account. Check account status before retrying.");
+        stage = "recheck";
+        render("Your account was not closed. Check closure status before retrying.");
       } else {
         throw Error("Unconfirmed");
       }
@@ -131,6 +137,7 @@ export function mountAccountClosure({
     } finally {
       busy = false;
       render(status.textContent);
+      status.focus();
     }
   });
   return Object.freeze({ sync });
