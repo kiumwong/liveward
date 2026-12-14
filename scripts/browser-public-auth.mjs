@@ -225,7 +225,7 @@ try {
         return;
       }
       const response = authResponse ?? (await worker.fetch(request, config));
-      if (path.startsWith("/api/auth/") && response.status >= 400) {
+      if (path.startsWith("/api/auth/")) {
         console.log("Auth fixture response:", req.method, path, response.status);
       }
       res.statusCode = response.status;
@@ -326,6 +326,17 @@ try {
     return tab;
   }, "separate sign-in tab");
   const login = await attach(tab);
+  const networkFailures = [];
+  let challengeLoads = 0;
+  await login.send("Network.enable");
+  await login.send("Network.setCacheDisabled", { cacheDisabled: true });
+  login.ws.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    if (message.method === "Network.loadingFailed") {
+      const { type, errorText, blockedReason } = message.params;
+      networkFailures.push({ type, errorText, blockedReason });
+    }
+  });
   const fulfill = async (requestId, status, headers, body = "") =>
     login.send("Fetch.fulfillRequest", {
       requestId,
@@ -339,6 +350,7 @@ try {
     const { requestId, request } = message.params;
     const url = new URL(request.url);
     if (url.hostname === "challenges.cloudflare.com") {
+      challengeLoads++;
       const script =
         "window.turnstile={render(_el,options){window.completeFixtureChallenge=()=>options.callback(options.cData);return 1},remove(){delete window.completeFixtureChallenge}};";
       const headers = [{ name: "Content-Type", value: "text/javascript" }];
@@ -370,7 +382,8 @@ try {
     try {
       await until(async () => (await loginStatus())?.includes(value), value);
     } catch (error) {
-      throw Error(error.message + "; actual UI status: " + (await loginStatus()));
+      const diagnostics = JSON.stringify({ challengeLoads, networkFailures });
+      throw Error(error.message + "; actual UI status: " + (await loginStatus()) + "; " + diagnostics);
     }
   };
   const click = (id) => {
@@ -467,6 +480,7 @@ try {
     );
     await checkDraft();
   }
+  assert.ok(challengeLoads > 0, "synthetic provider must be intercepted");
   assert.deepEqual(unexpected, []);
   console.log(
     "PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief",
