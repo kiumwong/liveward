@@ -19,3 +19,7 @@ Hourly Worker cron, one transaction of at most 50 records per statement. Disable
 ## Account closure transaction (draft)
 
 The unmounted server-only transaction closes a recently issued public account session after a confirmed identity check, revokes all sessions, removes Google profile data, and retains the inactive canonical identity to fence concurrent callbacks. It is not a complete account deletion flow. No public route or UI is exposed. The identity reconfirmation flow, protected-account inventory, account/project/site/billing dependency handling, final erasure or justified tombstone retention, backups, privacy notice and founder policy approval must be completed before activation.
+
+## Identity reconfirmation verifier (draft)
+
+Deletion requires a separate short-lived server-owned intent bound to the existing public session and exact Google subject. The verifier accepts only cryptographically verified `auth_time` within the intent window and no later than token issue time. A new token or account selection alone is insufficient. Google requires enabling the auth_time claim in settings and requesting `claims={"id_token":{"auth_time":{"essential":true}}}`. See [Google security guidance](https://developers.google.com/identity/siwg/security-bundle). Missing or stale evidence denies closure; no fallback. The verifier is not yet mounted: separate one-use intent storage, start/callback routes, session binding and live Google claim verification remain required. No Google settings or production changes in this draft.

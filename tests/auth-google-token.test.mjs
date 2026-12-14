@@ -133,3 +133,25 @@ test("public profile excludes non-allowlisted claims and tolerates optional data
     subject: claims.sub,
   });
 });
+
+test("reconfirmation requires fresh signed Google auth_time and the same subject", async () => {
+  const reconfirmation = { subject: claims.sub, startedAt: now - 60 };
+  const policy = { ...options, reconfirmation, includeProfile: true };
+  const fresh = { ...claims, auth_time: now - 30, email: "not-returned@example.invalid" };
+  assert.deepEqual(await verifyGoogleToken(await sign(fresh), policy), {
+    issuer: claims.iss,
+    subject: claims.sub,
+  });
+  for (const changes of [
+    { auth_time: undefined },
+    { auth_time: now - 61 },
+    { auth_time: now + 1 },
+    { auth_time: now - 2 },
+    { auth_time: "1800000000" },
+    { sub: "another-account" },
+  ]) {
+    assert.equal(await verifyGoogleToken(await sign({ ...fresh, ...changes }), policy), null);
+  }
+  const old = { ...options, reconfirmation: { subject: claims.sub, startedAt: now - 301 } };
+  assert.equal(await verifyGoogleToken(await sign(fresh), old), null);
+});

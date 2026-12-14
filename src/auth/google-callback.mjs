@@ -139,6 +139,7 @@ export function createGoogleCallback({
   consumeIntent,
   report = () => {},
   includeProfile = false,
+  requireReconfirmation = false,
 }) {
   const origin = new URL(studioOrigin);
   if (
@@ -193,6 +194,8 @@ export function createGoogleCallback({
         intent.expiresAt - now > 600
       )
         return fail("intent");
+      // In reconfirmation mode, the consumed server-owned intent must bind the target identity.
+      if (requireReconfirmation && !intent.reconfirmation) return fail("intent");
       stage = "exchange";
       const body = new URLSearchParams({
         code,
@@ -230,6 +233,7 @@ export function createGoogleCallback({
         now: checkedAt,
         intentExpiresAt: intent.expiresAt,
         includeProfile,
+        reconfirmation: requireReconfirmation ? intent.reconfirmation : null,
       });
       if (!identity) return fail("verify");
       const finishedAt = clock();

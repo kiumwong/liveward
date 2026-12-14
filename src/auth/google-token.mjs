@@ -31,7 +31,17 @@ function objectPart(value, maxBytes) {
 
 export async function verifyGoogleToken(
   token,
-  { jwks, fetchedAt, validUntil, clientId, nonce, now, intentExpiresAt, includeProfile = false },
+  {
+    jwks,
+    fetchedAt,
+    validUntil,
+    clientId,
+    nonce,
+    now,
+    intentExpiresAt,
+    includeProfile = false,
+    reconfirmation = null,
+  },
 ) {
   try {
     // Freshness uses server-owned Unix seconds, with a bounded cache age.
@@ -104,7 +114,27 @@ export async function verifyGoogleToken(
       now,
       intentExpiresAt,
     });
-    if (!identity || !includeProfile) return identity;
+    if (!identity) return null;
+    // A freshly issued token is not proof of fresh Google authentication.
+    // Only a trusted server-side deletion intent may supply these constraints.
+    if (reconfirmation !== null) {
+      const { subject, startedAt } = reconfirmation;
+      if (
+        subject !== identity.subject ||
+        !Number.isSafeInteger(startedAt) ||
+        startedAt < 0 ||
+        startedAt > now ||
+        now - startedAt > 300 ||
+        !Number.isSafeInteger(claims.auth_time) ||
+        claims.auth_time < startedAt ||
+        claims.auth_time > now ||
+        claims.auth_time > claims.iat
+      )
+        return null;
+      // Do not propagate profile data or authorization claims in this mode.
+      return identity;
+    }
+    if (!includeProfile) return identity;
     return { ...identity, profile: googleProfile(claims) };
   } catch {
     return null;

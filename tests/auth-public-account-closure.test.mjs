@@ -31,7 +31,9 @@ function fixture() {
     sql
       .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
       .run(token(n + 10), "c" + n, token(n + 20), token(n + 30), "", "", now - 1000, now + 590000);
-    sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(token(n + 10), token(n));
+    sql
+      .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
+      .run(token(n + 10), token(n));
   }
   const db = {
     prepare(query) {
@@ -67,13 +69,16 @@ const run = (name, fn) =>
     }
   });
 
-run("closure removes profile and revokes all sessions for only the verified account", async (f) => {
+run("closure removes profile and revokes only the verified account", async (f) => {
   assert.equal(await f.close(), true);
   assert.equal(await f.close(), false);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 0);
   assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='b'").get().active, 1);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 1);
-  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_account_sessions WHERE revoked=1").get().n, 2);
+  assert.equal(
+    f.sql.prepare("SELECT count(*) n FROM auth_account_sessions WHERE revoked=1").get().n,
+    2,
+  );
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_oauth_flows WHERE phase=3").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_closure_write").get().n, 0);
 });
@@ -91,10 +96,9 @@ run("closure rejects missing approval, wrong identity and protected subject", as
 });
 
 run("closure rejects stale or controlled session history", async (f) => {
-  f.sql.prepare("UPDATE auth_account_sessions SET expires_at=? WHERE digest=?").run(
-    f.now + 1000,
-    token(1),
-  );
+  f.sql
+    .prepare("UPDATE auth_account_sessions SET expires_at=? WHERE digest=?")
+    .run(f.now + 1000, token(1));
   assert.equal(await f.close(), false);
   f.sql
     .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
