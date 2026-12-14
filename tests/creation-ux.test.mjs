@@ -114,6 +114,8 @@ function studio(origin = "https://example.liveward.test") {
     repairSummary: () => "Checked",
     analyzeProjection: async () => null,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
+    createPublicAuthClient: () => ({}),
+    mountPublicAccount: () => {},
     STARTER_PREVIEWS,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
