@@ -132,3 +132,73 @@ test("closure dependency fence and separate hosted evidence cannot be skipped", 
     ],
   });
 });
+
+const signInEnv = {
+  ...env,
+  PUBLIC_ACCOUNT_CLOSURE_ENABLED: "false",
+  ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "false",
+  CLOSURE_SOURCE_ID: undefined,
+  CLOSURE_LEDGER: undefined,
+  DB: {
+    prepare(sql) {
+      assert.match(sql, /sqlite_schema/);
+      return { first: async () => ({ ready: 10 }) };
+    },
+  },
+};
+const signInEvidence = {
+  schedules: ["17 * * * *"],
+  sourceSchemaVerified: true,
+  manualPrivacyIntakeVerified: true,
+  manualDeletionProcedureVerified: true,
+  providerSmokeVerified: true,
+  hostedMaintenanceVerified: true,
+  freeCapacityVerified: true,
+  admissionPolicyApproved: true,
+  privacyNoticeVerified: true,
+  independentAcceptanceVerified: true,
+};
+
+test("sign-in-only preflight does not require closure ledger or erasure schedules", async () => {
+  assert.deepEqual(await inspectAuthLaunch(signInEnv, signInEvidence, "signin-only"), {
+    ready: true,
+    blockers: [],
+  });
+});
+
+test("sign-in-only preflight cannot waive privacy intake, schema, or disabled closure", async () => {
+  const result = await inspectAuthLaunch(
+    {
+      ...signInEnv,
+      PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
+      DB: { prepare: () => ({ first: async () => ({ ready: 9 }) }) },
+    },
+    { ...signInEvidence, manualPrivacyIntakeVerified: false, manualDeletionProcedureVerified: false },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: [
+      "activation_flags",
+      "manual_privacy_intake_evidence",
+      "manual_deletion_evidence",
+      "auth_schema_objects",
+    ],
+  });
+});
+
+test("sign-in-only preflight requires retention and rejects unknown scopes", async () => {
+  const result = await inspectAuthLaunch(
+    { ...signInEnv, PUBLIC_AUTH_CLEANUP_ENABLED: "false" },
+    { ...signInEvidence, schedules: [], hostedMaintenanceVerified: false },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: ["activation_flags", "separate_schedules", "hosted_maintenance_evidence"],
+  });
+  assert.deepEqual(await inspectAuthLaunch(signInEnv, signInEvidence, "other"), {
+    ready: false,
+    blockers: ["invalid_scope"],
+  });
+});
