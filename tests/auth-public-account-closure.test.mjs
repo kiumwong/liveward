@@ -19,7 +19,9 @@ import {
   closureLedgerSchema,
   createClosureRestoreLedger,
 } from "../src/auth/closure-restore-ledger.mjs";
+import { closureSourceSchema } from "../src/auth/closure-source-identity.mjs";
 
+const expectedSourceId = "92345678-1234-4234-8234-123456789abc";
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 function fixture(accountA = "a", accountB = "b") {
   const sql = new DatabaseSync(":memory:");
@@ -31,8 +33,10 @@ function fixture(accountA = "a", accountB = "b") {
     ...publicCallbackSchema,
     ...publicReconfirmationSchema,
     ...publicClosureSchema,
+    ...closureSourceSchema,
   ];
   for (const ddl of schema) sql.exec(ddl);
+  sql.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(expectedSourceId);
   const now = Date.now();
   for (const [n, account, subject] of [
     [1, accountA, "member"],
@@ -77,6 +81,10 @@ function fixture(accountA = "a", accountB = "b") {
   };
   // Unit-only receipt stub; a separate integration test uses a real ledger DB.
   const ledger = {
+    expectedSourceId,
+    async isEnabled() {
+      return true;
+    },
     async recordClosed(id) {
       return !!sql.prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?").get(id);
     },
@@ -317,6 +325,8 @@ run("one failed erasure does not block other accounts or expose identifiers", as
 
 run("ledger outage blocks acknowledgment and hard erasure; queue survives", async (f) => {
   const unavailable = {
+    expectedSourceId,
+    isEnabled: async () => true,
     recordClosed: async () => false,
     recordErased: async () => false,
   };
@@ -339,6 +349,7 @@ test("actual independent SQLite ledger receipt gates closure and hard erasure", 
   const sql = new DatabaseSync(":memory:");
   try {
     for (const ddl of closureLedgerSchema) sql.exec(ddl);
+    sql.prepare("INSERT INTO closure_lifecycle_control VALUES (1,?,0)").run(expectedSourceId);
     const binding = {
       prepare(query) {
         return {
@@ -356,7 +367,14 @@ test("actual independent SQLite ledger receipt gates closure and hard erasure", 
         };
       },
     };
-    const ledger = createClosureRestoreLedger({ source: f.db, ledger: binding });
+    const ledger = createClosureRestoreLedger({
+      source: f.db,
+      ledger: binding,
+      expectedSourceId,
+    });
+    sql.exec("UPDATE closure_lifecycle_control SET frozen=1");
+    assert.equal(await f.close({}, ledger), false);
+    sql.exec("UPDATE closure_lifecycle_control SET frozen=0");
     assert.equal(await f.close({}, ledger), true);
     const rows = await ledger.readPage();
     assert.equal(rows.length, 1);
@@ -364,6 +382,10 @@ test("actual independent SQLite ledger receipt gates closure and hard erasure", 
     assert.equal(rows[0].erased_at, null);
     f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
     assert.equal(await eraseClosedPublicAccounts(f.db, ledger, 6), false);
+    sql.exec("UPDATE closure_lifecycle_control SET frozen=1");
+    assert.equal(await eraseClosedPublicAccounts(f.db, ledger), false);
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+    sql.exec("UPDATE closure_lifecycle_control SET frozen=0");
     assert.equal(await eraseClosedPublicAccounts(f.db, ledger), true);
     const erased = await ledger.readPage();
     assert.equal(erased[0].closed_at, rows[0].closed_at);
@@ -373,4 +395,18 @@ test("actual independent SQLite ledger receipt gates closure and hard erasure", 
     sql.close();
     f.sql.close();
   }
+});
+
+run("source freeze prevents new closure and queued erasure writes", async (f) => {
+  f.sql.exec("UPDATE deployment_identity SET restore_ready=0");
+  assert.equal(await f.close(), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+  f.sql.exec("UPDATE deployment_identity SET restore_ready=1");
+  assert.equal(await f.close(), true);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1");
+  f.sql.exec("UPDATE deployment_identity SET restore_ready=0");
+  await eraseClosedPublicAccounts(f.db, f.ledger);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
+  f.sql.exec("UPDATE deployment_identity SET restore_ready=1");
+  assert.equal(await eraseClosedPublicAccounts(f.db, f.ledger), true);
 });

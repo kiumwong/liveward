@@ -118,3 +118,9 @@ CREATE TABLE public_account_reconfirmation (
   ) STRICT;
 
 CREATE INDEX public_account_reconfirmation_expiry ON public_account_reconfirmation(expires_at);
+
+CREATE TABLE deployment_identity (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    id TEXT NOT NULL,
+    restore_ready INTEGER NOT NULL DEFAULT 0 CHECK(restore_ready IN (0,1))
+  ) STRICT;

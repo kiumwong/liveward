@@ -2,6 +2,8 @@
 // Caller must have completed a separate identity reconfirmation and policy approval.
 // Retains an inactive identity only until in-flight public flows have expired.
 // Separate bounded erasure remains unmounted until independent acceptance.
+import { sourceIdValid } from "./closure-source-identity.mjs";
+
 export const publicClosureSchema = [
   `CREATE TABLE public_account_erasure_queue (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
@@ -75,6 +77,8 @@ export async function closePublicAccount(db, context, receiptLedger) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
+    typeof receiptLedger?.isEnabled !== "function" ||
+    !sourceIdValid(receiptLedger.expectedSourceId) ||
     approved !== true ||
     confirmed !== true ||
     typeof sessionDigest !== "string" ||
@@ -87,6 +91,7 @@ export async function closePublicAccount(db, context, receiptLedger) {
   )
     return false;
   try {
+    if ((await receiptLedger.isEnabled()) !== true) return false;
     // A single write and trigger, fenced by DB time and the verified subject.
     // Refuse non-public session history and known future dependency schemas.
     // This conservative fence is removed only by a reviewed integrated erasure transaction.
@@ -100,6 +105,8 @@ export async function closePublicAccount(db, context, receiptLedger) {
         WHERE s.digest=?1 AND a.issuer='https://accounts.google.com'
           AND a.subject=?2 AND a.subject<>?3 AND a.active=1
           AND s.revoked=0 AND s.expires_at>${now} AND f.phase=2
+          AND EXISTS (SELECT 1 FROM deployment_identity
+            WHERE singleton=1 AND id=?4 AND restore_ready=1)
           AND EXISTS (SELECT 1 FROM public_account_reconfirmation p
             WHERE p.session_digest=s.digest AND p.subject=a.subject AND p.phase=2
               AND p.expires_at>unixepoch())
@@ -112,7 +119,7 @@ export async function closePublicAccount(db, context, receiptLedger) {
           )
         RETURNING account_id`,
       )
-      .bind(sessionDigest, verifiedSubject, protectedSubject)
+      .bind(sessionDigest, verifiedSubject, protectedSubject, receiptLedger.expectedSourceId)
       .all();
     if (result?.success !== true || result.results?.length !== 1) return false;
     // The source closure committed; its durable queue survives ledger outages.
@@ -129,6 +136,8 @@ export async function closePublicAccount(db, context, receiptLedger) {
 const eligible = `FROM public_account_erasure_queue q
         JOIN auth_accounts a ON a.id=q.account_id
         WHERE q.eligible_at<=unixepoch() AND q.retry_after<=unixepoch() AND a.active=0
+          AND EXISTS (SELECT 1 FROM deployment_identity
+            WHERE singleton=1 AND id=?1 AND restore_ready=1)
           AND a.issuer='https://accounts.google.com'
           ${dependencyFence}
           AND NOT EXISTS (
@@ -144,15 +153,18 @@ export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
     typeof receiptLedger?.recordErased !== "function" ||
+    typeof receiptLedger?.isEnabled !== "function" ||
+    !sourceIdValid(receiptLedger.expectedSourceId) ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
     limit > 5
   )
     return false;
   try {
+    if ((await receiptLedger.isEnabled()) !== true) return false;
     const selected = await db
-      .prepare(`SELECT q.account_id ${eligible} ORDER BY q.eligible_at,q.account_id LIMIT ?1`)
-      .bind(limit)
+      .prepare(`SELECT q.account_id ${eligible} ORDER BY q.eligible_at,q.account_id LIMIT ?2`)
+      .bind(receiptLedger.expectedSourceId, limit)
       .all();
     if (selected?.success !== true || !Array.isArray(selected.results)) return false;
     let ok = true;
@@ -165,9 +177,9 @@ export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
         const result = await db
           .prepare(
             `INSERT INTO public_account_erasure_write(account_id)
-            SELECT q.account_id ${eligible} AND q.account_id=?1 RETURNING account_id`,
+            SELECT q.account_id ${eligible} AND q.account_id=?2 RETURNING account_id`,
           )
-          .bind(row.account_id)
+          .bind(receiptLedger.expectedSourceId, row.account_id)
           .all();
         if (result?.success === true && result.results?.length === 1) {
           if ((await receiptLedger.recordErased(row.account_id)) !== true) ok = false;
@@ -182,9 +194,11 @@ export async function eraseClosedPublicAccounts(db, receiptLedger, limit = 5) {
         // defer the failing account so later due accounts cannot be starved.
         await db
           .prepare(
-            "UPDATE public_account_erasure_queue SET retry_after=unixepoch()+3600 WHERE account_id=?1 RETURNING account_id",
+            `UPDATE public_account_erasure_queue SET retry_after=unixepoch()+3600
+            WHERE account_id=?1 AND EXISTS(SELECT 1 FROM deployment_identity
+              WHERE singleton=1 AND id=?2 AND restore_ready=1) RETURNING account_id`,
           )
-          .bind(row.account_id)
+          .bind(row.account_id, receiptLedger.expectedSourceId)
           .all();
       } catch {
         // Keep the queue intact; operator backlog monitoring remains required.
