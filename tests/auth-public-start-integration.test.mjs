@@ -114,7 +114,7 @@ run(
     assert.equal(await digestState(row.verifier), u.searchParams.get("code_challenge"));
     assert.equal(u.searchParams.get("redirect_uri"), origin + "/api/auth/google/callback");
     assert.equal(u.searchParams.get("code_challenge_method"), "S256");
-    assert.equal(u.searchParams.get("scope"), "openid");
+    assert.equal(u.searchParams.get("scope"), "openid email profile");
     assert.equal(u.href.includes(row.verifier), false);
     assert.equal(u.href.includes("synthetic-proof"), false);
     assert.equal(f.count(), 1);
