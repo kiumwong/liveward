@@ -573,7 +573,7 @@ try {
       .run();
     await db
       .prepare("INSERT INTO auth_google_profiles VALUES (?,?,?,?)")
-      .bind(accountId, "{}", stamp, stamp)
+      .bind(accountId, JSON.stringify({ name: "Closure Fixture" }), stamp, stamp)
       .run();
     const flow = fixtureToken(190 + index);
     await db
@@ -621,6 +621,10 @@ try {
     await studio.send("Page.navigate", { url: origin + "/" });
     await studioStatus("Signed in with Google");
     assert.equal(await studio.evaluate("document.getElementById('publicAccount').hidden"), false);
+    assert.equal(
+      await studio.evaluate("document.getElementById('publicAccountDetails').textContent"),
+      "Closure Fixture",
+    );
     await studio.evaluate(`(async () => {
       const { mountAccountClosure } = await import("/account-closure.js");
       const { createAccountClosureClient } = await import("/account-closure-client.js");
@@ -672,6 +676,20 @@ try {
       "terminal closure outcome",
     );
     assert.equal(await studio.evaluate("document.activeElement.id"), "accountClosureStatus");
+    if (scenario !== "refused") {
+      await studio.evaluate(`window.dispatchEvent(new Event("focus"));
+        document.getElementById("publicAccountRefresh").click();
+        document.getElementById("publicAccountLogout").click();`);
+      assert.equal(
+        await studio.evaluate(`(() => {
+          const $ = (id) => document.getElementById(id);
+          return $("publicAccountDetails").hidden && !$("publicAccountDetails").textContent
+            && $("publicAccountSignIn").hidden && $("publicAccountLogout").hidden
+            && $("publicAccountRefresh").hidden;
+        })()`),
+        true,
+      );
+    }
     if (scenario !== "refused") await studio.evaluate("window.fixtureClosure.sync()");
     assert.equal(
       await studio.evaluate(`(() => {

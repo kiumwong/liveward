@@ -137,6 +137,11 @@ export function mountAccountClosure({
     } finally {
       busy = false;
       render(status.textContent);
+      if (stage === "closed" || stage === "uncertain") {
+        section.dispatchEvent(
+          new CustomEvent("liveward:closure-outcome", { bubbles: true, detail: stage }),
+        );
+      }
       status.focus();
     }
   });

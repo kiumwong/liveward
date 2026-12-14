@@ -9,6 +9,10 @@ function fixture() {
       value: "",
       handlers: {},
       focused: false,
+      events: [],
+      dispatchEvent(event) {
+        this.events.push(event);
+      },
       focus() {
         this.focused = true;
       },
@@ -78,6 +82,10 @@ test("closure UI requires authoritative verification and typed confirmation", as
   assert.equal(submit.disabled, true);
   assert.equal(begin.hidden, true);
   assert.match(f.fields.status.textContent, /account is closed/);
+  assert.equal(f.fields.section.events.length, 1);
+  assert.equal(f.fields.section.events[0].type, "liveward:closure-outcome");
+  assert.equal(f.fields.section.events[0].detail, "closed");
+  assert.equal(f.fields.section.events[0].bubbles, true);
 });
 
 test("pending receipt remains visible and cannot resubmit or disappear on sync", async () => {
@@ -107,6 +115,7 @@ test("unknown closure outcome does not claim closure or enable retry", async () 
   assert.equal(f.fields.begin.hidden, true);
   assert.equal(f.fields.submit.disabled, true);
   assert.match(f.fields.status.textContent, /could not confirm the outcome/);
+  assert.equal(f.fields.section.events[0].detail, "uncertain");
 });
 
 test("a stale verification response cannot reopen closure controls after submission", async () => {
@@ -147,6 +156,7 @@ test("known refusal locks mutations until a fresh authoritative status check", a
   await f.fields.begin.handlers.click();
   await f.fields.cancel.handlers.click();
   assert.equal(attempts, 1);
+  assert.equal(f.fields.section.events.length, 0);
   await f.fields.refresh.handlers.click();
   assert.equal(f.fields.refresh.hidden, true);
   assert.equal(f.fields.confirm.hidden, false);

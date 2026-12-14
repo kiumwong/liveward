@@ -167,6 +167,7 @@ export function mountPublicAccount({
   win = window,
 }) {
   let busy = false;
+  let closureTerminal = false;
   function showProfile(profile) {
     if (!details) return;
     const rows = [
@@ -179,11 +180,26 @@ export function mountPublicAccount({
     details.textContent = rows.join("\n");
     details.hidden = rows.length === 0;
   }
+  // A terminal closure outcome only restricts this tab's account UI.
+  // It grants no authority and must not be used as server-side session evidence.
+  section.addEventListener("liveward:closure-outcome", (event) => {
+    if (event.detail !== "closed" && event.detail !== "uncertain") return;
+    closureTerminal = true;
+    showProfile(null);
+    signIn.hidden = true;
+    logout.hidden = true;
+    refresh.hidden = true;
+    state.textContent =
+      event.detail === "closed"
+        ? "Account closed. Your current draft is unchanged."
+        : "Account status uncertain. Do not repeat the closure request.";
+  });
   async function sync() {
-    if (busy) return;
+    if (busy || closureTerminal) return;
     busy = true;
     try {
       const result = await client.session();
+      if (closureTerminal) return;
       section.hidden = result.status === "disabled";
       signIn.hidden = result.status !== "anonymous";
       logout.hidden = result.status !== "authenticated";
@@ -200,13 +216,14 @@ export function mountPublicAccount({
   }
   refresh.addEventListener("click", sync);
   logout.addEventListener("click", async () => {
-    if (busy) return;
+    if (busy || closureTerminal) return;
     busy = true;
     logout.disabled = true;
     signIn.hidden = true;
     showProfile(null);
     try {
       const result = await client.logout();
+      if (closureTerminal) return;
       logout.hidden = result.status === "anonymous";
       signIn.hidden = result.status !== "anonymous";
       state.textContent =
