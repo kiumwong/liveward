@@ -11,7 +11,7 @@
     "check": "npm run format:check && npm run lint && node --check src/worker.mjs && node --check src/generation.mjs && node --check public/design.js && node --check public/app.js && node --check scripts/smoke.mjs && node --check scripts/install-git-hooks.mjs && npm test",
     "smoke": "node scripts/smoke.mjs",
     "format": "prettier --write \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
-    "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
+    "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\" || (node_modules/.bin/prettier tests/auth-public-google-runtime.test.mjs | diff -u tests/auth-public-google-runtime.test.mjs -; exit 1)",
     "lint": "eslint src public tests scripts eslint.config.js --max-warnings 0",
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
