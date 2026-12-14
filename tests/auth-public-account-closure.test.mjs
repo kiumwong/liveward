@@ -40,9 +40,7 @@ function fixture() {
     sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(token(n + 10), token(n));
   }
   const start = Math.floor(now / 1000);
-  const proof = sql.prepare(
-    "INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)",
-  );
+  const proof = sql.prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)");
   proof.run(token(1), token(80), "member", "", "", start, start + 300);
   proof.run(token(2), token(81), "member", "", "", start, start + 300);
   const db = {
@@ -106,9 +104,8 @@ run("closure rejects missing approval, wrong identity and protected subject", as
 });
 
 run("closure rejects stale or controlled session history", async (f) => {
-  f.sql
-    .prepare("UPDATE public_account_reconfirmation SET started_at=1,expires_at=301 WHERE session_digest=?")
-    .run(token(1));
+  const expired = "UPDATE public_account_reconfirmation SET started_at=1,expires_at=301";
+  f.sql.prepare(expired + " WHERE session_digest=?").run(token(1));
   assert.equal(await f.close(), false);
   f.sql
     .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")

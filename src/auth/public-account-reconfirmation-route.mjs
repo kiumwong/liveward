@@ -125,7 +125,11 @@ export function createPublicReconfirmationRoute({
         result.identity?.issuer !== "https://accounts.google.com" ||
         result.identity?.subject !== consumed.reconfirmation.subject ||
         consumed.expiresAt <= Math.floor(clock() / 1000) ||
-        !(await store.markVerified({ sessionDigest, stateDigest, subject: result.identity.subject }))
+        !(await store.markVerified({
+          sessionDigest,
+          stateDigest,
+          subject: result.identity.subject,
+        }))
       )
         return denied();
       // The proof stays server-side and is bound to this session and expiry.

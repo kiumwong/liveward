@@ -35,3 +35,7 @@ Dedicated POST start and GET callback adapters are unmounted. Start requires sam
 ## Atomic closure authorization (draft)
 
 Reconfirmation now records a claimed phase before exchange, a verified phase after signed identity checks, and scrubs secrets on verification. A proof stays server-side, bound to the original public session, exact subject and database expiry. The closure transaction requires that proof plus explicit confirmation and approved policy; it removes all account proofs atomically with revocation/profile removal. A failed exchange cannot retry its claimed intent. Expired or failed intents still require bounded cleanup. No public deletion route, no actual erasure or production activation is authorized.
+
+## Account deletion interface (draft)
+
+Hidden Studio markup and an unmounted controller require authoritative server verification before typed DELETE confirmation. Start alone cannot unlock deletion. Cancellation and ambiguous outcomes fail closed; no account data or credentials are persisted in the browser. The controller requires an injected approved client and is not imported by Studio. Final copy must explain approved deletion scope, export, subscriptions, retained records and backups. No destructive API or real account deletion is exposed.
