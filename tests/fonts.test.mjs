@@ -62,7 +62,8 @@ test("the brief offers the font menu and, for known industries, exact photo slot
   const cafe = generationMessages("A cozy coffee shop and bakery", null, MODELS.gemma)[0].content;
   assert.ok(cafe.includes(fontMenuText()));
   assert.match(cafe, /data-slot="hero" data-subject="coffee croissant"/);
-  assert.equal(photoGuidance("A plumbing company"), "");
+  assert.match(photoGuidance("A plumbing company"), /NO PHOTOS are available/);
+  assert.doesNotMatch(photoGuidance("A plumbing company"), /data-slot="hero" data-subject/);
   assert.match(photoGuidance("Wedding florist"), /data-slot="hero" data-subject="/);
 });
 

@@ -128,9 +128,13 @@ export const FONT_GUIDANCE =
 
 // When the prompt names an industry with curated photos, tell the model the
 // exact slots and subjects that will resolve, so the photos actually appear.
+export const NO_PHOTOS_GUIDANCE =
+  "\n\nNO PHOTOS are available for this business: do not use data-slot images. Use one liveward-asset illustration for the hero (choose the marker that best fits the business) and let the other sections rely on typography, color and layout.";
 export function photoGuidance(prompt) {
   const industry = detectCuratedIndustry(typeof prompt === "string" ? prompt : "");
-  if (!industry) return "";
+  // Without curated photos a data-slot image renders as an empty box, so
+  // steer the hero to an embedded illustration instead.
+  if (!industry) return NO_PHOTOS_GUIDANCE;
   const slots = (CURATED_SLOT_ORDER[industry] ?? [])
     .map((slot) => {
       const phrases = CURATED_SUBJECT_PHRASES[industry + "." + slot] ?? [];
