@@ -1,5 +1,5 @@
--- PROPOSAL ONLY: additive, requires canonical auth migration 0007.
--- Allocate migration number after checking latest main. Do not apply remotely.
+-- Additive public Google OAuth schema; requires canonical auth migration 0007.
+-- Remote application requires explicit release approval; public mode remains off.
 CREATE TABLE public_oauth_challenges (
     intent TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,
     issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,

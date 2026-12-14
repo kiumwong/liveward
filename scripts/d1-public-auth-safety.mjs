@@ -1,4 +1,4 @@
-// Proposed CI harness for #61/#142 after LW61-SAFETY-53. Local D1 only.
+// CI harness for #61/#142. Local D1 only; never applies remote migrations.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +58,7 @@ try {
       Date.now() + 3600000,
     ),
   ]);
-  await A.batch(ddl("../migration-proposal/public-oauth.sql").map((s) => A.prepare(s)));
+  await A.batch(ddl("../migrations/0012_public_google_oauth.sql").map((s) => A.prepare(s)));
   b = start("b");
   const B = await b.getD1Database("DB");
   const read = (db, q, ...v) =>
