@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createAuthDispatcher } from "../src/auth/public-google-runtime.mjs";
 import { createGoogleIntent } from "../src/auth/google-identity.mjs";
+import { createGoogleCallback } from "../src/auth/google-callback.mjs";
 import { digestToken, issueSession } from "../src/auth/session.mjs";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
@@ -13,7 +14,7 @@ const callback = "/api/auth/google/callback";
 const session = "/api/auth/session";
 const logout = "/api/auth/logout";
 const cancel = "/api/auth/google/cancel";
-function fixture() {
+function fixture({ googleProvider = null } = {}) {
   const sql = new DatabaseSync(":memory:");
   sql.exec(
     "PRAGMA foreign_keys=ON; CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,active INTEGER NOT NULL,UNIQUE(issuer,subject)) STRICT; CREATE TABLE auth_account_sessions(digest TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id),expires_at INTEGER NOT NULL,revoked INTEGER NOT NULL) STRICT;",
@@ -76,7 +77,9 @@ function fixture() {
     PUBLIC_OAUTH_CHALLENGE_PER_BROWSER: "4",
     PUBLIC_OAUTH_CHALLENGE_GLOBAL: "10",
   };
-  const clock = () => Math.floor(Date.now() / 1000) * 1000 - 1000;
+  const fixedClock = Math.floor(Date.now() / 1000) * 1000 - 1000;
+  const clock = () =>
+    googleProvider ? fixedClock : Math.floor(Date.now() / 1000) * 1000 - 1000;
   const deps = {
     clock,
     digestToken,
@@ -106,6 +109,9 @@ function fixture() {
       },
     fetchImpl: async (url, init) => {
       provider++;
+      if (googleProvider && url !== "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+        return googleProvider(url, init, clock() / 1000);
+      }
       assert.equal(url, "https://challenges.cloudflare.com/turnstile/v0/siteverify");
       const body = JSON.parse(init.body);
       return Response.json({
@@ -117,6 +123,7 @@ function fixture() {
       });
     },
   };
+  if (googleProvider) deps.createGoogleCallback = createGoogleCallback;
   const call = (path, { cookie, method = "GET", body = {}, headers = {}, over = {} } = {}) =>
     createAuthDispatcher(
       { ...env, ...over },
@@ -169,7 +176,7 @@ async function start(f) {
   const url = new URL((await r.json()).authorizationUrl);
   assert.equal(url.origin, "https://accounts.google.com");
   assert.equal(url.searchParams.get("redirect_uri"), origin + callback);
-  return { cookie, path: callback + "?code=fixture-code&state=" + url.searchParams.get("state") };
+  return { cookie, url, path: callback + "?code=fixture-code&state=" + url.searchParams.get("state") };
 }
 run("default off and exclusive test dispatch", async (f) => {
   assert.equal(
@@ -352,4 +359,87 @@ run("malformed cookie names cannot bypass public auth boundaries", async (f) => 
   });
   assert.equal(malformedLogout.status, 503);
   assert.equal((await (await f.call(session, { cookie })).json()).status, "authenticated");
+});
+
+test("public callback verifies signed Google identity and PKCE before creating a session", async () => {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const key = {
+    ...(await crypto.subtle.exportKey("jwk", pair.publicKey)),
+    kid: "public-fixture-key",
+    use: "sig",
+  };
+  const enc = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  let intent, invalid;
+  let exchanges = 0;
+  const googleProvider = async (url, init, now) => {
+    assert.equal(init.redirect, "manual");
+    if (url === "https://www.googleapis.com/oauth2/v3/certs") {
+      return Response.json({ keys: [key] }, { headers: { "Cache-Control": "max-age=300" } });
+    }
+    assert.equal(url, "https://oauth2.googleapis.com/token");
+    exchanges++;
+    assert.equal(init.body.get("code"), "fixture-code");
+    assert.equal(init.body.get("redirect_uri"), origin + callback);
+    const verifier = init.body.get("code_verifier");
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    assert.equal(Buffer.from(hash).toString("base64url"), intent.searchParams.get("code_challenge"));
+    const claims = {
+      iss: "https://accounts.google.com",
+      aud: "123-test.apps.googleusercontent.com",
+      sub: "signed-public-fixture",
+      nonce: invalid === "nonce" ? "wrong-nonce" : intent.searchParams.get("nonce"),
+      iat: now - 1,
+      exp: now + 300,
+    };
+    if (invalid === "audience") claims.aud = "wrong-client";
+    const payload = enc({ alg: "RS256", kid: key.kid, typ: "JWT" }) + "." + enc(claims);
+    const bytes = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      pair.privateKey,
+      new TextEncoder().encode(payload),
+    );
+    const signature = new Uint8Array(bytes);
+    if (invalid === "signature") signature[0] ^= 1;
+    const idToken = payload + "." + Buffer.from(signature).toString("base64url");
+    return Response.json({ id_token: idToken, access_token: "never-return-or-store" });
+  };
+  const f = fixture({ googleProvider });
+  try {
+    for (const fault of ["nonce", "audience", "signature", null, null]) {
+      invalid = fault;
+      const attempt = await start(f);
+      intent = attempt.url;
+      const r = await f.call(attempt.path, { cookie: attempt.cookie });
+      if (fault) {
+        assert.equal(r.headers.get("Location"), "/sign-in.html#signin-failed");
+        assert.equal(r.headers.getSetCookie().length, 0);
+        assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 0);
+        await f.call(cancel, { method: "POST", cookie: attempt.cookie });
+        continue;
+      }
+      assert.equal(r.headers.get("Location"), "/sign-in.html#complete");
+      const cookie = cookieOf(r);
+      const state = await (await f.call(session, { cookie })).json();
+      assert.equal(state.status, "authenticated");
+      assert.ok(Object.values(state.capabilities).every((value) => !value));
+      assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+      const replay = await f.call(attempt.path, { cookie: attempt.cookie });
+      assert.equal(replay.headers.getSetCookie().length, 0);
+      assert.equal((await f.call(logout, { method: "POST", cookie })).status, 200);
+      assert.equal((await (await f.call(session, { cookie })).json()).status, "anonymous");
+    }
+    assert.equal(exchanges, 5);
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_account_sessions").get().n, 2);
+  } finally {
+    f.sql.close();
+  }
 });
