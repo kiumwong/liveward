@@ -173,7 +173,11 @@ test("sign-in-only preflight cannot waive privacy intake, schema, or disabled cl
       PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
       DB: { prepare: () => ({ first: async () => ({ ready: 9 }) }) },
     },
-    { ...signInEvidence, manualPrivacyIntakeVerified: false, manualDeletionProcedureVerified: false },
+    {
+      ...signInEvidence,
+      manualPrivacyIntakeVerified: false,
+      manualDeletionProcedureVerified: false,
+    },
     "signin-only",
   );
   assert.deepEqual(result, {
