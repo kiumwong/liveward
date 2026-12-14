@@ -520,6 +520,20 @@ function businessName() {
 function pilotTokenPresent() {
   return Boolean($("token").value.trim());
 }
+// Guest generation (server health reports a boolean): without the pilot
+// token, one new website with the default model, no inspiration links.
+let guestAvailable = false;
+// The account session decides who is a guest (LW143 ChatGPT): only a
+// confirmed signed-out visitor is. "unknown" until /api/auth/session
+// answers; a signed-in account never spends the guest allowance.
+let sessionState = "unknown";
+function guestMode() {
+  return guestAvailable && !pilotTokenPresent() && sessionState === "anonymous";
+}
+const SIGNED_IN_NO_GENERATION =
+  "You're signed in. Generation for accounts opens soon; your draft is unchanged.";
+const SESSION_UNKNOWN =
+  "We couldn't check your sign-in. Your draft is unchanged. Try again shortly.";
 // Normalized identity for a submitted or evidence URL: the same
 // normalization the server applies in websiteSource (origin + pathname,
 // no query or fragment), with a single trailing slash folded so
@@ -655,14 +669,21 @@ async function api(path, body, onProgress) {
   if (!PUBLISHING_AVAILABLE && (path === "publish" || path === "unpublish"))
     throw new Error(PUBLISHING_UNAVAILABLE_COPY);
   const token = $("token").value.trim();
-  if (!token) throw new Error("Enter the founder pilot token first.");
+  const asGuest = !token && path === "generate" && guestMode();
+  if (!token && !asGuest) throw new Error("Enter the founder pilot token first.");
   const res = await fetch("/api/" + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer " + token,
-      "X-Liveward-Session": studioSession,
-      ...(onProgress ? { Accept: "application/x-ndjson" } : {}),
+      // A guest request carries no token; the server checks it came from
+      // the Studio (same origin, JSON, this header).
+      ...(asGuest
+        ? { "X-Liveward-Mutation": "1" }
+        : {
+            Authorization: "Bearer " + token,
+            "X-Liveward-Session": studioSession,
+            ...(onProgress ? { Accept: "application/x-ndjson" } : {}),
+          }),
     },
     body: JSON.stringify(body),
   });
@@ -1165,12 +1186,21 @@ async function createWebsite() {
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
-  if (!pilotTokenPresent()) {
+  if (!pilotTokenPresent() && guestAvailable && sessionState === "authenticated")
+    return status(SIGNED_IN_NO_GENERATION);
+  if (!pilotTokenPresent() && guestAvailable && sessionState !== "anonymous")
+    return status(SESSION_UNKNOWN);
+  if (!pilotTokenPresent() && !guestAvailable) {
     openPilotAccess();
     return status(
       "Enter the founder pilot token to generate. The Pilot access panel is open (person icon, top right).",
     );
   }
+  const guest = guestMode();
+  if (guest && references.length)
+    return status(
+      "Inspiration websites need sign-in. Clear inspiration to create your free website as a guest.",
+    );
   saveBrief();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
@@ -1179,7 +1209,11 @@ async function createWebsite() {
   startActivity("Generating website");
   status("Generating…");
   try {
-    const data = await api("generate", { prompt, model: $("model").value, references }, activity);
+    const data = await api(
+      "generate",
+      { prompt, model: guest ? "auto" : $("model").value, references },
+      activity,
+    );
     if (currentProjectId !== opProject || opId !== operationSeq) {
       status(
         "The result arrived after you switched projects, so it was not applied. Your draft is unchanged.",
@@ -1869,11 +1903,17 @@ function updateCreationReady() {
   $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
-    : !auth
-      ? "Enter the founder pilot token (person icon, top right) to generate or refine."
-      : !references.length
-        ? "Ready to generate. Add inspiration to influence the design and outcome."
-        : "Ready to generate with your selected website inspiration.";
+    : !auth && guestAvailable && sessionState === "authenticated"
+      ? SIGNED_IN_NO_GENERATION
+      : !auth && guestAvailable && sessionState !== "anonymous"
+        ? SESSION_UNKNOWN
+        : !auth && guestAvailable
+          ? "As a guest you can create 1 free website today with the default model. Sign in to refine, add inspiration or create more."
+          : !auth
+            ? "Enter the founder pilot token (person icon, top right) to generate or refine."
+            : !references.length
+              ? "Ready to generate. Add inspiration to influence the design and outcome."
+              : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
@@ -2379,6 +2419,22 @@ fetch("/api/model-default")
   });
 fetch("/api/health")
   .then((r) => r.json())
+  .then((r) => {
+    guestAvailable = r.guestGeneration === true;
+    updateCreationReady();
+    if (guestAvailable)
+      return fetch("/api/auth/session", { credentials: "same-origin" })
+        .then((s) => (s.ok ? s.json() : null))
+        .then((s) => {
+          sessionState = ["anonymous", "authenticated"].includes(s?.status) ? s.status : "unknown";
+        })
+        .catch(() => {
+          sessionState = "unknown";
+        })
+        .finally(updateCreationReady)
+        .then(() => r);
+    return r;
+  })
   .then((r) => {
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")

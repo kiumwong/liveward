@@ -35,7 +35,9 @@ import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
-import { digestToken, issueSession } from "./auth/session.mjs";
+import { digestToken, getSession, issueSession, readSessionCookie } from "./auth/session.mjs";
+import { allowSessionMutation } from "./auth/request-security.mjs";
+import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -126,6 +128,90 @@ export async function reserveGeneration(db, day, neurons) {
   )
     throw Error("Invalid quota reservation");
   return attempt;
+}
+// Guest generation (founder decision: 1 generation per guest, from a guest
+// pool of 5 a day inside the shared cap). Off unless GUEST_GENERATION is
+// "on". A guest is a per-day HMAC of the connecting IP (never stored raw),
+// keyed with the pilot token, so it can't be listed or linked across days.
+export const GUEST_POOL_LIMIT = 5;
+export const guestGenerationEnabled = (env) =>
+  env.GUEST_GENERATION === "on" &&
+  typeof env.PILOT_TOKEN === "string" &&
+  env.PILOT_TOKEN.length >= 32;
+export async function guestKey(env, req, day) {
+  const ip = req.headers.get("CF-Connecting-IP");
+  if (!ip || ip.length > 64) return null;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(env.PILOT_TOKEN),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("guest|" + day + "|" + ip)),
+  );
+  return btoa(String.fromCharCode(...mac.subarray(0, 16)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+// The shared attempt and neuron rows, the day's guest pool row and this
+// guest's row move together in one SQLite statement, or not at all.
+// Returns { attempt } on success, or { refused: "guest_used" | "guest_pool"
+// | "pilot_limit" }.
+export async function reserveGuestGeneration(db, day, guest, neurons) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !/^[A-Za-z0-9_-]{16,43}$/.test(guest ?? "") ||
+    !Number.isSafeInteger(neurons) ||
+    neurons <= 0
+  )
+    throw Error("Invalid reservation");
+  if (neurons > DAILY_NEURON_LIMIT) return { refused: "pilot_limit" };
+  const bound = "!neurons:" + day;
+  const pool = "!guest:" + day;
+  const mine = "!guest:" + day + ":" + guest;
+  const result = await db
+    .prepare(
+      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons, COALESCE((SELECT count FROM generation_quota WHERE day=?6),0) AS pool, COALESCE((SELECT count FROM generation_quota WHERE day=?7),0) AS mine), deltas(day,delta) AS (VALUES (?1,1),(?2,?3),(?6,1),(?7,1)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3 AND pool BETWEEN 0 AND ?8 AND mine=0 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+    )
+    .bind(
+      day,
+      bound,
+      neurons,
+      DAILY_ATTEMPT_LIMIT - 1,
+      DAILY_NEURON_LIMIT,
+      pool,
+      mine,
+      GUEST_POOL_LIMIT - 1,
+    )
+    .all();
+  if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
+  if (result.results.length === 0) {
+    const row = await db
+      .prepare(
+        "SELECT (SELECT count FROM generation_quota WHERE day=?1) AS mine, (SELECT count FROM generation_quota WHERE day=?2) AS pool",
+      )
+      .bind(mine, pool)
+      .first();
+    if (row?.mine > 0) return { refused: "guest_used" };
+    if (row?.pool >= GUEST_POOL_LIMIT) return { refused: "guest_pool" };
+    return { refused: "pilot_limit" };
+  }
+  const by = (key) => result.results.find((row) => row.day === key)?.count;
+  const attempt = by(day);
+  if (
+    result.results.length !== 4 ||
+    !Number.isSafeInteger(attempt) ||
+    attempt < 1 ||
+    attempt > DAILY_ATTEMPT_LIMIT ||
+    !(by(bound) >= neurons && by(bound) <= DAILY_NEURON_LIMIT) ||
+    !(by(pool) >= 1 && by(pool) <= GUEST_POOL_LIMIT) ||
+    by(mine) !== 1
+  )
+    throw Error("Invalid quota reservation");
+  return { attempt: { day, count: attempt } };
 }
 // Classifies a refused reservation. Only "exhausted" (a well-formed ledger
 // whose attempt or neuron ceiling cannot take this request) may move work to
@@ -230,6 +316,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       status: "ok",
       version: "0.5.6",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
+      guestGeneration: guestGenerationEnabled(env),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
@@ -272,7 +359,51 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         headers,
       });
     }
-    if (!authorized(req, env)) return json({ error: "Pilot authorization required" }, 401);
+    // A guest (no pilot token) may only create one new site, from the Studio
+    // itself, when guest generation is on. Everything else needs the token.
+    const guest =
+      !authorized(req, env) &&
+      url.pathname === "/api/generate" &&
+      guestGenerationEnabled(env) &&
+      allowSessionMutation(req, env.STUDIO_ORIGIN);
+    if (!guest && !authorized(req, env))
+      return json({ error: "Pilot authorization required" }, 401);
+    // Only a confirmed signed-out caller is a guest (LW143 ChatGPT). A
+    // signed-in account never spends the guest allowance: until account
+    // generation exists it gets a typed refusal, and an unreadable session
+    // fails closed. Both happen before any reservation or inference.
+    if (guest) {
+      const cookieHeader = req.headers.get("Cookie");
+      // A session cookie that is present but malformed, or sent twice, is
+      // ambiguous, not signed out: fail closed like an unreadable session.
+      const presented = (cookieHeader ?? "")
+        .split(";")
+        .filter((part) => part.trim().startsWith("__Host-liveward_session=")).length;
+      const ambiguous = presented > 1 || (presented === 1 && !readSessionCookie(cookieHeader));
+      const session = ambiguous
+        ? { status: "unavailable" }
+        : await getSession({
+            store: createD1GoogleAccountStore(env.DB),
+            cookieHeader,
+            now: Date.now(),
+          });
+      if (session.status === "authenticated")
+        return json(
+          {
+            error: "You're signed in. Generation for accounts opens soon; your draft is unchanged.",
+            code: "account_generation_unavailable",
+          },
+          403,
+        );
+      if (session.status !== "anonymous")
+        return json(
+          {
+            error: "We couldn't check your sign-in. Your draft is unchanged. Try again shortly.",
+            code: "session_unavailable",
+          },
+          503,
+        );
+    }
     if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
     let body;
     try {
@@ -349,6 +480,19 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       }
       if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > MAX_PROMPT)
         return json({ error: "Enter a prompt of 1–4000 characters" }, 400);
+      // Guests get one new site with the default model: no refinement, model
+      // choice, inspiration links or external fallback.
+      if (
+        guest &&
+        (body.html != null ||
+          references.length ||
+          !(body.model === undefined || body.model === "auto") ||
+          body.allowExternalFallback !== undefined)
+      )
+        return json(
+          { error: "Sign in to refine, choose a model or add inspiration.", code: "guest_scope" },
+          403,
+        );
       if (body.html != null && !validHtml(body.html))
         return json(
           { error: "Existing HTML must be a complete document under 160000 characters" },
@@ -390,10 +534,35 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("quota", "Checking available generation quota.");
       const now = Date.now();
       const day = new Date(now).toISOString().slice(0, 10);
-      const quota = await reserveGeneration(env.DB, day, neurons);
+      let quota;
+      if (guest) {
+        const key = await guestKey(env, req, day);
+        if (!key)
+          return json(
+            { error: "Guest generation is unavailable.", code: "guest_unavailable" },
+            403,
+          );
+        const held = await reserveGuestGeneration(env.DB, day, key, neurons);
+        if (held.refused)
+          return json(
+            {
+              error:
+                held.refused === "guest_used"
+                  ? "You've used your free generation for today. Sign in to keep creating."
+                  : held.refused === "guest_pool"
+                    ? "Today's free guest generations are used up. Sign in to keep creating, or try again after midnight UTC."
+                    : "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
+              code: held.refused,
+              attemptsRemaining: 0,
+            },
+            429,
+          );
+        quota = held.attempt;
+      } else quota = await reserveGeneration(env.DB, day, neurons);
       const autoModel = body.model === undefined || body.model === "auto";
       const fallback =
         !quota &&
+        !guest &&
         autoModel &&
         body.allowExternalFallback === true &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
