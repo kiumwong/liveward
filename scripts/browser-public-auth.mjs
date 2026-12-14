@@ -133,6 +133,7 @@ try {
     "studio-public-auth.js",
     "sign-in.html",
     "sign-in.js",
+    "privacy.html",
     "account-closure.js",
     "account-closure-client.js",
     "reconfirm.html",
@@ -499,6 +500,18 @@ try {
       );
     }
   };
+  await waitStatus("Ready to sign in");
+  await login.evaluate("document.querySelector('a[href=\"/privacy.html\"]').click()");
+  await until(
+    () => login.evaluate("document.getElementById('privacyHeading')?.textContent === 'Account privacy'"),
+    "privacy notice before Google sign-in",
+  );
+  assert.equal(
+    await login.evaluate("document.querySelector('a[href^=\"mailto:\"]').getAttribute('href')"),
+    "mailto:job1000@muse.ai",
+  );
+  await login.evaluate("document.querySelector('a[href=\"/sign-in.html\"]').click()");
+  await waitStatus("Ready to sign in");
   const click = (id) => {
     const expression = "document.getElementById(" + JSON.stringify(id) + ").click()";
     return login.evaluate(expression);
