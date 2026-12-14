@@ -1,6 +1,7 @@
 // Read-only operator preflight. Never expose this module as a public route.
 // Reports only configuration categories; never return credentials or identities.
 import { sourceIdValid } from "./closure-source-identity.mjs";
+import { dependencyFence } from "./public-account-closure.mjs";
 
 const cron = ["17 * * * *", "37 * * * *", "57 * * * *"];
 const integer = (value, min, max) =>
@@ -23,6 +24,19 @@ export async function inspectAuthLaunch(env, evidence = {}) {
     // Invalid configuration.
   }
   check(secureOrigin, "studio_origin");
+  // Inspect a proposed activation snapshot, never change live flags.
+  check(
+    env.GOOGLE_AUTH_MODE === "public" &&
+      env.PUBLIC_GOOGLE_AUTH_ENABLED === "true" &&
+      env.PUBLIC_ACCOUNT_CLOSURE_ENABLED === "true" &&
+      env.PUBLIC_AUTH_CLEANUP_ENABLED === "true" &&
+      env.ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED === "true",
+    "activation_flags",
+  );
+  check(
+    typeof env.GOOGLE_TEST_SUBJECT === "string" && env.GOOGLE_TEST_SUBJECT.length > 0,
+    "protected_subject",
+  );
   check(
     /^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(env.GOOGLE_CLIENT_ID ?? "") &&
       typeof env.GOOGLE_CLIENT_SECRET === "string" &&
@@ -63,6 +77,10 @@ export async function inspectAuthLaunch(env, evidence = {}) {
   check(evidence.distinctDatabaseIdsVerified === true, "database_identity_evidence");
   check(evidence.hostedRestoreVerified === true, "hosted_restore_evidence");
   check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
+  check(evidence.hostedClosureVerified === true, "hosted_closure_evidence");
+  check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
+  check(evidence.freeCapacityVerified === true, "free_capacity_evidence");
+  check(evidence.admissionPolicyApproved === true, "admission_policy_approval");
   check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");
   check(evidence.independentAcceptanceVerified === true, "independent_acceptance_evidence");
   const { DB: source, CLOSURE_LEDGER: ledger, CLOSURE_SOURCE_ID: sourceId } = env;
@@ -87,6 +105,13 @@ export async function inspectAuthLaunch(env, evidence = {}) {
       )
       .bind(sourceId)
       .first();
+    const dependencyState = await source
+      .prepare(
+        `SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 ${dependencyFence}`,
+      )
+      .bind(sourceId)
+      .first();
+    check(dependencyState?.ready === 1, "closure_dependency_fence");
     check(sourceState?.restore_ready === 1, "source_not_ready");
     check(ledgerState?.frozen === 0, "ledger_not_ready");
   } catch {
