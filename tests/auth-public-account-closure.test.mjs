@@ -204,3 +204,10 @@ run("real SQLite cancellation invalidates a verified proof", async (f) => {
   const row = f.sql.prepare(query);
   assert.deepEqual({ ...row.get() }, { verifier: "", nonce: "" });
 });
+
+run("closure refuses future account-owned sites without an erasure plan", async (f) => {
+  f.sql.exec("CREATE TABLE sites(id TEXT PRIMARY KEY,owner TEXT)");
+  assert.equal(await f.close(), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_google_profiles").get().n, 2);
+});

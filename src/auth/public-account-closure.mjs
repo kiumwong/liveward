@@ -59,6 +59,9 @@ export async function closePublicAccount(db, context) {
             )
           )
           AND NOT EXISTS (
+            SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions other
             WHERE other.account_id=a.id AND NOT EXISTS (
               SELECT 1 FROM public_oauth_session_links p WHERE p.digest=other.digest

@@ -26,3 +26,17 @@ Verify the account owner; offer export where account-owned content exists; resol
 ## Release gate
 
 Until the actual applied schema and dependency inventory are reconciled, the staged closure primitive fails closed for known unresolved dependency tables. A successful closure is not proof of full data erasure. Do not deploy or activate based on this proposal alone. The founder must approve retention periods, re-registration approach, request process and release scope; reviewers must confirm the exact tested head. All work must remain within existing free resources.
+
+## Independent review and decisions pending (LW61-POLICY-87)
+
+Claude's review: https://github.com/kiumwong/liveward/pull/145#issuecomment-7686756058.
+
+Claude recommends 24h OAuth attempts, 7d expired sessions, 30d minimized security audit, five-minute reconfirmation, account-lifetime minimized profile and a 30-day internal deletion target. Claude recommends hard deletion and allowing re-registration rather than retaining a raw identity tombstone. These are recommendations, not approved changes. The founder previously approved the broader profile allowlist; do not reduce fields without an explicit decision.
+
+ChatGPT recommends keeping the existing scheduled bounded cleanup as well as any safe opportunistic cleanup, because lazy-only cleanup cannot guarantee removal during inactivity. A 24h window requires boundary tests against the maximum 24h admission window. IP HMAC audit collection needs necessity, key and privacy review before implementation; no new IP processing is approved. The shared quota assumptions must be verified against the actual launched tier gates before choosing re-registration policy.
+
+Dependency review: https://github.com/kiumwong/liveward/pull/145#issuecomment-7686712908.
+
+The draft now fences known future site ownership columns. Keep other dependency fences until the applied schema is revalidated. For the final erasure procedure, settle subscriptions and export first, then atomically revoke sessions and remove owned workspace operations/projects, eligible usage under an operator-only grant, entitlements, profile, reconfirmation and session links/sessions before the canonical account. Handle late webhooks and external deletion separately with durable acknowledgment. Review the exact schema and grant boundary before implementing. Never delete legacy sites by inferred ownership.
+
+Claude proposes a closure ledger for backup reconciliation. It must survive restoration of the main database, have independently verified retention and access controls, and remain within the free budget; a ledger restored to the same point as erased data is insufficient. Verify the provider backup window before publishing customer notice. Dot's independent review and founder decisions remain outstanding.
