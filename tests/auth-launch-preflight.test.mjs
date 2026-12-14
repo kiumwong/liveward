@@ -9,8 +9,12 @@ const binding = (row, dependenciesReady = true) => ({
       bind(value) {
         assert.equal(value, id);
         return {
-          first: async () =>
-            sql.includes("pragma_foreign_key_list") ? (dependenciesReady ? { ready: 1 } : null) : row,
+          first: async () => {
+            if (sql.includes("pragma_foreign_key_list")) {
+              return dependenciesReady ? { ready: 1 } : null;
+            }
+            return row;
+          },
         };
       },
     };
