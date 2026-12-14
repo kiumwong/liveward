@@ -1,0 +1,123 @@
+// Draft for a separately retained D1 database. Never mount on the source DB.
+// Store only internal UUIDs and timestamps, not Google identity or profile data.
+export const closureLedgerSchema = [
+  `CREATE TABLE closure_restore_ledger (
+    account_id TEXT PRIMARY KEY,
+    closed_at INTEGER NOT NULL,
+    erased_at INTEGER,
+    CHECK (erased_at IS NULL OR erased_at>=closed_at)
+  ) STRICT`,
+  "CREATE INDEX closure_ledger_expiry ON closure_restore_ledger(erased_at)",
+];
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const validId = (value) => typeof value === "string" && uuid.test(value);
+const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const retentionSeconds = 8 * 86400;
+
+export function createClosureRestoreLedger({ source, ledger }) {
+  if (!source || !ledger || source === ledger) throw Error("Independent ledger required");
+
+  return Object.freeze({
+    async recordClosed(accountId) {
+      if (!validId(accountId)) return false;
+      try {
+        const evidence = await source
+          .prepare(
+            `SELECT q.eligible_at-660 AS closed_at
+            FROM public_account_erasure_queue q JOIN auth_accounts a ON a.id=q.account_id
+            WHERE q.account_id=?1 AND a.active=0 AND a.issuer='https://accounts.google.com'`,
+          )
+          .bind(accountId)
+          .first();
+        if (!validTime(evidence?.closed_at)) return false;
+        const result = await ledger
+          .prepare(
+            `INSERT INTO closure_restore_ledger(account_id,closed_at)
+            VALUES (?1,?2) ON CONFLICT(account_id) DO NOTHING RETURNING account_id`,
+          )
+          .bind(accountId, evidence.closed_at)
+          .all();
+        if (result?.success !== true) return false;
+        const receipt = await ledger
+          .prepare("SELECT closed_at FROM closure_restore_ledger WHERE account_id=?1")
+          .bind(accountId)
+          .first();
+        return receipt?.closed_at === evidence.closed_at;
+      } catch {
+        return false;
+      }
+    },
+
+    async recordErased(accountId) {
+      if (!validId(accountId)) return false;
+      try {
+        const sourceRow = await source
+          .prepare("SELECT 1 AS present FROM auth_accounts WHERE id=?1")
+          .bind(accountId)
+          .first();
+        if (sourceRow !== null) return false;
+        const result = await ledger
+          .prepare(
+            `UPDATE closure_restore_ledger SET erased_at=COALESCE(erased_at,unixepoch())
+            WHERE account_id=?1 RETURNING account_id`,
+          )
+          .bind(accountId)
+          .all();
+        return result?.success === true && result.results?.length === 1;
+      } catch {
+        return false;
+      }
+    },
+
+    // Operator-only; enumerate all retained closures, including pending erasures.
+    async readPage(after = "", limit = 50) {
+      if (
+        (after !== "" && !validId(after)) ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > 50
+      )
+        return null;
+      try {
+        const result = await ledger
+          .prepare(
+            `SELECT account_id,closed_at,erased_at FROM closure_restore_ledger
+            WHERE account_id>?1 ORDER BY account_id LIMIT ?2`,
+          )
+          .bind(after, limit)
+          .all();
+        if (result?.success !== true || !Array.isArray(result.results)) return null;
+        if (
+          result.results.some(
+            (r) =>
+              !validId(r.account_id) ||
+              !validTime(r.closed_at) ||
+              (r.erased_at !== null && (!validTime(r.erased_at) || r.erased_at < r.closed_at)),
+          )
+        )
+          return null;
+        return result.results;
+      } catch {
+        return null;
+      }
+    },
+
+    async prune(limit = 50) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return false;
+      try {
+        const result = await ledger
+          .prepare(
+            `DELETE FROM closure_restore_ledger WHERE account_id IN (
+            SELECT account_id FROM closure_restore_ledger WHERE erased_at<=unixepoch()-?1
+            ORDER BY erased_at,account_id LIMIT ?2) RETURNING account_id`,
+          )
+          .bind(retentionSeconds, limit)
+          .all();
+        return result?.success === true;
+      } catch {
+        return false;
+      }
+    },
+  });
+}
