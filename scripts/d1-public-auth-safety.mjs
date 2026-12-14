@@ -1,5 +1,6 @@
 // CI harness for #61/#142. Local D1 only; never applies remote migrations.
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ import {
 } from "../src/auth/public-account-closure.mjs";
 import { createClosureRestoreLedger } from "../src/auth/closure-restore-ledger.mjs";
 import { allowSessionMutation } from "../src/auth/request-security.mjs";
+import { createPublicReconfirmationRoute } from "../src/auth/public-account-reconfirmation-route.mjs";
+import { createPublicReconfirmationStore } from "../src/auth/public-account-reconfirmation.mjs";
 const origin = "https://studio.example.invalid";
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 const policy = { windowMs: 600000, perBrowser: 4, globalStarts: 100, activeGlobal: 100 };
@@ -255,7 +258,8 @@ try {
   const closureNow = await dbClock();
   const closureChallenge = await seed(20, closureNow, closureNow + 120000);
   const closureState = token(140);
-  const closureSession = token(220);
+  const closureRaw = token(220);
+  const closureSession = await digestToken(closureRaw);
   assert.equal(await alloc(A, closureChallenge, closureState), true);
   const closureStore = createPublicOAuthCallbackStore(A);
   const closureContext = {
@@ -276,17 +280,99 @@ try {
     true,
   );
   const account = await read(A, "SELECT id FROM auth_accounts WHERE subject=?", "erase-fixture");
-  await A.prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
-    .bind(
-      closureSession,
-      token(221),
-      "erase-fixture",
-      "",
-      "",
-      Math.floor(closureNow / 1000),
-      Math.floor(closureNow / 1000) + 300,
-    )
-    .run();
+  // Exercise the real reconfirmation route, store and signed-token verifier
+  // before closure, rather than manufacturing an already verified proof.
+  const clientId = "123456-fixture.apps.googleusercontent.com";
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...pair.publicKey.export({ format: "jwk" }), kid: "fixture-key", use: "sig" };
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const callbackPath = "/api/auth/google/reconfirm/callback";
+  const cookie = "__Host-liveward_session=" + closureRaw;
+  let intent, reconfirmNow;
+  let exchanges = 0;
+  const reconfirm = createPublicReconfirmationRoute({
+    enabled: true,
+    origin,
+    clientId,
+    clientSecret: "synthetic-secret",
+    store: createPublicReconfirmationStore(A),
+    clock: () => reconfirmNow,
+    fetchImpl: async (url, init) => {
+      assert.equal(init.redirect, "manual");
+      if (url === "https://www.googleapis.com/oauth2/v3/certs")
+        return Response.json({ keys: [jwk] }, { headers: { "Cache-Control": "max-age=300" } });
+      assert.equal(url, "https://oauth2.googleapis.com/token");
+      assert.equal(init.body.get("redirect_uri"), origin + callbackPath);
+      assert.equal(init.body.get("code"), "reconfirmation-fixture");
+      const challenge = createHash("sha256")
+        .update(init.body.get("code_verifier"))
+        .digest("base64url");
+      assert.equal(challenge, intent.searchParams.get("code_challenge"));
+      exchanges++;
+      const now = Math.floor(reconfirmNow / 1000);
+      const claims = {
+        iss: "https://accounts.google.com",
+        aud: clientId,
+        sub: "erase-fixture",
+        nonce: intent.searchParams.get("nonce"),
+        auth_time: now,
+        iat: now,
+        exp: now + 300,
+      };
+      const payload = encode({ alg: "RS256", kid: jwk.kid }) + "." + encode(claims);
+      const signature = sign("RSA-SHA256", Buffer.from(payload), pair.privateKey);
+      return Response.json({ id_token: payload + "." + signature.toString("base64url") });
+    },
+  });
+  reconfirmNow = await dbClock();
+  const begun = await reconfirm(
+    new Request(origin + "/api/auth/google/reconfirm/start", {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+      },
+      body: "{}",
+    }),
+  );
+  assert.equal(begun.status, 200);
+  intent = new URL((await begun.json()).authorizationUrl);
+  assert.equal(intent.searchParams.get("redirect_uri"), origin + callbackPath);
+  reconfirmNow = await dbClock();
+  const finish = (session) =>
+    reconfirm(
+      new Request(
+        origin +
+          callbackPath +
+          "?code=reconfirmation-fixture&state=" +
+          intent.searchParams.get("state"),
+        { headers: { Cookie: session } },
+      ),
+    );
+  assert.equal((await finish("__Host-liveward_session=" + token(250))).status, 403);
+  assert.equal(exchanges, 0);
+  const verified = await finish(cookie);
+  assert.equal(verified.status, 200);
+  assert.deepEqual(await verified.json(), { status: "identity_verified" });
+  assert.equal(verified.headers.get("Set-Cookie"), null);
+  assert.equal((await finish(cookie)).status, 403);
+  assert.equal(exchanges, 1);
+  assert.equal(
+    (await createPublicReconfirmationStore(B).status({ sessionDigest: closureSession })).phase,
+    2,
+  );
+  assert.equal(
+    (await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active,
+    1,
+  );
+  assert.equal(
+    (await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", closureSession))
+      .revoked,
+    0,
+  );
+  console.log("PASS: signed reconfirmation, wrong-session denial and single-use proof in local D1");
   const closeContext = {
     sessionDigest: closureSession,
     verifiedSubject: "erase-fixture",
