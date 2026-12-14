@@ -16,7 +16,7 @@ This source version is 0.5.7. The live version is reported by `/api/health` (exa
 - Models: Gemma 4 26B (configured default), Qwen 2.5 Coder 32B, GLM 4.7 Flash and GPT-OSS 120B ([model catalog](docs/model-catalog.md)).
 - Limits: 25 generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound).
 - Founder operations dashboard with D1-backed product and reference metrics ([V0.4 operations](docs/V0.4-operations.md)).
-- Public Google sign-in and account closure require verified production activation. The source includes Studio sign-in, persistent sessions, profile, logout and account closure; it does not prove these capabilities are live. The founder test mode remains available until activation. See [launch preflight](docs/google-auth-launch-preflight.md) for required configuration, migration, privacy and hosted acceptance evidence. Marketing, account saving, public generation and publishing remain out of scope.
+- V0.5.7 targets public Google sign-in, persistent sessions, profile and logout, with manual privacy requests and bot protection. Production activation requires verified configuration, migration, privacy and hosted acceptance evidence; source version alone does not prove availability. Self-service account closure, automated erasure and the separate deletion ledger are deferred to V0.6.0. See [launch preflight](docs/google-auth-launch-preflight.md). Marketing, account saving, public generation and publishing remain out of scope.
 
 V0.6 (customer pilot: guest generation and signup at publish, isolated public hosting, publication core, fallback provider) is **in progress and not released**. See [Roadmap](docs/ROADMAP.md#v06-customer-pilot-in-progress) for the open pull requests.
 
