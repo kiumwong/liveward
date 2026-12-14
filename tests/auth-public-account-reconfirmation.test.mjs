@@ -34,9 +34,7 @@ function fixture() {
     sql
       .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
       .run(token(n + 10), "c" + n, token(n + 20), token(n + 30), "", "", now - 1000, now + 590000);
-    sql
-      .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
-      .run(token(n + 10), token(n));
+    sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(token(n + 10), token(n));
   }
   const db = {
     prepare(query) {
