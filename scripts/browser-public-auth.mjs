@@ -176,7 +176,8 @@ try {
         exp: now + 300,
       };
       const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc(claims);
-      const signature = sign("RSA-SHA256", Buffer.from(token), pair.privateKey).toString("base64url");
+      const bytes = sign("RSA-SHA256", Buffer.from(token), pair.privateKey);
+      const signature = bytes.toString("base64url");
       return Response.json({ id_token: token + "." + signature });
     };
   server = https.createServer({ key: readFileSync(keyPath), cert }, async (req, res) => {
@@ -230,7 +231,7 @@ try {
       res.writeHead(500).end();
     }
   });
-  await new Promise((resolve) => server.listen(0, resolve));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = "https://localhost:" + server.address().port;
   chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless",
@@ -331,9 +332,8 @@ try {
     if (url.hostname === "challenges.cloudflare.com") {
       const script =
         "window.turnstile={render(_el,options){setTimeout(()=>options.callback(options.cData),25);return 1},remove(){}};";
-      void fulfill(requestId, 200, [{ name: "Content-Type", value: "text/javascript" }], script).catch(
-        (e) => unexpected.push(e.message),
-      );
+      const headers = [{ name: "Content-Type", value: "text/javascript" }];
+      void fulfill(requestId, 200, headers, script).catch((e) => unexpected.push(e.message));
     } else if (url.hostname === "accounts.google.com") {
       intent = url;
       lastCallback =
@@ -354,11 +354,17 @@ try {
       { urlPattern: "https://accounts.google.com/*" },
     ],
   });
-  const loginStatus = () => login.evaluate("document.getElementById('accountStatus')?.textContent");
+  const loginStatus = () => {
+    return login.evaluate("document.getElementById('accountStatus')?.textContent");
+  };
   const waitStatus = (value) => until(async () => (await loginStatus())?.includes(value), value);
-  const click = (id) =>
-    login.evaluate("document.getElementById(" + JSON.stringify(id) + ").click()");
+  const click = (id) => {
+    const expression = "document.getElementById(" + JSON.stringify(id) + ").click()";
+    return login.evaluate(expression);
+  };
   const openLogin = async () => {
+    await login.send("Page.navigate", { url: "about:blank" });
+    await until(() => login.evaluate("location.href === 'about:blank'"), "blank tab");
     await login.send("Page.navigate", { url: origin + "/sign-in.html" });
     await waitStatus("Ready to sign in");
   };
@@ -366,17 +372,14 @@ try {
     await click("beginSignIn");
     await waitStatus("Security check complete");
   };
-  const studioStatus = (value) =>
-    until(
-      () =>
-        studio.evaluate(
-          "document.getElementById('publicAccountState').textContent.includes(" +
-            JSON.stringify(value) +
-            ")",
-        ),
-      value,
-    );
-  const refresh = () => studio.evaluate("document.getElementById('publicAccountRefresh').click()");
+  const studioStatus = (value) => {
+    const prefix = "document.getElementById('publicAccountState').textContent.includes(";
+    const expression = prefix + JSON.stringify(value) + ")";
+    return until(() => studio.evaluate(expression), value);
+  };
+  const refresh = () => {
+    return studio.evaluate("document.getElementById('publicAccountRefresh').click()");
+  };
   const checkDraft = async () => {
     assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
   };
