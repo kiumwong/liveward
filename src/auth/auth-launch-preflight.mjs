@@ -96,7 +96,8 @@ export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
     check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
     check(evidence.hostedClosureVerified === true, "hosted_closure_evidence");
   }
-  if (!signInOnly) check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
+  if (!signInOnly)
+    check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
   check(evidence.freeCapacityVerified === true, "free_capacity_evidence");
   check(evidence.admissionPolicyApproved === true, "admission_policy_approval");
   check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");

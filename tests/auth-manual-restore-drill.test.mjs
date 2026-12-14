@@ -95,7 +95,10 @@ test("offline restore replay removes the exact synthetic account and revokes sta
     assert.equal(liveSessions("fixture-a"), 0);
     assert.equal(liveSessions("fixture-b"), 0);
     assert.equal(JSON.parse(profile("fixture-b").profile_json).name, "fixture-b");
-    assert.equal(db.prepare("SELECT active FROM auth_accounts WHERE id=?").get("fixture-b").active, 1);
+    assert.equal(
+      db.prepare("SELECT active FROM auth_accounts WHERE id=?").get("fixture-b").active,
+      1,
+    );
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     db?.close();
