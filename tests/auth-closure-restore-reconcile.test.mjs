@@ -35,12 +35,16 @@ async function fixture(fn) {
       CREATE TABLE deployment_identity(singleton INTEGER PRIMARY KEY,id TEXT,restore_ready INTEGER)`);
     source.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(expectedSourceId);
     for (const ddl of closureLedgerSchema) ledger.exec(ddl);
-    const insert = ledger.prepare(
-      "INSERT INTO closure_restore_ledger VALUES (?,unixepoch()-60,NULL)",
-    );
+    const insertSql = "INSERT INTO closure_restore_ledger VALUES (?,unixepoch()-60,NULL)";
+    const insert = ledger.prepare(insertSql);
     for (let n = 1; n <= 3; n++) insert.run(id(n));
     source.prepare("INSERT INTO auth_accounts VALUES (?)").run(id(1));
-    await fn({ source: adapt(source), ledger: adapt(ledger), ledgerSql: ledger, sourceSql: source });
+    await fn({
+      source: adapt(source),
+      ledger: adapt(ledger),
+      ledgerSql: ledger,
+      sourceSql: source,
+    });
   } finally {
     source.close();
     ledger.close();
@@ -82,7 +86,13 @@ test("unknown source result never marks a receipt erased", async () => {
 test("unsafe reconciliation limits or identical bindings are rejected", async () => {
   await fixture(async ({ source, ledger }) => {
     assert.equal(await reconcilePendingReceipts({ source, ledger, expectedSourceId, limit: 11 }), null);
-    assert.equal(await reconcilePendingReceipts({ source, ledger, expectedSourceId, after: "invalid" }), null);
+    const invalid = await reconcilePendingReceipts({
+      source,
+      ledger,
+      expectedSourceId,
+      after: "invalid",
+    });
+    assert.equal(invalid, null);
     assert.equal(await reconcilePendingReceipts({ source, ledger: source, expectedSourceId }), null);
   });
 });

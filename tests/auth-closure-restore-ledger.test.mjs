@@ -91,3 +91,44 @@ test("unfinished receipts are retained; completed receipts age out", async () =>
     assert.deepEqual(await adapter.readPage(), []);
   });
 });
+
+test("restored account re-closure preserves first receipt and resets completion", async () => {
+  await fixture(async ({ source, adapter }) => {
+    assert.equal(await adapter.recordClosed(id), true);
+    const [original] = await adapter.readPage();
+    source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
+    assert.equal(await adapter.recordErased(id), true);
+    assert.ok((await adapter.readPage())[0].erased_at >= original.closed_at);
+
+    const restore = "INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',0)";
+    source.prepare(restore).run(id);
+    const update = "UPDATE public_account_erasure_queue SET closed_at=?,eligible_at=?";
+    const later = original.closed_at + 60;
+    source.prepare(update).run(later, later + 660);
+    assert.equal(await adapter.recordClosed(id), true);
+    const [reclosed] = await adapter.readPage();
+    assert.equal(reclosed.closed_at, original.closed_at);
+    assert.equal(reclosed.erased_at, null);
+    assert.equal(await adapter.prune(), true);
+
+    source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
+    assert.equal(await adapter.recordErased(id), true);
+    assert.ok((await adapter.readPage())[0].erased_at >= original.closed_at);
+  });
+});
+
+test("earlier contradictory closure evidence cannot reset a completed receipt", async () => {
+  await fixture(async ({ source, adapter }) => {
+    assert.equal(await adapter.recordClosed(id), true);
+    const [original] = await adapter.readPage();
+    source.prepare("DELETE FROM auth_accounts WHERE id=?").run(id);
+    assert.equal(await adapter.recordErased(id), true);
+    const [completed] = await adapter.readPage();
+    const restore = "INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',0)";
+    source.prepare(restore).run(id);
+    const update = "UPDATE public_account_erasure_queue SET closed_at=?";
+    source.prepare(update).run(original.closed_at - 1);
+    assert.equal(await adapter.recordClosed(id), false);
+    assert.deepEqual(await adapter.readPage(), [completed]);
+  });
+});
