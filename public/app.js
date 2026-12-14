@@ -2410,6 +2410,7 @@ mountPublicAccount({
   section: $("publicAccount"),
   state: $("publicAccountState"),
   signIn: $("publicAccountSignIn"),
+  landingSignIn: $("landingGoogleSignIn"),
   refresh: $("publicAccountRefresh"),
   logout: $("publicAccountLogout"),
   details: $("publicAccountDetails"),
