@@ -1,5 +1,11 @@
 -- Apply only to the separate verified closure ledger database. No seeded control row.
 
+CREATE TABLE closure_reconcile_cursor (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    cursor TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+
 CREATE TABLE closure_lifecycle_control (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     source_id TEXT NOT NULL,
