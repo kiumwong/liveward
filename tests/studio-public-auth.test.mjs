@@ -230,3 +230,24 @@ test("terminal closure suppresses stale profile, sign-in and logout in the curre
     assert.match(state.textContent, detail === "closed" ? /Account closed/ : /status uncertain/);
   }
 });
+
+test("landing sign-in stays hidden for disabled or unavailable public auth", async () => {
+  const el = () => ({ hidden: false, textContent: "", addEventListener() {} });
+  for (const status of ["disabled", "unavailable"]) {
+    const landingSignIn = el();
+    const signIn = el();
+    mountPublicAccount({
+      client: { session: async () => ({ status }) },
+      section: el(),
+      state: el(),
+      signIn,
+      landingSignIn,
+      refresh: el(),
+      logout: el(),
+      win: el(),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(landingSignIn.hidden, true);
+    assert.equal(signIn.hidden, true);
+  }
+});
