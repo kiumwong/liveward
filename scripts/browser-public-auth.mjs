@@ -640,12 +640,30 @@ try {
       () => studio.evaluate("!document.getElementById('accountClosureConfirm').hidden"),
       "verified closure controls",
     );
+    const consequences = [
+      "Save any work you need to keep before closing your account.",
+      "Closing your account signs you out everywhere and cannot be undone.",
+      "Permanent data erasure is separate; our target is within 30 days.",
+      "You can register again only after permanent erasure is complete.",
+    ];
+    assert.deepEqual(
+      await studio.evaluate(
+        "Array.from(document.querySelectorAll('#accountClosureConsequences li'), el => el.innerText)",
+      ),
+      consequences,
+    );
+    assert.equal(
+      await studio.evaluate(
+        "document.getElementById('accountClosureConsequences').getClientRects().length > 0",
+      ),
+      true,
+    );
     await studio.evaluate(`document.getElementById("accountClosurePhrase").value="DELETE";
       document.getElementById("accountClosurePhrase").dispatchEvent(new Event("input",{bubbles:true}));
       document.getElementById("accountClosureSubmit").click()`);
     const expected =
       scenario === "pending"
-        ? "Your account is closed. Deletion confirmation is pending"
+        ? "Your account is closed. Closure confirmation is pending"
         : "We could not confirm the outcome";
     await until(
       async () => (await closureState("accountClosureStatus")).includes(expected),

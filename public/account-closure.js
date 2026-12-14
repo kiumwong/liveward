@@ -57,15 +57,15 @@ export function mountAccountClosure({
           "Verification is pending or has been cancelled. Try again after the request expires.",
         );
       } else if (result?.status === "available" && result?.available === true) {
-        reset("Verify your Google identity before requesting account deletion.");
+        reset("Verify your Google identity before requesting account closure.");
         section.hidden = false;
       } else {
-        reset("Account deletion is unavailable.");
+        reset("Account closure is unavailable.");
         section.hidden = true;
       }
     } catch {
       if (request !== generation) return;
-      reset("Account deletion is unavailable.");
+      reset("Account closure is unavailable.");
       section.hidden = true;
     }
   }
@@ -81,7 +81,7 @@ export function mountAccountClosure({
       stage = "waiting";
       render("Complete Google verification, then return to this account.");
     } catch {
-      reset("Unable to start verification. No deletion was requested.");
+      reset("Unable to start verification. No closure was requested.");
     } finally {
       busy = false;
       render(status.textContent);
@@ -96,7 +96,7 @@ export function mountAccountClosure({
     render("Cancelling…");
     try {
       await client.cancel();
-      reset("Account deletion cancelled.");
+      reset("Account closure cancelled.");
     } catch {
       reset("Cancellation could not be confirmed. Check account status before retrying.");
       section.hidden = true;
@@ -106,7 +106,7 @@ export function mountAccountClosure({
     if (busy || stage !== "verified" || phrase.value !== "DELETE" || section.hidden) return;
     generation++;
     busy = true;
-    render("Submitting account deletion request…");
+    render("Submitting account closure request…");
     try {
       const result = await client.confirm();
       phrase.value = "";
@@ -115,7 +115,7 @@ export function mountAccountClosure({
         render(
           result.status === "closed"
             ? "Your account is closed. Permanent data erasure is pending."
-            : "Your account is closed. Deletion confirmation is pending; do not submit again.",
+            : "Your account is closed. Closure confirmation is pending; do not submit again.",
         );
       } else if (result?.status === "not_closed") {
         reset("This request did not close your account. Check account status before retrying.");
