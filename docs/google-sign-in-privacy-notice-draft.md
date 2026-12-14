@@ -1,0 +1,33 @@
+# Public Google sign-in privacy notice — publication draft
+
+Status: review-only, not customer-facing. Do not publish until every statement matches the deployed release and a verified privacy/support contact is supplied. This is a product copy draft, not a legal-compliance determination.
+
+## Proposed customer copy
+
+### Signing in with Google
+
+When you sign in or create a Liveward account with Google, Google provides a unique account identifier and may provide your email address, email verification status, name, given and family names, profile picture link, Google Workspace domain and language preference. We use this information to identify your account, display account details, maintain your sign-in and help protect against unauthorized access. We record the first and most recent public sign-in times.
+
+We request the OpenID, email and profile permissions. We do not use your email for promotional messages in this release. We do not use your email address or Workspace domain to assign administrative privileges. We do not request access to your Gmail, contacts or Google Drive. Your Google profile picture link is stored if provided; the Studio account panel does not load the picture.
+
+### Security and retention
+
+We use Google for identity verification and Cloudflare Turnstile for sign-in abuse protection. We store the records necessary to manage sessions, prevent replay and enforce sign-in limits. We do not retain raw Google authentication tokens in the account database.
+
+Our retention policy targets removal of expired sign-in attempts after 24 hours and expired public sessions after seven days, subject to scheduled cleanup and records needed for security or recovery. Account profile information is retained while your account remains active. Identity verification for closure is valid for five minutes.
+
+### Closing your account
+
+Before requesting closure, save any work that you need to keep. You must verify your identity again and explicitly confirm the request. Closure revokes account sessions and removes the stored Google profile. Permanent deletion is a separate process; a closure confirmation is not proof that all information has already been erased. The target for completing the deletion process is 30 days, subject to verifying ownership, resolving applicable dependencies and completing recovery safeguards. Backup copies may temporarily retain information; restoration safeguards are designed to prevent deleted account records from being reactivated.
+
+If the outcome is uncertain, do not repeat the request until your account status is checked. Contact Liveward through the verified privacy/support channel listed in the final published notice.
+
+## Publication gates (internal; not part of customer copy)
+
+- Founder-approved verified privacy/support contact and working request intake; no invented email address or placeholder link in production.
+- Confirm deployed sign-in claims, actual retention configuration, restored-session revocation and recovery window, real provider behavior and account deletion eligibility.
+- Confirm the actual applied dependency schema; do not promise deletion of websites, billing records or workspace data until the integrated dependency handling and export path are verified.
+- Independent UX review by Muse, security/privacy review by Dot, and appropriate legal review before making legal assurances.
+- Update customer-facing copy to match the actual launch scope, then add the accessible notice link before Google sign-in. Test navigation, readability, keyboard access, closure states, and verified support intake.
+- No marketing consent, promotional email or campaign features in v0.5.6; tracked separately in #146.
+- No production activation or spend. The proposed 30-day target is not a guarantee of legal compliance.
