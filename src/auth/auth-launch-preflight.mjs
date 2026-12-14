@@ -86,6 +86,9 @@ export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
     check(evidence.sourceSchemaVerified === true, "source_schema_evidence");
     check(evidence.manualPrivacyIntakeVerified === true, "manual_privacy_intake_evidence");
     check(evidence.manualDeletionProcedureVerified === true, "manual_deletion_evidence");
+    check(evidence.hostedRestoreVerified === true, "hosted_restore_evidence");
+    check(evidence.independentDeletionRecordVerified === true, "independent_deletion_record");
+    check(evidence.hostedAuthCleanupVerified === true, "hosted_auth_cleanup_evidence");
     check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
   } else {
     check(evidence.distinctDatabaseIdsVerified === true, "database_identity_evidence");
@@ -93,7 +96,7 @@ export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
     check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
     check(evidence.hostedClosureVerified === true, "hosted_closure_evidence");
   }
-  check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
+  if (!signInOnly) check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
   check(evidence.freeCapacityVerified === true, "free_capacity_evidence");
   check(evidence.admissionPolicyApproved === true, "admission_policy_approval");
   check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");
