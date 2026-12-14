@@ -161,6 +161,7 @@ export function mountPublicAccount({
   section,
   state,
   signIn,
+  landingSignIn,
   refresh,
   logout,
   details,
@@ -169,6 +170,10 @@ export function mountPublicAccount({
 }) {
   let busy = false;
   let closureTerminal = false;
+  function showSignIn(visible) {
+    signIn.hidden = !visible;
+    if (landingSignIn) landingSignIn.hidden = !visible;
+  }
   function showProfile(profile) {
     if (!details) return;
     const rows = [
@@ -187,7 +192,7 @@ export function mountPublicAccount({
     if (event.detail !== "closed" && event.detail !== "uncertain") return;
     closureTerminal = true;
     showProfile(null);
-    signIn.hidden = true;
+    showSignIn(false);
     logout.hidden = true;
     refresh.hidden = true;
     state.textContent =
@@ -202,7 +207,7 @@ export function mountPublicAccount({
       const result = await client.session();
       if (closureTerminal) return;
       section.hidden = result.status === "disabled";
-      signIn.hidden = result.status !== "anonymous";
+      showSignIn(result.status === "anonymous");
       logout.hidden = result.status !== "authenticated";
       showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
@@ -222,14 +227,14 @@ export function mountPublicAccount({
     if (busy || closureTerminal) return;
     busy = true;
     logout.disabled = true;
-    signIn.hidden = true;
+    showSignIn(false);
     showProfile(null);
     closure?.suspend();
     try {
       const result = await client.logout();
       if (closureTerminal) return;
       logout.hidden = result.status === "anonymous";
-      signIn.hidden = result.status !== "anonymous";
+      showSignIn(result.status === "anonymous");
       state.textContent =
         result.status === "anonymous"
           ? "Signed out. Your current draft is unchanged."
