@@ -319,7 +319,9 @@ try {
           })
         : null;
       const authResponse = (await closure?.(request)) ?? (await auth(request));
-      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      const allowed =
+        assets.has(path) ||
+        ["/api/health", "/api/model-default", "/api/billing/plans"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
