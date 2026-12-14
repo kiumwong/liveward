@@ -461,6 +461,14 @@ try {
   );
   const draft = "Keep my original Studio brief through Google sign-in.";
   await studio.evaluate("document.getElementById('profileButton').click()");
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountPrivacy').getAttribute('href')"),
+    "/privacy.html",
+  );
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountPrivacy').target"),
+    "_blank",
+  );
   await studio.evaluate(
     "document.getElementById('prompt').value=" +
       JSON.stringify(draft) +
