@@ -408,7 +408,9 @@ try {
   assert.equal(closed.status, 200);
   assert.deepEqual(await closed.json(), { status: "closed" });
   assert.equal((await worker.fetch(closeRequest(), config)).status, 403);
-  console.log("PASS: actual Worker closure dispatch default-off, frozen ledger, confirmed and replay denial");
+  console.log(
+    "PASS: actual Worker closure dispatch default-off, frozen ledger, confirmed and replay denial",
+  );
   assert.equal(
     (await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active,
     0,
