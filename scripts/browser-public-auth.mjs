@@ -46,6 +46,7 @@ const unexpected = [];
 const sockets = [];
 let server, chrome, origin, intent, lastCallback;
 let exchanges = 0;
+let challengeLoads = 0;
 let mode = "public";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const ddl = (path) =>
@@ -94,7 +95,7 @@ try {
       "-subj",
       "/CN=localhost",
       "-addext",
-      "subjectAltName=DNS:localhost",
+      "subjectAltName=DNS:localhost,DNS:challenges.cloudflare.com,DNS:accounts.google.com",
     ],
     { stdio: "ignore" },
   );
@@ -188,6 +189,42 @@ try {
   };
   server = https.createServer({ key: readFileSync(keyPath), cert }, async (req, res) => {
     try {
+      // Chromium maps only these two provider hosts to this local TLS server.
+      // No real provider requests, even if a browser interception would fail.
+      const host = req.headers.host;
+      if (host === "challenges.cloudflare.com") {
+        if (req.method !== "GET" || req.url !== "/turnstile/v0/api.js?render=explicit") {
+          unexpected.push("Unexpected synthetic challenge request");
+          res.writeHead(404).end();
+          return;
+        }
+        challengeLoads++;
+        const script =
+          "window.turnstile={render(_el,options){window.completeFixtureChallenge=()=>options.callback(options.cData);return 1},remove(){delete window.completeFixtureChallenge}};";
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        res.end(script);
+        return;
+      }
+      if (host === "accounts.google.com") {
+        const url = new URL(req.url, "https://accounts.google.com");
+        if (req.method !== "GET" || url.pathname !== "/o/oauth2/v2/auth") {
+          unexpected.push("Unexpected synthetic Google request");
+          res.writeHead(404).end();
+          return;
+        }
+        intent = url;
+        lastCallback =
+          origin +
+          "/api/auth/google/callback?code=browser-fixture-code&state=" +
+          url.searchParams.get("state");
+        res.writeHead(302, { Location: lastCallback, "Cache-Control": "no-store" }).end();
+        return;
+      }
+      if (host !== new URL(origin).host) {
+        unexpected.push("Unexpected browser host");
+        res.writeHead(421).end();
+        return;
+      }
       const path = new URL(req.url, origin).pathname;
       if (path === "/favicon.ico") {
         res.writeHead(404).end();
@@ -248,7 +285,13 @@ try {
     "--disable-gpu",
     "--disable-background-networking",
     "--no-first-run",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost",
+    "--no-proxy-server",
+    "--host-resolver-rules=" +
+      "MAP challenges.cloudflare.com 127.0.0.1:" +
+      server.address().port +
+      ", MAP accounts.google.com 127.0.0.1:" +
+      server.address().port +
+      ", MAP * ~NOTFOUND, EXCLUDE localhost",
     "--ignore-certificate-errors-spki-list=" + pin,
     "--remote-debugging-port=0",
     "--user-data-dir=" + join(root, "chrome"),
@@ -327,7 +370,6 @@ try {
   }, "separate sign-in tab");
   const login = await attach(tab);
   const networkFailures = [];
-  let challengeLoads = 0;
   await login.send("Network.enable");
   await login.send("Network.setCacheDisabled", { cacheDisabled: true });
   login.ws.addEventListener("message", (event) => {
@@ -336,44 +378,6 @@ try {
       const { type, errorText, blockedReason } = message.params;
       networkFailures.push({ type, errorText, blockedReason });
     }
-  });
-  const fulfill = async (requestId, status, headers, body = "") =>
-    login.send("Fetch.fulfillRequest", {
-      requestId,
-      responseCode: status,
-      responseHeaders: headers,
-      body: Buffer.from(body).toString("base64"),
-    });
-  login.ws.addEventListener("message", (event) => {
-    const message = JSON.parse(event.data);
-    if (message.method !== "Fetch.requestPaused") return;
-    const { requestId, request } = message.params;
-    const url = new URL(request.url);
-    if (url.hostname === "challenges.cloudflare.com") {
-      challengeLoads++;
-      const script =
-        "window.turnstile={render(_el,options){window.completeFixtureChallenge=()=>options.callback(options.cData);return 1},remove(){delete window.completeFixtureChallenge}};";
-      const headers = [{ name: "Content-Type", value: "text/javascript" }];
-      void fulfill(requestId, 200, headers, script).catch((e) => unexpected.push(e.message));
-    } else if (url.hostname === "accounts.google.com") {
-      intent = url;
-      lastCallback =
-        origin +
-        "/api/auth/google/callback?code=browser-fixture-code&state=" +
-        url.searchParams.get("state");
-      void fulfill(requestId, 302, [{ name: "Location", value: lastCallback }]).catch((e) =>
-        unexpected.push(e.message),
-      );
-    } else {
-      unexpected.push(url.origin);
-      void login.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-    }
-  });
-  await login.send("Fetch.enable", {
-    patterns: [
-      { urlPattern: "https://challenges.cloudflare.com/*" },
-      { urlPattern: "https://accounts.google.com/*" },
-    ],
   });
   const loginStatus = () => {
     return login.evaluate("document.getElementById('accountStatus')?.textContent");
@@ -482,7 +486,7 @@ try {
     );
     await checkDraft();
   }
-  assert.ok(challengeLoads > 0, "synthetic provider must be intercepted");
+  assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");
   assert.deepEqual(unexpected, []);
   console.log(
     "PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief",
