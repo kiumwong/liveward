@@ -131,6 +131,7 @@ test("profile refresh does not reload or inspect draft", async () => {
   const section = el(),
     state = el(),
     signIn = el(),
+    landingSignIn = el(),
     refresh = el(),
     logout = el(),
     details = el(),
@@ -147,6 +148,7 @@ test("profile refresh does not reload or inspect draft", async () => {
     section,
     state,
     signIn,
+    landingSignIn,
     refresh,
     logout,
     details,
@@ -154,7 +156,9 @@ test("profile refresh does not reload or inspect draft", async () => {
   });
   await new Promise((r) => setImmediate(r));
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
   await win.handlers.focus();
+  assert.equal(landingSignIn.hidden, true);
   assert.equal(logout.hidden, false);
   assert.equal(details.textContent, "Example Member");
   assert.equal(details.hidden, false);
@@ -162,6 +166,7 @@ test("profile refresh does not reload or inspect draft", async () => {
   assert.equal(details.textContent, "");
   assert.equal(details.hidden, true);
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
 });
 
 test("terminal closure suppresses stale profile, sign-in and logout in the current tab", async () => {
@@ -177,6 +182,7 @@ test("terminal closure suppresses stale profile, sign-in and logout in the curre
     const section = el(),
       state = el(),
       signIn = el(),
+      landingSignIn = el(),
       refresh = el(),
       logout = el(),
       details = el(),
@@ -199,6 +205,7 @@ test("terminal closure suppresses stale profile, sign-in and logout in the curre
       section,
       state,
       signIn,
+      landingSignIn,
       refresh,
       logout,
       details,
@@ -217,6 +224,7 @@ test("terminal closure suppresses stale profile, sign-in and logout in the curre
     assert.equal(details.textContent, "");
     assert.equal(details.hidden, true);
     assert.equal(signIn.hidden, true);
+    assert.equal(landingSignIn.hidden, true);
     assert.equal(logout.hidden, true);
     assert.equal(refresh.hidden, true);
     assert.match(state.textContent, detail === "closed" ? /Account closed/ : /status uncertain/);
