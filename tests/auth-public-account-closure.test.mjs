@@ -7,6 +7,7 @@ import {
   closePublicAccount,
   eraseClosedPublicAccounts,
   publicClosureSchema,
+  readErasureBacklog,
 } from "../src/auth/public-account-closure.mjs";
 import {
   createPublicReconfirmationStore,
@@ -264,4 +265,35 @@ run("unknown session dependency introduced after closure blocks erasure", async 
   assert.equal(await eraseClosedPublicAccounts(f.db), true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 2);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM public_account_erasure_queue").get().n, 1);
+});
+
+run("undeclared owner column in an unknown table blocks closure", async (f) => {
+  f.sql.exec("CREATE TABLE future_assets(id TEXT,owner_id TEXT)");
+  assert.equal(await f.close(), false);
+  assert.equal(f.sql.prepare("SELECT active FROM auth_accounts WHERE id='a'").get().active, 1);
+});
+
+run("one failed erasure does not block other accounts or expose identifiers", async (f) => {
+  assert.equal(await f.close(), true);
+  const start = Math.floor(f.now / 1000);
+  const proof = f.sql.prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)");
+  proof.run(token(3), token(82), "other", "", "", start, start + 300);
+  assert.equal(await f.close({ sessionDigest: token(3), verifiedSubject: "other" }), true);
+  f.sql.exec("UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-90000");
+  f.sql.exec(`CREATE TRIGGER fixture_block_a BEFORE DELETE ON auth_accounts
+    WHEN OLD.id='a' BEGIN SELECT RAISE(ABORT,'fixture failure'); END`);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 2, overdue: 2 });
+  assert.equal(await eraseClosedPublicAccounts(f.db), false);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+  assert.equal(f.sql.prepare("SELECT id FROM auth_accounts").get().id, "a");
+  const query = "SELECT retry_after>unixepoch() AS deferred FROM public_account_erasure_queue";
+  const row = f.sql.prepare(query).get();
+  assert.equal(row.deferred, 1);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 1, overdue: 1 });
+  f.sql.exec("DROP TRIGGER fixture_block_a");
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM auth_accounts").get().n, 1);
+  f.sql.exec("UPDATE public_account_erasure_queue SET retry_after=0");
+  assert.equal(await eraseClosedPublicAccounts(f.db), true);
+  assert.deepEqual(await readErasureBacklog(f.db), { pending: 0, overdue: 0 });
 });

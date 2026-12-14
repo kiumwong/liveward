@@ -5,9 +5,10 @@
 export const publicClosureSchema = [
   `CREATE TABLE public_account_erasure_queue (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
-    eligible_at INTEGER NOT NULL
+    eligible_at INTEGER NOT NULL,
+    retry_after INTEGER NOT NULL DEFAULT 0
   ) STRICT`,
-  "CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(eligible_at)",
+  "CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(retry_after,eligible_at)",
   `CREATE TABLE public_account_erasure_write (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
   ) STRICT`,
@@ -42,6 +43,32 @@ export const publicClosureSchema = [
 
 const digest = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const now = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
+const dependencyFence = `AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
+              'account_entitlements','account_operations',
+              'workspace_projects','workspace_operations','workspace_revisions'
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema AS t
+            JOIN pragma_foreign_key_list(t.name) AS fk
+            WHERE t.type='table' AND fk."table" IN ('auth_accounts','auth_account_sessions')
+            AND substr(t.name,1,4)<>'_cf_' AND substr(t.name,1,7)<>'sqlite_'
+            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
+              'public_oauth_session_links','public_account_reconfirmation',
+              'public_account_closure_write','public_account_erasure_queue',
+              'public_account_erasure_write')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM sqlite_schema AS t
+            JOIN pragma_table_info(t.name) AS c
+            WHERE t.type='table' AND lower(c.name) IN ('owner','account_id','owner_id')
+            AND substr(t.name,1,4)<>'_cf_' AND substr(t.name,1,7)<>'sqlite_'
+            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
+              'public_oauth_session_links','public_account_reconfirmation',
+              'public_account_closure_write','public_account_erasure_queue',
+              'public_account_erasure_write')
+          )`;
 
 export async function closePublicAccount(db, context) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
@@ -74,24 +101,7 @@ export async function closePublicAccount(db, context) {
           AND EXISTS (SELECT 1 FROM public_account_reconfirmation p
             WHERE p.session_digest=s.digest AND p.subject=a.subject AND p.phase=2
               AND p.expires_at>unixepoch())
-          AND NOT EXISTS (
-            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
-              'account_entitlements','account_operations',
-              'workspace_projects','workspace_operations','workspace_revisions'
-            )
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM sqlite_schema AS t
-            JOIN pragma_foreign_key_list(t.name) AS fk
-            WHERE t.type='table' AND fk."table" IN ('auth_accounts','auth_account_sessions')
-            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
-              'public_oauth_session_links','public_account_reconfirmation',
-              'public_account_closure_write','public_account_erasure_queue',
-              'public_account_erasure_write')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')
-          )
+          ${dependencyFence}
           AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions other
             WHERE other.account_id=a.id AND NOT EXISTS (
@@ -111,47 +121,76 @@ export async function closePublicAccount(db, context) {
 // Unmounted hard-erasure candidate. Never remove an active or controlled account.
 // The 11-minute database-clock fence exceeds the 10-minute maximum public flow.
 // Unknown dependency schemas fail closed; a restore-safe ledger remains required.
-export async function eraseClosedPublicAccounts(db, limit = 50) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return false;
-  try {
-    const result = await db
-      .prepare(
-        `INSERT INTO public_account_erasure_write(account_id)
-        SELECT q.account_id FROM public_account_erasure_queue q
+const eligible = `FROM public_account_erasure_queue q
         JOIN auth_accounts a ON a.id=q.account_id
-        WHERE q.eligible_at<=unixepoch() AND a.active=0
+        WHERE q.eligible_at<=unixepoch() AND q.retry_after<=unixepoch() AND a.active=0
           AND a.issuer='https://accounts.google.com'
-          AND NOT EXISTS (
-            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN (
-              'account_entitlements','account_operations',
-              'workspace_projects','workspace_operations','workspace_revisions'
-            )
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM sqlite_schema AS t
-            JOIN pragma_foreign_key_list(t.name) AS fk
-            WHERE t.type='table' AND fk."table" IN ('auth_accounts','auth_account_sessions')
-            AND t.name NOT IN ('auth_account_sessions','auth_google_profiles',
-              'public_oauth_session_links','public_account_reconfirmation',
-              'public_account_closure_write','public_account_erasure_queue',
-              'public_account_erasure_write')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM pragma_table_info('sites') WHERE name IN ('owner','account_id','owner_id')
-          )
+          ${dependencyFence}
           AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions s WHERE s.account_id=a.id
             AND (s.revoked<>1 OR NOT EXISTS (
               SELECT 1 FROM public_oauth_session_links p WHERE p.digest=s.digest
             ))
-          )
-        ORDER BY q.eligible_at,q.account_id LIMIT ?1
-        RETURNING account_id`,
-      )
+          )`;
+
+export async function eraseClosedPublicAccounts(db, limit = 50) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return false;
+  try {
+    const selected = await db
+      .prepare(`SELECT q.account_id ${eligible} ORDER BY q.eligible_at,q.account_id LIMIT ?1`)
       .bind(limit)
       .all();
-    return result?.success === true && Array.isArray(result.results);
+    if (selected?.success !== true || !Array.isArray(selected.results)) return false;
+    let ok = true;
+    for (const row of selected.results) {
+      // Each account has its own transaction. Recheck every eligibility predicate
+      // at write time, including the schema, revocation and database clock.
+      try {
+        const result = await db
+          .prepare(
+            `INSERT INTO public_account_erasure_write(account_id)
+            SELECT q.account_id ${eligible} AND q.account_id=?1 RETURNING account_id`,
+          )
+          .bind(row.account_id)
+          .all();
+        if (result?.success === true && result.results?.length === 1) continue;
+      } catch {
+        // An unknown acknowledgment is not retried here.
+      }
+      ok = false;
+      try {
+        // If the erase committed, the queue row no longer exists. Otherwise,
+        // defer the failing account so later due accounts cannot be starved.
+        await db
+          .prepare(
+            "UPDATE public_account_erasure_queue SET retry_after=unixepoch()+3600 WHERE account_id=?1 RETURNING account_id",
+          )
+          .bind(row.account_id)
+          .all();
+      } catch {
+        // Keep the queue intact; operator backlog monitoring remains required.
+      }
+    }
+    return ok;
   } catch {
     return false;
+  }
+}
+
+// Aggregate only, never return identity values to logs or status callers.
+export async function readErasureBacklog(db) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT count(*) AS pending,
+        count(CASE WHEN eligible_at<=unixepoch()-86400 THEN 1 END) AS overdue
+        FROM public_account_erasure_queue`,
+      )
+      .bind()
+      .first();
+    if (!Number.isSafeInteger(row?.pending) || !Number.isSafeInteger(row?.overdue)) return null;
+    return { pending: row.pending, overdue: row.overdue };
+  } catch {
+    return null;
   }
 }

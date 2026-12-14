@@ -64,10 +64,11 @@ CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT;
 
 CREATE TABLE public_account_erasure_queue (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),
-    eligible_at INTEGER NOT NULL
+    eligible_at INTEGER NOT NULL,
+    retry_after INTEGER NOT NULL DEFAULT 0
   ) STRICT;
 
-CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(eligible_at);
+CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(retry_after,eligible_at);
 
 CREATE TABLE public_account_erasure_write (
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)
