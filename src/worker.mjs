@@ -24,7 +24,7 @@ import {
 import {
   reserveFirstFallback,
   fallbackRunner,
-  enabledFallbacks,
+  consentedFallback,
   holdProvider,
   claimDispatch,
 } from "./providers.mjs";
@@ -164,12 +164,14 @@ async function generateWithFallback(
   body,
   progress,
   observe,
+  country,
 ) {
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
   // dispatch, after the reservation; the reservation is kept either way.
   if (
-    !enabledFallbacks(env, Date.now()).includes(provider) ||
+    !!body.html ||
+    consentedFallback(env, Date.now(), country) !== provider ||
     !(await claimDispatch(env.DB, provider, reservation, reservedAt))
   )
     return json({ error: "Fallback provider is unavailable.", code: "fallback_unavailable" }, 503);
@@ -230,6 +232,9 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       status: "ok",
       version: "0.5.6",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
+      // Boolean only, so the Studio can offer per-request consent (PR #100).
+      // Never exposes which provider, key or eligibility record is configured.
+      fallbackAvailable: consentedFallback(env, Date.now(), req.cf?.country) !== null,
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
@@ -395,9 +400,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const fallback =
         !quota &&
         autoModel &&
+        // New websites only: refinement never leaves Cloudflare, so a
+        // customer's existing draft is never sent to a fallback (LW115 P1-3).
+        !body.html &&
         body.allowExternalFallback === true &&
+        consentedFallback(env, now, req.cf?.country) !== null &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
-          ? await reserveFirstFallback(env.DB, env, now, messages)
+          ? await reserveFirstFallback(env.DB, env, now, messages, req.cf?.country)
           : null;
       if (fallback)
         return await generateWithFallback(
@@ -411,6 +420,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           body,
           progress,
           observe,
+          req.cf?.country,
         );
       if (!quota)
         return json(

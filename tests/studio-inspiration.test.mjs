@@ -26,7 +26,14 @@ function studio() {
         this.focused = true;
       },
       addEventListener(name, handler) {
-        this.listeners[name] = handler;
+        // Like the DOM, every listener runs, in registration order.
+        const previous = this.listeners[name];
+        this.listeners[name] = previous
+          ? (...args) => {
+              previous(...args);
+              return handler(...args);
+            }
+          : handler;
       },
       replaceChildren(...children) {
         this.children = children;

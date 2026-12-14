@@ -203,6 +203,23 @@
               <option value="glm">GLM 4.7 Flash</option>
               <option value="gpt">GPT-OSS 120B</option>
             </select>
+            <div id="fallbackConsent" hidden>
+              <label class="consent" for="allowFallback"
+                ><input type="checkbox" id="allowFallback" aria-describedby="fallbackNotice" /> For
+                this request only: if today's free Cloudflare AI allowance is used up, generate with
+                Google Gemini instead</label
+              >
+              <p id="fallbackNotice" class="hint">
+                Off unless you tick it, and cleared after each request or when you change your
+                description, draft, inspiration or model. New generations with the Default model
+                only; refining a draft never uses Gemini. It is used only when Cloudflare's daily
+                compute is used up and the shared daily limit of 25 still has room, and it counts
+                toward that limit. If used, Google receives your description and inspiration notes.
+                On Google's free tier, Google may use what you send to train and improve its AI
+                models and people at Google may read it, so do not include personal or confidential
+                information. Not available in the EEA (which includes the EU), Switzerland or UK.
+              </p>
+            </div>
             <p id="creationHint" class="hint" aria-live="polite">
               Describe your project to begin. Inspiration is highly recommended.
             </p>

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
 import {
   FALLBACK_PROVIDERS,
+  consentedFallback,
   enabledFallbacks,
   reserveFallback,
   reserveFirstFallback,
@@ -60,6 +61,7 @@ const ATTESTED = {
   dedicatedAccount: true,
   trainsOnData: false,
   regionBlock: null,
+  model: "gpt-oss-120b",
   requestsPerMinute: 5,
   tokensPerMinute: 30000,
   tokensPerDay: 1000000,
@@ -71,6 +73,29 @@ const ELIGIBLE = {
   FALLBACK_ELIGIBILITY: JSON.stringify({ cerebras: ATTESTED }),
 };
 const BOUND = { input: 2000, total: 2000 + 8192 };
+const gemini = FALLBACK_PROVIDERS.gemini;
+const GEMINI_ATTESTED = {
+  verifiedOn: "2026-12-10",
+  plan: "free",
+  billing: "none",
+  dedicatedAccount: true,
+  trainsOnData: true,
+  humanReview: true,
+  regionBlock: null,
+  model: "gemini-3.5-flash-lite",
+  requestsPerMinute: 5,
+  tokensPerMinute: 60000,
+  requestsPerDay: 200,
+};
+const GNOW = Date.parse("2026-12-10T12:00:30Z");
+const GDAY = "2026-12-10";
+const GEMINI_ENV = {
+  FALLBACK_PROVIDERS: "gemini@2026-12-10",
+  GEMINI_API_KEY: "g".repeat(39),
+  FALLBACK_KILL_SWITCH: "off",
+  FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: GEMINI_ATTESTED }),
+};
+
 const ok200 = (
   content = html,
   finish = "stop",
@@ -98,16 +123,18 @@ test("only founder-activated providers with a key, fresh terms and acceptable te
     "cerebras@2026-12-08@x",
   ])
     assert.deepEqual(enabledFallbacks({ ...env, FALLBACK_PROVIDERS: bad }, NOW), [], bad);
+  // One provider at a time: listing two enables none, whatever their state.
   assert.deepEqual(
     enabledFallbacks({ ...env, FALLBACK_PROVIDERS: "gemini@2026-12-08, " + ACTIVE }, NOW),
-    [cerebras],
+    [],
   );
   assert.deepEqual(enabledFallbacks(env, NOW), [cerebras]);
   // Terms older than the freshness window disable the provider until rechecked.
   const stale = Date.parse(cerebras.terms.checked) + (TERMS_MAX_AGE_DAYS + 1) * 86400000;
   assert.deepEqual(enabledFallbacks(env, stale), []);
   for (const p of Object.values(FALLBACK_PROVIDERS)) {
-    assert.equal(p.terms.trainsOnData, false);
+    // Training is allowed only as an explicit, disclosed founder exception.
+    assert.ok(p.terms.trainsOnData === false || p.terms.trainingDisclosed === true, p.key);
     assert.equal(p.terms.commercialUse, true);
     assert.equal(p.terms.regionBlock, null);
     assert.match(p.endpoint, /^https:\/\//);
@@ -317,15 +344,18 @@ test("provider responses are size-bounded and schema-checked", async () => {
   assert.equal(clean.choices[0].message.other, undefined);
 });
 
-function studioCall(body, env) {
-  return worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(body),
-    }),
-    { PILOT_TOKEN: secret, ...env },
-  );
+// A Studio request from an eligible country (request.cf.country).
+function studioRequest(body, country = "US") {
+  const req = new Request("https://liveward.example/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+    body: JSON.stringify(body),
+  });
+  Object.defineProperty(req, "cf", { value: { country } });
+  return req;
+}
+function studioCall(body, env, country) {
+  return worker.fetch(studioRequest(body, country), { PILOT_TOKEN: secret, ...env });
 }
 
 // Default: Cloudflare neurons exhausted with app attempts left, the only
@@ -333,10 +363,10 @@ function studioCall(body, env) {
 function setup(t, { attempts = 10, neurons = DAILY_NEURON_LIMIT } = {}) {
   const { sqlite, db } = sqliteDb();
   t.after(() => sqlite.close());
-  t.mock.method(Date, "now", () => NOW);
+  t.mock.method(Date, "now", () => GNOW);
   sqlite
     .prepare("INSERT INTO generation_quota VALUES (?, ?), (?, ?)")
-    .run(DAY, attempts, "!neurons:" + DAY, neurons);
+    .run(GDAY, attempts, "!neurons:" + GDAY, neurons);
   const realFetch = globalThis.fetch;
   const seen = [];
   let reply = () => ok200();
@@ -350,7 +380,8 @@ function setup(t, { attempts = 10, neurons = DAILY_NEURON_LIMIT } = {}) {
       throw Error("Cloudflare must not be called once its ceiling is reached");
     },
   };
-  const env = { DB: db, AI, ...ELIGIBLE };
+  // The Studio consent text names Gemini, so the Worker only falls back to it.
+  const env = { DB: db, AI, ...GEMINI_ENV };
   return { sqlite, env, seen, setReply: (f) => (reply = f) };
 }
 const optIn = { prompt: "a bakery site", allowExternalFallback: true };
@@ -360,11 +391,11 @@ test("auto generation falls back only with consent after verified exhaustion", a
   const r = await studioCall(optIn, env);
   const data = await r.json();
   assert.equal(r.status, 200);
-  assert.equal(data.provider, "cerebras");
-  assert.equal(data.model, "gpt-oss-120b");
+  assert.equal(data.provider, "gemini");
+  assert.equal(data.model, "gemini-3.5-flash-lite");
   assert.match(data.html, /Fallback/);
   assert.equal(data.metrics.totalTokens, 1300);
-  assert.deepEqual(seen, ["https://api.cerebras.ai/v1/chat/completions"]);
+  assert.deepEqual(seen, [gemini.endpoint]);
 
   // No explicit consent: no external transfer.
   for (const allow of [undefined, false, "true", 1]) {
@@ -384,7 +415,7 @@ test("auto generation falls back only with consent after verified exhaustion", a
 test("an ambiguous Cloudflare refusal never moves work to a fallback", async (t) => {
   // Legacy row: attempts recorded but no neuron history, so reserveGeneration refuses.
   const { sqlite, env, seen } = setup(t, { attempts: 3, neurons: 0 });
-  sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run("!neurons:" + DAY);
+  sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run("!neurons:" + GDAY);
   const r = await studioCall(optIn, env);
   assert.equal(r.status, 429);
   assert.deepEqual(seen, []);
@@ -397,7 +428,7 @@ test("fallback output gets the same validation and a truncation is not retried",
   const data = await r.json();
   assert.equal(r.status, 502);
   assert.equal(data.code, "truncated");
-  assert.equal(data.provider, "cerebras");
+  assert.equal(data.provider, "gemini");
   assert.equal(seen.length, 1);
 });
 
@@ -488,12 +519,13 @@ test("usage beyond this request's reservation is rejected and holds the provider
     contract,
   );
   assert.equal(held, 1);
-  // Inconsistent totals are a contract failure but not an over-reservation.
+  // Ambiguous totals (unexplained extra tokens on a provider without a
+  // thinking allowance) mean usage is unknown: the provider is held too.
   await assert.rejects(
     run({ prompt_tokens: 10, completion_tokens: 10, total_tokens: 25 }),
     contract,
   );
-  assert.equal(held, 1);
+  assert.equal(held, 2);
   // While held, nothing more is reserved; the ledger keeps its charges.
   assert.equal(await reserveFallback(db, cerebras, NOW, 100), null);
   sqlite.prepare("DELETE FROM generation_quota WHERE day = ?").run(holdKey(cerebras));
@@ -552,21 +584,14 @@ test("eligibility is rechecked at dispatch; the reservation stays charged", asyn
       };
     },
   };
-  const r = await worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(optIn),
-    }),
-    live,
-  );
+  const r = await worker.fetch(studioRequest(optIn), live);
   assert.equal(r.status, 503);
   assert.equal((await r.json()).code, "fallback_unavailable");
   assert.deepEqual(seen, []);
   assert.equal(
     sqlite
       .prepare("SELECT count FROM generation_quota WHERE day = ?")
-      .get("!fallback:cerebras:requests:" + DAY).count,
+      .get("!fallback:gemini:requests:" + GDAY).count,
     1,
   );
 });
@@ -740,7 +765,7 @@ test("a reserved request does not dispatch across a hold set after reservation",
             ...bound,
             all: async () => {
               const out = await bound.all();
-              await holdProvider(env.DB, cerebras);
+              await holdProvider(env.DB, gemini);
               return out;
             },
           };
@@ -748,20 +773,13 @@ test("a reserved request does not dispatch across a hold set after reservation",
       };
     },
   };
-  const r = await worker.fetch(
-    new Request("https://liveward.example/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-      body: JSON.stringify(optIn),
-    }),
-    live,
-  );
+  const r = await worker.fetch(studioRequest(optIn), live);
   assert.equal(r.status, 503);
   assert.deepEqual(seen, []);
   assert.equal(
     sqlite
       .prepare("SELECT count FROM generation_quota WHERE day = ?")
-      .get("!fallback:cerebras:requests:" + DAY).count,
+      .get("!fallback:gemini:requests:" + GDAY).count,
     1,
   );
 });
@@ -772,13 +790,13 @@ test("a fallback never extends the shared app attempt cap", async (t) => {
     sqlite.prepare("SELECT count FROM generation_quota WHERE day=?").get(k)?.count;
   const first = await studioCall(optIn, env);
   assert.equal(first.status, 200);
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
-  assert.equal(read("!neurons:" + DAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
+  assert.equal(read(GDAY), DAILY_ATTEMPT_LIMIT, "the fallback took the last app attempt");
+  assert.equal(read("!neurons:" + GDAY), DAILY_NEURON_LIMIT, "and no Cloudflare neurons");
   const second = await studioCall(optIn, env);
   assert.equal(second.status, 429);
   assert.equal(seen.length, 1, "no second provider call");
-  assert.equal(read(DAY), DAILY_ATTEMPT_LIMIT);
-  assert.equal(read("!fallback:cerebras:requests:" + DAY), 1);
+  assert.equal(read(GDAY), DAILY_ATTEMPT_LIMIT);
+  assert.equal(read("!fallback:gemini:requests:" + GDAY), 1);
 });
 
 test("an oversized or unparseable provider body holds the provider", async () => {
@@ -804,4 +822,178 @@ test("an oversized or unparseable provider body holds the provider", async () =>
     runner(new Response("busy", { status: 503 })).run("gpt-oss-120b", { messages: [] }),
   );
   assert.equal(holds, 2);
+});
+
+test("Gemini: disclosed training exception, attested limits and paid-only regions", () => {
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US"), [gemini]);
+  // EEA, Switzerland, UK and unknown origin never reach the free tier.
+  for (const country of ["DE", "FR", "GB", "CH", "NO", undefined, "", "xx", "USA"])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [], String(country));
+  // The attestation must state training truthfully and meet every minimum.
+  for (const change of [
+    { trainsOnData: false },
+    { requestsPerDay: 199 },
+    { requestsPerDay: undefined },
+    { tokensPerMinute: 59999 },
+    { billing: "card" },
+  ]) {
+    const record = { ...GEMINI_ATTESTED, ...change };
+    const env = { ...GEMINI_ENV, FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: record }) };
+    assert.deepEqual(enabledFallbacks(env, GNOW, "US"), [], JSON.stringify(change));
+  }
+  // One provider at a time: listing Cerebras too enables none, even keyless.
+  const both = { ...GEMINI_ENV, FALLBACK_PROVIDERS: "cerebras@2026-12-10,gemini@2026-12-10" };
+  assert.deepEqual(enabledFallbacks(both, GNOW, "US"), []);
+  assert.equal(consentedFallback(both, GNOW, "US"), null);
+  // The Studio consent names Gemini, so only Gemini can be the consented fallback.
+  assert.equal(consentedFallback(GEMINI_ENV, GNOW, "US"), gemini);
+  assert.equal(consentedFallback(GEMINI_ENV, GNOW, "DE"), null);
+  assert.equal(consentedFallback(ELIGIBLE, NOW), null);
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW), [cerebras]);
+  assert.equal(gemini.terms.trainsOnData, true);
+  assert.equal(gemini.terms.humanReview, true);
+  assert.equal(gemini.secret, "GEMINI_API_KEY");
+});
+
+test("Gemini request pins the exact model and leaves reasoning at its default", async () => {
+  let sent;
+  const runner = fallbackRunner(gemini, GEMINI_ENV, BOUND, async (url, init) => {
+    sent = { url, init };
+    return ok200();
+  });
+  await runner.run(gemini.model.id, { messages: [{ role: "user", content: "x" }] });
+  assert.equal(
+    sent.url,
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  );
+  assert.equal(sent.init.headers.Authorization, "Bearer " + GEMINI_ENV.GEMINI_API_KEY);
+  const body = JSON.parse(sent.init.body);
+  assert.equal(body.model, "gemini-3.5-flash-lite");
+  assert.equal(body.max_tokens, 8192);
+  assert.equal(body.max_completion_tokens, undefined);
+  // Reasoning can't be turned off on Gemini 3: nothing tries to.
+  assert.equal("reasoning_effort" in body, false);
+  assert.equal(body.stream, false);
+  // A different (e.g. retired, auto-routed) model ID is refused before any send.
+  await assert.rejects(runner.run("gemini-2.5-flash", { messages: [] }), /allowlisted/);
+});
+
+test("Gemini: unknown, special and unassigned origins fail closed", () => {
+  for (const country of ["XX", "T1", "EU", "AP", "ZZ", "AA", "QQ", "UK", "us", " US", "US "])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [], country);
+  for (const country of ["US", "CA", "JP", "BR", "IN", "AU"])
+    assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, country), [gemini], country);
+});
+
+test("Gemini is never used for refinement; Cerebras still is", async () => {
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US", { refine: true }), []);
+  assert.deepEqual(enabledFallbacks(GEMINI_ENV, GNOW, "US", { refine: false }), [gemini]);
+  assert.deepEqual(enabledFallbacks(ELIGIBLE, NOW, undefined, { refine: true }), [cerebras]);
+  const { sqlite, db } = sqliteDb();
+  assert.equal(
+    await reserveFirstFallback(db, GEMINI_ENV, GNOW, [{ role: "user", content: "x" }], "US", {
+      refine: true,
+    }),
+    null,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM generation_quota").get().n,
+    0,
+    "nothing reserved",
+  );
+  sqlite.close();
+});
+
+test("Gemini attestation must name this exact model and confirm human review", () => {
+  for (const change of [
+    { model: "gemini-2.5-flash" },
+    { model: undefined },
+    { humanReview: false },
+    { humanReview: undefined },
+  ]) {
+    const record = { ...GEMINI_ATTESTED, ...change };
+    const env = { ...GEMINI_ENV, FALLBACK_ELIGIBILITY: JSON.stringify({ gemini: record }) };
+    assert.deepEqual(enabledFallbacks(env, GNOW, "US"), [], JSON.stringify(change));
+  }
+});
+
+test("Gemini reservations and usage checks count thinking tokens", () => {
+  const messages = [{ role: "user", content: "x" }];
+  const bound = tokenBound(gemini, messages);
+  assert.equal(bound.total - bound.input, 8192 + gemini.thinkingAllowance);
+  const ok = (usage) =>
+    validProviderResponse(
+      { choices: [{ finish_reason: "stop", message: { content: html } }], usage },
+      gemini,
+      bound,
+    );
+  const held = (usage) =>
+    assert.throws(
+      () => ok(usage),
+      (e) => e.code === "provider_contract" && e.overReservation === true,
+      JSON.stringify(usage),
+    );
+  // Thinking reported only in the total.
+  assert.equal(
+    ok({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 1600 }).usage.total_tokens,
+    1600,
+  );
+  // Thinking reported inside completion_tokens, with a matching detail.
+  ok({
+    prompt_tokens: 100,
+    completion_tokens: 1500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 1000 },
+  });
+  // Thinking outside completion, with a matching detail.
+  ok({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 1000 },
+  });
+  // Missing, negative, contradictory or over-cap usage holds the provider.
+  held(undefined);
+  held({ prompt_tokens: 100, completion_tokens: 500 });
+  held({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 550 });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: 700 },
+  });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 600,
+    completion_tokens_details: { reasoning_tokens: 900 },
+  });
+  held({
+    prompt_tokens: 100,
+    completion_tokens: 500,
+    total_tokens: 1600,
+    completion_tokens_details: { reasoning_tokens: "1000" },
+  });
+  held({ prompt_tokens: 100, completion_tokens: 500, total_tokens: 100 + 16385 });
+  held({ prompt_tokens: bound.input + 1, completion_tokens: 1, total_tokens: bound.input + 2 });
+});
+
+test("a held Gemini dispatch is not repeated", async () => {
+  let sends = 0;
+  let holds = 0;
+  const runner = fallbackRunner(
+    gemini,
+    GEMINI_ENV,
+    tokenBound(gemini, []),
+    async () => {
+      sends++;
+      return ok200(html, "stop", { prompt_tokens: 10, completion_tokens: 10 });
+    },
+    async () => {
+      holds++;
+    },
+  );
+  await assert.rejects(runner.run(gemini.model.id, { messages: [] }), (e) => e.overReservation);
+  assert.equal(sends, 1);
+  assert.equal(holds, 1);
 });

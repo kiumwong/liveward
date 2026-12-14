@@ -9,8 +9,12 @@
 //     request (quotaExhaustion() === "exhausted"); an oversize request or a
 //     malformed/legacy ledger never falls back;
 //   - its terms, checked on the date below and no older than
-//     TERMS_MAX_AGE_DAYS, allow commercial use, do not train on
-//     inputs/outputs and do not block EU/UK users;
+//     TERMS_MAX_AGE_DAYS, allow commercial use and do not block EU/UK users
+//     outright; a provider that trains on inputs is allowed only with an
+//     explicit founder exception (trainingDisclosed, founder decision Dec 10,
+//     2026, #112) that the Studio consent text discloses, and a provider whose
+//     free tier is paid-only in some regions is skipped for requests from
+//     those regions or of unknown origin;
 //   - the founder activated it: FALLBACK_PROVIDERS lists "<key>@<date>"
 //     with an activation date on or after the terms check, AND its API key
 //     secret is configured;
@@ -25,6 +29,100 @@
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, GenerationError } from "./generation.mjs";
 
 export const FALLBACK_PROVIDERS = Object.freeze({
+  // Founder decision Dec 10, 2026 (#112): Google AI Studio free tier is the
+  // first fallback; the founder accepts that Google may use and have humans
+  // review what is sent, which the Studio consent text discloses.
+  // OpenAI-compatible endpoint (ai.google.dev/gemini-api/docs/openai, checked
+  // Dec 10, 2026). LW115-REVIEW-01: the model is pinned to an exact current
+  // ID. gemini-2.5-flash has been routed by Google to Gemini 3.5 Flash-Lite
+  // since Dec 1, 2026 (ai.google.dev/gemini-api/docs/deprecations), so we
+  // name that model directly. Reasoning can't be turned off on Gemini 3, so
+  // no reasoning_effort is sent: the model's default ("minimal" for 3.5
+  // Flash-Lite, docs/thinking) applies, and thinking tokens are reserved and
+  // checked separately (thinkingAllowance, validProviderResponse).
+  // Free-tier limits are shown per project and model in AI Studio and are not
+  // published, so the founder attests them for this exact model ID; the
+  // budgets below are conservative.
+  gemini: Object.freeze({
+    key: "gemini",
+    label: "Google Gemini",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    secret: "GEMINI_API_KEY",
+    tokenParam: "max_tokens",
+    requestExtras: Object.freeze({}),
+    model: Object.freeze({
+      id: "gemini-3.5-flash-lite",
+      label: "Gemini 3.5 Flash-Lite (Google)",
+      max: 8192,
+      contextWindow: 1048576,
+      style: "concise",
+    }),
+    // Thinking tokens on top of max_tokens. Whether Google's max_tokens caps
+    // thinking isn't documented for the compatibility endpoint, so the ledger
+    // reserves both and a response above max + allowance holds the provider.
+    thinkingAllowance: 8192,
+    // Refinement would send the customer's existing HTML to a free tier that
+    // may train on it and be read by human reviewers; prompt-only for now.
+    refine: false,
+    tokensPerMinute: 60000,
+    requestsPerMinute: 5,
+    dailyTokenBudget: 1500000,
+    // RPD resets at midnight Pacific, not UTC, so the UTC-day budget is at
+    // most half the attested RPD (two adjacent UTC days fit one Pacific day).
+    dailyRequestBudget: 100,
+    attest: Object.freeze({ requestsPerMinute: 5, tokensPerMinute: 60000, requestsPerDay: 200 }),
+    terms: Object.freeze({
+      checked: "2026-12-10",
+      trainsOnData: true,
+      humanReview: true,
+      trainingDisclosed: true,
+      commercialUse: true,
+      regionBlock: null,
+      // "You may use only Paid Services when making API Clients available to
+      // users in the European Economic Area, Switzerland, or the UK."
+      paidOnlyRegions: Object.freeze([
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IE",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+        "IS",
+        "LI",
+        "NO",
+        "CH",
+        "GB",
+      ]),
+      sources: [
+        "https://ai.google.dev/gemini-api/terms",
+        "https://ai.google.dev/gemini-api/docs/openai",
+        "https://ai.google.dev/gemini-api/docs/rate-limits",
+        "https://ai.google.dev/gemini-api/docs/deprecations",
+        "https://ai.google.dev/gemini-api/docs/thinking",
+      ],
+    }),
+  }),
   cerebras: Object.freeze({
     key: "cerebras",
     label: "Cerebras",
@@ -46,6 +144,8 @@ export const FALLBACK_PROVIDERS = Object.freeze({
     requestsPerMinute: 5,
     dailyTokenBudget: 500000,
     dailyRequestBudget: 60,
+    // Founder attestation minimums (FALLBACK_ELIGIBILITY), from the console.
+    attest: Object.freeze({ requestsPerMinute: 5, tokensPerMinute: 30000, tokensPerDay: 1000000 }),
     terms: Object.freeze({
       checked: "2026-12-08",
       trainsOnData: false,
@@ -64,10 +164,20 @@ export const FALLBACK_PROVIDERS = Object.freeze({
 // cap, which also covers reasoning tokens.
 export function tokenBound(provider, messages) {
   const input = new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
-  return { input, total: input + provider.model.max };
+  return { input, total: input + outputCap(provider) };
 }
+// Completion plus any separately counted thinking tokens.
+export const outputCap = (provider) => provider.model.max + (provider.thinkingAllowance ?? 0);
 
 export const TERMS_MAX_AGE_DAYS = 90;
+// The provider the Studio consent text describes (public/index.html). The
+// Worker offers and dispatches a fallback only when the enabled provider is
+// this one, so the consent always names who receives the request.
+export const CONSENT_PROVIDER = "gemini";
+export function consentedFallback(env, now, country) {
+  const [only] = enabledFallbacks(env, now, country);
+  return only?.key === CONSENT_PROVIDER ? only : null;
+}
 const DAY_MS = 86400000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dateMs = (d) => (DATE.test(d) ? Date.parse(d + "T00:00:00Z") : NaN);
@@ -92,26 +202,56 @@ export function eligibility(env, provider, now = Date.now()) {
     record.plan !== "free" ||
     record.billing !== "none" ||
     record.dedicatedAccount !== true ||
-    record.trainsOnData !== false ||
+    record.trainsOnData !== provider.terms.trainsOnData ||
+    // The attestation is for this exact model ID: limits and terms read for
+    // another model (or before a model change) don't carry over.
+    record.model !== provider.model.id ||
+    (provider.terms.humanReview !== undefined &&
+      record.humanReview !== provider.terms.humanReview) ||
     record.regionBlock !== null ||
-    !Number.isSafeInteger(record.requestsPerMinute) ||
-    record.requestsPerMinute < provider.requestsPerMinute ||
-    !Number.isSafeInteger(record.tokensPerMinute) ||
-    record.tokensPerMinute < provider.tokensPerMinute ||
-    !Number.isSafeInteger(record.tokensPerDay) ||
-    record.tokensPerDay < 2 * provider.dailyTokenBudget
+    !Object.entries(provider.attest).every(
+      ([field, minimum]) => Number.isSafeInteger(record[field]) && record[field] >= minimum,
+    )
   )
     return null;
   return record;
 }
 
-export function enabledFallbacks(env, now = Date.now()) {
+// Officially assigned ISO 3166-1 alpha-2 codes. Cloudflare's special values
+// (XX unknown, T1 Tor) and anything else that merely looks like two letters
+// are not in it, so they fail closed (LW115-REVIEW-01).
+export const ISO_COUNTRIES = new Set(
+  (
+    "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ " +
+    "BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM " +
+    "DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS " +
+    "GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN " +
+    "KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ " +
+    "MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM " +
+    "PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV " +
+    "SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI " +
+    "VN VU WF WS YE YT ZA ZM ZW"
+  ).split(" "),
+);
+const paidOnlyFor = (p, country) =>
+  Array.isArray(p.terms.paidOnlyRegions) &&
+  (typeof country !== "string" ||
+    !ISO_COUNTRIES.has(country) ||
+    p.terms.paidOnlyRegions.includes(country));
+// country: the request's two-letter country (request.cf.country). Unknown,
+// special or unassigned origin is treated as a paid-only region for
+// providers that have any. refine: the request carries existing HTML; only
+// providers that permit that payload are returned.
+export function enabledFallbacks(env, now = Date.now(), country, { refine = false } = {}) {
   // Kill switch: any value other than an explicit "off" disables every fallback.
   if (env?.FALLBACK_KILL_SWITCH !== "off") return [];
   const listed = String(env?.FALLBACK_PROVIDERS ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  // One provider at a time (LW115 Muse P1-1): the Studio consent text names a
+  // single provider, so listing more than one enables none.
+  if (listed.length > 1) return [];
   const out = [];
   for (const entry of listed) {
     const [key, activated, extra] = entry.split("@");
@@ -122,8 +262,10 @@ export function enabledFallbacks(env, now = Date.now()) {
     if (!(active >= checked && active <= now)) continue;
     if (!(now - checked <= TERMS_MAX_AGE_DAYS * DAY_MS)) continue;
     if (typeof env[p.secret] !== "string" || env[p.secret].length < 16) continue;
-    if (p.terms.trainsOnData !== false || p.terms.commercialUse !== true || p.terms.regionBlock)
-      continue;
+    if (p.terms.trainsOnData !== false && p.terms.trainingDisclosed !== true) continue;
+    if (p.terms.commercialUse !== true || p.terms.regionBlock) continue;
+    if (paidOnlyFor(p, country)) continue;
+    if (refine && p.refine === false) continue;
     if (!eligibility(env, p, now)) continue;
     if (!out.includes(p)) out.push(p);
   }
@@ -247,11 +389,11 @@ export async function claimDispatch(db, provider, reservation, reservedAt, now =
 
 // Picks the first enabled fallback whose per-minute limit fits one
 // worst-case request and whose daily ledger accepts the reservation.
-export async function reserveFirstFallback(db, env, now, messages) {
-  for (const provider of enabledFallbacks(env, now)) {
+export async function reserveFirstFallback(db, env, now, messages, country, options = {}) {
+  for (const provider of enabledFallbacks(env, now, country, options)) {
     const bound = tokenBound(provider, messages);
     if (bound.total > provider.tokensPerMinute) continue;
-    if (bound.input + provider.model.max > provider.model.contextWindow) continue;
+    if (bound.total > provider.model.contextWindow) continue;
     const reservation = await reserveFallback(db, provider, now, bound.total);
     if (reservation) return { provider, reservation, bound };
   }
@@ -276,8 +418,9 @@ export function fallbackRunner(
       const body = {
         model: provider.model.id,
         messages: options.messages,
-        max_completion_tokens: provider.model.max,
+        [provider.tokenParam ?? "max_completion_tokens"]: provider.model.max,
         stream: false,
+        ...provider.requestExtras,
       };
       let res;
       try {
@@ -376,9 +519,13 @@ export function validProviderResponse(data, provider, bound) {
     e.overReservation = true;
     return e;
   };
-  // Usage first: unknown or over-bound usage means the reservation may not
-  // cover what was consumed, so the charge stays and the provider is held,
-  // whatever the rest of the response looks like (LW90-REVIEW-04).
+  // Usage first: unknown, ambiguous or over-bound usage means the reservation
+  // may not cover what was consumed, so the charge stays and the provider is
+  // held, whatever the rest of the response looks like (LW90-REVIEW-04).
+  // Thinking tokens (LW115-REVIEW-01) may be reported inside completion_tokens
+  // or only in total_tokens; either way the output side is total - prompt,
+  // which must fit max + thinkingAllowance. A reasoning_tokens detail, when
+  // present, must reconcile with one of those two shapes exactly.
   if (
     !bound ||
     !usage ||
@@ -387,17 +534,23 @@ export function validProviderResponse(data, provider, bound) {
     !count(usage.total_tokens)
   )
     throw hold();
+  const reasoning = usage.completion_tokens_details?.reasoning_tokens;
+  const thinking = usage.total_tokens - usage.prompt_tokens - usage.completion_tokens;
   if (
+    thinking < 0 ||
+    (!provider.thinkingAllowance && thinking !== 0) ||
+    (reasoning !== undefined &&
+      (!count(reasoning) ||
+        !(thinking === reasoning || (thinking === 0 && reasoning <= usage.completion_tokens)))) ||
     usage.prompt_tokens > bound.input ||
-    usage.completion_tokens > provider.model.max ||
-    usage.total_tokens > bound.total ||
-    usage.prompt_tokens + usage.completion_tokens > bound.total
+    usage.completion_tokens > outputCap(provider) ||
+    usage.total_tokens - usage.prompt_tokens > outputCap(provider) ||
+    usage.total_tokens > bound.total
   )
     throw hold();
   const choice = Array.isArray(data?.choices) && data.choices.length === 1 ? data.choices[0] : null;
   const message = choice?.message;
   if (
-    usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens ||
     !choice ||
     !FINISH.has(choice.finish_reason) ||
     (choice.finish_reason === "stop" &&

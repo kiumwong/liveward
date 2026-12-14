@@ -689,6 +689,16 @@ footer {
     padding: 15px;
   }
 }
+.consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 400;
+}
+.consent input {
+  width: auto;
+  margin-top: 3px;
+}
 
 .public-account-details {
   white-space: pre-line;

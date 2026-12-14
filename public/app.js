@@ -4,6 +4,8 @@ import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { stripCuratedPhotos } from "/curated-photos.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
+// Declared before the first render(), which clears fallback consent.
+let fallbackAvailable = false;
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
 const BLANK_DOC =
@@ -575,6 +577,9 @@ function complete(v) {
   );
 }
 function render(report = null) {
+  // Every draft replacement or edit (generate, sample, import, artwork,
+  // code edits) passes through here, so consent never outlives its draft.
+  resetFallbackConsent();
   try {
     // The preview shows the pending code buffer when one exists; the
     // committed document is untouched until the buffer is committed.
@@ -636,6 +641,7 @@ function setBusy(v) {
     "artwork",
     "insertArtwork",
     "model",
+    "allowFallback",
     "referenceUrl",
     "referenceConsent",
     "addReference",
@@ -1172,6 +1178,12 @@ async function createWebsite() {
     );
   }
   saveBrief();
+  // Consent covers this one submission only: read it, then clear it at once,
+  // so a later generate never reuses it (LW100-CONSENT-01). Refinement never
+  // goes to an external fallback (LW115 Muse P1-3): refineWebsite never sends
+  // the flag, and the server ignores it there.
+  const allowExternalFallback = fallbackOffered() && $("allowFallback").checked;
+  resetFallbackConsent();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
   setBusy(true);
@@ -1179,7 +1191,17 @@ async function createWebsite() {
   startActivity("Generating website");
   status("Generating…");
   try {
-    const data = await api("generate", { prompt, model: $("model").value, references }, activity);
+    const data = await api(
+      "generate",
+      {
+        prompt,
+        model: $("model").value,
+        references,
+        // Explicit per-request consent; the server also requires the Default model.
+        ...(allowExternalFallback ? { allowExternalFallback: true } : {}),
+      },
+      activity,
+    );
     if (currentProjectId !== opProject || opId !== operationSeq) {
       status(
         "The result arrived after you switched projects, so it was not applied. Your draft is unchanged.",
@@ -1198,9 +1220,13 @@ async function createWebsite() {
     render(data.quality);
     showMetrics(data);
     status(
-      "Website generated with " +
-        data.model +
-        "." +
+      (data.provider
+        ? "Today's Cloudflare allowance was used up, so your opted-in fallback generated this with " +
+          data.model +
+          " on " +
+          (data.provider === "gemini" ? "Google Gemini" : "Cerebras") +
+          "."
+        : "Website generated with " + data.model + ".") +
         referenceShortfall() +
         " Review before publishing.",
     );
@@ -1720,6 +1746,7 @@ function referenceShortfall() {
   return text;
 }
 function renderReferences() {
+  resetFallbackConsent();
   const list = $("referenceList");
   list.replaceChildren();
   for (const [index, e] of references.entries()) {
@@ -2377,9 +2404,23 @@ fetch("/api/model-default")
   .catch(() => {
     $("model").options[0].textContent = "Default · Unavailable";
   });
+// Fallback consent (PR #100). Offered only when the server reports an active
+// fallback (a boolean, never configuration) and the Default model is chosen.
+function fallbackOffered() {
+  return fallbackAvailable && $("model").value === "auto";
+}
+function resetFallbackConsent() {
+  $("allowFallback").checked = false;
+  $("fallbackConsent").hidden = !fallbackOffered();
+}
+$("model").addEventListener("change", resetFallbackConsent);
+$("prompt").addEventListener("input", resetFallbackConsent);
+resetFallbackConsent();
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
+    fallbackAvailable = r.fallbackAvailable === true;
+    resetFallbackConsent();
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
