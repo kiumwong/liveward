@@ -1,0 +1,97 @@
+// Read-only operator preflight. Never expose this module as a public route.
+// Reports only configuration categories; never return credentials or identities.
+import { sourceIdValid } from "./closure-source-identity.mjs";
+
+const cron = ["17 * * * *", "37 * * * *", "57 * * * *"];
+const integer = (value, min, max) =>
+  typeof value === "string" &&
+  /^[1-9][0-9]*$/.test(value) &&
+  Number.isSafeInteger(Number(value)) &&
+  Number(value) >= min &&
+  Number(value) <= max;
+
+export async function inspectAuthLaunch(env, evidence = {}) {
+  const blockers = [];
+  const check = (ok, code) => {
+    if (!ok) blockers.push(code);
+  };
+  const origin = env.STUDIO_ORIGIN;
+  let secureOrigin = false;
+  try {
+    secureOrigin = new URL(origin).protocol === "https:" && new URL(origin).origin === origin;
+  } catch {
+    // Invalid configuration.
+  }
+  check(secureOrigin, "studio_origin");
+  check(
+    /^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(env.GOOGLE_CLIENT_ID ?? "") &&
+      typeof env.GOOGLE_CLIENT_SECRET === "string" &&
+      env.GOOGLE_CLIENT_SECRET.length > 0,
+    "google_credentials",
+  );
+  check(
+    typeof env.TURNSTILE_SECRET_KEY === "string" &&
+      env.TURNSTILE_SECRET_KEY.length > 0 &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(env.TURNSTILE_SITE_KEY ?? ""),
+    "turnstile_credentials",
+  );
+  check(
+    env.PUBLIC_AUTH_ATTEMPT_RETENTION_HOURS === "24" &&
+      env.PUBLIC_AUTH_SESSION_RETENTION_HOURS === "168",
+    "approved_retention",
+  );
+  // Hourly cleanup can process at most 50 attempts per category. The proposed
+  // first-launch admission cap leaves headroom for delayed/failed ticks.
+  check(
+    env.PUBLIC_OAUTH_WINDOW_MS === "3600000" &&
+      integer(env.PUBLIC_OAUTH_PER_BROWSER, 1, 4) &&
+      integer(env.PUBLIC_OAUTH_GLOBAL_STARTS, 1, 20) &&
+      integer(env.PUBLIC_OAUTH_ACTIVE_GLOBAL, 1, 20) &&
+      integer(env.PUBLIC_OAUTH_CHALLENGE_PER_BROWSER, 1, 4) &&
+      integer(env.PUBLIC_OAUTH_CHALLENGE_GLOBAL, 1, 30) &&
+      Number(env.PUBLIC_OAUTH_PER_BROWSER) <= Number(env.PUBLIC_OAUTH_GLOBAL_STARTS) &&
+      Number(env.PUBLIC_OAUTH_ACTIVE_GLOBAL) <= Number(env.PUBLIC_OAUTH_GLOBAL_STARTS) &&
+      Number(env.PUBLIC_OAUTH_CHALLENGE_PER_BROWSER) <= Number(env.PUBLIC_OAUTH_CHALLENGE_GLOBAL),
+    "launch_admission_policy",
+  );
+  check(
+    Array.isArray(evidence.schedules) &&
+      evidence.schedules.length === cron.length &&
+      cron.every((value) => evidence.schedules.includes(value)),
+    "separate_schedules",
+  );
+  check(evidence.distinctDatabaseIdsVerified === true, "database_identity_evidence");
+  check(evidence.hostedRestoreVerified === true, "hosted_restore_evidence");
+  check(evidence.providerSmokeVerified === true, "provider_smoke_evidence");
+  check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");
+  check(evidence.independentAcceptanceVerified === true, "independent_acceptance_evidence");
+  const { DB: source, CLOSURE_LEDGER: ledger, CLOSURE_SOURCE_ID: sourceId } = env;
+  if (!source || !ledger || source === ledger || !sourceIdValid(sourceId)) {
+    blockers.push("database_bindings");
+    return { ready: false, blockers };
+  }
+  try {
+    const sourceState = await source
+      .prepare(
+        `SELECT restore_ready FROM deployment_identity WHERE singleton=1 AND id=?1
+        AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name='public_account_erasure_queue')
+        AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name='public_account_reconfirmation')`,
+      )
+      .bind(sourceId)
+      .first();
+    const ledgerState = await ledger
+      .prepare(
+        `SELECT frozen FROM closure_lifecycle_control WHERE singleton=1 AND source_id=?1
+        AND EXISTS (SELECT 1 FROM closure_reconcile_cursor WHERE singleton=1)
+        AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name='closure_restore_ledger')`,
+      )
+      .bind(sourceId)
+      .first();
+    check(sourceState?.restore_ready === 1, "source_not_ready");
+    check(ledgerState?.frozen === 0, "ledger_not_ready");
+  } catch {
+    blockers.push("database_probe_unavailable");
+  }
+  // No flags are enabled, no schemas are changed, and no evidence is inferred.
+  return { ready: blockers.length === 0, blockers };
+}
