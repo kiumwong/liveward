@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
+import { mountAccountClosure } from "../public/account-closure.js";
+import { createAccountClosureClient } from "../public/account-closure-client.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -116,6 +118,12 @@ function studio(origin = "https://example.liveward.test") {
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
     createPublicAuthClient: () => ({}),
     mountPublicAccount: () => {},
+    mountAccountClosure,
+    createAccountClosureClient: (options) =>
+      createAccountClosureClient({
+        ...options,
+        fetchImpl: async () => assert.fail("Unauthenticated fixture must not fetch closure status"),
+      }),
     STARTER_PREVIEWS,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
