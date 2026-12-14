@@ -21,9 +21,6 @@
       "migrations_dir": "migrations",
     },
   ],
-  "triggers": {
-    "crons": ["17 * * * *"],
-  },
   "keep_vars": true,
   "workers_dev": true,
   "preview_urls": false,
