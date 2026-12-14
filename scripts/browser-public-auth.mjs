@@ -69,35 +69,51 @@ async function until(check, label) {
 }
 try {
   const db = await mf.getD1Database("DB");
-  for (const path of ["migrations/0007_google_auth_test.sql", "migrations/0012_public_google_oauth.sql"]) {
+  for (const path of [
+    "migrations/0007_google_auth_test.sql",
+    "migrations/0012_public_google_oauth.sql",
+  ]) {
     await db.batch(ddl(path).map((sql) => db.prepare(sql)));
   }
   const keyPath = join(root, "key.pem");
   const certPath = join(root, "cert.pem");
-  execFileSync("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-keyout",
-    keyPath,
-    "-out",
-    certPath,
-    "-days",
-    "1",
-    "-subj",
-    "/CN=localhost",
-    "-addext",
-    "subjectAltName=DNS:localhost",
-  ], { stdio: "ignore" });
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
   const cert = readFileSync(certPath);
   const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
   const pin = createHash("sha256").update(spki).digest("base64");
   const files = [
-    "index.html", "style.css", "app.js", "design.js", "reference-visual.js",
-    "starter-previews.js", "curated-photos.js", "curated-photos-data.js",
-    "content-csp.js", "studio-public-auth.js", "sign-in.html", "sign-in.js",
+    "index.html",
+    "style.css",
+    "app.js",
+    "design.js",
+    "reference-visual.js",
+    "starter-previews.js",
+    "curated-photos.js",
+    "curated-photos-data.js",
+    "content-csp.js",
+    "studio-public-auth.js",
+    "sign-in.html",
+    "sign-in.js",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -117,44 +133,52 @@ try {
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (!assets.has(path)) return new Response(null, { status: 404 });
-        const type = path.endsWith(".js") ? "text/javascript" : path.endsWith(".css") ? "text/css" : "text/html";
+        const type = path.endsWith(".js")
+          ? "text/javascript"
+          : path.endsWith(".css")
+            ? "text/css"
+            : "text/html";
         return new Response(assets.get(path), { headers: { "Content-Type": type } });
       },
     },
   };
-  const provider = (clock) => async (url, init) => {
-    assert.equal(init.redirect, "manual");
-    if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
-      const body = JSON.parse(init.body);
-      return Response.json({
-        success: true,
-        hostname: "localhost",
-        action: "google_signin",
-        cdata: body.response,
-        challenge_ts: new Date(clock() - 1000).toISOString(),
-      });
-    }
-    if (url === "https://www.googleapis.com/oauth2/v3/certs") {
-      return Response.json({ keys: [jwk] }, { headers: { "Cache-Control": "max-age=300" } });
-    }
-    assert.equal(url, "https://oauth2.googleapis.com/token");
-    assert.equal(init.body.get("code"), "browser-fixture-code");
-    assert.equal(init.body.get("redirect_uri"), origin + "/api/auth/google/callback");
-    const challenge = createHash("sha256").update(init.body.get("code_verifier")).digest("base64url");
-    assert.equal(challenge, intent.searchParams.get("code_challenge"));
-    exchanges++;
-    const now = Math.floor(clock() / 1000);
-    const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc({
-      iss: "https://accounts.google.com",
-      aud: clientId,
-      sub: "browser-fixture-account",
-      nonce: intent.searchParams.get("nonce"),
-      iat: now - 1,
-      exp: now + 300,
-    });
-    const signature = sign("RSA-SHA256", Buffer.from(token), pair.privateKey).toString("base64url");
-    return Response.json({ id_token: token + "." + signature });
-  };
+  const provider =
+    (clock) =>
+    async (url, init) => {
+      assert.equal(init.redirect, "manual");
+      if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+        const body = JSON.parse(init.body);
+        return Response.json({
+          success: true,
+          hostname: "localhost",
+          action: "google_signin",
+          cdata: body.response,
+          challenge_ts: new Date(clock() - 1000).toISOString(),
+        });
+      }
+      if (url === "https://www.googleapis.com/oauth2/v3/certs") {
+        return Response.json({ keys: [jwk] }, { headers: { "Cache-Control": "max-age=300" } });
+      }
+      assert.equal(url, "https://oauth2.googleapis.com/token");
+      assert.equal(init.body.get("code"), "browser-fixture-code");
+      assert.equal(init.body.get("redirect_uri"), origin + "/api/auth/google/callback");
+      const verifier = init.body.get("code_verifier");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      assert.equal(challenge, intent.searchParams.get("code_challenge"));
+      exchanges++;
+      const now = Math.floor(clock() / 1000);
+      const claims = {
+        iss: "https://accounts.google.com",
+        aud: clientId,
+        sub: "browser-fixture-account",
+        nonce: intent.searchParams.get("nonce"),
+        iat: now - 1,
+        exp: now + 300,
+      };
+      const token = enc({ alg: "RS256", kid: jwk.kid, typ: "JWT" }) + "." + enc(claims);
+      const signature = sign("RSA-SHA256", Buffer.from(token), pair.privateKey).toString("base64url");
+      return Response.json({ id_token: token + "." + signature });
+    };
   server = https.createServer({ key: readFileSync(keyPath), cert }, async (req, res) => {
     try {
       const path = new URL(req.url, origin).pathname;
@@ -187,12 +211,13 @@ try {
         fetchImpl: provider(clock),
       });
       const authResponse = await auth(request);
-      if (!authResponse && (req.method !== "GET" || (!assets.has(path) && !["/api/health", "/api/model-default"].includes(path)))) {
+      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
         return;
       }
-      const response = authResponse ?? await worker.fetch(request, config);
+      const response = authResponse ?? (await worker.fetch(request, config));
       res.statusCode = response.status;
       for (const [name, value] of response.headers) {
         if (name !== "set-cookie") res.setHeader(name, value);
@@ -256,6 +281,7 @@ try {
         expression,
         returnByValue: true,
         awaitPromise: true,
+        userGesture: true,
       });
       if (result.exceptionDetails) throw Error(result.exceptionDetails.text);
       return result.result.value;
@@ -265,10 +291,24 @@ try {
   const targets = () => fetch(endpoint + "/json/list").then((res) => res.json());
   const studio = await attach((await targets()).find((t) => t.type === "page"));
   await studio.send("Page.navigate", { url: origin + "/" });
-  await until(() => studio.evaluate("document.getElementById('publicAccountState')?.textContent.includes('separate tab')"), "Studio anonymous");
+  await until(
+    () =>
+      studio.evaluate(
+        "document.getElementById('publicAccountState')?.textContent.includes('separate tab')",
+      ),
+    "Studio anonymous",
+  );
   const draft = "Keep my original Studio brief through Google sign-in.";
-  await studio.evaluate("document.getElementById('profileButton').click();document.getElementById('prompt').value=" + JSON.stringify(draft) + ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));");
-  assert.equal(await studio.evaluate("document.getElementById('publicAccountSignIn').target"), "_blank");
+  await studio.evaluate("document.getElementById('profileButton').click()");
+  await studio.evaluate(
+    "document.getElementById('prompt').value=" +
+      JSON.stringify(draft) +
+      ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));",
+  );
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountSignIn').target"),
+    "_blank",
+  );
   await studio.evaluate("document.getElementById('publicAccountSignIn').click()");
   let tab;
   await until(async () => {
@@ -289,12 +329,20 @@ try {
     const { requestId, request } = message.params;
     const url = new URL(request.url);
     if (url.hostname === "challenges.cloudflare.com") {
-      const script = "window.turnstile={render(_el,options){setTimeout(()=>options.callback(options.cData),25);return 1},remove(){}};";
-      void fulfill(requestId, 200, [{ name: "Content-Type", value: "text/javascript" }], script).catch((e) => unexpected.push(e.message));
+      const script =
+        "window.turnstile={render(_el,options){setTimeout(()=>options.callback(options.cData),25);return 1},remove(){}};";
+      void fulfill(requestId, 200, [{ name: "Content-Type", value: "text/javascript" }], script).catch(
+        (e) => unexpected.push(e.message),
+      );
     } else if (url.hostname === "accounts.google.com") {
       intent = url;
-      lastCallback = origin + "/api/auth/google/callback?code=browser-fixture-code&state=" + url.searchParams.get("state");
-      void fulfill(requestId, 302, [{ name: "Location", value: lastCallback }]).catch((e) => unexpected.push(e.message));
+      lastCallback =
+        origin +
+        "/api/auth/google/callback?code=browser-fixture-code&state=" +
+        url.searchParams.get("state");
+      void fulfill(requestId, 302, [{ name: "Location", value: lastCallback }]).catch((e) =>
+        unexpected.push(e.message),
+      );
     } else {
       unexpected.push(url.origin);
       void login.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
@@ -308,7 +356,8 @@ try {
   });
   const loginStatus = () => login.evaluate("document.getElementById('accountStatus')?.textContent");
   const waitStatus = (value) => until(async () => (await loginStatus())?.includes(value), value);
-  const click = (id) => login.evaluate("document.getElementById(" + JSON.stringify(id) + ").click()");
+  const click = (id) =>
+    login.evaluate("document.getElementById(" + JSON.stringify(id) + ").click()");
   const openLogin = async () => {
     await login.send("Page.navigate", { url: origin + "/sign-in.html" });
     await waitStatus("Ready to sign in");
@@ -317,9 +366,20 @@ try {
     await click("beginSignIn");
     await waitStatus("Security check complete");
   };
-  const studioStatus = (value) => until(() => studio.evaluate("document.getElementById('publicAccountState').textContent.includes(" + JSON.stringify(value) + ")"), value);
+  const studioStatus = (value) =>
+    until(
+      () =>
+        studio.evaluate(
+          "document.getElementById('publicAccountState').textContent.includes(" +
+            JSON.stringify(value) +
+            ")",
+        ),
+      value,
+    );
   const refresh = () => studio.evaluate("document.getElementById('publicAccountRefresh').click()");
-  const checkDraft = async () => assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  const checkDraft = async () => {
+    assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  };
   await waitStatus("Ready to sign in");
   for (let round = 0; round < 2; round++) {
     if (round) await openLogin();
@@ -335,7 +395,10 @@ try {
     await studio.evaluate("document.getElementById('publicAccountLogout').click()");
     await studioStatus("Signed out");
     await checkDraft();
-    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM auth_account_sessions WHERE revoked=0").first()).n, 0);
+    const active = await db
+      .prepare("SELECT COUNT(*) AS n FROM auth_account_sessions WHERE revoked=0")
+      .first();
+    assert.equal(active.n, 0);
     await login.send("Page.navigate", { url: lastCallback });
     await waitStatus("Google sign-in could not be completed");
   }
@@ -347,7 +410,10 @@ try {
   await click("cancelSignIn");
   await waitStatus("Sign-in cancelled");
   await login.send("Page.navigate", {
-    url: origin + "/api/auth/google/callback?code=browser-fixture-code&state=" + abandoned.searchParams.get("state"),
+    url:
+      origin +
+      "/api/auth/google/callback?code=browser-fixture-code&state=" +
+      abandoned.searchParams.get("state"),
   });
   await waitStatus("Google sign-in could not be completed");
   assert.equal(exchanges, 2);
@@ -357,11 +423,16 @@ try {
     await waitStatus("Public sign-in is not available");
     assert.equal(await login.evaluate("document.getElementById('beginSignIn').hidden"), true);
     await refresh();
-    await until(() => studio.evaluate("document.getElementById('publicAccount').hidden"), "public profile hidden");
+    await until(
+      () => studio.evaluate("document.getElementById('publicAccount').hidden"),
+      "public profile hidden",
+    );
     await checkDraft();
   }
   assert.deepEqual(unexpected, []);
-  console.log("PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief");
+  console.log(
+    "PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief",
+  );
 } finally {
   for (const ws of sockets) ws.close();
   if (chrome) {
