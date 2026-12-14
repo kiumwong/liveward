@@ -363,7 +363,10 @@ try {
     (await createPublicReconfirmationStore(B).status({ sessionDigest: closureSession })).phase,
     2,
   );
-  assert.equal((await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active, 1);
+  assert.equal(
+    (await read(B, "SELECT active FROM auth_accounts WHERE id=?", account.id)).active,
+    1,
+  );
   assert.equal(
     (await read(B, "SELECT revoked FROM auth_account_sessions WHERE digest=?", closureSession))
       .revoked,
