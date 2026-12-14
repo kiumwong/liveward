@@ -361,6 +361,38 @@ test("applyEvent: invalid ids, live events and duplicates never touch the plan",
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM account_entitlements").get().n, 0);
 });
 
+test("plans endpoint: off is 404; signed out lists plans; signed in shows the plan", async () => {
+  const { sqlite, db } = await d1();
+  const get = (env, cookie) =>
+    handleBilling(
+      new Request(ORIGIN + "/api/billing/plans", { headers: cookie ? { cookie } : {} }),
+      env,
+      { now: NOW },
+    );
+  assert.equal((await get({ DB: db })).status, 404);
+  const out = await (await get({ ...ENV, DB: db })).json();
+  assert.equal(out.signedIn, false);
+  assert.equal(out.plan, null);
+  assert.deepEqual(
+    out.plans.map((p) => p.id),
+    ["free", "creator", "pro"],
+  );
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, updated_at) VALUES ('acct-1', 'creator', 'active', 'stripe_test', ?, ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const cookie = "__Host-liveward_session=" + TOKEN;
+  const mine = await (await get({ ...ENV, DB: db }, cookie)).json();
+  assert.deepEqual([mine.signedIn, mine.plan, mine.known], [true, "creator", true]);
+  const post = await handleBilling(
+    new Request(ORIGIN + "/api/billing/plans", { method: "POST" }),
+    { ...ENV, DB: db },
+    { now: NOW },
+  );
+  assert.equal(post.status, 405);
+});
+
 const checkoutWith = (db, fetchImpl) =>
   handleBilling(
     new Request(ORIGIN + "/api/billing/checkout", {

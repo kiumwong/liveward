@@ -689,6 +689,44 @@ footer {
     padding: 15px;
   }
 }
+.upgrade h2 {
+  font-size: 18px;
+  margin: 16px 0 8px;
+}
+.plan-banner {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 14px;
+}
+.plan-cards {
+  display: grid;
+  gap: 12px;
+}
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.plan-card.current {
+  border: 2px solid var(--accent);
+}
+.plan-card h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.plan-card ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 14px;
+}
+.plan-price {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
 
 .public-account-details {
   white-space: pre-line;

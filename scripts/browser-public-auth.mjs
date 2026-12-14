@@ -119,6 +119,8 @@ try {
     "curated-photos-data.js",
     "content-csp.js",
     "studio-public-auth.js",
+    "upgrade-boot.js",
+    "upgrade.js",
     "sign-in.html",
     "sign-in.js",
     "account-closure.js",
@@ -317,7 +319,9 @@ try {
           })
         : null;
       const authResponse = (await closure?.(request)) ?? (await auth(request));
-      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      const allowed =
+        assets.has(path) ||
+        ["/api/health", "/api/model-default", "/api/billing/plans"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
