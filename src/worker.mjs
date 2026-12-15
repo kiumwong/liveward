@@ -463,7 +463,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
             html: repaired.html,
             model: model.id,
             metrics: result.metrics,
-            quality: repaired.quality,
+            quality: result.facts ? { ...repaired.quality, facts: result.facts } : repaired.quality,
             revision: result.revision,
             sections: result.manifest,
             attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),

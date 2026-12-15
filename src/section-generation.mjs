@@ -12,6 +12,7 @@ import {
   usageMetrics,
 } from "./generation.mjs";
 import { tryRenderRevision } from "./section-render.mjs";
+import { scrubInventedFacts, userSourceText } from "./facts.mjs";
 import { repairDocument } from "../public/design.js";
 import { CONTENT_CSP } from "../public/content-csp.js";
 
@@ -105,6 +106,32 @@ export function revisionFromReply(text, revisionId) {
   return revisionProblems(revision).length ? null : revision;
 }
 
+// Invented-fact guard for section copy (0.5.8 founder requirement, src/facts.mjs).
+// Section fields are plain text, so each one is HTML-escaped, scrubbed and
+// unescaped, the same rules the HTML path applies to model output: made-up
+// addresses, hours, years and contact details become "add yours" text. Only
+// copy fields are scrubbed; ids, kinds and CTA targets are left alone.
+// Returns { revision, report } with a new revision object.
+const escapeText = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const unescapeText = (t) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+export function scrubRevisionFacts(revision, sourceText = "", year) {
+  const report = { addresses: 0, times: 0, years: 0, contact: 0, claims: 0 };
+  const sections = revision.sections.map((section) => {
+    const fields = {};
+    for (const [key, value] of Object.entries(section.fields)) {
+      if (key === "ctaTarget" || typeof value !== "string" || !value) {
+        fields[key] = value;
+        continue;
+      }
+      const out = scrubInventedFacts(escapeText(value), sourceText, year);
+      for (const k of Object.keys(report)) report[k] += out.report[k] ?? 0;
+      fields[key] = unescapeText(out.html);
+    }
+    return { ...section, fields };
+  });
+  return { revision: { ...revision, sections }, report };
+}
+
 // ---------------------------------------------------------------------------
 // Worker wiring (#117 item 9). Default off: only when the Worker variable
 // SECTION_GENERATION is exactly "on" AND the Studio asks for it with
@@ -139,7 +166,8 @@ export function sectionMessages(prompt, references = []) {
   ];
 }
 
-// Runs one inference and returns { html, revision, manifest, metrics }.
+// Runs one inference and returns { html, revision, manifest, metrics, facts }
+// (facts: the invented-fact report, only when something was replaced).
 // Throws GenerationError with a fixed code on any failure.
 export async function generateSections(provider, model, messages, revisionId) {
   const start = Date.now();
@@ -156,7 +184,9 @@ export async function generateSections(provider, model, messages, revisionId) {
     metrics,
     "The model reached its output token limit. Try a shorter website prompt.",
   );
-  const revision = revisionFromReply(raw, revisionId);
+  const parsed = revisionFromReply(raw, revisionId);
+  const scrubbed = parsed ? scrubRevisionFacts(parsed, userSourceText(messages)) : null;
+  const revision = scrubbed?.revision ?? null;
   const rendered = revision ? tryRenderRevision(revision) : { ok: false };
   if (!rendered.ok)
     throw new GenerationError(
@@ -165,7 +195,8 @@ export async function generateSections(provider, model, messages, revisionId) {
       502,
       metrics,
     );
-  return { html: rendered.html, revision, manifest: rendered.manifest, metrics };
+  const facts = Object.values(scrubbed.report).some((n) => n > 0) ? scrubbed.report : undefined;
+  return { html: rendered.html, revision, manifest: rendered.manifest, metrics, facts };
 }
 
 // Exact repair gate for renderer output (LW119 Muse P1-1). The only change
