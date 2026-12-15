@@ -324,8 +324,7 @@ export async function generateText(provider, model, messages, onOutput = () => {
     // stale copyright year (src/facts.mjs). Model output only.
     const facts = scrubInventedFacts(repaired.html, userSourceText(messages));
     repaired.html = facts.html;
-    if (facts.report.addresses || facts.report.times || facts.report.years)
-      repaired.report.facts = facts.report;
+    if (Object.values(facts.report).some((n) => n > 0)) repaired.report.facts = facts.report;
     // Embed the chosen heading font after repair, only if it still fits.
     repaired.html = injectFonts(repaired.html, 160000).html;
     if (repaired.html.length > 160000)
