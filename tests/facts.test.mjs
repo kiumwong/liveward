@@ -91,8 +91,62 @@ test("a delivery or shipping claim the user never mentioned is replaced, a given
   const none = scrubInventedFacts(page(body), "A bakery", 2026);
   assert.ok(none.html.includes(`<p>${DELIVERY_PLACEHOLDER}</p>`));
   assert.equal(none.report.claims, 1);
-  const given = scrubInventedFacts(page(body), "A bakery with local delivery", 2026);
+  const given = scrubInventedFacts(page(body), "A bakery with same-day delivery", 2026);
   assert.ok(given.html.includes(`<p>Order before ${TIME_PLACEHOLDER} for same-day delivery</p>`));
+});
+
+test("explicit delivery restrictions win over an invented service or speed", () => {
+  const line = "<p>Order before 12pm for same-day delivery.</p>";
+  const pickup = scrubInventedFacts(page(line), "Pickup only, no delivery.", 2026);
+  assert.ok(pickup.html.includes(`<p>${DELIVERY_PLACEHOLDER}.</p>`), pickup.html);
+  const nextDay = scrubInventedFacts(
+    page("<p>Same-day delivery available.</p><p>Next-day delivery available.</p>"),
+    "We deliver locally, next-day only.",
+    2026,
+  );
+  assert.ok(
+    nextDay.html.includes(`<p>${DELIVERY_PLACEHOLDER}.</p><p>Next-day delivery available.</p>`),
+  );
+  const shipping = scrubInventedFacts(
+    page("<p>Free shipping on every order.</p>"),
+    "We deliver locally",
+    2026,
+  );
+  assert.ok(shipping.html.includes(DELIVERY_PLACEHOLDER));
+});
+
+test("a closed day can't become an opening, and entries don't pair across sentences", () => {
+  const source = "We\u2019re closed Monday. Open Tuesday at 9am.";
+  const { html } = scrubInventedFacts(page("<p>Monday 9am; Tuesday 9am</p>"), source, 2026);
+  assert.ok(html.includes(`<p>${HOURS_PLACEHOLDER}; Tuesday 9am</p>`), html);
+  const flipped = scrubInventedFacts(page("<p>Monday open</p>"), "Monday closed", 2026);
+  assert.ok(flipped.html.includes(`<p>${HOURS_PLACEHOLDER}</p>`));
+  const closed = scrubInventedFacts(
+    page("<p>Closed Monday</p>"),
+    "We\u2019re closed Monday.",
+    2026,
+  );
+  assert.ok(closed.html.includes("<p>Closed Monday</p>"));
+});
+
+test("day and time pairs are matched as pairs, not as two independent sets", () => {
+  const source = "Monday 9am; Tuesday 5pm";
+  const swapped = scrubInventedFacts(page("<p>Monday 5pm; Tuesday 9am</p>"), source, 2026);
+  assert.ok(swapped.html.includes(`<p>${HOURS_PLACEHOLDER}</p>`), swapped.html);
+  const same = scrubInventedFacts(page("<p>Monday 9am; Tuesday 5pm</p>"), source, 2026);
+  assert.ok(same.html.includes("<p>Monday 9am; Tuesday 5pm</p>"));
+  const mixed = scrubInventedFacts(
+    page("<p>Mon–Fri 9am–5pm</p><p>Closed Sunday</p>"),
+    "Open Monday to Friday 9am to 5pm, closed Sunday.",
+    2026,
+  );
+  assert.ok(mixed.html.includes("<p>Mon–Fri 9am–5pm</p><p>Closed Sunday</p>"), mixed.html);
+});
+
+test("a malformed contact link is neutralised and never throws", () => {
+  const input = page('<a href="mailto:%ZZ">Email</a><a href="tel:%E0%A4%A">Call</a>');
+  const { html } = scrubInventedFacts(input, "A florist", 2026);
+  assert.equal(html, page('<a href="#">Email</a><a href="#">Call</a>'));
 });
 
 test("missing contact details become plain labelled placeholders, and links to them are neutralised", () => {
