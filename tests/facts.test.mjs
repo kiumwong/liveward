@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ADDRESS_PLACEHOLDER,
+  DELIVERY_PLACEHOLDER,
+  EMAIL_PLACEHOLDER,
   HOURS_PLACEHOLDER,
+  PHONE_PLACEHOLDER,
   TIME_PLACEHOLDER,
   scrubInventedFacts,
   userSourceText,
@@ -36,20 +39,151 @@ test("an address, postcode or time the user gave is kept", () => {
   assert.ok(html.includes("<p>12 Market Street, Exeter EX1 1AA</p>"));
   assert.ok(html.includes("<p>Open 9am–5pm</p>"));
   assert.ok(html.includes("<p>Order before 2 PM</p>"));
-  assert.deepEqual(report, { addresses: 0, times: 0, years: 0 });
+  assert.deepEqual(report, { addresses: 0, times: 0, years: 0, contact: 0, claims: 0 });
 });
 
 test("invented opening hours become a placeholder; a single invented time is marked", () => {
   const { html, report } = scrubInventedFacts(
-    page(
-      "<p>Mon–Fri: 8am–6pm</p><p>07:00 — 16:00</p><p>Order before 12:00 PM for same-day delivery.</p>",
-    ),
+    page("<p>Mon–Fri: 8am–6pm</p><p>07:00 — 16:00</p><p>Order before 12:00 PM.</p>"),
     "A florist",
     2026,
   );
   assert.equal(html.split(HOURS_PLACEHOLDER).length - 1, 2);
-  assert.ok(html.includes(`<p>Order before ${TIME_PLACEHOLDER} for same-day delivery.</p>`));
+  assert.ok(html.includes(`<p>Order before ${TIME_PLACEHOLDER}</p>`));
   assert.equal(report.times, 5);
+});
+
+test("supplied day and time pairs are kept; only the unsupported entries are replaced", () => {
+  const source = "Open Mondays at 9am";
+  const { html } = scrubInventedFacts(page("<p>Mon 9am, Tue 8am, Wed 7am</p>"), source, 2026);
+  assert.ok(html.includes(`<p>Mon 9am, ${HOURS_PLACEHOLDER}</p>`), html);
+  const full = "Open Monday to Friday 9am to 5pm";
+  const kept = scrubInventedFacts(page("<p>Mon–Fri: 9am–5pm</p>"), full, 2026);
+  assert.ok(kept.html.includes("<p>Mon–Fri: 9am–5pm</p>"));
+  assert.equal(kept.report.times + kept.report.claims, 0);
+  const wider = scrubInventedFacts(page("<p>Mon–Sat: 9am–5pm</p>"), full, 2026);
+  assert.ok(wider.html.includes(`<p>${HOURS_PLACEHOLDER}</p>`));
+});
+
+test("an unsupported schedule claim is replaced even when its clock times are supplied", () => {
+  const { html, report } = scrubInventedFacts(
+    page("<p>Open seven days, 9am–5pm</p>"),
+    "Monday only, 9am–5pm",
+    2026,
+  );
+  assert.ok(html.includes(`<p>${HOURS_PLACEHOLDER}</p>`));
+  assert.equal(report.claims, 1);
+});
+
+test("with no hours given, claims such as daily are replaced; ordinary day words are not", () => {
+  const { html } = scrubInventedFacts(
+    page("<p>Hours: daily</p><p>Sunday brunch</p><p>Join us for Monday coffee</p>"),
+    "A cafe",
+    2026,
+  );
+  assert.ok(html.includes(`<p>${HOURS_PLACEHOLDER}</p>`));
+  assert.ok(html.includes("<p>Sunday brunch</p>"));
+  assert.ok(html.includes("<p>Join us for Monday coffee</p>"));
+});
+
+test("a delivery or shipping claim the user never mentioned is replaced, a given one is kept", () => {
+  const body = "<p>Order before 12pm for same-day delivery</p><p>We bake daily.</p>";
+  const none = scrubInventedFacts(page(body), "A bakery", 2026);
+  assert.ok(none.html.includes(`<p>${DELIVERY_PLACEHOLDER}</p>`));
+  assert.equal(none.report.claims, 1);
+  const given = scrubInventedFacts(page(body), "A bakery with same-day delivery", 2026);
+  assert.ok(given.html.includes(`<p>Order before ${TIME_PLACEHOLDER} for same-day delivery</p>`));
+});
+
+test("explicit delivery restrictions win over an invented service or speed", () => {
+  const line = "<p>Order before 12pm for same-day delivery.</p>";
+  const pickup = scrubInventedFacts(page(line), "Pickup only, no delivery.", 2026);
+  assert.ok(pickup.html.includes(`<p>${DELIVERY_PLACEHOLDER}.</p>`), pickup.html);
+  const nextDay = scrubInventedFacts(
+    page("<p>Same-day delivery available.</p><p>Next-day delivery available.</p>"),
+    "We deliver locally, next-day only.",
+    2026,
+  );
+  assert.ok(
+    nextDay.html.includes(`<p>${DELIVERY_PLACEHOLDER}.</p><p>Next-day delivery available.</p>`),
+  );
+  const shipping = scrubInventedFacts(
+    page("<p>Free shipping on every order.</p>"),
+    "We deliver locally",
+    2026,
+  );
+  assert.ok(shipping.html.includes(DELIVERY_PLACEHOLDER));
+});
+
+test("a closed day can't become an opening, and entries don't pair across sentences", () => {
+  const source = "We\u2019re closed Monday. Open Tuesday at 9am.";
+  const { html } = scrubInventedFacts(page("<p>Monday 9am; Tuesday 9am</p>"), source, 2026);
+  assert.ok(html.includes(`<p>${HOURS_PLACEHOLDER}; Tuesday 9am</p>`), html);
+  const flipped = scrubInventedFacts(page("<p>Monday open</p>"), "Monday closed", 2026);
+  assert.ok(flipped.html.includes(`<p>${HOURS_PLACEHOLDER}</p>`));
+  const closed = scrubInventedFacts(
+    page("<p>Closed Monday</p>"),
+    "We\u2019re closed Monday.",
+    2026,
+  );
+  assert.ok(closed.html.includes("<p>Closed Monday</p>"));
+});
+
+test("day and time pairs are matched as pairs, not as two independent sets", () => {
+  const source = "Monday 9am; Tuesday 5pm";
+  const swapped = scrubInventedFacts(page("<p>Monday 5pm; Tuesday 9am</p>"), source, 2026);
+  assert.ok(swapped.html.includes(`<p>${HOURS_PLACEHOLDER}</p>`), swapped.html);
+  const same = scrubInventedFacts(page("<p>Monday 9am; Tuesday 5pm</p>"), source, 2026);
+  assert.ok(same.html.includes("<p>Monday 9am; Tuesday 5pm</p>"));
+  const mixed = scrubInventedFacts(
+    page("<p>Mon–Fri 9am–5pm</p><p>Closed Sunday</p>"),
+    "Open Monday to Friday 9am to 5pm, closed Sunday.",
+    2026,
+  );
+  assert.ok(mixed.html.includes("<p>Mon–Fri 9am–5pm</p><p>Closed Sunday</p>"), mixed.html);
+});
+
+test("a supplied phone number is recognised in any formatting, including its tel: link", () => {
+  const source = "Phone 415-555-0132";
+  const input = page(
+    '<p>+1 (415) 555-0132</p><a href="tel:+14155550132">Call</a><a href="tel:+14155559999">Other</a>',
+  );
+  const { html, report } = scrubInventedFacts(input, source, 2026);
+  assert.ok(html.includes("<p>+1 (415) 555-0132</p>"));
+  assert.ok(html.includes('<a href="tel:+14155550132">Call</a>'));
+  assert.ok(html.includes('<a href="#">Other</a>'));
+  assert.equal(report.contact, 1);
+});
+
+test("a malformed contact link is neutralised and never throws", () => {
+  const input = page('<a href="mailto:%ZZ">Email</a><a href="tel:%E0%A4%A">Call</a>');
+  const { html } = scrubInventedFacts(input, "A florist", 2026);
+  assert.equal(html, page('<a href="#">Email</a><a href="#">Call</a>'));
+});
+
+test("missing contact details become plain labelled placeholders, and links to them are neutralised", () => {
+  const body =
+    '<p>(555) 123-4567</p><p>hello@example.com</p><p>Call 555-0123</p><a href="tel:5550123">Call</a><a href="mailto:hi@x.example">Email</a>';
+  const { html, report } = scrubInventedFacts(page(body), "A florist", 2026);
+  assert.ok(html.includes(`<p>${PHONE_PLACEHOLDER}</p>`));
+  assert.ok(html.includes(`<p>${EMAIL_PLACEHOLDER}</p>`));
+  assert.ok(html.includes("<p>Call (add phone)</p>"));
+  assert.doesNotMatch(html, /555|example/);
+  assert.equal(report.contact, 5);
+  const given = scrubInventedFacts(
+    page('<p>555-0123</p><a href="mailto:hi@acme.com">hi@acme.com</a>'),
+    "Phone 555-0123, email hi@acme.com",
+    2026,
+  );
+  assert.ok(given.html.includes('<p>555-0123</p><a href="mailto:hi@acme.com">hi@acme.com</a>'));
+  assert.equal(given.report.contact, 0);
+});
+
+test("prices, ratios, dates and year ranges are not mistaken for phone numbers", () => {
+  const input = page(
+    "<p>$1,200.00 or 12.50</p><p>2019-2024</p><p>2026-12-15</p><p>1:1 coaching, 16:9 video</p><p>Est. 1998</p>",
+  );
+  assert.equal(scrubInventedFacts(input, "", 2026).html, input);
 });
 
 test("a stale copyright year is updated, and a copyright name is not an address", () => {
@@ -60,7 +194,7 @@ test("a stale copyright year is updated, and a copyright name is not an address"
   );
   assert.ok(html.includes("<p>&copy; 2026 Ledger Lane Accounting. All rights reserved.</p>"));
   assert.ok(html.includes("<p>© 2026 Acme</p>"));
-  assert.deepEqual(report, { addresses: 0, times: 0, years: 1 });
+  assert.deepEqual(report, { addresses: 0, times: 0, years: 1, contact: 0, claims: 0 });
 });
 
 test("only visible text is checked: styles, scripts, comments and attributes are untouched", () => {
@@ -70,7 +204,7 @@ test("only visible text is checked: styles, scripts, comments and attributes are
   const input = page(body, head);
   const { html, report } = scrubInventedFacts(input, "", 2026);
   assert.equal(html, input);
-  assert.deepEqual(report, { addresses: 0, times: 0, years: 0 });
+  assert.deepEqual(report, { addresses: 0, times: 0, years: 0, contact: 0, claims: 0 });
 });
 
 test("ordinary copy with numbers is not mistaken for an address", () => {
@@ -90,6 +224,12 @@ test("user source text is the user messages only", () => {
     "A bakery\nOpen 9am",
   );
   assert.equal(userSourceText(null), "");
+});
+
+test("the brief asks for labelled placeholders for contact, days and delivery", () => {
+  assert.match(DESIGN_BRIEF, /Phone: add yours or Email: add yours/);
+  assert.match(DESIGN_BRIEF, /Delivery: add your details/);
+  assert.doesNotMatch(DESIGN_BRIEF, /555 phone numbers/);
 });
 
 test("the brief forbids invented cut-off times, suite numbers, ZIP codes and copyright years", () => {
