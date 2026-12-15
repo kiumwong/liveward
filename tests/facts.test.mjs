@@ -155,6 +155,24 @@ test("a supplied phone number is recognised in any formatting, including its tel
   assert.equal(report.contact, 1);
 });
 
+test("an explicit different country code is not accepted on the strength of the suffix", () => {
+  const input = page(
+    '<p>+44 415 555 0132</p><a href="tel:+44 4155550132">Call</a><a href="tel:+14155550132">US</a>',
+  );
+  const { html, report } = scrubInventedFacts(input, "Phone 415-555-0132", 2026);
+  assert.ok(html.includes("<p>Phone: add yours</p>"), html);
+  assert.ok(html.includes('<a href="#">Call</a>'));
+  assert.ok(html.includes('<a href="tel:+14155550132">US</a>'));
+  assert.equal(report.contact, 2);
+  // A number the user gave with its own country code is kept, with or without it.
+  const kept = scrubInventedFacts(
+    page("<p>020 7946 0958</p><p>+44 20 7946 0958</p>"),
+    "Call +44 20 7946 0958",
+    2026,
+  );
+  assert.ok(kept.html.includes("<p>020 7946 0958</p><p>+44 20 7946 0958</p>"), kept.html);
+});
+
 test("a malformed contact link is neutralised and never throws", () => {
   const input = page('<a href="mailto:%ZZ">Email</a><a href="tel:%E0%A4%A">Call</a>');
   const { html } = scrubInventedFacts(input, "A florist", 2026);

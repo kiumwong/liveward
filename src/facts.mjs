@@ -134,11 +134,21 @@ function daysOf(text) {
 
 const digitsOf = (text) => String(text).replace(/\D/g, "");
 // A number the user gave, however it is formatted: "415-555-0132" also
-// supports "+1 415 555 0132" and "tel:+14155550132" (country and trunk
-// prefixes are ignored by comparing the last ten digits).
+// supports "(415) 555 0132" and "tel:+14155550132". Without an explicit
+// international prefix the last ten digits are compared, so a trunk or
+// country prefix the model dropped doesn't matter. An explicit "+CC" or
+// "00CC" destination must match what the user gave in full (a "+1" on a
+// ten-digit number is the one allowed assumption), so a different country
+// code is never accepted on the strength of the suffix alone.
 const phoneGiven = (number, sourceDigits) => {
   const digits = digitsOf(number);
-  return digits !== "" && sourceDigits.includes(digits.length > 10 ? digits.slice(-10) : digits);
+  if (digits === "") return false;
+  if (/^\s*(?:\+|00)/.test(number)) {
+    const full = digits.replace(/^00/, "");
+    if (sourceDigits.includes(full)) return true;
+    return full.length === 11 && full.startsWith("1") && sourceDigits.includes(full.slice(1));
+  }
+  return sourceDigits.includes(digits.length > 10 ? digits.slice(-10) : digits);
 };
 const isPhone = (token) => {
   const digits = digitsOf(token);
