@@ -133,6 +133,13 @@ function daysOf(text) {
 }
 
 const digitsOf = (text) => String(text).replace(/\D/g, "");
+// A number the user gave, however it is formatted: "415-555-0132" also
+// supports "+1 415 555 0132" and "tel:+14155550132" (country and trunk
+// prefixes are ignored by comparing the last ten digits).
+const phoneGiven = (number, sourceDigits) => {
+  const digits = digitsOf(number);
+  return digits !== "" && sourceDigits.includes(digits.length > 10 ? digits.slice(-10) : digits);
+};
 const isPhone = (token) => {
   const digits = digitsOf(token);
   if (digits.length < 7 || digits.length > 15) return false;
@@ -338,7 +345,7 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
       return email === whole ? EMAIL_PLACEHOLDER : EMAIL_TOKEN;
     });
     next = next.replace(PHONE_RE, (phone) => {
-      if (!isPhone(phone) || sourceDigits.includes(digitsOf(phone))) return phone;
+      if (!isPhone(phone) || phoneGiven(phone, sourceDigits)) return phone;
       report.contact++;
       return phone === whole ? PHONE_PLACEHOLDER : PHONE_TOKEN;
     });
@@ -375,7 +382,7 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
       const ok =
         target !== null &&
         (scheme.toLowerCase() === "tel"
-          ? digitsOf(target) !== "" && sourceDigits.includes(digitsOf(target))
+          ? phoneGiven(target, sourceDigits)
           : sourceLower.includes(target.toLowerCase()));
       if (ok || target === "") return all;
       report.contact++;
