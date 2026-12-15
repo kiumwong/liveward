@@ -114,21 +114,27 @@ export function revisionFromReply(text, revisionId) {
 // Returns { revision, report } with a new revision object.
 const escapeText = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const unescapeText = (t) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-export function scrubRevisionFacts(revision, sourceText = "", year) {
-  const report = { addresses: 0, times: 0, years: 0, contact: 0, claims: 0 };
-  const sections = revision.sections.map((section) => {
-    const fields = {};
-    for (const [key, value] of Object.entries(section.fields)) {
-      if (key === "ctaTarget" || typeof value !== "string" || !value) {
-        fields[key] = value;
-        continue;
-      }
-      const out = scrubInventedFacts(escapeText(value), sourceText, year);
-      for (const k of Object.keys(report)) report[k] += out.report[k] ?? 0;
-      fields[key] = unescapeText(out.html);
+export function scrubFieldFacts(fields, sourceText = "", report = emptyFactsReport(), year) {
+  const out = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (key === "ctaTarget" || typeof value !== "string" || !value) {
+      out[key] = value;
+      continue;
     }
-    return { ...section, fields };
-  });
+    const scrubbed = scrubInventedFacts(escapeText(value), sourceText, year);
+    for (const k of Object.keys(report)) report[k] += scrubbed.report[k] ?? 0;
+    out[key] = unescapeText(scrubbed.html);
+  }
+  return out;
+}
+export const emptyFactsReport = () => ({ addresses: 0, times: 0, years: 0, contact: 0, claims: 0 });
+export const factsFound = (report) => Object.values(report).some((n) => n > 0);
+export function scrubRevisionFacts(revision, sourceText = "", year) {
+  const report = emptyFactsReport();
+  const sections = revision.sections.map((section) => ({
+    ...section,
+    fields: scrubFieldFacts(section.fields, sourceText, report, year),
+  }));
   return { revision: { ...revision, sections }, report };
 }
 
@@ -195,7 +201,7 @@ export async function generateSections(provider, model, messages, revisionId) {
       502,
       metrics,
     );
-  const facts = Object.values(scrubbed.report).some((n) => n > 0) ? scrubbed.report : undefined;
+  const facts = factsFound(scrubbed.report) ? scrubbed.report : undefined;
   return { html: rendered.html, revision, manifest: rendered.manifest, metrics, facts };
 }
 
