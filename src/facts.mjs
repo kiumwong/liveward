@@ -141,10 +141,73 @@ const isPhone = (token) => {
   return true;
 };
 
-// Splits a text run into schedule entries: on ";", line breaks, " | " and
-// on a comma that is followed by a day name ("Mon 9am, Tue 8am").
+// Splits a text run into schedule entries: on ";", line breaks, " | ", at a
+// sentence end (not inside "9 a.m."), and on a comma that is followed by a
+// day name or by "open"/"closed" ("Mon 9am, Tue 8am", "Mon–Fri 9–5, closed Sun").
+// The separators are kept, at the odd indexes of the result.
 function splitEntries(text) {
-  return text.split(new RegExp(String.raw`(;|\n|\s[|•·]\s|,(?=\s*${DAY_WORD}\b))`, "i"));
+  return text.split(
+    new RegExp(
+      String.raw`(;|\n|\s[|•·]\s|,(?=\s*(?:${DAY_WORD}|open|closed)\b)|(?<!\b[ap]\.m)(?<=[.!?])\s+)`,
+      "i",
+    ),
+  );
+}
+
+// Which days the user's text opens, closes, and which day/time pairs it gives.
+function scheduleFacts(source) {
+  const text = source
+    .replace(/<(style|script)\b[\s\S]*?<\/\1\s*>/gi, "\n")
+    .replace(/<[^>]*>/g, "\n");
+  const pairs = new Set();
+  const openDays = new Set();
+  const closedDays = new Set();
+  const parts = splitEntries(text);
+  for (let i = 0; i < parts.length; i += 2) {
+    const entry = parts[i] ?? "";
+    const days = daysOf(entry);
+    if (!days.size) continue;
+    if (/\bclosed\b/i.test(entry)) {
+      for (const d of days) closedDays.add(d);
+      continue;
+    }
+    const times = [...entry.matchAll(TIME_PATTERN)].map((m) => normalizeTime(m[0]));
+    for (const d of days) {
+      openDays.add(d);
+      for (const t of times) pairs.add(d + ":" + t);
+    }
+  }
+  return { pairs, openDays, closedDays };
+}
+
+// Delivery the user's text actually offers: a mention that is not negated
+// ("no delivery", "pickup only"), and the specific terms it names.
+const NEGATED_DELIVERY_RE =
+  /\b(?:no|without|not|never|don'?t|doesn'?t|do not|does not|can'?t|cannot)\b[^.;\n]{0,25}\b(?:deliver\w*|ship\w*|courier)\b|\b(?:pick-?up|collection|in[- ]store|walk-?in)s?\s+only\b/gi;
+const DELIVERY_TERMS = [
+  ["same-day", /\bsame[- ]day\b/i],
+  ["next-day", /\bnext[- ]day\b/i],
+  ["shipping", /\b(?:ship\w*|courier)\b/i],
+  ["free", /\bfree\s+(?:local\s+)?(?:deliver\w*|ship\w*)\b/i],
+  ["express", /\b(?:express|overnight|nationwide|worldwide|international)\b/i],
+];
+function deliveryFacts(source) {
+  const positive = source.replace(NEGATED_DELIVERY_RE, " ");
+  return {
+    offered: DELIVERY_RE.test(positive),
+    terms: new Set(DELIVERY_TERMS.filter(([, re]) => re.test(positive)).map(([name]) => name)),
+  };
+}
+const deliverySupported = (sentence, facts) =>
+  facts.offered &&
+  DELIVERY_TERMS.every(([name, re]) => !re.test(sentence) || facts.terms.has(name));
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 // Apply fn to each visible text run of the document, leaving tags,
@@ -176,9 +239,10 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
   const sourceLower = source.toLowerCase();
   const sourceDigits = digitsOf(source);
   const allowedTimes = userTimes(source);
-  const sourceDays = daysOf(source);
-  const sourceDelivery = DELIVERY_RE.test(source);
-  const sourceHasSchedule = sourceDays.size > 0 || allowedTimes.size > 0;
+  const schedule = scheduleFacts(source);
+  const delivery = deliveryFacts(source);
+  const sourceHasSchedule =
+    schedule.openDays.size > 0 || schedule.closedDays.size > 0 || allowedTimes.size > 0;
   const given = (text) => {
     const n = normalize(text);
     return n !== "" && sourceNorm.includes(" " + n + " ");
@@ -187,21 +251,39 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
   const inventedTimes = (text) =>
     [...text.matchAll(TIME_PATTERN)].filter((m) => !allowedTimes.has(normalizeTime(m[0]))).length;
 
-  // One schedule entry: keep it if the user's text supports it.
+  // One schedule entry: keep it if the user's text supports it. Days are
+  // checked against the days and day/time pairs the user gave, and a day the
+  // user closed can't become an opening.
   function scrubEntry(entry) {
-    const times = [...entry.matchAll(TIME_PATTERN)].length;
+    const found = [...entry.matchAll(TIME_PATTERN)].map((m) => normalizeTime(m[0]));
     const days = daysOf(entry);
+    const closedEntry = /\bclosed\b/i.test(entry);
     const claim = CLAIM_RE.test(entry);
-    const scheduleLike = times > 0 || claim || DAY_RANGE_RE.test(entry);
+    const scheduleLike = found.length > 0 || claim || DAY_RANGE_RE.test(entry);
     DAY_RANGE_RE.lastIndex = 0;
     if (!scheduleLike) return { text: entry, changed: false };
     const invented = inventedTimes(entry);
-    const unsupportedDay = days.size > 0 && [...days].some((d) => !sourceDays.has(d));
-    const unsupportedClaim =
-      days.size === 0 && claim && !/hours\s*:/i.test(entry) && !sourceHasSchedule;
-    if (!invented && !unsupportedDay && !unsupportedClaim) return { text: entry, changed: false };
+    let unsupported = false;
+    if (days.size) {
+      for (const d of days) {
+        if (closedEntry) {
+          if (!schedule.closedDays.has(d)) unsupported = true;
+        } else if (schedule.closedDays.has(d) && !schedule.openDays.has(d)) {
+          unsupported = true;
+        } else if (found.length) {
+          if (found.some((t) => !schedule.pairs.has(d + ":" + t))) unsupported = true;
+        } else if (!schedule.openDays.has(d)) {
+          unsupported = true;
+        }
+      }
+    } else if (invented) {
+      unsupported = true;
+    } else if (claim && !/hours\s*:/i.test(entry) && !sourceHasSchedule) {
+      unsupported = true;
+    }
+    if (!unsupported) return { text: entry, changed: false };
     // A lone invented time in plain copy ("order before 12 PM") is marked in place.
-    if (invented === 1 && times === 1 && days.size === 0 && !claim) {
+    if (invented === 1 && found.length === 1 && days.size === 0 && !claim) {
       report.times++;
       return { text: entry.replace(TIME_PATTERN, TIME_PLACEHOLDER), changed: true, token: true };
     }
@@ -261,11 +343,12 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
       return phone === whole ? PHONE_PLACEHOLDER : PHONE_TOKEN;
     });
     // Delivery, shipping and same-day claims the user never mentioned.
-    if (!sourceDelivery && DELIVERY_RE.test(next)) {
+    if (DELIVERY_RE.test(next)) {
       next = next
         .split(/((?<=[.!?])\s+)/)
         .map((sentence, i) => {
-          if (i % 2 === 1 || !DELIVERY_RE.test(sentence)) return sentence;
+          if (i % 2 === 1 || !DELIVERY_RE.test(sentence) || deliverySupported(sentence, delivery))
+            return sentence;
           report.claims++;
           const [lead, tail] = edges(sentence);
           const punctuation = /[.!?]\s*$/.test(sentence) ? "." : "";
@@ -286,11 +369,14 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
   const linked = out.replace(
     /(\bhref\s*=\s*)(["'])(tel|mailto):([^"']*)\2/gi,
     (all, attr, quote, scheme, value) => {
-      const target = decodeURIComponent(value.split("?")[0]).trim();
+      const decoded = safeDecode(value.split("?")[0]);
+      const target = decoded === null ? null : decoded.trim();
+      // A malformed link target is neutralised, not allowed to throw.
       const ok =
-        scheme.toLowerCase() === "tel"
+        target !== null &&
+        (scheme.toLowerCase() === "tel"
           ? digitsOf(target) !== "" && sourceDigits.includes(digitsOf(target))
-          : sourceLower.includes(target.toLowerCase());
+          : sourceLower.includes(target.toLowerCase()));
       if (ok || target === "") return all;
       report.contact++;
       return attr + quote + "#" + quote;
