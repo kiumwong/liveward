@@ -42,6 +42,9 @@ import {
   sectionMessages,
   structuredGenerationEnabled,
   exactRepair,
+  emptyFactsReport,
+  factsFound,
+  scrubFieldFacts,
 } from "./section-generation.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
@@ -408,7 +411,19 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         const result = await refineSection(env.AI, model, messages, section.kind);
         // A reply that repeats the current text is not a new revision. The
         // completed inference stays charged.
-        const changes = effectiveChanges(section, result.changes);
+        // Invented-fact guard (0.5.8): the user's facts are their
+        // instruction plus the current page copy, which they can edit.
+        const factsReport = emptyFactsReport();
+        const source = [
+          body.instruction,
+          ...body.revision.sections.flatMap((s) => Object.values(s.fields ?? {})),
+        ]
+          .filter((t) => typeof t === "string")
+          .join("\n");
+        const changes = effectiveChanges(
+          section,
+          scrubFieldFacts(result.changes, source, factsReport),
+        );
         if (!Object.keys(changes).length)
           throw new GenerationError(
             "no_change",
@@ -429,7 +444,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           );
         return json({
           html: edit.html,
-          quality: edit.quality,
+          quality: factsFound(factsReport) ? { ...edit.quality, facts: factsReport } : edit.quality,
           revision: edit.revision,
           sections: edit.sections,
           changes: Object.keys(changes),

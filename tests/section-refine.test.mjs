@@ -256,3 +256,27 @@ test("rewrite applies the Gemma reply contract", async () => {
   r = await run({ choices: [{ message: { content }, finish_reason: "stop" }], usage });
   assert.equal(r.status, 200);
 });
+
+test("a rewrite gets the invented-fact guard; facts already on the page or in the instruction are kept", async () => {
+  const invented = await refine(body({ sectionId: "contact", instruction: "Add our hours" }), {
+    AI: ai('{"body":"1 Main St. Open Mon-Fri 7am-6pm. Call (555) 010-4477."}'),
+    DB: quotaDb(3),
+    ...ON,
+  });
+  assert.equal(invented.status, 200);
+  const data = await invented.json();
+  const text = data.revision.sections[2].fields.body;
+  assert.match(text, /1 Main St/, "the address already on the page stays");
+  assert.doesNotMatch(text, /7am|6pm|010-4477/);
+  assert.match(text, /add yours/);
+  assert.ok(data.quality.facts.times + data.quality.facts.claims >= 1);
+  assert.ok(data.quality.facts.contact >= 1);
+
+  const given = await refine(
+    body({ sectionId: "contact", instruction: "Add our phone 212-555-0199" }),
+    { AI: ai('{"body":"1 Main St. Call 212-555-0199."}'), DB: quotaDb(3), ...ON },
+  );
+  const kept = await given.json();
+  assert.equal(kept.revision.sections[2].fields.body, "1 Main St. Call 212-555-0199.");
+  assert.equal(kept.quality.facts, undefined);
+});
