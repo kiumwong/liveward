@@ -150,6 +150,7 @@ for (const name of [
   "curated-photos-data.js",
   "content-csp.js",
   "section-editor.js",
+  "photo-swap.js",
   "studio-public-auth.js",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));

@@ -69,6 +69,24 @@
       <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
         <h3 id="publicAccountHeading">Your account</h3>
         <p id="publicAccountState" role="status"></p>
+        <p class="hint">
+          <a
+            id="publicAccountPrivacy"
+            href="/privacy.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Privacy policy (opens a new tab)</a
+          >
+        </p>
+        <p class="hint">
+          <a
+            id="publicAccountDeletion"
+            href="/privacy.html#account-deletion"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Request account deletion (opens a new tab)</a
+          >
+        </p>
         <p id="publicAccountDetails" class="hint public-account-details" hidden></p>
         <a
           id="publicAccountSignIn"
@@ -80,18 +98,6 @@
         >
         <button id="publicAccountRefresh" type="button">Refresh account status</button>
         <button id="publicAccountLogout" type="button" hidden>Sign out</button>
-        <section id="accountClosure" aria-labelledby="accountClosureHeading" hidden>
-          <h4 id="accountClosureHeading">Delete your account</h4>
-          <p class="hint">This action cannot be undone. Review the impact before continuing.</p>
-          <p id="accountClosureStatus" role="status" aria-live="polite"></p>
-          <button id="accountClosureBegin" type="button">Review account deletion</button>
-          <div id="accountClosureConfirm" hidden>
-            <label for="accountClosurePhrase">Type DELETE to confirm</label>
-            <input id="accountClosurePhrase" type="text" autocomplete="off" />
-            <button id="accountClosureSubmit" type="button" disabled>Delete account</button>
-          </div>
-          <button id="accountClosureCancel" type="button" hidden>Cancel</button>
-        </section>
       </section>
       <button id="profileClose" type="button">Close</button>
     </section>
@@ -121,6 +127,14 @@
           <div class="eyebrow">FROM IDEA TO LIVE</div>
           <h1 id="landingHeading">What do you want to bring to life?</h1>
           <p>Describe your idea. We will help you turn it into a website.</p>
+          <a
+            id="landingGoogleSignIn"
+            href="/sign-in.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+            >Create an account or sign in with Google (opens a new tab)</a
+          >
           <p class="hint">
             Temporary workspace — this session only. Account saving and publishing aren't available
             yet.
@@ -389,8 +403,21 @@
               <option>culinary</option>
             </select>
             <button id="insertArtwork" disabled>Insert illustration</button>
+            <fieldset id="photoSwap" class="photo-swap" hidden>
+              <legend>Photos</legend>
+              <ul id="photoList"></ul>
+              <label
+                ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
+                permission to use photos I upload.</label
+              >
+              <button id="photoUndo" type="button" disabled>Undo last photo change</button>
+            </fieldset>
             <p class="hint">
-              Images are embedded locally, not uploaded to a third party. Document limit: 160 KB.
+              Photos and images you add here stay in this browser while you edit: AI refinements get
+              a placeholder instead, and the image is put back in the result. The photo's
+              description is sent so the AI knows what belongs there. Images you paste into the HTML
+              yourself (for example in CSS) are sent as written. Everything is included when you
+              export or publish. Document limit: 160,000 characters.
             </p>
             <button id="sample" type="button">Load sample</button>
             <button id="download" type="button">Export HTML</button>
