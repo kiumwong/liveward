@@ -748,3 +748,42 @@ export function stripCuratedPhotos(input) {
   });
   return { html, stripped };
 }
+
+// Personal and embedded images never leave the browser during a whole-site
+// refinement (LW121 ChatGPT). Before the draft is sent, every <img> whose
+// src is a data: URI (an uploaded photo, inserted image or artwork) gets a
+// tiny numbered placeholder instead; the returned candidate has them put
+// back locally. The placeholder is itself a valid embedded SVG, so the
+// Worker's repair keeps it, and if a model ever drops or garbles one the
+// worst case is a blank image, never a leaked or wrong photo.
+export const localImagePlaceholder = (n) =>
+  "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20id%3D%22liveward-local-" +
+  n +
+  "%22%2F%3E";
+
+export function holdLocalImages(input) {
+  const held = [];
+  if (typeof input !== "string" || !input) return { html: input, held };
+  const html = input.replace(/<img\b[^>]*>/gi, (tag) => {
+    const src = attrValue(tag, "src");
+    if (!/^\s*data:/i.test(src)) return tag;
+    held.push(src);
+    const bare = stripAttributes(tag, ["src"]);
+    const end = bare.endsWith("/>") ? bare.length - 2 : bare.length - 1;
+    return (
+      bare.slice(0, end).trimEnd() +
+      ` src="${localImagePlaceholder(held.length)}"` +
+      bare.slice(end)
+    );
+  });
+  return { html, held };
+}
+
+export function restoreLocalImages(input, held) {
+  if (typeof input !== "string" || !held?.length) return input;
+  let html = input;
+  // Highest number first, so placeholder 1 never matches inside 10.
+  for (let n = held.length; n >= 1; n--)
+    html = html.split(localImagePlaceholder(n)).join(held[n - 1]);
+  return html;
+}

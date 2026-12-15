@@ -11,7 +11,7 @@ import {
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { repairDocument } from "../public/design.js";
+import { repairDocument, stripInjectedFonts } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -242,7 +242,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.6",
+      version: "0.5.8",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
       // A boolean only, never configuration: lets the Studio offer the
       // editable-sections option (#117 item 11).
@@ -478,6 +478,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return body.model === undefined || body.model === "auto"
           ? json({ error: "Configured default unavailable" }, 503)
           : json({ error: "Unsupported model" }, 400);
+      // Embedded heading fonts are re-injected after generation; never send them to the model.
+      if (typeof body.html === "string") body.html = stripInjectedFonts(body.html);
       if (body.html && body.html.length > 48000)
         return json(
           {

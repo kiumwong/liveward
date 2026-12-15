@@ -161,12 +161,17 @@ export function mountPublicAccount({
   section,
   state,
   signIn,
+  landingSignIn,
   refresh,
   logout,
   details,
   win = window,
 }) {
   let busy = false;
+  function showSignIn(visible) {
+    signIn.hidden = !visible;
+    if (landingSignIn) landingSignIn.hidden = !visible;
+  }
   function showProfile(profile) {
     if (!details) return;
     const rows = [
@@ -185,7 +190,7 @@ export function mountPublicAccount({
     try {
       const result = await client.session();
       section.hidden = result.status === "disabled";
-      signIn.hidden = result.status !== "anonymous";
+      showSignIn(result.status === "anonymous");
       logout.hidden = result.status !== "authenticated";
       showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
@@ -203,12 +208,12 @@ export function mountPublicAccount({
     if (busy) return;
     busy = true;
     logout.disabled = true;
-    signIn.hidden = true;
+    showSignIn(false);
     showProfile(null);
     try {
       const result = await client.logout();
       logout.hidden = result.status === "anonymous";
-      signIn.hidden = result.status !== "anonymous";
+      showSignIn(result.status === "anonymous");
       state.textContent =
         result.status === "anonymous"
           ? "Signed out. Your current draft is unchanged."
