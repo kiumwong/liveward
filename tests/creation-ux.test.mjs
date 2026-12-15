@@ -415,14 +415,52 @@ test("landing shows all 12 starter cards by default and search filters them", ()
   assert.equal(s.get("gallery").children.length, 12);
 });
 
-test("short brief shows one clarifying question; answering appends the business type", () => {
+test("short brief shows one clarifying question; business type applies only on Add to brief", () => {
   const s = studio();
   s.typeBrief("cafe");
   assert.equal(s.get("clarification").hidden, false);
   assert.match(s.get("clarificationQuestion").textContent, /What kind of business is this/);
   assert.equal(s.get("clarificationChips").children.length, 12);
+  // Selecting a chip only stages/highlights it: brief unchanged, panel open.
   s.get("clarificationChips").children[0].onclick();
+  assert.equal(s.get("prompt").value, "cafe");
+  assert.equal(s.get("clarification").hidden, false);
+  assert.equal(s.get("clarificationChips").children[0].getAttribute("aria-pressed"), "true");
+  assert.equal(s.get("clarificationChips").children[1].getAttribute("aria-pressed"), "false");
+  // Switching selection moves the highlight, still without applying.
+  s.get("clarificationChips").children[1].onclick();
+  assert.equal(s.get("prompt").value, "cafe");
+  assert.equal(s.get("clarification").hidden, false);
+  assert.equal(s.get("clarificationChips").children[0].getAttribute("aria-pressed"), "false");
+  assert.equal(s.get("clarificationChips").children[1].getAttribute("aria-pressed"), "true");
+  s.get("clarificationChips").children[0].onclick();
+  // Add to brief applies the staged type (and goal) and closes the panel.
+  s.get("clarificationGoal").value = "book a table";
+  s.get("clarificationAdd").onclick();
   assert.match(s.get("prompt").value, /Business type: Restaurants & cafés\./);
+  assert.match(s.get("prompt").value, /The site should help visitors book a table\./);
+  assert.equal(s.get("clarification").hidden, true);
+});
+
+test("dismissing clarification discards the staged business type and goal", () => {
+  const s = studio();
+  s.typeBrief("cafe");
+  s.get("clarificationChips").children[0].onclick();
+  s.get("clarificationGoal").value = "book a table";
+  s.get("clarificationDismiss").onclick();
+  assert.equal(s.get("prompt").value, "cafe");
+  assert.equal(s.get("clarification").hidden, true);
+  assert.equal(s.get("clarificationGoal").value, "");
+});
+
+test("clicking the selected chip again deselects it before Add to brief", () => {
+  const s = studio();
+  s.typeBrief("cafe");
+  s.get("clarificationChips").children[0].onclick();
+  s.get("clarificationChips").children[0].onclick();
+  assert.equal(s.get("clarificationChips").children[0].getAttribute("aria-pressed"), "false");
+  s.get("clarificationAdd").onclick();
+  assert.equal(s.get("prompt").value, "cafe");
   assert.equal(s.get("clarification").hidden, true);
 });
 
