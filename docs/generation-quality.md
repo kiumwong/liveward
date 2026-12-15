@@ -28,6 +28,7 @@ Input grows by about 2.3k tokens per generation (the brief and font menu), which
 
 - The embedded fonts are the Latin subsets. Headings in other scripts, or with Latin Extended letters, fall back per character to the named fallback font (Georgia or the system sans-serif). That is readable but can mix two typefaces in one heading.
 - Font stripping applies to refinement input on `/api/generate`, the only route that sends existing HTML to a model. `/api/publish` repairs the document and keeps the fonts, which is intended.
+- The invented-detail net covers visible text only and is deterministic. It does not catch an invented price ("Sourdough $9.99") or an invented area name without a number or postcode ("the Floral District"); those rely on the brief's copy rule. It also leaves attributes and meta tags (such as a meta description) alone. A named follow-up is needed if meta copy or prices matter for launch.
 
 ## Not yet verified
 

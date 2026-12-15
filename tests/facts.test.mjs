@@ -143,6 +143,18 @@ test("day and time pairs are matched as pairs, not as two independent sets", () 
   assert.ok(mixed.html.includes("<p>Mon–Fri 9am–5pm</p><p>Closed Sunday</p>"), mixed.html);
 });
 
+test("a supplied phone number is recognised in any formatting, including its tel: link", () => {
+  const source = "Phone 415-555-0132";
+  const input = page(
+    '<p>+1 (415) 555-0132</p><a href="tel:+14155550132">Call</a><a href="tel:+14155559999">Other</a>',
+  );
+  const { html, report } = scrubInventedFacts(input, source, 2026);
+  assert.ok(html.includes("<p>+1 (415) 555-0132</p>"));
+  assert.ok(html.includes('<a href="tel:+14155550132">Call</a>'));
+  assert.ok(html.includes('<a href="#">Other</a>'));
+  assert.equal(report.contact, 1);
+});
+
 test("a malformed contact link is neutralised and never throws", () => {
   const input = page('<a href="mailto:%ZZ">Email</a><a href="tel:%E0%A4%A">Call</a>');
   const { html } = scrubInventedFacts(input, "A florist", 2026);
