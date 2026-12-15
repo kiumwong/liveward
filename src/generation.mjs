@@ -5,6 +5,7 @@ import {
   detectCuratedIndustry,
 } from "../public/curated-photos.js";
 import { fontMenuText, injectFonts } from "./fonts/inject.mjs";
+import { scrubInventedFacts, userSourceText } from "./facts.mjs";
 // Central model registry (issue #33). Every entry is verified against the
 // live Workers AI account catalog and the published pricing page — see
 // docs/model-catalog.md for the per-model evidence and exclusions.
@@ -319,6 +320,12 @@ export async function generateText(provider, model, messages, onOutput = () => {
     // founder's 2026-12-05 log showed exactly that).
     onOutput();
     const repaired = repairDocument(extractDocument(raw));
+    // Replace addresses, postcodes and times the user never gave, and a
+    // stale copyright year (src/facts.mjs). Model output only.
+    const facts = scrubInventedFacts(repaired.html, userSourceText(messages));
+    repaired.html = facts.html;
+    if (facts.report.addresses || facts.report.times || facts.report.years)
+      repaired.report.facts = facts.report;
     // Embed the chosen heading font after repair, only if it still fits.
     repaired.html = injectFonts(repaired.html, 160000).html;
     if (repaired.html.length > 160000)

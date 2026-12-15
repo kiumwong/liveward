@@ -138,7 +138,7 @@ test("the brief forbids invented prices, hours and addresses", () => {
   const brief = generationMessages("A plumber", null, MODELS.gemma)[0].content;
   assert.match(
     brief,
-    /Never invent prices, rates, fees, opening hours, days or times, street addresses, postcodes or service areas/,
+    /Never invent prices, rates, fees, opening hours, days or times \(including order or delivery cut-off times\), street addresses, suite or unit numbers, postcodes, ZIP codes or service areas/,
   );
 });
 
