@@ -98,7 +98,16 @@ export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
   }
   if (!signInOnly)
     check(evidence.hostedMaintenanceVerified === true, "hosted_maintenance_evidence");
-  check(evidence.freeCapacityVerified === true, "free_capacity_evidence");
+  // One-release founder waiver is distinct from measured capacity evidence.
+  const capacityWaived =
+    signInOnly &&
+    evidence.capacityMeasurementWaiver === "LW058-AUTH-084-2026-12-15" &&
+    evidence.freePlanConfirmed === true &&
+    evidence.noAdditionalSpendConfirmed === true;
+  check(evidence.freeCapacityVerified === true || capacityWaived, "free_capacity_evidence");
+  // A waiver is reported as a waiver and never as measured capacity.
+  const waivers =
+    capacityWaived && evidence.freeCapacityVerified !== true ? ["capacity_measurement"] : [];
   check(evidence.admissionPolicyApproved === true, "admission_policy_approval");
   check(evidence.privacyNoticeVerified === true, "privacy_notice_evidence");
   check(evidence.independentAcceptanceVerified === true, "independent_acceptance_evidence");
@@ -123,7 +132,7 @@ export async function inspectAuthLaunch(env, evidence = {}, scope = "full") {
     } catch {
       blockers.push("database_probe_unavailable");
     }
-    return { ready: blockers.length === 0, blockers };
+    return { ready: blockers.length === 0, blockers, ...(waivers.length ? { waivers } : {}) };
   }
   if (!source || !ledger || source === ledger || !sourceIdValid(sourceId)) {
     blockers.push("database_bindings");

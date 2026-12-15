@@ -224,3 +224,49 @@ test("sign-in-only requires independent deletion records and a verified restore 
     blockers: ["hosted_restore_evidence", "independent_deletion_record"],
   });
 });
+
+test("V0.5.8 capacity waiver is scoped to sign-in and requires free/no-spend evidence", async () => {
+  const waiver = {
+    freeCapacityVerified: false,
+    capacityMeasurementWaiver: "LW058-AUTH-084-2026-12-15",
+    freePlanConfirmed: true,
+    noAdditionalSpendConfirmed: true,
+  };
+  assert.deepEqual(
+    await inspectAuthLaunch(signInEnv, { ...signInEvidence, ...waiver }, "signin-only"),
+    { ready: true, blockers: [], waivers: ["capacity_measurement"] },
+  );
+  // Measured evidence is reported as measured, never as a waiver.
+  assert.deepEqual(
+    await inspectAuthLaunch(
+      signInEnv,
+      { ...signInEvidence, ...waiver, freeCapacityVerified: true },
+      "signin-only",
+    ),
+    { ready: true, blockers: [] },
+  );
+  // A different waiver id does not count.
+  assert.ok(
+    (
+      await inspectAuthLaunch(
+        signInEnv,
+        { ...signInEvidence, ...waiver, capacityMeasurementWaiver: "other" },
+        "signin-only",
+      )
+    ).blockers.includes("free_capacity_evidence"),
+  );
+  for (const key of [
+    "freePlanConfirmed",
+    "noAdditionalSpendConfirmed",
+    "capacityMeasurementWaiver",
+  ]) {
+    const result = await inspectAuthLaunch(
+      signInEnv,
+      { ...signInEvidence, ...waiver, [key]: undefined },
+      "signin-only",
+    );
+    assert.ok(result.blockers.includes("free_capacity_evidence"));
+  }
+  const full = await inspectAuthLaunch(env, { ...evidence, ...waiver });
+  assert.ok(full.blockers.includes("free_capacity_evidence"));
+});
