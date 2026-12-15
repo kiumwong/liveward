@@ -131,6 +131,7 @@ test("profile refresh does not reload or inspect draft", async () => {
   const section = el(),
     state = el(),
     signIn = el(),
+    landingSignIn = el(),
     refresh = el(),
     logout = el(),
     details = el(),
@@ -147,6 +148,7 @@ test("profile refresh does not reload or inspect draft", async () => {
     section,
     state,
     signIn,
+    landingSignIn,
     refresh,
     logout,
     details,
@@ -154,7 +156,9 @@ test("profile refresh does not reload or inspect draft", async () => {
   });
   await new Promise((r) => setImmediate(r));
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
   await win.handlers.focus();
+  assert.equal(landingSignIn.hidden, true);
   assert.equal(logout.hidden, false);
   assert.equal(details.textContent, "Example Member");
   assert.equal(details.hidden, false);
@@ -162,4 +166,26 @@ test("profile refresh does not reload or inspect draft", async () => {
   assert.equal(details.textContent, "");
   assert.equal(details.hidden, true);
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
+});
+
+test("landing sign-in stays hidden for disabled or unavailable public auth", async () => {
+  const el = () => ({ hidden: false, textContent: "", addEventListener() {} });
+  for (const status of ["disabled", "unavailable"]) {
+    const landingSignIn = el();
+    const signIn = el();
+    mountPublicAccount({
+      client: { session: async () => ({ status }) },
+      section: el(),
+      state: el(),
+      signIn,
+      landingSignIn,
+      refresh: el(),
+      logout: el(),
+      win: el(),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(landingSignIn.hidden, true);
+    assert.equal(signIn.hidden, true);
+  }
 });

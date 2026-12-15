@@ -1,7 +1,8 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { stripCuratedPhotos } from "/curated-photos.js";
+import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
+import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -21,7 +22,7 @@ const STARTERS = [
     headline: "A café worth visiting",
     note: "Warm editorial · menu & location",
     prompt:
-      "Create a premium, welcoming website for {name}, an independent café and bakery. Use warm cream, espresso brown, soft sage accents, elegant serif headings and generous whitespace. Design a full-width hero with a strong Visit us CTA, signature drinks and pastries in a visually rich menu, our story, opening hours, location and contact. Use authentic food photography or clearly marked licensed-image placeholders; never invent reviews or awards. Make the menu easy to scan on mobile and keep key actions visible.",
+      "Create a warm, premium website for {name}, an independent caf\u00e9 and bakery. Palette: cream background, espresso brown text, terracotta accent. Headings in Fraunces. Hero with a Visit us button and a large coffee photo. Sections: signature drinks and pastries as a two-column menu with prices, a bakery photo gallery, our story, opening hours with the address, and a closing visit-us band. Never invent reviews or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "cafe",
       "café",
@@ -44,7 +45,7 @@ const STARTERS = [
     headline: "A portfolio that stands out",
     note: "Minimal editorial · selected work",
     prompt:
-      "Create a sophisticated portfolio for {name}, an independent creative studio. Use an editorial grid, restrained monochrome palette, oversized typography and carefully paced whitespace. Lead with a concise positioning statement and View work CTA. Include selected case studies with project context, services, approach, an about section and inquiry form. Make the work the visual focus with original or licensed-image placeholders; do not fabricate clients, results or awards. Ensure a responsive gallery, accessible navigation and clear contact actions.",
+      "Create a sophisticated portfolio for {name}, an independent creative studio. Palette: off-white, near-black and one muted accent. Headings in Syne, set large. Hero with a one-line positioning statement, a View work button and a wide image. Sections: three selected projects with short context, services, a numbered process, about the studio, and a contact band with email and phone. Do not invent clients, results or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "portfolio",
       "studio",
@@ -63,7 +64,7 @@ const STARTERS = [
     headline: "A trusted local business",
     note: "Clean & approachable · service leads",
     prompt:
-      "Create a professional local-service website for {name}. Use a fresh green and off-white palette, friendly sans-serif typography and clear, reassuring copy. Start with a strong service proposition and Request a quote CTA. Include service cards, service areas, a simple three-step process, frequently asked questions, business hours and contact options. Reserve space for genuine testimonials without inventing them. Design for mobile visitors who need quick answers, accessible buttons and a straightforward inquiry path.",
+      "Create a trustworthy local-service website for {name}. Palette: white, deep green and a warm yellow accent. Headings in Space Grotesk. Hero with the main service promise, a Request a quote button, three quick facts and a photo. Sections: services grid, service areas, a three-step process, upfront pricing or what affects the price, FAQs, hours and contact. Write for mobile visitors who need answers fast. Do not invent testimonials or ratings. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "plumb",
       "electric",
@@ -84,7 +85,7 @@ const STARTERS = [
     headline: "A calm wellness destination",
     note: "Soft luxury · treatments & bookings",
     prompt:
-      "Create a serene, premium beauty and wellness website for {name}. Use muted rose, warm ivory, elegant serif titles, soft organic imagery and an uncluttered layout. Include a calming hero, treatments and services with editable descriptions, practitioner introduction, what to expect, hours and contact. Give the Book an appointment CTA a prominent place; use a clearly marked placeholder if booking is not configured. Avoid unsupported health claims or invented testimonials. Ensure mobile readability and accessible contrast.",
+      "Create a serene beauty and wellness website for {name}. Palette: warm ivory, muted rose and deep plum text. Headings in Instrument Serif with one italic accent. Calm centered hero with a Book an appointment button. Sections: treatments with durations and prices, the practitioner, what to expect at a first visit, opening hours and contact. Avoid health claims and invented testimonials. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "salon",
       "spa",
@@ -105,7 +106,7 @@ const STARTERS = [
     headline: "A studio that moves people",
     note: "Bold modern · classes & schedules",
     prompt:
-      "Create an energetic modern fitness studio website for {name}. Use bold typography, charcoal and bright lime accents with a clean, athletic visual style. Lead with an inviting Get started CTA and a clear value proposition. Include class types, an editable weekly schedule, trainer introductions, membership information placeholders, first-visit FAQs and contact. Use authentic workout imagery or licensed placeholders. Do not invent pricing, qualifications or results. Make class discovery and trial inquiries easy on mobile.",
+      "Create an energetic fitness studio website for {name}. Palette: near-black background, white text and a bright lime accent. Headings in Anton, uppercase. Hero with a Book a free class button and a bold one-line promise. Sections: class types, a weekly schedule table, coaches, membership options, first-visit FAQs and contact. Do not invent results or qualifications. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "gym",
       "fitness",
@@ -124,7 +125,7 @@ const STARTERS = [
     headline: "A boutique with personality",
     note: "Product-led · curated collections",
     prompt:
-      "Create a refined independent retail boutique website for {name}. Use a warm neutral palette, editorial typography and a spacious product-focused grid. Feature a seasonal hero, curated collections, product highlights with editable descriptions, brand story, store information and a contact or shop inquiry CTA. Use licensed product photography or labeled placeholders; do not invent inventory, prices or availability. Make it mobile-first, with a simple browsing experience; treat checkout as a future integration rather than a functioning feature.",
+      "Create a refined boutique retail website for {name}. Palette: warm neutrals with a deep olive accent. Headings in DM Serif Display. Seasonal hero with a Visit the shop button. Sections: curated collections, three featured products with short descriptions, the brand story, store hours and location. Treat online checkout as coming soon. Do not invent stock or prices the owner did not give. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "boutique",
       "shop",
@@ -143,7 +144,7 @@ const STARTERS = [
     headline: "Flowers for every occasion",
     note: "Botanical · arrangements & inquiries",
     prompt:
-      "Create a beautiful floral studio website for {name}. Use a botanical palette, sophisticated serif typography, airy compositions and authentic flower imagery or licensed placeholders. Feature seasonal arrangements, occasion categories, wedding and event floral services, a behind-the-scenes story and an inquiry CTA. Include delivery or pickup information placeholders, contact and FAQs. Do not invent availability or prices. Design a responsive gallery that makes it easy to browse and request a custom arrangement.",
+      "Create a beautiful floral studio website for {name}. Palette: blush, cream and deep green. Headings in DM Serif Display. Hero with an Order flowers button and a large shop photo. Sections: seasonal arrangements gallery, occasions (weddings, events, everyday), how custom orders work, delivery and pickup, FAQs and contact. Do not invent prices or availability. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["florist", "flower", "bouquet", "floral", "wedding flowers", "arrangement"],
   },
   {
@@ -152,7 +153,7 @@ const STARTERS = [
     headline: "Professional services, made clear",
     note: "Confident · expertise & consultations",
     prompt:
-      "Create a polished professional-services website for {name}. Use navy, ivory and restrained accent colors, crisp typography and a structured layout. Begin with a clear statement of whom we help and a Schedule a consultation CTA. Include expertise areas, process, team introductions, relevant credentials placeholders, helpful FAQs and an inquiry form. Avoid fabricated credentials, client names and outcomes. Optimize for trust, readability and accessible mobile navigation.",
+      "Create a polished professional-services website for {name}. Palette: ivory, navy and a deep green accent. Headings in Newsreader with one italic accent. Hero stating who we help, with a Book a consultation button. Sections: services as a numbered list, how we work, fees or engagement options, the team, FAQs and a contact band. Do not invent credentials, clients or outcomes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "consult",
       "account",
@@ -172,7 +173,7 @@ const STARTERS = [
     headline: "Find a place to call home",
     note: "Architectural · listings & inquiries",
     prompt:
-      "Create an elegant real estate website for {name}. Use architectural photography or labeled licensed placeholders, warm stone tones, a restrained editorial grid and confident typography. Include a location-oriented hero, featured-property cards with editable details, neighborhoods, buyer and seller services, agent introduction and a contact CTA. Label all sample listings as placeholders and never invent current availability or pricing. Make property browsing and inquiries intuitive on mobile.",
+      "Create an elegant real estate website for {name}. Palette: warm stone, charcoal and a brass accent. Headings in Bodoni Moda. Hero naming the area served, with a Book a valuation button and a home photo. Sections: three featured homes marked as examples, neighborhoods, buying and selling services, the agent, and contact. Never invent current listings, prices or sales figures. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "real estate",
       "realtor",
@@ -189,7 +190,7 @@ const STARTERS = [
     headline: "A memorable stay",
     note: "Immersive · rooms & local experiences",
     prompt:
-      "Create an inviting boutique hotel website for {name}. Use coastal blues, warm neutrals, elegant headings and immersive licensed photography or clearly labeled placeholders. Feature an atmospheric hero, room types, amenities, local experiences, location, check-in information and a Check availability CTA. Keep booking and rates as clearly labeled placeholders unless configured. Do not invent guest reviews, awards or availability. Prioritize responsive image layouts and a clear mobile inquiry journey.",
+      "Create an inviting boutique hotel website for {name}. Palette: sand, white and coastal blue. Headings in Cormorant Garamond with one italic accent. Atmospheric hero with a Check availability button and a large photo. Sections: room types with key details, amenities, things to do nearby, location and check-in information, FAQs and contact. Do not invent reviews, awards or rates. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "hotel",
       "hostel",
@@ -208,7 +209,7 @@ const STARTERS = [
     headline: "Celebrate something special",
     note: "Romantic editorial · events & inquiries",
     prompt:
-      "Create a refined events and wedding planning website for {name}. Use muted blush, champagne and deep plum accents, elegant serif headings and editorial photography or licensed placeholders. Include an emotional hero, event services, an inspiration gallery, planning process, about section, FAQs and a clear consultation inquiry. Do not invent past clients or testimonial quotes. Make it effortless for mobile visitors to understand offerings and share event details.",
+      "Create a romantic events and wedding planning website for {name}. Palette: champagne, blush and deep plum. Headings in Cormorant Garamond with one italic accent. Emotional hero with a Plan your event button. Sections: planning services, an inspiration gallery, a four-step planning process, about the planner, FAQs and a consultation band. Do not invent past clients or quotes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["wedding", "event", "party", "celebrat", "planner", "venue", "cater"],
   },
   {
@@ -217,7 +218,7 @@ const STARTERS = [
     headline: "Make learning feel achievable",
     note: "Bright & accessible · programs & enrollment",
     prompt:
-      "Create a welcoming education and tutoring website for {name}. Use cheerful but restrained colors, friendly typography and a clean, accessible layout. Lead with a clear learning proposition and a Request information CTA. Include programs by subject or age, learning approach, educator profiles, enrollment process, FAQs and contact. Use editable placeholders for credentials, pricing and schedules; do not invent student results. Make it easy for families to navigate on mobile and understand next steps.",
+      "Create a welcoming education and tutoring website for {name}. Palette: white, deep blue and a sunny yellow accent. Headings in Plus Jakarta Sans. Hero with a clear learning promise and a Book a free assessment button. Sections: programs by subject or age, the teaching approach, tutors, how enrollment works, FAQs and contact. Do not invent student results. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "tutor",
       "school",
@@ -604,10 +605,186 @@ function render(report = null) {
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
     $("discardCode").hidden = pendingCode === null;
     updateLabels();
+    renderPhotoSwap();
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
   }
 }
+const SWAP_MESSAGES = {
+  already_used: "That photo is already on the page.",
+  does_not_fit: "That photo doesn't fit within the page limit of 160,000 characters.",
+  invalid_image: "That image couldn't be used. Choose a JPEG, PNG or WebP.",
+  not_allowed: "That photo isn't available for this site.",
+  no_photo: "That photo is no longer on the page.",
+};
+// Curated photo swap (#117 item 12): one row per curated photo, with a
+// thumbnail and its place on the page, offering the other licensed photos
+// for the same kind of business, no photo, or the person's own photo.
+const SLOT_LABELS = { hero: "Main photo" };
+const slotLabel = (slot) =>
+  SLOT_LABELS[slot] ?? (/^product-(\d)$/.test(slot) ? "Product photo " + slot.slice(8) : "Photo");
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+let photoUndo = null; // { before, after } for one-step undo (LW121 Muse P2-5)
+let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
+// Photo changes edit the committed draft, so they get a revision and the
+// Studio's own undo history; uncommitted HTML edits must be settled first.
+function photoEditBlocked() {
+  if (pendingCode === null && !candidate) return false;
+  status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
+  return true;
+}
+function applyPhotoChange(next, message, focusId, note) {
+  photoUndo = { before: html, after: next };
+  photoFocus = focusId;
+  commitDraft(next, note);
+  status(message);
+}
+// Alt text typed for a photo row but not used yet, kept across re-renders
+// (LW121 Muse P3). Keyed by photo position; cleared on use and on a project
+// switch or new workspace.
+const photoAltDrafts = new Map();
+function renderPhotoSwap() {
+  const photos = listCuratedPhotos(html);
+  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
+  const items = photos.map((photo) => {
+    const item = document.createElement("li");
+    const id = "photoSwap" + photo.position;
+    const thumb = document.createElement("img");
+    thumb.className = "photo-thumb";
+    thumb.alt = "";
+    thumb.src = photo.src;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = slotLabel(photo.slot);
+    const select = document.createElement("select");
+    select.id = id;
+    for (const [value, text] of [
+      [photo.id, sentence(photo.title)],
+      ...photo.alternatives.map((a) => [a.id, sentence(a.title)]),
+      ["", "No photo"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = photo.id;
+    select.disabled = busy;
+    select.onchange = () => {
+      if (busy || select.value === photo.id) return;
+      if (photoEditBlocked()) {
+        select.value = photo.id;
+        return;
+      }
+      const out = swapCuratedPhoto(html, photo.position, select.value || null);
+      if (!out.ok) {
+        select.value = photo.id;
+        return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+      }
+      applyPhotoChange(
+        out.html,
+        select.value
+          ? "Photo swapped. Review before publishing."
+          : "Photo removed. Use Undo to bring it back.",
+        select.value ? id : "photoUndo",
+        select.value ? "Swapped photo" : "Removed photo",
+      );
+    };
+    // Replace this photo with the person's own, embedded locally. Needs a
+    // description (alt text) and the rights confirmation (P2-4, P2-5).
+    const altId = id + "Alt";
+    const altLabel = document.createElement("label");
+    altLabel.htmlFor = altId;
+    altLabel.textContent = "Describe your photo (for screen readers)";
+    const alt = document.createElement("input");
+    alt.id = altId;
+    alt.maxLength = 120;
+    alt.placeholder = "For example: our front counter";
+    alt.disabled = busy;
+    alt.value = photoAltDrafts.get(photo.position) ?? "";
+    alt.oninput = () => photoAltDrafts.set(photo.position, alt.value);
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "image/jpeg,image/png,image/webp";
+    file.id = id + "Upload";
+    file.hidden = true;
+    const upload = document.createElement("button");
+    upload.type = "button";
+    upload.id = id + "UploadButton";
+    upload.className = "photo-upload";
+    upload.textContent = "Use my own photo";
+    upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
+    upload.disabled = busy;
+    upload.onclick = () => {
+      if (photoEditBlocked()) return;
+      if (!alt.value.trim()) {
+        alt.focus();
+        return status("Describe your photo first, so screen readers can announce it.");
+      }
+      if (!$("photoRights").checked) {
+        $("photoRights").focus();
+        return status("Confirm you have the right to use photos you upload.");
+      }
+      file.click();
+    };
+    file.onchange = async () => {
+      const chosen = file.files[0];
+      if (!chosen || busy) return;
+      // The page may change while the photo is processed; apply only to
+      // the exact document the row was built from (LW121 Muse P3).
+      const startHtml = html;
+      setBusy(true);
+      let next = null;
+      try {
+        const image = await compressUpload(chosen);
+        if (html !== startHtml || pendingCode !== null || candidate)
+          throw Error("The page changed while your photo was processing. Choose it again.");
+        const out = replaceWithUpload(html, photo.position, image.src, {
+          alt: alt.value.trim(),
+          width: image.width,
+          height: image.height,
+        });
+        if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+        next = out.html;
+        photoAltDrafts.delete(photo.position);
+      } catch (e) {
+        status(e.message);
+        photoFocus = upload.id;
+      } finally {
+        file.value = "";
+        setBusy(false);
+      }
+      if (next)
+        applyPhotoChange(
+          next,
+          "Your photo replaced the " +
+            slotLabel(photo.slot).toLowerCase() +
+            ". It stays in this browser while you edit, and AI refinements never receive the image itself (only its description). It's included when you export or publish. Use Undo to switch back.",
+          "photoUndo",
+          "Used my own photo",
+        );
+      else render();
+    };
+    item.append(thumb, label, select, altLabel, alt, upload, file);
+    return item;
+  });
+  $("photoList").replaceChildren(...items);
+  if (photoFocus) {
+    const target = $(photoFocus);
+    photoFocus = "";
+    if (target && !target.disabled) target.focus();
+  }
+}
+$("photoUndo").onclick = () => {
+  if (busy || !photoUndo || photoUndo.after !== html) return;
+  undo();
+  if (html !== photoUndo.before) return; // undo refused; its status explains why
+  photoUndo = null;
+  photoFocus = "photoSwap0";
+  render();
+  status("Photo change undone.");
+};
 function status(message) {
   $("status").textContent = message;
 }
@@ -648,6 +825,9 @@ function setBusy(v) {
     $(id).disabled = v;
   for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("photoSwap").querySelectorAll("select, button, input"))
+    control.disabled = v;
+  if (!v) $("photoUndo").disabled = !(photoUndo && photoUndo.after === html);
   updateCreationReady();
   enforcePublishBoundary();
 }
@@ -1244,6 +1424,9 @@ async function refineWebsite() {
   showMetrics(null);
   startActivity("Refining website");
   status("Refining…");
+  // Photos and other embedded images stay in this browser: the model gets
+  // numbered placeholders, and the candidate has them put back below.
+  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
   try {
     const data = await api(
       "generate",
@@ -1251,7 +1434,7 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
-        html: stripCuratedPhotos(html).html,
+        html: outbound.html,
       },
       activity,
     );
@@ -1261,14 +1444,15 @@ async function refineWebsite() {
       endActivity(false, "Result arrived after a project switch; not applied.");
       return;
     }
-    const check = validateDraft(data.html);
+    const restored = restoreLocalImages(data.html, outbound.held);
+    const check = validateDraft(restored);
     if (!check.ok)
       throw new Error(
         "The refinement was invalid (" +
           check.reason +
           "). Your draft and instruction are unchanged.",
       );
-    candidate = { html: data.html, baseRevision: draftRevision, instruction };
+    candidate = { html: restored, baseRevision: draftRevision, instruction };
     $("candidateDetail").textContent =
       "Based on draft revision " + draftRevision + ". The draft is unchanged until you apply it.";
     $("candidatePanel").hidden = false;
@@ -1986,6 +2170,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  photoAltDrafts.clear();
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2030,6 +2215,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  photoAltDrafts.clear();
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2320,24 +2506,39 @@ $("insertArtwork").onclick = () => {
     status(e.message);
   }
 };
+// Compresses an uploaded image in the browser (nothing is sent anywhere):
+// JPEG, PNG or WebP under 8 MB, scaled to at most 1000 px, WebP at 0.72.
+async function compressUpload(file) {
+  if (
+    !file ||
+    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+    file.size > 8000000
+  )
+    throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+  // Honour the camera's EXIF orientation, and refuse images too large to
+  // decode safely on a phone (LW121 Muse P3).
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  if (bitmap.width * bitmap.height > 40000000) {
+    bitmap.close();
+    throw Error("That image is too large to process. Choose one under 40 megapixels.");
+  }
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const src = canvas.toDataURL("image/webp", 0.72);
+  if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src)) throw Error("Image conversion failed.");
+  return { src, width: canvas.width, height: canvas.height };
+}
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
   if (!file) return;
   setBusy(true);
   try {
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8000000)
-      throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-    const bitmap = await createImageBitmap(file);
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const src = canvas.toDataURL("image/webp", 0.72);
-    if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))
-      throw Error("Image conversion failed.");
+    const { src } = await compressUpload(file);
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
@@ -2394,6 +2595,7 @@ mountPublicAccount({
   section: $("publicAccount"),
   state: $("publicAccountState"),
   signIn: $("publicAccountSignIn"),
+  landingSignIn: $("landingGoogleSignIn"),
   refresh: $("publicAccountRefresh"),
   logout: $("publicAccountLogout"),
   details: $("publicAccountDetails"),

@@ -16,9 +16,6 @@ import { createGoogleRuntime } from "../src/auth/google-runtime.mjs";
 import { createGoogleCallback } from "../src/auth/google-callback.mjs";
 import { createGoogleIntent } from "../src/auth/google-identity.mjs";
 import { digestToken, issueSession } from "../src/auth/session.mjs";
-import { createAccountClosureRoute } from "../src/auth/public-account-closure-route.mjs";
-import { closePublicAccountResult } from "../src/auth/public-account-closure.mjs";
-import { createPublicReconfirmationStore } from "../src/auth/public-account-reconfirmation.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "lw-public-browser-"));
 const mf = new Miniflare({
@@ -51,9 +48,6 @@ let server, chrome, origin, intent, lastCallback;
 let exchanges = 0;
 let challengeLoads = 0;
 let mode = "public";
-let closureScenario = null;
-let closureCalls = 0;
-const closureSourceId = "92345678-1234-4234-8234-123456789abc";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const ddl = (path) =>
   source(path)
@@ -117,12 +111,12 @@ try {
     "starter-previews.js",
     "curated-photos.js",
     "curated-photos-data.js",
+    "photo-swap.js",
     "content-csp.js",
     "studio-public-auth.js",
     "sign-in.html",
+    "privacy.html",
     "sign-in.js",
-    "account-closure.js",
-    "account-closure-client.js",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -277,46 +271,7 @@ try {
         clock,
         fetchImpl: provider(clock),
       });
-      // Test-only route mount: real D1 closure with an injected receipt outage
-      // or lost write acknowledgment. Never mounted in the deployed Worker.
-      const closure = closureScenario
-        ? createAccountClosureRoute({
-            enabled: true,
-            approved: true,
-            origin,
-            protectedSubject: "protected-fixture",
-            store: createPublicReconfirmationStore(db),
-            close: async (context) => {
-              closureCalls++;
-              const source =
-                closureScenario === "unknown"
-                  ? {
-                      prepare(query) {
-                        return {
-                          bind(...args) {
-                            return {
-                              async all() {
-                                await db
-                                  .prepare(query)
-                                  .bind(...args)
-                                  .all();
-                                throw Error("Fixture lost source acknowledgment");
-                              },
-                            };
-                          },
-                        };
-                      },
-                    }
-                  : db;
-              return closePublicAccountResult(source, context, {
-                expectedSourceId: closureSourceId,
-                isEnabled: async () => true,
-                recordClosed: async () => false,
-              });
-            },
-          })
-        : null;
-      const authResponse = (await closure?.(request)) ?? (await auth(request));
+      const authResponse = await auth(request);
       const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
@@ -413,13 +368,79 @@ try {
       ),
     "Studio anonymous",
   );
+  assert.equal(
+    await studio.evaluate("document.getElementById('landingGoogleSignIn').hidden"),
+    false,
+  );
+  assert.equal(await studio.evaluate("document.getElementById('accountClosure') === null"), true);
   const draft = "Keep my original Studio brief through Google sign-in.";
   await studio.evaluate("document.getElementById('profileButton').click()");
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountPrivacy').getAttribute('href')"),
+    "/privacy.html",
+  );
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountPrivacy').target"),
+    "_blank",
+  );
   await studio.evaluate(
     "document.getElementById('prompt').value=" +
       JSON.stringify(draft) +
       ";document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));",
   );
+  await studio.evaluate("document.getElementById('publicAccountPrivacy').click()");
+  let privacyTab;
+  await until(async () => {
+    privacyTab = (await targets()).find(
+      (t) => t.type === "page" && t.url.includes("/privacy.html"),
+    );
+    return privacyTab;
+  }, "Studio privacy notice tab");
+  const privacyPage = await attach(privacyTab);
+  await until(
+    () => privacyPage.evaluate("document.getElementById('privacyHeading')?.textContent"),
+    "Studio privacy notice content",
+  );
+  assert.equal(
+    await privacyPage.evaluate(
+      "document.querySelector('a[href^=\"mailto:\"]').getAttribute('href')",
+    ),
+    "mailto:job1000@muse.ai",
+  );
+  assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  await privacyPage.send("Page.navigate", { url: "about:blank" });
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountDeletion').getAttribute('href')"),
+    "/privacy.html#account-deletion",
+  );
+  assert.equal(
+    await studio.evaluate("document.getElementById('publicAccountDeletion').target"),
+    "_blank",
+  );
+  await studio.evaluate("document.getElementById('publicAccountDeletion').click()");
+  let deletionTab;
+  await until(async () => {
+    deletionTab = (await targets()).find(
+      (t) => t.type === "page" && t.url.includes("/privacy.html#account-deletion"),
+    );
+    return deletionTab;
+  }, "manual account deletion information tab");
+  const deletionPage = await attach(deletionTab);
+  await until(
+    () =>
+      deletionPage.evaluate(
+        "document.getElementById('account-deletion')?.textContent === 'Request account deletion'",
+      ),
+    "manual account deletion information",
+  );
+  assert.equal(
+    await deletionPage.evaluate(
+      "document.querySelector('a[href^=\"mailto:job1000@muse.ai?subject=\"]').getAttribute('href')",
+    ),
+    "mailto:job1000@muse.ai?subject=Liveward%20account%20deletion%20request",
+  );
+  assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
+  await deletionPage.send("Page.navigate", { url: "about:blank" });
   assert.equal(
     await studio.evaluate("document.getElementById('publicAccountSignIn').target"),
     "_blank",
@@ -454,6 +475,21 @@ try {
       );
     }
   };
+  await waitStatus("Ready to sign in");
+  await login.evaluate("document.querySelector('a[href=\"/privacy.html\"]').click()");
+  await until(
+    () =>
+      login.evaluate(
+        "document.getElementById('privacyHeading')?.textContent === 'Account privacy'",
+      ),
+    "privacy notice before Google sign-in",
+  );
+  assert.equal(
+    await login.evaluate("document.querySelector('a[href^=\"mailto:\"]').getAttribute('href')"),
+    "mailto:job1000@muse.ai",
+  );
+  await login.evaluate("document.querySelector('a[href=\"/sign-in.html\"]').click()");
+  await waitStatus("Ready to sign in");
   const click = (id) => {
     const expression = "document.getElementById(" + JSON.stringify(id) + ").click()";
     return login.evaluate(expression);
@@ -548,145 +584,6 @@ try {
     );
     await checkDraft();
   }
-  // Fixture-only mount with real production markup and client, actual D1
-  // closure route/store and a synthetic five-minute verified proof. This
-  // exercises confirmation outcomes, not hosted Google reconfirmation.
-  mode = "public";
-  await db.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").bind(closureSourceId).run();
-  const fixtureToken = (n) => Buffer.alloc(32, n).toString("base64url");
-  const closureState = (id) =>
-    studio.evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
-  for (const [index, scenario] of ["pending", "unknown"].entries()) {
-    closureScenario = scenario;
-    const accountId = `1234567${index}-1234-4234-8234-123456789abc`;
-    const subject = "closure-browser-fixture-" + index;
-    const raw = fixtureToken(180 + index);
-    const session = await digestToken(raw);
-    const stamp = Date.now();
-    await db
-      .prepare("INSERT INTO auth_accounts VALUES (?,?,?,1)")
-      .bind(accountId, "https://accounts.google.com", subject)
-      .run();
-    await db
-      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
-      .bind(session, accountId, stamp + 3600000)
-      .run();
-    await db
-      .prepare("INSERT INTO auth_google_profiles VALUES (?,?,?,?)")
-      .bind(accountId, "{}", stamp, stamp)
-      .run();
-    const flow = fixtureToken(190 + index);
-    await db
-      .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
-      .bind(
-        flow,
-        "closure-challenge-" + index,
-        fixtureToken(200 + index),
-        fixtureToken(210 + index),
-        "",
-        "",
-        stamp - 1000,
-        stamp + 590000,
-      )
-      .run();
-    await db
-      .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
-      .bind(flow, session)
-      .run();
-    await db
-      .prepare("INSERT INTO public_account_reconfirmation VALUES (?,?,?,?,?,?,?,2)")
-      .bind(
-        session,
-        fixtureToken(220 + index),
-        subject,
-        "",
-        "",
-        Math.floor(stamp / 1000),
-        Math.floor(stamp / 1000) + 300,
-      )
-      .run();
-    const cookie = await studio.send("Network.setCookie", {
-      name: "__Host-liveward_session",
-      value: raw,
-      url: origin,
-      path: "/",
-      secure: true,
-      httpOnly: true,
-      sameSite: "Lax",
-    });
-    assert.equal(cookie.success, true);
-    // A blank navigation guarantees the previous controller is gone.
-    await studio.send("Page.navigate", { url: "about:blank" });
-    await until(() => studio.evaluate("location.href === 'about:blank'"), "closure blank tab");
-    await studio.send("Page.navigate", { url: origin + "/" });
-    await studioStatus("Signed in with Google");
-    assert.equal(await studio.evaluate("document.getElementById('publicAccount').hidden"), false);
-    await studio.evaluate(`(async () => {
-      const { mountAccountClosure } = await import("/account-closure.js");
-      const { createAccountClosureClient } = await import("/account-closure-client.js");
-      const $ = (id) => document.getElementById(id);
-      // Explicit fixture mount only; production remains default-off.
-      $("profileButton").click();
-      window.fixtureClosure = mountAccountClosure({
-        enabled:true, client:createAccountClosureClient({origin:location.origin}),
-        section:$("accountClosure"), status:$("accountClosureStatus"),
-        begin:$("accountClosureBegin"), confirm:$("accountClosureConfirm"),
-        phrase:$("accountClosurePhrase"), submit:$("accountClosureSubmit"),
-        cancel:$("accountClosureCancel")
-      });
-      await window.fixtureClosure.sync();
-    })()`);
-    await until(
-      () => studio.evaluate("!document.getElementById('accountClosureConfirm').hidden"),
-      "verified closure controls",
-    );
-    await studio.evaluate(`document.getElementById("accountClosurePhrase").value="DELETE";
-      document.getElementById("accountClosurePhrase").dispatchEvent(new Event("input",{bubbles:true}));
-      document.getElementById("accountClosureSubmit").click()`);
-    const expected =
-      scenario === "pending"
-        ? "Your account is closed. Deletion confirmation is pending"
-        : "We could not confirm the outcome";
-    await until(
-      async () => (await closureState("accountClosureStatus")).includes(expected),
-      "terminal closure outcome",
-    );
-    await studio.evaluate("window.fixtureClosure.sync()");
-    assert.equal(
-      await studio.evaluate(`(() => {
-        const $ = (id) => document.getElementById(id);
-        return !$("accountClosure").hidden && $("accountClosureStatus").getClientRects().length > 0
-          && $("accountClosureBegin").hidden && $("accountClosureCancel").hidden
-          && $("accountClosureSubmit").disabled;
-      })()`),
-      true,
-    );
-    await studio.evaluate(`document.getElementById("accountClosureSubmit").click();
-      document.getElementById("accountClosureBegin").click();
-      document.getElementById("accountClosureCancel").click()`);
-    await pause(100);
-    assert.equal(closureCalls, index + 1);
-    const account = await db
-      .prepare("SELECT active FROM auth_accounts WHERE id=?")
-      .bind(accountId)
-      .first();
-    assert.equal(account.active, 0);
-    const revoked = await db
-      .prepare("SELECT revoked FROM auth_account_sessions WHERE digest=?")
-      .bind(session)
-      .first();
-    assert.equal(revoked.revoked, 1);
-    assert.ok(
-      await db
-        .prepare("SELECT 1 FROM public_account_erasure_queue WHERE account_id=?")
-        .bind(accountId)
-        .first(),
-    );
-  }
-  console.log(
-    "PASS: mounted closure browser pending receipt and unknown acknowledgment, actual local D1, no repeat mutation",
-  );
-  closureScenario = null;
   assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");
   assert.deepEqual(unexpected, []);
   console.log(

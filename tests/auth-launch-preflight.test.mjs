@@ -3,18 +3,31 @@ import assert from "node:assert/strict";
 import { inspectAuthLaunch } from "../src/auth/auth-launch-preflight.mjs";
 
 const id = "92345678-1234-4234-8234-123456789abc";
-const binding = (row) => ({
-  prepare() {
+const binding = (row, dependenciesReady = true) => ({
+  prepare(sql) {
     return {
       bind(value) {
         assert.equal(value, id);
-        return { first: async () => row };
+        return {
+          first: async () => {
+            if (sql.includes("pragma_foreign_key_list")) {
+              return dependenciesReady ? { ready: 1 } : null;
+            }
+            return row;
+          },
+        };
       },
     };
   },
 });
 const env = {
   STUDIO_ORIGIN: "https://studio.example.invalid",
+  GOOGLE_AUTH_MODE: "public",
+  PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+  PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
+  PUBLIC_AUTH_CLEANUP_ENABLED: "true",
+  ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "true",
+  GOOGLE_TEST_SUBJECT: "protected-fixture",
   GOOGLE_CLIENT_ID: "1234-fixture.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "fixture-secret",
   TURNSTILE_SECRET_KEY: "fixture-bot-secret",
@@ -36,6 +49,10 @@ const evidence = {
   distinctDatabaseIdsVerified: true,
   hostedRestoreVerified: true,
   providerSmokeVerified: true,
+  hostedClosureVerified: true,
+  hostedMaintenanceVerified: true,
+  freeCapacityVerified: true,
+  admissionPolicyApproved: true,
   privacyNoticeVerified: true,
   independentAcceptanceVerified: true,
 };
@@ -76,4 +93,134 @@ test("wrong or shared bindings and unavailable probes fail closed", async () => 
   assert.deepEqual(same, { ready: false, blockers: ["database_bindings"] });
   const unavailable = await inspectAuthLaunch({ ...env, DB: {} }, evidence);
   assert.deepEqual(unavailable, { ready: false, blockers: ["database_probe_unavailable"] });
+});
+
+test("proposed activation must match runtime switches and protected subject", async () => {
+  for (const key of [
+    "GOOGLE_AUTH_MODE",
+    "PUBLIC_GOOGLE_AUTH_ENABLED",
+    "PUBLIC_ACCOUNT_CLOSURE_ENABLED",
+    "PUBLIC_AUTH_CLEANUP_ENABLED",
+    "ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED",
+  ]) {
+    const result = await inspectAuthLaunch({ ...env, [key]: undefined }, evidence);
+    assert.deepEqual(result, { ready: false, blockers: ["activation_flags"] });
+  }
+  const result = await inspectAuthLaunch({ ...env, GOOGLE_TEST_SUBJECT: "" }, evidence);
+  assert.deepEqual(result, { ready: false, blockers: ["protected_subject"] });
+});
+
+test("closure dependency fence and separate hosted evidence cannot be skipped", async () => {
+  const result = await inspectAuthLaunch(
+    { ...env, DB: binding({ restore_ready: 1 }, false) },
+    {
+      ...evidence,
+      hostedClosureVerified: false,
+      hostedMaintenanceVerified: false,
+      freeCapacityVerified: false,
+      admissionPolicyApproved: false,
+    },
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: [
+      "hosted_closure_evidence",
+      "hosted_maintenance_evidence",
+      "free_capacity_evidence",
+      "admission_policy_approval",
+      "closure_dependency_fence",
+    ],
+  });
+});
+
+const signInEnv = {
+  ...env,
+  PUBLIC_ACCOUNT_CLOSURE_ENABLED: "false",
+  ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "false",
+  CLOSURE_SOURCE_ID: undefined,
+  CLOSURE_LEDGER: undefined,
+  DB: {
+    prepare(sql) {
+      assert.match(sql, /sqlite_schema/);
+      return { first: async () => ({ ready: 10 }) };
+    },
+  },
+};
+const signInEvidence = {
+  schedules: ["17 * * * *"],
+  sourceSchemaVerified: true,
+  manualPrivacyIntakeVerified: true,
+  manualDeletionProcedureVerified: true,
+  hostedRestoreVerified: true,
+  independentDeletionRecordVerified: true,
+  hostedAuthCleanupVerified: true,
+  providerSmokeVerified: true,
+  freeCapacityVerified: true,
+  admissionPolicyApproved: true,
+  privacyNoticeVerified: true,
+  independentAcceptanceVerified: true,
+};
+
+test("sign-in-only preflight does not require closure ledger or erasure schedules", async () => {
+  assert.deepEqual(await inspectAuthLaunch(signInEnv, signInEvidence, "signin-only"), {
+    ready: true,
+    blockers: [],
+  });
+});
+
+test("sign-in-only preflight cannot waive privacy intake, schema, or disabled closure", async () => {
+  const result = await inspectAuthLaunch(
+    {
+      ...signInEnv,
+      PUBLIC_ACCOUNT_CLOSURE_ENABLED: "true",
+      DB: { prepare: () => ({ first: async () => ({ ready: 9 }) }) },
+    },
+    {
+      ...signInEvidence,
+      manualPrivacyIntakeVerified: false,
+      manualDeletionProcedureVerified: false,
+    },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: [
+      "activation_flags",
+      "manual_privacy_intake_evidence",
+      "manual_deletion_evidence",
+      "auth_schema_objects",
+    ],
+  });
+});
+
+test("sign-in-only preflight requires retention and rejects unknown scopes", async () => {
+  const result = await inspectAuthLaunch(
+    { ...signInEnv, PUBLIC_AUTH_CLEANUP_ENABLED: "false" },
+    { ...signInEvidence, schedules: [], hostedAuthCleanupVerified: false },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: ["activation_flags", "separate_schedules", "hosted_auth_cleanup_evidence"],
+  });
+  assert.deepEqual(await inspectAuthLaunch(signInEnv, signInEvidence, "other"), {
+    ready: false,
+    blockers: ["invalid_scope"],
+  });
+});
+
+test("sign-in-only requires independent deletion records and a verified restore drill", async () => {
+  const result = await inspectAuthLaunch(
+    signInEnv,
+    {
+      ...signInEvidence,
+      hostedRestoreVerified: false,
+      independentDeletionRecordVerified: false,
+    },
+    "signin-only",
+  );
+  assert.deepEqual(result, {
+    ready: false,
+    blockers: ["hosted_restore_evidence", "independent_deletion_record"],
+  });
 });
