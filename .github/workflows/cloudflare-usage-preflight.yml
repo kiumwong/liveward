@@ -20,13 +20,13 @@ jobs:
               raise SystemExit("Monitoring secret unavailable")
           now = datetime.datetime.now(datetime.timezone.utc)
           start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-          query = """query($account: string!, $start: Time!, $end: Time!) {
+          query = """query($account: string!, $start: Time!, $end: Time!, $day: Date!) {
             viewer { accounts(filter: {accountTag: $account}) {
               workersInvocationsAdaptive(limit: 1, filter: {datetime_geq: $start, datetime_leq: $end}) { sum { requests } }
-              d1AnalyticsAdaptiveGroups(limit: 1, filter: {datetime_geq: $start, datetime_leq: $end}) { sum { rowsRead rowsWritten } }
+              d1AnalyticsAdaptiveGroups(limit: 1, filter: {date_geq: $day, date_leq: $day}) { sum { rowsRead rowsWritten } }
             } }
           }"""
-          payload = json.dumps({"query": query, "variables": {"account": os.environ["CF_ACCOUNT"], "start": start.isoformat(), "end": now.isoformat()}}).encode()
+          payload = json.dumps({"query": query, "variables": {"account": os.environ["CF_ACCOUNT"], "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "end": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "day": start.date().isoformat()}}).encode()
           req = urllib.request.Request("https://api.cloudflare.com/client/v4/graphql", data=payload, headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
