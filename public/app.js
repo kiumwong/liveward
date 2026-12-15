@@ -22,7 +22,7 @@ const STARTERS = [
     headline: "A café worth visiting",
     note: "Warm editorial · menu & location",
     prompt:
-      "Create a premium, welcoming website for {name}, an independent café and bakery. Use warm cream, espresso brown, soft sage accents, elegant serif headings and generous whitespace. Design a full-width hero with a strong Visit us CTA, signature drinks and pastries in a visually rich menu, our story, opening hours, location and contact. Use authentic food photography or clearly marked licensed-image placeholders; never invent reviews or awards. Make the menu easy to scan on mobile and keep key actions visible.",
+      "Create a warm, premium website for {name}, an independent caf\u00e9 and bakery. Palette: cream background, espresso brown text, terracotta accent. Headings in Fraunces. Hero with a Visit us button and a large coffee photo. Sections: signature drinks and pastries as a two-column menu with prices, a bakery photo gallery, our story, opening hours with the address, and a closing visit-us band. Never invent reviews or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "cafe",
       "café",
@@ -45,7 +45,7 @@ const STARTERS = [
     headline: "A portfolio that stands out",
     note: "Minimal editorial · selected work",
     prompt:
-      "Create a sophisticated portfolio for {name}, an independent creative studio. Use an editorial grid, restrained monochrome palette, oversized typography and carefully paced whitespace. Lead with a concise positioning statement and View work CTA. Include selected case studies with project context, services, approach, an about section and inquiry form. Make the work the visual focus with original or licensed-image placeholders; do not fabricate clients, results or awards. Ensure a responsive gallery, accessible navigation and clear contact actions.",
+      "Create a sophisticated portfolio for {name}, an independent creative studio. Palette: off-white, near-black and one muted accent. Headings in Syne, set large. Hero with a one-line positioning statement, a View work button and a wide image. Sections: three selected projects with short context, services, a numbered process, about the studio, and a contact band with email and phone. Do not invent clients, results or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "portfolio",
       "studio",
@@ -64,7 +64,7 @@ const STARTERS = [
     headline: "A trusted local business",
     note: "Clean & approachable · service leads",
     prompt:
-      "Create a professional local-service website for {name}. Use a fresh green and off-white palette, friendly sans-serif typography and clear, reassuring copy. Start with a strong service proposition and Request a quote CTA. Include service cards, service areas, a simple three-step process, frequently asked questions, business hours and contact options. Reserve space for genuine testimonials without inventing them. Design for mobile visitors who need quick answers, accessible buttons and a straightforward inquiry path.",
+      "Create a trustworthy local-service website for {name}. Palette: white, deep green and a warm yellow accent. Headings in Space Grotesk. Hero with the main service promise, a Request a quote button, three quick facts and a photo. Sections: services grid, service areas, a three-step process, upfront pricing or what affects the price, FAQs, hours and contact. Write for mobile visitors who need answers fast. Do not invent testimonials or ratings. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "plumb",
       "electric",
@@ -85,7 +85,7 @@ const STARTERS = [
     headline: "A calm wellness destination",
     note: "Soft luxury · treatments & bookings",
     prompt:
-      "Create a serene, premium beauty and wellness website for {name}. Use muted rose, warm ivory, elegant serif titles, soft organic imagery and an uncluttered layout. Include a calming hero, treatments and services with editable descriptions, practitioner introduction, what to expect, hours and contact. Give the Book an appointment CTA a prominent place; use a clearly marked placeholder if booking is not configured. Avoid unsupported health claims or invented testimonials. Ensure mobile readability and accessible contrast.",
+      "Create a serene beauty and wellness website for {name}. Palette: warm ivory, muted rose and deep plum text. Headings in Instrument Serif with one italic accent. Calm centered hero with a Book an appointment button. Sections: treatments with durations and prices, the practitioner, what to expect at a first visit, opening hours and contact. Avoid health claims and invented testimonials. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "salon",
       "spa",
@@ -106,7 +106,7 @@ const STARTERS = [
     headline: "A studio that moves people",
     note: "Bold modern · classes & schedules",
     prompt:
-      "Create an energetic modern fitness studio website for {name}. Use bold typography, charcoal and bright lime accents with a clean, athletic visual style. Lead with an inviting Get started CTA and a clear value proposition. Include class types, an editable weekly schedule, trainer introductions, membership information placeholders, first-visit FAQs and contact. Use authentic workout imagery or licensed placeholders. Do not invent pricing, qualifications or results. Make class discovery and trial inquiries easy on mobile.",
+      "Create an energetic fitness studio website for {name}. Palette: near-black background, white text and a bright lime accent. Headings in Anton, uppercase. Hero with a Book a free class button and a bold one-line promise. Sections: class types, a weekly schedule table, coaches, membership options, first-visit FAQs and contact. Do not invent results or qualifications. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "gym",
       "fitness",
@@ -125,7 +125,7 @@ const STARTERS = [
     headline: "A boutique with personality",
     note: "Product-led · curated collections",
     prompt:
-      "Create a refined independent retail boutique website for {name}. Use a warm neutral palette, editorial typography and a spacious product-focused grid. Feature a seasonal hero, curated collections, product highlights with editable descriptions, brand story, store information and a contact or shop inquiry CTA. Use licensed product photography or labeled placeholders; do not invent inventory, prices or availability. Make it mobile-first, with a simple browsing experience; treat checkout as a future integration rather than a functioning feature.",
+      "Create a refined boutique retail website for {name}. Palette: warm neutrals with a deep olive accent. Headings in DM Serif Display. Seasonal hero with a Visit the shop button. Sections: curated collections, three featured products with short descriptions, the brand story, store hours and location. Treat online checkout as coming soon. Do not invent stock or prices the owner did not give. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "boutique",
       "shop",
@@ -144,7 +144,7 @@ const STARTERS = [
     headline: "Flowers for every occasion",
     note: "Botanical · arrangements & inquiries",
     prompt:
-      "Create a beautiful floral studio website for {name}. Use a botanical palette, sophisticated serif typography, airy compositions and authentic flower imagery or licensed placeholders. Feature seasonal arrangements, occasion categories, wedding and event floral services, a behind-the-scenes story and an inquiry CTA. Include delivery or pickup information placeholders, contact and FAQs. Do not invent availability or prices. Design a responsive gallery that makes it easy to browse and request a custom arrangement.",
+      "Create a beautiful floral studio website for {name}. Palette: blush, cream and deep green. Headings in DM Serif Display. Hero with an Order flowers button and a large shop photo. Sections: seasonal arrangements gallery, occasions (weddings, events, everyday), how custom orders work, delivery and pickup, FAQs and contact. Do not invent prices or availability. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["florist", "flower", "bouquet", "floral", "wedding flowers", "arrangement"],
   },
   {
@@ -153,7 +153,7 @@ const STARTERS = [
     headline: "Professional services, made clear",
     note: "Confident · expertise & consultations",
     prompt:
-      "Create a polished professional-services website for {name}. Use navy, ivory and restrained accent colors, crisp typography and a structured layout. Begin with a clear statement of whom we help and a Schedule a consultation CTA. Include expertise areas, process, team introductions, relevant credentials placeholders, helpful FAQs and an inquiry form. Avoid fabricated credentials, client names and outcomes. Optimize for trust, readability and accessible mobile navigation.",
+      "Create a polished professional-services website for {name}. Palette: ivory, navy and a deep green accent. Headings in Newsreader with one italic accent. Hero stating who we help, with a Book a consultation button. Sections: services as a numbered list, how we work, fees or engagement options, the team, FAQs and a contact band. Do not invent credentials, clients or outcomes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "consult",
       "account",
@@ -173,7 +173,7 @@ const STARTERS = [
     headline: "Find a place to call home",
     note: "Architectural · listings & inquiries",
     prompt:
-      "Create an elegant real estate website for {name}. Use architectural photography or labeled licensed placeholders, warm stone tones, a restrained editorial grid and confident typography. Include a location-oriented hero, featured-property cards with editable details, neighborhoods, buyer and seller services, agent introduction and a contact CTA. Label all sample listings as placeholders and never invent current availability or pricing. Make property browsing and inquiries intuitive on mobile.",
+      "Create an elegant real estate website for {name}. Palette: warm stone, charcoal and a brass accent. Headings in Bodoni Moda. Hero naming the area served, with a Book a valuation button and a home photo. Sections: three featured homes marked as examples, neighborhoods, buying and selling services, the agent, and contact. Never invent current listings, prices or sales figures. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "real estate",
       "realtor",
@@ -190,7 +190,7 @@ const STARTERS = [
     headline: "A memorable stay",
     note: "Immersive · rooms & local experiences",
     prompt:
-      "Create an inviting boutique hotel website for {name}. Use coastal blues, warm neutrals, elegant headings and immersive licensed photography or clearly labeled placeholders. Feature an atmospheric hero, room types, amenities, local experiences, location, check-in information and a Check availability CTA. Keep booking and rates as clearly labeled placeholders unless configured. Do not invent guest reviews, awards or availability. Prioritize responsive image layouts and a clear mobile inquiry journey.",
+      "Create an inviting boutique hotel website for {name}. Palette: sand, white and coastal blue. Headings in Cormorant Garamond with one italic accent. Atmospheric hero with a Check availability button and a large photo. Sections: room types with key details, amenities, things to do nearby, location and check-in information, FAQs and contact. Do not invent reviews, awards or rates. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "hotel",
       "hostel",
@@ -209,7 +209,7 @@ const STARTERS = [
     headline: "Celebrate something special",
     note: "Romantic editorial · events & inquiries",
     prompt:
-      "Create a refined events and wedding planning website for {name}. Use muted blush, champagne and deep plum accents, elegant serif headings and editorial photography or licensed placeholders. Include an emotional hero, event services, an inspiration gallery, planning process, about section, FAQs and a clear consultation inquiry. Do not invent past clients or testimonial quotes. Make it effortless for mobile visitors to understand offerings and share event details.",
+      "Create a romantic events and wedding planning website for {name}. Palette: champagne, blush and deep plum. Headings in Cormorant Garamond with one italic accent. Emotional hero with a Plan your event button. Sections: planning services, an inspiration gallery, a four-step planning process, about the planner, FAQs and a consultation band. Do not invent past clients or quotes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["wedding", "event", "party", "celebrat", "planner", "venue", "cater"],
   },
   {
@@ -218,7 +218,7 @@ const STARTERS = [
     headline: "Make learning feel achievable",
     note: "Bright & accessible · programs & enrollment",
     prompt:
-      "Create a welcoming education and tutoring website for {name}. Use cheerful but restrained colors, friendly typography and a clean, accessible layout. Lead with a clear learning proposition and a Request information CTA. Include programs by subject or age, learning approach, educator profiles, enrollment process, FAQs and contact. Use editable placeholders for credentials, pricing and schedules; do not invent student results. Make it easy for families to navigate on mobile and understand next steps.",
+      "Create a welcoming education and tutoring website for {name}. Palette: white, deep blue and a sunny yellow accent. Headings in Plus Jakarta Sans. Hero with a clear learning promise and a Book a free assessment button. Sections: programs by subject or age, the teaching approach, tutors, how enrollment works, FAQs and contact. Do not invent student results. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "tutor",
       "school",
