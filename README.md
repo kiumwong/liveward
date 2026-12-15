@@ -8,16 +8,17 @@ Founder-only static website creation and publishing pilot. The pilot is not read
 
 Production: https://liveward.liveward-studio.workers.dev/ (Studio), [`/ops.html`](https://liveward.liveward-studio.workers.dev/ops.html) (founder dashboard), [`/api/health`](https://liveward.liveward-studio.workers.dev/api/health).
 
-This source version is 0.5.7. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
+This source version is 0.5.8. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
 
 - Describe or import standalone HTML, edit and preview it, and generate or refine it with Workers AI. A failed generation keeps the existing draft.
 - Publishing and unpublishing are temporarily unavailable in the V0.5.2 Studio, including for the founder. The publish server routes and every site already published are unchanged; the new publish flow returns in V0.6 (#78, #59).
 - Website inspiration: a required project summary plus up to three optional public HTTPS inspiration links, analyzed with bounded, read-only fetches and browser-measured layout signals. Oversized inspiration pages yield bounded partial evidence ([oversized-reference](docs/oversized-reference.md)).
 - Photos: swap a curated photo, remove one, or upload your own (with alt text and a rights confirmation). Uploaded photos stay in the browser and are held back from AI refinement, then restored.
+- Generation quality: a structured design brief, 12 embedded OFL heading fonts, exact curated photo slots for cafés and florists, sharper starter prompts, and placeholders instead of invented prices, hours or addresses, with a safety net that replaces invented addresses, postcodes and times in model output ([generation quality](docs/generation-quality.md)). An operator-only benchmark runner with a persistent attempt ledger measures changes ([benchmark runner](docs/benchmark-runner.md)).
 - Models: Gemma 4 26B (configured default), Qwen 2.5 Coder 32B, GLM 4.7 Flash and GPT-OSS 120B ([model catalog](docs/model-catalog.md)).
 - Limits: 25 generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound).
 - Founder operations dashboard with D1-backed product and reference metrics ([V0.4 operations](docs/V0.4-operations.md)).
-- Public Google sign-in and account closure code remain disabled. This code-only candidate does not open public registration, activate account deletion, apply migration 0012, add database bindings or cron triggers, or enable marketing. Controlled founder test mode remains available, subject to post-deployment sign-in and sign-out verification. See [launch preflight](docs/google-auth-launch-preflight.md) for separate activation gates.
+- V0.5.8 targets public Google sign-in, persistent sessions, profile and logout, with manual privacy requests and bot protection. Production activation requires verified configuration, migration, privacy and hosted acceptance evidence; source version alone does not prove availability. Self-service account closure, automated erasure and the separate deletion ledger are deferred to V0.6.0. See [launch preflight](docs/google-auth-launch-preflight.md). Marketing, account saving, public generation and publishing remain out of scope.
 
 V0.6 (customer pilot: guest generation and signup at publish, isolated public hosting, publication core, fallback provider) is **in progress and not released**. See [Roadmap](docs/ROADMAP.md#v06-customer-pilot-in-progress) for the open pull requests.
 
