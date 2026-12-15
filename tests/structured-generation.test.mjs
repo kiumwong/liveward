@@ -234,3 +234,65 @@ test("structured generation applies the Gemma reply contract (LW119 P1-2)", asyn
   assert.equal(r.status, 200);
   assert.ok((await r.json()).revision);
 });
+
+test("section copy gets the invented-fact guard; the user's own facts and CTA targets are kept", async () => {
+  const { scrubRevisionFacts } = await import("../src/section-generation.mjs");
+  const reply = {
+    sections: [
+      {
+        id: "hero",
+        kind: "hero",
+        fields: {
+          title: "Corner Cafe",
+          body: "Fresh coffee & pastries",
+          ctaLabel: "Visit",
+          ctaTarget: "contact",
+        },
+      },
+      { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso" } },
+      {
+        id: "contact",
+        kind: "contact",
+        fields: {
+          title: "Find us",
+          body: "742 Evergreen Terrace, Springfield. Call (555) 010-4477.",
+        },
+      },
+    ],
+  };
+  const messages = sectionMessages("Corner Cafe, a coffee shop. Phone 212-555-0199.");
+  const r = await generateSections(
+    aiReturning(JSON.stringify(reply)),
+    MODELS.qwen,
+    messages,
+    "rev-f",
+  );
+  const contact = r.revision.sections.find((s) => s.id === "contact").fields.body;
+  assert.doesNotMatch(contact, /Evergreen/);
+  assert.doesNotMatch(contact, /010-4477/);
+  assert.match(contact, /add yours/);
+  assert.ok(r.facts && r.facts.addresses + r.facts.contact >= 1);
+  const hero = r.revision.sections.find((s) => s.id === "hero").fields;
+  assert.equal(hero.body, "Fresh coffee & pastries");
+  assert.equal(hero.ctaTarget, "contact");
+  // The user's own number survives.
+  const own = scrubRevisionFacts(
+    {
+      id: "r",
+      sectionContractVersion: 1,
+      sections: [
+        { id: "c", kind: "contact", fields: { title: "Call", body: "Call 212-555-0199" } },
+      ],
+    },
+    "Phone 212-555-0199.",
+  );
+  assert.equal(own.revision.sections[0].fields.body, "Call 212-555-0199");
+  // Clean copy reports nothing.
+  const clean = await generateSections(
+    aiReturning(JSON.stringify(sections)),
+    MODELS.qwen,
+    sectionMessages("Corner Cafe at 1 Main St"),
+    "rev-c",
+  );
+  assert.equal(clean.facts, undefined);
+});
