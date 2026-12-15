@@ -5,6 +5,7 @@ permissions: {}
 jobs:
   usage:
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
     timeout-minutes: 3
     steps:
       - name: Read aggregate usage only
@@ -27,8 +28,12 @@ jobs:
           }"""
           payload = json.dumps({"query": query, "variables": {"account": os.environ["CF_ACCOUNT"], "start": start.isoformat(), "end": now.isoformat()}}).encode()
           req = urllib.request.Request("https://api.cloudflare.com/client/v4/graphql", data=payload, headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
           try:
-              with urllib.request.urlopen(req, timeout=20) as response:
+              opener = urllib.request.build_opener(NoRedirect())
+              with opener.open(req, timeout=20) as response:
                   result = json.load(response)
           except Exception:
               raise SystemExit("Cloudflare analytics request failed; verify read permissions")
@@ -39,11 +44,11 @@ jobs:
               workers, = account["workersInvocationsAdaptive"]
               d1, = account["d1AnalyticsAdaptiveGroups"]
               metrics = [( "Worker requests", workers["sum"]["requests"], 100000), ("D1 rows read", d1["sum"]["rowsRead"], 5000000), ("D1 rows written", d1["sum"]["rowsWritten"], 100000)]
+              if any(type(used) is not int or used < 0 for _, used, _ in metrics):
+                  raise ValueError()
               for label, used, limit in metrics:
-                  if not isinstance(used, int) or used < 0:
-                      raise ValueError()
-                  print(f"{label}: {used} / {limit} (remaining {max(0, limit-used)})")
+                  print(f"{label}: observed {used}; published daily limit {limit}")
           except (KeyError, ValueError, TypeError):
               raise SystemExit("Incomplete analytics; capacity unverified")
-          print("UTC day-to-date sampled analytics only; not an activation approval.")
+          print("UTC day-to-date observations only; lag and sampling may apply. Capacity unverified until reconciled with billable totals and workload reserve.")
           PY
