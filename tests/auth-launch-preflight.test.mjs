@@ -224,3 +224,26 @@ test("sign-in-only requires independent deletion records and a verified restore 
     blockers: ["hosted_restore_evidence", "independent_deletion_record"],
   });
 });
+
+test("V0.5.8 capacity waiver is scoped to sign-in and requires free/no-spend evidence", async () => {
+  const waiver = {
+    freeCapacityVerified: false,
+    capacityMeasurementWaiver: "LW058-AUTH-084-2026-12-15",
+    freePlanConfirmed: true,
+    noAdditionalSpendConfirmed: true,
+  };
+  assert.deepEqual(
+    await inspectAuthLaunch(signInEnv, { ...signInEvidence, ...waiver }, "signin-only"),
+    { ready: true, blockers: [] },
+  );
+  for (const key of ["freePlanConfirmed", "noAdditionalSpendConfirmed", "capacityMeasurementWaiver"]) {
+    const result = await inspectAuthLaunch(
+      signInEnv,
+      { ...signInEvidence, ...waiver, [key]: undefined },
+      "signin-only",
+    );
+    assert.ok(result.blockers.includes("free_capacity_evidence"));
+  }
+  const full = await inspectAuthLaunch(env, { ...evidence, ...waiver });
+  assert.ok(full.blockers.includes("free_capacity_evidence"));
+});
