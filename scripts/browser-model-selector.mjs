@@ -20,6 +20,7 @@ for (const name of [
   "starter-previews.js",
   "feature-labels.js",
   "curated-photos.js",
+  "curated-detection.js",
   "photo-swap.js",
   "curated-photos-data.js",
   "content-csp.js",

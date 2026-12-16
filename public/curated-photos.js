@@ -31,25 +31,39 @@
 //   closed on document_limit if it ever were not).
 import { CURATED_PHOTO_DATA } from "./curated-photos-data.js";
 
-// Mirrors MAX_HTML in src/worker.mjs and the 160000 limit in
-// src/generation.mjs. The preflight is computed against this cap.
-export const MAX_DOCUMENT_CHARS = 160000;
-// Kept free after the preflight, for the data-URI prefixes and any
-// rounding in the footer. The preflight itself is exact; this is defense.
-export const CURATED_SAFETY_CHARS = 1000;
-export const DATA_URI_PREFIX = "data:image/webp;base64,";
-export const CREDITS_ATTRIBUTE = "data-liveward-credits";
+import {
+  CREDITS_ATTRIBUTE,
+  CURATED_SAFETY_CHARS,
+  CURATED_SLOT_ORDER,
+  CURATED_SUBJECT_PHRASES,
+  DATA_URI_PREFIX,
+  MAX_DOCUMENT_CHARS,
+  attrValue,
+  curatedAltMatches,
+  curatedSubjectMatches,
+  detectCuratedIndustry,
+  holdLocalImages,
+  illustrativeStockAlt,
+  localImagePlaceholder,
+  restoreLocalImages,
+  stripAttributes,
+} from "./curated-detection.js";
 
-// Slots per industry, in fill priority order (hero first).
-export const CURATED_SLOT_ORDER = {
-  "dessert-cafe": ["hero", "product-1", "product-2", "product-3"],
-  florist: ["hero", "product-1", "product-2"],
-};
-
-const INDUSTRY_KEYWORDS = {
-  "dessert-cafe":
-    /dessert|patisserie|pastry|cake|cupcake|macaron|donut|chocolate|sakura|bakery|caf\u00e9|cafe|coffee|cookie|baked/i,
-  florist: /flower|florist|bouquet|floral/i,
+// Re-exported for existing callers; definitions live in
+// ./curated-detection.js (#165 detection split, no behavior change).
+export {
+  CREDITS_ATTRIBUTE,
+  CURATED_SAFETY_CHARS,
+  CURATED_SLOT_ORDER,
+  CURATED_SUBJECT_PHRASES,
+  DATA_URI_PREFIX,
+  MAX_DOCUMENT_CHARS,
+  curatedSubjectMatches,
+  detectCuratedIndustry,
+  holdLocalImages,
+  illustrativeStockAlt,
+  localImagePlaceholder,
+  restoreLocalImages,
 };
 
 function isBase64(value) {
@@ -147,151 +161,6 @@ export function curatedAsset(industry, slot) {
 // and croissants" is the same claim as "croissants and coffee"); what
 // matters is that EVERY content word is asset-grounded — a phrase
 // containing any word outside the allowlist is a specific-unknown claim
-// and does not match. A slot with no declared subject (both fields
-// empty) makes no specific claim and matches generically; the resolver
-// then uses an explicit illustrative-stock alt with the asset's own
-// title, and the visible footer discloses every curated photo as
-// illustrative stock, never the business's actual product/premises.
-export const CURATED_SUBJECT_PHRASES = {
-  "dessert-cafe.hero": [
-    "coffee croissant",
-    "coffee counter croissant wooden",
-    "coffee",
-    "croissant",
-  ],
-  "dessert-cafe.product-1": ["cookie", "cookie homemade"],
-  "dessert-cafe.product-2": ["cake", "cake chocolate"],
-  "dessert-cafe.product-3": ["cupcake", "cupcake strawberry"],
-  "florist.hero": [
-    "flower shop",
-    "flower shop storefront",
-    "flower shop vespa",
-    "exterior flower shop",
-    "florist",
-    "flower",
-    "shop",
-    "vespa",
-  ],
-  "florist.product-1": [
-    "exterior flower shop",
-    "exterior shop",
-    "shop storefront",
-    "flower shop",
-    "shop",
-    "storefront",
-  ],
-  "florist.product-2": [
-    "bouquet",
-    "bouquet flower",
-    "bouquet pink",
-    "bouquet flower pink",
-    "flower",
-  ],
-};
-
-// Singularize one word for subject matching: strip a trailing "s" so
-// "cookies" matches keyword "cookie" and "croissants" matches
-// "croissant". Only strips when the word stays a word afterwards; this
-// is a heuristic, not stemming.
-function singularize(word) {
-  return word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
-}
-
-// Generic connector words dropped before phrase matching. Articles,
-// prepositions and conjunctions carry no product claim; every other word
-// (flavors, colors, materials, scene nouns) is content and must be
-// asset-grounded.
-const SUBJECT_CONNECTORS = new Set([
-  "a",
-  "an",
-  "the",
-  "and",
-  "or",
-  "on",
-  "in",
-  "at",
-  "of",
-  "with",
-  "for",
-  "to",
-  "from",
-  "by",
-]);
-
-// Canonical phrase key for one declared-subject field (data-subject or
-// alt, checked independently). Returns "" when the field makes no claim
-// (empty or whitespace-only); null when the field makes a claim that
-// cannot be parsed — non-empty raw text that tokenizes to no Latin
-// words (e.g. a non-Latin label), or a mixed-script claim whose Latin
-// fragment would otherwise match on its own ("抹茶 cake" must not pass
-// as "cake": the non-Latin words are part of the claim and are not
-// asset-grounded). Either is a specific-unknown claim, not a pass.
-// Otherwise the sorted content words joined with spaces. Non-ASCII
-// punctuation and spacing are ignored like ASCII punctuation; any other
-// non-ASCII character (letters, marks, numbers, symbols/emoji) makes
-// the claim unparseable rather than silently dropping part of it.
-function subjectPhraseKey(text) {
-  if (typeof text !== "string") return "";
-  if (!text.trim()) return "";
-  if (/[^\p{ASCII}\p{P}\p{Z}]/u.test(text)) return null;
-  const words = text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/i)
-    .filter(Boolean)
-    .map(singularize)
-    .filter((w) => !SUBJECT_CONNECTORS.has(w));
-  if (!words.length) return null;
-  return [...words].sort().join(" ");
-}
-
-// Does one declared-subject field describe the photo this asset holds?
-// True when the field makes no claim (empty), or when its normalized
-// phrase is exactly one of the asset's allowlisted phrases. False when
-// the field names a specific product the photo does not show, when it
-// contradicts the asset (a flavor or product word outside the
-// allowlist), or when it cannot be parsed (non-Latin, mixed-script or
-// empty tokenization): that is a subject mismatch, and the slot must be
-// omitted, never filled with the wrong photo under a false label.
-// The caller checks data-subject and alt INDEPENDENTLY — a field that
-// fails on its own fails the slot, even if the other field would match
-// (a subject naming one product with an alt naming another is a
-// contradiction, not a match).
-export function curatedSubjectMatches(fieldText, asset) {
-  const phrases = CURATED_SUBJECT_PHRASES[asset.id] ?? [];
-  const key = subjectPhraseKey(fieldText);
-  if (key === "") return true;
-  if (key === null) return false;
-  return phrases.includes(key);
-}
-
-// The exact machine-generated alt for a generic match. It is a disclosure,
-// not a product claim, so the resolver recognizes this canonical value only
-// when it is tied to the same asset. That keeps a generic photo alive across
-// the refine strip/re-resolve roundtrip without letting the generated
-// prefix/title pass the subject phrase matcher for any other asset. Any
-// genuinely changed alt is not canonical and is validated independently
-// against the allowlisted phrases below.
-export function illustrativeStockAlt(asset) {
-  return `Illustrative stock photo: ${asset.title}`;
-}
-
-function curatedAltMatches(fieldText, asset) {
-  const canonical = illustrativeStockAlt(asset);
-  return (
-    fieldText === canonical ||
-    fieldText === escapeHtml(canonical) ||
-    curatedSubjectMatches(fieldText, asset)
-  );
-}
-
-export function detectCuratedIndustry(text) {
-  if (typeof text !== "string" || !text) return null;
-  for (const [industry, pattern] of Object.entries(INDUSTRY_KEYWORDS)) {
-    if (pattern.test(text)) return industry;
-  }
-  return null;
-}
-
 function escapeHtml(value) {
   return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -380,32 +249,6 @@ export function planCuratedEmbeds(candidates, budgetChars) {
   return best.plan ?? new Map(candidates.map((c) => [c.key, null]));
 }
 
-const attrValue = (tag, name) => {
-  const match = tag.match(
-    new RegExp("\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"),
-  );
-  return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
-};
-
-// Remove the named attributes (with any leading whitespace) from an img
-// tag. The resolver uses this so a model-emitted src/width/height/srcset
-// never survives next to the curated values: in HTML the FIRST occurrence
-// of a duplicated attribute wins, so a leftover src="https://..." would
-// beat the appended data URI and the slot would show an external image
-// (or the illustration fallback) despite the report saying the photo was
-// used. The refine strip uses the same helper for src/width/height.
-function stripAttributes(tag, names) {
-  let out = tag;
-  for (const name of names) {
-    out = out.replace(
-      new RegExp("\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
-      "",
-    );
-  }
-  return out;
-}
-
-// Set the alt attribute on an img tag, replacing an existing alt or
 // inserting one before the closing bracket. Used only for generic
 // matches (no declared subject), where the asset's own title is the
 // truthful alt.
@@ -747,43 +590,4 @@ export function stripCuratedPhotos(input) {
     return stripAttributes(tag, ["src", "width", "height"]);
   });
   return { html, stripped };
-}
-
-// Personal and embedded images never leave the browser during a whole-site
-// refinement (LW121 ChatGPT). Before the draft is sent, every <img> whose
-// src is a data: URI (an uploaded photo, inserted image or artwork) gets a
-// tiny numbered placeholder instead; the returned candidate has them put
-// back locally. The placeholder is itself a valid embedded SVG, so the
-// Worker's repair keeps it, and if a model ever drops or garbles one the
-// worst case is a blank image, never a leaked or wrong photo.
-export const localImagePlaceholder = (n) =>
-  "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20id%3D%22liveward-local-" +
-  n +
-  "%22%2F%3E";
-
-export function holdLocalImages(input) {
-  const held = [];
-  if (typeof input !== "string" || !input) return { html: input, held };
-  const html = input.replace(/<img\b[^>]*>/gi, (tag) => {
-    const src = attrValue(tag, "src");
-    if (!/^\s*data:/i.test(src)) return tag;
-    held.push(src);
-    const bare = stripAttributes(tag, ["src"]);
-    const end = bare.endsWith("/>") ? bare.length - 2 : bare.length - 1;
-    return (
-      bare.slice(0, end).trimEnd() +
-      ` src="${localImagePlaceholder(held.length)}"` +
-      bare.slice(end)
-    );
-  });
-  return { html, held };
-}
-
-export function restoreLocalImages(input, held) {
-  if (typeof input !== "string" || !held?.length) return input;
-  let html = input;
-  // Highest number first, so placeholder 1 never matches inside 10.
-  for (let n = held.length; n >= 1; n--)
-    html = html.split(localImagePlaceholder(n)).join(held[n - 1]);
-  return html;
 }
