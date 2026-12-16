@@ -6,6 +6,9 @@ import {
 } from "../public/curated-detection.js";
 import { fontMenuText, injectFonts } from "./fonts/inject.mjs";
 import { scrubInventedFacts, userSourceText } from "./facts.mjs";
+import { resolveCuratedPhotosAsync } from "./curated-preresolve.mjs";
+import { adaptPixabayCatalog } from "./pixabay-catalog-adapter.mjs";
+import { PIXABAY_PHOTO_CATALOG } from "../public/pixabay-photos.js";
 // Central model registry (issue #33). Every entry is verified against the
 // live Workers AI account catalog and the published pricing page — see
 // docs/model-catalog.md for the per-model evidence and exclusions.
@@ -267,7 +270,13 @@ export function extractDocument(raw) {
     );
   return html;
 }
-export async function generateText(provider, model, messages, onOutput = () => {}) {
+export async function generateText(
+  provider,
+  model,
+  messages,
+  onOutput = () => {},
+  photoOptions = null,
+) {
   const start = Date.now();
   let result;
   try {
@@ -319,7 +328,20 @@ export async function generateText(provider, model, messages, onOutput = () => {
     // truncation error look like it happened during validation (the
     // founder's 2026-12-05 log showed exactly that).
     onOutput();
-    const repaired = repairDocument(extractDocument(raw));
+    const extracted = extractDocument(raw);
+    // Slice-2 (#165): only when the caller supplies an ASSETS handle
+    // (flag-gated in the Worker) do curated slots pre-resolve through
+    // static photo files; absent/malformed options keep today's sync
+    // bundled-catalog path byte-for-byte, with zero fetches.
+    const curated =
+      photoOptions && photoOptions.assets && typeof photoOptions.assets.fetch === "function"
+        ? await resolveCuratedPhotosAsync(extracted, {
+            catalog: adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets,
+            assets: photoOptions.assets,
+            baseUrl: photoOptions.baseUrl,
+          })
+        : null;
+    const repaired = repairDocument(extracted, curated);
     // Replace addresses, postcodes and times the user never gave, and a
     // stale copyright year (src/facts.mjs). Model output only.
     const facts = scrubInventedFacts(repaired.html, userSourceText(messages));

@@ -185,8 +185,12 @@ async function generateWithFallback(
     const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
       holdProvider(env.DB, provider),
     );
-    const result = await generateText(runner, model, messages, () =>
-      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    const result = await generateText(
+      runner,
+      model,
+      messages,
+      () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+      assetsPhotosOptions(env, null),
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -226,6 +230,15 @@ async function generateWithFallback(
 // Matches /photos and anything under it, also when percent-encoded, with
 // repeated leading slashes or in another case, so no spelling of the path
 // reaches the static assets.
+// Slice-2 (#165) ASSETS photo switch: default off. Only the exact
+// string "true" enables Worker pre-resolution through env.ASSETS;
+// absent any other value, generation and publish keep today's
+// bundled-catalog behavior and no photo file is ever fetched. The
+// /photos guard below is unchanged either way.
+const assetsPhotosOptions = (env, url) =>
+  env.ASSETS_PHOTOS_ENABLED === "true" && env.ASSETS
+    ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
+    : null;
 export function isStockPhotoPath(pathname) {
   let decoded = pathname;
   try {
@@ -450,8 +463,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       });
       try {
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(env.AI, model, messages, () =>
-          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+        const result = await generateText(
+          env.AI,
+          model,
+          messages,
+          () =>
+            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+          assetsPhotosOptions(env, url),
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -493,7 +511,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("validate", "Checking the website document before publishing.");
       if (!validHtml(body.html))
         return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
-      const repaired = repairDocument(body.html);
+      const repaired = repairDocument(body.html, assetsPhotosOptions(env, url) ? "preserve" : null);
       if (!validHtml(repaired.html) || repaired.report.unsupported)
         return json(
           {
