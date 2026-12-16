@@ -11,7 +11,7 @@ import {
   evidenceContext,
   ReferenceError,
 } from "./references.mjs";
-import { repairDocument } from "../public/design.js";
+import { repairDocument, stripInjectedFonts } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -29,6 +29,13 @@ import {
   claimDispatch,
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
+import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
+import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
+import { createGoogleCallback } from "./auth/google-callback.mjs";
+import { createGoogleIntent } from "./auth/google-identity.mjs";
+import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
+import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
+import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -216,12 +223,24 @@ async function generateWithFallback(
     );
   }
 }
+// Matches /photos and anything under it, also when percent-encoded, with
+// repeated leading slashes or in another case, so no spelling of the path
+// reaches the static assets.
+export function isStockPhotoPath(pathname) {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed encoding: check the raw path.
+  }
+  return /^\/+photos(?:[/\\]|$)/i.test(decoded);
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.1",
+      version: "0.5.8",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
@@ -244,14 +263,27 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         },
       });
     }
+    // Licensed stock photo files (#165) are read only through env.ASSETS and
+    // embedded inline with credits; they are never served as standalone
+    // public files (Pixabay Content License bars standalone redistribution).
+    if (isStockPhotoPath(url.pathname))
+      return new Response("Not found", { status: 404, headers: base });
     if (!url.pathname.startsWith("/api/")) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(base)) headers.set(key, value);
+      const publicSignIn =
+        // Workers static assets serve /sign-in.html at /sign-in after a redirect.
+        (url.pathname === "/sign-in.html" || url.pathname === "/sign-in") &&
+        env.GOOGLE_AUTH_MODE === "public" &&
+        env.PUBLIC_GOOGLE_AUTH_ENABLED === "true";
       headers.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        publicSignIn
+          ? "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about: https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+          : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       );
+      if (publicSignIn) headers.set("Cross-Origin-Opener-Policy", "same-origin");
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -345,6 +377,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return body.model === undefined || body.model === "auto"
           ? json({ error: "Configured default unavailable" }, 503)
           : json({ error: "Unsupported model" }, 400);
+      // Embedded heading fonts are re-injected after generation; never send them to the model.
+      if (typeof body.html === "string") body.html = stripInjectedFonts(body.html);
       if (body.html && body.html.length > 48000)
         return json(
           {
@@ -575,8 +609,27 @@ function streamOperation(req, env) {
   });
 }
 export default {
+  async scheduled(event, env) {
+    if (Object.values(closureSchedules).includes(event?.cron)) {
+      const result = await dispatchClosureSchedule(event, env);
+      if (result.status === "disabled" || result.status === "completed") return;
+      throw Error("Account lifecycle maintenance: " + result.status);
+    }
+    if (event?.cron !== "17 * * * *") throw Error("Unknown maintenance schedule");
+    const result = await runPublicAuthCleanup(env);
+    if (result === "disabled" || result === "completed") return;
+    throw Error("Public authentication cleanup: " + result);
+  },
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
+      return createAuthDispatcher(env, {
+        createGoogleRuntime,
+        createGoogleCallback,
+        createGoogleIntent,
+        digestToken,
+        issueSession,
+      })(req);
     if (
       req.method === "POST" &&
       ["/api/generate", "/api/publish"].includes(path) &&
