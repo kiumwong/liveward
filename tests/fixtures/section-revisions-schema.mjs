@@ -12,7 +12,7 @@ export const sectionRevisionSchema = [
     owner TEXT NOT NULL REFERENCES auth_accounts(id),
     parent_id TEXT,
     content_hash TEXT NOT NULL CHECK(length(content_hash)=64),
-    content TEXT NOT NULL CHECK(length(CAST(content AS BLOB)) BETWEEN 2 AND 65536),
+    content TEXT NOT NULL CHECK(length(CAST(content AS BLOB)) BETWEEN 2 AND 960128),
     created_at INTEGER NOT NULL
   ) STRICT`,
   `CREATE INDEX workspace_revisions_project ON workspace_revisions(project_id, created_at)`,
