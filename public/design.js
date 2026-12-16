@@ -175,13 +175,42 @@ export function repairSummary(r) {
     (missing ? " Photos not included: " + missing + "." : "")
   );
 }
+// The Studio preview is a sandboxed srcdoc frame, whose links resolve against
+// the Studio's own address. Clicking any link, even an in-page #section link,
+// would navigate the frame to the Studio URL, which refuses framing, and leave
+// an error page. Preview-only rewrite (the saved HTML is unchanged): #section
+// links point at about:srcdoc#section with any target removed, so they scroll
+// in place. In the Studio, repairDocument has already turned other links into
+// "#"; as a fallback, any other link gets target="_blank", which the sandbox
+// (no allow-popups) blocks, so the click does nothing.
+const ANCHOR_TAG = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+const ATTRIBUTE = /([^\s=>"'/]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>"']+))?/g;
+function unquote(value) {
+  return value && /^["']/.test(value) ? value.slice(1, -1) : (value ?? "");
+}
+export function previewLinks(html) {
+  return html.replace(ANCHOR_TAG, (tag, body) => {
+    const attrs = [...body.matchAll(ATTRIBUTE)].map((m) => ({
+      name: m[1].toLowerCase(),
+      text: m[0],
+      value: unquote(m[2]).trim(),
+    }));
+    const href = attrs.find((a) => a.name === "href");
+    if (!href) return tag;
+    const kept = attrs.filter((a) => a.name !== "target");
+    if (href.value.startsWith("#"))
+      href.text = 'href="about:srcdoc' + href.value.replace(/"/g, "&quot;") + '"';
+    else kept.push({ text: 'target="_blank"' });
+    return "<a " + kept.map((a) => a.text).join(" ") + ">";
+  });
+}
 export function previewDocument(html) {
   const meta = '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_CSP + '">';
   // Preserve doctype; policy precedes all untrusted content, including malformed head.
   const root = /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i;
   const match = html.match(root);
   if (!match) return "<!doctype html><html><head>" + meta + "</head><body></body></html>";
-  const rest = html.slice(match[0].length);
+  const rest = previewLinks(html.slice(match[0].length));
   const head = rest.match(/^\s*<head(?:\s[^>]*)?>/i);
   return (
     "<!doctype html><html>" +
