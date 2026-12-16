@@ -23,11 +23,29 @@ const revision = () => ({
   ],
 });
 const ON = { SECTION_GENERATION: "on", SECTION_REFINE: "on" };
+// Reservation calls are counted in `calls`; action claims (single-use
+// "!section-action:<id>" rows) in `claims`.
 function quotaDb(count = 1) {
   const calls = [];
+  const claims = [];
+  const used = new Set();
   return {
     calls,
+    claims,
     prepare(sql) {
+      if (sql.includes("DO NOTHING RETURNING count"))
+        return {
+          bind(key) {
+            claims.push(key);
+            return {
+              all: async () => {
+                const fresh = !used.has(key);
+                used.add(key);
+                return { success: true, results: fresh ? [{ count: 1 }] : [] };
+              },
+            };
+          },
+        };
       calls.push(sql);
       return {
         bind(day, key, neurons) {
@@ -69,6 +87,7 @@ const body = (extra = {}) => ({
   revision: revision(),
   sectionId: "menu",
   instruction: "Make it warmer",
+  actionId: crypto.randomUUID(),
   ...extra,
 });
 
@@ -125,6 +144,38 @@ test("request validation", () => {
   assert.equal(validRefineRequest(body({ sectionId: "nope" })), false);
   assert.equal(validRefineRequest(body({ revision: { id: "rev-1" } })), false);
   assert.equal(validRefineRequest(null), false);
+  assert.equal(validRefineRequest(body({ actionId: undefined })), false, "action id required");
+  assert.equal(validRefineRequest(body({ actionId: "not-a-uuid" })), false);
+});
+
+test("one user action is charged and dispatched at most once (Dot, #69)", async () => {
+  const seen = [];
+  const DB = quotaDb(3);
+  const same = body();
+  const first = await refine(same, { AI: ai('{"title":"Our warm menu"}', seen), DB, ...ON });
+  assert.equal(first.status, 200);
+  const again = await refine(same, { AI: ai('{"title":"Our warm menu"}', seen), DB, ...ON });
+  assert.equal(again.status, 409);
+  assert.equal((await again.json()).code, "duplicate_action");
+  assert.equal(seen.length, 1, "no second inference");
+  assert.equal(DB.calls.length, 1, "no second reservation");
+  assert.deepEqual(DB.claims, [
+    "!section-action:" + same.actionId,
+    "!section-action:" + same.actionId,
+  ]);
+  // A new click (new id) is a new action.
+  const next = await refine(body(), { AI: ai('{"title":"Warmer still"}', seen), DB, ...ON });
+  assert.equal(next.status, 200);
+  assert.equal(seen.length, 2);
+  // An unreadable ledger fails closed: no reservation, no inference.
+  const broken = {
+    calls: [],
+    prepare: () => ({ bind: () => ({ all: async () => ({ success: false }) }) }),
+  };
+  const closed = await refine(body(), { AI: ai("{}", seen), DB: broken, ...ON });
+  assert.equal(closed.status, 503);
+  assert.equal((await closed.json()).code, "action_unavailable");
+  assert.equal(seen.length, 2);
 });
 
 test("off by default: 404 and no inference or quota", async () => {

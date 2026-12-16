@@ -2899,6 +2899,8 @@ async function refineSection() {
   sectionStatus("Rewriting this section with AI…");
   try {
     const data = await api("sections/refine", {
+      // One fresh id per click: the server charges an id at most once.
+      actionId: crypto.randomUUID(),
       revision: sectionDraft.revision,
       sectionId: selectedSection,
       instruction,
