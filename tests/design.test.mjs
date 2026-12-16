@@ -57,4 +57,13 @@ test("preview keeps link clicks inside the sandboxed frame", async () => {
   assert.match(x, /<abbr href="#no">/);
   assert.equal(previewLinks('<a href="#a&quot;b">'), '<a href="about:srcdoc#a&quot;b">');
   assert.equal(previewLinks('<a title="x>y" href="#s">'), '<a title="x>y" href="about:srcdoc#s">');
+  // Fragment links lose any target, including named ones, so they scroll in place.
+  assert.equal(previewLinks('<a href="#about" target="_blank">'), '<a href="about:srcdoc#about">');
+  assert.equal(previewLinks("<A HREF='#a' TARGET=main>"), '<a href="about:srcdoc#a">');
+  // Attribute-like text inside other values is not mistaken for href/target.
+  assert.equal(
+    previewLinks('<a title=" href=#x target=_top" href="page.html">'),
+    '<a title=" href=#x target=_top" href="page.html" target="_blank">',
+  );
+  assert.equal(previewLinks('<a title="href=#x">'), '<a title="href=#x">');
 });
