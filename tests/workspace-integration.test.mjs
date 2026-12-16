@@ -617,12 +617,14 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   const docBase = (await fresh.reopen(projectId)).project;
   drop = true;
   assert.equal(
-    (await fresh.save({
-      projectId,
-      baseRevisionId: docBase.revisionId,
-      draftVersion: docBase.draftVersion,
-      html: "<html><body>Pending document</body></html>",
-    })).status,
+    (
+      await fresh.save({
+        projectId,
+        baseRevisionId: docBase.revisionId,
+        draftVersion: docBase.draftVersion,
+        html: "<html><body>Pending document</body></html>",
+      })
+    ).status,
     "outcome_unconfirmed",
   );
   const docHead = (await fresh.reopen(projectId)).project;
@@ -646,12 +648,14 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   assert.equal((await fresh.reopen(projectId)).status, "unsupported_revision");
   const before = calls.length;
   assert.equal(
-    (await fresh.save({
-      projectId,
-      baseRevisionId: structured.revisionId,
-      draftVersion: structured.draftVersion,
-      html: latestHtml,
-    })).status,
+    (
+      await fresh.save({
+        projectId,
+        baseRevisionId: structured.revisionId,
+        draftVersion: structured.draftVersion,
+        html: latestHtml,
+      })
+    ).status,
     "unsupported_revision",
   );
   assert.ok(calls.slice(before).every(([, method]) => method === "GET"));
