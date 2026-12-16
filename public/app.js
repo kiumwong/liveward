@@ -600,7 +600,7 @@ function render(report = null) {
               "."
             : "")
         : "";
-    $("preview").srcdoc = previewDocument(repaired.html);
+    setPreview(previewDocument(repaired.html));
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
@@ -1029,6 +1029,26 @@ function updateFlow() {
   $("flowCustomize").classList.toggle("current", currentStage === "editor");
   $("flowReview").classList.toggle("current", currentStage === "review");
 }
+// Chrome can run the sandboxed srcdoc preview in its own process. A frame
+// that loads while the preview is hidden (editor stage or code tab not
+// shown) may then never paint once revealed, leaving a blank preview even
+// though the page is fine. Track that case and, when the preview becomes
+// visible, swap in a fresh frame with the same document.
+let previewLoadedHidden = false;
+const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
+function setPreview(doc) {
+  const frame = $("preview");
+  frame.srcdoc = doc;
+  previewLoadedHidden = !shown(frame);
+}
+function revealPreview() {
+  const frame = $("preview");
+  if (!previewLoadedHidden || !shown(frame) || typeof frame.replaceWith !== "function") return;
+  previewLoadedHidden = false;
+  const fresh = frame.cloneNode(false);
+  fresh.srcdoc = frame.srcdoc;
+  frame.replaceWith(fresh);
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
@@ -1040,6 +1060,7 @@ function showStage(name) {
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
   updateFlow();
+  revealPreview();
 }
 // --- Gallery ---------------------------------------------------------------
 function renderGallery() {
@@ -2148,6 +2169,7 @@ function tab(code) {
   $("preview").hidden = code;
   $("showCode").setAttribute("aria-pressed", String(code));
   $("showPreview").setAttribute("aria-pressed", String(!code));
+  revealPreview();
 }
 function mobile(on) {
   $("preview").classList.toggle("mobile", on);
