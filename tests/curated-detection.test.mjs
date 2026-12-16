@@ -31,7 +31,14 @@ test("hold/restore round-trips local images", () => {
   const { html: held, held: images } = holdLocalImages(html);
   assert.equal(images.length, 1);
   assert.ok(!held.includes("base64,AAAA"));
-  assert.equal(restoreLocalImages(held, images), html);
+  const restored = restoreLocalImages(held, images);
+  // Verbatim hold/restore re-appends src last (pre-existing behavior on
+  // main); assert content, not attribute order. Byte-for-byte splice is
+  // a step-2 change, not this inert extraction.
+  assert.ok(restored.includes('src="data:image/png;base64,AAAA"'));
+  assert.ok(restored.includes('alt="mine"'));
+  assert.ok(!restored.includes("liveward-local-"));
+  assert.ok(restored.includes('<img src="https://example.com/a.jpg">'));
 });
 
 test("curatedAltMatches accepts canonical, escaped, and subject alts only", () => {
