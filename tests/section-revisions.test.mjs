@@ -424,3 +424,132 @@ test("history is bounded per project", async (t) => {
     { status: "capacity" },
   );
 });
+
+
+test("document budgets are atomic across projects and accounts and preserve replay", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const workspace = createD1WorkspaceStore(db);
+  const makeProject = async (c) => {
+    const result = await workspace.create({
+      ...ctx(c),
+      operationId: uid(),
+      title: "Other site",
+      brief: "x",
+    });
+    assert.equal(result.status, "ok");
+    return result.project.id;
+  };
+  const otherProject = await makeProject("a");
+  const otherOwner = await makeProject("b");
+  const document = { documentContractVersion: 1, html: "<html><body>界🍵</body></html>" };
+  const bytes = new TextEncoder().encode(JSON.stringify(document)).byteLength;
+  const input = (c, id, base = null, version = 0) => ({
+    ...ctx(c),
+    projectId: id,
+    operationId: uid(),
+    baseRevisionId: base,
+    draftVersion: version,
+    revision: { id: "draft", ...document },
+  });
+  const limits = {
+    projectBytes: bytes * 2,
+    accountBytes: bytes * 2,
+    databaseBytes: bytes * 2,
+    documentsPerProject: 2,
+  };
+  const store = createRevisionStore(db, { limits });
+  const first = input("a", projectId);
+  const receipt = await store.apply(first);
+  assert.equal(receipt.status, "ok");
+  const second = input("a", otherProject);
+  const third = input("b", otherOwner);
+  const competing = await Promise.all([
+    createRevisionStore(db, { limits }).apply(second),
+    createRevisionStore(db, { limits }).apply(third),
+  ]);
+  assert.deepEqual(competing.map((x) => x.status).sort(), ["capacity", "ok"]);
+  assert.deepEqual(await store.apply(first), receipt);
+  const global = await db
+    .prepare("SELECT content_bytes,documents FROM workspace_revision_usage WHERE scope='database'")
+    .first();
+  assert.equal(global.content_bytes, bytes * 2);
+  assert.equal(global.documents, 2);
+  assert.deepEqual(
+    await store.apply(input("a", projectId, receipt.revisionId, receipt.draftVersion)),
+    { status: "capacity" },
+  );
+  const current = await store.current({ ...ctx("a"), projectId });
+  assert.equal(current.revisionId, receipt.revisionId);
+  assert.equal(current.revision.html, document.html);
+
+  // A failed transaction cannot release counters or delete the current draft.
+  await assert.rejects(
+    db.batch([
+      db.prepare("DELETE FROM workspace_projects WHERE id=?").bind(projectId),
+      db.prepare("INSERT INTO workspace_revision_usage VALUES ('bad','bad',-1,0)"),
+    ]),
+  );
+  assert.equal((await store.current({ ...ctx("a"), projectId })).revisionId, receipt.revisionId);
+  assert.deepEqual(
+    await db
+      .prepare("SELECT content_bytes,documents FROM workspace_revision_usage WHERE scope='database'")
+      .first(),
+    global,
+  );
+
+  // Committed owner-scoped project deletion releases logical usage, not
+  // necessarily physical D1 pages. The winning other project is unchanged.
+  await db.prepare("DELETE FROM workspace_projects WHERE id=?").bind(projectId).run();
+  const after = await db
+    .prepare("SELECT content_bytes,documents FROM workspace_revision_usage WHERE scope='database'")
+    .first();
+  assert.equal(after.content_bytes, bytes);
+  assert.equal(after.documents, 1);
+  const missing = await db
+    .prepare("SELECT scope_id FROM workspace_revision_usage WHERE scope='project' AND scope_id=?")
+    .bind(projectId)
+    .first();
+  assert.equal(missing, null);
+  const winner = competing[0].status === "ok" ? second : third;
+  assert.equal((await store.current(winner)).revision.html, document.html);
+});
+
+test("project bytes, account bytes and full-document count independently deny new revisions", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const document = { documentContractVersion: 1, html: "<html><body>one</body></html>" };
+  const bytes = new TextEncoder().encode(JSON.stringify(document)).byteLength;
+  const first = {
+    ...ctx("a"),
+    projectId,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: { id: "draft", ...document },
+  };
+  const generous = {
+    projectBytes: bytes * 10,
+    accountBytes: bytes * 10,
+    databaseBytes: bytes * 10,
+    documentsPerProject: 8,
+  };
+  const receipt = await createRevisionStore(db, { limits: generous }).apply(first);
+  assert.equal(receipt.status, "ok");
+  for (const limits of [
+    { ...generous, projectBytes: bytes },
+    { ...generous, accountBytes: bytes },
+    { ...generous, documentsPerProject: 1 },
+  ]) {
+    const store = createRevisionStore(db, { limits });
+    assert.deepEqual(
+      await store.apply({
+        ...first,
+        operationId: uid(),
+        baseRevisionId: receipt.revisionId,
+        draftVersion: 1,
+      }),
+      { status: "capacity" },
+    );
+    assert.deepEqual(await store.apply(first), receipt);
+  }
+  assert.equal((await createRevisionStore(db).current(first)).revisionId, receipt.revisionId);
+});
