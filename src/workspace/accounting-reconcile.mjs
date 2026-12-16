@@ -32,7 +32,6 @@ export async function checkWorkspaceAccounting(db, { mode } = {}) {
   }
 }
 
-
 // Balanced counters alone do not establish that restored pointers and
 // receipts still identify the correct owner's immutable revision.
 const POINTERS = `WITH latest AS (
