@@ -653,6 +653,12 @@ let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
 // Photo changes edit the committed draft, so they get a revision and the
 // Studio's own undo history; uncommitted HTML edits must be settled first.
 function photoEditBlocked() {
+  // An open section edit with unsaved changes would be discarded by a photo
+  // change (the draft changes outside the editor), so it is settled first.
+  if (hasUnsavedSectionEdits()) {
+    status("Apply or cancel your section edit before changing photos.");
+    return true;
+  }
   if (pendingCode === null && !candidate) return false;
   status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
   return true;
@@ -2306,7 +2312,7 @@ function newProject() {
   // The current project — including any pending brief, refinement, candidate
   // or uncommitted code — is saved first, so nothing is lost.
   saveCurrentProject();
-  resetWorkspace();
+  resetWorkspace("new");
   status("Started a new website. Your previous project is kept in this session's list.");
 }
 function renderProjects() {
@@ -2684,8 +2690,8 @@ function hasUnsavedSectionEdits() {
 }
 // Closes the editor. `why` says what happened: "elsewhere" (the draft was
 // changed outside the editor: always said), "replaced" (a new generation)
-// "switched" (project switch or new workspace) or "deleted" (the open
-// project was deleted), which are said only
+// "switched" (project switch), "new" (a new website was started) or
+// "deleted" (the open project was deleted), which are said only
 // when unsaved section edits are lost. The notice is shown now and also
 // appended to the next status written (see status()).
 function closeSectionEditor(why) {
@@ -2711,7 +2717,9 @@ function closeSectionEditor(why) {
         ? "Your unsaved section edits were discarded by the new generation."
         : why === "deleted"
           ? "Section editing ended because the project was deleted, and your unsaved section edits were discarded."
-          : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
+          : why === "new"
+            ? "Section editing ended when you started a new website, and your unsaved section edits were discarded."
+            : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
   if (!notice) return;
   sectionNotice = notice;
   sectionNoticeAt = Date.now();
