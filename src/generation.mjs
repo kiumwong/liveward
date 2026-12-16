@@ -3,7 +3,7 @@ import {
   CURATED_SLOT_ORDER,
   CURATED_SUBJECT_PHRASES,
   detectCuratedIndustry,
-} from "../public/curated-photos.js";
+} from "../public/curated-detection.js";
 import { fontMenuText, injectFonts } from "./fonts/inject.mjs";
 import { scrubInventedFacts, userSourceText } from "./facts.mjs";
 // Central model registry (issue #33). Every entry is verified against the
