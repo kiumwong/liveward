@@ -35,8 +35,7 @@ function fixture() {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
     },
-    createImageBitmap: (file) =>
-      new Promise((resolve) => decodes.set(file.marker, resolve)),
+    createImageBitmap: (file) => new Promise((resolve) => decodes.set(file.marker, resolve)),
   });
   const run = (code) => vm.runInContext(code, context);
   // Parse the entire original script, then suppress only its initial DOM rendering.
@@ -61,8 +60,7 @@ function fixture() {
     node("photoAlt").value = alt;
     return run("uploadPhoto()");
   };
-  const resolve = (marker) =>
-    decodes.get(marker)({ marker, width: 100, height: 100, close() {} });
+  const resolve = (marker) => decodes.get(marker)({ marker, width: 100, height: 100, close() {} });
   return { run, select, resolve };
 }
 
@@ -129,7 +127,10 @@ test("shared capacity does not imply personal allowance exhaustion", () => {
 });
 
 test("newest upload owns the bytes and description regardless of decode order", async () => {
-  for (const order of [["A", "B"], ["B", "A"]]) {
+  for (const order of [
+    ["A", "B"],
+    ["B", "A"],
+  ]) {
     const { run, select, resolve } = fixture();
     run('photoMode="upload"');
     const a = select("A", "Description A");
