@@ -1036,8 +1036,16 @@ function updateFlow() {
 // visible, swap in a fresh frame with the same document.
 let previewLoadedHidden = false;
 const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
+// Also re-check when the frame finishes loading: the preview may have been
+// hidden after srcdoc was set but before the document loaded.
+function watchPreviewLoad(frame) {
+  frame.onload = () => {
+    if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
+  };
+}
 function setPreview(doc) {
   const frame = $("preview");
+  watchPreviewLoad(frame);
   frame.srcdoc = doc;
   previewLoadedHidden = !shown(frame);
 }
@@ -1046,6 +1054,7 @@ function revealPreview() {
   if (!previewLoadedHidden || !shown(frame) || typeof frame.replaceWith !== "function") return;
   previewLoadedHidden = false;
   const fresh = frame.cloneNode(false);
+  watchPreviewLoad(fresh);
   fresh.srcdoc = frame.srcdoc;
   frame.replaceWith(fresh);
 }
