@@ -441,6 +441,12 @@ try {
     assert.equal(requests.at(-1).body.sectionId, "menu");
     assert.match(await srcdoc(), /weekend brunch/);
     assert.equal(await code(), beforeAi, "AI preview does not change the draft");
+    // The suggested text is readable in the panel (LW123 Muse P2-4).
+    assert.equal(await evaluate('document.querySelector("#sectionSuggestion").hidden'), false);
+    assert.match(
+      await evaluate('document.querySelector("#sectionSuggestionFields").textContent'),
+      /Warm espresso and weekend brunch\./,
+    );
     // While that candidate awaits Apply or Cancel, Rewrite is disabled and
     // a forced second call sends nothing (LW123 ChatGPT 1).
     assert.equal(await disabled("sectionRefine"), true, "rewrite disabled while pending");
@@ -455,6 +461,7 @@ try {
     const aiApplied = await code();
     assert.match(aiApplied, /Warm espresso and weekend brunch\./);
     assert.match(aiApplied, /Our menu/, "earlier manual edit kept");
+    assert.equal(await evaluate('document.querySelector("#sectionSuggestion").hidden'), true);
 
     // CTA target: a select of this page's sections.
     await evaluate('document.querySelector("#sectionList button[data-section-id=hero]").click()');

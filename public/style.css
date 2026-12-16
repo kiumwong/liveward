@@ -762,3 +762,13 @@ footer {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.section-suggestion dl {
+  margin: 0.25rem 0 0.5rem;
+}
+.section-suggestion dt {
+  font-weight: 600;
+}
+.section-suggestion dd {
+  margin: 0 0 0.5rem;
+  white-space: pre-wrap;
+}

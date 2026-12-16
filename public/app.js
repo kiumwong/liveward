@@ -2705,6 +2705,7 @@ function closeSectionEditor(why) {
   $("sectionsReadOnly").hidden = false;
   $("sectionList").replaceChildren();
   $("sectionFields").replaceChildren();
+  renderSectionSuggestion();
   if (!wasOpen) return;
   let notice = "";
   if (why === "elsewhere")
@@ -2838,7 +2839,23 @@ function sectionValues() {
     values[control.dataset.field] = control.value;
   return values;
 }
+// Shows the AI's suggested text for the pending rewrite, so the person can
+// read what Apply would keep, not only see it in the preview (LW123 Muse P2-4).
+function renderSectionSuggestion() {
+  const suggested = pendingSection?.suggested;
+  $("sectionSuggestion").hidden = !suggested;
+  const rows = [];
+  for (const [key, value] of Object.entries(suggested ?? {})) {
+    const term = document.createElement("dt");
+    term.textContent = editor.FIELD_LABELS[key] ?? key;
+    const detail = document.createElement("dd");
+    detail.textContent = key === "ctaTarget" ? sectionLabel(value) : value;
+    rows.push(term, detail);
+  }
+  $("sectionSuggestionFields").replaceChildren(...rows);
+}
 function updateSectionButtons() {
+  renderSectionSuggestion();
   const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
   const state = editor.editState(section, sectionValues());
   const problems = [...state.blanks, ...state.tooLong];
@@ -2891,7 +2908,16 @@ async function refineSection() {
       throw new Error("The draft changed while the rewrite was made, so it was not shown.");
     const check = validateDraft(data.html);
     if (!check.ok) throw new Error("The rewrite was invalid (" + check.reason + ").");
-    pendingSection = { revision: data.revision, sections: data.sections, html: data.html };
+    const fields = editor.sectionById(data.revision, selectedSection)?.fields ?? {};
+    const suggested = {};
+    for (const key of data.changes ?? [])
+      if (typeof fields[key] === "string") suggested[key] = fields[key];
+    pendingSection = {
+      revision: data.revision,
+      sections: data.sections,
+      html: data.html,
+      suggested,
+    };
     const names = (data.changes ?? []).map((k) => editor.FIELD_LABELS[k] ?? k).join(", ");
     sectionStatus(
       "AI suggested a new " +
@@ -2902,7 +2928,8 @@ async function refineSection() {
           : ""),
     );
   } catch (e) {
-    pendingSection = null;
+    // Entry requires no pending candidate and it is set only on success, so
+    // a failure (network included) leaves nothing to clear (LW123 Muse P2-6).
     sectionStatus(e.message + " Your draft is unchanged.");
   } finally {
     setBusy(false);
