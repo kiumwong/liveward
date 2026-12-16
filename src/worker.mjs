@@ -277,7 +277,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(base)) headers.set(key, value);
       const publicSignIn =
-        url.pathname === "/sign-in.html" &&
+        // Workers static assets serve /sign-in.html at /sign-in after a redirect.
+        (url.pathname === "/sign-in.html" || url.pathname === "/sign-in") &&
         env.GOOGLE_AUTH_MODE === "public" &&
         env.PUBLIC_GOOGLE_AUTH_ENABLED === "true";
       headers.set(
