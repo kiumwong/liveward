@@ -35,7 +35,8 @@ export async function checkWorkspaceAccounting(db, { mode } = {}) {
 // Balanced counters alone do not establish that restored pointers and
 // receipts still identify the correct owner's immutable revision.
 const POINTERS = `WITH latest AS (
-  SELECT project_id, max(committed_version) AS version
+  SELECT project_id, max(committed_version) AS version,
+    min(committed_version) AS first_version, count(*) AS receipt_count
   FROM workspace_draft_operations GROUP BY project_id
 )
 SELECT
@@ -48,6 +49,7 @@ SELECT
       OR (p.draft_version>0 AND (
         r.id IS NULL OR r.project_id<>p.id OR r.owner<>p.owner
         OR l.version IS NULL OR l.version<>p.draft_version
+        OR l.first_version<>1 OR l.receipt_count<>p.draft_version
         OR NOT EXISTS (SELECT 1 FROM workspace_draft_operations o
           WHERE o.project_id=p.id AND o.owner=p.owner AND o.committed_version=p.draft_version
             AND o.revision_id=p.revision_id)
@@ -57,6 +59,9 @@ SELECT
     LEFT JOIN workspace_projects p ON p.id=r.project_id
     LEFT JOIN workspace_revisions parent ON parent.id=r.parent_id
     WHERE p.id IS NULL OR p.owner<>r.owner
+      OR (SELECT count(*) FROM workspace_draft_operations o
+        WHERE o.kind='apply' AND o.revision_id=r.id AND o.project_id=r.project_id
+          AND o.owner=r.owner)<>1
       OR (r.parent_id IS NOT NULL AND (parent.id IS NULL
         OR parent.project_id<>r.project_id OR parent.owner<>r.owner OR parent.id=r.id))
   ) OR EXISTS (
@@ -67,6 +72,11 @@ SELECT
     WHERE p.id IS NULL OR p.owner<>o.owner OR r.id IS NULL
       OR r.owner<>o.owner OR r.project_id<>o.project_id
       OR o.pending_content IS NOT NULL OR o.committed_version>p.draft_version
+      OR (o.base_version=0 AND o.from_revision_id IS NOT NULL)
+      OR (o.base_version>0 AND NOT EXISTS (
+        SELECT 1 FROM workspace_draft_operations prev
+        WHERE prev.project_id=o.project_id AND prev.owner=o.owner
+          AND prev.committed_version=o.base_version AND prev.revision_id=o.from_revision_id))
       OR (o.from_revision_id IS NOT NULL AND (prior.id IS NULL
         OR prior.owner<>o.owner OR prior.project_id<>o.project_id))
       OR (o.kind='apply' AND (r.parent_id IS NOT o.from_revision_id
