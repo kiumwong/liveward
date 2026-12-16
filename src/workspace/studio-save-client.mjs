@@ -63,24 +63,30 @@ export function createStudioSaveClient({
       return { status: "empty", project: p };
     if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId)
       return unknown();
-    if (p.revision.documentContractVersion !== 1)
-      return { status: "unsupported_revision" };
+    if (p.revision.documentContractVersion !== 1) {
+      return { status: "unsupported_revision", project: p };
+    }
     if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html }))
       return unknown();
     return { status: "ok", project: p };
   }
   async function confirm(record, receipt) {
-    if (!id(receipt?.revisionId) || receipt.draftVersion !== record.draftVersion + 1)
+    if (!id(receipt?.revisionId) || receipt.draftVersion !== record.draftVersion + 1) {
       return unknown();
+    }
     const live = await current(record.projectId);
-    if (live.status !== "ok") return live.status === "empty" ? unknown() : live;
+    if (live.status !== "ok" && live.status !== "unsupported_revision") {
+      return live.status === "empty" ? unknown() : live;
+    }
     const p = live.project;
     // A receipt proves one write, not the currently visible draft.
     if (p.draftVersion < receipt.draftVersion) return unknown();
-    if (p.revisionId !== receipt.revisionId || p.draftVersion !== receipt.draftVersion) {
+    if (p.draftVersion > receipt.draftVersion) {
       if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
       return { status: "newer_revision", revisionId: p.revisionId, draftVersion: p.draftVersion };
     }
+    // Same-version mismatches indicate inconsistent authority, not a newer edit.
+    if (p.revisionId !== receipt.revisionId || live.status !== "ok") return unknown();
     if ((await hash(p.revision.html)) !== record.contentHash) return unknown();
     if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
     return {
