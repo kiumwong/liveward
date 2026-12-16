@@ -128,7 +128,9 @@ document.querySelector("#reopen").onclick=async()=>{
 document.body.dataset.ready="true";
 `;
 let postCount = 0;
+let droppedConfirmed = 0;
 let drop = true;
+const responses = [];
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://127.0.0.1");
@@ -156,6 +158,7 @@ const server = http.createServer(async (req, res) => {
     // loopback to the configured synthetic HTTPS authority for the real guard.
     const token = /(?:^|; *)fixture_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
     if (!Object.values(tokens).includes(token)) {
+      responses.push([req.method, 401]);
       res.writeHead(401);
       res.end();
       return;
@@ -164,6 +167,7 @@ const server = http.createServer(async (req, res) => {
       req.method === "POST" &&
       (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin")
     ) {
+      responses.push([req.method, 403]);
       res.writeHead(403);
       res.end();
       return;
@@ -183,10 +187,12 @@ const server = http.createServer(async (req, res) => {
         ...(req.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
       }),
     );
+    responses.push([req.method, response.status]);
     if (req.method === "POST") {
       postCount++;
       if (drop && response.status === 200) {
         drop = false;
+        droppedConfirmed++;
         res.destroy();
         return;
       }
@@ -197,6 +203,7 @@ const server = http.createServer(async (req, res) => {
     });
     res.end(await response.text());
   } catch {
+    responses.push([req.method, 500]);
     res.writeHead(500);
     res.end();
   }
@@ -312,17 +319,42 @@ try {
     );
   }
   async function click(id, expected) {
-    await evaluate("document.querySelector(" + JSON.stringify("#" + id) + ").click()");
-    await waitFor(
-      () =>
-        evaluate("document.querySelector('#status').textContent === " + JSON.stringify(expected)),
-      "Expected " + expected + " after " + id,
+    // Await the exact async handler rather than polling a stale prior status.
+    await evaluate(
+      "(async()=>{const s=document.querySelector('#status');s.textContent='working';" +
+        "await document.querySelector(" +
+        JSON.stringify("#" + id) +
+        ").onclick();return s.textContent})()",
+    );
+    const actual = await evaluate("document.querySelector('#status').textContent");
+    assert.equal(
+      actual,
+      expected,
+      JSON.stringify({ action: id, actual, postCount, droppedConfirmed, responses }),
     );
   }
   await open("desktop", 1440);
-  await evaluate("document.querySelector('#draft').value = " + JSON.stringify(payload));
+  await click("reopen", "empty");
+  assert.equal(
+    await evaluate(
+      "(document.querySelector('#draft').value=" +
+        JSON.stringify(payload) +
+        ")===" +
+        JSON.stringify(payload),
+    ),
+    true,
+  );
   await click("save", "outcome_unconfirmed");
   assert.equal(postCount, 1);
+  assert.equal(droppedConfirmed, 1);
+  const committed = await store.readCurrent({
+    sessionDigest: await digestToken(tokens.desktop),
+    now,
+    projectId,
+  });
+  assert.equal(committed.status, "ok");
+  assert.equal(committed.project.draftVersion, 1);
+  assert.equal(committed.project.revision.html, payload);
   await click("save", "pending_operation");
   assert.equal(postCount, 1);
   assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
