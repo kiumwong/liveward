@@ -90,7 +90,7 @@ export function createStudioSaveClient({
       contentHash: record.contentHash,
     };
   }
-  async function dispatch(record, html) {
+  async function dispatch(record, html, firstAttempt = false) {
     const result = await request(route(record.projectId) + "/draft", {
       operationId: record.operationId,
       baseRevisionId: record.baseRevisionId,
@@ -99,7 +99,12 @@ export function createStudioSaveClient({
     });
     // A terminal refusal after a previous unknown attempt is not sufficient
     // to discard that original operation. Keep the journal for status check.
-    if (result.status !== "ok") return result;
+    if (result.status !== "ok") {
+      if (firstAttempt && (result.status === "capacity" || result.status === "conflict")) {
+        if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
+      }
+      return result;
+    }
     return confirm(record, result.value);
   }
   async function guarded(projectId, task) {
@@ -139,13 +144,9 @@ export function createStudioSaveClient({
         if (!validRecord(record, projectId)) return { status: "invalid" };
         // Reserve atomically before the first write. Journal stores no HTML.
         if (!(await journal.reserve(record))) return { status: "pending_operation" };
-        const result = await dispatch(record, html);
-        // A definite refusal on the FIRST attempt can be cleared; unknown,
-        // session loss, malformed ack and later conflicts retain identity.
-        if (result.status === "capacity" || result.status === "conflict") {
-          if (!(await journal.clear(projectId, record.operationId))) return unknown();
-        }
-        return result;
+        // Only a definitive write refusal on the first attempt clears the
+        // journal. A failed confirmation read must preserve the operation.
+        return dispatch(record, html, true);
       });
     },
     check(projectId) {
