@@ -59,7 +59,7 @@ function fixture(storage = new Map()) {
     return run("uploadPhoto()");
   };
   const resolve = (marker) => decodes.get(marker)({ marker, width: 100, height: 100, close() {} });
-  return { run, select, resolve, storage };
+  return { run, select, resolve, storage, node };
 }
 
 test("same-project reopen preserves unknown and failed save state until confirmation", () => {
@@ -199,4 +199,37 @@ test("publication never starts without persistent operation identity", () => {
     assert.equal(run("current().live.revision"), 1);
     assert.equal(fixture(storage).run("current().publishOperation"), undefined);
   }
+});
+
+test("persistent announcement regions distinguish recovery and suppress repeat entries", () => {
+  const { run, node } = fixture();
+  for (const id of ["saveAnnouncement", "quotaAnnouncement", "publicationAnnouncement"]) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]*aria-live="polite"'));
+  }
+  assert.match(html, /id="criticalAnnouncement"[^>]*role="alert"/);
+  run("announceStateChanges()");
+  assert.match(node("saveAnnouncement").textContent, /Local demo copy confirmed/);
+  run('saveState="unknown";demoState.generation="shared";announceStateChanges()');
+  const alert = node("criticalAnnouncement");
+  assert.match(alert.textContent, /Save status unknown/);
+  assert.match(alert.textContent, /Shared capacity unavailable/);
+  assert.doesNotMatch(alert.textContent, /Personal generation allowance reached/);
+  let writes = 0;
+  let value = alert.textContent;
+  Object.defineProperty(alert, "textContent", {
+    get: () => value,
+    set: (next) => {
+      writes++;
+      value = next;
+    },
+  });
+  run("announceStateChanges();announceStateChanges()");
+  assert.equal(writes, 0);
+  run('saveState="saved";demoState.generation="normal";announceStateChanges()');
+  assert.equal(value, "");
+  assert.match(node("saveAnnouncement").textContent, /Local demo copy confirmed/);
+  run('demoState.publish="unknown";confirmPublish(2,"test");announceStateChanges()');
+  assert.match(value, /Publication unknown/);
+  run('reconcilePublication("one",current().publishOperation.id,true);announceStateChanges()');
+  assert.match(node("publicationAnnouncement").textContent, /Published demo revision 2/);
 });
