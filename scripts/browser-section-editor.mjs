@@ -513,8 +513,17 @@ try {
     // The notice is used once: the next status is the action's own.
     await evaluate('document.querySelector("#sample").click()');
     assert.equal(await evaluate('document.querySelector("#status").textContent'), "Sample loaded.");
+    // Starting a new website says so in its own words (LW122 Muse P2, Dec 15).
+    await generate(true);
+    await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
+    await typeField("body", "Lost on new website");
+    await click("newProjectButton");
+    assert.match(
+      await evaluate('document.querySelector("#status").textContent'),
+      /^Started a new website\..*Section editing ended when you started a new website/,
+    );
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync and after an import) at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync, after an import, new website) at " +
         width,
     );
   }
