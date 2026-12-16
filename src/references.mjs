@@ -232,8 +232,26 @@ export function validateEvidence(value) {
       policy: kind === "repository" ? policy(license) : "analysis-only",
       observations,
       ...(partial ? { coverage: "partial" } : {}),
+      ...(kind === "website" && userIntent(e.trait) ? { trait: userIntent(e.trait) } : {}),
     };
   });
+}
+// The user's own note on what to borrow from a reference ("the menu layout").
+// It is user-authored, like the project description, never text from the
+// reference site. Bounded to one plain line of 200 characters.
+export const MAX_TRAIT = 200;
+function userIntent(value) {
+  if (typeof value !== "string") return null;
+  const text = Array.from(value, (char) => {
+    const n = char.codePointAt(0);
+    return n < 32 || n === 127 || char === "<" || char === ">" ? " " : char;
+  })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_TRAIT)
+    .trim();
+  return text || null;
 }
 export async function inspectSnapshot(url, html, externalCss = "") {
   const source = websiteSource(url);
@@ -398,12 +416,14 @@ export async function analyzeReference(input, providers = {}) {
   return validateEvidence([await adapters.rea(input.summary)])[0];
 }
 export function evidenceContext(evidence) {
-  // No URLs, prose, repository code, source maps, personal data or license claims enter the model.
+  // No URLs, source prose, repository code, source maps, personal data or license claims enter the model.
+  // userWantsToBorrow is the user's own note, not text from the reference.
   return evidence.map((e, index) => ({
     priority: index === 0 ? "primary" : "supporting",
     kind: e.kind,
     observations: e.observations,
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
+    ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
     usage: "original-design-only",
   }));
 }

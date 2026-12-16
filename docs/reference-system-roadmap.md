@@ -167,3 +167,15 @@ Full live-browser capture, screenshots and photoreal licensed assets remain
 deferred pending isolation, quota and quality validation. No new paid
 resources or automatic production migrations. Browser Rendering as a
 bot-block workaround is decision 1 under item (a), not a commitment.
+
+## Inspire feature borrowing — Phase 0 (founder-chosen direction, 2026-12-15)
+
+The Studio's per-reference "What do you want to borrow?" note was collected
+but dropped by `validateEvidence`, so it never reached the model. It now
+passes through as `userWantsToBorrow` in the generation context: the user's
+own words (like the project description, never reference text), one plain
+line of at most 200 characters with control characters and angle brackets
+replaced. No new fetch, binding or model call; cost stays $0. Later phases
+(per-section feature picker on top of section editing, new section kinds,
+a Feature Library fallback, and optional Browser Rendering) are in the
+Inspire rework proposal and need section editing's apply path first.
