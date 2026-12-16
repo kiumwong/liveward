@@ -22,6 +22,7 @@ const now = 1_800_000_000_000;
 const tokens = {
   desktop: "A".repeat(43),
   phone: "C".repeat(42) + "A",
+  renewed: "D".repeat(42) + "A",
   foreign: "B".repeat(42) + "A",
 };
 const payload = "<html><body><h1>Exact workspace 🍵</h1></body></html>";
@@ -290,6 +291,7 @@ try {
       { once: true },
     );
   });
+  let navigation = 0;
   async function open(device, width) {
     await send("Emulation.setDeviceMetricsOverride", {
       width,
@@ -297,12 +299,13 @@ try {
       deviceScaleFactor: 1,
       mobile: width === 390,
     });
-    await send("Page.navigate", { url: origin + "/?device=" + device });
+    const query = "?device=" + device + "&navigation=" + ++navigation;
+    await send("Page.navigate", { url: origin + "/" + query });
     await waitFor(
       () =>
         evaluate(
           "location.search === " +
-            JSON.stringify("?device=" + device) +
+            JSON.stringify(query) +
             " && document.body.dataset.ready === 'true'",
         ).catch(() => false),
       "Fixture did not load: " + device,
@@ -311,7 +314,8 @@ try {
   async function click(id, expected) {
     await evaluate("document.querySelector(" + JSON.stringify("#" + id) + ").click()");
     await waitFor(
-      () => evaluate("document.querySelector('#status').textContent === " + JSON.stringify(expected)),
+      () =>
+        evaluate("document.querySelector('#status').textContent === " + JSON.stringify(expected)),
       "Expected " + expected + " after " + id,
     );
   }
@@ -322,7 +326,12 @@ try {
   await click("save", "pending_operation");
   assert.equal(postCount, 1);
   assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
-  await open("desktop", 1440);
+  await db
+    .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+    .bind(await digestToken(tokens.desktop))
+    .run();
+  await click("check", "session_ended");
+  await open("renewed", 1440);
   await click("check", "confirmed");
   assert.equal(postCount, 1);
   await click("reopen", "ok");
@@ -332,8 +341,13 @@ try {
   // can account for the exact mobile reopen. The real D1 revision must.
   await db
     .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
-    .bind(await digestToken(tokens.desktop))
+    .bind(await digestToken(tokens.renewed))
     .run();
+  await send("Page.navigate", { url: "about:blank" });
+  await waitFor(
+    () => evaluate("location.href === 'about:blank'").catch(() => false),
+    "Fixture did not close before clearing storage",
+  );
   await send("Storage.clearDataForOrigin", {
     origin,
     storageTypes: "indexeddb,local_storage",
