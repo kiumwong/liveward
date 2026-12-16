@@ -659,3 +659,27 @@ test("auto and omitted model dispatch the configured Gemma", async () => {
     assert.equal((await r.json()).model, id);
   }
 });
+test("the Studio's what-to-borrow note on a reference reaches the model through /api/generate", async () => {
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
+        },
+      };
+    },
+  };
+  let sent;
+  const AI = {
+    run: async (_id, opts) => {
+      sent = opts.messages;
+      return { response: html };
+    },
+  };
+  const references = [{ ...inspiration[0], trait: "the online booking button" }];
+  const r = await call("/api/generate", { prompt: "A hair salon", references }, { DB, AI });
+  assert.equal(r.status, 200);
+  const user = sent.find((m) => m.role === "user").content;
+  assert.match(user, /"userWantsToBorrow":"the online booking button"/);
+  assert.doesNotMatch(user, /linear\.app/);
+});
