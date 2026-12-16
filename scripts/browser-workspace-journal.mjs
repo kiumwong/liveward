@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const journalModule = await readFile(new URL("../src/workspace/studio-journal.mjs", import.meta.url));
+const journalModule = await readFile(
+  new URL("../src/workspace/studio-journal.mjs", import.meta.url),
+);
 const server = http.createServer((req, res) => {
   if (req.url === "/journal.mjs") {
     res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
@@ -78,7 +80,11 @@ function send(method, params = {}) {
   });
 }
 async function evaluate(expression) {
-  const data = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  const data = await send("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
   if (data.exceptionDetails) throw Error(data.exceptionDetails.text);
   return data.result.value;
 }
