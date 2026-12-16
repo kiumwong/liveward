@@ -1,7 +1,8 @@
-// The inert Pixabay photo set under public/photos (#165). Nothing reads these
-// files until the ASSETS switch; these tests pin the catalog <-> file parity,
-// the provenance record, the license allowlist and the per-asset caps the
-// switch relies on.
+// The Pixabay photo set under public/photos (#165). Slice-2 step 2 wires
+// exactly one approved import boundary (below) behind the default-off
+// ASSETS_PHOTOS_ENABLED flag; these tests pin the catalog <-> file parity,
+// the provenance record, the license allowlist, the per-asset caps and
+// that boundary, so no other code can start reading the set unnoticed.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -138,7 +139,15 @@ test("pixabay set: no stray files under public/photos", () => {
   assert.deepEqual(found.sort(), [...listed].sort());
 });
 
-test("pixabay set: inert, nothing in src or public reads it yet", () => {
+test("pixabay set: only the approved slice-2 import boundary reads it", () => {
+  // Approved boundary (Dot review on #183): src/generation.mjs imports the
+  // catalog for flag-gated Worker pre-resolution, and
+  // src/pixabay-catalog-adapter.mjs derives each variant's expected
+  // photos/... path to validate it. Nothing else in src or public may
+  // reference the catalog or a photos/ path; widening this list needs the
+  // same review as the switch itself. Behavior (flag off = bundled output
+  // and zero ASSETS fetches; flag on = embedded bytes only) is pinned in
+  // tests/assets-photos-wiring.test.mjs.
   const roots = [join(ROOT, "src"), join(ROOT, "public")];
   const offenders = [];
   const walk = (dir) => {
@@ -154,7 +163,19 @@ test("pixabay set: inert, nothing in src or public reads it yet", () => {
     }
   };
   roots.forEach(walk);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(offenders.sort(), ["src/generation.mjs", "src/pixabay-catalog-adapter.mjs"]);
+  // The boundary stays narrow inside those two files: generation's only
+  // reference is the catalog import (never a photos/ path literal), and
+  // the adapter never imports the catalog module itself.
+  const generation = readFileSync(join(ROOT, "src/generation.mjs"), "utf8");
+  assert.deepEqual(generation.match(/pixabay-photos/g), ["pixabay-photos"]);
+  assert.match(
+    generation,
+    /import \{ PIXABAY_PHOTO_CATALOG \} from "\.\.\/public\/pixabay-photos\.js";/,
+  );
+  assert.doesNotMatch(generation, /["'`]\/?photos\//);
+  const adapter = readFileSync(join(ROOT, "src/pixabay-catalog-adapter.mjs"), "utf8");
+  assert.doesNotMatch(adapter, /from\s+["'][^"']*pixabay-photos/);
 });
 
 test("pixabay set: the Worker never serves the photo files as standalone public files", async () => {
@@ -168,17 +189,21 @@ test("pixabay set: the Worker never serves the photo files as standalone public 
     },
   };
   const path = PIXABAY_PHOTO_CATALOG[0].variants[0].path;
-  for (const p of [
-    "/" + path,
-    "/photos",
-    "/photos/",
-    "//" + path,
-    "/PHOTOS/x.webp",
-    "/%70hotos/x.webp",
-    "/photos%2Fx.webp",
-  ]) {
-    const r = await worker.fetch(new Request("https://liveward.example" + p), env);
-    assert.equal(r.status, 404, p);
+  // Denied with the slice-2 flag off and on alike: pre-resolution embeds
+  // bytes through env.ASSETS, it never opens a public /photos route.
+  for (const flagEnv of [env, { ...env, ASSETS_PHOTOS_ENABLED: "true" }]) {
+    for (const p of [
+      "/" + path,
+      "/photos",
+      "/photos/",
+      "//" + path,
+      "/PHOTOS/x.webp",
+      "/%70hotos/x.webp",
+      "/photos%2Fx.webp",
+    ]) {
+      const r = await worker.fetch(new Request("https://liveward.example" + p), flagEnv);
+      assert.equal(r.status, 404, p);
+    }
   }
   assert.equal(assetFetches, 0);
   for (const p of ["/photo-swap.js", "/photosx", "/pixabay-photos.js"])

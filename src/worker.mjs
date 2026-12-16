@@ -235,7 +235,7 @@ async function generateWithFallback(
 // absent any other value, generation and publish keep today's
 // bundled-catalog behavior and no photo file is ever fetched. The
 // /photos guard below is unchanged either way.
-const assetsPhotosOptions = (env, url) =>
+export const assetsPhotosOptions = (env, url) =>
   env.ASSETS_PHOTOS_ENABLED === "true" && env.ASSETS
     ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
     : null;
