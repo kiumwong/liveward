@@ -38,6 +38,7 @@ const pickerPage = `<!doctype html><html><body>
 </body></html>`;
 const pickerEvidence = await inspectSnapshot("https://bistro.example/", pickerPage);
 let lastGenerateBody = null;
+let lastPickerMarker = null;
 // Publish mock: each publish mints a NEW public URL (like the real worker),
 // so a second publish is a second release, not an update of the first.
 let publishCount = 0;
@@ -73,9 +74,17 @@ const server = http.createServer(async (req, res) => {
       // byte-identical output for a different instruction, and the app only
       // mints a new revision when the HTML actually changes.
       refineCount += 1;
-      const html = body.html
-        ? `<!doctype html><html><head><title>Refined ${refineCount}</title></head><body>Refined site ${refineCount}</body></html>`
-        : "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>";
+      // A picker request (ticked features) gets a page with a marker unique
+      // to this request, so the preview check proves this page rendered.
+      const pickerMarker = body.references?.[0]?.borrow?.length
+        ? "Picker page " + refineCount + "-" + Date.now()
+        : null;
+      if (pickerMarker) lastPickerMarker = pickerMarker;
+      const html = pickerMarker
+        ? `<!doctype html><html><head><title>Picker</title></head><body><main><h1 id="picker-marker">${pickerMarker}</h1></main></body></html>`
+        : body.html
+          ? `<!doctype html><html><head><title>Refined ${refineCount}</title></head><body>Refined site ${refineCount}</body></html>`
+          : "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>";
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
       return;
@@ -147,6 +156,11 @@ const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
   "--no-sandbox",
   "--disable-gpu",
   "--disable-background-networking",
+  // Keep the sandboxed srcdoc preview in the page's process so the picker
+  // check can read and measure it through Page.getFrameTree. The sandbox
+  // itself is unchanged; this raw-CDP harness does not lay out the
+  // out-of-process frame (Playwright with the same Chrome does).
+  "--disable-features=IsolateSandboxedIframes",
   "--no-first-run",
   "--remote-debugging-port=0",
   "--user-data-dir=" + dir,
@@ -379,10 +393,38 @@ async function featurePickerChecks(width) {
   assert.equal(reference.trait, "the menu and booking");
   await waitFor(
     () => evaluate("document.querySelector('#editor').hidden === false"),
-    "Preview did not render after generating with ticked features",
+    "Editor did not open after generating with ticked features",
   );
+  const marker = lastPickerMarker;
+  assert.ok(marker, "picker mock did not issue a marker");
+  // Bring the preview on screen as a user would before measuring it.
+  await evaluate('document.querySelector("#preview").scrollIntoView({block:"start"})');
+  // Require this request's marker to be rendered and visible in the preview.
+  const probe =
+    '(()=>{const el=document.getElementById("picker-marker"); if(!el) return null; const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return {text:el.textContent, visible:r.width>0&&r.height>0&&st.visibility==="visible"&&st.display!=="none"&&Number(st.opacity)>0};})()';
+  const shown = await waitFor(async () => {
+    const { frameTree } = await send("Page.getFrameTree");
+    for (const child of frameTree.childFrames ?? []) {
+      const { executionContextId } = await send("Page.createIsolatedWorld", {
+        frameId: child.frame.id,
+      });
+      const { result } = await send("Runtime.evaluate", {
+        contextId: executionContextId,
+        returnByValue: true,
+        expression: probe,
+      });
+      if (result.value?.text === marker && result.value.visible) return result.value;
+    }
+    return null;
+  }, "Preview did not show this Generate request's page");
+  assert.equal(shown.text, marker);
+  const frameVisible = await evaluate(
+    '(()=>{const f=document.querySelector("#preview"); const r=f.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(f).visibility==="visible";})()',
+  );
+  assert.equal(frameVisible, true);
   console.log(
-    "PASS: Inspire feature picker — detected features, ticks and note sent, preview at " + width,
+    "PASS: Inspire feature picker — detected features, ticks and note sent, this request's page visible in the preview at " +
+      width,
   );
 }
 async function projectChecks(width) {
