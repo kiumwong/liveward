@@ -267,3 +267,31 @@ string verbatim).
 - No live generation has been run to confirm a real build uses the
   curated photos end to end; the founder's next generation is the live
   confirmation.
+
+## Pixabay set as static files (#165, inert)
+
+`public/photos/` holds a second, separate photo set: 30 Pixabay
+photographs, a hero and two products for each of 10 industries (events,
+hotel, real estate, fitness, beauty and wellness, home services,
+education, professional, retail and creative studio). Each id was checked
+against the Pixabay API on 2026-12-14 as type `photo` with no "ai
+generated" tag. The founder accepted the Pixabay Content License next to
+CC0 1.0 on 2026-12-14.
+
+- Files: `public/photos/<industry>.<slot>/<width>.webp`, deployed with
+  the Worker's existing `ASSETS` binding (founder storage decision,
+  2026-12-15). Hero: 800 (when it fits) and 600. Product: 600, or 480 when
+  the photo is too detailed to fit 600.
+- Catalog: `public/photos/catalog.json` carries the full provenance and
+  each variant's size. It never carries a provider download URL.
+- Caps, as base64 characters: hero 800 ≤ 45,000, every other variant
+  ≤ 28,000. `scripts/build-pixabay-photos.py` steps WebP quality from 60
+  down to 35 until a variant fits, and fails rather than ship one over
+  its cap. `tests/pixabay-photos.test.mjs` checks file/catalog parity,
+  real WebP dimensions, caps, provenance and license.
+- **Inert:** no Worker or Studio code reads these files. The ASSETS
+  switch (#165 slice 2) wires them into the resolver through
+  `env.ASSETS`, embeds them inline as today, and adds industry detection
+  for the new industries. Until then generated sites are unchanged. Once
+  deployed, the files are reachable at `/photos/...` on the Studio
+  origin like any other static asset.
