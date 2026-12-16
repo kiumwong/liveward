@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
   if (req.url === "/journal.mjs") {
     res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
     res.end(journalModule);
-  } else if (req.url === "/") {
+  } else if (req.url === "/" || req.url === "/?phase=2") {
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end("<!doctype html><title>Local workspace journal test</title>");
   } else {
@@ -110,7 +110,7 @@ try {
   async function openFixture() {
     await send("Page.navigate", { url: origin + "/" });
     await waitFor(
-      () => evaluate("location.origin === " + JSON.stringify(origin)),
+      () => evaluate("location.origin === " + JSON.stringify(origin)).catch(() => false),
       "Local fixture did not navigate",
     );
   }
@@ -137,9 +137,12 @@ try {
   assert.equal(reserved.stored.operationId, "original-operation");
   assert.equal(Object.hasOwn(reserved.stored, "html"), false);
   assert.equal(reserved.wrongClear, false);
-  await send("Page.reload", { ignoreCache: true });
+  await send("Page.navigate", { url: origin + "/?phase=2" });
   await waitFor(
-    () => evaluate("document.readyState === 'complete'"),
+    () =>
+      evaluate("location.search === '?phase=2' && document.readyState === 'complete'").catch(
+        () => false,
+      ),
     "Local fixture reload failed",
   );
   const restored = await evaluate(`
