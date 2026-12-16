@@ -66,7 +66,6 @@ export {
   restoreLocalImages,
 };
 
-
 function isBase64(value) {
   return typeof value === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
@@ -592,4 +591,3 @@ export function stripCuratedPhotos(input) {
   });
   return { html, stripped };
 }
-

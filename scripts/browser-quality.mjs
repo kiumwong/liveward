@@ -147,6 +147,7 @@ for (const name of [
   "reference-visual.js",
   "starter-previews.js",
   "curated-photos.js",
+  "curated-detection.js",
   "curated-photos-data.js",
   "content-csp.js",
   "photo-swap.js",

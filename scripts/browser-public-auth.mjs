@@ -110,6 +110,7 @@ try {
     "reference-visual.js",
     "starter-previews.js",
     "curated-photos.js",
+    "curated-detection.js",
     "curated-photos-data.js",
     "photo-swap.js",
     "content-csp.js",

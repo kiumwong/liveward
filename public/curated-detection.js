@@ -3,9 +3,11 @@
 // (main 98295316: lines 34-53, 150-294, 383-408, 752-789), so callers that
 // only need industry/subject detection or local-image hold/restore do not
 // transitively pull the 386 KB curated-photos-data.js bundle. Only
-// deviations from verbatim: this header, and `export` added to
+// deviations from verbatim: this header, `export` added to
 // curatedAltMatches / attrValue / stripAttributes (resolver-side callers
-// in curated-photos.js import them from here after the split).
+// in curated-photos.js import them from here after the split), and the
+// escapeHtml helper copied verbatim from curated-photos.js (curatedAltMatches
+// depends on it; the resolver keeps its own copy for credits/alt writing).
 // No imports; no catalog data; no behavior change. The Worker ASSETS
 // pre-resolution wiring and data-file deletion are later slices (#165).
 
@@ -158,6 +160,10 @@ export function illustrativeStockAlt(asset) {
   return `Illustrative stock photo: ${asset.title}`;
 }
 
+function escapeHtml(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 export function curatedAltMatches(fieldText, asset) {
   const canonical = illustrativeStockAlt(asset);
   return (
@@ -174,7 +180,6 @@ export function detectCuratedIndustry(text) {
   }
   return null;
 }
-
 
 export const attrValue = (tag, name) => {
   const match = tag.match(

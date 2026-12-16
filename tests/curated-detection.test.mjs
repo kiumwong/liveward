@@ -4,8 +4,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CURATED_SLOT_ORDER,
+  curatedAltMatches,
   detectCuratedIndustry,
   holdLocalImages,
+  illustrativeStockAlt,
   restoreLocalImages,
 } from "../public/curated-detection.js";
 
@@ -24,9 +26,18 @@ test("industry detection unchanged", () => {
 });
 
 test("hold/restore round-trips local images", () => {
-  const html = '<p>x</p><img src="data:image/png;base64,AAAA" alt="mine"><img src="https://example.com/a.jpg">';
+  const html =
+    '<p>x</p><img src="data:image/png;base64,AAAA" alt="mine"><img src="https://example.com/a.jpg">';
   const { html: held, held: images } = holdLocalImages(html);
   assert.equal(images.length, 1);
   assert.ok(!held.includes("base64,AAAA"));
   assert.equal(restoreLocalImages(held, images), html);
+});
+
+test("curatedAltMatches accepts canonical, escaped, and subject alts only", () => {
+  const asset = { id: "florist.hero", title: "Roses & lilies" };
+  assert.equal(curatedAltMatches(illustrativeStockAlt(asset), asset), true);
+  assert.equal(curatedAltMatches("Illustrative stock photo: Roses &amp; lilies", asset), true);
+  assert.equal(curatedAltMatches("flower shop", asset), true);
+  assert.equal(curatedAltMatches("chocolate cake", asset), false);
 });
