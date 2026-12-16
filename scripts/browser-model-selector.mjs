@@ -18,6 +18,7 @@ for (const name of [
   "design.js",
   "reference-visual.js",
   "starter-previews.js",
+  "feature-labels.js",
   "curated-photos.js",
   "photo-swap.js",
   "curated-photos-data.js",

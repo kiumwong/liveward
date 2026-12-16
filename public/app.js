@@ -1,6 +1,7 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
+import { FEATURE_LABELS } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
@@ -823,7 +824,10 @@ function setBusy(v) {
     "newProjectButton",
   ])
     $(id).disabled = v;
-  for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("referenceList").querySelectorAll(
+    "button, .reference-features input, .reference-trait",
+  ))
+    control.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
     control.disabled = v;
@@ -1920,6 +1924,8 @@ function renderReferences() {
             : " · Source signals ready");
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = e.trait || "";
     trait.placeholder = "What to borrow…";
     trait.setAttribute("aria-label", "What to borrow from " + e.source);
@@ -1927,6 +1933,45 @@ function renderReferences() {
       e.trait = trait.value;
     });
     p.append(trait);
+    const features = e.observations?.features ?? [];
+    if (Array.isArray(e.observations?.features) && !features.length) {
+      const none = document.createElement("small");
+      none.className = "reference-features-note";
+      none.textContent =
+        "No specific features were detected on this site. Its overall look will still guide your design.";
+      p.append(none);
+    }
+    if (features.length) {
+      // Features detected on this site; ticked ones become sections of the
+      // user's site. Labels come from Liveward's own catalog, never the site.
+      const group = document.createElement("fieldset");
+      group.className = "reference-features";
+      const legend = document.createElement("legend");
+      legend.textContent = "Features to borrow";
+      const note = document.createElement("small");
+      note.className = "reference-features-note";
+      note.id = "reference-features-note-" + index;
+      note.textContent =
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built.";
+      group.setAttribute("aria-describedby", note.id);
+      group.append(legend, note);
+      for (const f of features) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = (e.borrow ?? []).includes(f.id);
+        box.disabled = busy;
+        box.addEventListener("change", () => {
+          const picked = new Set(e.borrow ?? []);
+          if (box.checked) picked.add(f.id);
+          else picked.delete(f.id);
+          e.borrow = features.map((x) => x.id).filter((id) => picked.has(id));
+        });
+        label.append(box, " " + (FEATURE_LABELS[f.pattern + ":" + f.variant] ?? f.pattern));
+        group.append(label);
+      }
+      p.append(group);
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -1945,6 +1990,8 @@ function renderReferences() {
     p.textContent = "Could not add " + failed.source + ": " + failed.message;
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = failed.trait || "";
     trait.placeholder = "What to borrow instead (optional)";
     trait.setAttribute("aria-label", "What to borrow instead from " + failed.source);
