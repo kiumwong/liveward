@@ -105,7 +105,22 @@ import {createStudioSaveClient} from "/studio-save-client.mjs";
 import {createWorkspaceJournal} from "/studio-journal.mjs";
 const projectId = ${JSON.stringify(projectId)};
 const journal = createWorkspaceJournal({indexedDB,name:"lw-test-roundtrip",mode:"test"});
-const client = createStudioSaveClient({mode:"test",journal,transport:fetch.bind(window),
+// Drop one successful response at the client transport boundary. Closing a
+// TCP connection is not deterministic: Chromium can transparently replay it.
+let loseAck=true;
+let droppedAck=0;
+const transport=async(path,init)=>{
+  const response=await fetch(path,init);
+  if(loseAck&&init.method==="POST"&&response.status===200){
+    loseAck=false;
+    await response.arrayBuffer();
+    droppedAck++;
+    document.body.dataset.droppedAck=String(droppedAck);
+    throw Error("Synthetic lost acknowledgment");
+  }
+  return response;
+};
+const client = createStudioSaveClient({mode:"test",journal,transport,
   allowTransfer:html=>html===${JSON.stringify(payload)}});
 const draft=document.querySelector("#draft"), status=document.querySelector("#status");
 let baseRevisionId=null,draftVersion=0;
@@ -128,8 +143,7 @@ document.querySelector("#reopen").onclick=async()=>{
 document.body.dataset.ready="true";
 `;
 let postCount = 0;
-let droppedConfirmed = 0;
-let drop = true;
+let confirmedPosts = 0;
 const responses = [];
 const server = http.createServer(async (req, res) => {
   try {
@@ -190,12 +204,7 @@ const server = http.createServer(async (req, res) => {
     responses.push([req.method, response.status]);
     if (req.method === "POST") {
       postCount++;
-      if (drop && response.status === 200) {
-        drop = false;
-        droppedConfirmed++;
-        res.destroy();
-        return;
-      }
+      if (response.status === 200) confirmedPosts++;
     }
     res.writeHead(response.status, {
       "content-type": "application/json",
@@ -330,7 +339,7 @@ try {
     assert.equal(
       actual,
       expected,
-      JSON.stringify({ action: id, actual, postCount, droppedConfirmed, responses }),
+      JSON.stringify({ action: id, actual, postCount, confirmedPosts, responses }),
     );
   }
   await open("desktop", 1440);
@@ -346,7 +355,8 @@ try {
   );
   await click("save", "outcome_unconfirmed");
   assert.equal(postCount, 1);
-  assert.equal(droppedConfirmed, 1);
+  assert.equal(confirmedPosts, 1);
+  assert.equal(await evaluate("document.body.dataset.droppedAck"), "1");
   const committed = await store.readCurrent({
     sessionDigest: await digestToken(tokens.desktop),
     now,
@@ -355,6 +365,10 @@ try {
   assert.equal(committed.status, "ok");
   assert.equal(committed.project.draftVersion, 1);
   assert.equal(committed.project.revision.html, payload);
+  for (const table of ["workspace_revisions", "workspace_draft_operations"]) {
+    const count = await db.prepare("SELECT count(*) AS n FROM " + table).first();
+    assert.equal(count.n, 1);
+  }
   await click("save", "pending_operation");
   assert.equal(postCount, 1);
   assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
@@ -395,6 +409,11 @@ try {
   await click("reopen", "not_found");
   assert.equal(await evaluate("document.querySelector('#draft').value"), "");
   assert.equal(postCount, 1);
+  assert.equal(confirmedPosts, 1);
+  for (const table of ["workspace_revisions", "workspace_draft_operations"]) {
+    const count = await db.prepare("SELECT count(*) AS n FROM " + table).first();
+    assert.equal(count.n, 1);
+  }
   console.log("PASS: local browser + D1 save, lost ack, fresh mobile reopen and foreign denial");
 } finally {
   ws?.close();
