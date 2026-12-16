@@ -1,6 +1,7 @@
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { validateManifest } from "../section.mjs";
+import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (v) => typeof v === "string" && uuid.test(v);
@@ -13,7 +14,7 @@ const responseHeaders = {
 const json = (body, status = 200) => Response.json(body, { status, headers: responseHeaders });
 const error = (code, status) => json({ error: code }, status);
 
-async function boundedBody(request) {
+async function boundedBody(request, limit = maximumBody) {
   if (!request.body) throw Error("Missing body");
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -24,7 +25,7 @@ async function boundedBody(request) {
       const part = await reader.read();
       if (part.done) break;
       total += part.value.byteLength;
-      if (total > maximumBody) throw Error("Too large");
+      if (total > limit) throw Error("Too large");
       value += decoder.decode(part.value, { stream: true });
     }
     value += decoder.decode();
@@ -80,10 +81,23 @@ function currentProjectView(value, project) {
       !REVISION_UUID.test(project.revisionId) ||
       !validVersion(draftVersion) ||
       draftVersion >= Number.MAX_SAFE_INTEGER ||
-      !exactKeys(revision, ["id", "sectionContractVersion", "sections"]) ||
+      !revision ||
       revision.id !== "rev-" + project.revisionId
     )
       throw Error("Invalid draft");
+    if (Object.hasOwn(revision, "documentContractVersion")) {
+      if (
+        !exactKeys(revision, ["id", "documentContractVersion", "html"]) ||
+        !validPrivateDocument({
+          documentContractVersion: revision.documentContractVersion,
+          html: revision.html,
+        })
+      )
+        throw Error("Invalid private document");
+      return { ...project, brief: value.brief, draftVersion, revision };
+    }
+    if (!exactKeys(revision, ["id", "sectionContractVersion", "sections"]))
+      throw Error("Invalid draft shape");
     validateManifest(revision);
     if (
       revision.sections.some((s) => !exactKeys(s, ["id", "kind", "fields"])) ||
@@ -120,10 +134,10 @@ function resultResponse(result, action, expectedProjectId = null) {
 // The injected canonical store must use the supplied digest and server clock
 // in the same authoritative SQL statement/transaction as every scoped action.
 // No owner, role, or account identity can be supplied by the browser.
-export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.now }) {
+export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, clock = Date.now }) {
   return async function handle(request) {
     const url = new URL(request.url);
-    const match = /^\/api\/projects(?:\/([^/]+))?$/.exec(url.pathname);
+    const match = /^\/api\/projects(?:\/([^/]+)(\/draft)?)?$/.exec(url.pathname);
     if (!match) return null;
     if (mode !== "test") return error("not_found", 404);
     try {
@@ -137,17 +151,21 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
       )
         return error("not_found", 404);
       const method = request.method;
-      const action = match[1]
-        ? method === "GET"
-          ? "read"
-          : method === "PATCH"
-            ? "saveBrief"
-            : null
-        : method === "GET"
-          ? "list"
-          : method === "POST"
-            ? "create"
-            : null;
+      const action = match[2]
+        ? method === "POST"
+          ? "saveDocument"
+          : null
+        : match[1]
+          ? method === "GET"
+            ? "read"
+            : method === "PATCH"
+              ? "saveBrief"
+              : null
+          : method === "GET"
+            ? "list"
+            : method === "POST"
+              ? "create"
+              : null;
       if (!action) return error("method_not_allowed", 405);
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
@@ -163,7 +181,10 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
       let body;
       if (method !== "GET") {
         try {
-          body = await boundedBody(request);
+          body = await boundedBody(
+            request,
+            action === "saveDocument" ? MAX_DOCUMENT_REQUEST_BYTES : maximumBody,
+          );
         } catch {
           return error("invalid_request", 400);
         }
@@ -181,6 +202,41 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, clock = Date.no
           action,
           match[1],
         );
+      if (action === "saveDocument") {
+        if (
+          !exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) ||
+          typeof body.operationId !== "string" ||
+          !REVISION_UUID.test(body.operationId) ||
+          !Number.isSafeInteger(body.draftVersion) ||
+          body.draftVersion < 0 ||
+          body.draftVersion >= Number.MAX_SAFE_INTEGER ||
+          !(
+            body.baseRevisionId === null ||
+            (typeof body.baseRevisionId === "string" && REVISION_UUID.test(body.baseRevisionId))
+          ) ||
+          (body.baseRevisionId === null) !== (body.draftVersion === 0) ||
+          !validPrivateDocument(body.document)
+        )
+          return error("invalid_request", 400);
+        if (!revisions) return error("capacity_unavailable", 503);
+        const result = await revisions.apply({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          baseRevisionId: body.baseRevisionId,
+          draftVersion: body.draftVersion,
+          revision: { id: "draft", ...body.document },
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (
+          typeof result.revisionId !== "string" ||
+          !REVISION_UUID.test(result.revisionId) ||
+          result.draftVersion !== body.draftVersion + 1
+        )
+          return error("outcome_unconfirmed", 503);
+        return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
       if (action === "create") {
         if (
           !exactKeys(body, ["operationId", "title", "brief"]) ||
