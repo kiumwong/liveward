@@ -157,6 +157,16 @@ test("flag gate: only the exact string true with an ASSETS handle opts in", () =
       String(flag),
     );
   assert.equal(assetsPhotosOptions({ ASSETS_PHOTOS_ENABLED: "true" }, url), null);
+  // A malformed binding is not an opt-in: without a callable fetch the
+  // gate stays off, so generation and publish make the same decision
+  // (Dot recheck on #183 — publish must not select "preserve" for a
+  // binding generation cannot use).
+  for (const bad of [{}, { fetch: "yes" }, { fetch: null }, "assets", 1])
+    assert.equal(
+      assetsPhotosOptions({ ASSETS: bad, ASSETS_PHOTOS_ENABLED: "true" }, url),
+      null,
+      JSON.stringify(bad),
+    );
   assert.deepEqual(assetsPhotosOptions({ ASSETS: assets, ASSETS_PHOTOS_ENABLED: "true" }, url), {
     assets,
     baseUrl: url.href,
@@ -289,4 +299,43 @@ test("preview helpers stay unwired from save/export/publish surfaces", () => {
   walk(join(root, "src"));
   walk(join(root, "public"));
   assert.deepEqual(importers, []);
+});
+
+test("flag on with malformed ASSETS binding: generate and publish both stay bundled", async () => {
+  const gen = await callWorker(
+    "/api/generate",
+    { prompt: "A dessert cafe", references: inspiration },
+    {
+      DB: quotaDb(),
+      AI: { run: async () => ({ response: dessertDoc }) },
+      ASSETS: {},
+      ASSETS_PHOTOS_ENABLED: "true",
+    },
+  );
+  assert.equal(gen.status, 200);
+  const genHtml = (await gen.json()).html;
+  assert.match(genHtml, /src="data:image\/webp;base64,/);
+  let saved;
+  const pub = await callWorker(
+    "/api/publish",
+    { title: "Petite Sakura", html: dessertDoc },
+    {
+      DB: {
+        prepare() {
+          return {
+            bind(...args) {
+              saved = args[2];
+              return { run: async () => ({ success: true }) };
+            },
+          };
+        },
+      },
+      ASSETS: {},
+      ASSETS_PHOTOS_ENABLED: "true",
+    },
+  );
+  assert.equal(pub.status, 201);
+  // Same gate decision on both routes: bundled embed, not "preserve".
+  assert.match(saved, /src="data:image\/webp;base64,/);
+  assert.ok(!saved.includes("/photos/"));
 });

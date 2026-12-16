@@ -236,7 +236,7 @@ async function generateWithFallback(
 // bundled-catalog behavior and no photo file is ever fetched. The
 // /photos guard below is unchanged either way.
 export const assetsPhotosOptions = (env, url) =>
-  env.ASSETS_PHOTOS_ENABLED === "true" && env.ASSETS
+  env.ASSETS_PHOTOS_ENABLED === "true" && typeof env.ASSETS?.fetch === "function"
     ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
     : null;
 export function isStockPhotoPath(pathname) {
