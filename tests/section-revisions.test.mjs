@@ -16,7 +16,10 @@ import {
 } from "../src/workspace/revisions.mjs";
 import { previewEdit } from "../src/section.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
-import { checkWorkspaceAccounting } from "../src/workspace/accounting-reconcile.mjs";
+import {
+  checkWorkspaceAccounting,
+  checkWorkspacePointers,
+} from "../src/workspace/accounting-reconcile.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
 const now = 1_800_000_000_000;
@@ -609,5 +612,73 @@ test("restored accounting refuses missing, extra and wrong usage without changin
       { mode: "test" },
     ),
     { status: "unavailable" },
+  );
+});
+
+test("restore pointer check rejects damage even when accounting balances", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const store = createRevisionStore(db);
+  const workspace = createD1WorkspaceStore(db);
+  const input = {
+    ...ctx("a"),
+    projectId,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: rev(),
+  };
+  const first = await store.apply(input);
+  assert.equal(first.status, "ok");
+  const second = await store.apply({
+    ...input,
+    operationId: uid(),
+    baseRevisionId: first.revisionId,
+    draftVersion: first.draftVersion,
+  });
+  assert.equal(second.status, "ok");
+  const undo = await store.undo({
+    ...ctx("a"),
+    projectId,
+    operationId: uid(),
+    revisionId: second.revisionId,
+    draftVersion: second.draftVersion,
+  });
+  assert.equal(undo.status, "ok");
+  const foreign = await workspace.create({
+    ...ctx("b"),
+    operationId: uid(),
+    title: "Foreign fixture",
+    brief: "Synthetic",
+  });
+  assert.equal(foreign.status, "ok");
+  const foreignRevision = await store.apply({
+    ...input,
+    ...ctx("b"),
+    projectId: foreign.project.id,
+    operationId: uid(),
+  });
+  assert.equal(foreignRevision.status, "ok");
+  const check = () => checkWorkspacePointers(db, { mode: "test" });
+  assert.deepEqual(await checkWorkspacePointers(db), { status: "disabled" });
+  assert.deepEqual(await check(), { status: "consistent" });
+  for (const bad of [uid(), foreignRevision.revisionId, second.revisionId]) {
+    await db
+      .prepare("UPDATE workspace_projects SET revision_id=? WHERE id=?")
+      .bind(bad, projectId)
+      .run();
+    assert.deepEqual(await checkWorkspaceAccounting(db, { mode: "test" }), {
+      status: "consistent",
+    });
+    assert.deepEqual(await check(), { status: "frozen" });
+  }
+  await db
+    .prepare("UPDATE workspace_projects SET revision_id=? WHERE id=?")
+    .bind(undo.revisionId, projectId)
+    .run();
+  assert.deepEqual(await check(), { status: "consistent" });
+  assert.equal((await store.current(input)).revisionId, undo.revisionId);
+  assert.equal(
+    (await store.current({ ...ctx("b"), projectId: foreign.project.id })).revisionId,
+    foreignRevision.revisionId,
   );
 });
