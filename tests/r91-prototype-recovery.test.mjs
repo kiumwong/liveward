@@ -9,9 +9,8 @@ const html = readFileSync(
 );
 const source = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
 
-function fixture() {
+function fixture(storage = new Map()) {
   const nodes = new Map();
-  const storage = new Map();
   const decodes = new Map();
   const node = (id) => {
     if (!nodes.has(id)) {
@@ -48,9 +47,8 @@ function fixture() {
     account=true;
     screen="editor";
     active="one";
-    projects=[{id:"one",name:"Test",slug:"test",revision:2,brief:emptyBrief(),
-      data:{sections:[{label:"Hero"},{label:"Story"}]},live:null}];
-    save();
+    if(!projects.length){projects=[{id:"one",name:"Test",slug:"test",revision:2,brief:emptyBrief(),
+      data:{sections:[{label:"Hero"},{label:"Story"}]},live:null}];save()}
     saveState="saved";
     checks=[true,true,true];
   `);
@@ -61,7 +59,7 @@ function fixture() {
     return run("uploadPhoto()");
   };
   const resolve = (marker) => decodes.get(marker)({ marker, width: 100, height: 100, close() {} });
-  return { run, select, resolve };
+  return { run, select, resolve, storage };
 }
 
 test("same-project reopen preserves unknown and failed save state until confirmation", () => {
@@ -157,5 +155,48 @@ test("cancel, project navigation and slot switches invalidate pending image deco
     resolve("A");
     await pending;
     assert.equal(run("candidate"), null);
+  }
+});
+
+test("unknown publish and removal recover the original operation after reload", () => {
+  for (const kind of ["publish", "unpublish"]) {
+    for (const committed of [true, false]) {
+      const before = fixture();
+      before.run(`
+        current().live={revision:1,slug:"test",data:clone(current().data)};
+        save();
+        demoState.publish="unknown";
+        ${kind === "publish" ? 'confirmPublish(2,"test")' : "unpublish(true)"};
+      `);
+      const original = before.run("current().publishOperation.id");
+      const after = fixture(before.storage);
+      assert.equal(after.run("current().publishOperation.id"), original);
+      assert.match(after.run("publicationStatus(current())"), /unknown/);
+      after.run("publish();unpublish();deleteProject('one')");
+      assert.equal(after.run("current().publishOperation.id"), original);
+      after.run(`reconcilePublication("one",${JSON.stringify(original)},${committed})`);
+      assert.equal(
+        after.run("current().live?.revision"),
+        committed ? (kind === "publish" ? 2 : undefined) : 1,
+      );
+      assert.equal(after.run("current().publishOperation"), undefined);
+      assert.equal(fixture(after.storage).run("current().publishOperation"), undefined);
+    }
+  }
+});
+
+test("publication never starts without persistent operation identity", () => {
+  for (const action of ['confirmPublish(2,"test")', "unpublish(true)"]) {
+    const { run, storage } = fixture();
+    run(`
+      current().live={revision:1,slug:"test",data:clone(current().data)};
+      save();
+      demoState.storage="failed";
+      demoState.publish="unknown";
+      ${action};
+    `);
+    assert.equal(run("current().publishOperation"), undefined);
+    assert.equal(run("current().live.revision"), 1);
+    assert.equal(fixture(storage).run("current().publishOperation"), undefined);
   }
 });
