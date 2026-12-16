@@ -491,7 +491,9 @@ test("document budgets are atomic across projects and accounts and preserve repl
   assert.equal((await store.current({ ...ctx("a"), projectId })).revisionId, receipt.revisionId);
   assert.deepEqual(
     await db
-      .prepare("SELECT content_bytes,documents FROM workspace_revision_usage WHERE scope='database'")
+      .prepare(
+        "SELECT content_bytes,documents FROM workspace_revision_usage WHERE scope='database'",
+      )
       .first(),
     global,
   );
