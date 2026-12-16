@@ -16,6 +16,7 @@ import {
 } from "../src/workspace/revisions.mjs";
 import { previewEdit } from "../src/section.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
+import { checkWorkspaceAccounting } from "../src/workspace/accounting-reconcile.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
 const now = 1_800_000_000_000;
@@ -553,4 +554,60 @@ test("each project, account and document-count cap independently denies writes",
     assert.deepEqual(await store.apply(first), receipt);
   }
   assert.equal((await createRevisionStore(db).current(first)).revisionId, receipt.revisionId);
+});
+
+test("restored accounting refuses missing, extra and wrong usage without changing drafts", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const store = createRevisionStore(db);
+  const input = {
+    ...ctx("a"),
+    projectId,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: {
+      id: "draft",
+      documentContractVersion: 1,
+      html: "<html><body>Restore fixture 🍵</body></html>",
+    },
+  };
+  const receipt = await store.apply(input);
+  assert.equal(receipt.status, "ok");
+  const check = () => checkWorkspaceAccounting(db, { mode: "test" });
+  assert.deepEqual(await checkWorkspaceAccounting(db), { status: "disabled" });
+  assert.deepEqual(await check(), { status: "consistent" });
+  await db
+    .prepare(
+      "UPDATE workspace_revision_usage SET content_bytes=content_bytes+1 WHERE scope='database'",
+    )
+    .run();
+  assert.deepEqual(await check(), { status: "frozen" });
+  await db
+    .prepare(
+      "UPDATE workspace_revision_usage SET content_bytes=content_bytes-1 WHERE scope='database'",
+    )
+    .run();
+  await db.prepare("INSERT INTO workspace_revision_usage VALUES ('account','extra',1,0)").run();
+  assert.deepEqual(await check(), { status: "frozen" });
+  await db.prepare("DELETE FROM workspace_revision_usage WHERE scope_id='extra'").run();
+  assert.deepEqual(await check(), { status: "consistent" });
+  await db
+    .prepare("DELETE FROM workspace_revision_usage WHERE scope='project' AND scope_id=?")
+    .bind(projectId)
+    .run();
+  assert.deepEqual(await check(), { status: "frozen" });
+  const current = await store.current(input);
+  assert.equal(current.revisionId, receipt.revisionId);
+  assert.equal(current.revision.html, input.revision.html);
+  assert.deepEqual(
+    await checkWorkspaceAccounting(
+      {
+        prepare: () => {
+          throw Error("unavailable");
+        },
+      },
+      { mode: "test" },
+    ),
+    { status: "unavailable" },
+  );
 });
