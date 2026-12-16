@@ -27,6 +27,36 @@ export const MAX_CONTENT = 65536;
 // proposed retention and deletion policy (to agree before any migration).
 export const MAX_REVISIONS = 200;
 export const MAX_DRAFT_OPERATIONS = 5000;
+// Provisional local rehearsal limits, not approved production entitlements.
+// The database ceiling leaves headroom for auth, receipts, indexes and pages.
+export const WORKSPACE_STORAGE_LIMITS = Object.freeze({
+  projectBytes: 8 * 1024 * 1024,
+  accountBytes: 24 * 1024 * 1024,
+  databaseBytes: 100 * 1024 * 1024,
+  documentsPerProject: 8,
+});
+function checkedLimits(limits) {
+  return Object.keys(WORKSPACE_STORAGE_LIMITS).map((key) => {
+    const value = limits[key];
+    if (!Number.isSafeInteger(value) || value < 1 || value > WORKSPACE_STORAGE_LIMITS[key])
+      throw Error("Invalid workspace storage limit");
+    return value;
+  });
+}
+// Used by both write and receipt lookup, inside one D1 transaction. Project
+// and account are the already session-scoped SQL aliases p and a.
+function fitsBudget(start) {
+  const [bytes, document, project, account, database, count] = Array.from(
+    { length: 6 },
+    (_, i) => "?" + (start + i),
+  );
+  const usage = (column, scope, id) =>
+    `COALESCE((SELECT ${column} FROM workspace_revision_usage WHERE scope='${scope}' AND scope_id=${id}),0)`;
+  return `(${usage("content_bytes", "project", "p.id")}+${bytes}<=${project}
+    AND ${usage("content_bytes", "account", "a.id")}+${bytes}<=${account}
+    AND ${usage("content_bytes", "database", "'all'")}+${bytes}<=${database}
+    AND ${usage("documents", "project", "p.id")}+${document}<=${count})`;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DIGEST = /^[A-Za-z0-9_-]{43}$/;
 const isUuid = (v) => typeof v === "string" && UUID.test(v);
@@ -74,10 +104,17 @@ function rows(result) {
   return result.results;
 }
 
-export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = {}) {
+export function createRevisionStore(
+  db,
+  { newId = () => crypto.randomUUID(), limits = WORKSPACE_STORAGE_LIMITS } = {},
+) {
+  const budget = checkedLimits(limits);
   // Runs the guarded write and the outcome lookup as one D1 batch (one
   // transaction). The outcome row is the operation's own stored result.
-  async function commit({ sessionDigest, now, operationId, projectId, fingerprint, kind }, write) {
+  async function commit(
+    { sessionDigest, now, operationId, projectId, fingerprint, kind, bytes = 0, document = 0 },
+    write,
+  ) {
     const outcome = db
       .prepare(
         `WITH ${ACTOR}
@@ -87,6 +124,8 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
             CASE WHEN o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
           WHEN p.id IS NULL THEN 'not_found'
           WHEN ?6='apply' AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)>=?7
+            THEN 'capacity'
+          WHEN ?6='apply' AND NOT ${fitsBudget(9)}
             THEN 'capacity'
           WHEN (SELECT COUNT(*) FROM workspace_draft_operations d WHERE d.owner=a.id)>=?8
             THEN 'capacity'
@@ -105,6 +144,9 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
         kind,
         MAX_REVISIONS,
         MAX_DRAFT_OPERATIONS,
+        bytes,
+        document,
+        ...budget,
       );
     try {
       const results = await db.batch([write, outcome]);
@@ -150,6 +192,8 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
       }
       const id = newId();
       if (!isUuid(id)) return invalid();
+      const bytes = new TextEncoder().encode(content).byteLength;
+      const document = Object.hasOwn(input.revision, "documentContractVersion") ? 1 : 0;
       const hash = await sha256(content);
       const fingerprint = await sha256(
         JSON.stringify(["apply", projectId, baseRevisionId, draftVersion, hash]),
@@ -166,6 +210,7 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
           WHERE p.draft_version=?9 AND p.revision_id IS ?10
             AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)<?11
             AND (SELECT COUNT(*) FROM workspace_draft_operations d WHERE d.owner=a.id)<?12
+            AND ${fitsBudget(13)}
           ON CONFLICT(owner, operation_id) DO NOTHING`,
         )
         .bind(
@@ -181,9 +226,12 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
           baseRevisionId,
           MAX_REVISIONS,
           MAX_DRAFT_OPERATIONS,
+          bytes,
+          document,
+          ...budget,
         );
       return commit(
-        { sessionDigest, now, operationId, projectId, fingerprint, kind: "apply" },
+        { sessionDigest, now, operationId, projectId, fingerprint, kind: "apply", bytes, document },
         write,
       );
     },
