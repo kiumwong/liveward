@@ -117,12 +117,12 @@ test("only ticked features reach the model, as catalog values", async () => {
   assert.equal("features" in context.observations, false);
   assert.deepEqual(context.borrowFeatures, [
     { kind: "menu", pattern: "menu", variant: "list" },
-    { kind: "booking", pattern: "booking", variant: "embed", provider: "opentable" },
+    { kind: "booking", pattern: "booking", variant: "embed" },
   ]);
   const messages = generationMessages("A brunch cafe", null, MODELS.qwen, [context]);
   assert.match(messages[1].content, /"borrowFeatures"/);
   assert.match(messages[0].content, /borrowFeatures/);
-  assert.doesNotMatch(messages[1].content, /Secret|example\.com/);
+  assert.doesNotMatch(messages[1].content, /Secret|example\.com|opentable/i);
 });
 
 test("without ticks the generation context is unchanged by detection", async () => {
@@ -130,4 +130,54 @@ test("without ticks the generation context is unchanged by detection", async () 
   const [context] = evidenceContext(validateEvidence([evidence]));
   assert.equal("borrowFeatures" in context, false);
   assert.equal("features" in context.observations, false);
+});
+
+const classify = (body) =>
+  detectFeatures("<body>" + body + "</body>").map((f) => f.pattern + ":" + f.variant);
+
+test("a contact form with name, email and message is a contact form, not a newsletter", () => {
+  assert.deepEqual(
+    classify(
+      '<section><h2>Get in touch</h2><form><input name="n"><input type="email" name="e"><textarea name="m"></textarea><button>Send</button></form></section>',
+    ),
+    ["contact-form:form"],
+  );
+  assert.deepEqual(
+    classify(
+      '<section><h2>Write to us</h2><form><input type="email" name="e"><textarea name="m"></textarea></form></section>',
+    ),
+    ["contact-form:form"],
+  );
+});
+
+test("a genuine newsletter signup is still a newsletter", () => {
+  assert.deepEqual(
+    classify('<section><h2>Stay in the loop</h2><form><input type="email"></form></section>'),
+    ["newsletter:signup"],
+  );
+  assert.deepEqual(
+    classify(
+      '<section><h2>Subscribe to our newsletter</h2><form><input name="n"><input type="email"></form></section>',
+    ),
+    ["newsletter:signup"],
+  );
+});
+
+test("a booking link beside an unrelated map iframe is a booking button, not an embed", () => {
+  const found = detectFeatures(
+    '<body><section><h2>Visit</h2><a href="https://calendly.com/x/30">Book</a><iframe src="https://www.google.com/maps/embed?pb=1"></iframe></section></body>',
+  ).find((f) => f.pattern === "booking");
+  assert.equal(found.variant, "link");
+});
+
+test("a provider iframe or widget script is an embedded booking", () => {
+  for (const tagHtml of [
+    '<iframe src="https://widgets.resy.com/x"></iframe>',
+    '<script src="https://assets.calendly.com/assets/external/widget.js"></script><div></div><p>Book</p>',
+  ]) {
+    const found = detectFeatures(
+      "<body><section><h2>Book</h2>" + tagHtml + "</section></body>",
+    ).find((f) => f.pattern === "booking");
+    assert.equal(found.variant, "embed", tagHtml);
+  }
 });

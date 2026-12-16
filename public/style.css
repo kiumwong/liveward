@@ -748,3 +748,7 @@ footer {
 .reference-features input {
   width: auto;
 }
+
+.reference-features-note {
+  flex-basis: 100%;
+}

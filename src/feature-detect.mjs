@@ -49,6 +49,20 @@ function hosts(text) {
     out.push(m[2].toLowerCase());
   return out;
 }
+function providerOf(host) {
+  for (const [provider, domains] of Object.entries(BOOKING_PROVIDERS))
+    if (domains.some((d) => host === d || host.endsWith("." + d))) return provider;
+  return null;
+}
+// Embedded only when the provider itself is the iframe or widget script,
+// not when an unrelated iframe (a map, a video) sits beside a link.
+function bookingEmbedded(text) {
+  for (const m of text.matchAll(
+    /<(?:iframe|script)\b[^>]*\bsrc\s*=\s*["']?(?:https?:)?\/\/([a-z0-9.-]+)/gi,
+  ))
+    if (providerOf(m[1].toLowerCase())) return true;
+  return false;
+}
 function bookingProvider(text) {
   for (const host of hosts(text))
     for (const [provider, domains] of Object.entries(BOOKING_PROVIDERS))
@@ -80,7 +94,7 @@ function classify(raw, index) {
   if (provider)
     return {
       pattern: "booking",
-      variant: /<iframe\b/i.test(raw) ? "embed" : "link",
+      variant: bookingEmbedded(raw) ? "embed" : "link",
       provider,
       counts,
     };
@@ -98,9 +112,18 @@ function classify(raw, index) {
       variant: tag(s, "table") ? "table" : images >= 3 ? "cards" : "list",
       counts,
     };
-  if (forms && emailInputs && fields <= 3)
+  // A message box or three or more fields is a contact form. A signup needs
+  // an email field, no message box, at most two fields and either a single
+  // field or signup wording.
+  if (forms && (tag(s, "textarea") || fields >= 3))
+    return { pattern: "contact-form", variant: "form", counts };
+  if (
+    forms &&
+    emailInputs &&
+    fields <= 2 &&
+    (fields === 1 || /\b(?:subscribe|newsletter|sign[\s-]?up|mailing list)\b/i.test(text))
+  )
     return { pattern: "newsletter", variant: "signup", counts };
-  if (forms && fields >= 3) return { pattern: "contact-form", variant: "form", counts };
   if (/(?:google\.[a-z.]+\/maps|maps\.google|openstreetmap\.org|maps\.apple)/i.test(raw))
     return { pattern: "hours-map", variant: "map", counts };
   if (tally(text, DAYS) >= 5) return { pattern: "hours-map", variant: "hours", counts };
@@ -153,7 +176,7 @@ export function detectFeatures(html) {
     if (provider)
       found.push({
         pattern: "booking",
-        variant: /<iframe\b/i.test(body) ? "embed" : "link",
+        variant: bookingEmbedded(body) ? "embed" : "link",
         provider,
         counts: { images: 0, prices: 0, items: 0 },
       });

@@ -451,12 +451,9 @@ export function evidenceContext(evidence) {
       ? {
           borrowFeatures: e.observations.features
             .filter((f) => e.borrow.includes(f.id))
-            .map(({ kind, pattern, variant, provider }) => ({
-              kind,
-              pattern,
-              variant,
-              ...(provider ? { provider } : {}),
-            })),
+            // The provider stays in detection: the model only needs the
+            // generic pattern to build a CTA to the user's own destination.
+            .map(({ kind, pattern, variant }) => ({ kind, pattern, variant })),
         }
       : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),

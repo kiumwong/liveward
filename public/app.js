@@ -1937,7 +1937,11 @@ function renderReferences() {
       group.className = "reference-features";
       const legend = document.createElement("legend");
       legend.textContent = "Features to borrow";
-      group.append(legend);
+      const note = document.createElement("small");
+      note.className = "reference-features-note";
+      note.textContent =
+        "Ticked features are design requests for your site. Check the preview to see how each was built.";
+      group.append(legend, note);
       for (const f of features) {
         const label = document.createElement("label");
         const box = document.createElement("input");

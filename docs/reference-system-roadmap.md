@@ -191,7 +191,9 @@ provider enum, never a URL. Features are stored on the client-held
 evidence (`observations.features`, revalidated by `safeFeatures`); the
 Studio lists them as "Features to borrow" checkboxes, and only ticked
 features (`borrow` ids) reach the model, as `borrowFeatures` catalog
-values. Detection is rule-based: no new fetch, binding or model call, $0.
+values (pattern and variant only; the booking provider stays in detection).
+Ticked features are design requests, not a guarantee: no rendered-output
+check confirms each was built yet. Detection is rule-based: no new fetch, binding or model call, $0.
 Restyling a single existing section waits on section editing's apply path;
 until then ticked features shape whole-site generation. Designs for the
 full picker are tracked in issue #176.
