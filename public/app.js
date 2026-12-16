@@ -1,7 +1,8 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { FEATURE_LABELS } from "/feature-labels.js";
+import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
+import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
@@ -276,6 +277,8 @@ let references = [];
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
 let failedReferences = [];
+// Feature Library picks (catalog ids), used with or without a reference site.
+let libraryPicks = [];
 // At most one failed entry per attempted page (the 3-reference cap bounds
 // the list); the generation shortfall is capped so a long failure reason
 // cannot blow up the generation message.
@@ -829,6 +832,7 @@ function setBusy(v) {
     "button, .reference-features input, .reference-trait",
   ))
     control.disabled = v;
+  renderFeatureLibrary();
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
     control.disabled = v;
@@ -1394,7 +1398,11 @@ async function createWebsite() {
   startActivity("Generating website");
   status("Generating…");
   try {
-    const data = await api("generate", { prompt, model: $("model").value, references }, activity);
+    const data = await api(
+      "generate",
+      { prompt, model: $("model").value, references, libraryFeatures: libraryPicks },
+      activity,
+    );
     if (currentProjectId !== opProject || opId !== operationSeq) {
       status(
         "The result arrived after you switched projects, so it was not applied. Your draft is unchanged.",
@@ -1469,6 +1477,7 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
+        libraryFeatures: libraryPicks,
         html: outbound.html,
       },
       activity,
@@ -1938,6 +1947,34 @@ function referenceShortfall() {
   if (text.length > SHORTFALL_MAX_LENGTH) text = text.slice(0, SHORTFALL_MAX_LENGTH) + "…";
   return text;
 }
+// Feature Library checkboxes. Unticked boxes are disabled at the cap so the
+// request never carries more than the server accepts.
+function renderFeatureLibrary() {
+  const list = $("featureLibraryList");
+  if (!list) return;
+  const full = libraryPicks.length >= MAX_LIBRARY_FEATURES;
+  list.replaceChildren();
+  for (const id of LIBRARY_FEATURES) {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = id;
+    box.checked = libraryPicks.includes(id);
+    box.disabled = busy || (full && !box.checked);
+    box.addEventListener("change", () => {
+      const picked = new Set(libraryPicks);
+      if (box.checked) picked.add(id);
+      else picked.delete(id);
+      libraryPicks = LIBRARY_FEATURES.filter((x) => picked.has(x));
+      renderFeatureLibrary();
+      const again = list.querySelector('input[value="' + id + '"]');
+      if (again) again.focus();
+    });
+    const key = id.replace(/-(?=[^-]+$)/, ":");
+    label.append(box, " " + FEATURE_LABELS[key]);
+    list.append(label);
+  }
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -1986,6 +2023,16 @@ function renderReferences() {
         "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built. Forms are layout only until you connect them.";
       group.setAttribute("aria-describedby", note.id);
       group.append(legend, note);
+      // Too-close guard: say so when most of this site is ticked. The
+      // server applies the same rule (tooClose) when it builds the request.
+      const close = document.createElement("small");
+      close.className = "reference-close-note";
+      close.setAttribute("role", "status");
+      const updateClose = () => {
+        close.textContent = tooClose((e.borrow ?? []).length, features.length)
+          ? "You've picked most of this site, so Liveward will use different colors and fonts to keep your site your own."
+          : "";
+      };
       for (const f of features) {
         const label = document.createElement("label");
         const box = document.createElement("input");
@@ -1997,10 +2044,13 @@ function renderReferences() {
           if (box.checked) picked.add(f.id);
           else picked.delete(f.id);
           e.borrow = features.map((x) => x.id).filter((id) => picked.has(id));
+          updateClose();
         });
         label.append(box, " " + (FEATURE_LABELS[f.pattern + ":" + f.variant] ?? f.pattern));
         group.append(label);
       }
+      updateClose();
+      group.append(close);
       p.append(group);
     }
     const remove = document.createElement("button");
@@ -2045,6 +2095,7 @@ function renderReferences() {
   }
   if (!references.length && !failedReferences.length)
     list.textContent = "No inspiration yet — add a website for more tailored design.";
+  renderFeatureLibrary();
   updateCreationReady();
 }
 async function addInspiration() {
@@ -2210,6 +2261,7 @@ function snapshotProject() {
     pendingCode,
     failedReferences: JSON.parse(JSON.stringify(failedReferences)),
     references: JSON.parse(JSON.stringify(references)),
+    libraryPicks: [...libraryPicks],
     html,
     revision: draftRevision,
     revisionSeq,
@@ -2255,6 +2307,7 @@ function loadProject(project) {
   savedBrief = project.brief;
   references = JSON.parse(JSON.stringify(project.references));
   failedReferences = JSON.parse(JSON.stringify(project.failedReferences ?? []));
+  libraryPicks = (project.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
   html = project.html;
   committedHtml = html;
   draftRevision = project.revision;
@@ -2299,6 +2352,7 @@ function resetWorkspace() {
   savedBrief = "";
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -2638,6 +2692,7 @@ $("referenceUrl").addEventListener("keydown", (event) => {
 $("clearReferences").onclick = () => {
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   renderReferences();
   $("referenceConsent").checked = false;
   referenceStatus("Inspiration cleared.");

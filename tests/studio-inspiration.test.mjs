@@ -4,6 +4,12 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
+import {
+  FEATURE_LABELS,
+  LIBRARY_FEATURES,
+  MAX_LIBRARY_FEATURES,
+  tooClose,
+} from "../public/feature-labels.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -64,6 +70,10 @@ function studio() {
     replaceWithUpload: () => ({ ok: false, reason: "no_photo" }),
     analyzeProjection: async () => projectionResult,
     STARTER_PREVIEWS,
+    FEATURE_LABELS,
+    LIBRARY_FEATURES,
+    MAX_LIBRARY_FEATURES,
+    tooClose,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
     holdLocalImages,
     restoreLocalImages,
