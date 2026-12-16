@@ -18,7 +18,9 @@ for (const name of [
   "design.js",
   "reference-visual.js",
   "starter-previews.js",
+  "feature-labels.js",
   "curated-photos.js",
+  "curated-detection.js",
   "photo-swap.js",
   "curated-photos-data.js",
   "content-csp.js",
@@ -209,6 +211,27 @@ async function creationChecks(width) {
     () => evaluate("document.querySelectorAll('#gallery .starter').length === 12"),
     "Gallery did not render 12 starter cards",
   );
+  // All 12 original images decode and fit their frames without cropping.
+  await waitFor(
+    () =>
+      evaluate(
+        "Array.from(document.querySelectorAll('#gallery .starter-art img')).length === 12 && Array.from(document.querySelectorAll('#gallery .starter-art img')).every(i=>i.complete&&i.naturalWidth>0&&i.naturalHeight>0)",
+      ),
+    "Starter previews did not decode",
+  );
+  const fits = await evaluate(`
+    Array.from(document.querySelectorAll('#gallery .starter-art img')).map(img => {
+      const frame = img.parentElement;
+      const r = img.getBoundingClientRect();
+      const f = frame.getBoundingClientRect();
+      return getComputedStyle(img).objectFit === 'contain' &&
+        getComputedStyle(frame).aspectRatio === '2 / 1' &&
+        r.width > 0 && r.height > 0 &&
+        r.width <= f.width + 1 && r.height <= f.height + 1;
+    })
+  `);
+  assert.deepEqual(fits, Array(12).fill(true), "Starter art cropped or outside its frame");
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   // Search filters the gallery.
   await setValue("#search", "flor");
   assert.equal(await evaluate("document.querySelectorAll('#gallery .starter').length"), 1);

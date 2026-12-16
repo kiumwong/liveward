@@ -11,8 +11,10 @@ import { resolveCuratedPhotos } from "../public/curated-photos.js";
 
 const assets = new Map();
 const publicDir = new URL("../public/", import.meta.url);
-for (const name of await readdir(publicDir))
-  assets.set("/" + name, await readFile(new URL(name, publicDir)));
+// Top-level files only: the Studio page loads nothing from subdirectories
+// such as public/photos (inert until the #165 ASSETS switch).
+for (const entry of await readdir(publicDir, { withFileTypes: true }))
+  if (entry.isFile()) assets.set("/" + entry.name, await readFile(new URL(entry.name, publicDir)));
 const cafe = resolveCuratedPhotos(
   '<!doctype html><html><head><title>Ember</title></head><body><h1>Ember bakery cafe</h1><img data-slot="hero" class="hero"><img data-slot="product-1"></body></html>',
 ).html;

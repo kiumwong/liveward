@@ -167,3 +167,31 @@ Full live-browser capture, screenshots and photoreal licensed assets remain
 deferred pending isolation, quota and quality validation. No new paid
 resources or automatic production migrations. Browser Rendering as a
 bot-block workaround is decision 1 under item (a), not a commitment.
+
+## Inspire feature borrowing — Phase 0 (founder-chosen direction, 2026-12-15)
+
+The Studio's per-reference "What do you want to borrow?" note was collected
+but dropped by `validateEvidence`, so it never reached the model. It now
+passes through as `userWantsToBorrow` in the generation context: the user's
+own words (like the project description, never reference text), one plain
+line of at most 200 characters with control characters and angle brackets
+replaced. No new fetch, binding or model call; cost stays $0. Later phases
+(per-section feature picker on top of section editing, new section kinds,
+a Feature Library fallback, and optional Browser Rendering) are in the
+Inspire rework proposal and need section editing's apply path first.
+
+## Inspire feature borrowing — Phase 1a: feature detection (2026-12-16)
+
+`src/feature-detect.mjs` splits the bounded HTML snapshot into top-level
+sections and classifies each into a fixed catalog (hero, menu, services,
+gallery, reviews, FAQ, booking, hours/map, contact form, newsletter) with
+a variant and small counts. Booking is recognised by the host of an iframe, script or link against a provider allowlist; the provider and URL are used only inside detection and are never stored or sent to the model. Feature ids derive from the catalog entry (for example `menu-list`). Features are stored on the client-held
+evidence (`observations.features`, revalidated by `safeFeatures`); the
+Studio lists them as "Features to borrow" checkboxes, and only ticked
+features (`borrow` ids) reach the model, as `borrowFeatures` catalog
+values (pattern and variant only; the booking provider stays in detection).
+Ticked features are design requests, not a guarantee: no rendered-output
+check confirms each was built yet. Detection is rule-based: no new fetch, binding or model call, $0.
+Restyling a single existing section waits on section editing's apply path;
+until then ticked features shape whole-site generation. Designs for the
+full picker are tracked in issue #176.
