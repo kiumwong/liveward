@@ -76,3 +76,88 @@ test("receipt pointing to its own non-document revision cannot confirm HTML", as
   assert.deepEqual(await client.check(projectId), { status: "outcome_unconfirmed" });
   assert.equal(pending().operationId, operationId);
 });
+
+function freshSaveFixture({ afterReserve, afterRead, afterPost, reply } = {}) {
+  let record = null;
+  let epoch = 1;
+  const captured = epoch;
+  const calls = [];
+  const switchAccount = () => epoch++;
+  const client = createStudioSaveClient({
+    mode: "test",
+    newId: () => operationId,
+    contextIsCurrent: () => epoch === captured,
+    allowTransfer: () => true,
+    journal: {
+      read: async () => record,
+      reserve: async (value) => {
+        record = value;
+        afterReserve?.(switchAccount);
+        return true;
+      },
+      clear: async () => {
+        record = null;
+        return true;
+      },
+    },
+    transport: async (path, init) => {
+      calls.push(init.method);
+      if (init.method === "POST") {
+        afterPost?.(switchAccount);
+        return reply();
+      }
+      afterRead?.(switchAccount);
+      return Response.json({
+        project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+      });
+    },
+  });
+  return {
+    client,
+    calls,
+    pending: () => record,
+    save: () => client.save({ projectId, baseRevisionId: null, draftVersion: 0, html }),
+  };
+}
+
+test("only exact definitive server refusals clear a first-attempt journal", async () => {
+  for (const [status, code, expected] of [
+    [409, "conflict", "conflict"],
+    [503, "capacity_unavailable", "capacity"],
+  ]) {
+    const exact = freshSaveFixture({
+      reply: () => Response.json({ error: code }, { status }),
+    });
+    assert.deepEqual(await exact.save(), { status: expected });
+    assert.equal(exact.pending(), null);
+    for (const body of [{ error: "unexpected" }, { error: code, extra: true }]) {
+      const ambiguous = freshSaveFixture({
+        reply: () => Response.json(body, { status }),
+      });
+      assert.deepEqual(await ambiguous.save(), { status: "outcome_unconfirmed" });
+      assert.equal(ambiguous.pending().operationId, operationId);
+      assert.deepEqual(ambiguous.calls, ["GET", "POST"]);
+    }
+  }
+  const nonJson = freshSaveFixture({
+    reply: () => new Response("Unexpected proxy response", { status: 409 }),
+  });
+  assert.deepEqual(await nonJson.save(), { status: "outcome_unconfirmed" });
+  assert.equal(nonJson.pending().operationId, operationId);
+});
+
+test("account epoch changes stop new document transfer and suppress stale results", async () => {
+  for (const hook of ["afterRead", "afterReserve", "afterPost"]) {
+    const f = freshSaveFixture({
+      [hook]: (change) => change(),
+      reply: () => Response.json({ revisionId: receiptId, draftVersion: 1 }),
+    });
+    assert.deepEqual(await f.save(), { status: "session_changed" });
+    assert.deepEqual(f.calls, hook === "afterPost" ? ["GET", "POST"] : ["GET"]);
+    assert.equal(f.pending()?.operationId ?? null, hook === "afterRead" ? null : operationId);
+    assert.deepEqual(await f.client.reopen(projectId), { status: "session_changed" });
+    assert.deepEqual(await f.client.check(projectId), { status: "session_changed" });
+    assert.deepEqual(await f.client.replay(projectId, html), { status: "session_changed" });
+    assert.deepEqual(f.calls, hook === "afterPost" ? ["GET", "POST"] : ["GET"]);
+  }
+});
