@@ -16,6 +16,36 @@ export const sectionRevisionSchema = [
     created_at INTEGER NOT NULL
   ) STRICT`,
   `CREATE INDEX workspace_revisions_project ON workspace_revisions(project_id, created_at)`,
+  // Local-only transactional counters: no history scan on each Apply.
+  // Zero rows are removed on deletion, including owner/project identifiers.
+  `CREATE TABLE workspace_revision_usage (
+    scope TEXT NOT NULL CHECK(scope IN ('project','account','database')),
+    scope_id TEXT NOT NULL,
+    content_bytes INTEGER NOT NULL CHECK(content_bytes>=0),
+    documents INTEGER NOT NULL CHECK(documents>=0),
+    PRIMARY KEY(scope,scope_id)
+  ) STRICT`,
+  `CREATE TRIGGER workspace_revision_usage_insert AFTER INSERT ON workspace_revisions BEGIN
+    INSERT INTO workspace_revision_usage(scope,scope_id,content_bytes,documents) VALUES
+      ('project',NEW.project_id,length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END),
+      ('account',NEW.owner,length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END),
+      ('database','all',length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END)
+    ON CONFLICT(scope,scope_id) DO UPDATE SET
+      content_bytes=content_bytes+excluded.content_bytes, documents=documents+excluded.documents;
+  END`,
+  `CREATE TRIGGER workspace_revision_usage_delete AFTER DELETE ON workspace_revisions BEGIN
+    UPDATE workspace_revision_usage SET
+      content_bytes=content_bytes-length(CAST(OLD.content AS BLOB)),
+      documents=documents-CASE WHEN json_extract(OLD.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END
+    WHERE (scope='project' AND scope_id=OLD.project_id)
+       OR (scope='account' AND scope_id=OLD.owner)
+       OR (scope='database' AND scope_id='all');
+    SELECT RAISE(ABORT,'workspace usage counters inconsistent') WHERE changes()<>3;
+    DELETE FROM workspace_revision_usage WHERE content_bytes=0 AND documents=0
+      AND ((scope='project' AND scope_id=OLD.project_id)
+        OR (scope='account' AND scope_id=OLD.owner)
+        OR (scope='database' AND scope_id='all'));
+  END`,
   // Content is immutable while it exists; deletion follows the project
   // (cascade) so required deletion is never blocked.
   `CREATE TRIGGER workspace_revisions_no_update BEFORE UPDATE ON workspace_revisions
