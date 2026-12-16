@@ -26,16 +26,14 @@ const page = `<!doctype html><html><head><title>Secret Brand Bistro</title></hea
 </body></html>`;
 
 test("detects each catalog pattern on a typical small-business page", () => {
-  const found = detectFeatures(page).map(
-    (f) => f.pattern + ":" + f.variant + (f.provider ? "/" + f.provider : ""),
-  );
+  const found = detectFeatures(page).map((f) => f.pattern + ":" + f.variant);
   assert.deepEqual(found, [
     "hero:media",
     "menu:list",
     "gallery:carousel",
     "reviews:quotes",
     "faq:accordion",
-    "booking:embed/opentable",
+    "booking:embed",
     "hours-map:map",
     "newsletter:signup",
   ]);
@@ -51,8 +49,8 @@ test("a booking link in the header counts as a site feature", () => {
     '<body><header><a href="https://calendly.com/someone/30min">Book now</a></header><section><h1>Hi</h1></section></body>';
   const booking = detectFeatures(html).find((f) => f.pattern === "booking");
   assert.deepEqual(
-    { variant: booking.variant, provider: booking.provider },
-    { variant: "link", provider: "calendly" },
+    { id: booking.id, variant: booking.variant, provider: booking.provider },
+    { id: "booking-link", variant: "link", provider: undefined },
   );
 });
 
@@ -73,30 +71,82 @@ test("bad input yields no features", () => {
 
 test("safeFeatures keeps only catalog values and drops everything else", () => {
   const out = safeFeatures([
-    { id: "f1", pattern: "menu", variant: "list", counts: { prices: 5, items: 9, images: -1 } },
-    { id: "f2", pattern: "booking", variant: "link", provider: "evil", counts: {} },
-    { id: "f3", pattern: "menu", variant: "<script>" },
+    {
+      id: "menu-list",
+      pattern: "menu",
+      variant: "list",
+      counts: { prices: 5, items: 9, images: -1 },
+    },
+    { id: "booking-link", pattern: "booking", variant: "link", provider: "evil", counts: {} },
+    { id: "menu-<script>", pattern: "menu", variant: "<script>" },
+    { id: "menu-list", pattern: "menu", variant: "list" },
     { id: "f1", pattern: "faq", variant: "list" },
-    { id: "nope", pattern: "faq", variant: "list" },
-    { id: "f4", pattern: "toString", variant: "x" },
+    { id: "toString-x", pattern: "toString", variant: "x" },
     "junk",
   ]);
   assert.deepEqual(out, [
     {
-      id: "f1",
+      id: "menu-list",
       kind: "menu",
       pattern: "menu",
       variant: "list",
       counts: { images: 0, prices: 5, items: 9 },
     },
     {
-      id: "f2",
+      id: "booking-link",
       kind: "booking",
       pattern: "booking",
       variant: "link",
       counts: { images: 0, prices: 0, items: 0 },
     },
   ]);
+});
+
+test("feature ids are stable across detection order and carry no provider", () => {
+  const a = detectFeatures(page);
+  const reordered = page.replace(
+    /(<section id="menu">[\s\S]*?<\/section>)([\s\S]*?)(<section><h2>FAQ[\s\S]*?<\/section>)/,
+    "$3$2$1",
+  );
+  const b = detectFeatures(reordered);
+  const ids = (list) => Object.fromEntries(list.map((f) => [f.pattern, f.id]));
+  assert.deepEqual(ids(a), ids(b));
+  assert.notDeepEqual(
+    a.map((f) => f.id),
+    b.map((f) => f.id),
+  );
+  assert.equal(
+    a.some((f) => "provider" in f),
+    false,
+  );
+});
+
+test("detection that found nothing is kept as an empty list, distinct from an old record", () => {
+  const base = {
+    schemaVersion: 1,
+    kind: "website",
+    source: "https://example.com/",
+    digest: "a".repeat(64),
+  };
+  const [found, old] = validateEvidence([
+    { ...base, observations: { features: [] } },
+    { ...base, observations: {} },
+  ]);
+  assert.deepEqual(found.observations.features, []);
+  assert.equal("features" in old.observations, false);
+});
+
+test("booking labels promise only what generation builds", () => {
+  assert.doesNotMatch(FEATURE_LABELS["booking:embed"], /embed/i);
+  assert.doesNotMatch(FEATURE_LABELS["booking:link"], /embed/i);
+});
+
+test("generation never invents reviews, form backends or third-party booking widgets", () => {
+  const system = generationMessages("A cafe", null, MODELS.qwen, [])[0].content;
+  assert.match(system, /instead of adding a duplicate/);
+  assert.match(system, /never embed a third-party widget/);
+  assert.match(system, /never claim messages or signups are received/);
+  assert.match(system, /Never invent reviews, testimonials, FAQ answers/);
 });
 
 test("every pattern and variant has a Studio label", () => {
@@ -111,7 +161,7 @@ test("only ticked features reach the model, as catalog values", async () => {
   const features = evidence.observations.features;
   const menu = features.find((f) => f.pattern === "menu");
   const booking = features.find((f) => f.pattern === "booking");
-  const [e] = validateEvidence([{ ...evidence, borrow: [menu.id, booking.id, "f99", 7] }]);
+  const [e] = validateEvidence([{ ...evidence, borrow: [menu.id, booking.id, "faq-nope", 7] }]);
   assert.deepEqual(e.borrow, [menu.id, booking.id]);
   const [context] = evidenceContext([e]);
   assert.equal("features" in context.observations, false);

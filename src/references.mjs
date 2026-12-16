@@ -190,7 +190,9 @@ function safeObservations(o) {
     language: LANGUAGES.includes(o.language) ? o.language : null,
     design: Array.isArray(o.design) ? DESIGN_SIGNALS.filter((v) => o.design.includes(v)) : [],
     ...(safeVisual(o.visual) ? { visual: safeVisual(o.visual) } : {}),
-    ...(safeFeatures(o.features).length ? { features: safeFeatures(o.features) } : {}),
+    // An empty list means detection ran and found nothing; absent means a
+    // record from before detection existed.
+    ...(Array.isArray(o.features) ? { features: safeFeatures(o.features) } : {}),
   };
 }
 export function validateEvidence(value) {

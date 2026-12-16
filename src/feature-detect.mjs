@@ -16,7 +16,8 @@ export const PATTERNS = Object.freeze({
   newsletter: { kind: "contact", variants: ["signup"] },
 });
 // Booking providers recognised by the host of an iframe, script or link.
-// Only the provider enum leaves this module, never the URL.
+// Only used to recognise a booking feature: neither the provider nor the
+// URL leaves this module.
 export const BOOKING_PROVIDERS = Object.freeze({
   calendly: ["calendly.com"],
   square: ["squareup.com", "square.site"],
@@ -87,15 +88,14 @@ function classify(raw, index) {
   const prices = tally(text, CURRENCY);
   const items = tag(s, "li") + tag(s, "tr") + tag(s, "h3") + tag(s, "article");
   const counts = { images, prices, items };
-  const provider = bookingProvider(raw);
+  const booking = bookingProvider(raw);
   const forms = tag(s, "form");
   const emailInputs = tally(s, /<input\b[^>]*type\s*=\s*["']?email/gi);
   const fields = tag(s, "input") + tag(s, "textarea") + tag(s, "select");
-  if (provider)
+  if (booking)
     return {
       pattern: "booking",
       variant: bookingEmbedded(raw) ? "embed" : "link",
-      provider,
       counts,
     };
   if (tag(s, "details") >= 3 || classHint(s, "faq|accordion"))
@@ -172,16 +172,20 @@ export function detectFeatures(html) {
   // A booking link outside any recognised section (a "Book now" button in
   // the header, say) still counts as a feature of the site.
   if (!found.some((f) => f.pattern === "booking") && found.length < MAX_FEATURES) {
-    const provider = bookingProvider(body);
-    if (provider)
+    if (bookingProvider(body))
       found.push({
         pattern: "booking",
         variant: bookingEmbedded(body) ? "embed" : "link",
-        provider,
         counts: { images: 0, prices: 0, items: 0 },
       });
   }
-  return found.map((f, i) => ({ id: "f" + (i + 1), kind: PATTERNS[f.pattern].kind, ...f }));
+  // Ids derive from the catalog entry (unique per site after de-duplication),
+  // so a saved tick still names the same feature if detection order shifts.
+  return found.map((f) => ({
+    id: f.pattern + "-" + f.variant,
+    kind: PATTERNS[f.pattern].kind,
+    ...f,
+  }));
 }
 const smallCount = (v) => (Number.isInteger(v) && v >= 0 && v <= 10000 ? v : 0);
 // Validates client-held feature records before they reach generation.
@@ -193,7 +197,7 @@ export function safeFeatures(value) {
     if (!f || typeof f !== "object" || Array.isArray(f)) continue;
     const spec = PATTERNS[f.pattern];
     if (!Object.hasOwn(PATTERNS, f.pattern) || !spec.variants.includes(f.variant)) continue;
-    if (typeof f.id !== "string" || !/^f\d{1,2}$/.test(f.id) || ids.has(f.id)) continue;
+    if (f.id !== f.pattern + "-" + f.variant || ids.has(f.id)) continue;
     ids.add(f.id);
     const c = f.counts && typeof f.counts === "object" ? f.counts : {};
     out.push({
@@ -201,9 +205,6 @@ export function safeFeatures(value) {
       kind: spec.kind,
       pattern: f.pattern,
       variant: f.variant,
-      ...(f.pattern === "booking" && Object.hasOwn(BOOKING_PROVIDERS, f.provider)
-        ? { provider: f.provider }
-        : {}),
       counts: {
         images: smallCount(c.images),
         prices: smallCount(c.prices),

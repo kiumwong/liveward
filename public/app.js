@@ -1930,6 +1930,13 @@ function renderReferences() {
     });
     p.append(trait);
     const features = e.observations?.features ?? [];
+    if (Array.isArray(e.observations?.features) && !features.length) {
+      const none = document.createElement("small");
+      none.className = "reference-features-note";
+      none.textContent =
+        "No specific features were detected on this site. Its overall look will still guide your design.";
+      p.append(none);
+    }
     if (features.length) {
       // Features detected on this site; ticked ones become sections of the
       // user's site. Labels come from Liveward's own catalog, never the site.
@@ -1940,7 +1947,7 @@ function renderReferences() {
       const note = document.createElement("small");
       note.className = "reference-features-note";
       note.textContent =
-        "Ticked features are design requests for your site. Check the preview to see how each was built.";
+        "Detected automatically, so some parts may be missed or mislabelled. Ticked features are design requests: check the preview to see how each was built.";
       group.append(legend, note);
       for (const f of features) {
         const label = document.createElement("label");
