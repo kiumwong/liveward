@@ -20,6 +20,7 @@
 //   contract needs ids that start with a letter, so contractRevisionId() adds
 //   the "rev-" prefix only when building a section revision object.
 import { validateManifest } from "../section.mjs";
+import { encodePrivateDocument } from "./document.mjs";
 
 export const MAX_CONTENT = 65536;
 // Bounded history per project; see docs/V0.6-section-revisions.md for the
@@ -56,6 +57,9 @@ async function sha256(text) {
 }
 
 function encode(revision) {
+  if (revision && Object.hasOwn(revision, "documentContractVersion")) {
+    return encodePrivateDocument(revision);
+  }
   validateManifest(revision);
   const content = JSON.stringify({
     sectionContractVersion: revision.sectionContractVersion,
