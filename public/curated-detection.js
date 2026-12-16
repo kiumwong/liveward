@@ -215,6 +215,26 @@ export function stripAttributes(tag, names) {
 // back locally. The placeholder is itself a valid embedded SVG, so the
 // Worker's repair keeps it, and if a model ever drops or garbles one the
 // worst case is a blank image, never a leaked or wrong photo.
+export function pictureSourceEdits(html, imgIndex) {
+  if (typeof html !== "string" || typeof imgIndex !== "number") return [];
+  let open = null;
+  for (const m of html.matchAll(/<picture\b[^>]*>/gi)) {
+    if (m.index >= imgIndex) break;
+    open = m;
+  }
+  if (!open) return [];
+  const openEnd = open.index + open[0].length;
+  if (/<\/picture\s*>/i.test(html.slice(openEnd, imgIndex))) return [];
+  const close = /<\/picture\s*>/i.exec(html.slice(imgIndex));
+  if (!close) return [];
+  const blockEnd = imgIndex + close.index;
+  const edits = [];
+  for (const m of html.slice(openEnd, blockEnd).matchAll(/<source\b[^>]*>/gi)) {
+    edits.push({ index: openEnd + m.index, length: m[0].length, replacement: "" });
+  }
+  return edits;
+}
+
 export const localImagePlaceholder = (n) =>
   "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20id%3D%22liveward-local-" +
   n +
