@@ -20,7 +20,7 @@
 //   contract needs ids that start with a letter, so contractRevisionId() adds
 //   the "rev-" prefix only when building a section revision object.
 import { validateManifest } from "../section.mjs";
-import { encodePrivateDocument } from "./document.mjs";
+import { decodePrivateDocument, encodePrivateDocument } from "./document.mjs";
 
 export const MAX_CONTENT = 65536;
 // Bounded history per project; see docs/V0.6-section-revisions.md for the
@@ -245,7 +245,7 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
               `WITH ${ACTOR}
               SELECT p.id AS project_id, p.revision_id, p.draft_version, r.content
               FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
-              LEFT JOIN workspace_revisions r ON r.id=p.revision_id AND r.project_id=p.id`,
+              LEFT JOIN workspace_revisions r ON r.id=p.revision_id AND r.project_id=p.id AND r.owner=p.owner`,
             )
             .bind(input.sessionDigest, input.now, input.projectId)
             .all(),
@@ -261,11 +261,19 @@ export function createRevisionStore(db, { newId = () => crypto.randomUUID() } = 
             draftVersion: row.draft_version,
             revision: null,
           };
+        if (!isUuid(row.revision_id) || !validVersion(row.draft_version) || row.draft_version < 1)
+          return unconfirmed();
+        const parsed = JSON.parse(row.content);
+        const id = contractRevisionId(row.revision_id);
+        const revision = Object.hasOwn(parsed, "documentContractVersion")
+          ? decodePrivateDocument(row.content, id)
+          : { ...parsed, id };
+        if (!Object.hasOwn(revision, "documentContractVersion")) validateManifest(revision);
         return {
           status: "ok",
           revisionId: row.revision_id,
           draftVersion: row.draft_version,
-          revision: { id: contractRevisionId(row.revision_id), ...JSON.parse(row.content) },
+          revision,
         };
       } catch {
         return unconfirmed();
