@@ -137,7 +137,9 @@ function resultResponse(result, action, expectedProjectId = null) {
 export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, clock = Date.now }) {
   return async function handle(request) {
     const url = new URL(request.url);
-    const match = /^\/api\/projects(?:\/([^/]+)(\/draft)?)?$/.exec(url.pathname);
+    const match = /^\/api\/projects(?:\/([^/]+)(\/draft(?:\/operations\/([^/]+))?)?)?$/.exec(
+      url.pathname,
+    );
     if (!match) return null;
     if (mode !== "test") return error("not_found", 404);
     try {
@@ -147,25 +149,16 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, cloc
         origin.origin !== studioOrigin ||
         url.origin !== studioOrigin ||
         url.search ||
-        (match[1] && !uuid.test(match[1]))
+        (match[1] && !uuid.test(match[1])) ||
+        (match[3] && !REVISION_UUID.test(match[3]))
       )
         return error("not_found", 404);
       const method = request.method;
-      const action = match[2]
-        ? method === "POST"
-          ? "saveDocument"
-          : null
-        : match[1]
-          ? method === "GET"
-            ? "read"
-            : method === "PATCH"
-              ? "saveBrief"
-              : null
-          : method === "GET"
-            ? "list"
-            : method === "POST"
-              ? "create"
-              : null;
+      let action = null;
+      if (match[3]) action = method === "GET" ? "operationStatus" : null;
+      else if (match[2]) action = method === "POST" ? "saveDocument" : null;
+      else if (match[1]) action = method === "GET" ? "read" : method === "PATCH" ? "saveBrief" : null;
+      else action = method === "GET" ? "list" : method === "POST" ? "create" : null;
       if (!action) return error("method_not_allowed", 405);
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
@@ -202,6 +195,28 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, cloc
           action,
           match[1],
         );
+      if (action === "operationStatus") {
+        if (!revisions) return error("capacity_unavailable", 503);
+        const result = await revisions.operationStatus({
+          ...context,
+          projectId: match[1],
+          operationId: match[3],
+        });
+        if (result?.status === "not_recorded") return json({ status: "not_recorded" });
+        if (result?.status !== "recorded") return resultResponse(result, action);
+        if (
+          typeof result.revisionId !== "string" ||
+          !REVISION_UUID.test(result.revisionId) ||
+          !validVersion(result.draftVersion) ||
+          result.draftVersion >= Number.MAX_SAFE_INTEGER
+        )
+          return error("outcome_unconfirmed", 503);
+        return json({
+          status: "recorded",
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+        });
+      }
       if (action === "saveDocument") {
         if (
           !exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) ||
