@@ -1,0 +1,361 @@
+// Loopback-only browser + real local Workerd/D1 acceptance fixture.
+// The fixture mounts the save controller, not the production Studio UI.
+// No production traffic, AI inference, real accounts or user uploads.
+import assert from "node:assert/strict";
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { Miniflare } from "miniflare";
+import { digestToken } from "../src/auth/session.mjs";
+import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
+import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
+import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { createWorkspaceHttp } from "../src/workspace/http.mjs";
+import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
+import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
+
+const authority = "https://studio.example.invalid";
+const now = 1_800_000_000_000;
+const tokens = {
+  desktop: "A".repeat(43),
+  phone: "C".repeat(42) + "A",
+  foreign: "B".repeat(42) + "A",
+};
+const payload = "<html><body><h1>Exact workspace 🍵</h1></body></html>";
+const root = await mkdtemp(join(tmpdir(), "liveward-workspace-browser-db-"));
+const mf = new Miniflare({
+  resourcePersistencePath: join(root, "data"),
+  unsafeDevRegistryPath: join(root, "registry"),
+  workers: [
+    {
+      config: {
+        name: "workspace-browser-roundtrip",
+        compatibilityDate: "2025-05-05",
+        env: { DB: { type: "d1", id: "workspace-browser-roundtrip" } },
+        manifest: {
+          mainModule: "index.mjs",
+          modules: {
+            "index.mjs": {
+              type: "esm",
+              contents: "export default{fetch(){return new Response()}}",
+            },
+          },
+        },
+      },
+    },
+  ],
+  cf: false,
+});
+const db = await mf.getD1Database("DB");
+await db.batch(
+  [...googleAccountSchema, ...workspaceSchema, ...sectionRevisionSchema].map((sql) =>
+    db.prepare(sql),
+  ),
+);
+for (const account of ["fixture-owner", "fixture-other"]) {
+  await db
+    .prepare("INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',?,1)")
+    .bind(account, account)
+    .run();
+}
+for (const [device, token] of Object.entries(tokens)) {
+  await db
+    .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+    .bind(
+      await digestToken(token),
+      device === "foreign" ? "fixture-other" : "fixture-owner",
+      now + 60000,
+    )
+    .run();
+}
+const store = createD1WorkspaceStore(db);
+const revisions = createRevisionStore(db);
+const created = await store.create({
+  sessionDigest: await digestToken(tokens.desktop),
+  now,
+  operationId: crypto.randomUUID(),
+  title: "Fixture site",
+  brief: "Synthetic only",
+});
+assert.equal(created.status, "ok");
+const projectId = created.project.id;
+const handle = createWorkspaceHttp({
+  mode: "test",
+  studioOrigin: authority,
+  store,
+  revisions,
+  clock: () => now,
+});
+const modules = new Map();
+for (const name of ["studio-save-client.mjs", "studio-journal.mjs", "document.mjs"]) {
+  modules.set("/" + name, await readFile(new URL("../src/workspace/" + name, import.meta.url)));
+}
+const ui = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local workspace acceptance</title><style>body{font:16px sans-serif;margin:16px}
+textarea{display:block;width:100%;box-sizing:border-box;height:160px}button{margin:4px}</style></head>
+<body><h1>Workspace fixture</h1><label for="draft">Draft HTML</label><textarea id="draft"></textarea>
+<button id="save">Save</button><button id="check">Check save status</button><button id="reopen">Reopen</button>
+<p role="status" id="status">ready</p><script type="module" src="/fixture.mjs"></script></body></html>`;
+const fixture = `
+import {createStudioSaveClient} from "/studio-save-client.mjs";
+import {createWorkspaceJournal} from "/studio-journal.mjs";
+const projectId = ${JSON.stringify(projectId)};
+const journal = createWorkspaceJournal({indexedDB,name:"lw-test-roundtrip",mode:"test"});
+const client = createStudioSaveClient({mode:"test",journal,transport:fetch.bind(window),
+  allowTransfer:html=>html===${JSON.stringify(payload)}});
+const draft=document.querySelector("#draft"), status=document.querySelector("#status");
+let baseRevisionId=null,draftVersion=0;
+document.querySelector("#save").onclick=async()=>{
+  const result=await client.save({projectId,baseRevisionId,draftVersion,html:draft.value});
+  status.textContent=result.status;
+};
+document.querySelector("#check").onclick=async()=>{
+  const result=await client.check(projectId);
+  status.textContent=result.status;
+};
+document.querySelector("#reopen").onclick=async()=>{
+  const result=await client.reopen(projectId);
+  if(result.status==="ok"){
+    baseRevisionId=result.project.revisionId;draftVersion=result.project.draftVersion;
+    draft.value=result.project.revision.html;
+  }
+  status.textContent=result.status;
+};
+document.body.dataset.ready="true";
+`;
+let postCount = 0;
+let drop = true;
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/" && Object.hasOwn(tokens, url.searchParams.get("device"))) {
+      const device = url.searchParams.get("device");
+      res.writeHead(200, {
+        "content-type": "text/html",
+        "cache-control": "no-store",
+        "set-cookie": "fixture_session=" + tokens[device] + "; HttpOnly; SameSite=Strict; Path=/",
+      });
+      res.end(ui);
+      return;
+    }
+    if (url.pathname === "/fixture.mjs" || modules.has(url.pathname)) {
+      res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+      res.end(url.pathname === "/fixture.mjs" ? fixture : modules.get(url.pathname));
+      return;
+    }
+    if (!url.pathname.startsWith("/api/projects/") || !["GET", "POST"].includes(req.method)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    // This adapter exists only in the fixture, not in production. It maps
+    // loopback to the configured synthetic HTTPS authority for the real guard.
+    const token = /(?:^|; *)fixture_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+    if (!Object.values(tokens).includes(token)) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin")
+    ) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const response = await handle(
+      new Request(authority + url.pathname + url.search, {
+        method: req.method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + token,
+          Origin: authority,
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": req.headers["content-type"] ?? "",
+          "X-Liveward-Mutation": req.headers["x-liveward-mutation"] ?? "",
+        },
+        ...(req.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
+      }),
+    );
+    if (req.method === "POST") {
+      postCount++;
+      if (drop && response.status === 200) {
+        drop = false;
+        res.destroy();
+        return;
+      }
+    }
+    res.writeHead(response.status, {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    });
+    res.end(await response.text());
+  } catch {
+    res.writeHead(500);
+    res.end();
+  }
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = "http://127.0.0.1:" + server.address().port;
+const dir = await mkdtemp(join(tmpdir(), "liveward-workspace-roundtrip-"));
+const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", [
+  "--headless",
+  "--no-sandbox",
+  "--disable-gpu",
+  "--disable-background-networking",
+  "--no-first-run",
+  "--remote-debugging-port=0",
+  "--user-data-dir=" + dir,
+  "about:blank",
+]);
+let ws;
+let endpoint = "";
+let stderr = "";
+let serial = 0;
+const closed = new Promise((resolve) => chrome.once("close", resolve));
+chrome.stdout.resume();
+chrome.stderr.on("data", (chunk) => {
+  stderr += chunk;
+  const match = stderr.match(/DevTools listening on ws:\/\/([^/]+)/);
+  if (match) endpoint = "http://" + match[1];
+});
+let spawnError;
+chrome.on("error", (error) => {
+  spawnError = error;
+});
+async function waitFor(fn, message) {
+  for (let i = 0; i < 200; i++) {
+    if (spawnError) throw spawnError;
+    const value = await fn();
+    if (value) return value;
+    await delay(50);
+  }
+  throw Error(message);
+}
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++serial;
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      ws.removeEventListener("message", receive);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const receive = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.id !== id) return;
+      finish(data.error ? Error(data.error.message) : null, data.result);
+    };
+    const timer = setTimeout(() => finish(Error("CDP timeout: " + method)), 10000);
+    ws.addEventListener("message", receive);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const data = await send("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (data.exceptionDetails) throw Error(data.exceptionDetails.text);
+  return data.result.value;
+}
+try {
+  await waitFor(() => endpoint, "Chromium debugging endpoint did not start: " + stderr);
+  const targets = await fetch(endpoint + "/json/list").then((r) => r.json());
+  const page = targets.find((target) => target.type === "page");
+  assert.ok(page, "Missing Chromium page");
+  ws = new globalThis.WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error("WebSocket timeout")), 10000);
+    ws.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+    ws.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(Error("WebSocket failed"));
+      },
+      { once: true },
+    );
+  });
+  async function open(device, width) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: width === 390,
+    });
+    await send("Page.navigate", { url: origin + "/?device=" + device });
+    await waitFor(
+      () =>
+        evaluate(
+          "location.search === " +
+            JSON.stringify("?device=" + device) +
+            " && document.body.dataset.ready === 'true'",
+        ).catch(() => false),
+      "Fixture did not load: " + device,
+    );
+  }
+  async function click(id, expected) {
+    await evaluate("document.querySelector(" + JSON.stringify("#" + id) + ").click()");
+    await waitFor(
+      () => evaluate("document.querySelector('#status').textContent === " + JSON.stringify(expected)),
+      "Expected " + expected + " after " + id,
+    );
+  }
+  await open("desktop", 1440);
+  await evaluate("document.querySelector('#draft').value = " + JSON.stringify(payload));
+  await click("save", "outcome_unconfirmed");
+  assert.equal(postCount, 1);
+  await click("save", "pending_operation");
+  assert.equal(postCount, 1);
+  assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
+  await open("desktop", 1440);
+  await click("check", "confirmed");
+  assert.equal(postCount, 1);
+  await click("reopen", "ok");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
+
+  // A new session and fresh browser storage: no local document or journal
+  // can account for the exact mobile reopen. The real D1 revision must.
+  await db
+    .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+    .bind(await digestToken(tokens.desktop))
+    .run();
+  await send("Storage.clearDataForOrigin", {
+    origin,
+    storageTypes: "indexeddb,local_storage",
+  });
+  await open("phone", 390);
+  assert.equal(await evaluate("document.querySelector('#draft').value"), "");
+  await click("check", "no_pending_operation");
+  await click("reopen", "ok");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
+
+  await open("foreign", 390);
+  await click("reopen", "not_found");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), "");
+  assert.equal(postCount, 1);
+  console.log("PASS: local browser + D1 save, lost ack, fresh mobile reopen and foreign denial");
+} finally {
+  ws?.close();
+  chrome.kill();
+  await closed;
+  server.close();
+  await mf.dispose();
+  await rm(root, { recursive: true, force: true });
+  await rm(dir, { recursive: true, force: true });
+}
