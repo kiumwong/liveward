@@ -282,6 +282,48 @@ export function createRevisionStore(
       );
     },
 
+    // Read-only status of one document/apply operation. Absence is an
+    // observation, not a promise that an in-flight request cannot commit.
+    // No replay, content transfer, or additional mutation occurs here.
+    async operationStatus(input) {
+      if (!validContext(input)) return ended();
+      if (!isUuid(input.projectId) || !isUuid(input.operationId)) return invalid();
+      try {
+        const found = rows(
+          await db
+            .prepare(
+              `WITH ${ACTOR}
+              SELECT p.id AS project_id, o.operation_id, o.revision_id, o.committed_version
+              FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+              LEFT JOIN workspace_draft_operations o
+                ON o.owner=a.id AND o.project_id=p.id AND o.operation_id=?4 AND o.kind='apply'`,
+            )
+            .bind(input.sessionDigest, input.now, input.projectId, input.operationId)
+            .all(),
+        );
+        if (!found.length) return ended();
+        if (found.length !== 1) return unconfirmed();
+        const row = found[0];
+        if (row.project_id === null) return { status: "not_found" };
+        if (row.project_id !== input.projectId) return unconfirmed();
+        if (row.operation_id === null) return { status: "not_recorded" };
+        if (
+          row.operation_id !== input.operationId ||
+          !isUuid(row.revision_id) ||
+          !validVersion(row.committed_version) ||
+          row.committed_version < 1
+        )
+          return unconfirmed();
+        return {
+          status: "recorded",
+          revisionId: row.revision_id,
+          draftVersion: row.committed_version,
+        };
+      } catch {
+        return unconfirmed();
+      }
+    },
+
     // The current draft for a project the session's account owns.
     async current(input) {
       if (!validContext(input)) return ended();
