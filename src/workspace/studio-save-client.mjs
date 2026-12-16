@@ -134,6 +134,13 @@ export function createStudioSaveClient({
           return { status: "invalid" };
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
         if (await journal.read(projectId)) return { status: "pending_operation" };
+        const access = await current(projectId);
+        if (access.status !== "ok" && access.status !== "empty") return access;
+        if (
+          access.project.revisionId !== baseRevisionId ||
+          access.project.draftVersion !== draftVersion
+        )
+          return { status: "conflict" };
         const record = {
           projectId,
           operationId: newId(),
