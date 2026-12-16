@@ -134,4 +134,8 @@ test("parent check accepts only the current frame, nonce, revision and a known s
   assert.equal(validSelectMessage(ev({ ...ok, type: "other" }), expected), null);
   assert.equal(validSelectMessage(ev("menu"), expected), null);
   assert.equal(validSelectMessage(ev(ok), { ...expected, frameWindow: null }), null);
+  // A parent bug can't widen acceptance (Muse P2).
+  const empty = { type: SELECT_MESSAGE_TYPE, nonce: "", revisionId: "", sectionId: "menu" };
+  assert.equal(validSelectMessage(ev(empty), { ...expected, nonce: "", revisionId: "" }), null);
+  assert.equal(validSelectMessage(ev(ok), { ...expected, sectionIds: ["hero", "menu"] }), null);
 });

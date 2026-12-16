@@ -37,8 +37,12 @@ export const SELECT_SCRIPT =
   "document.addEventListener('click',pick,true);document.addEventListener('keydown',pick,true);" +
   "document.addEventListener('submit',(e)=>e.preventDefault(),true);})();";
 
-export const selectCsp = (nonce) =>
-  CONTENT_CSP.replace("script-src 'none'", `script-src 'nonce-${nonce}'`);
+export const selectCsp = (nonce) => {
+  // Fail loudly if the base policy ever stops blocking scripts in this exact
+  // form, rather than serving a silently inert preview (Muse P2, #186).
+  if (CONTENT_CSP.split("script-src 'none'").length !== 2) throw Error("Unexpected base CSP");
+  return CONTENT_CSP.replace("script-src 'none'", `script-src 'nonce-${nonce}'`);
+};
 
 // Returns { html, nonce, revisionId, sections } for a revision accepted by
 // validateManifest. Throws on an invalid revision or nonce.
