@@ -611,4 +611,49 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   assert.equal((await fresh.check(projectId)).status, "newer_revision");
   assert.equal((await fresh.reopen(projectId)).project.revision.html, latestHtml);
   assert.equal(records.size, 0);
+
+  // A newer structured revision also settles the older document operation.
+  // It must not be overwritten by a document save without a conversion.
+  const docBase = (await fresh.reopen(projectId)).project;
+  drop = true;
+  assert.equal(
+    (await fresh.save({
+      projectId,
+      baseRevisionId: docBase.revisionId,
+      draftVersion: docBase.draftVersion,
+      html: "<html><body>Pending document</body></html>",
+    })).status,
+    "outcome_unconfirmed",
+  );
+  const docHead = (await fresh.reopen(projectId)).project;
+  const structured = await revisions.apply({
+    sessionDigest: await digestToken(newToken),
+    now,
+    projectId,
+    operationId: uid(),
+    baseRevisionId: docHead.revisionId,
+    draftVersion: docHead.draftVersion,
+    revision: revision("Structured head"),
+  });
+  assert.equal(structured.status, "ok");
+  const check = await fresh.check(projectId);
+  assert.deepEqual(check, {
+    status: "newer_revision",
+    revisionId: structured.revisionId,
+    draftVersion: structured.draftVersion,
+  });
+  assert.equal(records.size, 0);
+  assert.equal((await fresh.reopen(projectId)).status, "unsupported_revision");
+  const before = calls.length;
+  assert.equal(
+    (await fresh.save({
+      projectId,
+      baseRevisionId: structured.revisionId,
+      draftVersion: structured.draftVersion,
+      html: latestHtml,
+    })).status,
+    "unsupported_revision",
+  );
+  assert.ok(calls.slice(before).every(([, method]) => method === "GET"));
+  assert.equal(records.size, 0);
 });
