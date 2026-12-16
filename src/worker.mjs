@@ -46,7 +46,7 @@ import {
   factsFound,
   scrubFieldFacts,
 } from "./section-generation.mjs";
-import { newSelectNonce, renderSelectPreview } from "./section-select.mjs";
+import { newSelectNonce, renderSelectPreview, sectionSelectEnabled } from "./section-select.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
 import { createGoogleCallback } from "./auth/google-callback.mjs";
@@ -377,8 +377,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // nonce-authorized select-only script. No inference, storage or quota.
       // The returned HTML is for an opaque-sandbox preview frame only and is
       // never a draft (exactRepair rejects it).
-      if (!structuredGenerationEnabled(env))
-        return json({ error: "Section editing is not available.", code: "sections_off" }, 404);
+      if (!sectionSelectEnabled(env))
+        return json({ error: "Section selection is not available.", code: "select_off" }, 404);
       let preview;
       try {
         preview = renderSelectPreview(body?.revision, newSelectNonce());

@@ -11,6 +11,12 @@ import { CONTENT_CSP } from "../public/content-csp.js";
 import { SELECT_MESSAGE_TYPE } from "../public/section-select.js";
 import { escapeHtml, renderRevision } from "./section-render.mjs";
 
+// Own switch (Dot, #186 comment 7783065885): turning on structured section
+// generation for V0.5.9 must not also turn on this V0.6 selection preview.
+export function sectionSelectEnabled(env) {
+  return env?.SECTION_GENERATION === "on" && env?.SECTION_SELECT === "on";
+}
+
 export const SELECT_NONCE = /^[A-Za-z0-9_-]{22,64}$/;
 
 // Static source: no value is ever interpolated into it. The nonce and the

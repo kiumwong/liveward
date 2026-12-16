@@ -28,7 +28,8 @@ const revision = () => ({
   ],
 });
 const nonce = "n".repeat(24);
-const post = (body, env = { SECTION_GENERATION: "on" }) =>
+const ON = { SECTION_GENERATION: "on", SECTION_SELECT: "on" };
+const post = (body, env = ON) =>
   worker.fetch(
     new Request("https://liveward.example/api/sections/select-preview", {
       method: "POST",
@@ -88,12 +89,17 @@ test("bad nonces and revisions are refused", () => {
 
 test("route: off by default, stateless when on, fresh nonce per call", async () => {
   const trap = new Proxy({}, { get: () => assert.fail("no binding may be touched") });
-  const off = await post({ revision: revision() }, {});
-  assert.equal(off.status, 404);
-  assert.equal((await off.json()).code, "sections_off");
-  const a = await (
-    await post({ revision: revision() }, { SECTION_GENERATION: "on", AI: trap, DB: trap })
-  ).json();
+  for (const env of [
+    {},
+    { SECTION_GENERATION: "on" },
+    { SECTION_SELECT: "on" },
+    { ...ON, SECTION_SELECT: "true" },
+  ]) {
+    const off = await post({ revision: revision() }, env);
+    assert.equal(off.status, 404, JSON.stringify(env));
+    assert.equal((await off.json()).code, "select_off");
+  }
+  const a = await (await post({ revision: revision() }, { ...ON, AI: trap, DB: trap })).json();
   const b = await (await post({ revision: revision() })).json();
   assert.equal(a.revisionId, "rev-1");
   assert.deepEqual(a.sections, ["hero", "menu", "contact"]);
