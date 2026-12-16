@@ -31,3 +31,62 @@ export async function checkWorkspaceAccounting(db, { mode } = {}) {
     return { status: "unavailable" };
   }
 }
+
+
+// Balanced counters alone do not establish that restored pointers and
+// receipts still identify the correct owner's immutable revision.
+const POINTERS = `WITH latest AS (
+  SELECT project_id, max(committed_version) AS version
+  FROM workspace_draft_operations GROUP BY project_id
+)
+SELECT
+  EXISTS (
+    SELECT 1 FROM workspace_projects p
+    LEFT JOIN auth_accounts a ON a.id=p.owner
+    LEFT JOIN workspace_revisions r ON r.id=p.revision_id
+    LEFT JOIN latest l ON l.project_id=p.id
+    WHERE a.id IS NULL OR (p.draft_version=0 AND (p.revision_id IS NOT NULL OR l.version IS NOT NULL))
+      OR (p.draft_version>0 AND (
+        r.id IS NULL OR r.project_id<>p.id OR r.owner<>p.owner
+        OR l.version IS NULL OR l.version<>p.draft_version
+        OR NOT EXISTS (SELECT 1 FROM workspace_draft_operations o
+          WHERE o.project_id=p.id AND o.owner=p.owner AND o.committed_version=p.draft_version
+            AND o.revision_id=p.revision_id)
+      ))
+  ) OR EXISTS (
+    SELECT 1 FROM workspace_revisions r
+    LEFT JOIN workspace_projects p ON p.id=r.project_id
+    LEFT JOIN workspace_revisions parent ON parent.id=r.parent_id
+    WHERE p.id IS NULL OR p.owner<>r.owner
+      OR (r.parent_id IS NOT NULL AND (parent.id IS NULL
+        OR parent.project_id<>r.project_id OR parent.owner<>r.owner OR parent.id=r.id))
+  ) OR EXISTS (
+    SELECT 1 FROM workspace_draft_operations o
+    LEFT JOIN workspace_projects p ON p.id=o.project_id
+    LEFT JOIN workspace_revisions r ON r.id=o.revision_id
+    LEFT JOIN workspace_revisions prior ON prior.id=o.from_revision_id
+    WHERE p.id IS NULL OR p.owner<>o.owner OR r.id IS NULL
+      OR r.owner<>o.owner OR r.project_id<>o.project_id
+      OR o.pending_content IS NOT NULL OR o.committed_version>p.draft_version
+      OR (o.from_revision_id IS NOT NULL AND (prior.id IS NULL
+        OR prior.owner<>o.owner OR prior.project_id<>o.project_id))
+      OR (o.kind='apply' AND (r.parent_id IS NOT o.from_revision_id
+        OR r.content_hash IS NOT o.content_hash))
+      OR (o.kind='undo' AND (prior.id IS NULL OR prior.parent_id IS NOT r.id))
+  ) OR EXISTS (
+    SELECT 1 FROM workspace_draft_operations GROUP BY project_id,committed_version
+    HAVING count(*)<>1
+  ) AS damaged`;
+
+// Read-only, local operator check. The caller must hold the restore freeze
+// across this check and the independent accounting check.
+export async function checkWorkspacePointers(db, { mode } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  try {
+    const row = await db.prepare(POINTERS).first();
+    if (row?.damaged !== 0 && row?.damaged !== 1) return { status: "unavailable" };
+    return { status: row.damaged === 0 ? "consistent" : "frozen" };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
