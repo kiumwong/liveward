@@ -66,7 +66,7 @@ const server = http.createServer(async (req, res) => {
       // A marker unique to this request proves this page is the one shown.
       lastMarker = "Picker page " + ++requests + "-" + Date.now();
       return json(res, 200, {
-        html: `<!doctype html><html><head><title>Picker</title></head><body><main><h1 id="picker-marker">${lastMarker}</h1></main></body></html>`,
+        html: `<!doctype html><html><head><title>Picker</title></head><body><nav><a id="nav-about" href="#about">About</a> <a id="nav-menu" href="menu.html">Menu</a></nav><main><h1 id="picker-marker">${lastMarker}</h1><div style="height:2000px"></div><section id="about"><h2>About</h2></section></main></body></html>`,
         model: "mock",
         quality: { total: 0 },
       });
@@ -168,9 +168,21 @@ try {
     assert.equal(await revealed.textContent(), lastMarker);
     const revealedBox = await revealed.boundingBox();
     assert.ok(revealedBox && revealedBox.width > 0 && revealedBox.height > 0);
+    // Links inside the preview must not navigate the frame away (issue:
+    // clicking nav links replaced the preview with an error page). An
+    // in-page link scrolls in place; a link to another page does nothing.
+    const site = tab.frameLocator("#preview");
+    const frameOf = () => tab.frames().find((f) => f !== tab.mainFrame());
+    await site.locator("#nav-about").click();
+    await site.locator("#about").waitFor({ state: "visible" });
+    assert.ok((await frameOf().evaluate("scrollY")) > 1000, "in-page link did not scroll");
+    await site.locator("#nav-menu").click();
+    await tab.waitForTimeout(500);
+    assert.match(frameOf().url(), /^about:srcdoc/);
+    assert.equal(await site.locator("#picker-marker").textContent(), lastMarker);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, at " +
+      "PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, links stay in the preview, at " +
         width,
     );
     await context.close();
