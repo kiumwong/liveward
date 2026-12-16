@@ -815,6 +815,7 @@ function setBusy(v) {
     "insertArtwork",
     "model",
     "referenceUrl",
+    "referenceTrait",
     "referenceConsent",
     "addReference",
     "clearReferences",
@@ -1952,7 +1953,7 @@ function renderReferences() {
       note.className = "reference-features-note";
       note.id = "reference-features-note-" + index;
       note.textContent =
-        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built.";
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built. Forms are layout only until you connect them.";
       group.setAttribute("aria-describedby", note.id);
       group.append(legend, note);
       for (const f of features) {

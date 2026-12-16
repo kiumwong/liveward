@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../src/worker.mjs";
+import { inspectSnapshot } from "../src/references.mjs";
 
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
 const qwen = "@cf/qwen/qwen2.5-coder-32b-instruct";
@@ -27,6 +28,16 @@ for (const name of [
 ]) {
   assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
+// Inspire feature picker fixture: a small-business page analysed by the real
+// snapshot inspector, so the Studio receives genuine detected features.
+const pickerPage = `<!doctype html><html><body>
+<section class="hero"><h1>Bistro</h1><img src="/a.jpg" alt=""></section>
+<section id="menu"><h2>Menu</h2><ul><li>Toast $8</li><li>Eggs $12</li><li>Pancakes $11</li><li>Coffee $4</li></ul></section>
+<section><h2>Reserve</h2><iframe src="https://widgets.opentable.com/x"></iframe></section>
+<section><h2>Questions</h2><details><summary>A</summary>a</details><details><summary>B</summary>b</details><details><summary>C</summary>c</details></section>
+</body></html>`;
+const pickerEvidence = await inspectSnapshot("https://bistro.example/", pickerPage);
+let lastGenerateBody = null;
 // Publish mock: each publish mints a NEW public URL (like the real worker),
 // so a second publish is a second release, not an update of the first.
 let publishCount = 0;
@@ -56,6 +67,7 @@ const server = http.createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      lastGenerateBody = body;
       if (JSON.stringify(body).includes("[slow]")) await delay(700);
       // Each refinement returns distinct HTML: a real model never returns
       // byte-identical output for a different instruction, and the app only
@@ -66,6 +78,12 @@ const server = http.createServer(async (req, res) => {
         : "<!doctype html><html><head><title>Generated</title></head><body>Generated site</body></html>";
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
+      return;
+    }
+    if (url.pathname === "/api/references" && req.method === "POST") {
+      for await (const chunk of req) void chunk;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ evidence: pickerEvidence, projectionStatus: "unavailable" }));
       return;
     }
     if (url.pathname === "/api/publish" && req.method === "POST") {
@@ -314,6 +332,59 @@ async function creationChecks(width) {
     "PASS: Creation landing, clarification, candidate gate and publish boundary at " + width,
   );
 }
+// Inspire picker end to end: add a site, the detected features render as
+// labelled checkboxes, ticks and the note reach /api/generate, the preview
+// renders, and the group fits the viewport.
+async function featurePickerChecks(width) {
+  await open("gemma", "Default · Gemma 4 26B");
+  await setValue("#token", "test-token");
+  await evaluate("document.querySelector('#newProjectButton')?.click()");
+  if (await evaluate("document.querySelector('#options').hidden"))
+    await evaluate("document.querySelector('#optionsToggle').click()");
+  if (!(await evaluate("document.querySelector('#clearReferences').disabled")))
+    await evaluate("document.querySelector('#clearReferences').click()");
+  await setValue("#referenceUrl", "https://bistro.example/");
+  await setValue("#referenceTrait", "the menu and booking");
+  await evaluate(
+    "(()=>{const c=document.querySelector('#referenceConsent'); if(!c.checked) c.click();})()",
+  );
+  await evaluate("document.querySelector('#addReference').click()");
+  await waitFor(
+    () => evaluate("!!document.querySelector('.reference-features')"),
+    "Features to borrow did not render after adding a site",
+  );
+  const group = await evaluate(
+    '(()=>{const g=document.querySelector(".reference-features"); const note=document.getElementById(g.getAttribute("aria-describedby")); return {labels:[...g.querySelectorAll("label")].map(l=>l.textContent.trim()), legend:g.querySelector("legend").textContent, note:note?.textContent ?? "", overflow:document.documentElement.scrollWidth > innerWidth, minHeight:Math.min(...[...g.querySelectorAll("label")].map(l=>l.getBoundingClientRect().height))};})()',
+  );
+  assert.equal(group.legend, "Features to borrow");
+  assert.deepEqual(group.labels, [
+    "Big photo at the top",
+    "Menu or price list",
+    "Online booking section",
+    "Common questions (FAQ) with expandable answers",
+  ]);
+  assert.match(group.note, /design requests/);
+  assert.match(group.note, /Forms are layout only/);
+  assert.equal(group.overflow, false);
+  assert.ok(group.minHeight >= 32, "feature rows too short to tap: " + group.minHeight);
+  await evaluate(
+    '(()=>{const boxes=[...document.querySelectorAll(".reference-features input")]; boxes[1].click(); boxes[2].click();})()',
+  );
+  lastGenerateBody = null;
+  await setValue("#prompt", "A brunch cafe with a short menu and table booking by phone.");
+  await evaluate("document.querySelector('#generate').click()");
+  await waitFor(() => lastGenerateBody, "Generate request was not sent");
+  const reference = lastGenerateBody.references[0];
+  assert.deepEqual(reference.borrow, ["menu-list", "booking-embed"]);
+  assert.equal(reference.trait, "the menu and booking");
+  await waitFor(
+    () => evaluate("document.querySelector('#editor').hidden === false"),
+    "Preview did not render after generating with ticked features",
+  );
+  console.log(
+    "PASS: Inspire feature picker — detected features, ticks and note sent, preview at " + width,
+  );
+}
 async function projectChecks(width) {
   // Runs after creationChecks in the same page: draft rev 2, one release
   // (/s/<release-id>). Covers the LW59 review findings in a real browser.
@@ -553,6 +624,7 @@ try {
     await open("gemma", "Default · Gemma 4 26B");
     await creationChecks(width);
     await projectChecks(width);
+    await featurePickerChecks(width);
     console.log("PASS: Studio selector, keyboard, configured default and recovery at " + width);
   }
 } finally {

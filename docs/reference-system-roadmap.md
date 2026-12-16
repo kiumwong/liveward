@@ -185,9 +185,7 @@ Inspire rework proposal and need section editing's apply path first.
 `src/feature-detect.mjs` splits the bounded HTML snapshot into top-level
 sections and classifies each into a fixed catalog (hero, menu, services,
 gallery, reviews, FAQ, booking, hours/map, contact form, newsletter) with
-a variant and small counts. Booking is recognised by the host of an
-iframe, script or link against a provider allowlist and recorded as a
-provider enum, never a URL. Features are stored on the client-held
+a variant and small counts. Booking is recognised by the host of an iframe, script or link against a provider allowlist; the provider and URL are used only inside detection and are never stored or sent to the model. Feature ids derive from the catalog entry (for example `menu-list`). Features are stored on the client-held
 evidence (`observations.features`, revalidated by `safeFeatures`); the
 Studio lists them as "Features to borrow" checkboxes, and only ticked
 features (`borrow` ids) reach the model, as `borrowFeatures` catalog
