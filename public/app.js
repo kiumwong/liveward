@@ -1,6 +1,7 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
+import { FEATURE_LABELS } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
@@ -823,7 +824,8 @@ function setBusy(v) {
     "newProjectButton",
   ])
     $(id).disabled = v;
-  for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("referenceList").querySelectorAll("button, .reference-features input"))
+    control.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
     control.disabled = v;
@@ -1927,6 +1929,32 @@ function renderReferences() {
       e.trait = trait.value;
     });
     p.append(trait);
+    const features = e.observations?.features ?? [];
+    if (features.length) {
+      // Features detected on this site; ticked ones become sections of the
+      // user's site. Labels come from Liveward's own catalog, never the site.
+      const group = document.createElement("fieldset");
+      group.className = "reference-features";
+      const legend = document.createElement("legend");
+      legend.textContent = "Features to borrow";
+      group.append(legend);
+      for (const f of features) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = (e.borrow ?? []).includes(f.id);
+        box.disabled = busy;
+        box.addEventListener("change", () => {
+          const picked = new Set(e.borrow ?? []);
+          if (box.checked) picked.add(f.id);
+          else picked.delete(f.id);
+          e.borrow = features.map((x) => x.id).filter((id) => picked.has(id));
+        });
+        label.append(box, " " + (FEATURE_LABELS[f.pattern + ":" + f.variant] ?? f.pattern));
+        group.append(label);
+      }
+      p.append(group);
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";

@@ -146,6 +146,7 @@ for (const name of [
   "design.js",
   "reference-visual.js",
   "starter-previews.js",
+  "feature-labels.js",
   "curated-photos.js",
   "curated-photos-data.js",
   "content-csp.js",

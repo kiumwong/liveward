@@ -1,0 +1,23 @@
+// Plain-language card titles for the Studio, from the catalog only.
+export const FEATURE_LABELS = Object.freeze({
+  "hero:media": "Hero with a large image",
+  "hero:text": "Text-led hero",
+  "menu:list": "Menu or price list",
+  "menu:table": "Menu as a price table",
+  "menu:cards": "Menu as photo cards with prices",
+  "services:cards": "Services as cards",
+  "services:list": "Services list",
+  "gallery:grid": "Photo gallery: grid",
+  "gallery:masonry": "Photo gallery: masonry",
+  "gallery:carousel": "Photo gallery: carousel",
+  "reviews:quotes": "Customer reviews",
+  "reviews:carousel": "Customer reviews carousel",
+  "faq:accordion": "FAQ with expandable answers",
+  "faq:list": "FAQ list",
+  "booking:embed": "Online booking (embedded)",
+  "booking:link": "Online booking button",
+  "hours-map:map": "Map and location",
+  "hours-map:hours": "Opening hours",
+  "contact-form:form": "Contact form",
+  "newsletter:signup": "Newsletter signup",
+});

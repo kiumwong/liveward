@@ -728,3 +728,23 @@ footer {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.reference-features {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  opacity: 0.9;
+}
+.reference-features label {
+  display: inline-flex;
+  margin: 0;
+  align-items: center;
+  gap: 4px;
+  font-weight: normal;
+}
+.reference-features input {
+  width: auto;
+}

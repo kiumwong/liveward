@@ -179,3 +179,19 @@ replaced. No new fetch, binding or model call; cost stays $0. Later phases
 (per-section feature picker on top of section editing, new section kinds,
 a Feature Library fallback, and optional Browser Rendering) are in the
 Inspire rework proposal and need section editing's apply path first.
+
+## Inspire feature borrowing — Phase 1a: feature detection (2026-12-16)
+
+`src/feature-detect.mjs` splits the bounded HTML snapshot into top-level
+sections and classifies each into a fixed catalog (hero, menu, services,
+gallery, reviews, FAQ, booking, hours/map, contact form, newsletter) with
+a variant and small counts. Booking is recognised by the host of an
+iframe, script or link against a provider allowlist and recorded as a
+provider enum, never a URL. Features are stored on the client-held
+evidence (`observations.features`, revalidated by `safeFeatures`); the
+Studio lists them as "Features to borrow" checkboxes, and only ticked
+features (`borrow` ids) reach the model, as `borrowFeatures` catalog
+values. Detection is rule-based: no new fetch, binding or model call, $0.
+Restyling a single existing section waits on section editing's apply path;
+until then ticked features shape whole-site generation. Designs for the
+full picker are tracked in issue #176.

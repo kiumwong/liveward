@@ -109,6 +109,7 @@ try {
     "design.js",
     "reference-visual.js",
     "starter-previews.js",
+    "feature-labels.js",
     "curated-photos.js",
     "curated-photos-data.js",
     "photo-swap.js",

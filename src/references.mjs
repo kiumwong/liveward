@@ -1,5 +1,6 @@
 import { partialStructure } from "./partial-reference.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
+import { detectFeatures, safeFeatures } from "./feature-detect.mjs";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA1 = /^[a-f0-9]{40}$/i;
@@ -189,6 +190,7 @@ function safeObservations(o) {
     language: LANGUAGES.includes(o.language) ? o.language : null,
     design: Array.isArray(o.design) ? DESIGN_SIGNALS.filter((v) => o.design.includes(v)) : [],
     ...(safeVisual(o.visual) ? { visual: safeVisual(o.visual) } : {}),
+    ...(safeFeatures(o.features).length ? { features: safeFeatures(o.features) } : {}),
   };
 }
 export function validateEvidence(value) {
@@ -233,12 +235,22 @@ export function validateEvidence(value) {
       observations,
       ...(partial ? { coverage: "partial" } : {}),
       ...(kind === "website" && userIntent(e.trait) ? { trait: userIntent(e.trait) } : {}),
+      ...(kind === "website" && borrowIds(e.borrow, observations.features).length
+        ? { borrow: borrowIds(e.borrow, observations.features) }
+        : {}),
     };
   });
 }
 // The user's own note on what to borrow from a reference ("the menu layout").
 // It is user-authored, like the project description, never text from the
 // reference site. Bounded to one plain line of 200 characters.
+// Feature ids the user ticked on this reference; only ids of features that
+// survived validation are kept.
+function borrowIds(value, features = []) {
+  if (!Array.isArray(value)) return [];
+  const known = new Set(features.map((f) => f.id));
+  return [...new Set(value.filter((id) => typeof id === "string" && known.has(id)))];
+}
 export const MAX_TRAIT = 200;
 function userIntent(value) {
   if (typeof value !== "string") return null;
@@ -282,7 +294,13 @@ export async function inspectSnapshot(url, html, externalCss = "") {
   );
   const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
   return validateEvidence([
-    { schemaVersion: 1, kind: "website", source, digest, observations: { counts, colors, design } },
+    {
+      schemaVersion: 1,
+      kind: "website",
+      source,
+      digest,
+      observations: { counts, colors, design, features: detectFeatures(html) },
+    },
   ])[0];
 }
 async function githubJson(fetcher, path, optional = false) {
@@ -415,13 +433,32 @@ export async function analyzeReference(input, providers = {}) {
     return validateEvidence([await adapters.repository(input.url)])[0];
   return validateEvidence([await adapters.rea(input.summary)])[0];
 }
+function withoutFeatures(observations) {
+  if (!observations?.features) return observations;
+  const rest = { ...observations };
+  delete rest.features;
+  return rest;
+}
 export function evidenceContext(evidence) {
   // No URLs, source prose, repository code, source maps, personal data or license claims enter the model.
   // userWantsToBorrow is the user's own note, not text from the reference.
+  // Detected features reach the model only when the user ticked them.
   return evidence.map((e, index) => ({
     priority: index === 0 ? "primary" : "supporting",
     kind: e.kind,
-    observations: e.observations,
+    observations: withoutFeatures(e.observations),
+    ...(e.borrow?.length
+      ? {
+          borrowFeatures: e.observations.features
+            .filter((f) => e.borrow.includes(f.id))
+            .map(({ kind, pattern, variant, provider }) => ({
+              kind,
+              pattern,
+              variant,
+              ...(provider ? { provider } : {}),
+            })),
+        }
+      : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
     ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
     usage: "original-design-only",

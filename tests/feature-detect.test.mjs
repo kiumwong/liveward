@@ -1,0 +1,133 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  detectFeatures,
+  safeFeatures,
+  PATTERNS,
+  BOOKING_PROVIDERS,
+} from "../src/feature-detect.mjs";
+import { FEATURE_LABELS } from "../public/feature-labels.js";
+import { validateEvidence, evidenceContext, inspectSnapshot } from "../src/references.mjs";
+import { generationMessages, MODELS } from "../src/generation.mjs";
+
+const img = '<img src="/p.jpg" alt="Secret Brand dish">';
+const page = `<!doctype html><html><head><title>Secret Brand Bistro</title></head><body>
+<header class="top"><nav><a href="/">Secret Brand</a></nav></header>
+<section class="hero"><h1>Secret Brand Bistro</h1>${img}<a href="#menu">See menu</a></section>
+<section id="menu"><h2>Menu</h2><ul>
+<li>Toast $8</li><li>Eggs $12.50</li><li>Pancakes $11</li><li>Coffee $4</li><li>Tea $3</li></ul></section>
+<section class="swiper gallery"><h2>Photos</h2>${img.repeat(7)}</section>
+<section><h2>What people say</h2><blockquote>Best brunch</blockquote><blockquote>Lovely</blockquote></section>
+<section><h2>FAQ</h2><details><summary>Parking?</summary>Yes</details><details><summary>Dogs?</summary>Yes</details><details><summary>Kids?</summary>Yes</details></section>
+<section><h2>Reserve</h2><iframe src="https://widgets.opentable.com/secret-brand-123"></iframe></section>
+<section><h2>Find us</h2><iframe src="https://www.google.com/maps/embed?pb=secret"></iframe></section>
+<footer><form><input type="email" name="e"><button>Join</button></form></footer>
+<script src="https://evil.example/tracker.js"></script>
+</body></html>`;
+
+test("detects each catalog pattern on a typical small-business page", () => {
+  const found = detectFeatures(page).map(
+    (f) => f.pattern + ":" + f.variant + (f.provider ? "/" + f.provider : ""),
+  );
+  assert.deepEqual(found, [
+    "hero:media",
+    "menu:list",
+    "gallery:carousel",
+    "reviews:quotes",
+    "faq:accordion",
+    "booking:embed/opentable",
+    "hours-map:map",
+    "newsletter:signup",
+  ]);
+});
+
+test("detected features carry no source text, URLs, hosts or class names", () => {
+  const out = JSON.stringify(detectFeatures(page));
+  assert.doesNotMatch(out, /Secret|Brand|opentable\.com|evil|google|swiper|Toast|http/i);
+});
+
+test("a booking link in the header counts as a site feature", () => {
+  const html =
+    '<body><header><a href="https://calendly.com/someone/30min">Book now</a></header><section><h1>Hi</h1></section></body>';
+  const booking = detectFeatures(html).find((f) => f.pattern === "booking");
+  assert.deepEqual(
+    { variant: booking.variant, provider: booking.provider },
+    { variant: "link", provider: "calendly" },
+  );
+});
+
+test("lookalike hosts are not booking providers", () => {
+  const html =
+    '<body><section><a href="https://notcalendly.com.evil.example/x">Book</a></section></body>';
+  assert.equal(
+    detectFeatures(html).some((f) => f.pattern === "booking"),
+    false,
+  );
+});
+
+test("bad input yields no features", () => {
+  assert.deepEqual(detectFeatures(null), []);
+  assert.deepEqual(detectFeatures("x".repeat(600000)), []);
+  assert.deepEqual(detectFeatures("<body><p>plain</p></body>"), []);
+});
+
+test("safeFeatures keeps only catalog values and drops everything else", () => {
+  const out = safeFeatures([
+    { id: "f1", pattern: "menu", variant: "list", counts: { prices: 5, items: 9, images: -1 } },
+    { id: "f2", pattern: "booking", variant: "link", provider: "evil", counts: {} },
+    { id: "f3", pattern: "menu", variant: "<script>" },
+    { id: "f1", pattern: "faq", variant: "list" },
+    { id: "nope", pattern: "faq", variant: "list" },
+    { id: "f4", pattern: "toString", variant: "x" },
+    "junk",
+  ]);
+  assert.deepEqual(out, [
+    {
+      id: "f1",
+      kind: "menu",
+      pattern: "menu",
+      variant: "list",
+      counts: { images: 0, prices: 5, items: 9 },
+    },
+    {
+      id: "f2",
+      kind: "booking",
+      pattern: "booking",
+      variant: "link",
+      counts: { images: 0, prices: 0, items: 0 },
+    },
+  ]);
+});
+
+test("every pattern and variant has a Studio label", () => {
+  for (const [pattern, spec] of Object.entries(PATTERNS))
+    for (const variant of spec.variants)
+      assert.ok(FEATURE_LABELS[pattern + ":" + variant], pattern + ":" + variant);
+  assert.ok(Object.keys(BOOKING_PROVIDERS).length > 5);
+});
+
+test("only ticked features reach the model, as catalog values", async () => {
+  const evidence = await inspectSnapshot("https://example.com/", page);
+  const features = evidence.observations.features;
+  const menu = features.find((f) => f.pattern === "menu");
+  const booking = features.find((f) => f.pattern === "booking");
+  const [e] = validateEvidence([{ ...evidence, borrow: [menu.id, booking.id, "f99", 7] }]);
+  assert.deepEqual(e.borrow, [menu.id, booking.id]);
+  const [context] = evidenceContext([e]);
+  assert.equal("features" in context.observations, false);
+  assert.deepEqual(context.borrowFeatures, [
+    { kind: "menu", pattern: "menu", variant: "list" },
+    { kind: "booking", pattern: "booking", variant: "embed", provider: "opentable" },
+  ]);
+  const messages = generationMessages("A brunch cafe", null, MODELS.qwen, [context]);
+  assert.match(messages[1].content, /"borrowFeatures"/);
+  assert.match(messages[0].content, /borrowFeatures/);
+  assert.doesNotMatch(messages[1].content, /Secret|example\.com/);
+});
+
+test("without ticks the generation context is unchanged by detection", async () => {
+  const evidence = await inspectSnapshot("https://example.com/", page);
+  const [context] = evidenceContext(validateEvidence([evidence]));
+  assert.equal("borrowFeatures" in context, false);
+  assert.equal("features" in context.observations, false);
+});
