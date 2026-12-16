@@ -824,7 +824,9 @@ function setBusy(v) {
     "newProjectButton",
   ])
     $(id).disabled = v;
-  for (const control of $("referenceList").querySelectorAll("button, .reference-features input"))
+  for (const control of $("referenceList").querySelectorAll(
+    "button, .reference-features input, .reference-trait",
+  ))
     control.disabled = v;
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
@@ -1922,6 +1924,8 @@ function renderReferences() {
             : " · Source signals ready");
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = e.trait || "";
     trait.placeholder = "What to borrow…";
     trait.setAttribute("aria-label", "What to borrow from " + e.source);
@@ -1946,8 +1950,10 @@ function renderReferences() {
       legend.textContent = "Features to borrow";
       const note = document.createElement("small");
       note.className = "reference-features-note";
+      note.id = "reference-features-note-" + index;
       note.textContent =
-        "Detected automatically, so some parts may be missed or mislabelled. Ticked features are design requests: check the preview to see how each was built.";
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built.";
+      group.setAttribute("aria-describedby", note.id);
       group.append(legend, note);
       for (const f of features) {
         const label = document.createElement("label");
@@ -1984,6 +1990,8 @@ function renderReferences() {
     p.textContent = "Could not add " + failed.source + ": " + failed.message;
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = failed.trait || "";
     trait.placeholder = "What to borrow instead (optional)";
     trait.setAttribute("aria-label", "What to borrow instead from " + failed.source);
