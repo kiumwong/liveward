@@ -374,3 +374,105 @@ test("lost brief acknowledgement survives real local session rotation and cannot
   assert.equal(current.revisionId, applied.revisionId);
   assert.equal(current.revision.sections[0].fields.title, "Summer website");
 });
+
+test("full private HTML saves exact bytes through owner-scoped HTTP and reopens after rotation", async (t) => {
+  const db = await localD1(t);
+  const store = createD1WorkspaceStore(db);
+  const revisionStore = createRevisionStore(db);
+  let lose = true;
+  const run = createWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    store,
+    revisions: {
+      async apply(input) {
+        const result = await revisionStore.apply(input);
+        if (result.status === "ok" && lose) {
+          lose = false;
+          throw Error("lost document acknowledgement after commit");
+        }
+        return result;
+      },
+    },
+    clock: () => now,
+  });
+  const earlier = client(run, TOKENS.a);
+  const other = client(run, TOKENS.b);
+  const created = await earlier("/api/projects", "POST", {
+    operationId: uid(),
+    title: "Private cafe",
+    brief: "Keep my imported website",
+  });
+  assert.equal(created.status, 201);
+  const route = "/api/projects/" + (await created.json()).project.id;
+  const prefix = '<!doctype html><html><body><img src="data:image/png;base64,AA=="><p>';
+  const suffix = "</p></body></html>";
+  const html = prefix + "界".repeat(160000 - prefix.length - suffix.length) + suffix;
+  const first = {
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    document: { documentContractVersion: 1, html },
+  };
+  assert.equal((await other(route + "/draft", "POST", first)).status, 404);
+  assert.equal((await earlier(route + "/draft", "POST", first)).status, 503);
+  const initial = (await (await earlier(route)).json()).project;
+  assert.equal(initial.revision.html, html);
+  assert.equal(initial.draftVersion, 1);
+  assert.equal((await other(route)).status, 404);
+
+  const newToken = "C".repeat(42) + "A";
+  await db.batch([
+    db
+      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+      .bind(await digestToken(newToken), "account-A", now + 60000),
+    db
+      .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+      .bind(await digestToken(TOKENS.a)),
+  ]);
+  const later = client(run, newToken);
+  assert.equal((await earlier(route)).status, 401);
+  assert.equal((await earlier(route + "/draft", "POST", first)).status, 401);
+  assert.equal((await (await later(route)).json()).project.revision.html, html);
+
+  const second = {
+    operationId: uid(),
+    baseRevisionId: initial.revisionId,
+    draftVersion: 1,
+    document: {
+      documentContractVersion: 1,
+      html: "<html><body>Next draft 🍵</body></html>",
+    },
+  };
+  const result = await later(route + "/draft", "POST", second);
+  assert.equal(result.status, 200);
+  const receipt = await result.json();
+  assert.equal(receipt.draftVersion, 2);
+  const replay = await later(route + "/draft", "POST", first);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), {
+    revisionId: initial.revisionId,
+    draftVersion: 1,
+  });
+  const stale = { ...first, operationId: uid() };
+  assert.equal((await later(route + "/draft", "POST", stale)).status, 409);
+  assert.equal(
+    (await later(route + "/draft", "POST", { ...second, owner: "account-B" })).status,
+    400,
+  );
+  const oversized = {
+    ...second,
+    operationId: uid(),
+    document: { documentContractVersion: 1, html: html + " " },
+  };
+  assert.equal((await later(route + "/draft", "POST", oversized)).status, 400);
+  const latest = (await (await later(route)).json()).project;
+  assert.equal(latest.revisionId, receipt.revisionId);
+  assert.equal(latest.revision.html, second.document.html);
+  assert.equal(latest.draftVersion, 2);
+
+  const off = createWorkspaceHttp({ mode: "off", studioOrigin: origin, store });
+  assert.equal((await client(off, newToken)(route + "/draft", "POST", second)).status, 404);
+  const mounted = await worker.fetch(new Request(origin + route + "/draft"), {}, {});
+  assert.notEqual(mounted.status, 200);
+});
