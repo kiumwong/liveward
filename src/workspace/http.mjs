@@ -155,10 +155,15 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, cloc
         return error("not_found", 404);
       const method = request.method;
       let action = null;
-      if (match[3]) action = method === "GET" ? "operationStatus" : null;
-      else if (match[2]) action = method === "POST" ? "saveDocument" : null;
-      else if (match[1]) action = method === "GET" ? "read" : method === "PATCH" ? "saveBrief" : null;
-      else action = method === "GET" ? "list" : method === "POST" ? "create" : null;
+      if (match[3]) {
+        action = method === "GET" ? "operationStatus" : null;
+      } else if (match[2]) {
+        action = method === "POST" ? "saveDocument" : null;
+      } else if (match[1]) {
+        action = method === "GET" ? "read" : method === "PATCH" ? "saveBrief" : null;
+      } else {
+        action = method === "GET" ? "list" : method === "POST" ? "create" : null;
+      }
       if (!action) return error("method_not_allowed", 405);
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
