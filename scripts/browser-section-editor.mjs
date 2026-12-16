@@ -34,8 +34,20 @@ const reply = JSON.stringify({
     },
   ],
 });
+const claimedActions = new Set();
 const DB = {
-  prepare() {
+  prepare(sql) {
+    // Single-use rewrite action claims ("!section-action:<id>").
+    if (sql.includes("DO NOTHING RETURNING count"))
+      return {
+        bind: (key) => ({
+          all: async () => {
+            const fresh = !claimedActions.has(key);
+            claimedActions.add(key);
+            return { success: true, results: fresh ? [{ count: 1 }] : [] };
+          },
+        }),
+      };
     return {
       bind(day, key, neurons) {
         return {
@@ -439,6 +451,7 @@ try {
     );
     assert.equal(requests.at(-1).path, "/api/sections/refine");
     assert.equal(requests.at(-1).body.sectionId, "menu");
+    assert.match(requests.at(-1).body.actionId, /^[0-9a-f-]{36}$/, "one action id per click");
     assert.match(await srcdoc(), /weekend brunch/);
     assert.equal(await code(), beforeAi, "AI preview does not change the draft");
     // The suggested text is readable in the panel (LW123 Muse P2-4).

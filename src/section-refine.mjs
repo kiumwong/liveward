@@ -89,7 +89,33 @@ export function effectiveChanges(section, changes) {
   return out;
 }
 
+// One user action = one charge and one dispatch (Dot, #69 7772096836).
+// The Studio sends a fresh random actionId per Rewrite click; a repeat of the
+// same id (double submit, a retry after an uncertain response) is refused
+// before any reservation or inference. The claim is a single-use row in the
+// existing generation_quota key space ("!section-action:<id>", which sorts
+// before calendar dates), so no migration is needed.
+export const ACTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const actionKey = (actionId) => "!section-action:" + actionId;
+// true when this call claimed the id, false when it was already used.
+// Throws when the ledger answer is not understood (callers fail closed).
+export async function claimAction(db, actionId) {
+  if (typeof actionId !== "string" || !ACTION_ID.test(actionId)) throw Error("Invalid action");
+  const result = await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO NOTHING RETURNING count",
+    )
+    .bind(actionKey(actionId))
+    .all();
+  if (!result?.success || !Array.isArray(result.results)) throw Error("Action ledger unavailable");
+  if (result.results.length === 0) return false;
+  if (result.results.length !== 1 || result.results[0]?.count !== 1)
+    throw Error("Invalid action claim");
+  return true;
+}
+
 export function validRefineRequest(body) {
+  if (typeof body?.actionId !== "string" || !ACTION_ID.test(body.actionId)) return false;
   if (typeof body?.sectionId !== "string" || typeof body?.instruction !== "string") return false;
   const instruction = body.instruction.trim();
   if (!instruction || instruction.length > MAX_REFINE_INSTRUCTION) return false;

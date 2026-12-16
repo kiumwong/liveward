@@ -31,6 +31,7 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { previewSectionEdit } from "./section-editor.mjs";
 import {
+  claimAction,
   effectiveChanges,
   refineMessages,
   refineSection,
@@ -395,6 +396,29 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           return json({ error: error.message, code: error.code }, error.status);
         throw error;
       }
+      // One charge per user action: a repeated actionId is refused before
+      // any reservation or inference (double submit, uncertain-response retry).
+      let claimed;
+      try {
+        claimed = await claimAction(env.DB, body.actionId);
+      } catch {
+        return json(
+          {
+            error: "Rewrites are unavailable right now. Try again later.",
+            code: "action_unavailable",
+          },
+          503,
+        );
+      }
+      if (!claimed)
+        return json(
+          {
+            error:
+              "This rewrite was already sent. Check the preview, or ask again for a new rewrite.",
+            code: "duplicate_action",
+          },
+          409,
+        );
       // Charged to the same daily caps as a generation, before dispatch.
       const day = new Date().toISOString().slice(0, 10);
       const quota = await reserveGeneration(env.DB, day, neurons);
