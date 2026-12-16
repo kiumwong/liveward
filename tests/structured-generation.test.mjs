@@ -296,3 +296,20 @@ test("section copy gets the invented-fact guard; the user's own facts and CTA ta
   );
   assert.equal(clean.facts, undefined);
 });
+
+test("facts split across fields are each scrubbed (LW119 ChatGPT, Dec 15)", async () => {
+  const { scrubFieldFacts } = await import("../src/section-generation.mjs");
+  const source = "Corner Cafe. Phone 212-555-0199.";
+  assert.deepEqual(
+    scrubFieldFacts({ title: "742 Evergreen Terrace", body: "Springfield, IL 62704" }, source),
+    { title: "Address: add yours", body: "Address: add yours" },
+  );
+  assert.deepEqual(
+    scrubFieldFacts({ title: "Open Monday to Friday", body: "7am to 6pm" }, source),
+    { title: "Hours: add yours", body: "Hours: add yours" },
+  );
+  // The user's own number in another format stays.
+  assert.deepEqual(scrubFieldFacts({ body: "Call (212) 555-0199" }, source), {
+    body: "Call (212) 555-0199",
+  });
+});
