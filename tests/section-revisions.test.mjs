@@ -681,4 +681,16 @@ test("restore pointer check rejects damage even when accounting balances", async
     (await store.current({ ...ctx("b"), projectId: foreign.project.id })).revisionId,
     foreignRevision.revisionId,
   );
+
+  // The current pointer and byte counts can still be correct even though
+  // recovery of an older committed operation has been lost in a restore.
+  await db
+    .prepare("DELETE FROM workspace_draft_operations WHERE project_id=? AND committed_version=1")
+    .bind(projectId)
+    .run();
+  assert.deepEqual(await checkWorkspaceAccounting(db, { mode: "test" }), {
+    status: "consistent",
+  });
+  assert.equal((await store.current(input)).revisionId, undo.revisionId);
+  assert.deepEqual(await check(), { status: "frozen" });
 });
