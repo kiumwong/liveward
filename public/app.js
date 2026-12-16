@@ -600,7 +600,7 @@ function render(report = null) {
               "."
             : "")
         : "";
-    $("preview").srcdoc = previewDocument(repaired.html);
+    setPreview(previewDocument(repaired.html));
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
@@ -815,6 +815,7 @@ function setBusy(v) {
     "insertArtwork",
     "model",
     "referenceUrl",
+    "referenceTrait",
     "referenceConsent",
     "addReference",
     "clearReferences",
@@ -1028,6 +1029,35 @@ function updateFlow() {
   $("flowCustomize").classList.toggle("current", currentStage === "editor");
   $("flowReview").classList.toggle("current", currentStage === "review");
 }
+// Chrome can run the sandboxed srcdoc preview in its own process. A frame
+// that loads while the preview is hidden (editor stage or code tab not
+// shown) may then never paint once revealed, leaving a blank preview even
+// though the page is fine. Track that case and, when the preview becomes
+// visible, swap in a fresh frame with the same document.
+let previewLoadedHidden = false;
+const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
+// Also re-check when the frame finishes loading: the preview may have been
+// hidden after srcdoc was set but before the document loaded.
+function watchPreviewLoad(frame) {
+  frame.onload = () => {
+    if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
+  };
+}
+function setPreview(doc) {
+  const frame = $("preview");
+  watchPreviewLoad(frame);
+  frame.srcdoc = doc;
+  previewLoadedHidden = !shown(frame);
+}
+function revealPreview() {
+  const frame = $("preview");
+  if (!previewLoadedHidden || !shown(frame) || typeof frame.replaceWith !== "function") return;
+  previewLoadedHidden = false;
+  const fresh = frame.cloneNode(false);
+  watchPreviewLoad(fresh);
+  fresh.srcdoc = frame.srcdoc;
+  frame.replaceWith(fresh);
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
@@ -1039,6 +1069,7 @@ function showStage(name) {
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
   updateFlow();
+  revealPreview();
 }
 // --- Gallery ---------------------------------------------------------------
 function renderGallery() {
@@ -1952,7 +1983,7 @@ function renderReferences() {
       note.className = "reference-features-note";
       note.id = "reference-features-note-" + index;
       note.textContent =
-        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built.";
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built. Forms are layout only until you connect them.";
       group.setAttribute("aria-describedby", note.id);
       group.append(legend, note);
       for (const f of features) {
@@ -2147,6 +2178,7 @@ function tab(code) {
   $("preview").hidden = code;
   $("showCode").setAttribute("aria-pressed", String(code));
   $("showPreview").setAttribute("aria-pressed", String(!code));
+  revealPreview();
 }
 function mobile(on) {
   $("preview").classList.toggle("mobile", on);

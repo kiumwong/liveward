@@ -17,14 +17,15 @@
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
     "prepush": "npm run format && npm run check",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-workspace-journal.mjs"
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-workspace-journal.mjs"
   },
   "devDependencies": {
-    "wrangler": "^4.0.0",
     "@eslint/js": "9.39.5",
     "eslint": "9.39.5",
     "globals": "16.5.0",
-    "prettier": "3.6.2"
+    "playwright-core": "^1.66.0",
+    "prettier": "3.6.2",
+    "wrangler": "^4.0.0"
   },
   "engines": {
     "node": ">=22.13.0"
