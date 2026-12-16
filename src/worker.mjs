@@ -223,6 +223,18 @@ async function generateWithFallback(
     );
   }
 }
+// Matches /photos and anything under it, also when percent-encoded, with
+// repeated leading slashes or in another case, so no spelling of the path
+// reaches the static assets.
+export function isStockPhotoPath(pathname) {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed encoding: check the raw path.
+  }
+  return /^\/+photos(?:[/\\]|$)/i.test(decoded);
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
@@ -251,6 +263,11 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         },
       });
     }
+    // Licensed stock photo files (#165) are read only through env.ASSETS and
+    // embedded inline with credits; they are never served as standalone
+    // public files (Pixabay Content License bars standalone redistribution).
+    if (isStockPhotoPath(url.pathname))
+      return new Response("Not found", { status: 404, headers: base });
     if (!url.pathname.startsWith("/api/")) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);

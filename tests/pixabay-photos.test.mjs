@@ -4,12 +4,17 @@
 // switch relies on.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { PIXABAY_PHOTO_CATALOG } from "../public/pixabay-photos.js";
+import worker, { isStockPhotoPath } from "../src/worker.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PHOTOS = join(ROOT, "public", "photos");
-const catalog = JSON.parse(readFileSync(join(PHOTOS, "catalog.json"), "utf8"));
+const catalog = { assets: PIXABAY_PHOTO_CATALOG };
+// The slice-2 resolver's safe-path rule.
+const SAFE_PATH = /^photos\/[a-z0-9-]+\/[a-z0-9-]+\.webp$/;
 
 const INDUSTRIES = [
   "beauty-wellness",
@@ -56,6 +61,7 @@ test("pixabay set: every asset has a complete provenance record and the allowed 
   for (const a of catalog.assets) {
     for (const key of [
       "title",
+      "displayTitle",
       "creator",
       "creatorUrl",
       "sourceUrl",
@@ -101,8 +107,13 @@ test("pixabay set: each variant file exists, is WebP of the recorded size and fi
       assert.ok(widths[0] === 600 || widths[0] === 480, a.id);
     }
     for (const v of a.variants) {
-      assert.equal(v.path, `/photos/${a.id}/${v.width}.webp`);
+      assert.match(v.path, SAFE_PATH);
+      assert.equal(
+        v.path,
+        `photos/${a.industry}/${a.slot}-${a.sourceId}-${v.sha256.slice(0, 8)}-${v.width}.webp`,
+      );
       const buf = readFileSync(join(ROOT, "public", v.path));
+      assert.equal(createHash("sha256").update(buf).digest("hex"), v.sha256, v.path);
       assert.equal(buf.length, v.bytes, v.path);
       assert.deepEqual(webpSize(buf), { width: v.width, height: v.height }, v.path);
       assert.equal(v.base64Chars, base64Chars(buf.length), v.path);
@@ -119,9 +130,9 @@ test("pixabay set: no stray files under public/photos", () => {
   for (const entry of readdirSync(PHOTOS)) {
     const full = join(PHOTOS, entry);
     if (statSync(full).isDirectory()) {
-      for (const file of readdirSync(full)) found.push(`/photos/${entry}/${file}`);
+      for (const file of readdirSync(full)) found.push(`photos/${entry}/${file}`);
     } else {
-      assert.equal(entry, "catalog.json");
+      assert.fail(`stray file public/photos/${entry}`);
     }
   }
   assert.deepEqual(found.sort(), [...listed].sort());
@@ -133,15 +144,43 @@ test("pixabay set: inert, nothing in src or public reads it yet", () => {
   const walk = (dir) => {
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
-      if (full === PHOTOS) continue;
+      if (full === PHOTOS || entry === "pixabay-photos.js") continue;
       if (statSync(full).isDirectory()) walk(full);
       else if (
         /\.(m?js|html)$/.test(entry) &&
-        /["'`]\/photos\/|photos\/catalog\.json/.test(readFileSync(full, "utf8"))
+        /["'`]\/?photos\/|pixabay-photos/.test(readFileSync(full, "utf8"))
       )
         offenders.push(full.slice(ROOT.length));
     }
   };
   roots.forEach(walk);
   assert.deepEqual(offenders, []);
+});
+
+test("pixabay set: the Worker never serves the photo files as standalone public files", async () => {
+  let assetFetches = 0;
+  const env = {
+    ASSETS: {
+      fetch: async () => {
+        assetFetches += 1;
+        return new Response("file");
+      },
+    },
+  };
+  const path = PIXABAY_PHOTO_CATALOG[0].variants[0].path;
+  for (const p of [
+    "/" + path,
+    "/photos",
+    "/photos/",
+    "//" + path,
+    "/PHOTOS/x.webp",
+    "/%70hotos/x.webp",
+    "/photos%2Fx.webp",
+  ]) {
+    const r = await worker.fetch(new Request("https://liveward.example" + p), env);
+    assert.equal(r.status, 404, p);
+  }
+  assert.equal(assetFetches, 0);
+  for (const p of ["/photo-swap.js", "/photosx", "/pixabay-photos.js"])
+    assert.equal(isStockPhotoPath(p), false, p);
 });

@@ -6,8 +6,12 @@ provenance (fixtures dir: provenance.json + picks.json + the original
 JPEGs), re-encodes each photo as WebP at the derivative sizes the 160k
 document budget allows, and writes:
 
-  public/photos/<industry>.<slot>/<width>.webp   one file per variant
-  public/photos/catalog.json                     provenance + variant sizes
+  public/photos/<industry>/<slot>-<sourceId>-<sha8>-<width>.webp
+      one content-addressed file per variant (sha8 = first 8 hex digits
+      of the file's sha256, so a replaced photo gets a new URL)
+  public/pixabay-photos.js
+      metadata-only catalog module: provenance, per-variant size, sha256
+      and catalog-relative path (photos/...)
 
 Nothing in the Worker or Studio reads these files yet. The ASSETS switch
 (#165 slice 2, Muse) wires them into the resolver through env.ASSETS, so
@@ -19,9 +23,9 @@ script -> the same WebP bytes (PIL WebP encoding is deterministic for the
 same input, settings and PIL version).
 
 Usage:
-  python3 scripts/build-pixabay-photos.py <fixtures-dir> [output-dir]
-Default output-dir: public/photos
+  python3 scripts/build-pixabay-photos.py <fixtures-dir>
 """
+import hashlib
 import json
 import os
 import shutil
@@ -66,26 +70,31 @@ def encode(im, width, cap, path):
         assert raw[:4] == b"RIFF" and raw[8:12] == b"WEBP", "not WebP bytes"
         if base64_chars(len(raw)) <= cap:
             return {"width": width, "height": h, "quality": quality,
+                    "sha256": hashlib.sha256(raw).hexdigest(),
                     "bytes": len(raw), "base64Chars": base64_chars(len(raw)),
                     "capBase64Chars": cap}
     raise OverCap(f"{path}: over the {cap}-char cap even at q{QUALITIES[-1]}")
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     fixtures = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "public", "photos"
-    )
+    public = os.path.normpath(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "public"))
+    out = os.path.join(public, "photos")
+    module = os.path.join(public, "pixabay-photos.js")
     with open(os.path.join(fixtures, "provenance.json")) as f:
         prov = json.load(f)
     with open(os.path.join(fixtures, "picks.json")) as f:
         picks = {p["slot"]: p for p in json.load(f)}
 
+    # Only ever clears the repo's own public/photos.
+    assert os.path.basename(out) == "photos" and os.path.dirname(out) == public
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(out)
+    tmp = os.path.join(out, ".tmp.webp")
 
     assets = []
     for asset in prov["assets"]:
@@ -101,35 +110,35 @@ def main():
         if not pick or pick["type"] != "photo" or pick["ai_tag"] or not pick["verified_ok"]:
             raise SystemExit(f"{asset_id}: screening record missing or failed")
         im = Image.open(os.path.join(fixtures, asset["file"])).convert("RGB")
-        os.makedirs(os.path.join(out, asset_id))
+        os.makedirs(os.path.join(out, industry), exist_ok=True)
+        widths = [(w, cap) for w, cap in SLOTS[slot]]
         variants = []
-        for width, cap in SLOTS[slot]:
+        for width, cap in widths:
             try:
-                rel = f"{asset_id}/{width}.webp"
-                v = encode(im, width, cap, os.path.join(out, rel))
+                v = encode(im, width, cap, tmp)
             except OverCap:
-                os.remove(os.path.join(out, rel))
                 if slot == "hero" and width == 800:
                     # The 600 variant is required; the 800 is optional.
                     continue
                 if slot == "hero":
                     raise
-                rel = f"{asset_id}/{PRODUCT_FALLBACK_WIDTH}.webp"
-                v = encode(im, PRODUCT_FALLBACK_WIDTH, cap, os.path.join(out, rel))
-            v["path"] = "/photos/" + rel
+                v = encode(im, PRODUCT_FALLBACK_WIDTH, cap, tmp)
+            rel = f"photos/{industry}/{slot}-{pick['id']}-{v['sha256'][:8]}-{v['width']}.webp"
+            os.replace(tmp, os.path.join(public, rel))
+            v["path"] = rel
             variants.append(v)
         assets.append({
             "id": asset_id,
             "industry": industry,
             "slot": slot,
             "title": asset["title"],
+            "displayTitle": asset["title"],
             "creator": asset["creator"],
             "creatorUrl": asset["creator_url"],
             "source": "pixabay",
             "sourceId": pick["id"],
             "sourceUrl": asset["foreign_landing_url"],
             "license": LICENSE,
-            "licenseVersion": "",
             "licenseUrl": LICENSE_URL,
             "attribution": asset["attribution"],
             "retrieved": prov["retrieved"],
@@ -139,18 +148,22 @@ def main():
             "variants": variants,
         })
         print(f"{asset_id}: " + ", ".join(
-            f"{v['width']}x{v['height']} q{v['quality']} {v['base64Chars']} chars" for v in variants))
+            f"{v['width']}x{v['height']} q{v['quality']} {v['base64Chars']} chars"
+            for v in variants))
 
-    catalog = {
-        "note": "Inert until the #165 ASSETS switch. Generated by scripts/build-pixabay-photos.py; do not edit by hand.",
-        "retrieved": prov["retrieved"],
-        "assets": assets,
-    }
-    with open(os.path.join(out, "catalog.json"), "w") as f:
-        json.dump(catalog, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    lines = [
+        "// Generated by scripts/build-pixabay-photos.py; do not edit by hand.",
+        "// Metadata-only catalog of the Pixabay photo set (#165). Paths are",
+        "// relative to public/ and read through env.ASSETS. Inert: nothing",
+        "// imports this module until the #165 ASSETS switch.",
+        "export const PIXABAY_PHOTO_CATALOG = "
+        + json.dumps(assets, indent=2, ensure_ascii=False) + ";",
+        "",
+    ]
+    with open(module, "w") as f:
+        f.write("\n".join(lines))
     total = sum(v["bytes"] for a in assets for v in a["variants"])
-    print(f"wrote {out}: {len(assets)} assets, {total} WebP bytes total")
+    print(f"wrote {out} and {module}: {len(assets)} assets, {total} WebP bytes total")
 
 
 if __name__ == "__main__":
