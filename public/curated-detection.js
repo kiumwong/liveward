@@ -2,8 +2,11 @@
 // Step 1 split this file out inert; step 2b expands detection to the 10
 // Pixabay catalog industries (strong keywords, ambiguity => null),
 // slot order for all 12 industries, subject phrases for the 30 Pixabay
-// assets, and an ss-guard in singularize(). Legacy single-industry
-// detection unchanged. ASSETS_PHOTOS_ENABLED stays off; switch-on is a
+// assets, and an ss-guard in singularize(). Expanded detection is
+// opt-in only ({ expanded: true }, selected by the validated ASSETS
+// option in src/generation.mjs): the default call preserves exact
+// legacy bundled-catalog detection, so flag-off prompts and matching
+// are unchanged. ASSETS_PHOTOS_ENABLED stays off; switch-on is a
 // later founder gate (#165).
 // Verbatim extraction of the data-free parts of public/curated-photos.js
 // (main 98295316: lines 34-53, 150-294, 383-408, 752-789), so callers that
@@ -46,16 +49,26 @@ const INDUSTRY_KEYWORDS = {
   "dessert-cafe":
     /dessert|patisserie|pastry|cake|cupcake|macaron|donut|chocolate|sakura|bakery|caf\u00e9|cafe|coffee|cookie|baked/i,
   florist: /flower|florist|bouquet|floral/i,
-  events: /\b(wedding (venue|planner|planning|consultant|coordinator)|event planner|events? venue|banquet|party (planner|venue)|celebration venue)\b/i,
-  hotel: /\b(hotel|motel|bed (and|&) breakfast|b&b|inn|resort|lodging|guest ?house|hostel|extended stay)\b/i,
-  "real-estate": /\b(real estate|realtor|realty|property management|homes for sale|listing agent)\b/i,
-  fitness: /\b(gym|fitness|yoga|pilates|crossfit|personal train(er|ing)|workout studio|martial arts|karate|dojo)\b/i,
-  "beauty-wellness": /\b(salon|spa|barber|massage|nail studio|beauty|wellness|skincare|hair studio)\b/i,
-  "home-services": /\b(plumber|plumbing|electrician|hvac|handyman|roofing|roofer|landscaping|landscaper|((house|home) cleaning|cleaning (service|company))|home repair|contractor)\b/i,
-  education: /\b(tutoring|tutor|(elementary|middle|high|private|public|language|music) school|(language|music|tutoring) academy|music lessons?|language class(es)?|learning center|preschool|kindergarten|coding bootcamp)\b/i,
-  professional: /\b(law firm|lawyer|attorney|legal services|accountant|accounting|bookkeeping|(business|management|financial|marketing) consult(ant|ing)|consulting firm|financial advisor|tax advisor|insurance (agency|agent))\b/i,
-  retail: /\b((boutique (clothing|gift|jewelry|furniture))|((clothing|gift|jewelry|furniture) boutique)|clothing (store|shop)|retail store|gift shop|bookstore|jewelry store|furniture store)\b/i,
-  "creative-studio": /\b(photography studio|photographer|graphic design(er)?|art studio|video production|videographer|creative agency)\b/i,
+  events:
+    /\b(wedding (venue|planner|planning|consultant|coordinator)|event planner|events? venue|banquet|party (planner|venue)|celebration venue)\b/i,
+  hotel:
+    /\b(hotel|motel|bed (and|&) breakfast|b&b|inn|resort|lodging|guest ?house|hostel|extended stay)\b/i,
+  "real-estate":
+    /\b(real estate|realtor|realty|property management|homes for sale|listing agent)\b/i,
+  fitness:
+    /\b(gym|fitness|yoga|pilates|crossfit|personal train(er|ing)|workout studio|martial arts|karate|dojo)\b/i,
+  "beauty-wellness":
+    /\b(salon|spa|barber|massage|nail studio|beauty|wellness|skincare|hair studio)\b/i,
+  "home-services":
+    /\b(plumber|plumbing|electrician|hvac|handyman|roofing|roofer|landscaping|landscaper|((house|home) cleaning|cleaning (service|company))|home repair|contractor)\b/i,
+  education:
+    /\b(tutoring|tutor|(elementary|middle|high|private|public|language|music) school|(language|music|tutoring) academy|music lessons?|language class(es)?|learning center|preschool|kindergarten|coding bootcamp)\b/i,
+  professional:
+    /\b(law firm|lawyer|attorney|legal services|accountant|accounting|bookkeeping|(business|management|financial|marketing) consult(ant|ing)|consulting firm|financial advisor|tax advisor|insurance (agency|agent))\b/i,
+  retail:
+    /\b((boutique (clothing|gift|jewelry|furniture))|((clothing|gift|jewelry|furniture) boutique)|clothing (store|shop)|retail store|gift shop|bookstore|jewelry store|furniture store)\b/i,
+  "creative-studio":
+    /\b(photography studio|photographer|graphic design(er)?|art studio|video production|videographer|creative agency)\b/i,
 };
 
 // and does not match. A slot with no declared subject (both fields
@@ -98,36 +111,80 @@ export const CURATED_SUBJECT_PHRASES = {
     "bouquet flower pink",
     "flower",
   ],
-  "home-services.hero": ["kitchen plumber tap","kitchen tap","plumber"],
-  "home-services.product-1": ["electrical electrician panel","electrical panel","electrician"],
-  "home-services.product-2": ["pipe plumbing tool","plumbing tool","pipe tool"],
-  "professional.hero": ["bright meeting room","meeting room"],
-  "professional.product-1": ["accounting calculator laptop","calculator laptop","accounting"],
-  "professional.product-2": ["advisor client document","advisor client","client document"],
-  "beauty-wellness.hero": ["bright hair salon","hair salon","interior salon"],
-  "beauty-wellness.product-1": ["candle spa stone towel","spa towel","candle stone"],
-  "beauty-wellness.product-2": ["cream jar skincare","cream skincare","cream jar"],
-  "fitness.hero": ["city equipment gym window","equipment gym","gym"],
-  "fitness.product-1": ["kettlebell row","kettlebell"],
-  "fitness.product-2": ["class fitness group","fitness group","fitness"],
-  "retail.hero": ["boutique handbag","handbag"],
-  "retail.product-1": ["clothing rack shirt","clothing rack","shirt"],
-  "retail.product-2": ["basket market woven","basket market","basket woven"],
-  "real-estate.hero": ["dusk exterior house","exterior house","house"],
-  "real-estate.product-1": ["interior living room","living room"],
-  "real-estate.product-2": ["island kitchen modern","island kitchen","kitchen modern"],
-  "creative-studio.hero": ["designer photo studio wall","designer studio","photo wall"],
-  "creative-studio.product-1": ["paintbrush pot","paintbrush"],
-  "creative-studio.product-2": ["paint painting watercolor","paint watercolor","watercolor"],
-  "hotel.hero": ["bed hotel room","hotel room","hotel"],
-  "hotel.product-1": ["hotel lobby lounge","hotel lobby","lobby lounge"],
-  "hotel.product-2": ["hotel pool sea","hotel pool","pool sea"],
-  "events.hero": ["event long table venue","event venue","long table"],
-  "events.product-1": ["aisle ceremony wedding","aisle wedding","ceremony wedding"],
-  "events.product-2": ["reception table wedding","reception wedding","reception table"],
-  "education.hero": ["desk student tutor","student tutor","tutor"],
-  "education.product-1": ["book open study","book open","book study"],
-  "education.product-2": ["apple book stack","apple book","book stack"],
+  "home-services.hero": ["kitchen plumber tap", "kitchen tap", "plumber"],
+  "home-services.product-1": [
+    "electrical electrician panel",
+    "electrical panel",
+    "electrician",
+  ],
+  "home-services.product-2": [
+    "pipe plumbing tool",
+    "plumbing tool",
+    "pipe tool",
+  ],
+  "professional.hero": ["bright meeting room", "meeting room"],
+  "professional.product-1": [
+    "accounting calculator laptop",
+    "calculator laptop",
+    "accounting",
+  ],
+  "professional.product-2": [
+    "advisor client document",
+    "advisor client",
+    "client document",
+  ],
+  "beauty-wellness.hero": ["bright hair salon", "hair salon", "interior salon"],
+  "beauty-wellness.product-1": [
+    "candle spa stone towel",
+    "spa towel",
+    "candle stone",
+  ],
+  "beauty-wellness.product-2": [
+    "cream jar skincare",
+    "cream skincare",
+    "cream jar",
+  ],
+  "fitness.hero": ["city equipment gym window", "equipment gym", "gym"],
+  "fitness.product-1": ["kettlebell row", "kettlebell"],
+  "fitness.product-2": ["class fitness group", "fitness group", "fitness"],
+  "retail.hero": ["boutique handbag", "handbag"],
+  "retail.product-1": ["clothing rack shirt", "clothing rack", "shirt"],
+  "retail.product-2": ["basket market woven", "basket market", "basket woven"],
+  "real-estate.hero": ["dusk exterior house", "exterior house", "house"],
+  "real-estate.product-1": ["interior living room", "living room"],
+  "real-estate.product-2": [
+    "island kitchen modern",
+    "island kitchen",
+    "kitchen modern",
+  ],
+  "creative-studio.hero": [
+    "designer photo studio wall",
+    "designer studio",
+    "photo wall",
+  ],
+  "creative-studio.product-1": ["paintbrush pot", "paintbrush"],
+  "creative-studio.product-2": [
+    "paint painting watercolor",
+    "paint watercolor",
+    "watercolor",
+  ],
+  "hotel.hero": ["bed hotel room", "hotel room", "hotel"],
+  "hotel.product-1": ["hotel lobby lounge", "hotel lobby", "lobby lounge"],
+  "hotel.product-2": ["hotel pool sea", "hotel pool", "pool sea"],
+  "events.hero": ["event long table venue", "event venue", "long table"],
+  "events.product-1": [
+    "aisle ceremony wedding",
+    "aisle wedding",
+    "ceremony wedding",
+  ],
+  "events.product-2": [
+    "reception table wedding",
+    "reception wedding",
+    "reception table",
+  ],
+  "education.hero": ["desk student tutor", "student tutor", "tutor"],
+  "education.product-1": ["book open study", "book open", "book study"],
+  "education.product-2": ["apple book stack", "apple book", "book stack"],
 };
 
 // Singularize one word for subject matching: strip a trailing "s" so
@@ -135,7 +192,9 @@ export const CURATED_SUBJECT_PHRASES = {
 // "croissant". Only strips when the word stays a word afterwards; this
 // is a heuristic, not stemming.
 function singularize(word) {
-  return word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+  return word.length > 3 && word.endsWith("s") && !word.endsWith("ss")
+    ? word.slice(0, -1)
+    : word;
 }
 
 // Generic connector words dropped before phrase matching. Articles,
@@ -217,7 +276,10 @@ export function illustrativeStockAlt(asset) {
 }
 
 function escapeHtml(value) {
-  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 export function curatedAltMatches(fieldText, asset) {
@@ -229,8 +291,19 @@ export function curatedAltMatches(fieldText, asset) {
   );
 }
 
-export function detectCuratedIndustry(text) {
+// Bundled-catalog industries served while the ASSETS switch is off.
+const LEGACY_INDUSTRIES = ["dessert-cafe", "florist"];
+
+export function detectCuratedIndustry(text, options) {
   if (typeof text !== "string" || !text) return null;
+  if (options?.expanded !== true) {
+    // Exact legacy behavior: first bundled industry that matches, in
+    // declaration order, even when the text also names another
+    // industry. Expanded keywords must not change flag-off prompts.
+    for (const industry of LEGACY_INDUSTRIES)
+      if (INDUSTRY_KEYWORDS[industry].test(text)) return industry;
+    return null;
+  }
   const hits = Object.entries(INDUSTRY_KEYWORDS)
     .filter(([, pattern]) => pattern.test(text))
     .map(([industry]) => industry);
@@ -239,7 +312,10 @@ export function detectCuratedIndustry(text) {
 
 export const attrValue = (tag, name) => {
   const match = tag.match(
-    new RegExp("\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"),
+    new RegExp(
+      "\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+      "i",
+    ),
   );
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
 };
@@ -255,7 +331,10 @@ export function stripAttributes(tag, names) {
   let out = tag;
   for (const name of names) {
     out = out.replace(
-      new RegExp("\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
+      new RegExp(
+        "\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+        "gi",
+      ),
       "",
     );
   }
@@ -286,7 +365,11 @@ export function pictureSourceEdits(html, imgIndex) {
   const blockEnd = imgIndex + close.index;
   const edits = [];
   for (const m of html.slice(openEnd, blockEnd).matchAll(/<source\b[^>]*>/gi)) {
-    edits.push({ index: openEnd + m.index, length: m[0].length, replacement: "" });
+    edits.push({
+      index: openEnd + m.index,
+      length: m[0].length,
+      replacement: "",
+    });
   }
   return edits;
 }
