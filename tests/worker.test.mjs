@@ -188,6 +188,27 @@ test("studio policy permits inline CSS and data images for sandboxed preview", a
   assert.match(c, /img-src 'self' data:/);
   assert.match(c, /script-src 'self';/);
 });
+test("public sign-in page allows Turnstile at both asset paths", async () => {
+  const env = {
+    GOOGLE_AUTH_MODE: "public",
+    PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+    ASSETS: { fetch: async () => new Response("sign-in") },
+  };
+  for (const path of ["/sign-in.html", "/sign-in"]) {
+    const r = await worker.fetch(new Request("https://liveward.example" + path), env);
+    const c = r.headers.get("Content-Security-Policy");
+    assert.match(c, /script-src 'self' https:\/\/challenges\.cloudflare\.com;/, path);
+    assert.match(c, /frame-src 'self' about: https:\/\/challenges\.cloudflare\.com;/, path);
+    assert.equal(r.headers.get("Cross-Origin-Opener-Policy"), "same-origin", path);
+  }
+  const off = await worker.fetch(new Request("https://liveward.example/sign-in"), {
+    ...env,
+    GOOGLE_AUTH_MODE: "test",
+  });
+  assert.match(off.headers.get("Content-Security-Policy"), /script-src 'self';/);
+  const other = await worker.fetch(new Request("https://liveward.example/"), env);
+  assert.match(other.headers.get("Content-Security-Policy"), /script-src 'self';/);
+});
 test("unknown model is rejected before quota or inference", async () => {
   const r = await call("/api/generate", {
     prompt: "Test",
@@ -637,4 +658,28 @@ test("auto and omitted model dispatch the configured Gemma", async () => {
     assert.equal(selected, id);
     assert.equal((await r.json()).model, id);
   }
+});
+test("the Studio's what-to-borrow note on a reference reaches the model through /api/generate", async () => {
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
+        },
+      };
+    },
+  };
+  let sent;
+  const AI = {
+    run: async (_id, opts) => {
+      sent = opts.messages;
+      return { response: html };
+    },
+  };
+  const references = [{ ...inspiration[0], trait: "the online booking button" }];
+  const r = await call("/api/generate", { prompt: "A hair salon", references }, { DB, AI });
+  assert.equal(r.status, 200);
+  const user = sent.find((m) => m.role === "user").content;
+  assert.match(user, /"userWantsToBorrow":"the online booking button"/);
+  assert.doesNotMatch(user, /linear\.app/);
 });
