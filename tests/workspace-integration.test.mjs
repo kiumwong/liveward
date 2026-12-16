@@ -385,6 +385,7 @@ test("full private HTML saves exact bytes through owner-scoped HTTP and reopens 
     studioOrigin: origin,
     store,
     revisions: {
+      operationStatus: (input) => revisionStore.operationStatus(input),
       async apply(input) {
         const result = await revisionStore.apply(input);
         if (result.status === "ok" && lose) {
@@ -414,11 +415,22 @@ test("full private HTML saves exact bytes through owner-scoped HTTP and reopens 
     draftVersion: 0,
     document: { documentContractVersion: 1, html },
   };
+  const operation = route + "/draft/operations/" + first.operationId;
+  assert.deepEqual(await (await earlier(operation)).json(), { status: "not_recorded" });
+  assert.equal((await other(operation)).status, 404);
+  assert.equal((await earlier(operation, "POST", {})).status, 405);
   assert.equal((await other(route + "/draft", "POST", first)).status, 404);
   assert.equal((await earlier(route + "/draft", "POST", first)).status, 503);
   const initial = (await (await earlier(route)).json()).project;
   assert.equal(initial.revision.html, html);
   assert.equal(initial.draftVersion, 1);
+  const originalReceipt = {
+    status: "recorded",
+    revisionId: initial.revisionId,
+    draftVersion: 1,
+  };
+  assert.deepEqual(await (await earlier(operation)).json(), originalReceipt);
+  assert.equal((await other(operation)).status, 404);
   assert.equal((await other(route)).status, 404);
 
   const newToken = "C".repeat(42) + "A";
@@ -433,6 +445,8 @@ test("full private HTML saves exact bytes through owner-scoped HTTP and reopens 
   const later = client(run, newToken);
   assert.equal((await earlier(route)).status, 401);
   assert.equal((await earlier(route + "/draft", "POST", first)).status, 401);
+  assert.equal((await earlier(operation)).status, 401);
+  assert.deepEqual(await (await later(operation)).json(), originalReceipt);
   assert.equal((await (await later(route)).json()).project.revision.html, html);
 
   const second = {
@@ -470,6 +484,8 @@ test("full private HTML saves exact bytes through owner-scoped HTTP and reopens 
   assert.equal(latest.revisionId, receipt.revisionId);
   assert.equal(latest.revision.html, second.document.html);
   assert.equal(latest.draftVersion, 2);
+  assert.deepEqual(await (await later(operation)).json(), originalReceipt);
+  assert.equal((await (await later(route)).json()).project.revisionId, receipt.revisionId);
 
   const off = createWorkspaceHttp({ mode: "off", studioOrigin: origin, store });
   assert.equal((await client(off, newToken)(route + "/draft", "POST", second)).status, 404);
