@@ -49,8 +49,9 @@ export function createStudioSaveClient({
     if (response.status === 404) return { status: "not_found" };
     if (response.status === 409) return { status: "conflict" };
     const value = await response.json();
-    if (response.status === 503 && value?.error === "capacity_unavailable")
+    if (response.status === 503 && value?.error === "capacity_unavailable") {
       return { status: "capacity" };
+    }
     if (response.status !== 200) return unknown();
     return { status: "ok", value };
   }
@@ -61,13 +62,15 @@ export function createStudioSaveClient({
     if (!p || p.id !== projectId || !version(p.draftVersion)) return unknown();
     if (p.revisionId === null && p.draftVersion === 0 && p.revision === null)
       return { status: "empty", project: p };
-    if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId)
+    if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId) {
       return unknown();
+    }
     if (p.revision.documentContractVersion !== 1) {
       return { status: "unsupported_revision", project: p };
     }
-    if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html }))
+    if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html })) {
       return unknown();
+    }
     return { status: "ok", project: p };
   }
   async function confirm(record, receipt) {
@@ -136,8 +139,9 @@ export function createStudioSaveClient({
           !version(draftVersion) ||
           !(draftVersion === 0 ? baseRevisionId === null : id(baseRevisionId)) ||
           !validPrivateDocument({ documentContractVersion: 1, html })
-        )
+        ) {
           return { status: "invalid" };
+        }
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
         if (await journal.read(projectId)) return { status: "pending_operation" };
         const access = await current(projectId);
@@ -145,8 +149,9 @@ export function createStudioSaveClient({
         if (
           access.project.revisionId !== baseRevisionId ||
           access.project.draftVersion !== draftVersion
-        )
+        ) {
           return { status: "conflict" };
+        }
         const record = {
           projectId,
           operationId: newId(),
