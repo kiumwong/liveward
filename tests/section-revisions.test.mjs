@@ -425,7 +425,6 @@ test("history is bounded per project", async (t) => {
   );
 });
 
-
 test("document budgets are atomic across projects and accounts and preserve replay", async (t) => {
   const { db, projectId } = await localD1(t);
   const workspace = createD1WorkspaceStore(db);
@@ -514,7 +513,7 @@ test("document budgets are atomic across projects and accounts and preserve repl
   assert.equal((await store.current(winner)).revision.html, document.html);
 });
 
-test("project bytes, account bytes and full-document count independently deny new revisions", async (t) => {
+test("each project, account and document-count cap independently denies writes", async (t) => {
   const { db, projectId } = await localD1(t);
   const document = { documentContractVersion: 1, html: "<html><body>one</body></html>" };
   const bytes = new TextEncoder().encode(JSON.stringify(document)).byteLength;
