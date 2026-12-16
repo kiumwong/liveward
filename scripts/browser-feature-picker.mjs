@@ -20,6 +20,7 @@ for (const name of [
   "starter-previews.js",
   "feature-labels.js",
   "curated-photos.js",
+  "curated-detection.js",
   "photo-swap.js",
   "curated-photos-data.js",
   "content-csp.js",
@@ -148,9 +149,28 @@ try {
     assert.equal(await heading.textContent(), lastMarker);
     const box = await heading.boundingBox();
     assert.ok(box && box.width > 0 && box.height > 0, "marker has no rendered box");
+    // Code -> Preview: new content is set while the preview is hidden behind
+    // the code tab; revealing the preview must show that new page.
+    const firstMarker = lastMarker;
+    await tab.click("#showCode");
+    await tab.click("#tabRefine");
+    await tab.fill("#refineInput", "Make the menu warmer.");
+    await tab.click("#refine");
+    await tab.locator("#candidateApply").waitFor({ state: "visible" });
+    await tab.click("#candidateApply");
+    await tab.waitForFunction(() => document.querySelector("#candidatePanel").hidden);
+    assert.notEqual(lastMarker, firstMarker);
+    assert.equal(await tab.locator("#preview").isHidden(), true);
+    await tab.click("#showPreview");
+    await tab.locator("#preview").scrollIntoViewIfNeeded();
+    const revealed = tab.frameLocator("#preview").locator("#picker-marker");
+    await revealed.waitFor({ state: "visible", timeout: 15000 });
+    assert.equal(await revealed.textContent(), lastMarker);
+    const revealedBox = await revealed.boundingBox();
+    assert.ok(revealedBox && revealedBox.width > 0 && revealedBox.height > 0);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview at " +
+      "PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, at " +
         width,
     );
     await context.close();
