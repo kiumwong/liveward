@@ -224,6 +224,32 @@ try {
     });
   await delay(150);
   assert.deepEqual(await evaluate("window.__accepted"), ["menu", "hero", "contact"]);
+  // Space selects too, without scrolling the page.
+  await inFrame('document.querySelector("#menu").focus()');
+  for (const type of ["keyDown", "keyUp"])
+    await send("Input.dispatchKeyEvent", {
+      type,
+      key: " ",
+      code: "Space",
+      windowsVirtualKeyCode: 32,
+    });
+  await delay(150);
+  assert.deepEqual(await evaluate("window.__accepted"), ["menu", "hero", "contact", "menu"]);
+  assert.equal(await inFrame("scrollY"), 0, "Space did not scroll");
+  // Tab moves section to section: the hero's CTA link is not an extra stop.
+  await inFrame('document.querySelector("#hero").focus()');
+  const order = [];
+  for (let i = 0; i < 2; i++) {
+    for (const type of ["keyDown", "keyUp"])
+      await send("Input.dispatchKeyEvent", {
+        type,
+        key: "Tab",
+        code: "Tab",
+        windowsVirtualKeyCode: 9,
+      });
+    order.push(await inFrame("document.activeElement.id || document.activeElement.tagName"));
+  }
+  assert.deepEqual(order, ["menu", "contact"]);
 
   await open("/parent-hostile");
   await clickAt("#menu h2");
@@ -239,7 +265,7 @@ try {
   assert.deepEqual(await evaluate("window.__raw"), [], "plain renderer output runs no script");
 
   console.log(
-    "PASS: section select bridge in an opaque sandbox — click, CTA without navigation, Enter, nonce-only script, plain output inert",
+    "PASS: section select bridge in an opaque sandbox — click, CTA without navigation, Enter, Space, section-only Tab order, nonce-only script, plain output inert",
   );
 } finally {
   ws?.close();

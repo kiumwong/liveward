@@ -25,6 +25,9 @@ export const SELECT_SCRIPT =
   "(()=>{const s=document.currentScript,n=s.dataset.nonce,r=s.dataset.revision;" +
   "const all=document.querySelectorAll('[data-section-id]');" +
   "for(const el of all){el.tabIndex=0;el.setAttribute('role','button');" +
+  // Links and controls inside a section are not separate keyboard stops in
+  // selection mode, so Tab moves section to section (ChatGPT, #186).
+  "for(const c of el.querySelectorAll('a,button,input,select,textarea,[tabindex]'))c.tabIndex=-1;" +
   "const h=el.querySelector('h1,h2,h3');" +
   "el.setAttribute('aria-label','Edit section: '+((h&&h.textContent.trim())||el.dataset.sectionKind||'section'));}" +
   "const pick=(e)=>{const el=e.target&&e.target.closest?e.target.closest('[data-section-id]'):null;" +
