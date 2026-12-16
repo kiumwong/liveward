@@ -1,6 +1,7 @@
 // Unmounted private-workspace storage. The caller passes a server-derived digest
 // and time, never an account ID. See tests for the proposed local-only schema.
 import { validateManifest } from "../section.mjs";
+import { decodePrivateDocument, MAX_DOCUMENT_RECORD_BYTES } from "./document.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const digest = /^[A-Za-z0-9_-]{43}$/;
@@ -227,10 +228,18 @@ export function createD1WorkspaceStore(db) {
           !validVersion(draftVersion) ||
           draftVersion >= Number.MAX_SAFE_INTEGER ||
           typeof content !== "string" ||
-          new TextEncoder().encode(content).byteLength > 65536
+          new TextEncoder().encode(content).byteLength > MAX_DOCUMENT_RECORD_BYTES
         )
           return unknown();
         const parsed = JSON.parse(content);
+        if (parsed && Object.hasOwn(parsed, "documentContractVersion")) {
+          const revision = decodePrivateDocument(content, "rev-" + revisionId);
+          return {
+            status: "ok",
+            project: { ...project(row, true), revisionId, draftVersion, revision },
+          };
+        }
+        if (new TextEncoder().encode(content).byteLength > 65536) return unknown();
         if (
           !parsed ||
           Object.keys(parsed).length !== 2 ||
