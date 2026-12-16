@@ -55,7 +55,7 @@ function artworkFor(v) {
   if (/product|shop|bottle/i.test(v)) return "product";
   return "abstract";
 }
-export function repairDocument(input) {
+export function repairDocument(input, curated = null) {
   const report = { images: 0, navigation: 0, embeds: 0, styles: 0, unsupported: 0 };
   let html = embedArtwork(input);
   // Curated photographs first: data-slot images resolve to licensed photos
@@ -63,11 +63,20 @@ export function repairDocument(input) {
   // do not match any curated industry are left for the illustration
   // fallback below; slots that match but do not fit are omitted and
   // recorded, never silently replaced by an illustration.
-  const curated = resolveCuratedPhotos(html);
-  html = curated.html;
-  if (curated.used.length || curated.unavailable.length) {
-    report.curated = { used: curated.used, unavailable: curated.unavailable };
-    report.images += curated.used.length + curated.unavailable.length;
+  // Slice-2 (#165): the Worker may pre-resolve curated photos through the
+  // ASSETS binding and pass the result in; "preserve" (publish) keeps
+  // already-embedded photos without a second fetch surface. Absent a
+  // pre-resolved result, today's bundled-catalog path runs unchanged.
+  const curatedResult =
+    curated === "preserve"
+      ? { html, used: [], unavailable: [] }
+      : curated && typeof curated.html === "string"
+        ? curated
+        : resolveCuratedPhotos(html);
+  html = curatedResult.html;
+  if (curatedResult.used.length || curatedResult.unavailable.length) {
+    report.curated = { used: curatedResult.used, unavailable: curatedResult.unavailable };
+    report.images += curatedResult.used.length + curatedResult.unavailable.length;
   }
   html = html.replace(/<(iframe|object|script|video|audio)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, () => {
     report.embeds++;
