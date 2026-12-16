@@ -557,6 +557,9 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   assert.equal((await makeClient(TOKENS.a, false).save(input)).status, "local_only");
   assert.equal(calls.length, 0);
   const first = makeClient(TOKENS.a);
+  const beforeForeign = calls.length;
+  assert.equal((await makeClient(TOKENS.b).save(input)).status, "not_found");
+  assert.ok(calls.slice(beforeForeign).every(([, method]) => method === "GET"));
   assert.equal((await first.save(input)).status, "outcome_unconfirmed");
   const original = records.get(projectId);
   assert.ok(original.operationId);
@@ -564,6 +567,9 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   assert.equal((await first.save(input)).status, "pending_operation");
   assert.equal((await first.replay(projectId, html + " ")).status, "original_draft_required");
   assert.equal((await makeClient(TOKENS.b).check(projectId)).status, "not_found");
+  const beforeReplay = calls.length;
+  assert.equal((await makeClient(TOKENS.b).replay(projectId, html)).status, "not_found");
+  assert.ok(calls.slice(beforeReplay).every(([, method]) => method === "GET"));
   assert.deepEqual(records.get(projectId), original);
 
   const newToken = "C".repeat(42) + "A";
