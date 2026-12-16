@@ -14,6 +14,7 @@ import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createWorkspaceHttp } from "../src/workspace/http.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
 import worker from "../src/worker.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
@@ -491,4 +492,117 @@ test("full private HTML saves exact bytes through owner-scoped HTTP and reopens 
   assert.equal((await client(off, newToken)(route + "/draft", "POST", second)).status, 404);
   const mounted = await worker.fetch(new Request(origin + route + "/draft"), {}, {});
   assert.notEqual(mounted.status, 200);
+});
+
+test("Studio save controller reconciles lost receipt and reopens exact document in a new session", async (t) => {
+  const db = await localD1(t);
+  const store = createD1WorkspaceStore(db);
+  const revisions = createRevisionStore(db);
+  let drop = true;
+  const run = createWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    store,
+    revisions,
+    clock: () => now,
+  });
+  const owner = client(run, TOKENS.a);
+  const created = await owner("/api/projects", "POST", {
+    operationId: uid(),
+    title: "Studio fixture",
+    brief: "A local test",
+  });
+  assert.equal(created.status, 201);
+  const projectId = (await created.json()).project.id;
+  const records = new Map();
+  const journal = {
+    read: async (key) => records.get(key) ?? null,
+    reserve: async (record) => {
+      if (records.has(record.projectId)) return false;
+      records.set(record.projectId, structuredClone(record));
+      return true;
+    },
+    clear: async (key, operationId) => {
+      if (records.get(key)?.operationId !== operationId) return false;
+      return records.delete(key);
+    },
+  };
+  const calls = [];
+  const makeClient = (token, allow = true) =>
+    createStudioSaveClient({
+      mode: "test",
+      journal,
+      allowTransfer: () => allow,
+      transport: async (path, init) => {
+        calls.push([path, init.method]);
+        const response = await run(
+          new Request(origin + path, {
+            ...init,
+            headers: {
+              ...init.headers,
+              Cookie: "__Host-liveward_session=" + token,
+              Origin: origin,
+            },
+          }),
+        );
+        if (drop && init.method === "POST") {
+          drop = false;
+          throw Error("lost acknowledgement");
+        }
+        return response;
+      },
+    });
+  const html = "<html><body>Studio exact bytes 🍵</body></html>";
+  const input = { projectId, baseRevisionId: null, draftVersion: 0, html };
+  assert.equal((await makeClient(TOKENS.a, false).save(input)).status, "local_only");
+  assert.equal(calls.length, 0);
+  const first = makeClient(TOKENS.a);
+  assert.equal((await first.save(input)).status, "outcome_unconfirmed");
+  const original = records.get(projectId);
+  assert.ok(original.operationId);
+  assert.equal(JSON.stringify(original).includes(html), false);
+  assert.equal((await first.save(input)).status, "pending_operation");
+  assert.equal((await first.replay(projectId, html + " ")).status, "original_draft_required");
+  assert.equal((await makeClient(TOKENS.b).check(projectId)).status, "not_found");
+  assert.deepEqual(records.get(projectId), original);
+
+  const newToken = "C".repeat(42) + "A";
+  await db.batch([
+    db
+      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+      .bind(await digestToken(newToken), "account-A", now + 60000),
+    db
+      .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+      .bind(await digestToken(TOKENS.a)),
+  ]);
+  assert.equal((await first.check(projectId)).status, "session_ended");
+  const fresh = makeClient(newToken);
+  const count = calls.length;
+  const confirmed = await fresh.check(projectId);
+  assert.equal(confirmed.status, "confirmed");
+  assert.ok(calls.slice(count).every(([, method]) => method === "GET"));
+  assert.equal(records.size, 0);
+  assert.equal((await fresh.reopen(projectId)).project.revision.html, html);
+
+  // An earlier successful receipt cannot replace a later saved revision.
+  drop = true;
+  const next = {
+    projectId,
+    baseRevisionId: confirmed.revisionId,
+    draftVersion: confirmed.draftVersion,
+    html: "<html><body>Earlier edit</body></html>",
+  };
+  assert.equal((await fresh.save(next)).status, "outcome_unconfirmed");
+  const remote = (await fresh.reopen(projectId)).project;
+  const latestHtml = "<html><body>Newer device</body></html>";
+  const latest = await client(run, newToken)("/api/projects/" + projectId + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: remote.revisionId,
+    draftVersion: remote.draftVersion,
+    document: { documentContractVersion: 1, html: latestHtml },
+  });
+  assert.equal(latest.status, 200);
+  assert.equal((await fresh.check(projectId)).status, "newer_revision");
+  assert.equal((await fresh.reopen(projectId)).project.revision.html, latestHtml);
+  assert.equal(records.size, 0);
 });
