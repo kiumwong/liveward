@@ -24,8 +24,10 @@ const tokens = {
   phone: "C".repeat(42) + "A",
   renewed: "D".repeat(42) + "A",
   foreign: "B".repeat(42) + "A",
+  replay: "F".repeat(42) + "A",
 };
 const payload = "<html><body><h1>Exact workspace 🍵</h1></body></html>";
+const updatedPayload = "<html><body><h1>Updated workspace 🍵</h1></body></html>";
 const root = await mkdtemp(join(tmpdir(), "liveward-workspace-browser-db-"));
 const mf = new Miniflare({
   resourcePersistencePath: join(root, "data"),
@@ -107,10 +109,22 @@ const projectId = ${JSON.stringify(projectId)};
 const journal = createWorkspaceJournal({indexedDB,name:"lw-test-roundtrip",mode:"test"});
 // Drop one successful response at the client transport boundary. Closing a
 // TCP connection is not deterministic: Chromium can transparently replay it.
-let loseAck=true;
+const replayMode=new URLSearchParams(location.search).get("device")==="replay";
+let loseAck=!replayMode;
 let droppedAck=0;
+let appPosts=0;
 const transport=async(path,init)=>{
+  if(init.method==="POST")document.body.dataset.appPosts=String(++appPosts);
   const response=await fetch(path,init);
+  if(replayMode&&init.method==="POST"&&response.status===200){
+    const first=await response.clone().json();
+    const second=await fetch(path,init);
+    const repeated=await second.clone().json();
+    if(second.status!==200||first.revisionId!==repeated.revisionId||first.draftVersion!==repeated.draftVersion)
+      throw Error("Transport replay did not return the original receipt");
+    document.body.dataset.replayed="true";
+    return second;
+  }
   if(loseAck&&init.method==="POST"&&response.status===200){
     loseAck=false;
     await response.arrayBuffer();
@@ -121,7 +135,7 @@ const transport=async(path,init)=>{
   return response;
 };
 const client = createStudioSaveClient({mode:"test",journal,transport,
-  allowTransfer:html=>html===${JSON.stringify(payload)}});
+  allowTransfer:html=>html===(replayMode?${JSON.stringify(updatedPayload)}:${JSON.stringify(payload)})});
 const draft=document.querySelector("#draft"), status=document.querySelector("#status");
 let baseRevisionId=null,draftVersion=0;
 document.querySelector("#save").onclick=async()=>{
@@ -357,6 +371,7 @@ try {
   assert.equal(postCount, 1);
   assert.equal(confirmedPosts, 1);
   assert.equal(await evaluate("document.body.dataset.droppedAck"), "1");
+  assert.equal(await evaluate("document.body.dataset.appPosts"), "1");
   const committed = await store.readCurrent({
     sessionDigest: await digestToken(tokens.desktop),
     now,
@@ -415,6 +430,33 @@ try {
     assert.equal(count.n, 1);
   }
   console.log("PASS: local browser + D1 save, lost ack, fresh mobile reopen and foreign denial");
+
+  // Separate deterministic transport-replay case: one controller dispatch,
+  // two identical HTTP POSTs, one additional immutable revision and receipt.
+  await open("replay", 1440);
+  await click("reopen", "ok");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
+  await evaluate("document.querySelector('#draft').value = " + JSON.stringify(updatedPayload));
+  await click("save", "confirmed");
+  assert.equal(await evaluate("document.body.dataset.appPosts"), "1");
+  assert.equal(await evaluate("document.body.dataset.replayed"), "true");
+  assert.equal(postCount, 3);
+  assert.equal(confirmedPosts, 3);
+  const replayed = await store.readCurrent({
+    sessionDigest: await digestToken(tokens.replay),
+    now,
+    projectId,
+  });
+  assert.equal(replayed.status, "ok");
+  assert.equal(replayed.project.draftVersion, 2);
+  assert.equal(replayed.project.revision.html, updatedPayload);
+  for (const table of ["workspace_revisions", "workspace_draft_operations"]) {
+    const count = await db.prepare("SELECT count(*) AS n FROM " + table).first();
+    assert.equal(count.n, 2);
+  }
+  await click("check", "no_pending_operation");
+  assert.equal(postCount, 3);
+  console.log("PASS: one application save, two transport sends, one new revision and receipt");
 } finally {
   ws?.close();
   chrome.kill();
