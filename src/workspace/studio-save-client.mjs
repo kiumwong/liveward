@@ -70,10 +70,7 @@ export function createStudioSaveClient({
     return { status: "ok", project: p };
   }
   async function confirm(record, receipt) {
-    if (
-      !id(receipt?.revisionId) ||
-      receipt.draftVersion !== record.draftVersion + 1
-    )
+    if (!id(receipt?.revisionId) || receipt.draftVersion !== record.draftVersion + 1)
       return unknown();
     const live = await current(record.projectId);
     if (live.status !== "ok") return live.status === "empty" ? unknown() : live;
@@ -156,9 +153,7 @@ export function createStudioSaveClient({
         const record = await journal.read(projectId);
         if (!record) return { status: "no_pending_operation" };
         if (!validRecord(record, projectId)) return unknown();
-        const result = await request(
-          route(projectId) + "/draft/operations/" + record.operationId,
-        );
+        const result = await request(route(projectId) + "/draft/operations/" + record.operationId);
         if (result.status !== "ok") return result;
         if (result.value?.status === "not_recorded") return unknown();
         if (result.value?.status !== "recorded") return unknown();
@@ -175,6 +170,10 @@ export function createStudioSaveClient({
         )
           return { status: "original_draft_required" };
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
+        // Revalidate the current account's access before sending the original
+        // bytes. A different signed-in account must not replay a private draft.
+        const access = await current(projectId);
+        if (access.status !== "ok" && access.status !== "empty") return access;
         return dispatch(record, html);
       });
     },
