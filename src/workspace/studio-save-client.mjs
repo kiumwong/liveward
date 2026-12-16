@@ -7,6 +7,13 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const id = (v) => typeof v === "string" && uuid.test(v);
 const version = (v) => Number.isSafeInteger(v) && v >= 0 && v < Number.MAX_SAFE_INTEGER;
 const unknown = () => ({ status: "outcome_unconfirmed" });
+const changed = () => ({ status: "session_changed" });
+const exactError = (value, code) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === 1 &&
+  value.error === code;
 const validRecord = (r, projectId) =>
   r &&
   r.projectId === projectId &&
@@ -26,12 +33,18 @@ export function createStudioSaveClient({
   transport,
   journal,
   allowTransfer = () => false,
+  // A mounted caller must bind this synchronous predicate to its captured
+  // account/session epoch. The default is for isolated legacy test fixtures.
+  contextIsCurrent = () => true,
   newId = () => crypto.randomUUID(),
 } = {}) {
   const enabled = mode === "test";
   const busy = new Set();
   const route = (projectId) => "/api/projects/" + projectId;
+  const currentContext = () => contextIsCurrent() === true;
   async function request(path, body) {
+    // No await between the epoch check and transport invocation.
+    if (!currentContext()) return changed();
     const response = await transport(path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
@@ -44,12 +57,20 @@ export function createStudioSaveClient({
             body: JSON.stringify(body),
           }),
     });
+    if (!currentContext()) return changed();
     if (!response || response.redirected) return unknown();
-    if (response.status === 401) return { status: "session_ended" };
-    if (response.status === 404) return { status: "not_found" };
-    if (response.status === 409) return { status: "conflict" };
     const value = await response.json();
-    if (response.status === 503 && value?.error === "capacity_unavailable") {
+    if (!currentContext()) return changed();
+    if (response.status === 401 && exactError(value, "session_ended")) {
+      return { status: "session_ended" };
+    }
+    if (response.status === 404 && exactError(value, "not_found")) {
+      return { status: "not_found" };
+    }
+    if (response.status === 409 && exactError(value, "conflict")) {
+      return { status: "conflict" };
+    }
+    if (response.status === 503 && exactError(value, "capacity_unavailable")) {
       return { status: "capacity" };
     }
     if (response.status !== 200) return unknown();
@@ -85,12 +106,14 @@ export function createStudioSaveClient({
     // A receipt proves one write, not the currently visible draft.
     if (p.draftVersion < receipt.draftVersion) return unknown();
     if (p.draftVersion > receipt.draftVersion) {
+      if (!currentContext()) return changed();
       if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
       return { status: "newer_revision", revisionId: p.revisionId, draftVersion: p.draftVersion };
     }
     // Same-version mismatches indicate inconsistent authority, not a newer edit.
     if (p.revisionId !== receipt.revisionId || live.status !== "ok") return unknown();
     if ((await hash(p.revision.html)) !== record.contentHash) return unknown();
+    if (!currentContext()) return changed();
     if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
     return {
       status: "confirmed",
@@ -110,6 +133,7 @@ export function createStudioSaveClient({
     // to discard that original operation. Keep the journal for status check.
     if (result.status !== "ok") {
       if (firstAttempt && (result.status === "capacity" || result.status === "conflict")) {
+        if (!currentContext()) return changed();
         if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
       }
       return result;
@@ -122,7 +146,9 @@ export function createStudioSaveClient({
     if (busy.has(projectId)) return { status: "busy" };
     busy.add(projectId);
     try {
-      return await task();
+      if (!currentContext()) return changed();
+      const result = await task();
+      return currentContext() ? result : changed();
     } catch {
       return unknown();
     } finally {
@@ -161,6 +187,7 @@ export function createStudioSaveClient({
         };
         if (!validRecord(record, projectId)) return { status: "invalid" };
         // Reserve atomically before the first write. Journal stores no HTML.
+        if (!currentContext()) return changed();
         if (!(await journal.reserve(record))) return { status: "pending_operation" };
         // Only a definitive write refusal on the first attempt clears the
         // journal. A failed confirmation read must preserve the operation.
