@@ -111,6 +111,7 @@ try {
     "starter-previews.js",
     "feature-labels.js",
     "curated-photos.js",
+    "curated-detection.js",
     "curated-photos-data.js",
     "photo-swap.js",
     "content-csp.js",

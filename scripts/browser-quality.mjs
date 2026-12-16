@@ -148,6 +148,7 @@ for (const name of [
   "starter-previews.js",
   "feature-labels.js",
   "curated-photos.js",
+  "curated-detection.js",
   "curated-photos-data.js",
   "content-csp.js",
   "photo-swap.js",
