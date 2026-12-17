@@ -17,8 +17,9 @@ async function sha256(value) {
 // than silently truncated. Keyset reads require a genuinely frozen source.
 export async function captureRevisionEvidence(db, { mode, owner } = {}) {
   if (mode !== "test") return { status: "disabled" };
-  if (typeof owner !== "string" || !owner || owner.length > 128)
+  if (typeof owner !== "string" || !owner || owner.length > 128) {
     return { status: "unavailable" };
+  }
   try {
     let cursor = "";
     let count = 0;
@@ -51,14 +52,7 @@ export async function captureRevisionEvidence(db, { mode, owner } = {}) {
         const actual = await sha256(row.content);
         if (actual !== row.content_hash) return { status: "frozen" };
         digest = await sha256(
-          JSON.stringify([
-            digest,
-            row.id,
-            row.project_id,
-            row.parent_id,
-            row.created_at,
-            actual,
-          ]),
+          JSON.stringify([digest, row.id, row.project_id, row.parent_id, row.created_at, actual]),
         );
         cursor = row.id;
       }
@@ -82,9 +76,6 @@ export async function verifyRevisionEvidence(db, { mode, owner, expected } = {})
   const actual = await captureRevisionEvidence(db, { mode, owner });
   if (actual.status !== "captured") return actual;
   return {
-    status:
-      actual.count === expected.count && actual.digest === expected.digest
-        ? "consistent"
-        : "frozen",
+    status: actual.count === expected.count && actual.digest === expected.digest ? "consistent" : "frozen",
   };
 }
