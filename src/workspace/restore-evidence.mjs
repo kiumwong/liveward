@@ -1,0 +1,90 @@
+// Synthetic local restore evidence only. The caller must keep the source
+// and restored target isolated/frozen and retain the pre-backup digest
+// outside the backup. Never log owner identifiers, HTML or digests.
+// No database mutation, hosting access or automatic unfreeze.
+const hex = /^[0-9a-f]{64}$/;
+const PAGE = 8;
+const LIMIT = 200;
+const MAX_RECORD_BYTES = 960128;
+const encoder = new TextEncoder();
+
+async function sha256(value) {
+  const bytes = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Bounded to the synthetic rehearsal. A larger scope is unavailable rather
+// than silently truncated. Keyset reads require a genuinely frozen source.
+export async function captureRevisionEvidence(db, { mode, owner } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  if (typeof owner !== "string" || !owner || owner.length > 128)
+    return { status: "unavailable" };
+  try {
+    let cursor = "";
+    let count = 0;
+    let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v1", owner]));
+    for (;;) {
+      const page = await db
+        .prepare(
+          "SELECT id,project_id,owner,parent_id,content_hash,content,created_at FROM workspace_revisions WHERE owner=? AND id>? ORDER BY id LIMIT ?",
+        )
+        .bind(owner, cursor, PAGE)
+        .all();
+      if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
+        return { status: "unavailable" };
+      if (!page.results.length) return { status: "captured", count, digest };
+      for (const row of page.results) {
+        if (++count > LIMIT) return { status: "unavailable" };
+        if (
+          typeof row.id !== "string" ||
+          row.id <= cursor ||
+          row.owner !== owner ||
+          typeof row.project_id !== "string" ||
+          (row.parent_id !== null && typeof row.parent_id !== "string") ||
+          !Number.isSafeInteger(row.created_at) ||
+          typeof row.content !== "string" ||
+          !row.content.isWellFormed() ||
+          encoder.encode(row.content).length > MAX_RECORD_BYTES ||
+          !hex.test(row.content_hash)
+        )
+          return { status: "unavailable" };
+        const actual = await sha256(row.content);
+        if (actual !== row.content_hash) return { status: "frozen" };
+        digest = await sha256(
+          JSON.stringify([
+            digest,
+            row.id,
+            row.project_id,
+            row.parent_id,
+            row.created_at,
+            actual,
+          ]),
+        );
+        cursor = row.id;
+      }
+    }
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
+export async function verifyRevisionEvidence(db, { mode, owner, expected } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  if (
+    expected?.status !== "captured" ||
+    !Number.isSafeInteger(expected.count) ||
+    expected.count < 0 ||
+    expected.count > LIMIT ||
+    typeof expected.digest !== "string" ||
+    !hex.test(expected.digest)
+  )
+    return { status: "unavailable" };
+  const actual = await captureRevisionEvidence(db, { mode, owner });
+  if (actual.status !== "captured") return actual;
+  return {
+    status:
+      actual.count === expected.count && actual.digest === expected.digest
+        ? "consistent"
+        : "frozen",
+  };
+}
