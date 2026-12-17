@@ -20,7 +20,7 @@ const start = (label) =>
       {
         config: {
           name: "admission-d1",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { DB: { type: "d1", id: "admission-local" } },
           manifest: {
             mainModule: "m.mjs",
