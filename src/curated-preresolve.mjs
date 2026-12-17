@@ -64,8 +64,7 @@ const escapeHtml = (v) =>
 // disclosure are byte-identical (public/curated-credits.js).
 export { curatedCreditsFooter };
 
-const isEmbeddedDataUri = (v) =>
-  /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(v);
+const isEmbeddedDataUri = (v) => /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(v);
 
 // An already-embedded marked tag is kept as-is, so anything riding
 // alongside the validated first src must go: browsers prefer srcset
@@ -74,9 +73,8 @@ const isEmbeddedDataUri = (v) =>
 // and a duplicate src carries bytes the report never accounted for.
 function sanitizeMarkedTag(tag) {
   let seenSrc = false;
-  const deduped = tag.replace(
-    /\s+src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-    (m) => (seenSrc ? "" : ((seenSrc = true), m)),
+  const deduped = tag.replace(/\s+src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, (m) =>
+    seenSrc ? "" : ((seenSrc = true), m),
   );
   return stripAttributes(deduped, ["srcset"]);
 }
@@ -106,17 +104,14 @@ export function stripCuratedPhotosByMarker(input, catalog) {
     if (byId.get(attrValue(m[0], ASSET_MARKER_ATTRIBUTE)))
       sourceEdits.push(...pictureSourceEdits(html, m.index));
   }
-  for (const e of [
-    ...new Map(sourceEdits.map((e) => [e.index, e])).values(),
-  ].sort((a, b) => b.index - a.index))
+  for (const e of [...new Map(sourceEdits.map((e) => [e.index, e])).values()].sort(
+    (a, b) => b.index - a.index,
+  ))
     html = html.slice(0, e.index) + html.slice(e.index + e.length);
   html = html.replace(/<img\b[^>]*>/gi, (tag) => {
     const asset = byId.get(attrValue(tag, ASSET_MARKER_ATTRIBUTE));
     if (!asset) {
-      if (
-        attrValue(tag, "data-slot") &&
-        isEmbeddedDataUri(attrValue(tag, "src"))
-      ) {
+      if (attrValue(tag, "data-slot") && isEmbeddedDataUri(attrValue(tag, "src"))) {
         legacyEmbedded = true;
       }
       return tag;
@@ -129,36 +124,23 @@ export function stripCuratedPhotosByMarker(input, catalog) {
     // marked-not-embedded leak — publish illustrated it while keeping
     // the asset claim and dropping the credits footer (composition
     // rehearsal 2026-12-16, #165). Alt stays: it drives detection.
-    return stripAttributes(tag, [
-      "srcset",
-      "src",
-      "width",
-      "height",
-      ASSET_MARKER_ATTRIBUTE,
-    ]);
+    return stripAttributes(tag, ["srcset", "src", "width", "height", ASSET_MARKER_ATTRIBUTE]);
   });
   // Re-resolution rebuilds credits for identified photos; a legacy
   // unmarked embed's credit only exists in the original footer, so it
   // rides through the strip verbatim (resolveCuratedPhotosAsync then
   // preserves it again — see legacyEmbedded there).
-  if (legacyEmbedded && originalFooter)
-    html = appendCreditsFooter(html, originalFooter);
+  if (legacyEmbedded && originalFooter) html = appendCreditsFooter(html, originalFooter);
   return { html, stripped };
 }
 
-export async function resolveCuratedPhotosAsync(
-  input,
-  { catalog, assets, baseUrl } = {},
-) {
+export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUrl } = {}) {
   const used = [];
   const unavailable = [];
-  if (typeof input !== "string" || !input)
-    return { html: input, used, unavailable };
+  if (typeof input !== "string" || !input) return { html: input, used, unavailable };
   const list = Array.isArray(catalog) ? catalog : [];
   const byId = new Map(list.map((a) => [a.id, a]));
-  const byIndustrySlot = new Map(
-    list.map((a) => [a.industry + "." + a.slot, a]),
-  );
+  const byIndustrySlot = new Map(list.map((a) => [a.industry + "." + a.slot, a]));
 
   const originalFooter = extractCreditsFooter(input);
   let legacyEmbedded = false;
@@ -257,10 +239,7 @@ export async function resolveCuratedPhotosAsync(
     }
     const asset = byIndustrySlot.get(key);
     if (!asset) continue;
-    if (
-      !curatedSubjectMatches(item.subject, asset) ||
-      !curatedAltMatches(item.alt, asset)
-    ) {
+    if (!curatedSubjectMatches(item.subject, asset) || !curatedAltMatches(item.alt, asset)) {
       unavailable.push({
         industry: item.industry,
         slot: item.slot,
@@ -274,14 +253,11 @@ export async function resolveCuratedPhotosAsync(
     candidates.push({ item, asset });
   }
 
-  const edits = [
-    ...removals.map((r) => ({ ...r, replacement: "" })),
-    ...sanitizations,
-  ];
+  const edits = [...removals.map((r) => ({ ...r, replacement: "" })), ...sanitizations];
   if (candidates.length) {
     const footerReserve =
-      curatedCreditsFooter([...alreadyUsed, ...candidates.map((c) => c.asset)])
-        .length + (legacyEmbedded ? originalFooter.length : 0);
+      curatedCreditsFooter([...alreadyUsed, ...candidates.map((c) => c.asset)]).length +
+      (legacyEmbedded ? originalFooter.length : 0);
     const budgetChars = curatedPhotoBudgetChars({
       htmlLength: html.length,
       footerReserveChars: footerReserve,
@@ -345,21 +321,14 @@ export async function resolveCuratedPhotosAsync(
   edits.push(...new Map(sourceEdits.map((e) => [e.index, e])).values());
   edits.sort((a, b) => b.index - a.index);
   for (const edit of edits) {
-    html =
-      html.slice(0, edit.index) +
-      edit.replacement +
-      html.slice(edit.index + edit.length);
+    html = html.slice(0, edit.index) + edit.replacement + html.slice(edit.index + edit.length);
   }
   const footerForUsed = () => {
-    const rebuilt = curatedCreditsFooter(
-      used.map((u) => byId.get(u.id)).filter(Boolean),
-    );
+    const rebuilt = curatedCreditsFooter(used.map((u) => byId.get(u.id)).filter(Boolean));
     // Mixed legacy + new: original footer (legacy credit) plus rebuilt
     // footer (identified photos). Two footers only in that transitional
     // case; credits are never dropped to save the duplication.
-    return legacyEmbedded && originalFooter
-      ? originalFooter + rebuilt
-      : rebuilt;
+    return legacyEmbedded && originalFooter ? originalFooter + rebuilt : rebuilt;
   };
   html = appendCreditsFooter(html, footerForUsed());
 
@@ -382,9 +351,7 @@ export async function resolveCuratedPhotosAsync(
       }
       break;
     }
-    html =
-      html.slice(0, largest.index) +
-      html.slice(largest.index + largest.tag.length);
+    html = html.slice(0, largest.index) + html.slice(largest.index + largest.tag.length);
     const i = used.findIndex((u) => u.id === largest.asset.id);
     if (i >= 0) used.splice(i, 1);
     unavailable.push({

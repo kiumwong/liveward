@@ -112,38 +112,14 @@ export const CURATED_SUBJECT_PHRASES = {
     "flower",
   ],
   "home-services.hero": ["kitchen plumber tap", "kitchen tap", "plumber"],
-  "home-services.product-1": [
-    "electrical electrician panel",
-    "electrical panel",
-    "electrician",
-  ],
-  "home-services.product-2": [
-    "pipe plumbing tool",
-    "plumbing tool",
-    "pipe tool",
-  ],
+  "home-services.product-1": ["electrical electrician panel", "electrical panel", "electrician"],
+  "home-services.product-2": ["pipe plumbing tool", "plumbing tool", "pipe tool"],
   "professional.hero": ["bright meeting room", "meeting room"],
-  "professional.product-1": [
-    "accounting calculator laptop",
-    "calculator laptop",
-    "accounting",
-  ],
-  "professional.product-2": [
-    "advisor client document",
-    "advisor client",
-    "client document",
-  ],
+  "professional.product-1": ["accounting calculator laptop", "calculator laptop", "accounting"],
+  "professional.product-2": ["advisor client document", "advisor client", "client document"],
   "beauty-wellness.hero": ["bright hair salon", "hair salon", "interior salon"],
-  "beauty-wellness.product-1": [
-    "candle spa stone towel",
-    "spa towel",
-    "candle stone",
-  ],
-  "beauty-wellness.product-2": [
-    "cream jar skincare",
-    "cream skincare",
-    "cream jar",
-  ],
+  "beauty-wellness.product-1": ["candle spa stone towel", "spa towel", "candle stone"],
+  "beauty-wellness.product-2": ["cream jar skincare", "cream skincare", "cream jar"],
   "fitness.hero": ["city equipment gym window", "equipment gym", "gym"],
   "fitness.product-1": ["kettlebell row", "kettlebell"],
   "fitness.product-2": ["class fitness group", "fitness group", "fitness"],
@@ -152,36 +128,16 @@ export const CURATED_SUBJECT_PHRASES = {
   "retail.product-2": ["basket market woven", "basket market", "basket woven"],
   "real-estate.hero": ["dusk exterior house", "exterior house", "house"],
   "real-estate.product-1": ["interior living room", "living room"],
-  "real-estate.product-2": [
-    "island kitchen modern",
-    "island kitchen",
-    "kitchen modern",
-  ],
-  "creative-studio.hero": [
-    "designer photo studio wall",
-    "designer studio",
-    "photo wall",
-  ],
+  "real-estate.product-2": ["island kitchen modern", "island kitchen", "kitchen modern"],
+  "creative-studio.hero": ["designer photo studio wall", "designer studio", "photo wall"],
   "creative-studio.product-1": ["paintbrush pot", "paintbrush"],
-  "creative-studio.product-2": [
-    "paint painting watercolor",
-    "paint watercolor",
-    "watercolor",
-  ],
+  "creative-studio.product-2": ["paint painting watercolor", "paint watercolor", "watercolor"],
   "hotel.hero": ["bed hotel room", "hotel room", "hotel"],
   "hotel.product-1": ["hotel lobby lounge", "hotel lobby", "lobby lounge"],
   "hotel.product-2": ["hotel pool sea", "hotel pool", "pool sea"],
   "events.hero": ["event long table venue", "event venue", "long table"],
-  "events.product-1": [
-    "aisle ceremony wedding",
-    "aisle wedding",
-    "ceremony wedding",
-  ],
-  "events.product-2": [
-    "reception table wedding",
-    "reception wedding",
-    "reception table",
-  ],
+  "events.product-1": ["aisle ceremony wedding", "aisle wedding", "ceremony wedding"],
+  "events.product-2": ["reception table wedding", "reception wedding", "reception table"],
   "education.hero": ["desk student tutor", "student tutor", "tutor"],
   "education.product-1": ["book open study", "book open", "book study"],
   "education.product-2": ["apple book stack", "apple book", "book stack"],
@@ -192,9 +148,7 @@ export const CURATED_SUBJECT_PHRASES = {
 // "croissant". Only strips when the word stays a word afterwards; this
 // is a heuristic, not stemming.
 function singularize(word) {
-  return word.length > 3 && word.endsWith("s") && !word.endsWith("ss")
-    ? word.slice(0, -1)
-    : word;
+  return word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
 }
 
 // Generic connector words dropped before phrase matching. Articles,
@@ -276,10 +230,7 @@ export function illustrativeStockAlt(asset) {
 }
 
 function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function curatedAltMatches(fieldText, asset) {
@@ -312,10 +263,7 @@ export function detectCuratedIndustry(text, options) {
 
 export const attrValue = (tag, name) => {
   const match = tag.match(
-    new RegExp(
-      "\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
-      "i",
-    ),
+    new RegExp("\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"),
   );
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
 };
@@ -331,10 +279,7 @@ export function stripAttributes(tag, names) {
   let out = tag;
   for (const name of names) {
     out = out.replace(
-      new RegExp(
-        "\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)",
-        "gi",
-      ),
+      new RegExp("\\s+" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
       "",
     );
   }

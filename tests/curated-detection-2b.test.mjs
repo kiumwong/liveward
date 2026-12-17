@@ -10,8 +10,7 @@ import {
   CURATED_SUBJECT_PHRASES,
 } from "../public/curated-detection.js";
 
-const detectExpanded = (text) =>
-  detectCuratedIndustry(text, { expanded: true });
+const detectExpanded = (text) => detectCuratedIndustry(text, { expanded: true });
 
 test("legacy industries still detect", () => {
   assert.equal(detectExpanded("dessert cafe"), "dessert-cafe");
@@ -69,19 +68,13 @@ test("boutique pins", () => {
 });
 
 test("word-boundary traps fail closed", () => {
-  for (const text of [
-    "innovation studio",
-    "spacious rooms",
-    "gymnastics club",
-    "yogurt shop",
-  ])
+  for (const text of ["innovation studio", "spacious rooms", "gymnastics club", "yogurt shop"])
     assert.equal(detectExpanded(text), null, text);
 });
 
 test("slot order covers 12 industries, hero first", () => {
   assert.equal(Object.keys(CURATED_SLOT_ORDER).length, 12);
-  for (const slots of Object.values(CURATED_SLOT_ORDER))
-    assert.equal(slots[0], "hero");
+  for (const slots of Object.values(CURATED_SLOT_ORDER)) assert.equal(slots[0], "hero");
 });
 
 test("every slot has subject phrases; first phrase self-matches", () => {
@@ -89,57 +82,29 @@ test("every slot has subject phrases; first phrase self-matches", () => {
     for (const slot of slots) {
       const id = `${industry}.${slot}`;
       assert.ok(CURATED_SUBJECT_PHRASES[id]?.length, id);
-      assert.equal(
-        curatedSubjectMatches(CURATED_SUBJECT_PHRASES[id][0], { id }),
-        true,
-        id,
-      );
+      assert.equal(curatedSubjectMatches(CURATED_SUBJECT_PHRASES[id][0], { id }), true, id);
     }
 });
 
 test("ss-guard: fitness/class natural keys match", () => {
-  assert.equal(
-    curatedSubjectMatches("group fitness class", { id: "fitness.product-2" }),
-    true,
-  );
-  assert.equal(
-    curatedSubjectMatches("fitness", { id: "fitness.product-2" }),
-    true,
-  );
+  assert.equal(curatedSubjectMatches("group fitness class", { id: "fitness.product-2" }), true);
+  assert.equal(curatedSubjectMatches("fitness", { id: "fitness.product-2" }), true);
 });
 
 test("wrong-industry subject claim fails closed; empty claim is generic", () => {
-  assert.equal(
-    curatedSubjectMatches("wedding cake", { id: "fitness.hero" }),
-    false,
-  );
+  assert.equal(curatedSubjectMatches("wedding cake", { id: "fitness.hero" }), false);
   assert.equal(curatedSubjectMatches("", { id: "fitness.hero" }), true);
 });
 
 test("default call preserves exact legacy flag-off detection (Dot #187)", () => {
   // Ambiguous legacy briefs keep first-match legacy classification.
-  assert.equal(
-    detectCuratedIndustry("Coffee and flowers for a dessert cafe"),
-    "dessert-cafe",
-  );
-  assert.equal(
-    detectCuratedIndustry("A coffee shop inside a boutique hotel"),
-    "dessert-cafe",
-  );
+  assert.equal(detectCuratedIndustry("Coffee and flowers for a dessert cafe"), "dessert-cafe");
+  assert.equal(detectCuratedIndustry("A coffee shop inside a boutique hotel"), "dessert-cafe");
   assert.equal(detectCuratedIndustry("flowers and cake"), "dessert-cafe");
   // New-industry briefs stay unclassified while the switch is off.
-  assert.equal(
-    detectCuratedIndustry("A licensed plumber for home repairs"),
-    null,
-  );
+  assert.equal(detectCuratedIndustry("A licensed plumber for home repairs"), null);
   assert.equal(detectCuratedIndustry("grand hotel"), null);
   // Malformed options never opt in.
-  for (const options of [
-    null,
-    undefined,
-    {},
-    { expanded: "true" },
-    { expanded: 1 },
-  ])
+  for (const options of [null, undefined, {}, { expanded: "true" }, { expanded: 1 }])
     assert.equal(detectCuratedIndustry("grand hotel", options), null);
 });

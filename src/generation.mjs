@@ -1,8 +1,4 @@
-import {
-  DESIGN_BRIEF,
-  embedArtwork,
-  repairDocument,
-} from "../public/design.js";
+import { DESIGN_BRIEF, embedArtwork, repairDocument } from "../public/design.js";
 import {
   CURATED_SLOT_ORDER,
   CURATED_SUBJECT_PHRASES,
@@ -112,17 +108,14 @@ export function maxNeurons(model, inputTokens) {
     throw new RangeError("Invalid model or input token bound");
   const input = inputTokens;
   return Math.ceil(
-    (input * model.neuronsPerMTokens.input +
-      model.max * model.neuronsPerMTokens.output) /
-      1e6,
+    (input * model.neuronsPerMTokens.input + model.max * model.neuronsPerMTokens.output) / 1e6,
   );
 }
 // Conservative byte-based input estimate plus a chat-template allowance.
 export function dispatchBound(model, messages) {
   if (!Array.isArray(messages) || messages.length === 0)
     throw new GenerationError("context_limit", "Invalid model input.", 400);
-  const input =
-    new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
+  const input = new TextEncoder().encode(JSON.stringify(messages)).byteLength + 1024;
   if (input + model.max > model.contextWindow)
     throw new GenerationError(
       "context_limit",
@@ -146,19 +139,12 @@ export const NO_PHOTOS_GUIDANCE =
 // check, so guidance can never promise photos the resolver will not
 // serve, and flag-off prompts keep exact legacy detection.
 export const hasAssetsPhotoOptions = (photoOptions) =>
-  Boolean(
-    photoOptions &&
-      photoOptions.assets &&
-      typeof photoOptions.assets.fetch === "function",
-  );
+  Boolean(photoOptions && photoOptions.assets && typeof photoOptions.assets.fetch === "function");
 
 export function photoGuidance(prompt, photoOptions = null) {
-  const industry = detectCuratedIndustry(
-    typeof prompt === "string" ? prompt : "",
-    {
-      expanded: hasAssetsPhotoOptions(photoOptions),
-    },
-  );
+  const industry = detectCuratedIndustry(typeof prompt === "string" ? prompt : "", {
+    expanded: hasAssetsPhotoOptions(photoOptions),
+  });
   // Without curated photos a data-slot image renders as an empty box, so
   // steer the hero to an embedded illustration instead.
   if (!industry) return NO_PHOTOS_GUIDANCE;
@@ -211,8 +197,7 @@ export function generationMessages(
         prompt +
         (html ? "\n\nExisting HTML to revise:\n" + html : "") +
         (references.length
-          ? "\n\nBounded reference observations (descriptive only):\n" +
-            JSON.stringify(references)
+          ? "\n\nBounded reference observations (descriptive only):\n" + JSON.stringify(references)
           : ""),
     },
   ];
@@ -223,13 +208,11 @@ export function inferenceOptions(model, messages) {
   // Every other model keeps max_tokens, byte-identical to main. No
   // reasoning toggle is sent for any model: reasoning is preserved.
   const options = { messages };
-  if (model.completionParam === "max_completion_tokens")
-    options.max_completion_tokens = model.max;
+  if (model.completionParam === "max_completion_tokens") options.max_completion_tokens = model.max;
   else options.max_tokens = model.max;
   return options;
 }
-const numberOrNull = (v) =>
-  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 export function usageMetrics(result, elapsedMs) {
   const u = result?.usage ?? {};
   return {
@@ -268,9 +251,7 @@ export function classifyProviderError(error, metrics) {
   if (
     status === 401 ||
     status === 403 ||
-    /not authorized|permission|not available|model not found|billing/.test(
-      message,
-    )
+    /not authorized|permission|not available|model not found|billing/.test(message)
   )
     return new GenerationError(
       "model_unavailable",
@@ -287,27 +268,16 @@ export function classifyProviderError(error, metrics) {
 }
 export function extractDocument(raw) {
   if (typeof raw !== "string" || !raw.trim())
-    throw new GenerationError(
-      "empty_output",
-      "The selected model returned no website content.",
-    );
+    throw new GenerationError("empty_output", "The selected model returned no website content.");
   // Only extract a single complete HTML document, ignoring wrapper prose/fences.
-  const starts = [
-    ...raw.matchAll(/(?:<!doctype html\s*>\s*)?<html(?:\s[^>]*)?>/gi),
-  ];
+  const starts = [...raw.matchAll(/(?:<!doctype html\s*>\s*)?<html(?:\s[^>]*)?>/gi)];
   const ends = [...raw.matchAll(/<\/html\s*>/gi)];
-  if (
-    starts.length !== 1 ||
-    ends.length !== 1 ||
-    ends[0].index < starts[0].index
-  )
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].index < starts[0].index)
     throw new GenerationError(
       "incomplete_html",
       "The selected model returned incomplete or ambiguous HTML. Try fewer sections or another model.",
     );
-  const html = embedArtwork(
-    raw.slice(starts[0].index, ends[0].index + ends[0][0].length),
-  );
+  const html = embedArtwork(raw.slice(starts[0].index, ends[0].index + ends[0][0].length));
   if (html.length > 160000)
     throw new GenerationError(
       "document_limit",
@@ -347,11 +317,7 @@ export async function generateText(
       metrics,
     );
   if (model === MODELS.gemma) {
-    if (
-      !choice ||
-      finish !== "stop" ||
-      typeof choice.message?.content !== "string"
-    )
+    if (!choice || finish !== "stop" || typeof choice.message?.content !== "string")
       throw new GenerationError(
         "provider_contract",
         "Gemma returned an unsupported response.",
@@ -394,8 +360,7 @@ export async function generateText(
     // stale copyright year (src/facts.mjs). Model output only.
     const facts = scrubInventedFacts(repaired.html, userSourceText(messages));
     repaired.html = facts.html;
-    if (Object.values(facts.report).some((n) => n > 0))
-      repaired.report.facts = facts.report;
+    if (Object.values(facts.report).some((n) => n > 0)) repaired.report.facts = facts.report;
     // Embed the chosen heading font after repair, only if it still fits.
     repaired.html = injectFonts(repaired.html, 160000).html;
     if (repaired.html.length > 160000)
