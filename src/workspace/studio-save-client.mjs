@@ -150,7 +150,8 @@ export function createStudioSaveClient({
       const result = await task();
       return currentContext() ? result : changed();
     } catch {
-      return unknown();
+      // A rejected old-session request is not a notice for the new session.
+      return currentContext() ? unknown() : changed();
     } finally {
       busy.delete(projectId);
     }
