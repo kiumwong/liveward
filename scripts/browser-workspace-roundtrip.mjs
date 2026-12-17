@@ -510,7 +510,7 @@ try {
     const count = await db.prepare("SELECT count(*) AS n FROM " + table).first();
     assert.equal(count.n, 3);
   }
-  console.log("PASS: safe local exit during uncertain save; foreign denied; renewed owner reconciles");
+  console.log("PASS: uncertain-save exit, foreign denial, renewed owner recovery");
 } finally {
   ws?.close();
   chrome.kill();
