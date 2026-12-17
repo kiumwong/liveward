@@ -2628,7 +2628,7 @@ $("import").onchange = async () => {
 };
 $("download").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.href = URL.createObjectURL(new Blob([repairDocument(html).html], { type: "text/html" }));
   a.download = "liveward-website.html";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
