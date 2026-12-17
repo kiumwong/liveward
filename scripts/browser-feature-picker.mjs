@@ -158,6 +158,7 @@ try {
       .locator("#" + (await library.getAttribute("aria-describedby")).split(" ")[0])
       .textContent();
     assert.match(libraryNote, /No website needed/);
+    assert.match(libraryNote, /one style\s+per section/);
     const options = library.locator("label");
     const labels = (await options.allTextContents()).map((t) => t.trim());
     assert.ok(labels.includes("Book-now button") && labels.includes("Customer reviews"));
