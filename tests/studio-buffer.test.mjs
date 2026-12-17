@@ -66,3 +66,19 @@ test("buffer refuses non-test mode, email identity and malformed draft records",
   assert.deepEqual(a.retain({ ...first, draftVersion: 1 }), { status: "invalid" });
   assert.deepEqual(a.read(projectId), { status: "empty" });
 });
+
+test("failed account transition invalidates the old handle without deleting its work", () => {
+  const buffer = createStudioBuffer({ mode: "test" });
+  const a = buffer.activate(ownerA);
+  assert.deepEqual(a.retain(first), { status: "retained" });
+  for (const invalid of [undefined, null, "", "owner@example.com", {}]) {
+    const prior = buffer.activate(ownerA);
+    assert.throws(() => buffer.activate(invalid), /Verified opaque account identity required/);
+    assert.equal(prior.isCurrent(), false);
+    assert.deepEqual(prior.read(projectId), { status: "session_changed" });
+    assert.deepEqual(prior.retain(next), { status: "session_changed" });
+    assert.deepEqual(prior.discard(first), { status: "session_changed" });
+  }
+  assert.deepEqual(buffer.activate(ownerB).read(projectId), { status: "empty" });
+  assert.deepEqual(buffer.activate(ownerA).read(projectId), { status: "ok", draft: first });
+});

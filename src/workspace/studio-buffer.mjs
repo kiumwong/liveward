@@ -6,8 +6,7 @@ import { validPrivateDocument } from "./document.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const validId = (value) => typeof value === "string" && uuid.test(value);
-const validOwner = (value) =>
-  typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
+const validOwner = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 const validVersion = (value) =>
   Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 const closed = () => ({ status: "session_changed" });
@@ -21,8 +20,10 @@ export function createStudioBuffer({ mode, maxDrafts = 8 } = {}) {
   let count = 0;
 
   function activate(owner) {
-    if (!validOwner(owner)) throw Error("Verified opaque account identity required");
+    // Even a failed identity transition must invalidate previous handles.
     const captured = ++epoch;
+    active = null;
+    if (!validOwner(owner)) throw Error("Verified opaque account identity required");
     active = owner;
     const isCurrent = () => active === owner && epoch === captured;
     const entries = () => owners.get(owner);
