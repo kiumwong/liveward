@@ -937,11 +937,14 @@ async function fetchPublicPage(
     }
     if ([401, 403].includes(response.status)) {
       await response.body?.cancel();
-      fail(
+      const blocked = new ReferenceError(
         "This website restricts automated access. Try another public page.",
         422,
         "access_blocked",
       );
+      // The final public address, for the optional browser fallback.
+      blocked.url = url;
+      throw blocked;
     }
     if (response.status === 404) {
       await response.body?.cancel();
@@ -977,17 +980,123 @@ function stylesheetLinks(html, url) {
   }
   return out;
 }
+// A page whose content only appears after its scripts run: almost no text
+// or structure in the served HTML, but scripts present.
+export function needsBrowser(html) {
+  if (typeof html !== "string" || !/<script\b/i.test(html)) return false;
+  const body = (html.match(/<body\b[^>]*>([\s\S]*)/i)?.[1] ?? html).replace(
+    /<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi,
+    "",
+  );
+  const text = body
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const blocks = (body.match(/<(?:section|article|header|footer|main|h1|h2|img|p)\b/gi) || [])
+    .length;
+  return text.length < 200 && blocks < 4;
+}
+// A rendered page that is a bot challenge or block notice, not the site.
+const CHALLENGE =
+  /challenge-platform|cf-chl|captcha|<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+// Minimal robots.txt check for the browser fallback: longest matching Allow
+// or Disallow rule in the group for "*" (or a group naming Liveward).
+export function robotsAllows(robots, path) {
+  if (typeof robots !== "string") return true;
+  let applies = false,
+    inAgents = false,
+    best = { length: -1, allow: true };
+  for (const raw of robots.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, "").trim();
+    const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) continue;
+    const key = m[1].toLowerCase(),
+      val = m[2].trim();
+    if (key === "user-agent") {
+      if (!inAgents) applies = false;
+      inAgents = true;
+      if (val === "*" || /liveward/i.test(val)) applies = true;
+      continue;
+    }
+    inAgents = false;
+    if (!applies || (key !== "allow" && key !== "disallow") || !val) continue;
+    const prefix = val.replace(/\*.*$/, "").replace(/\$$/, "");
+    if (path.startsWith(prefix) && prefix.length > best.length)
+      best = { length: prefix.length, allow: key === "allow" };
+  }
+  return best.allow;
+}
+// Fails open: a missing, unreachable or slow robots.txt allows the render.
+// robots.txt is advisory; Browser Run's bot identity is what lets a site
+// refuse it. Wildcard rules are truncated at the first "*", which can only
+// over-block.
+async function robotsPermit(url, fetcher) {
+  try {
+    const u = new URL(url);
+    const res = await fetcher(u.origin + "/robots.txt", {
+      method: "GET",
+      headers: { Accept: "text/plain", "User-Agent": "Liveward-Inspiration-Pilot" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return true;
+    }
+    const text = (await res.text()).slice(0, 65536);
+    return robotsAllows(text, u.pathname + u.search);
+  } catch {
+    return true;
+  }
+}
+// Browser fallback: Cloudflare's browser renders the page (it identifies
+// itself as a bot, so a site that blocks bots still blocks it). The result
+// is untrusted HTML handled exactly like a fetched page. Returns evidence,
+// or null when the fallback is unavailable or the render is unusable.
+async function renderedEvidence(url, fetcher, browser) {
+  if (!browser?.render || !(await robotsPermit(url, fetcher))) return null;
+  let html;
+  try {
+    html = await browser.render(url);
+  } catch {
+    return null;
+  }
+  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
+  const evidence = await inspectSnapshot(url, html.slice(0, MAX_SNAPSHOT));
+  browser.onRendered?.();
+  return evidence;
+}
 export async function inspectInspirationLink(
   value,
   fetcher = fetch,
   observe = () => {},
   onProjection,
   onProjectionError,
+  browser,
 ) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
-  const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  let page;
+  try {
+    page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  } catch (error) {
+    // Only a 401/403 from a host that passed the public DNS check falls
+    // back to the browser; every other failure stays as it was.
+    if (!(error instanceof ReferenceError) || error.code !== "access_blocked" || !browser)
+      throw error;
+    const evidence = await renderedEvidence(error.url ?? source, fetcher, browser);
+    if (!evidence) throw error;
+    onProjectionError?.("rendered-source");
+    return evidence;
+  }
+  if (!page.partial && browser && needsBrowser(page.text)) {
+    const evidence = await renderedEvidence(page.url, fetcher, browser);
+    if (evidence) {
+      onProjectionError?.("rendered-source");
+      return evidence;
+    }
+  }
   if (page.partial) {
     // Scan only the retained prefix, but do not spend the analysis window
     // on long raw-text/head content before the actual page structure.

@@ -1,7 +1,7 @@
 {
   "name": "liveward",
   "main": "src/worker.mjs",
-  "compatibility_date": "2025-05-05",
+  "compatibility_date": "2026-03-24",
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -10,8 +10,14 @@
   "ai": {
     "binding": "AI",
   },
+  // Cloudflare Browser Run, used only as the inspiration-site fallback when
+  // BROWSER_REFERENCES is "on" (off by default; founder switch-on).
+  "browser": {
+    "binding": "BROWSER",
+  },
   "vars": {
     "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    "BROWSER_REFERENCES": "off",
   },
   "d1_databases": [
     {
