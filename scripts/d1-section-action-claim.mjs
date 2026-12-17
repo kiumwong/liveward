@@ -89,7 +89,20 @@ try {
   await releaseAction(B, id);
   assert.deepEqual(await rows(id), []);
   const again = await Promise.all([attempt(A, id), attempt(B, id)]);
-  assert.ok(again.filter((r) => r === true).length <= 1, JSON.stringify(again));
+  let reclaimed = again.filter((r) => r === true).length;
+  assert.ok(reclaimed <= 1, JSON.stringify(again));
+  // If both racers were only busy, a bounded sequential retry must win.
+  for (let i = 0; reclaimed === 0 && i < 5; i++) {
+    const r = await attempt(i % 2 ? B : A, id);
+    assert.notEqual(r, false, "nobody holds the released id, so no claim may be refused");
+    if (r === true) reclaimed = 1;
+  }
+  assert.equal(reclaimed, 1, "the released id is claimed again exactly once");
+  const after = await rows(id);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].count, 1);
+  assert.equal(await attempt(A, id), false, "replay after the re-claim is refused");
+  assert.equal(await attempt(B, id), false, "replay after the re-claim is refused");
   console.log(
     "PASS: section action claims on one local D1 from two workerd runtimes — at most one winner per id, losers refused or fail closed, release allows one retry",
   );
