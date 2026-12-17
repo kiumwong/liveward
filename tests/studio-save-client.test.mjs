@@ -177,7 +177,10 @@ test("old-session transport and body rejection preserve pending metadata without
           entered();
         });
       const f = freshSaveFixture({
-        reply: () => phase === "transport" ? rejectLater() : { status: 200, json: rejectLater },
+        reply: () => {
+          if (phase === "transport") return rejectLater();
+          return { status: 200, json: rejectLater };
+        },
       });
       const save = f.save();
       await started;
