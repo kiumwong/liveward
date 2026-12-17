@@ -114,6 +114,19 @@ export async function claimAction(db, actionId) {
   return true;
 }
 
+// Releases a claim whose action was refused before anything was charged or
+// sent (the daily cap was full), so claim rows stay bounded by successful
+// reservations and a same-id retry later is honoured (Muse #123 P1).
+// Best effort: a failed release leaves the id spent, which never charges.
+export async function releaseAction(db, actionId) {
+  if (typeof actionId !== "string" || !ACTION_ID.test(actionId)) return;
+  try {
+    await db.prepare("DELETE FROM generation_quota WHERE day=?1").bind(actionKey(actionId)).run();
+  } catch {
+    // Fails closed: the id stays spent.
+  }
+}
+
 export function validRefineRequest(body) {
   if (typeof body?.actionId !== "string" || !ACTION_ID.test(body.actionId)) return false;
   if (typeof body?.sectionId !== "string" || typeof body?.instruction !== "string") return false;

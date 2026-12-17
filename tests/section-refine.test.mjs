@@ -32,7 +32,21 @@ function quotaDb(count = 1) {
   return {
     calls,
     claims,
+    released: [],
+    setCount(next) {
+      count = next;
+    },
     prepare(sql) {
+      if (sql.startsWith("DELETE FROM generation_quota"))
+        return {
+          bind: (key) => ({
+            run: async () => {
+              this.released.push(key);
+              used.delete(key);
+              return { success: true };
+            },
+          }),
+        };
       if (sql.includes("DO NOTHING RETURNING count"))
         return {
           bind(key) {
@@ -174,8 +188,51 @@ test("one user action is charged and dispatched at most once (Dot, #69)", async 
   };
   const closed = await refine(body(), { AI: ai("{}", seen), DB: broken, ...ON });
   assert.equal(closed.status, 503);
-  assert.equal((await closed.json()).code, "action_unavailable");
+  const closedBody = await closed.json();
+  assert.equal(closedBody.code, "action_unavailable");
+  assert.match(closedBody.error, /not charged/);
   assert.equal(seen.length, 2);
+  // A throwing ledger also fails closed.
+  const throwing = {
+    prepare: () => ({
+      bind: () => ({
+        all: async () => {
+          throw Error("D1 down");
+        },
+      }),
+    }),
+  };
+  const thrown = await refine(body(), { AI: ai("{}", seen), DB: throwing, ...ON });
+  assert.equal(thrown.status, 503);
+  assert.equal(seen.length, 2);
+});
+
+test("a cap-refused rewrite releases its claim, so the same id can be retried (Muse #123 P1)", async () => {
+  const seen = [];
+  const full = quotaDb(null);
+  const same = body();
+  const refused = await refine(same, { AI: ai('{"title":"Warm"}', seen), DB: full, ...ON });
+  assert.equal(refused.status, 429);
+  assert.deepEqual(full.released, ["!section-action:" + same.actionId]);
+  assert.equal(seen.length, 0);
+  // Same ledger, cap now has room: the same id is honoured, not a duplicate.
+  full.setCount(3);
+  const retry = await refine(same, { AI: ai('{"title":"Warm"}', seen), DB: full, ...ON });
+  assert.equal(retry.status, 200);
+  assert.equal(seen.length, 1);
+  // A successful action keeps its claim: a third send is a duplicate.
+  assert.equal(full.released.length, 1);
+  const third = await refine(same, { AI: ai('{"title":"Warm"}', seen), DB: full, ...ON });
+  assert.equal(third.status, 409);
+  assert.equal(seen.length, 1);
+});
+
+test("a missing or malformed actionId names the problem", async () => {
+  for (const actionId of [undefined, "x", crypto.randomUUID().toUpperCase()]) {
+    const r = await refine(body({ actionId }), { AI: ai("{}"), DB: quotaDb(), ...ON });
+    assert.equal(r.status, 400);
+    assert.equal((await r.json()).code, "invalid_action");
+  }
 });
 
 test("off by default: 404 and no inference or quota", async () => {

@@ -31,8 +31,10 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { previewSectionEdit } from "./section-editor.mjs";
 import {
+  ACTION_ID,
   claimAction,
   effectiveChanges,
+  releaseAction,
   refineMessages,
   refineSection,
   sectionRefineEnabled,
@@ -395,6 +397,14 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // AI refinement of one section (#117 item 13, default off, paid).
       if (!sectionRefineEnabled(env))
         return json({ error: "AI section refinement is not available.", code: "refine_off" }, 404);
+      if (typeof body?.actionId !== "string" || !ACTION_ID.test(body.actionId))
+        return json(
+          {
+            error: "actionId must be a lowercase UUID v4, new for each rewrite.",
+            code: "invalid_action",
+          },
+          400,
+        );
       if (!validRefineRequest(body))
         return json(
           {
@@ -423,7 +433,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       } catch {
         return json(
           {
-            error: "Rewrites are unavailable right now. Try again later.",
+            error: "Rewrites are unavailable right now, and you were not charged. Try again later.",
             code: "action_unavailable",
           },
           503,
@@ -433,7 +443,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return json(
           {
             error:
-              "This rewrite was already sent. Check the preview, or ask again for a new rewrite.",
+              "This rewrite request was already received, so it was not charged again. Ask again to make a new rewrite.",
             code: "duplicate_action",
           },
           409,
@@ -441,6 +451,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // Charged to the same daily caps as a generation, before dispatch.
       const day = new Date().toISOString().slice(0, 10);
       const quota = await reserveGeneration(env.DB, day, neurons);
+      if (!quota) await releaseAction(env.DB, body.actionId);
       if (!quota)
         return json(
           {
