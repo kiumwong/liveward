@@ -11,13 +11,14 @@
     "binding": "AI",
   },
   // Cloudflare Browser Run, used only as the inspiration-site fallback when
-  // BROWSER_REFERENCES is "on" (off by default; founder switch-on).
+  // BROWSER_REFERENCES is "on" (founder switch-on after confirming Workers
+  // Free on 2026-12-17; set back to "off" to disable).
   "browser": {
     "binding": "BROWSER",
   },
   "vars": {
     "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
-    "BROWSER_REFERENCES": "off",
+    "BROWSER_REFERENCES": "on",
   },
   "d1_databases": [
     {
