@@ -85,7 +85,7 @@ const mf = new Miniflare({
     {
       config: {
         name: "fetch-options",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         manifest: {
           mainModule: "m.mjs",
           modules: { "m.mjs": { type: "esm", contents: worker } },
