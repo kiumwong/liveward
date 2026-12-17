@@ -1947,33 +1947,42 @@ function referenceShortfall() {
   if (text.length > SHORTFALL_MAX_LENGTH) text = text.slice(0, SHORTFALL_MAX_LENGTH) + "…";
   return text;
 }
-// Feature Library checkboxes. Unticked boxes are disabled at the cap so the
-// request never carries more than the server accepts.
+// Feature Library checkboxes. Built once and then updated in place, so
+// focus stays on a box across re-renders. Unticked boxes are disabled at the
+// cap so the request never carries more than the server accepts; the count
+// line says why and announces reaching or leaving the cap.
 function renderFeatureLibrary() {
   const list = $("featureLibraryList");
   if (!list) return;
+  if (!list.children.length)
+    for (const id of LIBRARY_FEATURES) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = id;
+      box.addEventListener("change", () => {
+        const picked = new Set(libraryPicks);
+        if (box.checked) picked.add(id);
+        else picked.delete(id);
+        libraryPicks = LIBRARY_FEATURES.filter((x) => picked.has(x));
+        renderFeatureLibrary();
+      });
+      label.append(box, " " + FEATURE_LABELS[id.replace(/-(?=[^-]+$)/, ":")]);
+      list.append(label);
+    }
   const full = libraryPicks.length >= MAX_LIBRARY_FEATURES;
-  list.replaceChildren();
-  for (const id of LIBRARY_FEATURES) {
-    const label = document.createElement("label");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.value = id;
-    box.checked = libraryPicks.includes(id);
+  for (const box of list.querySelectorAll("input")) {
+    box.checked = libraryPicks.includes(box.value);
     box.disabled = busy || (full && !box.checked);
-    box.addEventListener("change", () => {
-      const picked = new Set(libraryPicks);
-      if (box.checked) picked.add(id);
-      else picked.delete(id);
-      libraryPicks = LIBRARY_FEATURES.filter((x) => picked.has(x));
-      renderFeatureLibrary();
-      const again = list.querySelector('input[value="' + id + '"]');
-      if (again) again.focus();
-    });
-    const key = id.replace(/-(?=[^-]+$)/, ":");
-    label.append(box, " " + FEATURE_LABELS[key]);
-    list.append(label);
   }
+  const count = $("featureLibraryCount");
+  const text =
+    libraryPicks.length +
+    " of " +
+    MAX_LIBRARY_FEATURES +
+    " picked" +
+    (full ? ". Untick one to choose a different feature." : ".");
+  if (count && count.textContent !== text) count.textContent = text;
 }
 function renderReferences() {
   const list = $("referenceList");
@@ -2030,7 +2039,7 @@ function renderReferences() {
       close.setAttribute("role", "status");
       const updateClose = () => {
         close.textContent = tooClose((e.borrow ?? []).length, features.length)
-          ? "You've picked most of this site, so Liveward will aim for a different style (colors and fonts) to keep your site your own. Check the preview."
+          ? "You've picked a lot of this site, so Liveward will aim for different colors, fonts and section order to keep your site your own. Check the preview."
           : "";
       };
       for (const f of features) {
@@ -2695,7 +2704,7 @@ $("clearReferences").onclick = () => {
   libraryPicks = [];
   renderReferences();
   $("referenceConsent").checked = false;
-  referenceStatus("Inspiration cleared.");
+  referenceStatus("Inspiration websites and library picks cleared.");
 };
 // --- Startup -------------------------------------------------------------------
 renderPalettes();

@@ -142,8 +142,9 @@ try {
     assert.equal(await close.isVisible(), false);
     await group.locator("label").nth(3).click();
     await close.waitFor({ state: "visible" });
-    assert.match(await close.textContent(), /picked most of this site/);
-    assert.match(await close.textContent(), /aim for a different style/);
+    assert.match(await close.textContent(), /picked a lot of this site/);
+    assert.match(await close.textContent(), /colors, fonts and section order/);
+    assert.match(await close.textContent(), /will aim for different/);
     assert.doesNotMatch(await close.textContent(), /will use different/);
     await group.locator("label").nth(3).click();
     await close.waitFor({ state: "hidden" });
@@ -154,7 +155,7 @@ try {
       "Or pick features from Liveward's library",
     );
     const libraryNote = await tab
-      .locator("#" + (await library.getAttribute("aria-describedby")))
+      .locator("#" + (await library.getAttribute("aria-describedby")).split(" ")[0])
       .textContent();
     assert.match(libraryNote, /No website needed/);
     const options = library.locator("label");
@@ -163,8 +164,25 @@ try {
     assert.ok(!labels.includes("Online booking section"), "library must not offer an embed");
     for (const box of await options.all())
       assert.ok((await box.boundingBox()).height >= 32, "library row too short to tap");
+    const count = tab.locator("#featureLibraryCount");
+    assert.equal(await count.getAttribute("role"), "status");
+    assert.match(await library.getAttribute("aria-describedby"), /featureLibraryCount/);
+    assert.equal((await count.textContent()).trim(), "0 of 6 picked.");
     for (let i = 0; i < 6; i++) await options.nth(i).locator("input").check();
     assert.equal(await options.nth(6).locator("input").isDisabled(), true);
+    assert.match(await count.textContent(), /^6 of 6 picked\. Untick one/);
+    // Keyboard: focus stays on the box after toggling with Space.
+    await options.nth(5).locator("input").focus();
+    await tab.keyboard.press("Space");
+    assert.equal(
+      await options
+        .nth(5)
+        .locator("input")
+        .evaluate((b) => b === document.activeElement),
+      true,
+    );
+    assert.equal((await count.textContent()).trim(), "5 of 6 picked.");
+    assert.equal(await options.nth(6).locator("input").isDisabled(), false);
     for (let i = 0; i < 6; i++) await options.nth(i).locator("input").uncheck();
     assert.equal(await options.nth(6).locator("input").isDisabled(), false);
     await library.getByLabel("Customer reviews", { exact: true }).check();
