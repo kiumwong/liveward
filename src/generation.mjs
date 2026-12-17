@@ -141,14 +141,30 @@ export const NO_PHOTOS_GUIDANCE =
 export const hasAssetsPhotoOptions = (photoOptions) =>
   Boolean(photoOptions && photoOptions.assets && typeof photoOptions.assets.fetch === "function");
 
+// Slots the ASSETS resolver can actually serve today: the adapted
+// Pixabay catalog (30 assets, 10 industries). CURATED_SLOT_ORDER lists
+// 37 slots across 12 industries; dessert-cafe (4) and florist (3)
+// resolve only via the legacy bundle, which the ASSETS pre-resolver
+// does not serve. Expanded guidance must therefore advertise only
+// slots with an adapted catalog asset (#165 P0) — otherwise it
+// promises photos that render as illustrations. When the step-3
+// unified catalog lands, this set grows with it and cafe/florist
+// guidance returns automatically. Flag-off guidance is untouched:
+// legacy detection plus the full legacy slot list, byte-identical.
+const ASSETS_ELIGIBLE_SLOTS = new Set(
+  adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets.map((a) => a.id),
+);
+
 export function photoGuidance(prompt, photoOptions = null) {
+  const expanded = hasAssetsPhotoOptions(photoOptions);
   const industry = detectCuratedIndustry(typeof prompt === "string" ? prompt : "", {
-    expanded: hasAssetsPhotoOptions(photoOptions),
+    expanded,
   });
   // Without curated photos a data-slot image renders as an empty box, so
   // steer the hero to an embedded illustration instead.
   if (!industry) return NO_PHOTOS_GUIDANCE;
   const slots = (CURATED_SLOT_ORDER[industry] ?? [])
+    .filter((slot) => !expanded || ASSETS_ELIGIBLE_SLOTS.has(industry + "." + slot))
     .map((slot) => {
       const phrases = CURATED_SUBJECT_PHRASES[industry + "." + slot] ?? [];
       if (!phrases.length) return null;
@@ -161,7 +177,7 @@ export function photoGuidance(prompt, photoOptions = null) {
       return `data-slot="${slot}" data-subject="${phrases[0]}" (alt words: ${altWords})`;
     })
     .filter(Boolean);
-  if (!slots.length) return "";
+  if (!slots.length) return expanded ? NO_PHOTOS_GUIDANCE : "";
   return (
     "\n\nPHOTOS AVAILABLE for this business: " +
     slots.join("; ") +

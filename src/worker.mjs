@@ -164,6 +164,7 @@ async function generateWithFallback(
   body,
   progress,
   observe,
+  photoOptions = null,
 ) {
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
@@ -190,7 +191,7 @@ async function generateWithFallback(
       model,
       messages,
       () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
-      assetsPhotosOptions(env, null),
+      photoOptions,
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -406,11 +407,19 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      // One validated ASSETS option for the whole request (#165 P0):
+      // guidance, direct generation, fallback and refinement must all
+      // make the same expanded-vs-legacy decision from the same object,
+      // so guidance can never promise photos the resolver will not
+      // serve (or vice versa). Flag off this is null and every call
+      // below keeps exact legacy behavior.
+      const photoOptions = assetsPhotosOptions(env, url);
       const messages = generationMessages(
         body.prompt,
         body.html,
         model,
         evidenceContext(references),
+        photoOptions,
       );
       let neurons;
       try {
@@ -444,6 +453,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           body,
           progress,
           observe,
+          photoOptions,
         );
       if (!quota)
         return json(
@@ -469,7 +479,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           messages,
           () =>
             progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
-          assetsPhotosOptions(env, url),
+          photoOptions,
         );
         if (!validHtml(result.html))
           throw new GenerationError(

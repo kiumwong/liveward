@@ -171,7 +171,8 @@ test("flag gate: only the exact string true with an ASSETS handle opts in", () =
     assets,
     baseUrl: url.href,
   });
-  // The fallback generation call site passes no URL; the gate is the same.
+  // A null URL still gates the same; the worker now threads the
+  // request URL option into fallback instead of recomputing (#165 P0).
   assert.deepEqual(assetsPhotosOptions({ ASSETS: assets, ASSETS_PHOTOS_ENABLED: "true" }, null), {
     assets,
     baseUrl: undefined,
@@ -338,4 +339,45 @@ test("flag on with malformed ASSETS binding: generate and publish both stay bund
   // Same gate decision on both routes: bundled embed, not "preserve".
   assert.match(saved, /src="data:image\/webp;base64,/);
   assert.ok(!saved.includes("/photos/"));
+});
+
+test("flag on: worker threads one photoOptions into guidance and resolver (#165 P0)", async () => {
+  const plumberDoc =
+    '<!doctype html><html><head><title>FixIt</title><style>body{margin:0}</style></head><body><h1>FixIt — a licensed plumber for home repairs</h1><img data-slot="hero" data-subject="kitchen plumber tap" alt="Kitchen plumber tap"></body></html>';
+  for (const flag of [undefined, "true"]) {
+    const calls = [];
+    let messages;
+    const res = await callWorker(
+      "/api/generate",
+      { prompt: "A licensed plumber for home repairs", references: inspiration },
+      {
+        DB: quotaDb(),
+        AI: {
+          run: async (model, options) => {
+            messages = options.messages;
+            return { response: plumberDoc };
+          },
+        },
+        ASSETS: countingAssets(calls),
+        ...(flag === undefined ? {} : { ASSETS_PHOTOS_ENABLED: flag }),
+      },
+    );
+    assert.equal(res.status, 200, String(flag));
+    const system = messages[0].content;
+    if (flag === undefined) {
+      // Flag off: legacy guidance (no plumber photos), zero ASSETS fetches.
+      assert.match(system, /NO PHOTOS are available/);
+      assert.deepEqual(calls, []);
+    } else {
+      // Flag on: the same validated option reaches generationMessages
+      // (expanded guidance) and generateText (ASSETS pre-resolution).
+      assert.match(system, /PHOTOS AVAILABLE/);
+      assert.match(system, /data-subject="kitchen plumber tap"/);
+      assert.ok(calls.length > 0, "resolver invoked");
+      for (const path of calls) assert.match(path, /^\/photos\/home-services\//);
+      const { html } = await res.json();
+      assert.ok(!html.includes("/photos/"));
+      assert.deepEqual(previewLeaks(html), []);
+    }
+  }
 });

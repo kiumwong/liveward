@@ -96,3 +96,32 @@ test("opt-in pre-resolve serves the expanded industry guidance promised", async 
   assert.deepEqual(calls, ["/photos/home-services/hero-test-600.webp"]);
   assert.ok(!out.html.includes("/photos/"));
 });
+
+test("expanded guidance advertises only slots the ASSETS catalog can serve (#165 P0)", async () => {
+  const { adaptPixabayCatalog } = await import("../src/pixabay-catalog-adapter.mjs");
+  const { PIXABAY_PHOTO_CATALOG } = await import("../public/pixabay-photos.js");
+  const eligible = new Set(adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets.map((a) => a.id));
+  assert.equal(eligible.size, 30);
+  // Legacy-only industries: flag off keeps legacy guidance exactly;
+  // flag on must not promise slots the resolver cannot serve.
+  for (const prompt of [
+    "A dessert cafe serving cakes and coffee",
+    "A florist shop selling bouquets",
+  ]) {
+    assert.match(photoGuidance(prompt), /PHOTOS AVAILABLE/, prompt);
+    assert.equal(photoGuidance(prompt, assetsOptions), NO_PHOTOS_GUIDANCE, prompt);
+  }
+  // Every slot advertised in expanded mode exists in the adapted catalog.
+  const cases = [
+    ["A licensed plumber for home repairs", "home-services"],
+    ["A boutique hotel with rooms", "hotel"],
+    ["A yoga and fitness studio", "fitness"],
+  ];
+  for (const [prompt, industry] of cases) {
+    const guidance = photoGuidance(prompt, assetsOptions);
+    assert.match(guidance, /PHOTOS AVAILABLE/, prompt);
+    const slots = [...guidance.matchAll(/data-slot="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(slots.length > 0, prompt);
+    for (const slot of slots) assert.ok(eligible.has(industry + "." + slot), industry + "." + slot);
+  }
+});
