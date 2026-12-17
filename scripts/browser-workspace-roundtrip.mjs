@@ -25,6 +25,8 @@ const tokens = {
   renewed: "D".repeat(42) + "A",
   foreign: "B".repeat(42) + "A",
   replay: "F".repeat(42) + "A",
+  exit: "G".repeat(42) + "A",
+  exitRenewed: "H".repeat(42) + "A",
 };
 const payload = "<html><body><h1>Exact workspace 🍵</h1></body></html>";
 const updatedPayload = "<html><body><h1>Updated workspace 🍵</h1></body></html>";
@@ -101,6 +103,7 @@ const ui = `<!doctype html><html><head><meta name="viewport" content="width=devi
 textarea{display:block;width:100%;box-sizing:border-box;height:160px}button{margin:4px}</style></head>
 <body><h1>Workspace fixture</h1><label for="draft">Draft HTML</label><textarea id="draft"></textarea>
 <button id="save">Save</button><button id="check">Check save status</button><button id="reopen">Reopen</button>
+<button id="exit">Leave private workspace</button>
 <p role="status" id="status">ready</p><script type="module" src="/fixture.mjs"></script></body></html>`;
 const fixture = `
 import {createStudioSaveClient} from "/studio-save-client.mjs";
@@ -134,25 +137,41 @@ const transport=async(path,init)=>{
   }
   return response;
 };
+let sessionActive=true;
 const client = createStudioSaveClient({mode:"test",journal,transport,
+  contextIsCurrent:()=>sessionActive,
   allowTransfer:html=>html===(replayMode?${JSON.stringify(updatedPayload)}:${JSON.stringify(payload)})});
 const draft=document.querySelector("#draft"), status=document.querySelector("#status");
 let baseRevisionId=null,draftVersion=0;
+// Local fixture only: hide bytes immediately even when network or storage
+// is unavailable. Server revocation is a separate action in the test harness.
+function leave(reason){
+  sessionActive=false;
+  draft.value="";baseRevisionId=null;draftVersion=0;
+  for(const id of ["draft","save","check","reopen","exit"])document.querySelector("#"+id).disabled=true;
+  status.textContent=reason;
+}
+function show(result){
+  if(!sessionActive)return;
+  if(result.status==="session_ended"||result.status==="session_changed")leave(result.status);
+  else status.textContent=result.status;
+}
+document.querySelector("#exit").onclick=()=>leave("left_locally");
 document.querySelector("#save").onclick=async()=>{
   const result=await client.save({projectId,baseRevisionId,draftVersion,html:draft.value});
-  status.textContent=result.status;
+  show(result);
 };
 document.querySelector("#check").onclick=async()=>{
   const result=await client.check(projectId);
-  status.textContent=result.status;
+  show(result);
 };
 document.querySelector("#reopen").onclick=async()=>{
   const result=await client.reopen(projectId);
-  if(result.status==="ok"){
+  if(sessionActive&&result.status==="ok"){
     baseRevisionId=result.project.revisionId;draftVersion=result.project.draftVersion;
     draft.value=result.project.revision.html;
   }
-  status.textContent=result.status;
+  show(result);
 };
 document.body.dataset.ready="true";
 `;
@@ -392,6 +411,8 @@ try {
     .bind(await digestToken(tokens.desktop))
     .run();
   await click("check", "session_ended");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), "");
+  assert.equal(await evaluate("document.querySelector('#save').disabled"), true);
   await open("renewed", 1440);
   await click("check", "confirmed");
   assert.equal(postCount, 1);
@@ -457,6 +478,39 @@ try {
   await click("check", "no_pending_operation");
   assert.equal(postCount, 3);
   console.log("PASS: one application save, two transport sends, one new revision and receipt");
+
+  // Explicit local exit must remain possible with a committed but unconfirmed
+  // save. It hides draft bytes, keeps the metadata journal, never auto-resends,
+  // and only a renewed owner session may recover the original receipt.
+  await open("exit", 1440);
+  await click("reopen", "ok");
+  await evaluate("document.querySelector('#draft').value = " + JSON.stringify(payload));
+  await click("save", "outcome_unconfirmed");
+  assert.equal(postCount, 4);
+  await click("exit", "left_locally");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), "");
+  assert.equal(await evaluate("document.querySelector('#check').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('#save').disabled"), true);
+  assert.equal(postCount, 4);
+  await db
+    .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+    .bind(await digestToken(tokens.exit))
+    .run();
+  await open("foreign", 390);
+  await click("check", "not_found");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), "");
+  assert.equal(postCount, 4);
+  await open("exitRenewed", 1440);
+  await click("check", "confirmed");
+  await click("reopen", "ok");
+  assert.equal(await evaluate("document.querySelector('#draft').value"), payload);
+  assert.equal(postCount, 4);
+  assert.equal(confirmedPosts, 4);
+  for (const table of ["workspace_revisions", "workspace_draft_operations"]) {
+    const count = await db.prepare("SELECT count(*) AS n FROM " + table).first();
+    assert.equal(count.n, 3);
+  }
+  console.log("PASS: safe local exit during uncertain save; foreign denied; renewed owner reconciles");
 } finally {
   ws?.close();
   chrome.kill();
