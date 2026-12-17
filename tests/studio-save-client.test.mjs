@@ -163,7 +163,7 @@ test("account epoch changes stop new document transfer and suppress stale result
   }
 });
 
-test("old-session transport and body rejection preserve pending metadata without stale notices", async () => {
+test("old-session rejected requests retain metadata and suppress stale notices", async () => {
   for (const phase of ["transport", "body"]) {
     for (const switched of [false, true]) {
       let fail;
