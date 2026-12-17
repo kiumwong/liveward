@@ -1026,6 +1026,10 @@ export function robotsAllows(robots, path) {
   }
   return best.allow;
 }
+// Fails open: a missing, unreachable or slow robots.txt allows the render.
+// robots.txt is advisory; Browser Run's bot identity is what lets a site
+// refuse it. Wildcard rules are truncated at the first "*", which can only
+// over-block.
 async function robotsPermit(url, fetcher) {
   try {
     const u = new URL(url);

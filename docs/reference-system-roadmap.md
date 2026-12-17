@@ -248,6 +248,18 @@ switching it on is a separate founder step.
   - The fallback checks the site's `robots.txt` first (`robotsAllows`).
   - A challenge or block page, or a still-empty render, is discarded and
     the original error is shown.
+- **Known limits:**
+  - The `robots.txt` check fails open when the file is missing or unreachable.
+  - The challenge filter can also discard a real page that mentions "captcha".
+  - The 30-a-day cap is shared by everyone, and a render that fails still
+    uses a slot.
+- **Switch-on:** change `BROWSER_REFERENCES` to `"on"` in `wrangler.jsonc`
+  through a PR. A dashboard-only change is overwritten by the next deploy,
+  because the var lives in the file. Before switching on:
+  - confirm the account is on Workers Free;
+  - check the real `quickAction("content")` result shape on the first
+    renders;
+  - watch Compute → Browser Run.
 - **Untrusted output:** the rendered HTML goes through `inspectSnapshot`
   exactly like fetched HTML, so only enums and counts reach the model. No
   layout projection is built from it.

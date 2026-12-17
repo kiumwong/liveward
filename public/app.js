@@ -2126,7 +2126,9 @@ async function addInspiration() {
     return;
   }
   setBusy(true);
-  referenceStatus("Verifying public DNS and analyzing website inspiration…");
+  referenceStatus(
+    "Verifying public DNS and analyzing website inspiration… If the site blocks a plain request, this can take up to half a minute.",
+  );
   try {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source)) {
