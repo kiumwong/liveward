@@ -115,6 +115,7 @@ function freshSaveFixture({ afterReserve, afterRead, afterPost, reply } = {}) {
   return {
     client,
     calls,
+    switchAccount,
     pending: () => record,
     save: () => client.save({ projectId, baseRevisionId: null, draftVersion: 0, html }),
   };
@@ -159,5 +160,35 @@ test("account epoch changes stop new document transfer and suppress stale result
     assert.deepEqual(await f.client.check(projectId), { status: "session_changed" });
     assert.deepEqual(await f.client.replay(projectId, html), { status: "session_changed" });
     assert.deepEqual(f.calls, hook === "afterPost" ? ["GET", "POST"] : ["GET"]);
+  }
+});
+
+test("old-session transport and body rejection preserve pending metadata without stale notices", async () => {
+  for (const phase of ["transport", "body"]) {
+    for (const switched of [false, true]) {
+      let fail;
+      let entered;
+      const started = new Promise((resolve) => {
+        entered = resolve;
+      });
+      const rejectLater = () =>
+        new Promise((resolve, reject) => {
+          fail = reject;
+          entered();
+        });
+      const f = freshSaveFixture({
+        reply: () =>
+          phase === "transport" ? rejectLater() : { status: 200, json: rejectLater },
+      });
+      const save = f.save();
+      await started;
+      if (switched) f.switchAccount();
+      fail(Error("synthetic rejection"));
+      assert.deepEqual(await save, {
+        status: switched ? "session_changed" : "outcome_unconfirmed",
+      });
+      assert.equal(f.pending().operationId, operationId);
+      assert.deepEqual(f.calls, ["GET", "POST"]);
+    }
   }
 });
