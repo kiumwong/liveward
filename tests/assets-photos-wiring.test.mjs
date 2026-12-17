@@ -381,3 +381,163 @@ test("flag on: worker threads one photoOptions into guidance and resolver (#165 
     }
   }
 });
+
+// --- Dot review a95acfb: positive route assertion + artwork fallback ---
+
+const plumberDoc =
+  '<!doctype html><html><head><title>FixIt</title><style>body{margin:0}</style></head><body><h1>FixIt — a licensed plumber for home repairs</h1><img data-slot="hero" data-subject="kitchen plumber tap" alt="Kitchen plumber tap"></body></html>';
+const heroAsset = PIXABAY_PHOTO_CATALOG.find((a) => a.id === "home-services.hero");
+const heroVariant = [...heroAsset.variants].sort((a, b) => b.width - a.width)[0];
+// Fixture bytes are the repo's own catalog file, so size and SHA-256
+// match the catalog digest by construction — a generic 64-byte stub
+// is rejected (size/hash mismatch) and must not pass as a photo.
+const heroBytes = readFileSync(
+  join(new URL("..", import.meta.url).pathname, "public", heroVariant.path),
+);
+const plumberRoute = (assets, extraBody = {}) =>
+  callWorker(
+    "/api/generate",
+    { prompt: "A licensed plumber for home repairs", references: inspiration, ...extraBody },
+    {
+      DB: quotaDb(),
+      AI: { run: async () => ({ response: plumberDoc }) },
+      ASSETS: assets,
+      ASSETS_PHOTOS_ENABLED: "true",
+    },
+  );
+
+test("flag on route: digest-matched fixture bytes embed the expected hero photo", async () => {
+  assert.equal(heroBytes.length, heroVariant.bytes);
+  assert.equal(createHash("sha256").update(heroBytes).digest("hex"), heroVariant.sha256);
+  const calls = [];
+  const res = await plumberRoute({
+    async fetch(request) {
+      calls.push(new URL(request.url).pathname);
+      return new Response(heroBytes);
+    },
+  });
+  assert.equal(res.status, 200);
+  const { html, quality } = await res.json();
+  assert.deepEqual(calls, ["/" + heroVariant.path]);
+  // The exact expected image is embedded, not artwork or a leak.
+  assert.ok(html.includes(`src="data:image/webp;base64,${heroBytes.toString("base64")}"`));
+  assert.ok(html.includes('data-liveward-asset="home-services.hero"'));
+  assert.ok(html.includes(`width="${heroVariant.width}" height="${heroVariant.height}"`));
+  // Description kept, and credits name the actual asset/creator.
+  assert.ok(html.includes('alt="Kitchen plumber tap"'));
+  assert.match(html, /Plumber fixing a kitchen tap/);
+  assert.match(html, /fran1/);
+  assert.deepEqual(quality.curated.used, [
+    {
+      industry: "home-services",
+      slot: "hero",
+      id: "home-services.hero",
+      title: "Plumber fixing a kitchen tap",
+    },
+  ]);
+  assert.deepEqual(quality.curated.unavailable, []);
+  assert.ok(!html.includes("/photos/"));
+  assert.deepEqual(previewLeaks(html), []);
+});
+
+test("flag on route: missing or bad asset bytes render artwork, never a broken photo", async () => {
+  const fixtures = [
+    ["missing", async () => new Response("no", { status: 404 }), "fetch-failed"],
+    // Right size, wrong bytes: digest verification must reject these.
+    [
+      "bad-digest",
+      async () => {
+        const bad = new Uint8Array(heroVariant.bytes);
+        bad.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+        bad.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+        return new Response(bad);
+      },
+      "hash-mismatch",
+    ],
+  ];
+  for (const [name, fetch, reason] of fixtures) {
+    const calls = [];
+    const res = await plumberRoute({
+      async fetch(request) {
+        calls.push(new URL(request.url).pathname);
+        return fetch(request);
+      },
+    });
+    assert.equal(res.status, 200, name);
+    const { html, quality } = await res.json();
+    assert.deepEqual(calls, ["/" + heroVariant.path], name);
+    // Intended fallback: embedded illustration artwork in the hero
+    // slot, alt retained, no photo embed/marker/credits claimed.
+    assert.match(html, /<img data-slot="hero"[^>]*src="data:image\/svg\+xml,/, name);
+    assert.ok(html.includes('alt="Kitchen plumber tap"'), name);
+    assert.ok(!html.includes("data:image/webp"), name);
+    assert.ok(!html.includes("data-liveward-asset"), name);
+    assert.ok(!html.includes("data-liveward-credits"), name);
+    assert.ok(!html.includes("/photos/"), name);
+    assert.deepEqual(quality.curated.used, [], name);
+    assert.deepEqual(
+      quality.curated.unavailable,
+      [{ industry: "home-services", slot: "hero", reason }],
+      name,
+    );
+    assert.deepEqual(previewLeaks(html), [], name);
+  }
+});
+
+test("flag on refine route: existing HTML revises with the same verified embed", async () => {
+  const calls = [];
+  let messages;
+  const res = await callWorker(
+    "/api/generate",
+    {
+      prompt: "Make the headline bolder",
+      html: plumberDoc,
+      references: inspiration,
+    },
+    {
+      DB: quotaDb(),
+      AI: {
+        run: async (model, options) => {
+          messages = options.messages;
+          return { response: plumberDoc };
+        },
+      },
+      ASSETS: {
+        async fetch(request) {
+          calls.push(new URL(request.url).pathname);
+          return new Response(heroBytes);
+        },
+      },
+      ASSETS_PHOTOS_ENABLED: "true",
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.match(messages[1].content, /Existing HTML to revise:/);
+  const { html, quality } = await res.json();
+  assert.deepEqual(calls, ["/" + heroVariant.path]);
+  assert.ok(html.includes(`src="data:image/webp;base64,${heroBytes.toString("base64")}"`));
+  assert.ok(html.includes('alt="Kitchen plumber tap"'));
+  assert.equal(quality.curated.used[0].id, "home-services.hero");
+});
+
+test("fallback seam: generateText with photoOptions embeds verified bytes / artwork on missing", async () => {
+  // generateWithFallback in worker.mjs calls generateText with exactly
+  // this shape (runner, model, messages, onOutput, photoOptions); the
+  // provider eligibility/dispatch wrapper itself is not exercised
+  // here (documented gap — needs fallback env/attestation fixtures).
+  const provider = { run: async () => ({ response: plumberDoc }) };
+  const ok = await generateText(provider, MODELS.qwen, [], () => {}, {
+    assets: { fetch: async () => new Response(heroBytes) },
+    baseUrl: "https://liveward.example/api/generate",
+  });
+  assert.ok(ok.html.includes(`src="data:image/webp;base64,${heroBytes.toString("base64")}"`));
+  assert.equal(ok.quality.curated.used[0].id, "home-services.hero");
+  const missing = await generateText(provider, MODELS.qwen, [], () => {}, {
+    assets: { fetch: async () => new Response("no", { status: 404 }) },
+    baseUrl: "https://liveward.example/api/generate",
+  });
+  assert.match(missing.html, /<img data-slot="hero"[^>]*src="data:image\/svg\+xml,/);
+  assert.deepEqual(missing.quality.curated.unavailable, [
+    { industry: "home-services", slot: "hero", reason: "fetch-failed" },
+  ]);
+});

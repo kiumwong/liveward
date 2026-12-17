@@ -281,10 +281,23 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
           slot: candidate.asset.slot,
           reason: embed?.reason ?? "fetch-failed",
         });
+        // Missing/bad/over-budget bytes: keep the slot tag (alt and
+        // subject intact, any src/marker stripped) so repairDocument's
+        // illustration fallback renders artwork instead of deleting
+        // the hero outright (#187 Dot review a95acfb). The slot stays
+        // retryable on refine; no marker or credits claim a photo
+        // that is not there, and `unavailable` records the reason.
+        // Duplicate/subject-mismatch removals above stay deletions.
         edits.push({
           index: candidate.item.index,
           length: candidate.item.tag.length,
-          replacement: "",
+          replacement: stripAttributes(candidate.item.tag, [
+            "srcset",
+            "src",
+            "width",
+            "height",
+            ASSET_MARKER_ATTRIBUTE,
+          ]),
         });
         return;
       }
