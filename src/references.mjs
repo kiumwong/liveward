@@ -1,6 +1,7 @@
 import { partialStructure } from "./partial-reference.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
-import { detectFeatures, safeFeatures } from "./feature-detect.mjs";
+import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
+import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA1 = /^[a-f0-9]{40}$/i;
@@ -441,6 +442,24 @@ function withoutFeatures(observations) {
   delete rest.features;
   return rest;
 }
+// Features the user picked from Liveward's own catalog, with no reference
+// site. Only catalog ids are accepted; output is enums only.
+export function validateLibraryFeatures(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > MAX_LIBRARY_FEATURES)
+    fail("Pick up to " + MAX_LIBRARY_FEATURES + " library features.");
+  const picked = [];
+  for (const id of value) {
+    if (typeof id !== "string" || !LIBRARY_FEATURES.includes(id)) fail("Unknown library feature.");
+    if (!picked.includes(id)) picked.push(id);
+  }
+  return picked.map((id) => {
+    const pattern = Object.keys(PATTERNS).find(
+      (p) => id.startsWith(p + "-") && PATTERNS[p].variants.includes(id.slice(p.length + 1)),
+    );
+    return { kind: PATTERNS[pattern].kind, pattern, variant: id.slice(pattern.length + 1) };
+  });
+}
 export function evidenceContext(evidence) {
   // No URLs, source prose, repository code, source maps, personal data or license claims enter the model.
   // userWantsToBorrow is the user's own note, not text from the reference.
@@ -457,6 +476,9 @@ export function evidenceContext(evidence) {
             // generic pattern to build a CTA to the user's own destination.
             .map(({ kind, pattern, variant }) => ({ kind, pattern, variant })),
         }
+      : {}),
+    ...(e.borrow?.length && tooClose(e.borrow.length, e.observations.features.length)
+      ? { closeness: "high" }
       : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
     ...(e.trait ? { userWantsToBorrow: e.trait } : {}),

@@ -751,7 +751,20 @@ footer {
   width: auto;
 }
 
-.reference-features-note {
+.reference-features-note,
+.reference-close-note {
   display: block;
   flex-basis: 100%;
+}
+.reference-close-note:empty {
+  display: none;
+}
+.feature-library-list {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 2px 16px;
+}
+#featureLibrary {
+  margin: 10px 0;
 }

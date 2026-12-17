@@ -9,6 +9,7 @@ import {
   inspectInspirationLink,
   validateEvidence,
   evidenceContext,
+  validateLibraryFeatures,
   ReferenceError,
 } from "./references.mjs";
 import { repairDocument, stripInjectedFonts } from "../public/design.js";
@@ -370,8 +371,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");
       let references;
+      let library;
       try {
         references = validateEvidence(body.references ?? []);
+        library = validateLibraryFeatures(body.libraryFeatures);
         if (references.some((e) => e.kind !== "website"))
           return json({ error: "Only website inspiration references are accepted." }, 400);
       } catch (e) {
@@ -411,6 +414,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         body.html,
         model,
         evidenceContext(references),
+        library,
       );
       let neurons;
       try {

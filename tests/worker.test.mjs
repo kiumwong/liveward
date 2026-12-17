@@ -683,3 +683,38 @@ test("the Studio's what-to-borrow note on a reference reaches the model through 
   assert.match(user, /"userWantsToBorrow":"the online booking button"/);
   assert.doesNotMatch(user, /linear\.app/);
 });
+test("Feature Library picks reach the model through /api/generate; unknown ids are refused", async () => {
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
+        },
+      };
+    },
+  };
+  let sent;
+  const AI = {
+    run: async (_id, opts) => {
+      sent = opts.messages;
+      return { response: html };
+    },
+  };
+  const ok = await call(
+    "/api/generate",
+    { prompt: "A hair salon", libraryFeatures: ["booking-link", "reviews-quotes"] },
+    { DB, AI },
+  );
+  assert.equal(ok.status, 200);
+  const user = sent.find((m) => m.role === "user").content;
+  assert.match(user, /"pattern":"booking","variant":"link"/);
+  assert.match(user, /"pattern":"reviews","variant":"quotes"/);
+  sent = null;
+  const bad = await call(
+    "/api/generate",
+    { prompt: "A hair salon", libraryFeatures: ["booking-embed"] },
+    { DB, AI },
+  );
+  assert.equal(bad.status, 400);
+  assert.equal(sent, null);
+});

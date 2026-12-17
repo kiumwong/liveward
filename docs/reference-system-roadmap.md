@@ -195,3 +195,32 @@ check confirms each was built yet. Detection is rule-based: no new fetch, bindin
 Restyling a single existing section waits on section editing's apply path;
 until then ticked features shape whole-site generation. Designs for the
 full picker are tracked in issue #176.
+
+## Inspire feature borrowing — Phase 2a: Feature Library and too-close guard (2026-12-16)
+
+These two Phase 2 pieces don't depend on section editing.
+
+- **Feature Library.** The Studio's Inspiration panel lists every catalog
+  feature (`LIBRARY_FEATURES` in `public/feature-labels.js`) as checkboxes,
+  so a user can pick features with no reference site. This covers sites
+  that block the fetch and users who have no site in mind. A user can pick
+  up to 6. The request sends `libraryFeatures` (catalog ids).
+  `validateLibraryFeatures` accepts only catalog ids and returns
+  `{kind, pattern, variant}` enums, which reach the model as
+  `libraryFeatures`. Booking is offered only as a book-now button
+  (`booking-link`); the library never offers a provider embed. Picks are
+  saved with the project and cleared by "Clear inspiration".
+- **Too-close guard.** `tooClose(borrowed, detected)` applies when a user
+  ticks at least 5 features from one site, or at least 3 that make up at
+  least three-quarters of what was detected there. When it applies:
+  - the Studio shows a note under that site's features;
+  - the server adds `closeness: "high"` to that reference;
+  - the system prompt tells the model to choose a distinct palette and
+    font pairing, and its own section order and composition.
+
+  This adjusts the design automatically and also tells the user; it never
+  blocks a pick.
+
+Neither piece adds a fetch, a binding, storage or a model call, so cost
+stays at $0. New section kinds (reviews, FAQ, booking) and per-section
+restyle still wait for section editing's apply path.
