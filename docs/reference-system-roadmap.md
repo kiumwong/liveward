@@ -275,3 +275,8 @@ switching it on is a separate founder step.
   The Worker moves from 2025-05-05 to 2026-03-24, and the workerd test
   harnesses moved with it. The flags that turn on in that range are listed
   in the PR; none of them changes an API this Worker relies on.
+
+**Switch-on (2026-12-17):** the founder confirmed the account is on Workers
+Free and that inspiration and generation work on the new runtime, so
+this PR sets `BROWSER_REFERENCES` to `"on"`. It takes effect when the founder
+merges it. Set it back to `"off"` in `wrangler.jsonc` to disable it.
