@@ -13,7 +13,7 @@ const mf = new Miniflare({
     {
       config: {
         name: "quality-test",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         manifest: {
           mainModule: "fixture.mjs",
           modules: {

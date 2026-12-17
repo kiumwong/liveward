@@ -17,9 +17,7 @@ async function sha256(value) {
 // than silently truncated. Keyset reads require a genuinely frozen source.
 export async function captureRevisionEvidence(db, { mode, owner } = {}) {
   if (mode !== "test") return { status: "disabled" };
-  if (typeof owner !== "string" || !owner || owner.length > 128) {
-    return { status: "unavailable" };
-  }
+  if (typeof owner !== "string" || !owner || owner.length > 128) return { status: "unavailable" };
   try {
     let cursor = "";
     let count = 0;
@@ -75,7 +73,8 @@ export async function verifyRevisionEvidence(db, { mode, owner, expected } = {})
     return { status: "unavailable" };
   const actual = await captureRevisionEvidence(db, { mode, owner });
   if (actual.status !== "captured") return actual;
-  return {
-    status: actual.count === expected.count && actual.digest === expected.digest ? "consistent" : "frozen",
-  };
+  if (actual.count !== expected.count || actual.digest !== expected.digest) {
+    return { status: "frozen" };
+  }
+  return { status: "consistent" };
 }

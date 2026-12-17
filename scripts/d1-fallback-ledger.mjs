@@ -24,7 +24,7 @@ const start = () =>
       {
         config: {
           name: "d1-fallback",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { DB: { type: "d1", id: "fallback-local" } },
           manifest: {
             mainModule: "m.mjs",

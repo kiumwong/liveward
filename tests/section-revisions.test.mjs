@@ -699,7 +699,7 @@ test("restore pointer check rejects damage even when accounting balances", async
   assert.deepEqual(await check(), { status: "frozen" });
 });
 
-test("trusted restore evidence detects altered noncurrent bytes despite consistent counters", async (t) => {
+test("trusted restore evidence detects altered noncurrent bytes", async (t) => {
   const { db, projectId } = await localD1(t);
   const store = createRevisionStore(db);
   const options = { mode: "test", owner: "account-A" };
@@ -769,8 +769,12 @@ test("trusted restore evidence detects altered noncurrent bytes despite consiste
   assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
     status: "frozen",
   });
-  assert.deepEqual(
-    await verifyRevisionEvidence(db, { ...options, owner: "account-B", expected }),
-    { status: "frozen" },
-  );
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, owner: "account-B", expected }), {
+    status: "frozen",
+  });
+  // A missing historical row must also fail the external count/digest comparison.
+  await db.prepare("DELETE FROM workspace_revisions WHERE id=?").bind(first.revisionId).run();
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
+    status: "frozen",
+  });
 });
