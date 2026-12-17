@@ -21,6 +21,10 @@ import {
   checkWorkspacePointers,
 } from "../src/workspace/accounting-reconcile.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
+import {
+  captureRevisionEvidence,
+  verifyRevisionEvidence,
+} from "../src/workspace/restore-evidence.mjs";
 
 const now = 1_800_000_000_000;
 const uid = () => crypto.randomUUID();
@@ -693,4 +697,80 @@ test("restore pointer check rejects damage even when accounting balances", async
   });
   assert.equal((await store.current(input)).revisionId, undo.revisionId);
   assert.deepEqual(await check(), { status: "frozen" });
+});
+
+test("trusted restore evidence detects altered noncurrent bytes despite consistent counters", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const store = createRevisionStore(db);
+  const options = { mode: "test", owner: "account-A" };
+  const input = {
+    ...ctx("a"),
+    projectId,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: rev("Alpha"),
+  };
+  const first = await store.apply(input);
+  assert.equal(first.status, "ok");
+  const second = await store.apply({
+    ...input,
+    operationId: uid(),
+    baseRevisionId: first.revisionId,
+    draftVersion: 1,
+    revision: rev("Current"),
+  });
+  assert.equal(second.status, "ok");
+  const expected = await captureRevisionEvidence(db, options);
+  assert.equal(expected.status, "captured");
+  assert.equal(expected.count, 2);
+  assert.match(expected.digest, /^[0-9a-f]{64}$/);
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
+    status: "consistent",
+  });
+  assert.deepEqual(await verifyRevisionEvidence(db, options), { status: "unavailable" });
+  assert.deepEqual(await captureRevisionEvidence(db), { status: "disabled" });
+
+  // Simulate a damaged isolated restoration, bypassing the immutable trigger.
+  const original = await db
+    .prepare("SELECT content FROM workspace_revisions WHERE id=?")
+    .bind(first.revisionId)
+    .first();
+  const changed = original.content.replace("Alpha", "Omega");
+  assert.notEqual(changed, original.content);
+  assert.equal(changed.length, original.content.length);
+  await db.prepare("DROP TRIGGER workspace_revisions_no_update").run();
+  await db
+    .prepare("UPDATE workspace_revisions SET content=? WHERE id=?")
+    .bind(changed, first.revisionId)
+    .run();
+  assert.deepEqual(await captureRevisionEvidence(db, options), { status: "frozen" });
+  // Even if the damaged backup contains matching rewritten internal hashes,
+  // the independent pre-backup digest must still detect the change.
+  const hash = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(changed))),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  await db.batch([
+    db
+      .prepare("UPDATE workspace_revisions SET content_hash=? WHERE id=?")
+      .bind(hash, first.revisionId),
+    db
+      .prepare("UPDATE workspace_draft_operations SET content_hash=? WHERE revision_id=?")
+      .bind(hash, first.revisionId),
+  ]);
+  assert.deepEqual(await checkWorkspaceAccounting(db, { mode: "test" }), {
+    status: "consistent",
+  });
+  assert.deepEqual(await checkWorkspacePointers(db, { mode: "test" }), {
+    status: "consistent",
+  });
+  assert.equal((await store.current(input)).revisionId, second.revisionId);
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
+    status: "frozen",
+  });
+  assert.deepEqual(
+    await verifyRevisionEvidence(db, { ...options, owner: "account-B", expected }),
+    { status: "frozen" },
+  );
 });
