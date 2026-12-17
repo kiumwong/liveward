@@ -224,3 +224,42 @@ These two Phase 2 pieces don't depend on section editing.
 Neither piece adds a fetch, a binding, storage or a model call, so cost
 stays at $0. New section kinds (reviews, FAQ, booking) and per-section
 restyle still wait for section editing's apply path.
+
+## Inspire Phase 3: browser fallback for blocked and script-only sites (2026-12-17)
+
+Founder chose this direction on 2026-12-17. The code is in place but the
+fallback is **off** (`BROWSER_REFERENCES: "off"` in `wrangler.jsonc`);
+switching it on is a separate founder step.
+
+- **When it runs:** only after the normal bounded fetch, in two cases:
+  - the site returns 401/403 after its host passed the public DNS check;
+  - the served HTML is a script-only shell (`needsBrowser`: scripts present,
+    under 200 characters of text, fewer than 4 structural blocks).
+
+  404, 429, redirects, private addresses and every other failure behave
+  exactly as before.
+
+- **How:** `env.BROWSER.quickAction("content")` (Cloudflare Browser Run
+  Quick Actions through the Workers binding; no API token). Images, media
+  and fonts are skipped, with a 15 s page-load timeout.
+- **Respectful by design:**
+  - Browser Run identifies itself as a bot, so sites that block bots still
+    block it.
+  - The fallback checks the site's `robots.txt` first (`robotsAllows`).
+  - A challenge or block page, or a still-empty render, is discarded and
+    the original error is shown.
+- **Untrusted output:** the rendered HTML goes through `inspectSnapshot`
+  exactly like fetched HTML, so only enums and counts reach the model. No
+  layout projection is built from it.
+- **Cost:** Workers Free includes 10 browser-minutes a day and hard-stops
+  after that, with no billing. On top of that, `reserveBrowserRender`
+  allows at most 30 renders per UTC day, keyed `!browser:<day>` in the
+  existing `generation_quota` table. No migration is needed. At up to 15 s
+  each, 30 renders is at most 7.5 minutes a day, which stays inside the
+  free allowance. On Workers Paid, the included 10 hours a month would
+  also cover this cap.
+- **Studio:** an entry read this way says "Read with Cloudflare's browser".
+- **Runtime:** `quickAction()` needs compatibility date 2026-03-24 or later.
+  The Worker moves from 2025-05-05 to 2026-03-24, and the workerd test
+  harnesses moved with it. The flags that turn on in that range are listed
+  in the PR; none of them changes an API this Worker relies on.

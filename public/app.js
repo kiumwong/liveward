@@ -1992,6 +1992,9 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
+      (e.readBy === "browser"
+        ? " · Read with Cloudflare's browser (the site blocked a plain request or needed scripts)"
+        : "") +
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
@@ -2152,6 +2155,7 @@ async function addInspiration() {
       // missing or failed projection must never be displayed as measured.
       data.evidence.projectionStatus = "signals-only";
     }
+    if (data.readBy === "browser") data.evidence.readBy = "browser";
     // The trait is a working input: what to borrow from this reference.
     data.evidence.trait = $("referenceTrait").value.trim();
     references = [...references, data.evidence];
