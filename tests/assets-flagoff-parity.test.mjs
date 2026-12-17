@@ -46,7 +46,7 @@ test("validated ASSETS option selects expanded guidance", () => {
 test("generationMessages threads the same option", () => {
   const prompt = "A licensed plumber for home repairs";
   const off = generationMessages(prompt, null)[0].content;
-  const on = generationMessages(prompt, null, undefined, [], assetsOptions)[0].content;
+  const on = generationMessages(prompt, null, undefined, [], [], assetsOptions)[0].content;
   assert.match(off, /NO PHOTOS are available/);
   assert.match(on, /PHOTOS AVAILABLE/);
 });
@@ -124,4 +124,18 @@ test("expanded guidance advertises only slots the ASSETS catalog can serve (#165
     assert.ok(slots.length > 0, prompt);
     for (const slot of slots) assert.ok(eligible.has(industry + "." + slot), industry + "." + slot);
   }
+});
+
+test("swapped library/photoOptions args degrade safely", () => {
+  const prompt = "A licensed plumber for home repairs";
+  // photoOptions mistakenly in the library slot: no throw, no leak,
+  // legacy guidance (expanded option not in its validated position).
+  const swapped = generationMessages(prompt, null, undefined, [], assetsOptions, []);
+  assert.match(swapped[0].content, /NO PHOTOS are available/);
+  assert.doesNotMatch(swapped[1].content, /libraryFeatures|assets/);
+  // library picks still thread when correctly placed, flag off.
+  const picks = [{ kind: "gallery", pattern: "grid", variant: "masonry" }];
+  const ok = generationMessages(prompt, null, undefined, [], picks, null);
+  assert.match(ok[1].content, /libraryFeatures/);
+  assert.match(ok[0].content, /NO PHOTOS are available/);
 });
