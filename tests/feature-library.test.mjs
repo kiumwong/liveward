@@ -81,4 +81,8 @@ test("closeness high reaches the model only when most features are ticked", asyn
   assert.match(user.content, /"closeness":"high"/);
   assert.match(system.content, /closeness high/);
   assert.match(system.content, /palette and a heading and body font pairing distinct/);
+  assert.match(
+    system.content,
+    /closeness high[^.]*overrides adopting that reference's palette, font/,
+  );
 });

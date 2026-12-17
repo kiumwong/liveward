@@ -2030,7 +2030,7 @@ function renderReferences() {
       close.setAttribute("role", "status");
       const updateClose = () => {
         close.textContent = tooClose((e.borrow ?? []).length, features.length)
-          ? "You've picked most of this site, so Liveward will use different colors and fonts to keep your site your own."
+          ? "You've picked most of this site, so Liveward will aim for a different style (colors and fonts) to keep your site your own. Check the preview."
           : "";
       };
       for (const f of features) {

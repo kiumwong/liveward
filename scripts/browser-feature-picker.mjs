@@ -143,7 +143,8 @@ try {
     await group.locator("label").nth(3).click();
     await close.waitFor({ state: "visible" });
     assert.match(await close.textContent(), /picked most of this site/);
-    assert.match(await close.textContent(), /different colors and fonts/);
+    assert.match(await close.textContent(), /aim for a different style/);
+    assert.doesNotMatch(await close.textContent(), /will use different/);
     await group.locator("label").nth(3).click();
     await close.waitFor({ state: "hidden" });
     // Feature Library: catalog features with no website, capped at 6.
