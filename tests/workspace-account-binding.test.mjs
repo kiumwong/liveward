@@ -84,6 +84,7 @@ test("workspace identity binding requires public session provenance and a test k
   // before the binding can return its asynchronously signed namespace.
   const racingDigest = await seed(6, owner);
   let lookups = 0;
+  const revoke = sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?");
   const racing = await createWorkspaceAccountBinding({
     ...config,
     db: {
@@ -94,7 +95,7 @@ test("workspace identity binding requires public session provenance and a test k
               async first() {
                 const row = await db.prepare(statement).bind(...args).first();
                 if (++lookups === 1) {
-                  sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?").run(racingDigest);
+                  revoke.run(racingDigest);
                 }
                 return row;
               },
