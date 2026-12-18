@@ -6,10 +6,15 @@
 // shipped ones.
 import assert from "node:assert/strict";
 import http from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { inspectSnapshot } from "../src/references.mjs";
 import { previewDocument } from "../public/design.js";
+import { resolveCuratedPhotos } from "../public/curated-photos.js";
+import { injectFonts } from "../src/fonts/inject.mjs";
 
 const assets = new Map();
 for (const name of [
@@ -252,6 +257,94 @@ try {
       "PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, links stay in the preview, at " +
         width,
     );
+
+    // Use the real import/download controls with a licensed embedded photo and heading font.
+    const imported = injectFonts(
+      resolveCuratedPhotos(
+        `<!doctype html><html><head><title>Offline café</title>
+        <meta property="og:image" content="/photos/guarded.webp">
+        <style>h1{font:400 32px Anton,sans-serif}</style></head><body>
+        <h1 id="export-title">Offline bakery café</h1><img id="export-photo" data-slot="hero">
+        <a id="export-link" href="#export-menu">Menu</a><div style="height:1700px"></div>
+        <section id="export-menu" style="min-height:100vh"><h2>Menu</h2></section></body></html>`,
+      ).html,
+    );
+    assert.match(imported, /data:image\/webp;base64,/);
+    assert.match(imported, /data:font\/woff2;base64,/);
+    const outbound = [];
+    await context.route(/^https?:/, async (route) => {
+      const url = route.request().url();
+      if (new URL(url).origin === origin) return route.continue();
+      outbound.push(url);
+      await route.abort();
+    });
+    const scratch = await mkdtemp(join(tmpdir(), "liveward-exports-"));
+    try {
+      await tab.locator("#import").setInputFiles({
+        name: "offline-cafe.html",
+        mimeType: "text/html",
+        buffer: Buffer.from(imported),
+      });
+      await tab.waitForFunction((html) => document.querySelector("#code").value === html, imported);
+      const draft = async () => [
+        await tab.locator("#code").inputValue(),
+        await tab.locator("#draftState").textContent(),
+      ];
+      const before = await draft();
+      const measure = (image) =>
+        image.evaluate(async (img) => {
+          await img.decode();
+          const doc = img.ownerDocument;
+          await doc.fonts.ready;
+          return {
+            src: img.getAttribute("src"),
+            alt: img.getAttribute("alt"),
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+            fontLoaded: Array.from(doc.fonts).some(
+              (font) => font.family.replaceAll('"', "") === "Anton" && font.status === "loaded",
+            ),
+          };
+        });
+      const preview = await measure(site.locator("#export-photo"));
+      assert.ok(preview.width > 0 && preview.height > 0 && preview.fontLoaded);
+      assert.match(preview.src, /^data:image\/webp;base64,/);
+      assert.ok(preview.alt);
+      const files = [];
+      for (let i = 0; i < 2; i++) {
+        const [download] = await Promise.all([
+          tab.waitForEvent("download", { timeout: 10000 }),
+          tab.locator("#download").click(),
+        ]);
+        assert.equal(download.suggestedFilename(), "liveward-website.html");
+        const path = join(scratch, "export-" + i + ".html");
+        await download.saveAs(path);
+        files.push(path);
+        assert.deepEqual(await draft(), before, "Download changed the Studio draft");
+      }
+      const first = await readFile(files[0]);
+      assert.deepEqual(await readFile(files[1]), first);
+      assert.doesNotMatch(first.toString(), /\/photos\/guarded\.webp/);
+
+      await context.setOffline(true);
+      const offline = await context.newPage();
+      const network = [];
+      offline.on("request", (request) => {
+        if (/^https?:/.test(request.url())) network.push(request.url());
+      });
+      const url = pathToFileURL(files[0]).href;
+      await offline.goto(url);
+      assert.deepEqual(await measure(offline.locator("#export-photo")), preview);
+      await offline.locator("#export-link").click();
+      await offline.waitForURL(url + "#export-menu");
+      assert.ok((await offline.evaluate(() => document.defaultView.scrollY)) > 1000);
+      assert.deepEqual(network, []);
+      assert.deepEqual(outbound, []);
+      await offline.close();
+      console.log("PASS: repeat Studio exports match and reopen offline at " + width);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
     await context.close();
   }
   // Scoped fallback check: an unrepaired other-page link in a preview
