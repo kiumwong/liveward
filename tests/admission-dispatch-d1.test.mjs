@@ -285,4 +285,95 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
       assert.equal(await quota(), before);
     },
   );
+
+  await t.test("lost public reservation acknowledgment never causes a second debit", async () => {
+    const nextDay = now + 86_400_000;
+    const finalDay = now + 2 * 86_400_000;
+    async function publicRequest(id) {
+      const principal = "principal-" + id;
+      const project = "project-" + id;
+      const session = "session-" + id;
+      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, finalDay + 1);
+      await write("INSERT INTO fixture_dispatch_project VALUES (?,?,1)", project, principal);
+      await write(
+        "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0,'verified-account')",
+        session,
+        principal,
+        id,
+        finalDay + 1,
+      );
+      return { session, project, version: 1, key: "original", fingerprint: "v1:test", units: 25 };
+    }
+    const balance = async (at) => {
+      const date = new Date(at).toISOString().slice(0, 10);
+      return Promise.all(
+        [date, "!neurons:" + date].map(
+          async (key) =>
+            (await A.prepare("SELECT count FROM generation_quota WHERE day=?")
+              .bind(key)
+              .first("count")) ?? 0,
+        ),
+      );
+    };
+    const request = await publicRequest("public-lost-reservation");
+    const before = await balance(now);
+    let confirmedKey;
+    const lostAck = {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return {
+              async all() {
+                const committed = await A.prepare(sql)
+                  .bind(...params)
+                  .all();
+                confirmedKey = committed.results[0]?.op_key;
+                throw Error("synthetic lost reservation acknowledgment");
+              },
+            };
+          },
+        };
+      },
+    };
+    assert.equal(await reserveFixturePublicOperation(lostAck, request, now), "unknown");
+    assert.equal(confirmedKey, request.key);
+    const charged = [before[0] + 1, before[1] + request.units];
+    assert.deepEqual(await balance(now), charged);
+    assert.equal(await reserveFixturePublicOperation(B, request, now), "refused");
+    assert.equal(
+      await reserveFixturePublicOperation(B, { ...request, key: "fresh" }, now),
+      "refused",
+    );
+    assert.deepEqual(await balance(now), charged);
+
+    const peer = await publicRequest("public-personal-headroom");
+    assert.equal(await reserveFixturePublicOperation(B, peer, now), "reserved");
+    assert.deepEqual(await balance(now), [charged[0] + 1, charged[1] + peer.units]);
+
+    // The original key stays single-use even after the daily fixture guard resets.
+    assert.equal(await reserveFixturePublicOperation(B, request, nextDay), "refused");
+    assert.deepEqual(await balance(nextDay), [0, 0]);
+    assert.equal(
+      await reserveFixturePublicOperation(B, { ...request, key: "next-day" }, nextDay),
+      "reserved",
+    );
+    assert.deepEqual(await balance(nextDay), [1, request.units]);
+
+    // A fresh account has personal headroom but cannot bypass the shared cap.
+    const fresh = await publicRequest("public-shared-exhaustion");
+    const date = new Date(finalDay).toISOString().slice(0, 10);
+    await write(
+      "INSERT INTO generation_quota VALUES (?,?),(?,?)",
+      date,
+      limits.attempts,
+      "!neurons:" + date,
+      0,
+    );
+    assert.equal(await reserveFixturePublicOperation(B, fresh, finalDay), "refused");
+    assert.deepEqual(await balance(finalDay), [limits.attempts, 0]);
+    const rows = await A.prepare("SELECT COUNT(*) AS n FROM fixture_public_operation WHERE day=?")
+      .bind(date)
+      .first("n");
+    assert.equal(rows, 0);
+  });
 });
