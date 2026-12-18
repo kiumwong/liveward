@@ -105,3 +105,23 @@ test("a page still over the cap after compaction stays partial", async () => {
   );
   assert.equal(result.coverage, "partial");
 });
+
+test("Unicode before a script or svg does not shift offsets", () => {
+  for (const word of ["İstanbul", "ẞtraße", "ﬀ"]) {
+    assert.equal(
+      compactHtml("<p>" + word + "</p><script>var x = 1;</script><nav><a>Home</a></nav>"),
+      "<p>" + word + "</p><script></script><nav><a>Home</a></nav>",
+    );
+    assert.equal(
+      compactHtml("<p>" + word + "</p><svg><path/></svg><nav></nav>"),
+      "<p>" + word + "</p><svg></svg><nav></nav>",
+    );
+  }
+});
+
+test("uppercase DATA: URIs are shortened too", () => {
+  assert.equal(
+    compactHtml('<img src="DATA:IMAGE/PNG;BASE64,' + "A".repeat(500) + '">'),
+    '<img src="data:,">',
+  );
+});
