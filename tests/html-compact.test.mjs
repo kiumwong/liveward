@@ -51,7 +51,14 @@ test("an unclosed comment, script or svg keeps the rest of the page unchanged", 
 });
 
 test("hostile markup stays linear", () => {
-  for (const input of ["<!--".repeat(250000), "<script>".repeat(125000), "data:".repeat(200000)]) {
+  for (const input of [
+    "<!--".repeat(250000),
+    "<script>".repeat(125000),
+    "data:".repeat(200000),
+    "<svg>".repeat(200000),
+    "<style>".repeat(140000),
+    '<a x="'.repeat(150000),
+  ]) {
     const start = performance.now();
     compactHtml(input);
     assert.ok(performance.now() - start < 1000);
@@ -123,5 +130,37 @@ test("uppercase DATA: URIs are shortened too", () => {
   assert.equal(
     compactHtml('<img src="DATA:IMAGE/PNG;BASE64,' + "A".repeat(500) + '">'),
     '<img src="data:,">',
+  );
+});
+
+test("tag ends inside quoted attributes are not tag ends", () => {
+  assert.equal(
+    compactHtml('<script src="https://example.com/x?a=>">stuff()</script><main>Hi</main>'),
+    '<script src="https://example.com/x?a=>"></script><main>Hi</main>',
+  );
+  assert.equal(
+    compactHtml('<div title="<script>literal</script>">Visible</div><svg><g/></svg>'),
+    '<div title="<script>literal</script>">Visible</div><svg></svg>',
+  );
+});
+
+test("raw-text elements such as style and textarea are left unchanged", () => {
+  for (const input of [
+    '<style>a::after{content:"<script>x</script>"}</style><main></main>',
+    "<textarea><script>typed</script><!-- typed --></textarea><main></main>",
+    "<title>A <svg> guide</title><main></main>",
+  ])
+    assert.equal(compactHtml(input), input);
+});
+
+test("nested svg and look-alike close tags", () => {
+  assert.equal(
+    compactHtml('<svg><svg><path/></svg><svg viewBox="0 0 1 1"/></svg><main></main>'),
+    "<svg></svg><main></main>",
+  );
+  assert.equal(compactHtml("<svg/><main></main>"), "<svg></svg><main></main>");
+  assert.equal(
+    compactHtml("<script>a = '</scripture>'</script><main></main>"),
+    "<script></script><main></main>",
   );
 });

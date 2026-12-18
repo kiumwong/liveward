@@ -10,8 +10,12 @@
  */
 const DATA_URI = /data:[^,"'()\s:<>]{0,100},[^"'()\s<>]{200,}/gi;
 
-// Case-insensitive ASCII match of `name` (lowercase) at `at`. Works on the
-// original string, so offsets never shift the way String#toLowerCase can
+// Elements whose content is raw text: a "<script>" inside them is text, so
+// they are skipped whole and left unchanged.
+const RAW_TEXT = ["style", "textarea", "title", "xmp", "noembed", "noframes", "iframe", "noscript"];
+
+// Case-insensitive ASCII match of tag `name` (lowercase) at `at`. Works on
+// the original string, so offsets never shift the way String#toLowerCase can
 // shift them (it lengthens some Unicode characters, such as "İ").
 function nameAt(html, at, name) {
   for (let k = 0; k < name.length; k++)
@@ -21,13 +25,57 @@ function nameAt(html, at, name) {
   return Number.isNaN(c) || c === 47 || c === 62 || c <= 32;
 }
 
-// The end of the matching close tag (index after its '>'), or -1.
+const SPECIAL = new Set([..."stxni"].map((c) => c.charCodeAt(0)));
+const isLetter = (c) => (c | 0x20) >= 97 && (c | 0x20) <= 122;
+
+// Index of the '>' that ends the tag opened at `lt`, skipping quoted
+// attribute values, or -1 when the tag never ends.
+function tagEnd(html, lt) {
+  let afterEquals = false;
+  for (let j = lt + 1; j < html.length; j++) {
+    const c = html.charCodeAt(j);
+    if (c === 62) return j;
+    if ((c === 34 || c === 39) && afterEquals) {
+      j = html.indexOf(c === 34 ? '"' : "'", j + 1);
+      if (j < 0) return -1;
+      afterEquals = false;
+    } else if (c === 61) afterEquals = true;
+    else if (c > 32) afterEquals = false;
+  }
+  return -1;
+}
+
+// The end of the first matching close tag (index after its '>'), or -1.
 function closeTag(html, from, name) {
   for (let at = html.indexOf("</", from); at >= 0; at = html.indexOf("</", at + 2))
     if (nameAt(html, at + 2, name)) {
       const end = html.indexOf(">", at);
       return end < 0 ? -1 : end + 1;
     }
+  return -1;
+}
+
+// The end of the </svg> that closes an <svg> whose open tag ends at `from`,
+// counting nested <svg> elements, or -1.
+function svgEnd(html, from) {
+  let depth = 1;
+  for (let lt = html.indexOf("<", from); lt >= 0; lt = html.indexOf("<", lt + 1)) {
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      if (close < 0) return -1;
+      lt = close + 2;
+    } else if (html.charCodeAt(lt + 1) === 47 && nameAt(html, lt + 2, "svg")) {
+      const end = html.indexOf(">", lt);
+      if (end < 0) return -1;
+      if (--depth === 0) return end + 1;
+      lt = end;
+    } else if (isLetter(html.charCodeAt(lt + 1))) {
+      const end = tagEnd(html, lt);
+      if (end < 0) return -1;
+      if (nameAt(html, lt + 1, "svg") && html.charCodeAt(end - 1) !== 47) depth++;
+      lt = end;
+    }
+  }
   return -1;
 }
 
@@ -43,31 +91,44 @@ export function compactHtml(html) {
   while (i < html.length) {
     const lt = html.indexOf("<", i);
     if (lt < 0) break;
-    let end, replacement;
     if (html.startsWith("<!--", lt)) {
       const close = html.indexOf("-->", lt + 4);
       if (close < 0) break;
-      end = close + 3;
-      replacement = "";
-    } else {
-      const tag = nameAt(html, lt + 1, "script")
-        ? "script"
-        : nameAt(html, lt + 1, "svg")
-          ? "svg"
-          : null;
-      if (!tag) {
-        i = lt + 1;
-        continue;
-      }
-      const open = html.indexOf(">", lt);
-      end = open < 0 ? -1 : closeTag(html, open + 1, tag);
-      if (end < 0) break;
-      // Keep the script's opening tag (its src names embedded widgets).
-      replacement = tag === "script" ? html.slice(lt, open + 1) + "</script>" : "<svg></svg>";
+      keep(out, html.slice(kept, lt));
+      kept = i = close + 3;
+      continue;
     }
-    keep(out, html.slice(kept, lt));
-    out.push(replacement);
-    kept = i = end;
+    if (!isLetter(html.charCodeAt(lt + 1))) {
+      i = lt + 1;
+      continue;
+    }
+    const open = tagEnd(html, lt);
+    if (open < 0) break;
+    // Only names starting s, t, x, n or i need a closer look.
+    if (!SPECIAL.has(html.charCodeAt(lt + 1) | 0x20)) {
+      i = open + 1;
+      continue;
+    }
+    const raw = RAW_TEXT.find((name) => nameAt(html, lt + 1, name));
+    if (raw) {
+      // Left as it is; continue after its close tag.
+      const end = closeTag(html, open + 1, raw);
+      if (end < 0) break;
+      i = end;
+    } else if (nameAt(html, lt + 1, "script")) {
+      const end = closeTag(html, open + 1, "script");
+      if (end < 0) break;
+      keep(out, html.slice(kept, lt));
+      // Keep the script's opening tag (its src names embedded widgets).
+      out.push(html.slice(lt, open + 1) + "</script>");
+      kept = i = end;
+    } else if (nameAt(html, lt + 1, "svg")) {
+      const end = html.charCodeAt(open - 1) === 47 ? open + 1 : svgEnd(html, open + 1);
+      if (end < 0) break;
+      keep(out, html.slice(kept, lt));
+      out.push("<svg></svg>");
+      kept = i = end;
+    } else i = open + 1;
   }
   keep(out, html.slice(kept));
   return out.join("");
