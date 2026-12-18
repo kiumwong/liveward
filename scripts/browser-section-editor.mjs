@@ -98,6 +98,8 @@ for (const name of [
   "starter-previews.js",
   "section-editor.js",
   "photo-swap.js",
+  "feature-labels.js",
+  "curated-detection.js",
   "curated-photos.js",
   "curated-photos-data.js",
   "studio-public-auth.js",

@@ -22,7 +22,7 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
         {
           config: {
             name,
-            compatibilityDate: "2025-05-05",
+            compatibilityDate: "2026-03-24",
             env: { DB: { type: "d1", id: "admission-dispatch-fixture" } },
             manifest: {
               mainModule: "index.mjs",
