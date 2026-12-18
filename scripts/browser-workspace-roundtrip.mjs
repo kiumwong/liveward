@@ -95,7 +95,13 @@ const handle = createWorkspaceHttp({
   clock: () => now,
 });
 const modules = new Map();
-for (const name of ["studio-save-client.mjs", "studio-journal.mjs", "document.mjs"]) {
+for (const name of [
+  "studio-save-client.mjs",
+  "studio-journal.mjs",
+  "document.mjs",
+  "studio-binding-controller.mjs",
+  "studio-buffer.mjs",
+]) {
   modules.set("/" + name, await readFile(new URL("../src/workspace/" + name, import.meta.url)));
 }
 const ui = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -175,12 +181,91 @@ document.querySelector("#reopen").onclick=async()=>{
 };
 document.body.dataset.ready="true";
 `;
+const bindingUi = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body><label for="private-draft">Private draft</label><textarea id="private-draft" hidden disabled></textarea>
+<iframe id="private-preview" title="Private preview" sandbox="" hidden></iframe>
+<p id="binding-status" role="status">hidden</p><script type="module" src="/binding-fixture.mjs"></script></body></html>`;
+const bindingFixture = `
+import {createStudioBindingController} from "/studio-binding-controller.mjs";
+const draft = document.querySelector("#private-draft");
+const preview = document.querySelector("#private-preview");
+const status = document.querySelector("#binding-status");
+const projectId = ${JSON.stringify(projectId)};
+const sample = ${JSON.stringify(payload)};
+let pendingRead;
+const controller = createStudioBindingController({
+  mode:"test",
+  readBinding:()=>new Promise(resolve=>{pendingRead=resolve;}),
+  hide:()=>{
+    draft.value="";draft.hidden=true;draft.disabled=true;
+    preview.removeAttribute("srcdoc");preview.hidden=true;
+    status.textContent="hidden";
+  }
+});
+function display(html){
+  draft.value=html;draft.hidden=false;draft.disabled=false;
+  preview.srcdoc=html;preview.hidden=false;
+}
+async function refresh(){
+  const result=await controller.refresh();
+  if(result.status==="authenticated"&&controller.current()===result.handle){
+    const saved=result.handle.read(projectId);
+    if(saved.status==="ok")display(saved.draft.html);
+    status.textContent="authenticated";
+  }
+  return result.status;
+}
+let pending;
+window.startBinding=()=>{pending=refresh();};
+window.finishBinding=async(owner,ttl)=>{
+  const finish=pendingRead;
+  pendingRead=null;
+  finish({status:"authenticated",accountRef:"w1_"+owner.repeat(43),expiresAt:new Date(Date.now()+ttl).toISOString()});
+  return pending;
+};
+window.retainBindingDraft=()=>{
+  const current=controller.current();
+  if(!current)return "session_changed";
+  const result=current.retain({projectId,baseRevisionId:null,draftVersion:0,html:sample});
+  if(result.status==="retained"){display(sample);}
+  return result.status;
+};
+// Synthetic restored-page event; the fixture explicitly holds the new binding
+// unresolved so the test can assert that all bytes are hidden synchronously.
+window.addEventListener("pageshow",event=>{if(event.persisted)window.startBinding();});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")window.startBinding();});
+const signal=new BroadcastChannel("lw-fixture-signout");
+signal.onmessage=event=>{if(event.data==="signout")controller.invalidate();};
+window.broadcastFixtureSignout=()=>{
+  const frame=document.createElement("iframe");
+  frame.hidden=true;frame.src="/binding-signal";document.body.append(frame);
+};
+document.body.dataset.bindingReady="true";
+`;
+
 let postCount = 0;
 let confirmedPosts = 0;
 const responses = [];
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/binding-fixture") {
+      res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      res.end(bindingUi);
+      return;
+    }
+    if (url.pathname === "/binding-fixture.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+      res.end(bindingFixture);
+      return;
+    }
+    if (url.pathname === "/binding-signal") {
+      res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      res.end(
+        '<!doctype html><script>const c=new BroadcastChannel("lw-fixture-signout");c.postMessage("signout");</script>',
+      );
+      return;
+    }
     if (url.pathname === "/" && Object.hasOwn(tokens, url.searchParams.get("device"))) {
       const device = url.searchParams.get("device");
       res.writeHead(200, {
@@ -511,6 +596,61 @@ try {
     assert.equal(count.n, 3);
   }
   console.log("PASS: uncertain-save exit, foreign denial, renewed owner recovery");
+  // Separate browser lifecycle fixture: synthetic verified bindings, native
+  // timer + real textarea/sandbox removal, no production authentication.
+  for (const width of [1440, 390]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: width === 390,
+    });
+    await send("Page.navigate", { url: origin + "/binding-fixture?width=" + width });
+    await waitFor(
+      () =>
+        evaluate(
+          "location.pathname === '/binding-fixture' && location.search === '?width=" +
+            width +
+            "' && document.body?.dataset.bindingReady === 'true'",
+        ).catch(() => false),
+      "Binding fixture did not load",
+    );
+    const hidden = () =>
+      evaluate(
+        "document.querySelector('#private-draft').value === '' && document.querySelector('#private-draft').hidden && document.querySelector('#private-draft').disabled && document.querySelector('#private-preview').hidden && !document.querySelector('#private-preview').hasAttribute('srcdoc')",
+      );
+    const visible = () =>
+      evaluate(
+        "!document.querySelector('#private-draft').hidden && !document.querySelector('#private-preview').hidden && document.querySelector('#private-draft').value === " +
+          JSON.stringify(payload) +
+          " && document.querySelector('#private-preview').getAttribute('srcdoc') === " +
+          JSON.stringify(payload),
+      );
+    await evaluate("window.startBinding()");
+    assert.equal(await evaluate("window.finishBinding('A', 2000)"), "authenticated");
+    assert.equal(await evaluate("window.retainBindingDraft()"), "retained");
+    assert.equal(await visible(), true);
+    // Real browser timer (no fake clock). No user operation triggers hiding.
+    await waitFor(hidden, "Private DOM did not hide on verified binding expiry");
+    await evaluate("window.startBinding()");
+    assert.equal(await evaluate("window.finishBinding('A', 60000)"), "authenticated");
+    assert.equal(await visible(), true);
+    await evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))");
+    assert.equal(await hidden(), true, "Unresolved page restore left private DOM visible");
+    assert.equal(await evaluate("window.finishBinding('B', 60000)"), "authenticated");
+    assert.equal(await hidden(), true, "Foreign binding reopened prior private data");
+    await evaluate("window.startBinding()");
+    assert.equal(await evaluate("window.finishBinding('A', 60000)"), "authenticated");
+    assert.equal(await visible(), true);
+    // The injected sender is a separate same-origin iframe, not the preview.
+    await evaluate("window.broadcastFixtureSignout()");
+    await waitFor(hidden, "Cross-context signout did not clear private DOM");
+    assert.equal(await evaluate("window.retainBindingDraft()"), "session_changed");
+    assert.equal(postCount, 4, "Lifecycle fixture must never send a project mutation");
+    console.log(
+      "PASS: verified binding expiry, restored-page fencing and cross-context signout at " + width,
+    );
+  }
 } finally {
   ws?.close();
   chrome.kill();
