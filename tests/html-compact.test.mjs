@@ -164,3 +164,47 @@ test("nested svg and look-alike close tags", () => {
     "<script></script><main></main>",
   );
 });
+
+test("style contents can be moved out, leaving empty style tags", () => {
+  const styles = [];
+  assert.equal(
+    compactHtml('<style media="all">h1{color:#123456}</style><p>x</p><STYLE>a{}</STYLE>', styles),
+    '<style media="all"></style><p>x</p><STYLE></STYLE>',
+  );
+  assert.deepEqual(styles, ["h1{color:#123456}", "a{}"]);
+});
+
+test("a style-heavy homepage keeps its landmarks and colors in a full read", async () => {
+  // Shaped like the real shopify.com homepage (Dot's replay): about 694 KB,
+  // one ~286k-character inline style, nav near 305k and main near 365k.
+  const rule = (i) => ".c" + i + "{margin:0 auto;padding:4px 8px;display:flex}";
+  let css = "";
+  for (let i = 0; css.length < 286000; i++) css += rule(i);
+  css += "body{background:#f6f6f1;color:#002e25}h1{font-family:Georgia,serif}";
+  const page =
+    "<html><head><style>" +
+    css +
+    "</style>" +
+    ('<script type="application/json">' + '{"k":"v"}'.repeat(2000) + "</script>").repeat(5) +
+    "</head><body><header><nav><a href='/'>Home</a><a href='/pricing'>Pricing</a></nav></header>" +
+    '<div class="' +
+    "x ".repeat(30000) +
+    '"></div><main><section><h1>Be the next big thing</h1></section>' +
+    "<section><h2>Plans</h2>" +
+    "<div><h3>Basic</h3><p>$29/mo</p></div><div><h3>Grow</h3><p>$79/mo</p></div><div><h3>Plus</h3><p>$299/mo</p></div>" +
+    "</section></main>" +
+    "<p>" +
+    "Lots of copy. ".repeat(20000) +
+    "</p><footer><p>Footer</p></footer></body></html>";
+  assert.ok(page.length > 600000);
+  assert.ok(compactHtml(page).length > 524288);
+  const result = await inspectInspirationLink(
+    source,
+    provider(() => html(page)),
+  );
+  assert.equal(result.coverage, undefined);
+  for (const tag of ["nav", "main", "h1"]) assert.equal(result.observations.counts[tag], 1, tag);
+  assert.ok(result.observations.counts.section >= 2);
+  assert.ok(result.observations.colors.includes("#002e25"), "color from deep in the style");
+  assert.ok(result.observations.features.length > 0);
+});

@@ -91,6 +91,7 @@ const MAX_SNAPSHOT = 100000;
 // HTML_CHARS after that is analyzed as a partial prefix.
 const RAW_HTML_BYTES = 2097152;
 const HTML_CHARS = 524288;
+const INLINE_CSS_CHARS = 131072;
 const DESIGN_SIGNALS = [
   "flex",
   "grid",
@@ -274,7 +275,7 @@ function userIntent(value) {
     .trim();
   return text || null;
 }
-export async function inspectSnapshot(url, html, externalCss = "") {
+export async function inspectSnapshot(url, html, externalCss = "", inlineCss = "") {
   const source = websiteSource(url);
   if (typeof html !== "string" || !html.trim() || html.length > MAX_SNAPSHOT)
     fail("Choose an authorized HTML snapshot under 100,000 characters.");
@@ -292,6 +293,8 @@ export async function inspectSnapshot(url, html, externalCss = "") {
       .map((m) => m[1] ?? m[2])
       .join("\n") +
     "\n" +
+    inlineCss.slice(0, INLINE_CSS_CHARS) +
+    "\n" +
     externalCss;
   const design = designSignals(css, markup, Boolean(externalCss));
   const colors = [
@@ -299,7 +302,9 @@ export async function inspectSnapshot(url, html, externalCss = "") {
   ].slice(0, 8);
   const hash = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify([html, externalCss])),
+    new TextEncoder().encode(
+      JSON.stringify(inlineCss ? [html, externalCss, inlineCss] : [html, externalCss]),
+    ),
   );
   const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
   return validateEvidence([
@@ -875,6 +880,13 @@ function isLocalService(url) {
     host === "api.cloudflare.com"
   );
 }
+// Bounded sample of a large inline stylesheet: its start (variables, base
+// rules) and its end (often the page's own overrides).
+function sampleCss(css) {
+  if (css.length <= INLINE_CSS_CHARS) return css;
+  const tail = INLINE_CSS_CHARS / 4;
+  return css.slice(0, INLINE_CSS_CHARS - tail - 1) + "\n" + css.slice(-tail);
+}
 async function fetchPublicPage(
   start,
   fetcher,
@@ -967,10 +979,15 @@ async function fetchPublicPage(
     }
     if (css) return { url, ...(await boundedText(response, 131072, signal)) };
     const page = await boundedText(response, RAW_HTML_BYTES, signal, true);
-    const text = compactHtml(page.text);
+    // Inline styles are sampled separately (up to INLINE_CSS_CHARS), so a
+    // large stylesheet in the head neither forces the partial path nor
+    // pushes the page's landmarks out of the snapshot window.
+    const styles = [];
+    const text = compactHtml(page.text, styles);
+    const inlineCss = sampleCss(styles.join("\n"));
     return text.length > HTML_CHARS
       ? { url, text: text.slice(0, HTML_CHARS), partial: true }
-      : { url, text, partial: page.partial };
+      : { url, text, inlineCss, partial: page.partial };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -1073,7 +1090,9 @@ async function renderedEvidence(url, fetcher, browser) {
     return null;
   }
   if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
-  const evidence = await inspectSnapshot(url, compactHtml(html).slice(0, MAX_SNAPSHOT));
+  const styles = [];
+  const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
+  const evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
   browser.onRendered?.();
   return evidence;
 }
@@ -1133,10 +1152,15 @@ export async function inspectInspirationLink(
     }
   }
   const externalCss = styles.join("\n");
-  const evidence = await inspectSnapshot(page.url, html, externalCss);
+  const inlineCss = page.inlineCss ?? "";
+  const evidence = await inspectSnapshot(page.url, html, externalCss, inlineCss);
   if (onProjection) {
     try {
-      const snapshot = await projectReference(html, externalCss, globalThis.HTMLRewriter);
+      const snapshot = await projectReference(
+        html,
+        inlineCss.slice(0, 50000) + "\n" + externalCss,
+        globalThis.HTMLRewriter,
+      );
       if (snapshot) onProjection(snapshot);
       // A missing projection is not an analysis failure, but it must not be
       // silent either: report it so the Studio can say the reference uses

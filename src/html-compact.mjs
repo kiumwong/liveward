@@ -1,7 +1,7 @@
 /**
  * Shrink fetched HTML before analysis by dropping parts that carry no design
  * evidence: comments, inline script bodies, inline SVG drawings and long
- * data: URIs. Script tags themselves stay (empty) so widget detection can
+ * data: URIs (and, on request, moves <style> contents out). Script tags themselves stay (empty) so widget detection can
  * still read their src. Styles, attributes and visible markup are kept.
  *
  * One forward pass with indexOf, so cost stays linear in the input even for
@@ -83,7 +83,10 @@ function keep(out, text) {
   if (text) out.push(/data:/i.test(text) ? text.replace(DATA_URI, "data:,") : text);
 }
 
-export function compactHtml(html) {
+// With a `styles` array, <style> contents are moved into it (the empty
+// <style></style> tags stay), so a huge inline stylesheet can be sampled on
+// its own budget instead of crowding visible markup out of the analysis.
+export function compactHtml(html, styles) {
   if (typeof html !== "string" || !html) return html;
   const out = [];
   let kept = 0; // start of the text not yet copied to out
@@ -114,6 +117,12 @@ export function compactHtml(html) {
       // Left as it is; continue after its close tag.
       const end = closeTag(html, open + 1, raw);
       if (end < 0) break;
+      if (styles && raw === "style") {
+        const closeStart = html.lastIndexOf("</", end - 1);
+        styles.push(html.slice(open + 1, closeStart));
+        keep(out, html.slice(kept, open + 1));
+        kept = closeStart;
+      }
       i = end;
     } else if (nameAt(html, lt + 1, "script")) {
       const end = closeTag(html, open + 1, "script");
