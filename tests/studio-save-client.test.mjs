@@ -194,3 +194,41 @@ test("old-session rejected requests retain metadata and suppress stale notices",
     }
   }
 });
+
+test("stale in-flight handles and unavailable context sensors fail closed", async () => {
+  let active = true;
+  let calls = 0;
+  let finish;
+  let entered;
+  const started = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    contextIsCurrent() {
+      if (!active) throw Error("identity provider disposed");
+      return true;
+    },
+    transport: async () => {
+      calls++;
+      entered();
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  const pending = client.reopen(projectId);
+  await started;
+  assert.deepEqual(await client.reopen(projectId), { status: "busy" });
+  active = false;
+  // A new call on the obsolete controller must not surface a stale busy state.
+  assert.deepEqual(await client.reopen(projectId), { status: "session_changed" });
+  finish(
+    Response.json({
+      project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+    }),
+  );
+  assert.deepEqual(await pending, { status: "session_changed" });
+  assert.deepEqual(await client.reopen(projectId), { status: "session_changed" });
+  assert.equal(calls, 1);
+});

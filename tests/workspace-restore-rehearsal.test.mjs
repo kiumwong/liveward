@@ -165,25 +165,39 @@ test("synthetic backup stays frozen until owner erase is replayed and surviving 
   ]);
   const survivorOriginal = await revisions.current(survivor.project);
   assert.equal(survivorOriginal.status, "ok");
+  const snapshot = () =>
+    Object.fromEntries(
+      tables.map((table) => [table, source.sql.prepare("SELECT * FROM " + table).all()]),
+    );
+  const olderBackup = snapshot();
+  const brief = "Updated brief without a new HTML revision";
+  const briefSave = await workspace.saveBrief({
+    ...survivor.project,
+    operationId: operationId(),
+    expectedInputVersion: 1,
+    brief,
+  });
+  assert.equal(briefSave.status, "ok");
+  assert.deepEqual(await revisions.current(survivor.project), survivorOriginal);
   const evidence = await captureRevisionEvidence(source.db, { ...testMode, owner: ownerB });
   assert.equal(evidence.status, "captured");
+  assert.equal(evidence.version, 2);
+  assert.equal(evidence.projectCount, 1);
   assert.equal(evidence.count, 2);
-  const backup = Object.fromEntries(
-    tables.map((table) => [table, source.sql.prepare("SELECT * FROM " + table).all()]),
-  );
+  const backup = snapshot();
   // Evidence and the post-backup erasure record are independent of the snapshot.
   eraseSyntheticOwner(source.sql, ownerA);
   assert.equal(erasedOwnerAbsent(source.sql, ownerA), true);
   const deletionRecord = { owner: ownerA };
   const restored = fixture(t, backup);
   const restoredRevisions = createRevisionStore(restored.db);
-  const verify = (expected) =>
-    verifyRevisionEvidence(restored.db, { ...testMode, owner: ownerB, expected });
-  const mayReopen = async (expected) =>
-    erasedOwnerAbsent(restored.sql, deletionRecord.owner) &&
-    (await checkWorkspaceAccounting(restored.db, testMode)).status === "consistent" &&
-    (await checkWorkspacePointers(restored.db, testMode)).status === "consistent" &&
-    (await verify(expected)).status === "consistent";
+  const verify = (expected, target = restored) =>
+    verifyRevisionEvidence(target.db, { ...testMode, owner: ownerB, expected });
+  const mayReopen = async (expected, target = restored) =>
+    erasedOwnerAbsent(target.sql, deletionRecord.owner) &&
+    (await checkWorkspaceAccounting(target.db, testMode)).status === "consistent" &&
+    (await checkWorkspacePointers(target.db, testMode)).status === "consistent" &&
+    (await verify(expected, target)).status === "consistent";
 
   // Balanced pointers and byte counts don't notice the reintroduced owner.
   assert.equal((await checkWorkspaceAccounting(restored.db, testMode)).status, "consistent");
@@ -197,7 +211,28 @@ test("synthetic backup stays frozen until owner erase is replayed and surviving 
   assert.equal(await mayReopen(undefined), false);
   assert.equal(await mayReopen(evidence), true);
 
+  // Replaying the same erasure on a valid older backup can't recover a later brief.
+  const olderRestored = fixture(t, olderBackup);
+  eraseSyntheticOwner(olderRestored.sql, deletionRecord.owner);
+  assert.equal(erasedOwnerAbsent(olderRestored.sql, deletionRecord.owner), true);
+  assert.equal((await checkWorkspaceAccounting(olderRestored.db, testMode)).status, "consistent");
+  assert.equal((await checkWorkspacePointers(olderRestored.db, testMode)).status, "consistent");
+  assert.deepEqual(
+    await createRevisionStore(olderRestored.db).current(survivor.project),
+    survivorOriginal,
+  );
+  assert.equal(
+    (await createD1WorkspaceStore(olderRestored.db).read(survivor.project)).project.brief,
+    "Restore test",
+  );
+  assert.equal((await verify(evidence, olderRestored)).status, "frozen");
+  assert.equal(await mayReopen(evidence, olderRestored), false);
+
   assert.deepEqual(await restoredRevisions.current(survivor.project), survivorOriginal);
+  assert.equal(
+    (await createD1WorkspaceStore(restored.db).read(survivor.project)).project.brief,
+    brief,
+  );
   const older = survivor.saved[0];
   assert.equal(
     restored.sql

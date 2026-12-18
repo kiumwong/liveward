@@ -41,7 +41,15 @@ export function createStudioSaveClient({
   const enabled = mode === "test";
   const busy = new Set();
   const route = (projectId) => "/api/projects/" + projectId;
-  const currentContext = () => contextIsCurrent() === true;
+  const currentContext = () => {
+    try {
+      return contextIsCurrent() === true;
+    } catch {
+      // Identity state can become unavailable during logout or unmount.
+      // Treat that as a lost session, not a rejected promise or stale notice.
+      return false;
+    }
+  };
   async function request(path, body) {
     // No await between the epoch check and transport invocation.
     if (!currentContext()) return changed();
@@ -143,6 +151,7 @@ export function createStudioSaveClient({
   async function guarded(projectId, task) {
     if (!enabled) return { status: "disabled" };
     if (!id(projectId)) return { status: "invalid" };
+    if (!currentContext()) return changed();
     if (busy.has(projectId)) return { status: "busy" };
     busy.add(projectId);
     try {
