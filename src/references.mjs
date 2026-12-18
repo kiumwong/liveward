@@ -1,5 +1,8 @@
 import { partialStructure } from "./partial-reference.mjs";
+import { compactHtml } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
+import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
+import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA1 = /^[a-f0-9]{40}$/i;
@@ -83,6 +86,12 @@ const TECH = [
   "recharts",
 ];
 const MAX_SNAPSHOT = 100000;
+// HTML is read up to RAW_HTML_BYTES, then compacted (comments, inline
+// scripts, inline SVG and long data: URIs dropped). Only a page still over
+// HTML_CHARS after that is analyzed as a partial prefix.
+const RAW_HTML_BYTES = 2097152;
+const HTML_CHARS = 524288;
+const INLINE_CSS_CHARS = 131072;
 const DESIGN_SIGNALS = [
   "flex",
   "grid",
@@ -189,6 +198,9 @@ function safeObservations(o) {
     language: LANGUAGES.includes(o.language) ? o.language : null,
     design: Array.isArray(o.design) ? DESIGN_SIGNALS.filter((v) => o.design.includes(v)) : [],
     ...(safeVisual(o.visual) ? { visual: safeVisual(o.visual) } : {}),
+    // An empty list means detection ran and found nothing; absent means a
+    // record from before detection existed.
+    ...(Array.isArray(o.features) ? { features: safeFeatures(o.features) } : {}),
   };
 }
 export function validateEvidence(value) {
@@ -232,10 +244,38 @@ export function validateEvidence(value) {
       policy: kind === "repository" ? policy(license) : "analysis-only",
       observations,
       ...(partial ? { coverage: "partial" } : {}),
+      ...(kind === "website" && userIntent(e.trait) ? { trait: userIntent(e.trait) } : {}),
+      ...(kind === "website" && borrowIds(e.borrow, observations.features).length
+        ? { borrow: borrowIds(e.borrow, observations.features) }
+        : {}),
     };
   });
 }
-export async function inspectSnapshot(url, html, externalCss = "") {
+// The user's own note on what to borrow from a reference ("the menu layout").
+// It is user-authored, like the project description, never text from the
+// reference site. Bounded to one plain line of 200 characters.
+// Feature ids the user ticked on this reference; only ids of features that
+// survived validation are kept.
+function borrowIds(value, features = []) {
+  if (!Array.isArray(value)) return [];
+  const known = new Set(features.map((f) => f.id));
+  return [...new Set(value.filter((id) => typeof id === "string" && known.has(id)))];
+}
+export const MAX_TRAIT = 200;
+function userIntent(value) {
+  if (typeof value !== "string") return null;
+  const text = Array.from(value, (char) => {
+    const n = char.codePointAt(0);
+    return n < 32 || n === 127 || char === "<" || char === ">" ? " " : char;
+  })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_TRAIT)
+    .trim();
+  return text || null;
+}
+export async function inspectSnapshot(url, html, externalCss = "", inlineCss = "") {
   const source = websiteSource(url);
   if (typeof html !== "string" || !html.trim() || html.length > MAX_SNAPSHOT)
     fail("Choose an authorized HTML snapshot under 100,000 characters.");
@@ -253,6 +293,8 @@ export async function inspectSnapshot(url, html, externalCss = "") {
       .map((m) => m[1] ?? m[2])
       .join("\n") +
     "\n" +
+    inlineCss.slice(0, INLINE_CSS_CHARS) +
+    "\n" +
     externalCss;
   const design = designSignals(css, markup, Boolean(externalCss));
   const colors = [
@@ -260,11 +302,19 @@ export async function inspectSnapshot(url, html, externalCss = "") {
   ].slice(0, 8);
   const hash = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify([html, externalCss])),
+    new TextEncoder().encode(
+      JSON.stringify(inlineCss ? [html, externalCss, inlineCss] : [html, externalCss]),
+    ),
   );
   const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
   return validateEvidence([
-    { schemaVersion: 1, kind: "website", source, digest, observations: { counts, colors, design } },
+    {
+      schemaVersion: 1,
+      kind: "website",
+      source,
+      digest,
+      observations: { counts, colors, design, features: detectFeatures(html) },
+    },
   ])[0];
 }
 async function githubJson(fetcher, path, optional = false) {
@@ -397,13 +447,52 @@ export async function analyzeReference(input, providers = {}) {
     return validateEvidence([await adapters.repository(input.url)])[0];
   return validateEvidence([await adapters.rea(input.summary)])[0];
 }
+function withoutFeatures(observations) {
+  if (!observations?.features) return observations;
+  const rest = { ...observations };
+  delete rest.features;
+  return rest;
+}
+// Features the user picked from Liveward's own catalog, with no reference
+// site. Only catalog ids are accepted; output is enums only.
+export function validateLibraryFeatures(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > MAX_LIBRARY_FEATURES)
+    fail("Pick up to " + MAX_LIBRARY_FEATURES + " library features.");
+  const picked = [];
+  for (const id of value) {
+    if (typeof id !== "string" || !LIBRARY_FEATURES.includes(id)) fail("Unknown library feature.");
+    if (!picked.includes(id)) picked.push(id);
+  }
+  return picked.map((id) => {
+    const pattern = Object.keys(PATTERNS).find(
+      (p) => id.startsWith(p + "-") && PATTERNS[p].variants.includes(id.slice(p.length + 1)),
+    );
+    return { kind: PATTERNS[pattern].kind, pattern, variant: id.slice(pattern.length + 1) };
+  });
+}
 export function evidenceContext(evidence) {
-  // No URLs, prose, repository code, source maps, personal data or license claims enter the model.
+  // No URLs, source prose, repository code, source maps, personal data or license claims enter the model.
+  // userWantsToBorrow is the user's own note, not text from the reference.
+  // Detected features reach the model only when the user ticked them.
   return evidence.map((e, index) => ({
     priority: index === 0 ? "primary" : "supporting",
     kind: e.kind,
-    observations: e.observations,
+    observations: withoutFeatures(e.observations),
+    ...(e.borrow?.length
+      ? {
+          borrowFeatures: e.observations.features
+            .filter((f) => e.borrow.includes(f.id))
+            // The provider stays in detection: the model only needs the
+            // generic pattern to build a CTA to the user's own destination.
+            .map(({ kind, pattern, variant }) => ({ kind, pattern, variant })),
+        }
+      : {}),
+    ...(e.borrow?.length && tooClose(e.borrow.length, e.observations.features.length)
+      ? { closeness: "high" }
+      : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
+    ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
     usage: "original-design-only",
   }));
 }
@@ -791,6 +880,13 @@ function isLocalService(url) {
     host === "api.cloudflare.com"
   );
 }
+// Bounded sample of a large inline stylesheet: its start (variables, base
+// rules) and its end (often the page's own overrides).
+function sampleCss(css) {
+  if (css.length <= INLINE_CSS_CHARS) return css;
+  const tail = INLINE_CSS_CHARS / 4;
+  return css.slice(0, INLINE_CSS_CHARS - tail - 1) + "\n" + css.slice(-tail);
+}
 async function fetchPublicPage(
   start,
   fetcher,
@@ -859,11 +955,14 @@ async function fetchPublicPage(
     }
     if ([401, 403].includes(response.status)) {
       await response.body?.cancel();
-      fail(
+      const blocked = new ReferenceError(
         "This website restricts automated access. Try another public page.",
         422,
         "access_blocked",
       );
+      // The final public address, for the optional browser fallback.
+      blocked.url = url;
+      throw blocked;
     }
     if (response.status === 404) {
       await response.body?.cancel();
@@ -878,7 +977,17 @@ async function fetchPublicPage(
         "non_html",
       );
     }
-    return { url, ...(await boundedText(response, css ? 131072 : 524288, signal, !css)) };
+    if (css) return { url, ...(await boundedText(response, 131072, signal)) };
+    const page = await boundedText(response, RAW_HTML_BYTES, signal, true);
+    // Inline styles are sampled separately (up to INLINE_CSS_CHARS), so a
+    // large stylesheet in the head neither forces the partial path nor
+    // pushes the page's landmarks out of the snapshot window.
+    const styles = [];
+    const text = compactHtml(page.text, styles);
+    const inlineCss = sampleCss(styles.join("\n"));
+    return text.length > HTML_CHARS
+      ? { url, text: text.slice(0, HTML_CHARS), partial: true }
+      : { url, text, inlineCss, partial: page.partial };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -899,17 +1008,125 @@ function stylesheetLinks(html, url) {
   }
   return out;
 }
+// A page whose content only appears after its scripts run: almost no text
+// or structure in the served HTML, but scripts present.
+export function needsBrowser(html) {
+  if (typeof html !== "string" || !/<script\b/i.test(html)) return false;
+  const body = (html.match(/<body\b[^>]*>([\s\S]*)/i)?.[1] ?? html).replace(
+    /<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi,
+    "",
+  );
+  const text = body
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const blocks = (body.match(/<(?:section|article|header|footer|main|h1|h2|img|p)\b/gi) || [])
+    .length;
+  return text.length < 200 && blocks < 4;
+}
+// A rendered page that is a bot challenge or block notice, not the site.
+const CHALLENGE =
+  /challenge-platform|cf-chl|captcha|<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+// Minimal robots.txt check for the browser fallback: longest matching Allow
+// or Disallow rule in the group for "*" (or a group naming Liveward).
+export function robotsAllows(robots, path) {
+  if (typeof robots !== "string") return true;
+  let applies = false,
+    inAgents = false,
+    best = { length: -1, allow: true };
+  for (const raw of robots.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, "").trim();
+    const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) continue;
+    const key = m[1].toLowerCase(),
+      val = m[2].trim();
+    if (key === "user-agent") {
+      if (!inAgents) applies = false;
+      inAgents = true;
+      if (val === "*" || /liveward/i.test(val)) applies = true;
+      continue;
+    }
+    inAgents = false;
+    if (!applies || (key !== "allow" && key !== "disallow") || !val) continue;
+    const prefix = val.replace(/\*.*$/, "").replace(/\$$/, "");
+    if (path.startsWith(prefix) && prefix.length > best.length)
+      best = { length: prefix.length, allow: key === "allow" };
+  }
+  return best.allow;
+}
+// Fails open: a missing, unreachable or slow robots.txt allows the render.
+// robots.txt is advisory; Browser Run's bot identity is what lets a site
+// refuse it. Wildcard rules are truncated at the first "*", which can only
+// over-block.
+async function robotsPermit(url, fetcher) {
+  try {
+    const u = new URL(url);
+    const res = await fetcher(u.origin + "/robots.txt", {
+      method: "GET",
+      headers: { Accept: "text/plain", "User-Agent": "Liveward-Inspiration-Pilot" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return true;
+    }
+    const text = (await res.text()).slice(0, 65536);
+    return robotsAllows(text, u.pathname + u.search);
+  } catch {
+    return true;
+  }
+}
+// Browser fallback: Cloudflare's browser renders the page (it identifies
+// itself as a bot, so a site that blocks bots still blocks it). The result
+// is untrusted HTML handled exactly like a fetched page. Returns evidence,
+// or null when the fallback is unavailable or the render is unusable.
+async function renderedEvidence(url, fetcher, browser) {
+  if (!browser?.render || !(await robotsPermit(url, fetcher))) return null;
+  let html;
+  try {
+    html = await browser.render(url);
+  } catch {
+    return null;
+  }
+  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
+  const styles = [];
+  const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
+  const evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
+  browser.onRendered?.();
+  return evidence;
+}
 export async function inspectInspirationLink(
   value,
   fetcher = fetch,
   observe = () => {},
   onProjection,
   onProjectionError,
+  browser,
 ) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
-  const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  let page;
+  try {
+    page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  } catch (error) {
+    // Only a 401/403 from a host that passed the public DNS check falls
+    // back to the browser; every other failure stays as it was.
+    if (!(error instanceof ReferenceError) || error.code !== "access_blocked" || !browser)
+      throw error;
+    const evidence = await renderedEvidence(error.url ?? source, fetcher, browser);
+    if (!evidence) throw error;
+    onProjectionError?.("rendered-source");
+    return evidence;
+  }
+  if (!page.partial && browser && needsBrowser(page.text)) {
+    const evidence = await renderedEvidence(page.url, fetcher, browser);
+    if (evidence) {
+      onProjectionError?.("rendered-source");
+      return evidence;
+    }
+  }
   if (page.partial) {
     // Scan only the retained prefix, but do not spend the analysis window
     // on long raw-text/head content before the actual page structure.
@@ -935,10 +1152,15 @@ export async function inspectInspirationLink(
     }
   }
   const externalCss = styles.join("\n");
-  const evidence = await inspectSnapshot(page.url, html, externalCss);
+  const inlineCss = page.inlineCss ?? "";
+  const evidence = await inspectSnapshot(page.url, html, externalCss, inlineCss);
   if (onProjection) {
     try {
-      const snapshot = await projectReference(html, externalCss, globalThis.HTMLRewriter);
+      const snapshot = await projectReference(
+        html,
+        inlineCss.slice(0, 50000) + "\n" + externalCss,
+        globalThis.HTMLRewriter,
+      );
       if (snapshot) onProjection(snapshot);
       // A missing projection is not an analysis failure, but it must not be
       // silent either: report it so the Studio can say the reference uses

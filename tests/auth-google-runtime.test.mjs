@@ -10,7 +10,7 @@ import worker from "../src/worker.mjs";
 
 const origin = "https://studio.example.invalid";
 const now = 1800000000000;
-const clientId = "fixture-client";
+const clientId = "123456789-fixture.apps.googleusercontent.com";
 const secret = "fixture-secret";
 const pilot = "p".repeat(40);
 const subject = "synthetic-user";
@@ -85,7 +85,7 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
       {
         config: {
           name: "google-runtime",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { DB: { type: "d1", id: "google-runtime" } },
           manifest: {
             mainModule: "index.mjs",
@@ -190,6 +190,70 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     assert.match(await page.text(), /Continue with Google/);
     assert.match(page.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
   });
+  await t.test(
+    "tester tracking query is discarded; API and configuration checks stay strict",
+    async () => {
+      let d1 = 0;
+      const noAccess = {
+        prepare() {
+          d1++;
+          assert.fail("unexpected D1 read or write");
+        },
+        batch() {
+          d1++;
+          assert.fail("unexpected D1 write");
+        },
+      };
+      let accesses = 0;
+      const forbiddenFetch = async () => {
+        accesses++;
+        throw Error("unexpected provider call");
+      };
+      const checked = createGoogleRuntime({ ...env, DB: noAccess }, { fetchImpl: forbiddenFetch });
+      const tracked = "/auth/test?utm_source=chatgpt&next=https%3A%2F%2Fevil.example";
+      const landing = await checked(req(tracked));
+      assert.equal(landing.status, 303);
+      assert.equal(landing.headers.get("Location"), "/auth/test");
+      assert.equal(landing.headers.get("Set-Cookie"), null);
+      assert.equal(landing.headers.get("Referrer-Policy"), "no-referrer");
+      assert.equal(await landing.text(), "");
+      assert.equal((await checked(req(tracked, { method: "POST" }))).status, 400);
+      assert.equal((await checked(req("/api/auth/session?utm_source=x"))).status, 400);
+      assert.equal((await checked(post("/api/auth/google/start?x=1", "", true))).status, 400);
+      assert.equal(
+        (await checked(new Request("https://other.example.invalid" + tracked))).status,
+        503,
+      );
+      for (const mode of [undefined, "off", "public"])
+        assert.equal((await worker.fetch(req(tracked), { GOOGLE_AUTH_MODE: mode })).status, 404);
+      for (const dup of [
+        "/api/auth/google/callback?code=a&code=b&state=s",
+        "/api/auth/google/callback?code=a&state=s&state=t",
+      ]) {
+        const denied = await checked(req(dup));
+        assert.equal(denied.status, 303, dup);
+        assert.equal(denied.headers.get("Location"), "/auth/test#signin-failed", dup);
+      }
+      for (const id of [
+        "123456789-fix ture.apps.googleusercontent.com",
+        " 123456789-fixture.apps.googleusercontent.com",
+        "123456789-fixture.apps.googleusercontent.com ",
+        "fixture-client",
+        "123456789-fixture.apps.googleusercontent.com.evil.example",
+      ]) {
+        const malformed = createGoogleRuntime(
+          { ...env, DB: noAccess, GOOGLE_CLIENT_ID: id },
+          { fetchImpl: forbiddenFetch },
+        );
+        const denied = await malformed(post("/api/auth/google/start", "", true));
+        assert.equal(denied.status, 503, JSON.stringify(id));
+        assert.deepEqual(await denied.json(), { error: "unavailable" });
+        assert.equal(denied.headers.get("Set-Cookie"), null);
+      }
+      assert.equal(accesses, 0, "no provider call");
+      assert.equal(d1, 0, "no D1 access");
+    },
+  );
   let session;
   await t.test("first login, replay denied, no product capabilities", async () => {
     const flow = await begin();
@@ -289,7 +353,17 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const flow = await begin();
     droppedLoginDigest = null;
     loseLoginAck = true;
-    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...args) => logged.push(args);
+    let response;
+    try {
+      response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    } finally {
+      console.warn = warn;
+    }
+    // A failed session write logs the commit stage only.
+    assert.deepEqual(logged, [["Liveward auth callback", "commit"]]);
     assert.equal(loseLoginAck, false);
     assert.ok(droppedLoginDigest);
     assert.equal(response.headers.get("Location"), "/auth/test#signin-failed");
@@ -329,7 +403,17 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
     const flow = await begin("", "unapproved-subject");
     const wrong = await run(req(flow.path));
     assert.equal(cookie(wrong, "__Host-liveward_session"), undefined);
-    const response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    // Controlled-mode diagnostics log one fixed stage word, nothing else.
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...args) => logged.push(args);
+    let response;
+    try {
+      response = await run(req(flow.path, { headers: { Cookie: flow.cookies } }));
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(logged, [["Liveward auth callback", "allowlist"]]);
     assert.equal(cookie(response, "__Host-liveward_session"), undefined);
     assert.equal(
       (await db.prepare("SELECT COUNT(*) AS count FROM auth_accounts").first()).count,

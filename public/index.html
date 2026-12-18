@@ -9,146 +9,510 @@
   </head>
   <body>
     <header>
-      <a class="logo" href="/">liveward<span>.</span></a
-      ><span class="muted">Studio / Founder pilot</span>
+      <button id="homeButton" class="brand-home" type="button" aria-label="Liveward home">
+        <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+          <rect width="36" height="36" rx="10" fill="#214D41" />
+          <path
+            d="M10 9v17h17M17 9v10h10M24 9h3v3"
+            fill="none"
+            stroke="white"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="wordmark">liveward.</span>
+      </button>
+      <span class="muted">Studio / Founder pilot</span>
       <a class="muted" href="/ops.html">Founder dashboard</a>
       <div id="health" role="status">Checking service…</div>
+      <button id="projectsButton" type="button">Session drafts</button>
+      <button
+        id="profileButton"
+        type="button"
+        aria-label="Open pilot access"
+        aria-expanded="false"
+        title="Pilot access"
+        class="profile-button"
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="8" r="3.3" />
+          <path d="M5 20v-2a7 7 0 0 1 14 0v2" />
+        </svg>
+      </button>
     </header>
-    <main>
-      <section class="intro">
-        <div class="eyebrow">FROM IMAGINATION TO REALITY</div>
-        <h1>Bring your vision to life.</h1>
-        <p>Describe an idea, refine your website, and give it a place in the world.</p>
+    <section id="profilePanel" class="profile-panel" hidden aria-labelledby="profileHeading">
+      <h2 id="profileHeading">Pilot access</h2>
+      <p id="signinState" role="status">
+        Founder pilot token not entered — enter it to generate or refine.
+      </p>
+      <label for="token">Founder pilot token (legacy access gate)</label>
+      <input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
+      <p class="hint">
+        Enter the founder pilot token locally. This is the legacy founder-only gate, not customer
+        sign-in. Never share it. Stored only for this tab session in memory.
+      </p>
+      <p class="hint">
+        Temporary workspace — this session only. Account saving isn't available yet, and drafts are
+        not saved across devices.
+      </p>
+      <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
+        <h3 id="publicAccountHeading">Your account</h3>
+        <p id="publicAccountState" role="status"></p>
+        <p class="hint">
+          <a
+            id="publicAccountPrivacy"
+            href="/privacy.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Privacy policy (opens a new tab)</a
+          >
+        </p>
+        <p class="hint">
+          <a
+            id="publicAccountDeletion"
+            href="/privacy.html#account-deletion"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Request account deletion (opens a new tab)</a
+          >
+        </p>
+        <p id="publicAccountDetails" class="hint public-account-details" hidden></p>
+        <a
+          id="publicAccountSignIn"
+          href="/sign-in.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          hidden
+          >Continue with Google (opens a new tab)</a
+        >
+        <button id="publicAccountRefresh" type="button">Refresh account status</button>
+        <button id="publicAccountLogout" type="button" hidden>Sign out</button>
       </section>
-      <section class="workspace">
-        <aside>
-          <label for="token">Pilot access token</label
-          ><input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
+      <button id="profileClose" type="button">Close</button>
+    </section>
+    <main>
+      <nav id="flow" hidden aria-label="Creation stages">
+        <button id="flowBrief" type="button">1 Brief</button>
+        <button id="flowCustomize" type="button">2 Customize</button>
+        <button id="flowReview" type="button" disabled title="Publishing isn't available yet">
+          3 Review
+        </button>
+      </nav>
+      <div id="corruptPanel" class="card corrupt" hidden role="alert">
+        <h2>We couldn&rsquo;t open this draft</h2>
+        <p id="corruptMessage"></p>
+        <div class="row">
+          <button id="corruptRestore" type="button">Restore last good draft</button>
+          <button id="corruptSample" type="button">Load sample</button>
+          <button id="corruptFresh" type="button">Start fresh</button>
+        </div>
+        <p class="hint">
+          Your broken draft is kept in memory until you choose — nothing is discarded silently.
+        </p>
+      </div>
+
+      <section id="landing" aria-labelledby="landingHeading">
+        <div class="intro">
+          <div class="eyebrow">FROM IDEA TO LIVE</div>
+          <h1 id="landingHeading">What do you want to bring to life?</h1>
+          <p>Describe your idea. We will help you turn it into a website.</p>
+          <a
+            id="landingGoogleSignIn"
+            href="/sign-in.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+            >Create an account or sign in with Google (opens a new tab)</a
+          >
           <p class="hint">
-            Enter your private pilot token locally. Never share it. Stored only for this tab session
-            in memory.
+            Temporary workspace — this session only. Account saving and publishing aren't available
+            yet.
           </p>
-          <label for="title">Project name</label
-          ><input id="title" value="Sunday Studio" maxlength="120" /><label for="prompt"
-            >1. What do you want to create? (required)</label
-          ><textarea
+        </div>
+        <div class="card chat-shell">
+          <label for="prompt">Website brief</label>
+          <textarea
             id="prompt"
             required
             rows="6"
             maxlength="4000"
-            placeholder="Describe your business, audience, goals, desired features and style…"
+            placeholder="Describe the website you want to create…"
+            aria-label="Describe your website"
           ></textarea>
-          <hr />
-          <strong>2. Website inspiration (highly recommended)</strong>
-          <p class="hint">
-            Share up to three websites you admire. Your selected websites help shape the layout,
-            colors, typography, visual style and overall outcome of your creation. Your vision comes
-            first. You can also generate without links.
+          <p id="unsavedBrief" class="hint" hidden>
+            Edited — this brief differs from the brief used for the current draft (this session).
           </p>
-          <label for="referenceUrl">Website link</label>
+          <div id="clarification" class="clarification" hidden>
+            <p id="clarificationQuestion" role="status"></p>
+            <div id="clarificationChips" class="row" aria-label="Business types"></div>
+            <label for="clarificationGoal">What should the site help visitors do?</label>
+            <input
+              id="clarificationGoal"
+              type="text"
+              maxlength="200"
+              placeholder="e.g. book a table, request a quote"
+            />
+            <div class="row">
+              <button id="clarificationAdd" type="button">Add to brief</button>
+              <button id="clarificationDismiss" type="button">Dismiss</button>
+            </div>
+            <p class="hint">
+              One quick question — you can dismiss it and proceed with your brief as-is.
+            </p>
+          </div>
+          <div class="row chat-actions">
+            <button id="optionsToggle" type="button" aria-expanded="false" aria-controls="options">
+              ＋ Add inspiration
+            </button>
+            <button id="generate" class="primary" disabled>Create website ↑</button>
+          </div>
+          <div id="options" hidden>
+            <label for="title">Business name (optional)</label>
+            <input id="title" value="Sunday Studio" maxlength="120" />
+            <label for="referenceUrl">Inspiration website</label>
+            <input
+              id="referenceUrl"
+              type="text"
+              inputmode="url"
+              maxlength="500"
+              placeholder="https://your-favorite-website.com"
+            />
+            <label for="referenceTrait">What do you want to borrow? (optional)</label>
+            <input
+              id="referenceTrait"
+              type="text"
+              maxlength="200"
+              placeholder="Menu layout, photo gallery, colors…"
+            />
+            <label
+              ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
+              to use the websites I add as design inspiration.</label
+            >
+            <button id="addReference" type="button">Add inspiration</button>
+            <p id="referenceStatus" class="hint" role="status" aria-live="polite"></p>
+            <p id="referenceCount" class="hint">0 of 3 websites added</p>
+            <button id="clearReferences" type="button">Clear inspiration</button>
+            <div id="referenceList" class="hint" aria-live="polite"></div>
+            <fieldset
+              id="featureLibrary"
+              class="reference-features"
+              aria-describedby="featureLibraryNote featureLibraryCount"
+            >
+              <legend>Or pick features from Liveward's library</legend>
+              <small id="featureLibraryNote" class="reference-features-note"
+                >No website needed, so this works when a site can't be read. Pick up to 6, one style
+                per section (for example one photo gallery style). Your own details fill them in;
+                forms are layout only until you connect them.</small
+              >
+              <small id="featureLibraryCount" class="reference-features-note" role="status"
+                >0 of 6 picked.</small
+              >
+              <div id="featureLibraryList" class="feature-library-list"></div>
+            </fieldset>
+            <p class="hint">
+              Use any publicly accessible HTTPS website. Liveward measures an isolated static layout
+              at desktop and mobile sizes when available. JavaScript-only pages, remote media and
+              fonts may have limited results.
+            </p>
+            <label for="model">AI model</label>
+            <select id="model">
+              <option value="auto">Default · Checking configuration</option>
+              <option value="gemma">Gemma 4 26B</option>
+              <option value="qwen">Qwen 2.5 Coder</option>
+              <option value="glm">GLM 4.7 Flash</option>
+              <option value="gpt">GPT-OSS 120B</option>
+            </select>
+            <p id="creationHint" class="hint" aria-live="polite">
+              Describe your project to begin. Inspiration is highly recommended.
+            </p>
+          </div>
+          <div id="savedBriefBox" hidden>
+            <strong>Brief used for this draft (this session)</strong>
+            <p id="savedBriefText"></p>
+            <p id="savedBriefRefs" class="hint"></p>
+          </div>
+          <p id="status" class="hint" aria-live="polite"></p>
+          <p id="metrics" class="hint" aria-live="polite"></p>
+        </div>
+        <section class="gallery-wrap" aria-labelledby="templatesHeading">
+          <div class="gallery-head">
+            <h2 id="templatesHeading">Start with a template</h2>
+            <span id="galleryCount" class="gallery-count" aria-live="polite">12 templates</span>
+          </div>
+          <p class="gallery-hint">
+            Choose any business type to start with a professionally written prompt. Make it yours
+            before creating.
+          </p>
           <input
-            id="referenceUrl"
-            type="text"
-            inputmode="url"
-            maxlength="500"
-            placeholder="https://your-favorite-website.com"
+            id="search"
+            class="gallery-search"
+            aria-label="Search templates"
+            placeholder="Search templates…"
           />
-          <label
-            ><input id="referenceConsent" type="checkbox" style="width: auto" /> I have permission
-            to use the websites I add as design inspiration.</label
-          >
-          <button id="addReference" type="button">Add inspiration</button>
-          <p id="referenceStatus" class="hint" role="status" aria-live="polite"></p>
-          <p id="referenceCount" class="hint">0 of 3 websites added</p>
-          <button id="clearReferences" type="button">Clear inspiration</button>
-          <div id="referenceList" class="hint" aria-live="polite"></div>
-          <p class="hint">
-            Use any publicly accessible HTTPS website. Liveward measures an isolated static layout
-            at desktop and mobile sizes when available. JavaScript-only pages, remote media and
-            fonts may have limited results.
-          </p>
-          <label for="model">AI model</label
-          ><select id="model">
-            <option value="auto">Default · Checking configuration</option>
-            <option value="gemma">Gemma 4 26B</option>
-            <option value="qwen">Qwen 2.5 Coder</option>
-            <option value="glm">GLM 4.7 Flash</option>
-            <option value="gpt">GPT-OSS 120B</option>
-          </select>
-          <p id="creationHint" class="hint" aria-live="polite">
-            Describe your project to begin. Inspiration is highly recommended.
-          </p>
-          <button id="generate" class="primary" disabled>Generate website</button
-          ><button id="refine">Refine current website</button>
-          <hr />
-          <label class="upload" for="import">Import HTML</label
-          ><input id="import" type="file" accept=".html,.htm,text/html" /><label for="imageUpload"
-            >Add your image (embedded)</label
-          ><input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" /><label
-            for="artwork"
-            >Free original artwork</label
-          ><select id="artwork">
-            <option value="" selected>Match my brief</option>
-            <option>botanical</option>
-            <option>landscape</option>
-            <option>architecture</option>
-            <option>abstract</option>
-            <option>product</option>
-            <option>culinary</option></select
-          ><button id="insertArtwork" disabled>Insert illustration</button>
-          <p id="curatedStatus" class="hint" aria-live="polite"></p>
-          <p class="hint">
-            Images are embedded locally, not uploaded to a third party. Document limit: 160 KB.
-          </p>
-          <button id="sample">Load sample</button><button id="download">Export HTML</button
-          ><button id="publish" class="primary">Publish website ↗</button>
-          <div id="status" aria-live="polite" class="hint"></div>
-          <div id="metrics" class="hint" aria-live="polite"></div>
-          <div id="published"></div>
-        </aside>
-        <section class="stage">
-          <div class="toolbar">
-            <div class="tabs">
-              <button id="showPreview" aria-pressed="true">Preview</button
-              ><button id="showCode" aria-pressed="false">HTML</button>
-            </div>
-            <div class="tabs">
-              <button id="desktop" aria-pressed="true">Desktop</button
-              ><button id="mobile" aria-pressed="false">Mobile</button>
+          <div id="gallery" class="starter-grid"></div>
+          <div id="galleryReplace" class="replace-bar" hidden>
+            <p id="galleryReplaceText" role="status"></p>
+            <div class="row">
+              <button id="galleryReplaceConfirm" type="button" class="primary">
+                Replace brief
+              </button>
+              <button id="galleryReplaceCancel" type="button">Keep my brief</button>
             </div>
           </div>
-          <section id="activityPanel" class="activity-panel" aria-label="Live activity" hidden>
-            <div class="activity-heading">
-              <strong id="activityTitle">Activity</strong
-              ><span id="activityState" role="status"></span><span id="activityTime"></span>
-            </div>
-            <progress id="activityProgress" aria-label="Operation in progress"></progress>
-            <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
-          </section>
-          <section class="activity-panel" aria-label="Rendering diagnostics">
-            <strong>Rendering diagnostics</strong>
-            <p id="qualityReport" class="hint" role="status"></p>
-          </section>
-          <div id="viewport">
-            <iframe
-              id="preview"
-              title="Website preview"
-              sandbox=""
-              referrerpolicy="no-referrer"
-            ></iframe
-            ><textarea
-              id="code"
-              aria-label="Website HTML source"
-              spellcheck="false"
-              hidden
-            ></textarea>
-          </div>
-          <footer>
-            Static website pilot · Embedded images and inline CSS supported · Scripts and external
-            resources disabled.
-          </footer>
+          <p class="template-note">
+            All 12 templates are editable prompt starters. The illustrated mini-sites are design
+            inspiration, not generated websites. Example businesses are fictional.
+          </p>
         </section>
       </section>
+
+      <section id="editor" hidden aria-labelledby="editorHeading">
+        <div class="row editor-head">
+          <h2 id="editorHeading">
+            <span id="editorTitle">Untitled website</span> ·
+            <span id="draftState">No draft yet</span>
+          </h2>
+          <span id="liveState" class="hint">Not live</span>
+          <button id="undoButton" type="button">Undo</button>
+          <button id="redoButton" type="button">Redo</button>
+          <button
+            id="reviewButton"
+            class="primary"
+            type="button"
+            disabled
+            title="Publishing isn't available yet"
+          >
+            Publishing isn't available yet
+          </button>
+        </div>
+        <p id="reviewBlocked" class="error" role="alert" hidden></p>
+        <p class="hint">
+          Temporary workspace — this session only. Account saving and publishing aren't available
+          yet.
+        </p>
+        <div class="split">
+          <div class="card editor-panel">
+            <div class="tabs" role="tablist" aria-label="Editor panels">
+              <button
+                id="tabDesign"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="designPanel"
+              >
+                Design
+              </button>
+              <button
+                id="tabSections"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="sectionsPanel"
+              >
+                Sections
+              </button>
+              <button
+                id="tabRefine"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="refinePanel"
+              >
+                Refine
+              </button>
+            </div>
+            <div id="designPanel" role="tabpanel" aria-labelledby="tabDesign">
+              <h3>Design</h3>
+              <p class="hint">
+                Palette presets (read-only preview). Theme editing isn't available yet.
+              </p>
+              <div id="paletteList" class="row"></div>
+            </div>
+            <div id="sectionsPanel" role="tabpanel" aria-labelledby="tabSections" hidden>
+              <h3>Sections</h3>
+              <p class="hint">Document outline (read-only). Section editing isn't available yet.</p>
+              <ol id="sectionsOutline"></ol>
+            </div>
+            <div id="refinePanel" role="tabpanel" aria-labelledby="tabRefine" hidden>
+              <h3>Refine this website</h3>
+              <label for="refineInput">Describe a change</label>
+              <textarea
+                id="refineInput"
+                rows="4"
+                maxlength="4000"
+                placeholder="Describe a change to the whole website…"
+              ></textarea>
+              <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
+              <button id="refine" type="button">Preview refinement</button>
+              <p id="refineError" class="error" role="alert"></p>
+              <p class="hint">
+                Refinement creates a candidate you preview first. Nothing changes until you apply
+                it. Section-scoped refinement isn't available yet.
+              </p>
+              <div id="candidatePanel" hidden>
+                <p id="candidateLabel" role="status">
+                  <strong>Candidate — not yet applied.</strong>
+                  <span id="candidateDetail"></span>
+                </p>
+                <div class="row">
+                  <button id="candidateApply" type="button" class="primary">Apply candidate</button>
+                  <button id="candidateDiscard" type="button">Discard candidate</button>
+                </div>
+                <p id="candidateError" class="error" role="alert"></p>
+              </div>
+              <h3>Revision history</h3>
+              <div id="historyList"></div>
+            </div>
+            <hr />
+            <label class="upload" for="import">Import HTML</label>
+            <input id="import" type="file" accept=".html,.htm,text/html" />
+            <label for="imageUpload">Add your image (embedded)</label>
+            <input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" />
+            <label for="artwork">Free original artwork</label>
+            <select id="artwork">
+              <option value="" selected>Match my brief</option>
+              <option>botanical</option>
+              <option>landscape</option>
+              <option>architecture</option>
+              <option>abstract</option>
+              <option>product</option>
+              <option>culinary</option>
+            </select>
+            <button id="insertArtwork" disabled>Insert illustration</button>
+            <fieldset id="photoSwap" class="photo-swap" hidden>
+              <legend>Photos</legend>
+              <ul id="photoList"></ul>
+              <label
+                ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
+                permission to use photos I upload.</label
+              >
+              <button id="photoUndo" type="button" disabled>Undo last photo change</button>
+            </fieldset>
+            <p class="hint">
+              Photos and images you add here stay in this browser while you edit: AI refinements get
+              a placeholder instead, and the image is put back in the result. The photo's
+              description is sent so the AI knows what belongs there. Images you paste into the HTML
+              yourself (for example in CSS) are sent as written. Everything is included when you
+              export or publish. Document limit: 160,000 characters.
+            </p>
+            <button id="sample" type="button">Load sample</button>
+            <button id="download" type="button">Export HTML</button>
+          </div>
+          <div>
+            <div class="toolbar">
+              <div class="tabs">
+                <button id="showPreview" type="button" aria-pressed="true">Preview</button>
+                <button id="showCode" type="button" aria-pressed="false">HTML</button>
+              </div>
+              <div class="tabs">
+                <button id="desktop" type="button" aria-pressed="true">Desktop</button>
+                <button id="mobile" type="button" aria-pressed="false">Mobile</button>
+              </div>
+            </div>
+            <p id="viewportLabel" class="hint" role="status">Viewing desktop preview</p>
+            <section id="activityPanel" class="activity-panel" aria-label="Live activity" hidden>
+              <div class="activity-heading">
+                <strong id="activityTitle">Activity</strong>
+                <span id="activityState" role="status"></span>
+                <span id="activityTime"></span>
+              </div>
+              <progress id="activityProgress" aria-label="Operation in progress"></progress>
+              <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
+            </section>
+            <section class="activity-panel" aria-label="Rendering diagnostics">
+              <strong>Rendering diagnostics</strong>
+              <p id="qualityReport" class="hint" role="status"></p>
+              <p id="curatedStatus" class="hint" role="status"></p>
+            </section>
+            <div id="viewport">
+              <iframe
+                id="preview"
+                title="Website preview"
+                sandbox=""
+                referrerpolicy="no-referrer"
+              ></iframe>
+              <textarea
+                id="code"
+                aria-label="Website HTML source"
+                spellcheck="false"
+                hidden
+              ></textarea>
+              <button id="discardCode" type="button" hidden>Discard uncommitted edits</button>
+            </div>
+            <footer>
+              Static website pilot · Embedded images and inline CSS supported · Scripts and external
+              resources disabled.
+            </footer>
+          </div>
+        </div>
+      </section>
+
+      <section id="reviewStage" hidden aria-labelledby="reviewHeading">
+        <h2 id="reviewHeading">Ready to go live?</h2>
+        <div class="card">
+          <h3 id="reviewTitle">Untitled website</h3>
+          <p id="reviewDraftLabel"></p>
+          <p id="reviewLiveLabel"></p>
+          <p id="reviewCandidateNote" hidden></p>
+          <p id="reviewSavedBrief"></p>
+          <div class="row">
+            <button id="editButton" type="button">Edit website</button>
+            <button
+              id="publish"
+              class="primary"
+              type="button"
+              disabled
+              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+            >
+              Publishing isn't available yet
+            </button>
+          </div>
+          <p id="reviewError" class="error" role="alert"></p>
+          <div id="published"></div>
+        </div>
+      </section>
+
+      <section id="projectsView" hidden aria-labelledby="projectsHeading">
+        <h2 id="projectsHeading">Session drafts</h2>
+        <button id="newProjectButton" class="primary" type="button">+ New website</button>
+        <div id="projectsList"></div>
+        <p class="hint">
+          Temporary workspace — drafts live only in this tab session and are not saved to an
+          account.
+        </p>
+      </section>
+
+      <div id="publishDialog" class="dialog-backdrop" hidden>
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="publishDialogTitle">
+          <h2 id="publishDialogTitle">Publish this website?</h2>
+          <p id="publishDialogText"></p>
+          <p id="publishDialogMeta" class="hint"></p>
+          <div class="row">
+            <button
+              id="publishConfirm"
+              class="primary"
+              type="button"
+              disabled
+              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+            >
+              Publishing isn't available yet
+            </button>
+            <button id="publishCancel" type="button">Cancel</button>
+          </div>
+          <p id="publishError" class="error" role="alert"></p>
+        </div>
+      </div>
     </main>
   </body>
 </html>

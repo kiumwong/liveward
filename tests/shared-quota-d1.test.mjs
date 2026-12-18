@@ -17,7 +17,7 @@ test("the pilot reservation ledger accepts only one last reservation across mode
       {
         config: {
           name: "shared-quota-d1",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { QUOTA: { type: "d1", id: "liveward-offline-quota" } },
           manifest: {
             mainModule: "fixture.mjs",

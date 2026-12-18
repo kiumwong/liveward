@@ -188,6 +188,27 @@ test("studio policy permits inline CSS and data images for sandboxed preview", a
   assert.match(c, /img-src 'self' data:/);
   assert.match(c, /script-src 'self';/);
 });
+test("public sign-in page allows Turnstile at both asset paths", async () => {
+  const env = {
+    GOOGLE_AUTH_MODE: "public",
+    PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+    ASSETS: { fetch: async () => new Response("sign-in") },
+  };
+  for (const path of ["/sign-in.html", "/sign-in"]) {
+    const r = await worker.fetch(new Request("https://liveward.example" + path), env);
+    const c = r.headers.get("Content-Security-Policy");
+    assert.match(c, /script-src 'self' https:\/\/challenges\.cloudflare\.com;/, path);
+    assert.match(c, /frame-src 'self' about: https:\/\/challenges\.cloudflare\.com;/, path);
+    assert.equal(r.headers.get("Cross-Origin-Opener-Policy"), "same-origin", path);
+  }
+  const off = await worker.fetch(new Request("https://liveward.example/sign-in"), {
+    ...env,
+    GOOGLE_AUTH_MODE: "test",
+  });
+  assert.match(off.headers.get("Content-Security-Policy"), /script-src 'self';/);
+  const other = await worker.fetch(new Request("https://liveward.example/"), env);
+  assert.match(other.headers.get("Content-Security-Policy"), /script-src 'self';/);
+});
 test("unknown model is rejected before quota or inference", async () => {
   const r = await call("/api/generate", {
     prompt: "Test",
@@ -636,5 +657,115 @@ test("auto and omitted model dispatch the configured Gemma", async () => {
     assert.equal(r.status, 200);
     assert.equal(selected, id);
     assert.equal((await r.json()).model, id);
+  }
+});
+test("the Studio's what-to-borrow note on a reference reaches the model through /api/generate", async () => {
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
+        },
+      };
+    },
+  };
+  let sent;
+  const AI = {
+    run: async (_id, opts) => {
+      sent = opts.messages;
+      return { response: html };
+    },
+  };
+  const references = [{ ...inspiration[0], trait: "the online booking button" }];
+  const r = await call("/api/generate", { prompt: "A hair salon", references }, { DB, AI });
+  assert.equal(r.status, 200);
+  const user = sent.find((m) => m.role === "user").content;
+  assert.match(user, /"userWantsToBorrow":"the online booking button"/);
+  assert.doesNotMatch(user, /linear\.app/);
+});
+test("Feature Library picks reach the model through /api/generate; unknown ids are refused", async () => {
+  const DB = {
+    prepare() {
+      return {
+        bind(day, key, neurons) {
+          return { all: async () => reservationResult(day, key, neurons, 1) };
+        },
+      };
+    },
+  };
+  let sent;
+  const AI = {
+    run: async (_id, opts) => {
+      sent = opts.messages;
+      return { response: html };
+    },
+  };
+  const ok = await call(
+    "/api/generate",
+    { prompt: "A hair salon", libraryFeatures: ["booking-link", "reviews-quotes"] },
+    { DB, AI },
+  );
+  assert.equal(ok.status, 200);
+  const user = sent.find((m) => m.role === "user").content;
+  assert.match(user, /"pattern":"booking","variant":"link"/);
+  assert.match(user, /"pattern":"reviews","variant":"quotes"/);
+  sent = null;
+  const bad = await call(
+    "/api/generate",
+    { prompt: "A hair salon", libraryFeatures: ["booking-embed"] },
+    { DB, AI },
+  );
+  assert.equal(bad.status, 400);
+  assert.equal(sent, null);
+});
+test("/api/references: a blocked site is read with the browser only when switched on", async () => {
+  const answer = (url) =>
+    Response.json({
+      Status: 0,
+      Answer:
+        new URL(url).searchParams.get("type") === "A" ? [{ type: 1, data: "93.184.216.34" }] : [],
+    });
+  const stubFetch = async (url) =>
+    url.startsWith("https://cloudflare-dns.com/") || url.startsWith("https://dns.google/")
+      ? answer(url)
+      : url.endsWith("/robots.txt")
+        ? new Response("", { status: 404 })
+        : new Response("", { status: 403, headers: { "Content-Type": "text/html" } });
+  const rendered =
+    '<html><body><header><nav></nav></header><section class="hero"><h1>Hi</h1><img src="/a.jpg"></section>' +
+    '<section id="menu"><h2>Menu</h2><ul><li>Toast $8</li><li>Eggs $12</li><li>Tea $3</li><li>Pie $5</li></ul></section></body></html>';
+  let renders = 0;
+  const BROWSER = { quickAction: async () => (renders++, rendered) };
+  const reserving = () => {
+    const db = capturingDb();
+    const prepare = db.prepare;
+    db.prepare = (sql) =>
+      sql.includes("!browser") || sql.includes("generation_quota(day,count) VALUES")
+        ? { bind: () => ({ all: async () => ({ success: true, results: [{ count: 1 }] }) }) }
+        : prepare(sql);
+    return db;
+  };
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = stubFetch;
+    const off = await worker.fetch(
+      studioRequest("/api/references", { url: "https://design.example.com", authorized: true }),
+      { PILOT_TOKEN: secret, DB: reserving(), BROWSER, BROWSER_REFERENCES: "off" },
+    );
+    assert.equal(off.status, 422);
+    assert.equal((await off.json()).code, "access_blocked");
+    assert.equal(renders, 0);
+    const on = await worker.fetch(
+      studioRequest("/api/references", { url: "https://design.example.com", authorized: true }),
+      { PILOT_TOKEN: secret, DB: reserving(), BROWSER, BROWSER_REFERENCES: "on" },
+    );
+    assert.equal(on.status, 200);
+    const data = await on.json();
+    assert.equal(renders, 1);
+    assert.equal(data.readBy, "browser");
+    assert.equal(data.projectionStatus, "unavailable");
+    assert.ok(data.evidence.observations.features.some((f) => f.pattern === "menu"));
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

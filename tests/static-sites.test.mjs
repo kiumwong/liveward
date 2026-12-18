@@ -7,8 +7,10 @@ import {
   headersFile,
   LEASE_MARGIN_MS,
   LEASE_MS,
+  MAX_REMOVAL_PROOFS,
   needsReconcile,
   readBounded,
+  REMOVAL_CHECKS_PER_RUN,
   reconcile,
   reconcileLedger,
   releaseStatus,
@@ -700,4 +702,203 @@ test("concurrent backfills write exactly one receipt", async () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].generation, out.generation);
   assert.equal(rows[0].code, "backfill");
+});
+
+// ---- LW104-CAPACITY: bounded work per run and per audit ----
+
+const counting = (db) => {
+  const stats = { queries: 0 };
+  return {
+    stats,
+    prepare(sql) {
+      stats.queries++;
+      return db.prepare(sql);
+    },
+  };
+};
+// Counts origin fetches by kind: removal probes, markers and everything else.
+const probing = (c) => {
+  const seen = { removal: [], marker: 0 };
+  return {
+    seen,
+    fetch(url, init) {
+      const u = new URL(url);
+      if (String(url).startsWith(ORIGIN)) {
+        if (u.pathname === "/_liveward/generation.json") seen.marker++;
+        else seen.removal.push(u.pathname);
+      }
+      return c.fetch(url, init);
+    },
+  };
+};
+const history = (w, count, generation = 1) => {
+  const ins = w.sqlite.prepare(
+    "INSERT INTO static_removals (site_id, generation, state, epoch) VALUES (?1, ?2, 'verified', 1)",
+  );
+  for (let n = 0; n < count; n++)
+    ins.run("old" + String(n).padStart(5, "0").padEnd(20, "x"), generation);
+};
+
+test("normal churn and a cold cache stay linear in changes, and removal history adds no queries", async () => {
+  const run = async (historyRows) => {
+    const w = world();
+    for (let n = 1; n <= 60; n++) w.put(n);
+    history(w, historyRows, 0);
+    const store = counting(w.db);
+    const out = await reconcile(args(w, cloud(), { store }));
+    assert.equal(out.state, "deployed");
+    return store.stats.queries;
+  };
+  const clean = await run(0);
+  const old = await run(400);
+  assert.equal(old, clean, "400 historical removals add no queries");
+  // 60 cold sites: one read and two writes each, plus a fixed overhead.
+  assert.ok(clean <= 3 * 60 + 40, "queries " + clean);
+});
+
+test("the live cap is applied in SQL, before rows are materialized", async () => {
+  const w = world();
+  let sql = "";
+  const store = {
+    prepare(text) {
+      if (text.includes("FROM public_sites WHERE state = 'live' ORDER BY site_id")) sql = text;
+      return w.db.prepare(text);
+    },
+  };
+  w.put(1);
+  await reconcile(args(w, cloud(), { store: w.db, projection: store }));
+  assert.match(sql, /LIMIT \?1/);
+});
+
+test("an audit checks one bounded page of removals and a sweep needs several calls", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  await reconcile(args(w, c));
+  history(w, 60);
+  const p = probing(c);
+  const audit = () => auditServing({ store: w.db, origin: ORIGIN, fetch: p.fetch });
+  const first = await audit();
+  assert.deepEqual(
+    [first.ok, first.complete, first.checked],
+    [true, false, REMOVAL_CHECKS_PER_RUN],
+  );
+  assert.equal(p.seen.removal.length, REMOVAL_CHECKS_PER_RUN);
+  const second = await audit();
+  assert.equal(second.complete, false);
+  const third = await audit();
+  assert.deepEqual([third.ok, third.complete], [true, true]);
+  assert.ok(p.seen.removal.length <= 3 * REMOVAL_CHECKS_PER_RUN);
+  // Every call re-reads the marker before and after its page.
+  assert.equal(p.seen.marker, 6);
+  // After a full sweep the next one starts again from the beginning.
+  assert.equal(w.sqlite.prepare("SELECT cursor FROM static_audit").get().cursor, "");
+});
+
+test("audit progress from another deployment is discarded", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  await reconcile(args(w, c));
+  history(w, 60);
+  const p = probing(c);
+  await auditServing({ store: w.db, origin: ORIGIN, fetch: p.fetch });
+  // Progress that belongs to another manifest must not skip any removal.
+  w.sqlite.prepare("UPDATE static_audit SET manifest = 'other', cursor = 'zzzz'").run();
+  p.seen.removal.length = 0;
+  const redo = await auditServing({ store: w.db, origin: ORIGIN, fetch: p.fetch });
+  assert.equal(redo.checked, REMOVAL_CHECKS_PER_RUN);
+  assert.ok(p.seen.removal[0].startsWith("/old00000"), "starts from the first removal");
+});
+
+test("a generation change mid-audit marks unknown, drops progress and verifies nothing", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  await reconcile(args(w, c));
+  history(w, 10);
+  w.sqlite
+    .prepare("UPDATE static_removals SET state = 'pending' WHERE site_id LIKE 'old0000%'")
+    .run();
+  let markers = 0;
+  const fetch = async (url, init) => {
+    if (new URL(url).pathname === "/_liveward/generation.json" && ++markers === 2)
+      return Response.json({ generation: 99, manifest: "f".repeat(64) });
+    return c.fetch(url, init);
+  };
+  const audit = await auditServing({ store: w.db, origin: ORIGIN, fetch });
+  assert.equal(audit.ok, false);
+  assert.equal(w.deploy().state, "unknown");
+  assert.equal(w.sqlite.prepare("SELECT COUNT(*) n FROM static_audit").get().n, 0);
+  assert.equal(
+    w.sqlite
+      .prepare(
+        "SELECT COUNT(*) n FROM static_removals WHERE state = 'verified' AND site_id LIKE 'old0000%'",
+      )
+      .get().n,
+    0,
+    "no pending removal was marked verified",
+  );
+});
+
+test("a verification-only audit never uploads, even when the outcome is unknown", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  await reconcile(args(w, c));
+  w.sqlite.prepare("UPDATE static_deploy SET state = 'unknown' WHERE id = 1").run();
+  const before = c.calls.length;
+  const audit = await auditServing({ store: w.db, origin: ORIGIN, fetch: c.fetch });
+  assert.deepEqual([audit.ok, audit.state], [false, "unknown"]);
+  assert.equal(c.calls.length, before, "no Cloudflare API call");
+});
+
+test("removals beyond one run's page stay pending, block the release claim, and drain by audit", async () => {
+  const w = world();
+  for (let n = 1; n <= 60; n++) w.put(n);
+  const c = cloud();
+  await reconcile(args(w, c));
+  for (let n = 1; n <= 60; n++) w.put(n, "revoked", 2);
+  const p = probing(c);
+  const out = await reconcile(args(w, c, { fetch: p.fetch }));
+  assert.equal(out.state, "deployed");
+  assert.ok(p.seen.removal.length <= REMOVAL_CHECKS_PER_RUN, "bounded probes in one run");
+  const pending = () =>
+    w.sqlite.prepare("SELECT COUNT(*) n FROM static_removals WHERE state = 'pending'").get().n;
+  assert.equal(pending(), 60 - REMOVAL_CHECKS_PER_RUN);
+  const status = await releaseStatus(w.db);
+  assert.deepEqual(
+    [status.released, status.state, status.pending],
+    [false, "removals_pending", 35],
+  );
+  const audit = await auditServing({ store: w.db, origin: ORIGIN, fetch: p.fetch });
+  assert.equal(audit.ok, true);
+  assert.equal(pending(), 35 - REMOVAL_CHECKS_PER_RUN);
+  await auditServing({ store: w.db, origin: ORIGIN, fetch: p.fetch });
+  assert.equal(pending(), 0);
+  assert.equal((await releaseStatus(w.db)).released, true);
+});
+
+test("a republished site clears its verified removal, and old proofs are pruned past the cap", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  const c = cloud();
+  await reconcile(args(w, c));
+  w.put(2, "revoked", 2);
+  await reconcile(args(w, c));
+  assert.equal(w.removal(2), "verified");
+  w.put(2, "live", 3);
+  await reconcile(args(w, c));
+  assert.equal(w.removal(2), undefined, "republish removes the proof");
+  // Pruning keeps the newest MAX_REMOVAL_PROOFS verified rows.
+  history(w, MAX_REMOVAL_PROOFS + 30);
+  let done = false;
+  for (let i = 0; i < 400 && !done; i++)
+    done = (await auditServing({ store: w.db, origin: ORIGIN, fetch: c.fetch })).complete;
+  assert.equal(done, true);
+  assert.equal(
+    w.sqlite.prepare("SELECT COUNT(*) n FROM static_removals").get().n,
+    MAX_REMOVAL_PROOFS,
+  );
 });

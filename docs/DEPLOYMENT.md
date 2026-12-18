@@ -20,7 +20,7 @@ Workers Builds is connected and deploys every merge to `main`. Steps 1–4 recor
 
 ## Smoke check
 
-Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes, the effective default model endpoint and unauthorized publishing. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
+Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes and the Studio security headers (`nosniff`, `frame-ancestors 'none'`), that health reports feature switches only as booleans, that `/api/auth/session` without a cookie is signed out with no capabilities, the effective default model endpoint, and that a tokenless publish and generate are both refused (401) before any quota is charged. Pass `--expect-guest off` (or `on`) to check the guest generation switch. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
 
 ```sh
 npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.1

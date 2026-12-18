@@ -49,6 +49,13 @@ export const LEASE_MS = 5 * 60 * 1000;
 // Nothing is sent to Cloudflare after this point in a lease.
 export const LEASE_MARGIN_MS = 90 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
+// Bounded work per run (LW104-CAPACITY). A run or audit makes at most this
+// many removal checks; the rest wait for the next scheduled audit, so cost
+// follows churn, never removal history.
+export const REMOVAL_CHECKS_PER_RUN = 25;
+// Verified removal proofs kept for audit sweeps; older ones are pruned when a
+// sweep completes.
+export const MAX_REMOVAL_PROOFS = 5000;
 
 export const SCHEMA_STATIC = `
 CREATE TABLE IF NOT EXISTS static_deploy (
@@ -62,7 +69,11 @@ CREATE TABLE IF NOT EXISTS static_assets (
   site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS static_removals (
   site_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('pending','verified')));
+  state TEXT NOT NULL CHECK (state IN ('pending','verified')),
+  epoch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS static_audit (
+  id INTEGER PRIMARY KEY CHECK (id = 1), deployed_generation INTEGER NOT NULL,
+  manifest TEXT NOT NULL, cursor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS static_deploy_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL,
   state TEXT NOT NULL, code TEXT, actor TEXT NOT NULL, version_id TEXT, manifest TEXT,
@@ -195,7 +206,8 @@ async function run(db, sql, params = []) {
 async function readLive(projection) {
   const rows = await all(
     projection,
-    "SELECT site_id, epoch FROM public_sites WHERE state = 'live' ORDER BY site_id",
+    "SELECT site_id, epoch FROM public_sites WHERE state = 'live' ORDER BY site_id LIMIT ?1",
+    [MAX_STATIC_SITES + 1],
   );
   if (rows.length > MAX_STATIC_SITES) throw new StaticDeployError("too_many_sites");
   for (const r of rows)
@@ -243,6 +255,13 @@ async function siteHashes(store, projection, rows, generation) {
     if (!hit || hit.epoch !== epoch || !HASH.test(String(hit.hash))) {
       const body = await readDocument(projection, site_id, epoch);
       hit = { site_id, epoch, hash: await assetHash(body, "/x.html"), size: body.length };
+      // A site read as new or changed is live, so it is not a removal.
+      await fencedWrite(
+        store,
+        generation,
+        "DELETE FROM static_removals WHERE site_id = ?1 AND " + OWNS,
+        [site_id],
+      );
       await fencedWrite(
         store,
         generation,
@@ -489,7 +508,13 @@ export async function reconcile({
     rows = await readLive(projection);
     const live = new Set(rows.map((r) => r.site_id));
     // A republished site is no longer a removal.
-    for (const { site_id } of await all(store, "SELECT site_id FROM static_removals"))
+    // Only pending removals are scanned (bounded by recent churn). A verified
+    // removal that is republished has no cached asset, so deployGeneration
+    // clears it when the site is read as new.
+    for (const { site_id } of await all(
+      store,
+      "SELECT site_id FROM static_removals WHERE state = 'pending'",
+    ))
       if (live.has(site_id))
         await fencedWrite(
           store,
@@ -498,16 +523,16 @@ export async function reconcile({
           [site_id],
         );
     // Sites that were deployed before and are no longer live are removals.
-    const cached = await all(store, "SELECT site_id FROM static_assets");
-    for (const { site_id } of cached)
+    const cached = await all(store, "SELECT site_id, epoch FROM static_assets");
+    for (const { site_id, epoch } of cached)
       if (!live.has(site_id)) {
         await fencedWrite(
           store,
           generation,
-          "INSERT INTO static_removals SELECT ?1, ?2, 'pending' WHERE " +
+          "INSERT INTO static_removals SELECT ?1, ?2, 'pending', ?3 WHERE " +
             OWNS +
-            " ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending'",
-          [site_id, generation],
+            " ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending', epoch = ?3",
+          [site_id, generation, epoch],
         );
         await fencedWrite(
           store,
@@ -527,7 +552,11 @@ export async function reconcile({
     return { state, code, generation, owned, audit };
   }
   const pending = (
-    await all(store, "SELECT site_id FROM static_removals WHERE state = 'pending'")
+    await all(
+      store,
+      "SELECT site_id FROM static_removals WHERE state = 'pending' ORDER BY site_id LIMIT ?1",
+      [REMOVAL_CHECKS_PER_RUN],
+    )
   ).map((r) => r.site_id);
   let check;
   try {
@@ -620,13 +649,22 @@ export async function releaseStatus(store) {
     store,
     "SELECT d.state, d.deployed_generation, " +
       EVIDENCED +
-      " AS evidenced FROM static_deploy d WHERE d.id = 1",
+      " AS evidenced, (SELECT COUNT(*) FROM static_removals WHERE state = 'pending') AS pending_removals FROM static_deploy d WHERE d.id = 1",
   );
   if (!s) throw new StaticDeployError("store_unavailable");
   if (s.state !== "deployed") return { released: false, state: s.state };
-  return s.evidenced
-    ? { released: true, generation: s.deployed_generation }
-    : { released: false, state: "audit_pending", generation: s.deployed_generation };
+  if (!s.evidenced)
+    return { released: false, state: "audit_pending", generation: s.deployed_generation };
+  // Removals beyond a run's bounded check page stay pending until a scheduled
+  // audit sees their 404. A partly verified removal set is not a release.
+  if (s.pending_removals > 0)
+    return {
+      released: false,
+      state: "removals_pending",
+      generation: s.deployed_generation,
+      pending: s.pending_removals,
+    };
+  return { released: true, generation: s.deployed_generation };
 }
 
 // True when the projection has changed since the last verified deploy, or the
@@ -640,9 +678,16 @@ export async function needsReconcile(store, projection) {
 }
 
 // Scheduled audit: the public origin must still serve exactly the last
-// verified generation and manifest, with every recorded removal absent. Anything else,
-// such as a stale upload that landed late, marks the state unknown so the
-// next reconcile redeploys. Fenced: it never overrides a newer run.
+// verified generation and manifest, with every recorded removal absent. Work
+// is bounded: each call checks the marker, then at most REMOVAL_CHECKS_PER_RUN
+// removals (pending ones first, then the next page of a persisted sweep), then
+// re-reads the marker before recording anything. The sweep cursor is bound to
+// the deployed generation and manifest digest and is discarded if either
+// changes, so progress from an older deployment never counts. A sweep that is
+// not finished reports complete:false and is never a full verification.
+// Anything wrong, such as a stale upload that landed late, marks the state
+// unknown so the next reconcile redeploys. The audit never uploads and is
+// fenced: it never overrides a newer run.
 export async function auditServing({ store, origin, fetch: fetchImpl = globalThis.fetch }) {
   const [s] = await all(
     store,
@@ -650,11 +695,44 @@ export async function auditServing({ store, origin, fetch: fetchImpl = globalThi
   );
   if (!s) throw new StaticDeployError("store_unavailable");
   if (s.state !== "deployed") return { ok: false, state: s.state };
-  const removed = (
-    await all(store, "SELECT site_id FROM static_removals WHERE generation <= ?1", [
-      s.deployed_generation,
-    ])
+  const [progress] = await all(
+    store,
+    "SELECT deployed_generation, manifest, cursor FROM static_audit WHERE id = 1",
+  );
+  const cursor =
+    progress &&
+    progress.deployed_generation === s.deployed_generation &&
+    progress.manifest === s.manifest &&
+    typeof progress.cursor === "string"
+      ? progress.cursor
+      : "";
+  const pending = (
+    await all(
+      store,
+      "SELECT site_id FROM static_removals WHERE state = 'pending' AND generation <= ?1 ORDER BY site_id LIMIT ?2",
+      [s.deployed_generation, REMOVAL_CHECKS_PER_RUN],
+    )
   ).map((r) => r.site_id);
+  const room = REMOVAL_CHECKS_PER_RUN - pending.length;
+  const sweep =
+    room > 0
+      ? (
+          await all(
+            store,
+            "SELECT site_id FROM static_removals WHERE state = 'verified' AND generation <= ?1 AND site_id > ?2 ORDER BY site_id LIMIT ?3",
+            [s.deployed_generation, cursor, room],
+          )
+        ).map((r) => r.site_id)
+      : [];
+  const failed = async (check) => {
+    await run(
+      store,
+      "UPDATE static_deploy SET state = 'unknown' WHERE id = 1 AND generation = ?1 AND state = 'deployed'",
+      [s.generation],
+    );
+    await run(store, "DELETE FROM static_audit WHERE id = 1");
+    return { ok: false, state: "unknown", ...check };
+  };
   let check;
   try {
     check = await verifyServing({
@@ -662,16 +740,54 @@ export async function auditServing({ store, origin, fetch: fetchImpl = globalThi
       fetch: fetchImpl,
       generation: s.deployed_generation,
       manifest: s.manifest,
-      removed,
+      removed: [...pending, ...sweep],
     });
+    // The marker must still be this generation after the page was checked.
+    if (check.verified)
+      check = await verifyServing({
+        origin,
+        fetch: fetchImpl,
+        generation: s.deployed_generation,
+        manifest: s.manifest,
+        removed: [],
+      });
   } catch {
     check = { verified: false };
   }
-  if (check.verified) return { ok: true, served: check.served };
+  if (!check.verified) return failed(check);
+  const same =
+    "EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?1 AND state = 'deployed' AND manifest = ?2)";
+  for (const siteId of pending)
+    await run(
+      store,
+      "UPDATE static_removals SET state = 'verified' WHERE site_id = ?3 AND generation <= ?4 AND " +
+        same,
+      [s.generation, s.manifest, siteId, s.deployed_generation],
+    );
+  // A page that came back short has reached the end of the sweep.
+  const complete = room > 0 && sweep.length < room;
+  const next = complete ? "" : (sweep.at(-1) ?? cursor);
   await run(
     store,
-    "UPDATE static_deploy SET state = 'unknown' WHERE id = 1 AND generation = ?1 AND state = 'deployed'",
-    [s.generation],
+    "INSERT INTO static_audit (id, deployed_generation, manifest, cursor) SELECT 1, ?3, ?2, ?4 WHERE " +
+      same +
+      " ON CONFLICT(id) DO UPDATE SET deployed_generation = ?3, manifest = ?2, cursor = ?4",
+    [s.generation, s.manifest, s.deployed_generation, next],
   );
-  return { ok: false, state: "unknown", ...check };
+  if (complete)
+    await run(
+      store,
+      "DELETE FROM static_removals WHERE state = 'verified' AND site_id IN (SELECT site_id FROM static_removals WHERE state = 'verified' ORDER BY generation DESC, site_id LIMIT -1 OFFSET ?3) AND " +
+        same,
+      [s.generation, s.manifest, MAX_REMOVAL_PROOFS],
+    );
+  const left = (
+    await all(store, "SELECT COUNT(*) AS n FROM static_removals WHERE state = 'pending'")
+  )[0]?.n;
+  return {
+    ok: true,
+    served: check.served,
+    complete: complete && left === 0,
+    checked: pending.length + sweep.length,
+  };
 }
