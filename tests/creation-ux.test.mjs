@@ -4,6 +4,12 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
+import {
+  FEATURE_LABELS,
+  LIBRARY_FEATURES,
+  MAX_LIBRARY_FEATURES,
+  tooClose,
+} from "../public/feature-labels.js";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
@@ -124,6 +130,10 @@ function studio(origin = "https://example.liveward.test") {
     createPublicAuthClient: () => ({}),
     mountPublicAccount: () => {},
     STARTER_PREVIEWS,
+    FEATURE_LABELS,
+    LIBRARY_FEATURES,
+    MAX_LIBRARY_FEATURES,
+    tooClose,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });

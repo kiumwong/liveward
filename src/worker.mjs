@@ -9,6 +9,7 @@ import {
   inspectInspirationLink,
   validateEvidence,
   evidenceContext,
+  validateLibraryFeatures,
   ReferenceError,
 } from "./references.mjs";
 import { repairDocument, stripInjectedFonts } from "../public/design.js";
@@ -103,6 +104,57 @@ function authorized(req, env) {
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
 }
+// Browser fallback for inspiration sites (Cloudflare Browser Run). Off
+// unless BROWSER_REFERENCES is "on" and the BROWSER binding exists. Each
+// render reserves one of DAILY_BROWSER_RENDERS per UTC day in the existing
+// quota table first, so usage stays well inside the Workers Free allowance
+// (10 browser-minutes a day) and at $0 even on a paid plan's included hours.
+export const DAILY_BROWSER_RENDERS = 30;
+export async function reserveBrowserRender(db, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error("Invalid reservation");
+  const result = await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1 WHERE generation_quota.count < ?2 RETURNING count",
+    )
+    .bind("!browser:" + day, DAILY_BROWSER_RENDERS)
+    .all();
+  return (
+    result?.success === true &&
+    Array.isArray(result.results) &&
+    result.results.length === 1 &&
+    Number.isSafeInteger(result.results[0].count) &&
+    result.results[0].count <= DAILY_BROWSER_RENDERS
+  );
+}
+const MAX_RENDERED = 524288;
+export function browserFallback(env, now = Date.now) {
+  if (env.BROWSER_REFERENCES !== "on" || typeof env.BROWSER?.quickAction !== "function" || !env.DB)
+    return undefined;
+  return async (url) => {
+    const day = new Date(now()).toISOString().slice(0, 10);
+    try {
+      if (!(await reserveBrowserRender(env.DB, day))) return null;
+    } catch {
+      return null;
+    }
+    const out = await env.BROWSER.quickAction("content", {
+      url,
+      gotoOptions: { waitUntil: "networkidle2", timeout: 15000 },
+      rejectResourceTypes: ["image", "media", "font"],
+    });
+    let text = null;
+    if (typeof out === "string") text = out;
+    else if (out instanceof Response) {
+      if (!out.ok) {
+        await out.body?.cancel();
+        return null;
+      }
+      const type = out.headers.get("content-type") ?? "";
+      text = /json/i.test(type) ? (await out.json())?.result : await out.text();
+    } else if (typeof out?.result === "string") text = out.result;
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : null;
+  };
+}
 // The two rows are updated in one SQLite statement, never in separate writes.
 export async function reserveGeneration(db, day, neurons) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
@@ -191,8 +243,12 @@ async function generateWithFallback(
     const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
       holdProvider(env.DB, provider),
     );
-    const result = await generateText(runner, model, messages, () =>
-      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    const result = await generateText(
+      runner,
+      model,
+      messages,
+      () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+      assetsPhotosOptions(env, null),
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -229,6 +285,27 @@ async function generateWithFallback(
     );
   }
 }
+// Matches /photos and anything under it, also when percent-encoded, with
+// repeated leading slashes or in another case, so no spelling of the path
+// reaches the static assets.
+// Slice-2 (#165) ASSETS photo switch: default off. Only the exact
+// string "true" enables Worker pre-resolution through env.ASSETS;
+// absent any other value, generation and publish keep today's
+// bundled-catalog behavior and no photo file is ever fetched. The
+// /photos guard below is unchanged either way.
+export const assetsPhotosOptions = (env, url) =>
+  env.ASSETS_PHOTOS_ENABLED === "true" && typeof env.ASSETS?.fetch === "function"
+    ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
+    : null;
+export function isStockPhotoPath(pathname) {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed encoding: check the raw path.
+  }
+  return /^\/+photos(?:[/\\]|$)/i.test(decoded);
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
@@ -257,6 +334,11 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         },
       });
     }
+    // Licensed stock photo files (#165) are read only through env.ASSETS and
+    // embedded inline with credits; they are never served as standalone
+    // public files (Pixabay Content License bars standalone redistribution).
+    if (isStockPhotoPath(url.pathname))
+      return new Response("Not found", { status: 404, headers: base });
     if (!url.pathname.startsWith("/api/")) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);
@@ -311,6 +393,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           fallbackUsed: false,
           fallbackResolved: false,
         };
+        const render = browserFallback(env);
+        let readBy = "fetch";
         observe(stats);
         let projection;
         let projectionStatus = "unavailable";
@@ -336,8 +420,23 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           () => {
             projectionStatus = "unavailable";
           },
+          render
+            ? {
+                render,
+                onRendered: () => {
+                  readBy = "browser";
+                  stats.browserRendered = true;
+                  observe(stats);
+                },
+              }
+            : undefined,
         );
-        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
+        return json({
+          evidence,
+          projectionStatus,
+          ...(readBy === "browser" ? { readBy } : {}),
+          ...(projection ? { projection } : {}),
+        });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -346,8 +445,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");
       let references;
+      let library;
       try {
         references = validateEvidence(body.references ?? []);
+        library = validateLibraryFeatures(body.libraryFeatures);
         if (references.some((e) => e.kind !== "website"))
           return json({ error: "Only website inspiration references are accepted." }, 400);
       } catch (e) {
@@ -384,10 +485,17 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       );
       // Section generation (V0.6, default off): new sites only, Workers AI
       // only. Without the switch the request is byte-identical to before.
-      const structured = structuredGenerationEnabled(env) && body.structured === true && !body.html;
+      // Catalog feature picks (libraryFeatures) aren't in the section
+      // contract yet, so a request with picks takes the HTML path rather
+      // than silently dropping them.
+      const structured =
+        structuredGenerationEnabled(env) &&
+        body.structured === true &&
+        !body.html &&
+        !library.length;
       const messages = structured
         ? sectionMessages(body.prompt, evidenceContext(references))
-        : generationMessages(body.prompt, body.html, model, evidenceContext(references));
+        : generationMessages(body.prompt, body.html, model, evidenceContext(references), library);
       let neurons;
       try {
         neurons = dispatchBound(model, messages);
@@ -471,8 +579,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           });
         }
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(env.AI, model, messages, () =>
-          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+        const result = await generateText(
+          env.AI,
+          model,
+          messages,
+          () =>
+            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+          assetsPhotosOptions(env, url),
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -514,7 +627,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("validate", "Checking the website document before publishing.");
       if (!validHtml(body.html))
         return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
-      const repaired = repairDocument(body.html);
+      const repaired = repairDocument(body.html, assetsPhotosOptions(env, url) ? "preserve" : null);
       if (!validHtml(repaired.html) || repaired.report.unsupported)
         return json(
           {

@@ -4,6 +4,7 @@ import { evidenceContext, inspectInspirationLink, validateEvidence } from "../sr
 
 const source = "https://design.example.com/";
 const limit = 524288;
+const rawLimit = 2097152;
 const encode = (text) => new TextEncoder().encode(text);
 const html = (body, headers = {}) =>
   new Response(body, { headers: { "content-type": "text/html; charset=utf-8", ...headers } });
@@ -35,7 +36,7 @@ test(
   { timeout: 1000 },
   async () => {
     const head = '<link rel="stylesheet" href="/asset.css"><main><h1>Design</h1></main>';
-    const full = encode(head + "é".repeat(limit / 2));
+    const full = encode(head + "é".repeat(rawLimit / 2));
     let cancelled = false;
     let pulls = 0;
     const stream = new ReadableStream(
