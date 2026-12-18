@@ -80,6 +80,34 @@ test("workspace identity binding requires public session provenance and a test k
   ]) {
     assert.deepEqual(await binding(input), { status: "anonymous" });
   }
+  // Deterministically revoke after the first lookup has captured a row,
+  // before the binding can return its asynchronously signed namespace.
+  const racingDigest = await seed(6, owner);
+  let lookups = 0;
+  const racing = await createWorkspaceAccountBinding({
+    ...config,
+    db: {
+      prepare(statement) {
+        return {
+          bind(...args) {
+            return {
+              async first() {
+                const row = await db.prepare(statement).bind(...args).first();
+                if (++lookups === 1) {
+                  sql
+                    .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
+                    .run(racingDigest);
+                }
+                return row;
+              },
+            };
+          },
+        };
+      },
+    },
+  });
+  assert.deepEqual(await racing(cookie(token(6))), { status: "anonymous" });
+  assert.equal(lookups, 2);
   const rotated = await createWorkspaceAccountBinding({
     ...config,
     key: new Uint8Array(32).fill(8),
