@@ -11,7 +11,7 @@ const validVersion = (value) =>
   Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 const closed = () => ({ status: "session_changed" });
 
-export function createStudioBuffer({ mode, maxDrafts = 8 } = {}) {
+export function createStudioBuffer({ mode, maxDrafts = 8, clock = Date.now } = {}) {
   if (mode !== "test" || !Number.isSafeInteger(maxDrafts) || maxDrafts < 1 || maxDrafts > 8)
     throw Error("Local Studio buffer requires explicit test configuration");
   const owners = new Map();
@@ -19,13 +19,20 @@ export function createStudioBuffer({ mode, maxDrafts = 8 } = {}) {
   let active = null;
   let count = 0;
 
-  function activate(owner) {
+  function activate(owner, lease = () => true) {
     // Even a failed identity transition must invalidate previous handles.
     const captured = ++epoch;
     active = null;
     if (!validOwner(owner)) throw Error("Verified opaque account identity required");
     active = owner;
-    const isCurrent = () => active === owner && epoch === captured;
+    const isCurrent = () => {
+      if (active !== owner || epoch !== captured) return false;
+      if (lease() === true) return true;
+      // Once a lease fails, a clock correction must never revive the old handle.
+      epoch++;
+      active = null;
+      return false;
+    };
     const entries = () => owners.get(owner);
     return Object.freeze({
       isCurrent,
@@ -76,7 +83,39 @@ export function createStudioBuffer({ mode, maxDrafts = 8 } = {}) {
     });
   }
   return Object.freeze({
-    activate,
+    // Only the synthetic fixtures use activate(owner). The authenticated mount
+    // should provide the exact server binding, after its own response-epoch check.
+    activate: (owner) => activate(owner),
+    activateVerified(binding) {
+      epoch++;
+      active = null;
+      const now = () => {
+        try {
+          const value = clock();
+          return Number.isSafeInteger(value) && value >= 0 ? value : null;
+        } catch {
+          return null;
+        }
+      };
+      let last = now();
+      const expiry = typeof binding?.expiresAt === "string" ? Date.parse(binding.expiresAt) : NaN;
+      if (
+        binding?.status !== "authenticated" ||
+        typeof binding.accountRef !== "string" ||
+        !/^w1_[A-Za-z0-9_-]{43}$/.test(binding.accountRef) ||
+        !Number.isSafeInteger(expiry) ||
+        new Date(expiry).toISOString() !== binding.expiresAt ||
+        last === null ||
+        expiry <= last
+      )
+        throw Error("Current verified account binding required");
+      return activate(binding.accountRef, () => {
+        const current = now();
+        if (current === null || current < last || current >= expiry) return false;
+        last = current;
+        return true;
+      });
+    },
     invalidate() {
       epoch++;
       active = null;

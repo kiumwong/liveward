@@ -82,3 +82,61 @@ test("failed account transition invalidates the old handle without deleting its 
   assert.deepEqual(buffer.activate(ownerB).read(projectId), { status: "empty" });
   assert.deepEqual(buffer.activate(ownerA).read(projectId), { status: "ok", draft: first });
 });
+
+test("verified binding lease expires and hides the draft until a fresh same-owner binding", () => {
+  let now = 1000;
+  const buffer = createStudioBuffer({ mode: "test", clock: () => now });
+  const binding = {
+    status: "authenticated",
+    accountRef: "w1_" + "A".repeat(43),
+    expiresAt: new Date(2000).toISOString(),
+  };
+  const handle = buffer.activateVerified(binding);
+  assert.deepEqual(handle.retain(first), { status: "retained" });
+  now = 2000;
+  assert.equal(handle.isCurrent(), false);
+  assert.deepEqual(handle.read(projectId), { status: "session_changed" });
+  assert.deepEqual(handle.retain(next), { status: "session_changed" });
+  assert.deepEqual(handle.discard(first), { status: "session_changed" });
+  now = 1500;
+  assert.equal(handle.isCurrent(), false);
+  const fresh = buffer.activateVerified({ ...binding, expiresAt: new Date(3000).toISOString() });
+  assert.deepEqual(fresh.read(projectId), { status: "ok", draft: first });
+  assert.equal(handle.isCurrent(), false);
+  assert.deepEqual(
+    buffer.activateVerified({ ...binding, accountRef: "w1_" + "B".repeat(43) }).read(projectId),
+    { status: "empty" },
+  );
+});
+
+test("invalid binding, rollback and unavailable clock permanently fence the old handle", () => {
+  let now = 1000;
+  const buffer = createStudioBuffer({ mode: "test", clock: () => now });
+  const binding = {
+    status: "authenticated",
+    accountRef: "w1_" + "A".repeat(43),
+    expiresAt: new Date(2000).toISOString(),
+  };
+  for (const bad of [
+    { status: "unavailable" },
+    { ...binding, accountRef: "fixture-account-A" },
+    { ...binding, expiresAt: new Date(now).toISOString() },
+    { ...binding, expiresAt: "2000-01-01" },
+  ]) {
+    const prior = buffer.activateVerified(binding);
+    assert.throws(() => buffer.activateVerified(bad), /Current verified account binding required/);
+    assert.equal(prior.isCurrent(), false);
+  }
+  const rollback = buffer.activateVerified(binding);
+  now = 1100;
+  assert.equal(rollback.isCurrent(), true);
+  now = 1050;
+  assert.equal(rollback.isCurrent(), false);
+  now = 1200;
+  assert.equal(rollback.isCurrent(), false);
+  const unavailable = buffer.activateVerified(binding);
+  now = NaN;
+  assert.equal(unavailable.isCurrent(), false);
+  now = 1300;
+  assert.equal(unavailable.isCurrent(), false);
+});
