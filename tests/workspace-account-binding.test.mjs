@@ -67,6 +67,7 @@ test("workspace identity binding requires public session provenance and a test k
   const b = await binding(cookie(token(3)));
   assert.deepEqual(Object.keys(a).sort(), ["accountRef", "expiresAt", "status"]);
   assert.equal(a.status, "authenticated");
+  assert.equal(a.expiresAt, new Date(expiry).toISOString());
   assert.match(a.accountRef, /^w1_[A-Za-z0-9_-]{43}$/);
   assert.equal(renewed.accountRef, a.accountRef);
   assert.notEqual(b.accountRef, a.accountRef);
@@ -93,7 +94,10 @@ test("workspace identity binding requires public session provenance and a test k
           bind(...args) {
             return {
               async first() {
-                const row = await db.prepare(statement).bind(...args).first();
+                const row = await db
+                  .prepare(statement)
+                  .bind(...args)
+                  .first();
                 if (++lookups === 1) {
                   revoke.run(racingDigest);
                 }
@@ -107,6 +111,19 @@ test("workspace identity binding requires public session provenance and a test k
   });
   assert.deepEqual(await racing(cookie(token(6))), { status: "anonymous" });
   assert.equal(lookups, 2);
+  // The signing window may also cross the session expiry or a clock rollback.
+  let reads = 0;
+  const expiring = await createWorkspaceAccountBinding({
+    ...config,
+    clock: () => (++reads === 1 ? now : expiry),
+  });
+  assert.deepEqual(await expiring(cookie(token(1))), { status: "anonymous" });
+  reads = 0;
+  const rollback = await createWorkspaceAccountBinding({
+    ...config,
+    clock: () => (++reads === 1 ? now : now - 1),
+  });
+  assert.deepEqual(await rollback(cookie(token(1))), { status: "unavailable" });
   const rotated = await createWorkspaceAccountBinding({
     ...config,
     key: new Uint8Array(32).fill(8),
