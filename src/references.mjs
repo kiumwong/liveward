@@ -1082,20 +1082,35 @@ async function robotsPermit(url, fetcher) {
 // is untrusted HTML handled exactly like a fetched page. Returns evidence,
 // or null when the fallback is unavailable or the render is unusable.
 async function renderedEvidence(url, fetcher, browser) {
-  if (!browser?.render || !(await robotsPermit(url, fetcher))) return null;
+  if (!browser?.render) return { reason: "unavailable" };
+  if (!(await robotsPermit(url, fetcher))) return { reason: "robots" };
   let html;
   try {
     html = await browser.render(url);
   } catch {
-    return null;
+    return { reason: "blocked" };
   }
-  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
+  // render resolves null when the browser was not used (daily limit
+  // reached or the counter unavailable).
+  if (html === null) return { reason: "unavailable" };
+  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html))
+    return { reason: "blocked" };
   const styles = [];
   const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
   const evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
   browser.onRendered?.();
-  return evidence;
+  return { evidence };
 }
+// What the person sees when a site refused the plain read and the browser
+// fallback did not produce evidence, so they can tell whether it was tried.
+const BLOCKED_AFTER = {
+  blocked:
+    "This website blocks automated readers, including Cloudflare's browser. Try another public page.",
+  robots:
+    "This website restricts automated access, and its robots.txt asks readers like Liveward's browser not to visit this page. Try another public page.",
+  unavailable:
+    "This website restricts automated access, and Cloudflare's browser is not available right now (it may have reached today's limit). Try again later or use another public page.",
+};
 export async function inspectInspirationLink(
   value,
   fetcher = fetch,
@@ -1115,13 +1130,13 @@ export async function inspectInspirationLink(
     // back to the browser; every other failure stays as it was.
     if (!(error instanceof ReferenceError) || error.code !== "access_blocked" || !browser)
       throw error;
-    const evidence = await renderedEvidence(error.url ?? source, fetcher, browser);
-    if (!evidence) throw error;
+    const { evidence, reason } = await renderedEvidence(error.url ?? source, fetcher, browser);
+    if (!evidence) throw new ReferenceError(BLOCKED_AFTER[reason], error.status, error.code);
     onProjectionError?.("rendered-source");
     return evidence;
   }
   if (!page.partial && browser && needsBrowser(page.text)) {
-    const evidence = await renderedEvidence(page.url, fetcher, browser);
+    const { evidence } = await renderedEvidence(page.url, fetcher, browser);
     if (evidence) {
       onProjectionError?.("rendered-source");
       return evidence;

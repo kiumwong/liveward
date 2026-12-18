@@ -101,13 +101,20 @@ test("a script-only shell is rendered; a normal page is never rendered", async (
 });
 
 test("challenge pages, empty renders, robots.txt and render errors keep the original failure", async () => {
-  for (const render of [
-    async () => "<html><head><title>Just a moment...</title></head><body>x</body></html>",
-    async () => shell,
-    async () => null,
-    async () => {
-      throw Error("429 Browser time limit exceeded for today");
-    },
+  for (const [render, said] of [
+    [
+      async () => "<html><head><title>Just a moment...</title></head><body>x</body></html>",
+      /including Cloudflare's browser/,
+    ],
+    [async () => shell, /including Cloudflare's browser/],
+    [async () => undefined, /including Cloudflare's browser/],
+    [async () => null, /browser is not available right now/],
+    [
+      async () => {
+        throw Error("429 Browser time limit exceeded for today");
+      },
+      /including Cloudflare's browser/,
+    ],
   ])
     await assert.rejects(
       inspectInspirationLink(
@@ -118,7 +125,7 @@ test("challenge pages, empty renders, robots.txt and render errors keep the orig
         undefined,
         { render },
       ),
-      (e) => e.code === "access_blocked",
+      (e) => e.code === "access_blocked" && e.status === 422 && said.test(e.message),
     );
   let rendered403 = false;
   const robots = (url, options) =>
@@ -129,7 +136,7 @@ test("challenge pages, empty renders, robots.txt and render errors keep the orig
     inspectInspirationLink(source, robots, () => {}, undefined, undefined, {
       render: async () => ((rendered403 = true), rendered),
     }),
-    (e) => e.code === "access_blocked",
+    (e) => e.code === "access_blocked" && /robots\.txt/.test(e.message),
   );
   assert.equal(rendered403, false, "robots.txt disallow must prevent the render");
 });
@@ -215,7 +222,13 @@ test("the fallback is off unless switched on with a binding", async () => {
     DB: fakeDb(),
     BROWSER_REFERENCES: "on",
   });
-  assert.equal(await failed(source), null);
+  await assert.rejects(failed(source), /Browser render failed/);
+  const odd = browserFallback({
+    BROWSER: { quickAction: async () => ({ unexpected: true }) },
+    DB: fakeDb(),
+    BROWSER_REFERENCES: "on",
+  });
+  assert.equal(await odd(source), undefined);
   const db = fakeDb();
   db.rows.set("!browser:2026-12-17", DAILY_BROWSER_RENDERS);
   let called = false;
