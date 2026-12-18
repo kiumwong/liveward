@@ -778,3 +778,71 @@ test("trusted restore evidence detects altered noncurrent bytes", async (t) => {
     status: "frozen",
   });
 });
+
+test("trusted restore evidence binds a consistent pointer and brief, not just revision bytes", async (t) => {
+  const { db, projectId } = await localD1(t);
+  const store = createRevisionStore(db);
+  const context = { ...ctx("a"), projectId };
+  const first = await store.apply({
+    ...context,
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: rev("First"),
+  });
+  const second = await store.apply({
+    ...context,
+    operationId: uid(),
+    baseRevisionId: first.revisionId,
+    draftVersion: 1,
+    revision: rev("Second"),
+  });
+  const beforeUndo = await captureRevisionEvidence(db, { mode: "test", owner: "account-A" });
+  assert.equal(beforeUndo.status, "captured");
+  const undone = await store.undo({
+    ...context,
+    operationId: uid(),
+    revisionId: second.revisionId,
+    draftVersion: 2,
+  });
+  assert.equal(undone.status, "ok");
+  const options = { mode: "test", owner: "account-A" };
+  const expected = await captureRevisionEvidence(db, options);
+  assert.equal(expected.count, beforeUndo.count);
+  assert.notEqual(expected.digest, beforeUndo.digest);
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
+    status: "consistent",
+  });
+
+  // Simulate restoring a consistent pre-Undo snapshot with the same revision
+  // history. No revision payloads changed, yet the visible website is wrong.
+  await db.batch([
+    db
+      .prepare("DELETE FROM workspace_draft_operations WHERE project_id=? AND committed_version=3")
+      .bind(projectId),
+    db
+      .prepare("UPDATE workspace_projects SET revision_id=?,draft_version=2 WHERE id=?")
+      .bind(second.revisionId, projectId),
+  ]);
+  assert.deepEqual(await checkWorkspaceAccounting(db, { mode: "test" }), { status: "consistent" });
+  assert.deepEqual(await checkWorkspacePointers(db, { mode: "test" }), { status: "consistent" });
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected }), {
+    status: "frozen",
+  });
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected: beforeUndo }), {
+    status: "consistent",
+  });
+
+  // A damaged brief or stale evidence format also cannot authorize reopening.
+  await db
+    .prepare("UPDATE workspace_projects SET brief=? WHERE id=?")
+    .bind("Stale brief", projectId)
+    .run();
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected: beforeUndo }), {
+    status: "frozen",
+  });
+  assert.deepEqual(
+    await verifyRevisionEvidence(db, { ...options, expected: { ...beforeUndo, version: 1 } }),
+    { status: "unavailable" },
+  );
+});

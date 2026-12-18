@@ -21,7 +21,58 @@ export async function captureRevisionEvidence(db, { mode, owner } = {}) {
   try {
     let cursor = "";
     let count = 0;
-    let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v1", owner]));
+    let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v2", owner]));
+    let projectCount = 0;
+    // A consistent older pointer (for example, before a committed Undo)
+    // can reference all the same immutable revisions. Bind the independently
+    // observed project state first, including projects with no saved website.
+    for (;;) {
+      const page = await db
+        .prepare(
+          "SELECT id,owner,title,brief,input_version,updated_at,revision_id,draft_version FROM workspace_projects WHERE owner=? AND id>? ORDER BY id LIMIT ?",
+        )
+        .bind(owner, cursor, PAGE)
+        .all();
+      if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
+        return { status: "unavailable" };
+      if (!page.results.length) break;
+      for (const row of page.results) {
+        if (
+          ++projectCount > LIMIT ||
+          typeof row.id !== "string" ||
+          row.id <= cursor ||
+          row.owner !== owner ||
+          typeof row.title !== "string" ||
+          !row.title.isWellFormed() ||
+          encoder.encode(row.title).length > 480 ||
+          typeof row.brief !== "string" ||
+          !row.brief.isWellFormed() ||
+          encoder.encode(row.brief).length > 12000 ||
+          !Number.isSafeInteger(row.input_version) ||
+          row.input_version < 1 ||
+          !Number.isSafeInteger(row.updated_at) ||
+          !Number.isSafeInteger(row.draft_version) ||
+          row.draft_version < 0 ||
+          (row.draft_version === 0 ? row.revision_id !== null : typeof row.revision_id !== "string")
+        )
+          return { status: "unavailable" };
+        digest = await sha256(
+          JSON.stringify([
+            digest,
+            "project",
+            row.id,
+            row.title,
+            row.brief,
+            row.input_version,
+            row.updated_at,
+            row.revision_id,
+            row.draft_version,
+          ]),
+        );
+        cursor = row.id;
+      }
+    }
+    cursor = "";
     for (;;) {
       const page = await db
         .prepare(
@@ -31,7 +82,8 @@ export async function captureRevisionEvidence(db, { mode, owner } = {}) {
         .all();
       if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
         return { status: "unavailable" };
-      if (!page.results.length) return { status: "captured", count, digest };
+      if (!page.results.length)
+        return { status: "captured", version: 2, projectCount, count, digest };
       for (const row of page.results) {
         if (++count > LIMIT) return { status: "unavailable" };
         if (
@@ -64,6 +116,10 @@ export async function verifyRevisionEvidence(db, { mode, owner, expected } = {})
   if (mode !== "test") return { status: "disabled" };
   if (
     expected?.status !== "captured" ||
+    expected.version !== 2 ||
+    !Number.isSafeInteger(expected.projectCount) ||
+    expected.projectCount < 0 ||
+    expected.projectCount > LIMIT ||
     !Number.isSafeInteger(expected.count) ||
     expected.count < 0 ||
     expected.count > LIMIT ||
@@ -73,7 +129,11 @@ export async function verifyRevisionEvidence(db, { mode, owner, expected } = {})
     return { status: "unavailable" };
   const actual = await captureRevisionEvidence(db, { mode, owner });
   if (actual.status !== "captured") return actual;
-  if (actual.count !== expected.count || actual.digest !== expected.digest) {
+  if (
+    actual.projectCount !== expected.projectCount ||
+    actual.count !== expected.count ||
+    actual.digest !== expected.digest
+  ) {
     return { status: "frozen" };
   }
   return { status: "consistent" };
