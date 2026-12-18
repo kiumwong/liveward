@@ -60,7 +60,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/auth/google/public/status") return json(res, 404, {});
     if (url.pathname === "/api/references" && req.method === "POST") {
       await read(req);
-      return json(res, 200, { evidence, projectionStatus: "unavailable" });
+      return json(res, 200, { evidence, projectionStatus: "unavailable", readBy: "browser" });
     }
     if (url.pathname === "/api/generate" && req.method === "POST") {
       lastGenerate = await read(req);
@@ -112,8 +112,13 @@ try {
     await tab.fill("#referenceTrait", "the menu and booking");
     await tab.check("#referenceConsent");
     await tab.click("#addReference");
-    const group = tab.locator(".reference-features");
+    const group = tab.locator("#referenceList .reference-features");
     await group.waitFor();
+    // A site read by the browser fallback says so on its entry.
+    assert.match(
+      await tab.locator("#referenceList p").first().textContent(),
+      /Read with Cloudflare's browser/,
+    );
     assert.equal(await group.locator("legend").textContent(), "Features to borrow");
     assert.deepEqual(
       (await group.locator("label").allTextContents()).map((t) => t.trim()),
@@ -137,11 +142,71 @@ try {
       assert.ok((await box.boundingBox()).height >= 32, "feature row too short to tap");
     await group.locator("label").nth(1).click();
     await group.locator("label").nth(2).click();
+    // Too-close guard: 2 of 4 is fine; ticking a third of 4 shows the note.
+    const close = group.locator(".reference-close-note");
+    assert.equal(await close.isVisible(), false);
+    await group.locator("label").nth(3).click();
+    await close.waitFor({ state: "visible" });
+    assert.match(await close.textContent(), /picked a lot of this site/);
+    assert.match(await close.textContent(), /colors, fonts and section order/);
+    assert.match(await close.textContent(), /will aim for different/);
+    assert.doesNotMatch(await close.textContent(), /will use different/);
+    await group.locator("label").nth(3).click();
+    await close.waitFor({ state: "hidden" });
+    // Feature Library: catalog features with no website, capped at 6.
+    const library = tab.locator("#featureLibrary");
+    assert.equal(
+      await library.locator("legend").textContent(),
+      "Or pick features from Liveward's library",
+    );
+    const libraryNote = await tab
+      .locator("#" + (await library.getAttribute("aria-describedby")).split(" ")[0])
+      .textContent();
+    assert.match(libraryNote, /No website needed/);
+    assert.match(libraryNote, /one style\s+per section/);
+    const options = library.locator("label");
+    const labels = (await options.allTextContents()).map((t) => t.trim());
+    assert.ok(labels.includes("Book-now button") && labels.includes("Customer reviews"));
+    assert.ok(!labels.includes("Online booking section"), "library must not offer an embed");
+    for (const box of await options.all())
+      assert.ok((await box.boundingBox()).height >= 32, "library row too short to tap");
+    const count = tab.locator("#featureLibraryCount");
+    assert.equal(await count.getAttribute("role"), "status");
+    assert.match(await library.getAttribute("aria-describedby"), /featureLibraryCount/);
+    assert.equal((await count.textContent()).trim(), "0 of 6 picked.");
+    for (let i = 0; i < 6; i++) await options.nth(i).locator("input").check();
+    assert.equal(await options.nth(6).locator("input").isDisabled(), true);
+    assert.match(await count.textContent(), /^6 of 6 picked\. Untick one/);
+    // Keyboard: focus stays on the box after toggling with Space.
+    await options.nth(5).locator("input").focus();
+    await tab.keyboard.press("Space");
+    assert.equal(
+      await options
+        .nth(5)
+        .locator("input")
+        .evaluate((b) => b === document.activeElement),
+      true,
+    );
+    assert.equal((await count.textContent()).trim(), "5 of 6 picked.");
+    assert.equal(await options.nth(6).locator("input").isDisabled(), false);
+    for (let i = 0; i < 6; i++) await options.nth(i).locator("input").uncheck();
+    assert.equal(await options.nth(6).locator("input").isDisabled(), false);
+    await library.getByLabel("Customer reviews", { exact: true }).check();
+    await library.getByLabel("Book-now button", { exact: true }).check();
+    assert.equal(
+      await tab.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+      false,
+    );
+    if (process.env.SCREENSHOT_DIR)
+      await tab
+        .locator("#options")
+        .screenshot({ path: process.env.SCREENSHOT_DIR + "/feature-library-" + width + ".png" });
     await tab.fill("#prompt", "A brunch cafe with a short menu and table booking by phone.");
     lastGenerate = null;
     await tab.click("#generate");
     await tab.waitForFunction(() => !document.querySelector("#editor").hidden);
     assert.deepEqual(lastGenerate.references[0].borrow, ["menu-list", "booking-embed"]);
+    assert.deepEqual(lastGenerate.libraryFeatures, ["reviews-quotes", "booking-link"]);
     assert.equal(lastGenerate.references[0].trait, "the menu and booking");
     // This request's page must be rendered and visible in the preview.
     await tab.locator("#preview").scrollIntoViewIfNeeded();
@@ -161,6 +226,7 @@ try {
     await tab.click("#candidateApply");
     await tab.waitForFunction(() => document.querySelector("#candidatePanel").hidden);
     assert.notEqual(lastMarker, firstMarker);
+    assert.deepEqual(lastGenerate.libraryFeatures, ["reviews-quotes", "booking-link"]);
     assert.equal(await tab.locator("#preview").isHidden(), true);
     await tab.click("#showPreview");
     await tab.locator("#preview").scrollIntoViewIfNeeded();

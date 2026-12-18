@@ -195,3 +195,88 @@ check confirms each was built yet. Detection is rule-based: no new fetch, bindin
 Restyling a single existing section waits on section editing's apply path;
 until then ticked features shape whole-site generation. Designs for the
 full picker are tracked in issue #176.
+
+## Inspire feature borrowing — Phase 2a: Feature Library and too-close guard (2026-12-16)
+
+These two Phase 2 pieces don't depend on section editing.
+
+- **Feature Library.** The Studio's Inspiration panel lists every catalog
+  feature (`LIBRARY_FEATURES` in `public/feature-labels.js`) as checkboxes,
+  so a user can pick features with no reference site. This covers sites
+  that block the fetch and users who have no site in mind. A user can pick
+  up to 6. The request sends `libraryFeatures` (catalog ids).
+  `validateLibraryFeatures` accepts only catalog ids and returns
+  `{kind, pattern, variant}` enums, which reach the model as
+  `libraryFeatures`. Booking is offered only as a book-now button
+  (`booking-link`); the library never offers a provider embed. Picks are
+  saved with the project and cleared by "Clear inspiration".
+- **Too-close guard.** `tooClose(borrowed, detected)` applies when a user
+  ticks at least 5 features from one site, or at least 3 that make up at
+  least three-quarters of what was detected there. When it applies:
+  - the Studio shows a note under that site's features;
+  - the server adds `closeness: "high"` to that reference;
+  - the system prompt tells the model to choose a distinct palette and
+    font pairing, and its own section order and composition.
+
+  This adjusts the design automatically and also tells the user; it never
+  blocks a pick.
+
+Neither piece adds a fetch, a binding, storage or a model call, so cost
+stays at $0. New section kinds (reviews, FAQ, booking) and per-section
+restyle still wait for section editing's apply path.
+
+## Inspire Phase 3: browser fallback for blocked and script-only sites (2026-12-17)
+
+Founder chose this direction on 2026-12-17. The code is in place but the
+fallback is **off** (`BROWSER_REFERENCES: "off"` in `wrangler.jsonc`);
+switching it on is a separate founder step.
+
+- **When it runs:** only after the normal bounded fetch, in two cases:
+  - the site returns 401/403 after its host passed the public DNS check;
+  - the served HTML is a script-only shell (`needsBrowser`: scripts present,
+    under 200 characters of text, fewer than 4 structural blocks).
+
+  404, 429, redirects, private addresses and every other failure behave
+  exactly as before.
+
+- **How:** `env.BROWSER.quickAction("content")` (Cloudflare Browser Run
+  Quick Actions through the Workers binding; no API token). Images, media
+  and fonts are skipped, with a 15 s page-load timeout.
+- **Respectful by design:**
+  - Browser Run identifies itself as a bot, so sites that block bots still
+    block it.
+  - The fallback checks the site's `robots.txt` first (`robotsAllows`).
+  - A challenge or block page, or a still-empty render, is discarded and
+    the original error is shown.
+- **Known limits:**
+  - The `robots.txt` check fails open when the file is missing or unreachable.
+  - The challenge filter can also discard a real page that mentions "captcha".
+  - The 30-a-day cap is shared by everyone, and a render that fails still
+    uses a slot.
+- **Switch-on:** change `BROWSER_REFERENCES` to `"on"` in `wrangler.jsonc`
+  through a PR. A dashboard-only change is overwritten by the next deploy,
+  because the var lives in the file. Before switching on:
+  - confirm the account is on Workers Free;
+  - check the real `quickAction("content")` result shape on the first
+    renders;
+  - watch Compute → Browser Run.
+- **Untrusted output:** the rendered HTML goes through `inspectSnapshot`
+  exactly like fetched HTML, so only enums and counts reach the model. No
+  layout projection is built from it.
+- **Cost:** Workers Free includes 10 browser-minutes a day and hard-stops
+  after that, with no billing. On top of that, `reserveBrowserRender`
+  allows at most 30 renders per UTC day, keyed `!browser:<day>` in the
+  existing `generation_quota` table. No migration is needed. At up to 15 s
+  each, 30 renders is at most 7.5 minutes a day, which stays inside the
+  free allowance. On Workers Paid, the included 10 hours a month would
+  also cover this cap.
+- **Studio:** an entry read this way says "Read with Cloudflare's browser".
+- **Runtime:** `quickAction()` needs compatibility date 2026-03-24 or later.
+  The Worker moves from 2025-05-05 to 2026-03-24, and the workerd test
+  harnesses moved with it. The flags that turn on in that range are listed
+  in the PR; none of them changes an API this Worker relies on.
+
+**Switch-on (2026-12-17):** the founder confirmed the account is on Workers
+Free and that inspiration and generation work on the new runtime, so
+this PR sets `BROWSER_REFERENCES` to `"on"`. It takes effect when the founder
+merges it. Set it back to `"off"` in `wrangler.jsonc` to disable it.
