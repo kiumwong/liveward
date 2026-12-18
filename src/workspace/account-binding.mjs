@@ -28,16 +28,18 @@ export async function createWorkspaceAccountBinding({ mode, db, key, clock = Dat
       if (!digest || !Number.isSafeInteger(now) || now < 0) return unavailable();
       // Match public session provenance, current owner, revocation and both
       // clocks. A controlled test session alone cannot establish identity.
-      const row = await db
-        .prepare(
-          `SELECT a.id AS account_id,s.expires_at
+      const lookup = async (at) =>
+        db
+          .prepare(
+            `SELECT a.id AS account_id,s.expires_at
           FROM public_oauth_session_links l JOIN auth_account_sessions s ON s.digest=l.digest
           JOIN auth_accounts a ON a.id=s.account_id
           WHERE s.digest=?1 AND s.revoked=0 AND a.active=1 AND s.expires_at>?2
           AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)`,
-        )
-        .bind(digest, now)
-        .first();
+          )
+          .bind(digest, at)
+          .first();
+      const row = await lookup(now);
       if (!row) return { status: "anonymous" };
       if (
         typeof row.account_id !== "string" ||
@@ -53,6 +55,15 @@ export async function createWorkspaceAccountBinding({ mode, db, key, clock = Dat
         .replace(/\+/g, "-")
         .replace(/\//g, "_")
         .replace(/=+$/, "");
+      // Signing yields to the event loop. Recheck session provenance before
+      // returning a namespace; the client still needs an epoch fence.
+      const checkedAt = clock();
+      if (!Number.isSafeInteger(checkedAt) || checkedAt < now) return unavailable();
+      const current = await lookup(checkedAt);
+      if (!current) return { status: "anonymous" };
+      if (current.account_id !== row.account_id || current.expires_at !== row.expires_at) {
+        return unavailable();
+      }
       const accountRef = "w1_" + encoded;
       return {
         status: "authenticated",
