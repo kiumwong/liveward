@@ -1027,6 +1027,13 @@ export function needsBrowser(html) {
 // A rendered page that is a bot challenge or block notice, not the site.
 const CHALLENGE =
   /challenge-platform|cf-chl|captcha|<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+// Strong evidence of a block page, enough to tell the person the site
+// blocked the browser: a challenge or denial title, or a challenge script
+// on a page with almost no content. A word like "captcha" in ordinary page
+// text is not enough.
+const CHALLENGE_TITLE = /<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+const strongChallenge = (html) =>
+  CHALLENGE_TITLE.test(html) || (/challenge-platform|cf-chl/i.test(html) && needsBrowser(html));
 // Minimal robots.txt check for the browser fallback: longest matching Allow
 // or Disallow rule in the group for "*" (or a group naming Liveward).
 export function robotsAllows(robots, path) {
@@ -1095,8 +1102,9 @@ async function renderedEvidence(url, fetcher, browser) {
   // reached or the counter unavailable).
   if (html === null) return { reason: "unavailable" };
   if (typeof html !== "string") return { reason: "failed" };
-  // Only a recognized challenge page is evidence that the site blocked it.
-  if (CHALLENGE.test(html)) return { reason: "blocked" };
+  // Only strong challenge evidence is reported as the site blocking it; an
+  // ambiguous match is still not used, but reported neutrally.
+  if (CHALLENGE.test(html)) return { reason: strongChallenge(html) ? "blocked" : "failed" };
   if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
   const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);

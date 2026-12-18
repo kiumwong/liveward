@@ -107,6 +107,19 @@ test("challenge pages, empty renders, robots.txt and render errors keep the orig
       async () => "<html><head><title>Just a moment...</title></head><body>x</body></html>",
       /blocks automated readers, including Cloudflare's browser/,
     ],
+    [
+      async () =>
+        '<html><head></head><body><script src="/challenge-platform/x.js"></script></body></html>',
+      /blocks automated readers, including Cloudflare's browser/,
+    ],
+    [
+      async () =>
+        "<html><head><title>Shop</title></head><body><header><nav><a>Home</a></nav></header>" +
+        "<main><h1>Welcome</h1><p>" +
+        "Real content. ".repeat(40) +
+        "</p></main><footer>Protected by reCAPTCHA</footer></body></html>",
+      couldNot,
+    ],
     [async () => shell, couldNot],
     [async () => "", couldNot],
     [async () => "   \n ", couldNot],

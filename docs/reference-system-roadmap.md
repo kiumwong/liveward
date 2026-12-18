@@ -296,8 +296,8 @@ Founder report: large homepages such as shopify.com showed "Partial source evide
 
 Founder report: adding ebay.com showed "This website restricts automated access" with no way to tell whether Cloudflare's browser had been tried. When a site refuses the plain read and the browser fallback is switched on, the error now names what happened (same `access_blocked` code and 422 status, so metrics are unchanged):
 
-- The browser returned a recognized challenge page (the only evidence that the site blocked it): "This website blocks automated readers, including Cloudflare's browser."
-- Any other unsuccessful render (provider or quota error, failed or unexpected response, a script-only shell, blank or unusable HTML): "Cloudflare's browser couldn't read the page either." This does not claim the site blocked the browser.
+- The browser returned strong challenge evidence (a challenge or denial title, or a challenge script on a page with almost no content): "This website blocks automated readers, including Cloudflare's browser."
+- Any other unsuccessful render (provider or quota error, failed or unexpected response, a script-only shell, blank or unusable HTML, or an ambiguous challenge match such as "captcha" in ordinary page text): "Cloudflare's browser couldn't read the page either." This does not claim the site blocked the browser.
 - robots.txt disallows the page, so the browser was not used: the message says so.
 - The browser was not used because today's limit was reached or the counter was unavailable: "Cloudflare's browser is not available right now (it may have reached today's limit)."
 
