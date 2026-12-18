@@ -3,34 +3,17 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { validateCorpus } from "./photo-intent-corpus.mjs";
 
 const detectorPath = process.argv[2];
 if (!detectorPath) throw Error("Usage: node scripts/audit-photo-intent.mjs <local detector.js>");
 const { detectCuratedIndustry } = await import(pathToFileURL(resolve(detectorPath)).href);
 if (typeof detectCuratedIndustry !== "function") throw Error("Missing detector function");
-const { cases } = JSON.parse(
+const corpus = JSON.parse(
   await readFile(new URL("../fixtures/photo-intent-benchmark.json", import.meta.url), "utf8"),
 );
-// Validate the pinned corpus before producing metrics. A missing/duplicate
-// case or an invalid detector contract must never silently improve a score.
-const groups = new Set(["business", "multilingual", "unsupported"]);
-const ids = new Set();
-const industries = new Set(cases.map((entry) => entry.expected).filter((value) => value !== null));
-if (cases.length !== 120 || industries.size !== 12) throw Error("Unexpected benchmark shape");
+const { cases, groups, industries } = validateCorpus(corpus);
 const outcomes = cases.map(({ id, brief, expected, group }) => {
-  if (
-    typeof id !== "string" ||
-    !id ||
-    ids.has(id) ||
-    typeof brief !== "string" ||
-    !brief.trim() ||
-    !groups.has(group) ||
-    (group === "unsupported") !== (expected === null) ||
-    (expected !== null && (typeof expected !== "string" || !expected))
-  ) {
-    throw Error("Invalid or duplicate benchmark case");
-  }
-  ids.add(id);
   const actual = detectCuratedIndustry(brief, { expanded: true });
   if (actual !== null && !industries.has(actual)) {
     throw Error("Unexpected detector result for " + id);
