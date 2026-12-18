@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import process from "node:process";
+import { URL } from "node:url";
+import { setTimeout, clearTimeout } from "node:timers";
+import http from "node:http";
+import { spawn } from "node:child_process";
 
 const html = readFileSync(
   new URL("../docs/prototypes/liveward-v060-r92.html", import.meta.url),
@@ -319,3 +324,141 @@ test("checkout unknown leaves plan unchanged", () => {
   assert.equal(run("planState"), "Free");
   assert.equal(run("lastAction"), "Checkout not confirmed");
 });
+
+test("HTML apply requires an explicit current full-document confirmation; structured heads refuse", () => {
+  const { run } = fixture();
+  run(
+    'form.text="A cafe";projects=[makeProject()];active=projects[0].id;pendingCode="<html><body>Replacement</body></html>";applyCode()',
+  );
+  assert.equal(run("current().format"), "structured-section");
+  assert.equal(run("current().data.raw"), null);
+  assert.equal(run("pendingImport"), null);
+  run('current().format="full-html";applyCode()');
+  assert.equal(run("lastAction"), "Replace this HTML draft?");
+  assert.equal(run("current().data.raw"), null);
+  run("cancelHtmlReplacement()");
+  assert.equal(run("pendingImport"), null);
+  assert.match(run("pendingCode"), /Replacement/);
+  run("applyCode();current().next++;confirmImport()");
+  assert.equal(run("current().data.raw"), null);
+  run("applyCode();confirmImport()");
+  assert.match(run("current().data.raw"), /Replacement/);
+  assert.equal(run("current().history.length"), 1);
+});
+
+test("file import refuses structured heads and ignores late read after revision advances", async () => {
+  const { run, node } = fixture();
+  run('form.text="A cafe";projects=[makeProject()];active=projects[0].id');
+  node("importFile").files = [{ text: () => Promise.resolve("<html>File</html>") }];
+  await run("importHtml()");
+  assert.equal(run("pendingImport"), null);
+  run('current().format="full-html"');
+  let resolve;
+  node("importFile").files = [
+    {
+      text: () =>
+        new Promise((r) => {
+          resolve = r;
+        }),
+    },
+  ];
+  const importing = run("importHtml()");
+  run("current().next++");
+  resolve("<html>File</html>");
+  await importing;
+  assert.equal(run("pendingImport"), null);
+  assert.equal(run("current().data.raw"), null);
+});
+
+// GitHub hosts the same stock Chrome used by the repository's browser gate.
+// Local/production build environments opt out unless explicitly requested.
+test(
+  "R9.2 real Chrome renders both release shells and exercises HTML and private exit controls",
+  {
+    skip: process.env.GITHUB_ACTIONS !== "true" && process.env.LIVEWARD_R92_BROWSER !== "1",
+    timeout: 140_000,
+  },
+  async () => {
+    const driver = `<script>
+  (()=>{const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const button=(name,root=document)=>Array.from(root.querySelectorAll("button")).find(b=>b.textContent.trim()===name);
+  try{
+    check(document.querySelectorAll(".starter").length===12,"starter gallery");
+    check(document.documentElement.scrollWidth<=innerWidth+2,"landing overflow");
+    // Seed only a deterministic fictional project; drive the actual UI buttons.
+    form.text="A cafe with a real menu";form.name="R92 browser fixture";account=true;
+    const project=makeProject();projects=[project];active=project.id;saveState="saved";go("editor");
+    check(!button("Review & publish"),"private release exposes publication");
+    button("HTML").click();const code=document.querySelector("textarea.code");
+    check(!!code,"HTML editor absent");code.value="<html><body>Changed fixture</body></html>";
+    code.dispatchEvent(new Event("input",{bubbles:true}));button("Apply HTML").click();
+    check(document.querySelector("#dialogTitle").textContent==="Replace this HTML draft?","confirmation missing");
+    button("Cancel",document.querySelector("#dialog")).click();
+    check(project.data.raw===null,"cancel mutated draft");
+    button("Apply HTML").click();button("Replace HTML draft",document.querySelector("#dialog")).click();
+    check(project.data.raw.includes("Changed fixture"),"HTML replacement missing");
+    selectRelease("0.6.0");check(!!button("Review & publish"),"full release missing publish");
+    check(document.documentElement.scrollWidth<=innerWidth+2,"workspace overflow");
+    demoState.storage="unknown";persistDraft(project);document.querySelector("#navProfile").click();
+    button("Sign out").click();check(document.querySelector("#dialogTitle").textContent==="Sign out without confirming save?","unsafe logout");
+    button("Sign out without confirming save",document.querySelector("#dialog")).click();
+    check(!account&&!current()&&!document.querySelector("#site"),"prior draft visible");
+    document.body.dataset.r92Result="pass";
+  }catch(e){document.body.dataset.r92Result="fail";document.body.dataset.r92Error=e.message}})();
+  </script>`;
+    const end = html.lastIndexOf("</body></html>");
+    const served = html.slice(0, end) + driver + html.slice(end);
+    const server = http.createServer((req, res) => {
+      if (req.url === "/") {
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(served);
+      } else {
+        res.statusCode = 404;
+        res.end();
+      }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      for (const size of ["1440,900", "390,844"]) {
+        const chrome = spawn(
+          process.env.CHROME_BIN ?? "google-chrome",
+          [
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-background-networking",
+            "--no-first-run",
+            "--virtual-time-budget=10000",
+            "--window-size=" + size,
+            "--dump-dom",
+            "http://127.0.0.1:" + server.address().port + "/",
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let output = "",
+          errors = "";
+        chrome.stdout.on("data", (x) => (output += x));
+        chrome.stderr.on("data", (x) => (errors += x));
+        const exit = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            chrome.kill();
+            reject(Error("R9.2 browser fixture timed out"));
+          }, 60_000);
+          chrome.on("error", (e) => {
+            clearTimeout(timer);
+            reject(e);
+          });
+          chrome.on("close", (code) => {
+            clearTimeout(timer);
+            resolve(code);
+          });
+        });
+        assert.equal(exit, 0, errors.slice(-1000));
+        const opening = output.match(/<body[^>]*>/)?.[0] ?? "";
+        assert.match(opening, /data-r92-result="pass"/, size + " " + opening);
+      }
+    } finally {
+      server.close();
+    }
+  },
+);
