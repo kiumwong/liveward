@@ -16,6 +16,7 @@
 //   in-page "#id" links only.
 import { CONTENT_CSP } from "../public/content-csp.js";
 import { validateManifest } from "./section.mjs";
+import { alternateBackground, contrastRatio } from "./theme.mjs";
 
 export const RENDERER_VERSION = 1;
 
@@ -25,34 +26,9 @@ export const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ES
 const THEME_CSS =
   /^\[data-liveward-theme="1"\] \{\n {2}--lw-primary: #[0-9a-f]{6};\n {2}--lw-background: #[0-9a-f]{6};\n {2}--lw-text: #[0-9a-f]{6};\n {2}--lw-accent: #[0-9a-f]{6};\n {2}--lw-on-primary: #(?:000000|ffffff);\n {2}--lw-on-accent: #(?:000000|ffffff);\n\}\n$/;
 
-// Same WCAG math as compileTheme (#99). The renderer re-checks contrast
-// itself so a caller cannot bypass the LW68-THEME-03 hard-fail by passing
-// well-formed CSS that was never compiled.
-function luminance(hex) {
-  const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-  const linear = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-}
-export function contrastRatio(a, b) {
-  const levels = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (levels[0] + 0.05) / (levels[1] + 0.05);
-}
-// The alternating section tint is computed here (6% primary over the
-// background, per sRGB channel) and emitted as --lw-alt, so the colour that
-// is contrast-checked is exactly the colour that is rendered.
-function mix(a, b, weight) {
-  return (
-    "#" +
-    [1, 3, 5]
-      .map((i) => {
-        const value = Math.round(
-          parseInt(a.slice(i, i + 2), 16) * weight + parseInt(b.slice(i, i + 2), 16) * (1 - weight),
-        );
-        return value.toString(16).padStart(2, "0");
-      })
-      .join("")
-  );
-}
+// Reuse the compiler's exact contrast and tint math; the renderer still
+// independently checks every parsed role, including caller-supplied on-colors.
+export { contrastRatio };
 const PAIRS = [
   ["text", "background", 4.5],
   ["on-primary", "primary", 4.5],
@@ -68,7 +44,7 @@ function themeColors(css) {
   const v = Object.fromEntries(
     [...css.matchAll(/--lw-([a-z-]+): (#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]),
   );
-  v.alt = mix(v.primary, v.background, 0.06);
+  v.alt = alternateBackground(v.primary, v.background);
   return v;
 }
 export function themeContrast(css) {
