@@ -1,6 +1,8 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
+import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
+import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import * as editor from "/section-editor.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
@@ -287,6 +289,8 @@ let sectionProblemShown = false;
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
 let failedReferences = [];
+// Feature Library picks (catalog ids), used with or without a reference site.
+let libraryPicks = [];
 // At most one failed entry per attempted page (the 3-reference cap bounds
 // the list); the generation shortfall is capped so a long failure reason
 // cannot blow up the generation message.
@@ -619,10 +623,12 @@ function render(report = null) {
       sectionDraft && selectedSection && !candidate && pendingCode === null
         ? selectedSection
         : null;
-    $("preview").srcdoc = previewDocument(
-      outline
-        ? editor.highlightSection(pendingSection?.html ?? repaired.html, outline)
-        : repaired.html,
+    setPreview(
+      previewDocument(
+        outline
+          ? editor.highlightSection(pendingSection?.html ?? repaired.html, outline)
+          : repaired.html,
+      ),
     );
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
@@ -851,6 +857,7 @@ function setBusy(v) {
     "insertArtwork",
     "model",
     "referenceUrl",
+    "referenceTrait",
     "referenceConsent",
     "addReference",
     "clearReferences",
@@ -860,7 +867,11 @@ function setBusy(v) {
     "newProjectButton",
   ])
     $(id).disabled = v;
-  for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("referenceList").querySelectorAll(
+    "button, .reference-features input, .reference-trait",
+  ))
+    control.disabled = v;
+  renderFeatureLibrary();
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("sectionEditor").querySelectorAll("button,input,textarea,select"))
     control.disabled = v;
@@ -1065,6 +1076,35 @@ function updateFlow() {
   $("flowCustomize").classList.toggle("current", currentStage === "editor");
   $("flowReview").classList.toggle("current", currentStage === "review");
 }
+// Chrome can run the sandboxed srcdoc preview in its own process. A frame
+// that loads while the preview is hidden (editor stage or code tab not
+// shown) may then never paint once revealed, leaving a blank preview even
+// though the page is fine. Track that case and, when the preview becomes
+// visible, swap in a fresh frame with the same document.
+let previewLoadedHidden = false;
+const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
+// Also re-check when the frame finishes loading: the preview may have been
+// hidden after srcdoc was set but before the document loaded.
+function watchPreviewLoad(frame) {
+  frame.onload = () => {
+    if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
+  };
+}
+function setPreview(doc) {
+  const frame = $("preview");
+  watchPreviewLoad(frame);
+  frame.srcdoc = doc;
+  previewLoadedHidden = !shown(frame);
+}
+function revealPreview() {
+  const frame = $("preview");
+  if (!previewLoadedHidden || !shown(frame) || typeof frame.replaceWith !== "function") return;
+  previewLoadedHidden = false;
+  const fresh = frame.cloneNode(false);
+  watchPreviewLoad(fresh);
+  fresh.srcdoc = frame.srcdoc;
+  frame.replaceWith(fresh);
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
@@ -1076,6 +1116,7 @@ function showStage(name) {
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
   updateFlow();
+  revealPreview();
 }
 // --- Gallery ---------------------------------------------------------------
 function renderGallery() {
@@ -1403,10 +1444,19 @@ async function createWebsite() {
   startActivity("Generating website");
   status("Generating…");
   try {
-    const structured = sectionEditingAvailable && $("editableSections").checked;
+    // Catalog picks aren't in the section contract yet; the server keeps
+    // such requests on the HTML path, so don't ask for sections with them.
+    const structured =
+      sectionEditingAvailable && $("editableSections").checked && !libraryPicks.length;
     const data = await api(
       "generate",
-      { prompt, model: $("model").value, references, ...(structured ? { structured: true } : {}) },
+      {
+        prompt,
+        model: $("model").value,
+        references,
+        libraryFeatures: libraryPicks,
+        ...(structured ? { structured: true } : {}),
+      },
       activity,
     );
     if (currentProjectId !== opProject || opId !== operationSeq) {
@@ -1491,6 +1541,7 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
+        libraryFeatures: libraryPicks,
         html: outbound.html,
       },
       activity,
@@ -1960,6 +2011,43 @@ function referenceShortfall() {
   if (text.length > SHORTFALL_MAX_LENGTH) text = text.slice(0, SHORTFALL_MAX_LENGTH) + "…";
   return text;
 }
+// Feature Library checkboxes. Built once and then updated in place, so
+// focus stays on a box across re-renders. Unticked boxes are disabled at the
+// cap so the request never carries more than the server accepts; the count
+// line says why and announces reaching or leaving the cap.
+function renderFeatureLibrary() {
+  const list = $("featureLibraryList");
+  if (!list) return;
+  if (!list.children.length)
+    for (const id of LIBRARY_FEATURES) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = id;
+      box.addEventListener("change", () => {
+        const picked = new Set(libraryPicks);
+        if (box.checked) picked.add(id);
+        else picked.delete(id);
+        libraryPicks = LIBRARY_FEATURES.filter((x) => picked.has(x));
+        renderFeatureLibrary();
+      });
+      label.append(box, " " + FEATURE_LABELS[id.replace(/-(?=[^-]+$)/, ":")]);
+      list.append(label);
+    }
+  const full = libraryPicks.length >= MAX_LIBRARY_FEATURES;
+  for (const box of list.querySelectorAll("input")) {
+    box.checked = libraryPicks.includes(box.value);
+    box.disabled = busy || (full && !box.checked);
+  }
+  const count = $("featureLibraryCount");
+  const text =
+    libraryPicks.length +
+    " of " +
+    MAX_LIBRARY_FEATURES +
+    " picked" +
+    (full ? ". Untick one to choose a different feature." : ".");
+  if (count && count.textContent !== text) count.textContent = text;
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -1968,6 +2056,9 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
+      (e.readBy === "browser"
+        ? " · Read with Cloudflare's browser (the site blocked a plain request or needed scripts)"
+        : "") +
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
@@ -1977,6 +2068,8 @@ function renderReferences() {
             : " · Source signals ready");
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = e.trait || "";
     trait.placeholder = "What to borrow…";
     trait.setAttribute("aria-label", "What to borrow from " + e.source);
@@ -1984,6 +2077,58 @@ function renderReferences() {
       e.trait = trait.value;
     });
     p.append(trait);
+    const features = e.observations?.features ?? [];
+    if (Array.isArray(e.observations?.features) && !features.length) {
+      const none = document.createElement("small");
+      none.className = "reference-features-note";
+      none.textContent =
+        "No specific features were detected on this site. Its overall look will still guide your design.";
+      p.append(none);
+    }
+    if (features.length) {
+      // Features detected on this site; ticked ones become sections of the
+      // user's site. Labels come from Liveward's own catalog, never the site.
+      const group = document.createElement("fieldset");
+      group.className = "reference-features";
+      const legend = document.createElement("legend");
+      legend.textContent = "Features to borrow";
+      const note = document.createElement("small");
+      note.className = "reference-features-note";
+      note.id = "reference-features-note-" + index;
+      note.textContent =
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built. Forms are layout only until you connect them.";
+      group.setAttribute("aria-describedby", note.id);
+      group.append(legend, note);
+      // Too-close guard: say so when most of this site is ticked. The
+      // server applies the same rule (tooClose) when it builds the request.
+      const close = document.createElement("small");
+      close.className = "reference-close-note";
+      close.setAttribute("role", "status");
+      const updateClose = () => {
+        close.textContent = tooClose((e.borrow ?? []).length, features.length)
+          ? "You've picked a lot of this site, so Liveward will aim for different colors, fonts and section order to keep your site your own. Check the preview."
+          : "";
+      };
+      for (const f of features) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = (e.borrow ?? []).includes(f.id);
+        box.disabled = busy;
+        box.addEventListener("change", () => {
+          const picked = new Set(e.borrow ?? []);
+          if (box.checked) picked.add(f.id);
+          else picked.delete(f.id);
+          e.borrow = features.map((x) => x.id).filter((id) => picked.has(id));
+          updateClose();
+        });
+        label.append(box, " " + (FEATURE_LABELS[f.pattern + ":" + f.variant] ?? f.pattern));
+        group.append(label);
+      }
+      updateClose();
+      group.append(close);
+      p.append(group);
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -2002,6 +2147,8 @@ function renderReferences() {
     p.textContent = "Could not add " + failed.source + ": " + failed.message;
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = failed.trait || "";
     trait.placeholder = "What to borrow instead (optional)";
     trait.setAttribute("aria-label", "What to borrow instead from " + failed.source);
@@ -2024,6 +2171,7 @@ function renderReferences() {
   }
   if (!references.length && !failedReferences.length)
     list.textContent = "No inspiration yet — add a website for more tailored design.";
+  renderFeatureLibrary();
   updateCreationReady();
 }
 async function addInspiration() {
@@ -2042,7 +2190,9 @@ async function addInspiration() {
     return;
   }
   setBusy(true);
-  referenceStatus("Verifying public DNS and analyzing website inspiration…");
+  referenceStatus(
+    "Verifying public DNS and analyzing website inspiration… If the site blocks a plain request, this can take up to half a minute.",
+  );
   try {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source)) {
@@ -2071,6 +2221,7 @@ async function addInspiration() {
       // missing or failed projection must never be displayed as measured.
       data.evidence.projectionStatus = "signals-only";
     }
+    if (data.readBy === "browser") data.evidence.readBy = "browser";
     // The trait is a working input: what to borrow from this reference.
     data.evidence.trait = $("referenceTrait").value.trim();
     references = [...references, data.evidence];
@@ -2157,6 +2308,7 @@ function tab(code) {
   $("preview").hidden = code;
   $("showCode").setAttribute("aria-pressed", String(code));
   $("showPreview").setAttribute("aria-pressed", String(!code));
+  revealPreview();
 }
 function mobile(on) {
   $("preview").classList.toggle("mobile", on);
@@ -2188,6 +2340,7 @@ function snapshotProject() {
     pendingCode,
     failedReferences: JSON.parse(JSON.stringify(failedReferences)),
     references: JSON.parse(JSON.stringify(references)),
+    libraryPicks: [...libraryPicks],
     html,
     revision: draftRevision,
     revisionSeq,
@@ -2234,6 +2387,7 @@ function loadProject(project) {
   savedBrief = project.brief;
   references = JSON.parse(JSON.stringify(project.references));
   failedReferences = JSON.parse(JSON.stringify(project.failedReferences ?? []));
+  libraryPicks = (project.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
   html = project.html;
   committedHtml = html;
   draftRevision = project.revision;
@@ -2279,6 +2433,7 @@ function resetWorkspace(why = "switched") {
   savedBrief = "";
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -2618,9 +2773,10 @@ $("referenceUrl").addEventListener("keydown", (event) => {
 $("clearReferences").onclick = () => {
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   renderReferences();
   $("referenceConsent").checked = false;
-  referenceStatus("Inspiration cleared.");
+  referenceStatus("Inspiration websites and library picks cleared.");
 };
 // --- Startup -------------------------------------------------------------------
 renderPalettes();

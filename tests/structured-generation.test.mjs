@@ -116,6 +116,18 @@ test("refinement ignores the opt-in and stays on the HTML path", async () => {
   assert.equal((await r.json()).revision, undefined);
 });
 
+test("catalog feature picks keep the HTML path so they are not dropped", async () => {
+  const seen = [];
+  const r = await generate(
+    { prompt: "A hair salon", structured: true, libraryFeatures: ["booking-link"] },
+    { AI: aiReturning(html, seen), SECTION_GENERATION: "on" },
+  );
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).revision, undefined);
+  assert.doesNotMatch(seen[0][0].content, /Return only one JSON object/);
+  assert.match(seen[0][1].content, /libraryFeatures/);
+});
+
 test("an invalid reply fails with structured_output after exactly one inference", async () => {
   for (const content of [html, "not json", JSON.stringify({ sections: [] })]) {
     const seen = [];

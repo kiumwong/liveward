@@ -26,7 +26,7 @@ const start = () =>
       {
         config: {
           name: "d1-publication",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: {
             OWNER: { type: "d1", id: "owner-local" },
             PUBLIC: { type: "d1", id: "public-local" },
@@ -297,7 +297,7 @@ try {
       {
         config: {
           name: "liveward-sites-local",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { PUBLIC: { type: "d1", id: "public-local" } },
           manifest: {
             mainModule: "src/sites-worker.mjs",
