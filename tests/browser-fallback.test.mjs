@@ -101,19 +101,30 @@ test("a script-only shell is rendered; a normal page is never rendered", async (
 });
 
 test("challenge pages, empty renders, robots.txt and render errors keep the original failure", async () => {
+  const couldNot = /browser couldn't read the page either/;
   for (const [render, said] of [
     [
       async () => "<html><head><title>Just a moment...</title></head><body>x</body></html>",
-      /including Cloudflare's browser/,
+      /blocks automated readers, including Cloudflare's browser/,
     ],
-    [async () => shell, /including Cloudflare's browser/],
-    [async () => undefined, /including Cloudflare's browser/],
+    [async () => shell, couldNot],
+    [async () => "", couldNot],
+    [async () => "   \n ", couldNot],
+    [async () => "<script>" + "x".repeat(500) + "</script><!-- only noise -->", couldNot],
+    [async () => undefined, couldNot],
+    [async () => ({ unexpected: true }), couldNot],
     [async () => null, /browser is not available right now/],
     [
       async () => {
         throw Error("429 Browser time limit exceeded for today");
       },
-      /including Cloudflare's browser/,
+      couldNot,
+    ],
+    [
+      async () => {
+        throw Error("Browser render failed");
+      },
+      couldNot,
     ],
   ])
     await assert.rejects(

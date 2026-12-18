@@ -1088,16 +1088,25 @@ async function renderedEvidence(url, fetcher, browser) {
   try {
     html = await browser.render(url);
   } catch {
-    return { reason: "blocked" };
+    // A provider error, quota response or timeout: not proof the site blocked it.
+    return { reason: "failed" };
   }
   // render resolves null when the browser was not used (daily limit
   // reached or the counter unavailable).
   if (html === null) return { reason: "unavailable" };
-  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html))
-    return { reason: "blocked" };
+  if (typeof html !== "string") return { reason: "failed" };
+  // Only a recognized challenge page is evidence that the site blocked it.
+  if (CHALLENGE.test(html)) return { reason: "blocked" };
+  if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
   const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
-  const evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
+  if (!markup.trim()) return { reason: "failed" };
+  let evidence;
+  try {
+    evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
+  } catch {
+    return { reason: "failed" };
+  }
   browser.onRendered?.();
   return { evidence };
 }
@@ -1106,6 +1115,8 @@ async function renderedEvidence(url, fetcher, browser) {
 const BLOCKED_AFTER = {
   blocked:
     "This website blocks automated readers, including Cloudflare's browser. Try another public page.",
+  failed:
+    "This website restricts automated access, and Cloudflare's browser couldn't read the page either. Try another public page.",
   robots:
     "This website restricts automated access, and its robots.txt asks readers like Liveward's browser not to visit this page. Try another public page.",
   unavailable:
