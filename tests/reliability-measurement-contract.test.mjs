@@ -16,12 +16,20 @@ function report({ consent, coverage, events }) {
 
   const operations = new Map();
   for (const event of events) {
-    const { kind, state, operation } = event ?? {};
+    if (
+      event === null ||
+      typeof event !== "object" ||
+      Array.isArray(event) ||
+      Object.keys(event).length !== 3 ||
+      !["kind", "state", "operation"].every((name) => Object.hasOwn(event, name))
+    )
+      return unavailable("partial");
+    const { kind, state, operation } = event;
     const lane = lanes.get(kind);
     if (
       !lane ||
       typeof operation !== "string" ||
-      operation.length === 0 ||
+      operation.trim().length === 0 ||
       (state !== lane.pending && !lane.outcomes.includes(state))
     )
       return unavailable("partial");
@@ -116,4 +124,54 @@ test("missing consent or unknown coverage cannot appear as an observed zero", ()
     complete(event("generation", "denied"), event("generation", "dispatched")).counts,
     null,
   );
+});
+
+test("contradictory terminal save and publish outcomes with one operation suppress counts", () => {
+  for (const [kind, a, b] of [
+    ["save", "confirmed", "conflict"],
+    ["publish", "serving", "failed"],
+  ]) {
+    for (const [first, second] of [
+      [a, b],
+      [b, a],
+    ]) {
+      assert.deepEqual(
+        complete(event(kind, first), event(kind, "unconfirmed"), event(kind, second)),
+        {
+          coverage: "partial",
+          counts: null,
+          firstPublishConversion: null,
+        },
+      );
+    }
+  }
+});
+
+test("malformed events do not silently become zero or leak into the result", () => {
+  for (const malformed of [
+    null,
+    { kind: "other", state: "confirmed", operation: "synthetic-b" },
+    event("save", "serving", "synthetic-b"),
+    event("save", "confirmed", "  "),
+    event("save", "confirmed", 123),
+    { ...event("save", "confirmed", "synthetic-b"), unexpected: "synthetic-extra" },
+  ]) {
+    const result = complete(event("save", "confirmed"), malformed);
+    assert.deepEqual(result, { coverage: "partial", counts: null, firstPublishConversion: null });
+    assert.equal(JSON.stringify(result).includes("synthetic"), false);
+  }
+});
+
+test("a complete slice does not make an incompletely observed pooled interval complete", () => {
+  const observed = [event("publish", "serving")];
+  const incomplete = [];
+  const slice = report({ consent: true, coverage: "complete", events: observed });
+  assert.equal(slice.counts.publicationsServing, 1);
+  assert.equal(slice.firstPublishConversion, null);
+  const pooled = report({
+    consent: true,
+    coverage: "partial",
+    events: [...observed, ...incomplete],
+  });
+  assert.deepEqual(pooled, { coverage: "partial", counts: null, firstPublishConversion: null });
 });
