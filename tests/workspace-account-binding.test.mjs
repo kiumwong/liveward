@@ -94,9 +94,7 @@ test("workspace identity binding requires public session provenance and a test k
               async first() {
                 const row = await db.prepare(statement).bind(...args).first();
                 if (++lookups === 1) {
-                  sql
-                    .prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?")
-                    .run(racingDigest);
+                  sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?").run(racingDigest);
                 }
                 return row;
               },
