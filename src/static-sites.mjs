@@ -39,8 +39,17 @@ const HASH = /^[0-9a-f]{32}$/;
 const ORIGIN = /^https:\/\/liveward-sites\.[a-z0-9-]+\.workers\.dev$/;
 // Matches publication.mjs MAX_DOCUMENT (validDocument is the shared check).
 const MAX_DOCUMENT = 160000;
-// Pilot bounds, well inside Workers Free (20,000 asset files per version).
-export const MAX_STATIC_SITES = 5000;
+// Pilot bounds (LW104-CAPACITY). A Workers Free invocation allows 50 database
+// queries and 50 subrequests, and a deploy must read every document that
+// Cloudflare asks for in the same invocation. So the pilot is capped at 20
+// live sites, and a run refuses before uploading if more documents are asked
+// for than UPLOAD_DOC_BUDGET. Raising the cap needs a measured hosted run.
+export const MAX_STATIC_SITES = 20;
+export const UPLOAD_DOC_BUDGET = 20;
+// Database operations a run may spend on removals and cold or changed sites
+// (a cold site costs two: one document read, one cache write; a removal one).
+// More work continues on the next run, with no upload until it is all done.
+export const WORK_OPS_PER_RUN = 24;
 export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
 const MAX_BUCKETS = 1000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -71,6 +80,20 @@ CREATE TABLE IF NOT EXISTS static_removals (
   site_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending','verified')),
   epoch INTEGER NOT NULL DEFAULT 0);
+-- Removal bookkeeping happens in the same statement as the cache change, so a
+-- crash can't leave a removed site cached without a removal row, or a live
+-- site with a stale removal row.
+CREATE TRIGGER IF NOT EXISTS static_assets_removed AFTER DELETE ON static_assets BEGIN
+  INSERT INTO static_removals (site_id, generation, state, epoch)
+    SELECT OLD.site_id, generation, 'pending', OLD.epoch FROM static_deploy WHERE id = 1
+    ON CONFLICT(site_id) DO UPDATE SET generation = excluded.generation, state = 'pending', epoch = excluded.epoch;
+END;
+CREATE TRIGGER IF NOT EXISTS static_assets_live_insert AFTER INSERT ON static_assets BEGIN
+  DELETE FROM static_removals WHERE site_id = NEW.site_id;
+END;
+CREATE TRIGGER IF NOT EXISTS static_assets_live_update AFTER UPDATE ON static_assets BEGIN
+  DELETE FROM static_removals WHERE site_id = NEW.site_id;
+END;
 CREATE TABLE IF NOT EXISTS static_audit (
   id INTEGER PRIMARY KEY CHECK (id = 1), deployed_generation INTEGER NOT NULL,
   manifest TEXT NOT NULL, cursor TEXT NOT NULL);
@@ -242,26 +265,23 @@ async function fencedWrite(store, generation, sql, params) {
 
 // Hashes are cached by (site, epoch); a site is read in full only when new
 // or changed, one at a time.
-async function siteHashes(store, projection, rows, generation) {
+async function siteHashes(store, projection, rows, generation, cachedRows, budget) {
   const cached = new Map(
-    (await all(store, "SELECT site_id, epoch, hash, size FROM static_assets")).map((r) => [
-      r.site_id,
-      r,
-    ]),
+    (cachedRows ?? (await all(store, "SELECT site_id, epoch, hash, size FROM static_assets"))).map(
+      (r) => [r.site_id, r],
+    ),
   );
   const out = [];
   for (const { site_id, epoch } of rows) {
     let hit = cached.get(site_id);
     if (!hit || hit.epoch !== epoch || !HASH.test(String(hit.hash))) {
+      // Two database operations. Out of budget: stop with the cache already
+      // written for earlier sites, so the next run continues, and upload nothing.
+      if (budget && budget.left < 2) throw new StaticDeployError("incomplete_budget");
+      if (budget) budget.left -= 2;
       const body = await readDocument(projection, site_id, epoch);
       hit = { site_id, epoch, hash: await assetHash(body, "/x.html"), size: body.length };
-      // A site read as new or changed is live, so it is not a removal.
-      await fencedWrite(
-        store,
-        generation,
-        "DELETE FROM static_removals WHERE site_id = ?1 AND " + OWNS,
-        [site_id],
-      );
+      // The cache triggers clear any removal row for a site that is live again.
       await fencedWrite(
         store,
         generation,
@@ -343,8 +363,16 @@ function apiClient({ accountId, token, fetch: fetchImpl, deadline, now }) {
 // Uploads and deploys one generation. Only the fixed SITES_SCRIPT can be the
 // target. Returns { files, uploaded } or throws StaticDeployError; a throw
 // from the final PUT is "deploy_*" and its outcome is unknown.
-export async function deployGeneration({ api, store, projection, rows, generation }) {
-  const sites = await siteHashes(store, projection, rows, generation);
+export async function deployGeneration({
+  api,
+  store,
+  projection,
+  rows,
+  generation,
+  cached,
+  budget,
+}) {
+  const sites = await siteHashes(store, projection, rows, generation, cached, budget);
   const manifest = {};
   const byHash = new Map();
   let total = 0;
@@ -370,6 +398,14 @@ export async function deployGeneration({ api, store, projection, rows, generatio
     },
     "session",
   );
+  // Preflight: every requested document is read from the projection in this
+  // invocation. Refuse before any upload if that would exceed the budget.
+  const asked = new Set((session?.buckets ?? []).flat());
+  if (
+    Array.isArray(session?.buckets) &&
+    [...asked].filter((h) => byHash.get(h)?.site).length > UPLOAD_DOC_BUDGET
+  )
+    throw new StaticDeployError("upload_budget");
   if (
     typeof session?.jwt !== "string" ||
     !Array.isArray(session.buckets) ||
@@ -507,42 +543,38 @@ export async function reconcile({
   try {
     rows = await readLive(projection);
     const live = new Set(rows.map((r) => r.site_id));
-    // A republished site is no longer a removal.
-    // Only pending removals are scanned (bounded by recent churn). A verified
-    // removal that is republished has no cached asset, so deployGeneration
-    // clears it when the site is read as new.
-    for (const { site_id } of await all(
-      store,
-      "SELECT site_id FROM static_removals WHERE state = 'pending'",
-    ))
-      if (live.has(site_id))
-        await fencedWrite(
-          store,
-          generation,
-          "DELETE FROM static_removals WHERE site_id = ?1 AND " + OWNS,
-          [site_id],
-        );
+    const budget = { left: WORK_OPS_PER_RUN };
     // Sites that were deployed before and are no longer live are removals.
-    const cached = await all(store, "SELECT site_id, epoch FROM static_assets");
-    for (const { site_id, epoch } of cached)
-      if (!live.has(site_id)) {
-        await fencedWrite(
-          store,
-          generation,
-          "INSERT INTO static_removals SELECT ?1, ?2, 'pending', ?3 WHERE " +
-            OWNS +
-            " ON CONFLICT(site_id) DO UPDATE SET generation = ?2, state = 'pending', epoch = ?3",
-          [site_id, generation, epoch],
-        );
-        await fencedWrite(
-          store,
-          generation,
-          "DELETE FROM static_assets WHERE site_id = ?1 AND " + OWNS,
-          [site_id],
-        );
+    // Deleting the cache row records the pending removal in the same
+    // statement (trigger), and a republished site's cache insert clears it.
+    // Work beyond the budget continues on the next run; nothing is uploaded
+    // until all of it is done.
+    const cached = await all(store, "SELECT site_id, epoch, hash, size FROM static_assets");
+    const kept = [];
+    for (const row of cached) {
+      if (live.has(row.site_id)) {
+        kept.push(row);
+        continue;
       }
+      if (budget.left < 1) throw new StaticDeployError("incomplete_budget");
+      budget.left -= 1;
+      await fencedWrite(
+        store,
+        generation,
+        "DELETE FROM static_assets WHERE site_id = ?1 AND " + OWNS,
+        [row.site_id],
+      );
+    }
     const api = apiClient({ accountId, token, fetch: fetchImpl, deadline, now });
-    deployed = await deployGeneration({ api, store, projection, rows, generation });
+    deployed = await deployGeneration({
+      api,
+      store,
+      projection,
+      rows,
+      generation,
+      cached: kept,
+      budget,
+    });
   } catch (error) {
     const code = error instanceof StaticDeployError ? error.code : "internal";
     // A failed or interrupted final PUT may still have been applied.

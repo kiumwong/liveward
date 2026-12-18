@@ -8,6 +8,9 @@ import {
   LEASE_MARGIN_MS,
   LEASE_MS,
   MAX_REMOVAL_PROOFS,
+  MAX_STATIC_SITES,
+  UPLOAD_DOC_BUDGET,
+  WORK_OPS_PER_RUN,
   needsReconcile,
   readBounded,
   REMOVAL_CHECKS_PER_RUN,
@@ -616,7 +619,7 @@ test("a stale run's removal writes are fenced once a newer run holds the lease",
           return {
             all: () => b.all(),
             run: async () => {
-              if (sql.startsWith("INSERT INTO static_removals"))
+              if (sql.startsWith("DELETE FROM static_assets"))
                 w.sqlite.prepare("UPDATE static_deploy SET generation = generation + 1").run();
               return b.run();
             },
@@ -739,21 +742,32 @@ const history = (w, count, generation = 1) => {
     ins.run("old" + String(n).padStart(5, "0").padEnd(20, "x"), generation);
 };
 
-test("normal churn and a cold cache stay linear in changes, and removal history adds no queries", async () => {
+test("a cold cache converges in bounded runs, and removal history adds no queries", async () => {
   const run = async (historyRows) => {
     const w = world();
-    for (let n = 1; n <= 60; n++) w.put(n);
+    for (let n = 1; n <= MAX_STATIC_SITES; n++) w.put(n);
     history(w, historyRows, 0);
     const store = counting(w.db);
-    const out = await reconcile(args(w, cloud(), { store }));
+    const c = cloud();
+    let runs = 0;
+    let out;
+    do {
+      runs++;
+      const before = store.stats.queries;
+      out = await reconcile(args(w, c, { store }));
+      // Well under the 50 queries one Free invocation allows.
+      assert.ok(
+        store.stats.queries - before <= 45,
+        "queries in run " + (store.stats.queries - before),
+      );
+    } while (out.state !== "deployed" && runs < 10);
     assert.equal(out.state, "deployed");
-    return store.stats.queries;
+    return { queries: store.stats.queries, runs };
   };
   const clean = await run(0);
   const old = await run(400);
-  assert.equal(old, clean, "400 historical removals add no queries");
-  // 60 cold sites: one read and two writes each, plus a fixed overhead.
-  assert.ok(clean <= 3 * 60 + 40, "queries " + clean);
+  assert.deepEqual(old, clean, "400 historical removals add no queries or runs");
+  assert.ok(clean.runs >= 2 && clean.runs <= 4, "runs " + clean.runs);
 });
 
 test("the live cap is applied in SQL, before rows are materialized", async () => {
@@ -855,10 +869,15 @@ test("a verification-only audit never uploads, even when the outcome is unknown"
 
 test("removals beyond one run's page stay pending, block the release claim, and drain by audit", async () => {
   const w = world();
-  for (let n = 1; n <= 60; n++) w.put(n);
+  w.put(1);
   const c = cloud();
   await reconcile(args(w, c));
-  for (let n = 1; n <= 60; n++) w.put(n, "revoked", 2);
+  // A backlog from earlier runs, larger than one run's page.
+  const ins = w.sqlite.prepare(
+    "INSERT INTO static_removals (site_id, generation, state, epoch) VALUES (?1, 1, 'pending', 1)",
+  );
+  for (let n = 0; n < 60; n++) ins.run("gone" + String(n).padStart(5, "0").padEnd(20, "x"));
+  w.put(1, "live", 2);
   const p = probing(c);
   const out = await reconcile(args(w, c, { fetch: p.fetch }));
   assert.equal(out.state, "deployed");
@@ -901,4 +920,77 @@ test("a republished site clears its verified removal, and old proofs are pruned 
     w.sqlite.prepare("SELECT COUNT(*) n FROM static_removals").get().n,
     MAX_REMOVAL_PROOFS,
   );
+});
+
+const uploads = (c) => c.calls.filter((x) => x.path.endsWith("/assets-upload-session")).length;
+const burst = async (w, c, { unknownFirst = false } = {}) => {
+  for (let n = 1; n <= MAX_STATIC_SITES; n++) w.put(n);
+  let first;
+  for (let i = 0; i < 10 && first?.state !== "deployed"; i++) first = await reconcile(args(w, c));
+  assert.equal(first.state, "deployed");
+  const base = uploads(c);
+  if (unknownFirst)
+    w.sqlite.prepare("UPDATE static_deploy SET state = 'unknown' WHERE id = 1").run();
+  // Every site is removed and as many new ones appear: 20 removals + 20 cold sites.
+  for (let n = 1; n <= MAX_STATIC_SITES; n++) w.put(n, "revoked", 2);
+  for (let n = 101; n < 101 + MAX_STATIC_SITES; n++) w.put(n);
+  return base;
+};
+
+test("a burst beyond one run's budget stays unverified, uploads nothing, then uploads once", async () => {
+  const w = world();
+  const c = cloud();
+  const base = await burst(w, c);
+  const generation = w.deploy().deployed_generation;
+  let runs = 0;
+  let out;
+  do {
+    runs++;
+    const calls = c.calls.length;
+    const store = counting(w.db);
+    out = await reconcile(args(w, c, { store }));
+    assert.ok(store.stats.queries <= 45, "queries " + store.stats.queries);
+    if (out.state !== "deployed") {
+      assert.deepEqual([out.state, out.code], ["failed", "incomplete_budget"]);
+      assert.equal(c.calls.length, calls, "no Cloudflare call while incomplete");
+      assert.equal(
+        w.deploy().deployed_generation,
+        generation,
+        "nothing new is recorded as deployed",
+      );
+      assert.equal((await releaseStatus(w.db)).released, false);
+    }
+  } while (out.state !== "deployed" && runs < 10);
+  assert.equal(out.state, "deployed");
+  assert.ok(runs >= 3, "runs " + runs);
+  assert.equal(uploads(c) - base, 1, "exactly one upload after the work is complete");
+  assert.equal(w.sqlite.prepare("SELECT COUNT(*) n FROM static_assets").get().n, MAX_STATIC_SITES);
+});
+
+test("continuing after an unknown outcome never uploads until the work is complete, and the audit never uploads", async () => {
+  const w = world();
+  const c = cloud();
+  const base = await burst(w, c, { unknownFirst: true });
+  const first = await reconcile(args(w, c));
+  assert.equal(first.code, "incomplete_budget");
+  assert.equal(uploads(c), base, "no upload while incomplete");
+  const calls = c.calls.length;
+  const audit = await auditServing({ store: w.db, origin: ORIGIN, fetch: c.fetch });
+  assert.deepEqual([audit.ok, audit.state], [false, "failed"]);
+  assert.equal(c.calls.length, calls, "an audit makes no Cloudflare call");
+  let out = first;
+  for (let i = 0; i < 10 && out.state !== "deployed"; i++) out = await reconcile(args(w, c));
+  assert.equal(out.state, "deployed");
+  assert.equal(uploads(c) - base, 1);
+});
+
+test("a live set over the pilot cap is refused before any work", async () => {
+  const w = world();
+  for (let n = 1; n <= MAX_STATIC_SITES + 1; n++) w.put(n);
+  const c = cloud();
+  const out = await reconcile(args(w, c));
+  assert.deepEqual([out.state, out.code], ["failed", "too_many_sites"]);
+  assert.equal(c.calls.length, 0);
+  assert.ok(UPLOAD_DOC_BUDGET >= MAX_STATIC_SITES, "the upload budget covers the cap");
+  assert.ok(WORK_OPS_PER_RUN >= 2);
 });
