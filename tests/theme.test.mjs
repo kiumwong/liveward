@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  alternateBackground,
   applyTheme,
   compileTheme,
   contrastRatio,
@@ -111,11 +112,11 @@ test("applyTheme blocks failing contrast, including the R8 white-on-near-white r
 });
 test("applyTheme returns frozen contrast checks with the revision", () => {
   const edited = applyTheme({ themeContractVersion: 1, html: "<main>x</main>" }, base);
-  assert.equal(edited.themeChecks.length, 5);
+  assert.equal(edited.themeChecks.length, 8);
   assert.ok(edited.themeChecks.every((c) => c.passes));
   assert.ok(Object.isFrozen(edited.themeChecks) && Object.isFrozen(edited.palette));
 });
-test("every preset passes all five contrast checks", () => {
+test("every preset passes all eight contrast checks", () => {
   for (const palette of Object.values(PRESETS)) {
     assert.deepEqual(
       compileTheme(palette).checks.map((c) => [c.pair, c.passes]),
@@ -125,6 +126,9 @@ test("every preset passes all five contrast checks", () => {
         ["accent-text", true],
         ["primary-on-background", true],
         ["accent-on-background", true],
+        ["body-text-on-alt", true],
+        ["primary-on-alt", true],
+        ["accent-on-alt", true],
       ],
     );
   }
@@ -150,4 +154,16 @@ test("contrast boundaries around 4.5:1 and 3:1", () => {
 });
 test("symbol keys are rejected", () => {
   assert.throws(() => validatePalette({ ...base, [Symbol("x")]: "#000000" }), /Invalid palette/);
+});
+
+test("alternating section backgrounds must pass the renderer role checks before commit", () => {
+  const palette = { primary: "#767676", background: "#ffffff", text: "#000000", accent: "#333333" };
+  assert.equal(alternateBackground(palette.primary, palette.background), "#f7f7f7");
+  const result = compileTheme(palette);
+  assert.ok(result.checks.slice(0, 5).every((check) => check.passes));
+  assert.equal(result.checks.find((check) => check.pair === "primary-on-alt").passes, false);
+  assert.throws(() => applyTheme({ themeContractVersion: 1 }, palette), /primary-on-alt/);
+  assert.equal(result.css.match(/--lw-/g).length, 6); // Renderer owns tint output.
+  assert.doesNotMatch(result.css, /--lw-alt/);
+  assert.throws(() => alternateBackground("transparent", "#ffffff"), /Invalid color/);
 });

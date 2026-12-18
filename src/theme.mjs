@@ -42,16 +42,38 @@ function onColor(color) {
   return contrastRatio(color, "#000000") >= contrastRatio(color, "#ffffff") ? "#000000" : "#ffffff";
 }
 
+// Match #110 trusted renderer's exact 6% sRGB primary tint. This is a
+// checked rendering role, not a seventh user-supplied CSS token.
+export function alternateBackground(primary, background) {
+  const a = normalizeColor(primary);
+  const b = normalizeColor(background);
+  return (
+    "#" +
+    [1, 3, 5]
+      .map((i) => {
+        const value = Math.round(
+          parseInt(a.slice(i, i + 2), 16) * 0.06 + parseInt(b.slice(i, i + 2), 16) * 0.94,
+        );
+        return value.toString(16).padStart(2, "0");
+      })
+      .join("")
+  );
+}
+
 export function compileTheme(palette) {
   const p = validatePalette(palette);
   const onPrimary = onColor(p.primary);
   const onAccent = onColor(p.accent);
+  const alt = alternateBackground(p.primary, p.background);
   const checks = [
     ["body-text", p.text, p.background, 4.5],
     ["primary-text", onPrimary, p.primary, 4.5],
     ["accent-text", onAccent, p.accent, 4.5],
     ["primary-on-background", p.primary, p.background, 4.5],
     ["accent-on-background", p.accent, p.background, 3],
+    ["body-text-on-alt", p.text, alt, 4.5],
+    ["primary-on-alt", p.primary, alt, 4.5],
+    ["accent-on-alt", p.accent, alt, 3],
   ].map(([pair, foreground, background, minimum]) => {
     const ratio = contrastRatio(foreground, background);
     return { pair, ratio, minimum, passes: ratio >= minimum };
