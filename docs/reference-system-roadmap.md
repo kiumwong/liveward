@@ -280,3 +280,12 @@ switching it on is a separate founder step.
 Free and that inspiration and generation work on the new runtime, so
 this PR sets `BROWSER_REFERENCES` to `"on"`. It takes effect when the founder
 merges it. Set it back to `"off"` in `wrangler.jsonc` to disable it.
+
+## Large pages: compact before the size check (2026-12-18)
+
+Founder report: large homepages such as shopify.com showed "Partial source evidence only — page exceeded the analysis limit", which means structure tags only (no colors, fonts or features). Most of such a page is inline JSON and app scripts, inline SVG icons and base64 data URIs, none of which carry design evidence.
+
+- HTML is now read up to 2 MB (was 512 KB), then `compactHtml` (`src/html-compact.mjs`) drops comments, inline script bodies (the empty `<script src>` tag stays for widget detection), inline SVG drawings and data URIs over 200 characters. Styles and visible markup are kept.
+- Only a page still over 524,288 characters after compaction takes the partial path. The rendered-browser result is compacted the same way before its 100,000-character snapshot.
+- The compactor is a single indexOf pass, so hostile input stays linear; an unclosed comment, script or SVG leaves the rest of the page untouched so the partial parser still treats it as raw text.
+- Known limit: analysis still sees the first 100,000 characters of the compacted page, so a page with very long markup before its main content can lose later sections. CPU on a 2 MB page was 3 to 10 ms locally; production CPU on real large pages is not yet measured.

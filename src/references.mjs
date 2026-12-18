@@ -1,4 +1,5 @@
 import { partialStructure } from "./partial-reference.mjs";
+import { compactHtml } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
 import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
@@ -85,6 +86,11 @@ const TECH = [
   "recharts",
 ];
 const MAX_SNAPSHOT = 100000;
+// HTML is read up to RAW_HTML_BYTES, then compacted (comments, inline
+// scripts, inline SVG and long data: URIs dropped). Only a page still over
+// HTML_CHARS after that is analyzed as a partial prefix.
+const RAW_HTML_BYTES = 2097152;
+const HTML_CHARS = 524288;
 const DESIGN_SIGNALS = [
   "flex",
   "grid",
@@ -959,7 +965,12 @@ async function fetchPublicPage(
         "non_html",
       );
     }
-    return { url, ...(await boundedText(response, css ? 131072 : 524288, signal, !css)) };
+    if (css) return { url, ...(await boundedText(response, 131072, signal)) };
+    const page = await boundedText(response, RAW_HTML_BYTES, signal, true);
+    const text = compactHtml(page.text);
+    return text.length > HTML_CHARS
+      ? { url, text: text.slice(0, HTML_CHARS), partial: true }
+      : { url, text, partial: page.partial };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -1062,7 +1073,7 @@ async function renderedEvidence(url, fetcher, browser) {
     return null;
   }
   if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
-  const evidence = await inspectSnapshot(url, html.slice(0, MAX_SNAPSHOT));
+  const evidence = await inspectSnapshot(url, compactHtml(html).slice(0, MAX_SNAPSHOT));
   browser.onRendered?.();
   return evidence;
 }
