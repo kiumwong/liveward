@@ -141,7 +141,7 @@ export function browserFallback(env, now = Date.now) {
     else if (out instanceof Response) {
       if (!out.ok) {
         await out.body?.cancel();
-        // The browser ran but got no page: reported as blocked, not unavailable.
+        // The browser ran but got no page: reported as "failed", not unavailable.
         throw Error("Browser render failed");
       }
       const type = out.headers.get("content-type") ?? "";
