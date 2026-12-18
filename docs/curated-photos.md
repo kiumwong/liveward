@@ -267,3 +267,39 @@ string verbatim).
 - No live generation has been run to confirm a real build uses the
   curated photos end to end; the founder's next generation is the live
   confirmation.
+
+## Pixabay set as static files (#165, inert)
+
+`public/photos/` holds a second, separate photo set: 30 Pixabay
+photographs, a hero and two products for each of 10 industries (events,
+hotel, real estate, fitness, beauty and wellness, home services,
+education, professional, retail and creative studio). Each id was checked
+against the Pixabay API on 2026-12-14 as type `photo` with no "ai
+generated" tag. The founder accepted the Pixabay Content License next to
+CC0 1.0 on 2026-12-14.
+
+- Files: `public/photos/<industry>/<slot>-<pixabayId>-<sha8>-<width>.webp`,
+  content-addressed (a replaced photo gets a new name) and deployed with
+  the Worker's existing `ASSETS` binding (founder storage decision,
+  2026-12-15). Hero: 800 (when it fits) and 600. Product: 600, or 480
+  when the photo is too detailed to fit 600.
+- Catalog: `public/pixabay-photos.js` is a metadata-only module with the
+  full provenance, `displayTitle`, and each variant's size, sha256 and
+  catalog-relative path (`photos/...`). It never carries a provider
+  download URL. `licenseVersion` is omitted (the Pixabay license has no
+  version); `subjectKeywords` and industry detection are slice-2 work.
+- Caps, as base64 characters: hero 800 ≤ 45,000, every other variant
+  ≤ 28,000. `scripts/build-pixabay-photos.py` steps WebP quality from 60
+  down to 35 until a variant fits, and fails rather than ship one over
+  its cap. Variants at q35–q40 need founder visual acceptance at switch
+  time. `tests/pixabay-photos.test.mjs` checks file/catalog parity,
+  hashes, real WebP dimensions, caps, provenance and license.
+- **Never served standalone.** The Worker answers 404 for `/photos` and
+  everything under it (any case or encoding), so the files are only
+  reachable through `env.ASSETS` inside the Worker, to be embedded inline
+  with credits. The Pixabay Content License bars standalone
+  redistribution. Panel thumbnails that want direct `/photos/...` URLs
+  would need this rule revisited with Dot.
+- **Inert:** no Worker or Studio code reads these files yet. The ASSETS
+  switch (#165 slice 2) wires them into the resolver. Until then
+  generated sites are unchanged.

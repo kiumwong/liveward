@@ -13,7 +13,7 @@ const mf = new Miniflare({
     {
       config: {
         name: "quality-test",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         manifest: {
           mainModule: "fixture.mjs",
           modules: {
@@ -65,7 +65,7 @@ const testScript =
   JSON.stringify(curatedDessert) +
   "; const floristDoc=" +
   JSON.stringify(curatedFlorist) +
-  '; const measure=async(width,target,opts={})=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=target;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(opts.webp&&images.some(i=>!i.currentSrc.startsWith("data:image/webp")))throw Error("photo is not an embedded webp");if(opts.credits){const credits=d.querySelector("[data-liveward-credits]");if(!credits||!credits.textContent.includes("Illustrative stock photos:")||!credits.textContent.includes("do not show this business"))throw Error("missing illustrative stock disclosure");const style=d.defaultView.getComputedStyle(credits);if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0)throw Error("illustrative stock disclosure is not visible");}const link=d.querySelector("a");if(d.querySelector("iframe")||(link&&link.getAttribute("href")!=="#"))throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440,doc);await measure(390,doc);await measure(1440,dessertDoc,{webp:true,credits:true});await measure(390,dessertDoc,{webp:true,credits:true});await measure(1440,floristDoc,{webp:true,credits:true});await measure(390,floristDoc,{webp:true,credits:true});if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
+  '; const measure=async(width,target,opts={})=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=target;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(opts.webp&&images.some(i=>!i.currentSrc.startsWith("data:image/webp")))throw Error("photo is not an embedded webp");if(opts.credits){const credits=d.querySelector("[data-liveward-credits]");if(!credits||!credits.textContent.includes("Illustrative stock photos:")||!credits.textContent.includes("do not show this business"))throw Error("missing illustrative stock disclosure");const style=d.defaultView.getComputedStyle(credits);if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0)throw Error("illustrative stock disclosure is not visible");}const link=d.querySelector("a");if(d.querySelector("iframe")||(link&&!/^(about:srcdoc)?#$/.test(link.getAttribute("href"))))throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440,doc);await measure(390,doc);await measure(1440,dessertDoc,{webp:true,credits:true});await measure(390,dessertDoc,{webp:true,credits:true});await measure(1440,floristDoc,{webp:true,credits:true});await measure(390,floristDoc,{webp:true,credits:true});if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
 const assets = await readFile(new URL("../public/reference-visual.js", import.meta.url), "utf8");
 let unexpected = 0;
 const server = http.createServer((req, res) => {
@@ -146,7 +146,9 @@ for (const name of [
   "design.js",
   "reference-visual.js",
   "starter-previews.js",
+  "feature-labels.js",
   "curated-photos.js",
+  "curated-detection.js",
   "curated-photos-data.js",
   "content-csp.js",
   "photo-swap.js",
