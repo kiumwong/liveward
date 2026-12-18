@@ -204,6 +204,22 @@
             <p id="referenceCount" class="hint">0 of 3 websites added</p>
             <button id="clearReferences" type="button">Clear inspiration</button>
             <div id="referenceList" class="hint" aria-live="polite"></div>
+            <fieldset
+              id="featureLibrary"
+              class="reference-features"
+              aria-describedby="featureLibraryNote featureLibraryCount"
+            >
+              <legend>Or pick features from Liveward's library</legend>
+              <small id="featureLibraryNote" class="reference-features-note"
+                >No website needed, so this works when a site can't be read. Pick up to 6, one style
+                per section (for example one photo gallery style). Your own details fill them in;
+                forms are layout only until you connect them.</small
+              >
+              <small id="featureLibraryCount" class="reference-features-note" role="status"
+                >0 of 6 picked.</small
+              >
+              <div id="featureLibraryList" class="feature-library-list"></div>
+            </fieldset>
             <p class="hint">
               Use any publicly accessible HTTPS website. Liveward measures an isolated static layout
               at desktop and mobile sizes when available. JavaScript-only pages, remote media and
