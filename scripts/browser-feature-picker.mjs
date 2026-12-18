@@ -268,7 +268,7 @@ try {
         <a id="export-link" href="#export-menu">Menu</a><div style="height:1700px"></div>
         <section id="export-menu" style="min-height:100vh"><h2>Menu</h2></section></body></html>`,
       ).html,
-    );
+    ).html;
     assert.match(imported, /data:image\/webp;base64,/);
     assert.match(imported, /data:font\/woff2;base64,/);
     const outbound = [];
