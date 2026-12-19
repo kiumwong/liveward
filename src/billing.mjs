@@ -190,44 +190,42 @@ const PORTAL_API = "https://api.stripe.com/v1/billing_portal/sessions";
 export async function portalCustomer(db, accountId, session = null) {
   if (typeof accountId !== "string" || !accountId) return { customer: null };
   try {
-    const row = session
-      ? await db
-          .prepare(
-            `SELECT e.stripe_customer FROM auth_account_sessions s
+    // Fresh trusted time for every lookup; invalid or rolled-back time fails closed.
+    let at = null;
+    if (session) {
+      at = session.clock();
+      if (!Number.isSafeInteger(at) || at < 0 || at < (session.last ?? 0))
+        return { customer: null, live: false };
+      session.last = at;
+    }
+    if (!session) return { customer: null, live: false };
+    const row = await db
+      .prepare(
+        `SELECT e.stripe_customer FROM auth_account_sessions s
              JOIN public_oauth_session_links l ON l.digest = s.digest
              JOIN auth_accounts a ON a.id = s.account_id
              LEFT JOIN account_entitlements e ON e.account_id = s.account_id AND e.source = 'stripe_test'
              WHERE s.digest = ?1 AND s.account_id = ?2 AND s.revoked = 0 AND a.active = 1
                AND s.expires_at > ?3`,
-          )
-          .bind(session.digest, accountId, session.now)
-          .first()
-      : await db
-          .prepare(
-            "SELECT stripe_customer FROM account_entitlements WHERE account_id = ?1 AND source = 'stripe_test'",
-          )
-          .bind(accountId)
-          .first();
+      )
+      .bind(session.digest, accountId, at)
+      .first();
     const customer = row?.stripe_customer;
     return {
       customer: typeof customer === "string" && CUSTOMER.test(customer) ? customer : null,
-      live: session ? Boolean(row) : true,
+      live: Boolean(row),
     };
   } catch {
     return { error: "plan_unavailable" };
   }
 }
 
-export async function createPortal({
-  env,
-  db,
-  accountId,
-  origin,
-  fetchImpl = fetch,
-  session = null,
-}) {
+export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch, session }) {
   if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
   if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
+  // No caller can dispatch on a raw account id alone: a live session is required.
+  if (!session || typeof session.clock !== "function" || typeof session.digest !== "string")
+    return { ok: false, code: "sign_in_required" };
   // Fresh session and customer lookup immediately before the external call.
   const found = await portalCustomer(db, accountId, session);
   if (found.error) return { ok: false, code: found.error };
@@ -242,7 +240,7 @@ export async function createPortal({
     hostPrefix: "https://billing.stripe.com/",
     fetchImpl,
   });
-  if (!out.ok || !session) return out;
+  if (!out.ok) return out;
   // The session may have ended, or the customer changed, while Stripe worked:
   // revalidate before the portal URL leaves the server.
   const after = await portalCustomer(db, accountId, session);
@@ -426,7 +424,10 @@ export const isBillingPath = (path) =>
   path === "/api/billing/portal" ||
   path === "/api/stripe/webhook";
 
-export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+export async function handleBilling(req, env, { fetchImpl = fetch, now: fixed, clock } = {}) {
+  // Every protected lookup reads the clock again; a fixed `now` is for tests only.
+  const tick = clock ?? (typeof fixed === "number" ? () => fixed : Date.now);
+  const now = tick();
   const path = new URL(req.url).pathname;
   if (!billingEnabled(env) || !env.DB) return reply(404, { error: "not_found" });
   if (path === "/api/billing/plans") {
@@ -440,7 +441,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     const digest = token ? await digestToken(token) : null;
     const portal =
       accountId && digest
-        ? await portalCustomer(env.DB, accountId, { digest, now })
+        ? await portalCustomer(env.DB, accountId, { digest, clock: tick })
         : { customer: null };
     return reply(200, {
       mode: "test",
@@ -465,7 +466,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
       accountId,
       origin: env.STUDIO_ORIGIN,
       fetchImpl,
-      session: { digest, now },
+      session: { digest, clock: tick },
     });
     if (!out.ok)
       return reply(

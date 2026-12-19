@@ -9,6 +9,7 @@ import {
   applyEvent,
   billingEnabled,
   createCheckout,
+  createPortal,
   entitlementFromEvent,
   handleBilling,
   verifySignature,
@@ -807,4 +808,83 @@ test("portal: a legacy session with no public sign-in link never reaches Stripe"
     fetchImpl,
   });
   assert.equal((await plans.json()).canManageBilling, false, "no Manage billing button either");
+});
+
+test("portal: time is read fresh on every lookup; expiry during the Stripe call, rolled-back or invalid clocks fail closed", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const expiry = NOW + 3600000;
+  let called = 0;
+  const run = (times, hook = () => {}) => {
+    const queue = [...times];
+    called = 0;
+    return handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+        },
+        body: "{}",
+      }),
+      env,
+      {
+        clock: () => (queue.length > 1 ? queue.shift() : queue[0]),
+        fetchImpl: async () => {
+          called++;
+          hook();
+          return new Response(
+            JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/t_1" }),
+            { status: 200 },
+          );
+        },
+      },
+    );
+  };
+  // Calls to the clock: the route entry, the lookup before dispatch, the lookup after.
+  assert.equal((await run([NOW, NOW, NOW + 1])).status, 200);
+  // Expired between the first read and the pre-dispatch lookup: no Stripe call.
+  assert.equal((await run([NOW, expiry + 1, expiry + 1])).status, 401);
+  assert.equal(called, 0);
+  // Expired while the provider call was in flight: the URL is withheld.
+  const late = await run([NOW, NOW, expiry + 1]);
+  assert.equal(late.status, 401);
+  assert.equal(called, 1);
+  assert.equal(JSON.stringify(await late.json()).includes("billing.stripe.com"), false);
+  // A clock that rolls back between lookups fails closed.
+  assert.equal((await run([NOW, NOW, NOW - 1])).status, 401);
+  assert.equal(called, 1);
+  // Invalid time fails closed before any dispatch.
+  for (const bad of [NaN, -1, 1.5, "x"]) {
+    assert.equal((await run([NOW, bad, NOW])).status, 401);
+    assert.equal(called, 0);
+  }
+});
+
+test("createPortal refuses a raw account id with no live session", async () => {
+  const { sqlite, db } = await d1();
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  let called = 0;
+  const out = await createPortal({
+    env: { ...ENV, DB: db },
+    db,
+    accountId: "acct-1",
+    origin: ORIGIN,
+    fetchImpl: async () => {
+      called++;
+      return new Response("{}");
+    },
+  });
+  assert.deepEqual([out.ok, out.code, called], [false, "sign_in_required", 0]);
 });
