@@ -1013,19 +1013,22 @@ test("a live set over the pilot cap is refused before any work", async () => {
 test("a run stopped during the final PUT leaves the uncertainty marked, and the next run keeps it through a preparation stop", async () => {
   const w = world();
   w.put(1);
+  let applied = false;
   const stuck = cloud({
     hooks: {
       // The upload is applied, then the invocation stops: no catch, no finalization.
       put: async (apply) => {
         apply();
+        applied = true;
         return new Promise(() => {});
       },
     },
   });
   const t0 = Date.now();
   void reconcile(args(w, stuck, { now: () => t0 }));
-  for (let i = 0; i < 200 && w.deploy().prior_unknown !== 1; i++)
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 400 && !applied; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(applied, true, "the fake PUT hook ran apply() before the takeover");
+  assert.equal(uploads(stuck), 1, "the fake origin holds the applied upload");
   const held = w.deploy();
   assert.deepEqual([held.state, held.prior_unknown], ["pending", 1], "marked before the PUT");
   // After the lease expires, a burst of cold sites makes the next run stop in preparation.
