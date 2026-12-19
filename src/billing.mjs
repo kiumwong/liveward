@@ -430,6 +430,8 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now: fixed, c
   const now = tick();
   const path = new URL(req.url).pathname;
   if (!billingEnabled(env) || !env.DB) return reply(404, { error: "not_found" });
+  // The first trusted tick must be sane before any auth or protected work.
+  if (!Number.isSafeInteger(now) || now < 0) return reply(503, { error: "clock_unavailable" });
   if (path === "/api/billing/plans") {
     // Plans for the upgrade screen, plus the caller's current plan when
     // signed in. Read-only; an unreadable plan store reports known:false.
@@ -441,7 +443,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now: fixed, c
     const digest = token ? await digestToken(token) : null;
     const portal =
       accountId && digest
-        ? await portalCustomer(env.DB, accountId, { digest, clock: tick })
+        ? await portalCustomer(env.DB, accountId, { digest, clock: tick, last: now })
         : { customer: null };
     return reply(200, {
       mode: "test",
@@ -466,7 +468,7 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now: fixed, c
       accountId,
       origin: env.STUDIO_ORIGIN,
       fetchImpl,
-      session: { digest, clock: tick },
+      session: { digest, clock: tick, last: now },
     });
     if (!out.ok)
       return reply(

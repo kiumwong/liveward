@@ -861,6 +861,12 @@ test("portal: time is read fresh on every lookup; expiry during the Stripe call,
   // A clock that rolls back between lookups fails closed.
   assert.equal((await run([NOW, NOW, NOW - 1])).status, 401);
   assert.equal(called, 1);
+  // The route-entry tick is part of the chain: a rollback from entry to the
+  // pre-dispatch lookup, or an invalid entry tick, fails closed.
+  assert.equal((await run([NOW + 500, NOW, NOW + 10])).status, 401);
+  assert.equal(called, 0);
+  assert.equal((await run([NaN, NOW, NOW + 10])).status, 503);
+  assert.equal(called, 0);
   // Invalid time fails closed before any dispatch.
   for (const bad of [NaN, -1, 1.5, "x"]) {
     assert.equal((await run([NOW, bad, NOW])).status, 401);
