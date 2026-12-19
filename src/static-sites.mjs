@@ -46,10 +46,13 @@ const MAX_DOCUMENT = 160000;
 // for than UPLOAD_DOC_BUDGET. Raising the cap needs a measured hosted run.
 export const MAX_STATIC_SITES = 20;
 export const UPLOAD_DOC_BUDGET = 20;
-// Database operations a run may spend on removals and cold or changed sites
-// (a cold site costs two: one document read, one cache write; a removal one).
-// More work continues on the next run, with no upload until it is all done.
-export const WORK_OPS_PER_RUN = 24;
+// One invocation may make 50 database queries on a Workers Free plan,
+// counted across BOTH bindings (the app store and the projection). A run meters
+// every statement. It stops hashing or removing early, with nothing uploaded,
+// when the statements already made plus the planned work plus the reserve for
+// finishing (mark removals, record the outcome, ledger) would pass the limit.
+export const DB_QUERIES_PER_RUN = 45;
+export const FINISH_RESERVE = 6;
 export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
 const MAX_BUCKETS = 1000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -62,6 +65,9 @@ const REQUEST_TIMEOUT_MS = 30 * 1000;
 // many removal checks; the rest wait for the next scheduled audit, so cost
 // follows churn, never removal history.
 export const REMOVAL_CHECKS_PER_RUN = 25;
+// A reconcile run also spends subrequests on the upload session, buckets and
+// PUT, so it probes fewer removals than an audit (the rest wait for the audit).
+export const RECONCILE_REMOVAL_CHECKS = 10;
 // Verified removal proofs kept for audit sweeps; older ones are pruned when a
 // sweep completes.
 export const MAX_REMOVAL_PROOFS = 5000;
@@ -72,8 +78,9 @@ CREATE TABLE IF NOT EXISTS static_deploy (
   generation INTEGER NOT NULL, lease_until INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('idle','pending','deployed','unknown','failed')),
   deployed_generation INTEGER NOT NULL, fingerprint TEXT,
-  deployed_at INTEGER, site_count INTEGER, version_id TEXT, manifest TEXT);
-INSERT OR IGNORE INTO static_deploy VALUES (1, 0, 0, 'idle', 0, NULL, NULL, NULL, NULL, NULL);
+  deployed_at INTEGER, site_count INTEGER, version_id TEXT, manifest TEXT,
+  prior_unknown INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO static_deploy (id, generation, lease_until, state, deployed_generation) VALUES (1, 0, 0, 'idle', 0);
 CREATE TABLE IF NOT EXISTS static_assets (
   site_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS static_removals (
@@ -277,8 +284,7 @@ async function siteHashes(store, projection, rows, generation, cachedRows, budge
     if (!hit || hit.epoch !== epoch || !HASH.test(String(hit.hash))) {
       // Two database operations. Out of budget: stop with the cache already
       // written for earlier sites, so the next run continues, and upload nothing.
-      if (budget && budget.left < 2) throw new StaticDeployError("incomplete_budget");
-      if (budget) budget.left -= 2;
+      if (budget && !budget.can(2)) throw new StaticDeployError("incomplete_budget");
       const body = await readDocument(projection, site_id, epoch);
       hit = { site_id, epoch, hash: await assetHash(body, "/x.html"), size: body.length };
       // The cache triggers clear any removal row for a site that is live again.
@@ -381,6 +387,9 @@ export async function deployGeneration({
     byHash.set(s.hash, { site: s });
     total += s.size;
   }
+  // Cloudflare may ask for any of these documents, one projection read each.
+  // Without room for the worst case, stop now: no session, no upload.
+  if (budget && !budget.can(sites.length)) throw new StaticDeployError("incomplete_budget");
   const evidence = await manifestDigest(manifest);
   const fixed = fixedFiles(generation, evidence);
   for (const [path, file] of fixed) {
@@ -406,6 +415,11 @@ export async function deployGeneration({
     [...asked].filter((h) => byHash.get(h)?.site).length > UPLOAD_DOC_BUDGET
   )
     throw new StaticDeployError("upload_budget");
+  // Each requested document is one projection read in this invocation. If the
+  // statements so far leave no room, stop before uploading; the next run has
+  // a complete cache and the whole budget.
+  if (budget && !budget.can([...asked].filter((h) => byHash.get(h)?.site).length))
+    throw new StaticDeployError("incomplete_budget");
   if (
     typeof session?.jwt !== "string" ||
     !Array.isArray(session.buckets) ||
@@ -508,8 +522,8 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
 // One reconcile run: take the lease, deploy the current projection, verify,
 // then record the outcome only if this run still owns the generation.
 export async function reconcile({
-  store,
-  projection,
+  store: appStore,
+  projection: appProjection,
   accountId,
   token,
   origin,
@@ -517,9 +531,25 @@ export async function reconcile({
   now = Date.now,
 }) {
   const start = now();
+  // Every statement on either binding counts against one invocation's limit.
+  const used = { n: 0 };
+  const metered = (db) => ({
+    prepare(sql) {
+      used.n++;
+      return db.prepare(sql);
+    },
+  });
+  const store = metered(appStore);
+  const projection = metered(appProjection);
+  const budget = {
+    used,
+    can: (k) => used.n + k + FINISH_RESERVE <= DB_QUERIES_PER_RUN,
+  };
+  // prior_unknown remembers a lost-response outcome across runs that stop
+  // before uploading, so it is never overwritten by a preparation stop.
   const [lease] = await all(
     store,
-    "UPDATE static_deploy SET generation = generation + 1, lease_until = ?1, state = 'pending' WHERE id = 1 AND lease_until <= ?2 RETURNING generation, deployed_generation",
+    "UPDATE static_deploy SET prior_unknown = CASE WHEN state = 'unknown' THEN 1 WHEN state = 'pending' THEN prior_unknown ELSE 0 END, generation = generation + 1, lease_until = ?1, state = 'pending' WHERE id = 1 AND lease_until <= ?2 RETURNING generation, deployed_generation, prior_unknown",
     [start + LEASE_MS, start],
   );
   // A skipped run did nothing, so it has nothing to record.
@@ -531,7 +561,7 @@ export async function reconcile({
   const fenced = async (state, extra = "", params = []) => {
     const r = await run(
       store,
-      "UPDATE static_deploy SET state = ?1, lease_until = 0" +
+      "UPDATE static_deploy SET state = ?1, lease_until = 0, prior_unknown = CASE WHEN ?1 = 'unknown' THEN 1 ELSE 0 END" +
         extra +
         " WHERE id = 1 AND generation = ?2",
       [state, generation, ...params],
@@ -543,7 +573,6 @@ export async function reconcile({
   try {
     rows = await readLive(projection);
     const live = new Set(rows.map((r) => r.site_id));
-    const budget = { left: WORK_OPS_PER_RUN };
     // Sites that were deployed before and are no longer live are removals.
     // Deleting the cache row records the pending removal in the same
     // statement (trigger), and a republished site's cache insert clears it.
@@ -556,8 +585,7 @@ export async function reconcile({
         kept.push(row);
         continue;
       }
-      if (budget.left < 1) throw new StaticDeployError("incomplete_budget");
-      budget.left -= 1;
+      if (!budget.can(1)) throw new StaticDeployError("incomplete_budget");
       await fencedWrite(
         store,
         generation,
@@ -578,7 +606,8 @@ export async function reconcile({
   } catch (error) {
     const code = error instanceof StaticDeployError ? error.code : "internal";
     // A failed or interrupted final PUT may still have been applied.
-    const state = code.startsWith("deploy") ? "unknown" : "failed";
+    // A stop before uploading keeps an earlier unknown serving outcome.
+    const state = code.startsWith("deploy") || lease.prior_unknown ? "unknown" : "failed";
     const owned = await fenced(state);
     const audit = await logOutcome(store, { generation, state, code, at: now() });
     return { state, code, generation, owned, audit };
@@ -587,7 +616,7 @@ export async function reconcile({
     await all(
       store,
       "SELECT site_id FROM static_removals WHERE state = 'pending' ORDER BY site_id LIMIT ?1",
-      [REMOVAL_CHECKS_PER_RUN],
+      [RECONCILE_REMOVAL_CHECKS],
     )
   ).map((r) => r.site_id);
   let check;
@@ -621,13 +650,15 @@ export async function reconcile({
     ", deployed_generation = ?3, fingerprint = ?4, deployed_at = ?5, site_count = ?6, version_id = ?7, manifest = ?8",
     [generation, fingerprint(rows), now(), rows.length, deployed.versionId, deployed.manifest],
   );
+  // One statement for the whole page, so finishing costs a fixed number of queries.
   if (owned && pending.length)
-    for (const siteId of pending)
-      await run(
-        store,
-        "UPDATE static_removals SET state = 'verified' WHERE site_id = ?1 AND generation <= ?2 AND EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?2)",
-        [siteId, generation],
-      );
+    await run(
+      store,
+      "UPDATE static_removals SET state = 'verified' WHERE site_id IN (" +
+        pending.map((_, i) => "?" + (i + 2)).join(",") +
+        ") AND generation <= ?1 AND EXISTS (SELECT 1 FROM static_deploy WHERE id = 1 AND generation = ?1)",
+      [generation, ...pending],
+    );
   const audit = await logOutcome(store, {
     generation,
     state: owned ? "deployed" : "superseded",
