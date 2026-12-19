@@ -16,12 +16,16 @@ export function createStudioBindingController({
   let epoch = 0;
   let handle = null;
   let timer = null;
+  let verification = null;
   let disposed = false;
 
   function fence() {
     const captured = ++epoch;
     handle = null;
     buffer.invalidate();
+    const pending = verification;
+    verification = null;
+    pending?.abort();
     const previous = timer;
     timer = null;
     try {
@@ -67,8 +71,11 @@ export function createStudioBindingController({
       // account while a session refresh is unresolved.
       const captured = fence();
       if (disposed || captured !== epoch) return { status: "session_changed" };
+      const pending = new AbortController();
+      verification = pending;
       try {
-        const binding = await readBinding();
+        const binding = await readBinding({ signal: pending.signal });
+        if (verification === pending) verification = null;
         if (disposed || captured !== epoch) return { status: "session_changed" };
         handle = buffer.activateVerified(binding);
         if (!schedule(captured, Date.parse(binding.expiresAt)))
@@ -78,6 +85,8 @@ export function createStudioBindingController({
         if (disposed || captured !== epoch) return { status: "session_changed" };
         fence();
         return { status: "unavailable" };
+      } finally {
+        if (verification === pending) verification = null;
       }
     },
     current() {

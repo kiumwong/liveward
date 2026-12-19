@@ -134,13 +134,21 @@ function resultResponse(result, action, expectedProjectId = null) {
 // The injected canonical store must use the supplied digest and server clock
 // in the same authoritative SQL statement/transaction as every scoped action.
 // No owner, role, or account identity can be supplied by the browser.
-export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, clock = Date.now }) {
+export function createWorkspaceHttp({
+  mode,
+  studioOrigin,
+  store,
+  revisions,
+  accountBinding,
+  clock = Date.now,
+}) {
   return async function handle(request) {
     const url = new URL(request.url);
     const match = /^\/api\/projects(?:\/([^/]+)(\/draft(?:\/operations\/([^/]+))?)?)?$/.exec(
       url.pathname,
     );
-    if (!match) return null;
+    const bindingRoute = url.pathname === "/api/workspace/account-binding";
+    if (!match && !bindingRoute) return null;
     if (mode !== "test") return error("not_found", 404);
     try {
       const origin = new URL(studioOrigin);
@@ -149,13 +157,15 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, cloc
         origin.origin !== studioOrigin ||
         url.origin !== studioOrigin ||
         url.search ||
-        (match[1] && !uuid.test(match[1])) ||
-        (match[3] && !REVISION_UUID.test(match[3]))
+        (match?.[1] && !uuid.test(match[1])) ||
+        (match?.[3] && !REVISION_UUID.test(match[3]))
       )
         return error("not_found", 404);
       const method = request.method;
       let action = null;
-      if (match[3]) {
+      if (bindingRoute) {
+        action = method === "GET" ? "accountBinding" : null;
+      } else if (match[3]) {
         action = method === "GET" ? "operationStatus" : null;
       } else if (match[2]) {
         action = method === "POST" ? "saveDocument" : null;
@@ -173,6 +183,39 @@ export function createWorkspaceHttp({ mode, studioOrigin, store, revisions, cloc
         (method !== "GET" && !allowSessionMutation(request, studioOrigin))
       )
         return error("forbidden", 403);
+      // Read-only, test-only account namespace. Do not accept identity from a
+      // query, body, or request header; the injected resolver verifies the cookie.
+      // All outcomes inherit private no-store and no CORS response headers.
+      if (action === "accountBinding") {
+        if (typeof accountBinding !== "function") return error("not_found", 404);
+        const cookie = request.headers.get("Cookie");
+        if (!readSessionCookie(cookie)) return json({ status: "anonymous" }, 401);
+        try {
+          const result = await accountBinding(cookie);
+          if (result?.status === "anonymous") return json({ status: "anonymous" }, 401);
+          if (
+            !exactKeys(result, ["status", "accountRef", "expiresAt"]) ||
+            result.status !== "authenticated" ||
+            typeof result.accountRef !== "string" ||
+            !/^w1_[A-Za-z0-9_-]{43}$/.test(result.accountRef) ||
+            typeof result.expiresAt !== "string"
+          )
+            return json({ status: "unavailable" }, 503);
+          const expires = Date.parse(result.expiresAt);
+          const now = clock();
+          if (
+            !Number.isSafeInteger(expires) ||
+            !Number.isSafeInteger(now) ||
+            now < 0 ||
+            expires <= now ||
+            new Date(expires).toISOString() !== result.expiresAt
+          )
+            return json({ status: "unavailable" }, 503);
+          return json(result);
+        } catch {
+          return json({ status: "unavailable" }, 503);
+        }
+      }
       const token = readSessionCookie(request.headers.get("Cookie"));
       if (!token) return error("session_ended", 401);
       const sessionDigest = await digestToken(token);
