@@ -5,6 +5,7 @@ import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
+import { createWorkspaceHttp } from "../src/workspace/http.mjs";
 import { createWorkspaceAccountBinding } from "../src/workspace/account-binding.mjs";
 
 const cookie = (token) => "__Host-liveward_session=" + token;
@@ -63,6 +64,23 @@ test("workspace identity binding requires public session provenance and a test k
   const config = { mode: "test", db, key, clock: () => now };
   const binding = await createWorkspaceAccountBinding(config);
   const a = await binding(cookie(token(1)));
+  const studioOrigin = "https://studio.example.invalid";
+  const http = createWorkspaceHttp({
+    mode: "test",
+    studioOrigin,
+    accountBinding: binding,
+    clock: () => now,
+  });
+  const request = (n) =>
+    new Request(studioOrigin + "/api/workspace/account-binding", {
+      headers: { Cookie: cookie(token(n)), "Sec-Fetch-Site": "same-origin" },
+    });
+  const result = await http(request(1));
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("Cache-Control"), "no-store, private");
+  assert.equal(result.headers.get("Access-Control-Allow-Origin"), null);
+  assert.deepEqual(await result.json(), a);
+  assert.equal((await http(request(4))).status, 401);
   const renewed = await binding(cookie(token(2)));
   const b = await binding(cookie(token(3)));
   assert.deepEqual(Object.keys(a).sort(), ["accountRef", "expiresAt", "status"]);
@@ -131,6 +149,9 @@ test("workspace identity binding requires public session provenance and a test k
   assert.notEqual((await rotated(cookie(token(1)))).accountRef, a.accountRef);
   sql.prepare("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?").run(first);
   assert.deepEqual(await binding(cookie(token(1))), { status: "anonymous" });
+  const revokedResponse = await http(request(1));
+  assert.equal(revokedResponse.status, 401);
+  assert.deepEqual(await revokedResponse.json(), { status: "anonymous" });
   sql.prepare("UPDATE auth_accounts SET active=0 WHERE id=?").run(owner);
   assert.deepEqual(await binding(cookie(token(2))), { status: "anonymous" });
   const broken = await createWorkspaceAccountBinding({
@@ -145,4 +166,71 @@ test("workspace identity binding requires public session provenance and a test k
   const disabled = await createWorkspaceAccountBinding({ ...config, mode: "public" });
   assert.deepEqual(await disabled(cookie(token(3))), { status: "disabled" });
   await assert.rejects(createWorkspaceAccountBinding({ ...config, key: new Uint8Array(31) }));
+});
+
+test("account binding HTTP boundary refuses writes, cross-origin requests, query identity and invalid response envelopes", async () => {
+  const studioOrigin = "https://studio.example.invalid";
+  const endpoint = studioOrigin + "/api/workspace/account-binding";
+  const now = Date.now();
+  const valid = {
+    status: "authenticated",
+    accountRef: "w1_" + "A".repeat(43),
+    expiresAt: new Date(now + 60000).toISOString(),
+  };
+  let calls = 0;
+  let next = valid;
+  const config = {
+    mode: "test",
+    studioOrigin,
+    clock: () => now,
+    accountBinding: async () => {
+      calls++;
+      return next;
+    },
+  };
+  const handle = createWorkspaceHttp(config);
+  for (const [request, expected] of [
+    [new Request(endpoint, { method: "POST" }), 405],
+    [new Request(endpoint + "?accountRef=A"), 404],
+    [new Request(endpoint, { headers: { Origin: "https://foreign.example.invalid" } }), 403],
+    [new Request(endpoint, { headers: { "Sec-Fetch-Site": "cross-site" } }), 403],
+    [new Request("https://foreign.example.invalid/api/workspace/account-binding"), 404],
+  ]) {
+    const response = await handle(request);
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("Cache-Control"), "no-store, private");
+  }
+  assert.equal(calls, 0);
+  assert.equal(
+    (await createWorkspaceHttp({ ...config, mode: "public" })(new Request(endpoint))).status,
+    404,
+  );
+  assert.equal(
+    (await createWorkspaceHttp({ ...config, accountBinding: undefined })(new Request(endpoint)))
+      .status,
+    404,
+  );
+  const missingCookie = await handle(new Request(endpoint));
+  assert.equal(missingCookie.status, 401);
+  assert.deepEqual(await missingCookie.json(), { status: "anonymous" });
+  assert.equal(calls, 0);
+  const authenticatedRequest = () =>
+    new Request(endpoint, { headers: { Cookie: cookie(token(1)) } });
+  const good = await handle(authenticatedRequest());
+  assert.deepEqual(await good.json(), valid);
+  for (const invalid of [
+    { ...valid, accountId: "raw-identity" },
+    { ...valid, expiresAt: new Date(now).toISOString() },
+    { ...valid, expiresAt: "invalid" },
+    { ...valid, accountRef: "email@example.invalid" },
+    { status: "unavailable" },
+    { status: "disabled" },
+    null,
+  ]) {
+    next = invalid;
+    const response = await handle(authenticatedRequest());
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { status: "unavailable" });
+    assert.equal(response.headers.get("Cache-Control"), "no-store, private");
+  }
 });
