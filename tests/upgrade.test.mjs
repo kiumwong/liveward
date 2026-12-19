@@ -80,16 +80,31 @@ test("buttons follow sign-in and the current plan; unknown plan offers nothing",
     [null, "checkout", "checkout"],
   );
   // A subscriber is sent to billing, never offered a second checkout.
-  const creator = upgradeView(data({ plan: "creator" }));
+  const creator = upgradeView(data({ plan: "creator", canManageBilling: true }));
   assert.deepEqual(
     creator.cards.map((c) => [c.id, c.current, c.action?.kind ?? null]),
     [
       ["free", false, null],
-      ["creator", true, null],
+      ["creator", true, "portal"],
       ["pro", false, null],
     ],
   );
   assert.match(creator.cards[2].hint, /Manage billing/);
+  assert.match(creator.cards[1].hint, /Change your card, cancel, or see invoices/);
+  // After a cancel or failed payment the account is Free but still has a
+  // Stripe customer: Manage billing stays on the Free card.
+  const lapsed = upgradeView(data({ plan: "free", canManageBilling: true }));
+  assert.deepEqual(
+    lapsed.cards.map((c) => c.action?.kind ?? null),
+    ["portal", "checkout", "checkout"],
+  );
+  assert.equal(upgradeView(data({ known: false, canManageBilling: true })).cards[0].action, null);
+  const granted = upgradeView(data({ plan: "creator" }));
+  assert.deepEqual(
+    granted.cards.map((c) => c.action?.kind ?? null),
+    [null, null, null],
+    "no Manage billing unless the server says so, and no second checkout",
+  );
   const unknown = upgradeView(data({ known: false }));
   assert.ok(unknown.note);
   assert.equal(
@@ -244,6 +259,44 @@ test("a return from Stripe is still answered when the plans request fails", asyn
   );
 });
 
+test("a paid account gets Manage billing, which opens only Stripe's billing portal", async () => {
+  const calls = [];
+  let portalReply = json(200, { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
+  const fetchImpl = async (url, init) => {
+    calls.push([url, init?.method ?? "GET", init?.body]);
+    return url === "/api/billing/plans"
+      ? json(200, data({ plan: "pro", canManageBilling: true }))
+      : portalReply;
+  };
+  const assigned = [];
+  const doc = fakeDoc();
+  await mountUpgrade(doc, {
+    fetchImpl,
+    location: { search: "?billing=portal", assign: (u) => assigned.push(u) },
+  });
+  assert.match(doc.status().textContent, /Back from billing/);
+  const buttons = doc.buttons();
+  assert.deepEqual(
+    buttons.map((b) => b.textContent),
+    ["Manage billing"],
+    "a subscriber switches plans in billing, never by a second checkout",
+  );
+  const manage = buttons[0];
+  await manage.listeners.click();
+  assert.deepEqual(calls.at(-1), ["/api/billing/portal", "POST", "{}"]);
+  assert.deepEqual(assigned, [], "a checkout URL is not accepted for the portal");
+  assert.match(doc.status().textContent, /Billing isn't available/);
+  portalReply = json(401, { error: "sign_in_required" });
+  await manage.listeners.click();
+  assert.equal(doc.status().textContent, "Your session ended. Sign in again to manage billing.");
+  portalReply = json(404, { error: "no_subscription" });
+  await manage.listeners.click();
+  assert.match(doc.status().textContent, /no billing account to manage/);
+  portalReply = json(200, { url: "https://billing.stripe.com/p/session/test_1" });
+  await manage.listeners.click();
+  assert.deepEqual(assigned, ["https://billing.stripe.com/p/session/test_1"]);
+});
+
 test("mounted status follows the server after a success return", async () => {
   const cases = [
     [{ known: false, plan: "free" }, /couldn't load your current plan/],
@@ -305,6 +358,8 @@ test("the upgrade screen retries on open until shown, and only known returns ope
   assert.equal(b.calls.length, 2, "a failed load is retried on the next open");
   await b.click();
   assert.equal(b.calls.length, 2, "once shown it isn't reloaded");
+  b = await boot("?billing=portal", [true]);
+  assert.equal(b.panel.hidden, false, "a portal return opens the panel");
   b = await boot("?billing=success", [true]);
   assert.equal(b.calls.length, 1);
   assert.equal(b.panel.hidden, false, "a known return opens the panel");

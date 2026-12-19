@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { upgradeView } from "../public/upgrade.js";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +9,7 @@ import {
   applyEvent,
   billingEnabled,
   createCheckout,
+  createPortal,
   entitlementFromEvent,
   handleBilling,
   verifySignature,
@@ -32,12 +34,29 @@ const migration = (n) => readFileSync(new URL("../migrations/" + n, import.meta.
 async function d1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
-  for (const m of ["0007_google_auth_test.sql", "0008_entitlements.sql", "0009_billing_events.sql"])
+  for (const m of [
+    "0007_google_auth_test.sql",
+    "0008_entitlements.sql",
+    "0009_billing_events.sql",
+    "0012_public_google_oauth.sql",
+  ])
     sqlite.exec(migration(m));
   sqlite.prepare("INSERT INTO auth_accounts VALUES ('acct-1', 'google', 'sub-1', 1)").run();
   sqlite
     .prepare("INSERT INTO auth_account_sessions VALUES (?, 'acct-1', ?, 0)")
     .run(await digestToken(TOKEN), NOW + 3600000);
+  // The seeded session came from the public sign-in: it has a provenance link.
+  sqlite
+    .prepare("INSERT INTO public_oauth_challenges VALUES ('intent-1', 'b1', ?, ?, 0)")
+    .run(NOW - 60000, NOW + 60000);
+  sqlite
+    .prepare(
+      "INSERT INTO public_oauth_flows VALUES ('state-1', 'intent-1', 'tok-1', 'b1', 'v', 'n', ?, ?, 2)",
+    )
+    .run(NOW - 60000, NOW + 60000);
+  sqlite
+    .prepare("INSERT INTO public_oauth_session_links VALUES ('state-1', ?)")
+    .run(await digestToken(TOKEN));
   const statement = (sql, params = []) => ({
     sql,
     params,
@@ -385,12 +404,160 @@ test("plans endpoint: off is 404; signed out lists plans; signed in shows the pl
   const cookie = "__Host-liveward_session=" + TOKEN;
   const mine = await (await get({ ...ENV, DB: db }, cookie)).json();
   assert.deepEqual([mine.signedIn, mine.plan, mine.known], [true, "creator", true]);
+  assert.equal(mine.canManageBilling, false, "no recorded Stripe customer");
+  assert.equal(out.canManageBilling, false, "signed out");
   const post = await handleBilling(
     new Request(ORIGIN + "/api/billing/plans", { method: "POST" }),
     { ...ENV, DB: db },
     { now: NOW },
   );
   assert.equal(post.status, 405);
+});
+
+test("portal: own test-mode customer only, signed-in and same-origin; Stripe URL checked", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  const calls = [];
+  let stripeReply = { livemode: false, url: "https://billing.stripe.com/p/session/test_1" };
+  const fetchImpl = async (url, init) => {
+    calls.push([url, String(init.body)]);
+    return new Response(JSON.stringify(stripeReply), { status: 200 });
+  };
+  const portal = (headers = {}) =>
+    handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+          ...headers,
+        },
+        body: "{}",
+      }),
+      env,
+      { now: NOW, fetchImpl },
+    );
+  assert.equal((await portal()).status, 404, "no subscription yet");
+  assert.equal(calls.length, 0);
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const ok = await portal();
+  assert.deepEqual([ok.status, await ok.json()], [200, { url: stripeReply.url }]);
+  assert.equal(calls[0][0], "https://api.stripe.com/v1/billing_portal/sessions");
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(calls[0][1])), {
+    customer: "cus_abc123",
+    return_url: ORIGIN + "/?billing=portal",
+  });
+  assert.equal((await portal({ cookie: "" })).status, 401);
+  assert.equal((await portal({ Origin: "https://evil.example" })).status, 403);
+  stripeReply = { livemode: true, url: "https://billing.stripe.com/p/session/live_1" };
+  assert.equal((await portal()).status, 502, "live-mode reply refused");
+  stripeReply = { livemode: false, url: "https://evil.example/" };
+  assert.equal((await portal()).status, 502, "foreign URL refused");
+  sqlite.exec("UPDATE account_entitlements SET source = 'founder'");
+  assert.equal((await portal()).status, 404, "founder grants have no Stripe portal");
+});
+
+test("portal is 404 while billing is off, signed in or not, and never calls Stripe", async () => {
+  const { db } = await d1();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return new Response("{}");
+  };
+  for (const off of [
+    { STRIPE_MODE: undefined },
+    { STRIPE_MODE: "live" },
+    { STRIPE_SECRET_KEY: undefined },
+  ])
+    for (const cookie of ["__Host-liveward_session=" + TOKEN, ""]) {
+      const r = await handleBilling(
+        new Request(ORIGIN + "/api/billing/portal", {
+          method: "POST",
+          headers: {
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            cookie,
+          },
+          body: "{}",
+        }),
+        { ...ENV, ...off, DB: db },
+        { now: NOW, fetchImpl },
+      );
+      assert.equal(r.status, 404, JSON.stringify(off) + (cookie ? " signed in" : " signed out"));
+    }
+  assert.equal(calls.length, 0);
+});
+
+test("Manage billing shows exactly when the portal route accepts the account", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db, STUDIO_ORIGIN: ORIGIN };
+  const cookie = "__Host-liveward_session=" + TOKEN;
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/test_1" }),
+      { status: 200 },
+    );
+  const plans = async () =>
+    (
+      await handleBilling(
+        new Request(ORIGIN + "/api/billing/plans", { headers: { cookie } }),
+        env,
+        {
+          now: NOW,
+        },
+      )
+    ).json();
+  const portal = async () =>
+    (
+      await handleBilling(
+        new Request(ORIGIN + "/api/billing/portal", {
+          method: "POST",
+          headers: {
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            cookie,
+          },
+          body: "{}",
+        }),
+        env,
+        { now: NOW, fetchImpl },
+      )
+    ).status;
+  const put = (source, customer) => {
+    sqlite.prepare("DELETE FROM account_entitlements").run();
+    sqlite
+      .prepare(
+        "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', ?, ?, ?, ?)",
+      )
+      .run(source, NOW + 86400000, customer, NOW);
+  };
+  // Founder-granted Pro: the plan shows, but there is nothing to manage.
+  put("founder", null);
+  const granted = await plans();
+  assert.deepEqual([granted.plan, granted.canManageBilling], ["pro", false]);
+  assert.equal(await portal(), 404);
+  const grantedView = upgradeView(granted);
+  assert.equal(grantedView.cards.find((c) => c.id === "pro").current, true);
+  assert.equal(grantedView.cards.find((c) => c.id === "pro").action, null);
+  // A founder row carrying a customer id still has no test subscription.
+  put("founder", "cus_abc123");
+  assert.equal((await plans()).canManageBilling, false);
+  assert.equal(await portal(), 404);
+  // A Stripe test subscriber: the button shows and the route accepts.
+  put("stripe_test", "cus_abc123");
+  const subscriber = await plans();
+  assert.deepEqual([subscriber.plan, subscriber.canManageBilling], ["pro", true]);
+  assert.equal(await portal(), 200);
+  assert.equal(upgradeView(subscriber).cards.find((c) => c.id === "pro").action.kind, "portal");
+  assert.doesNotMatch(JSON.stringify(subscriber), /cus_/, "the customer id never leaves");
 });
 
 const checkoutWith = (db, fetchImpl) =>
@@ -512,4 +679,218 @@ test("a late event for an old subscription never ends the current one", async ()
     sqlite.prepare("SELECT stripe_subscription AS s FROM account_entitlements").get().s,
     "sub_123",
   );
+});
+
+test("portal: a session must be live public sign-in, fresh before and after the Stripe call; redirects refused", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const calls = [];
+  let during = () => {};
+  let seen = null;
+  const fetchImpl = async (url, init) => {
+    calls.push(url);
+    seen = init;
+    during();
+    return new Response(
+      JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/test_1" }),
+      { status: 200 },
+    );
+  };
+  const portal = (now = NOW) =>
+    handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+        },
+        body: "{}",
+      }),
+      env,
+      { now, fetchImpl },
+    );
+  const reset = () => {
+    calls.length = 0;
+    during = () => {};
+  };
+  assert.equal((await portal()).status, 200);
+  assert.equal(seen.redirect, "error", "an upstream redirect is never followed");
+  // A redirect makes the real fetch throw; the route reports a provider error.
+  const redirecting = await handleBilling(
+    new Request(ORIGIN + "/api/billing/portal", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        cookie: "__Host-liveward_session=" + TOKEN,
+      },
+      body: "{}",
+    }),
+    env,
+    {
+      now: NOW,
+      fetchImpl: async () => {
+        throw new TypeError("redirect mode is set to error");
+      },
+    },
+  );
+  assert.equal(redirecting.status, 502);
+  // Expired session.
+  reset();
+  assert.equal((await portal(NOW + 3600001)).status, 401);
+  assert.equal(calls.length, 0);
+  // Revoked before the call.
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 1");
+  assert.equal((await portal()).status, 401);
+  assert.equal(calls.length, 0);
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 0");
+  // Revoked while Stripe works: the URL is withheld.
+  reset();
+  during = () => sqlite.exec("UPDATE auth_account_sessions SET revoked = 1");
+  const late = await portal();
+  assert.equal(late.status, 401);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.stringify(await late.json()).includes("billing.stripe.com"), false);
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 0");
+  // Customer changed while Stripe works.
+  reset();
+  during = () => sqlite.exec("UPDATE account_entitlements SET stripe_customer = 'cus_other9'");
+  assert.equal((await portal()).status, 401);
+  sqlite.exec("UPDATE account_entitlements SET stripe_customer = 'cus_abc123'");
+  // Closure deactivates the account and revokes its sessions.
+  reset();
+  sqlite.exec("INSERT INTO public_account_closure_write VALUES ('acct-1')");
+  assert.equal((await portal()).status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test("portal: a legacy session with no public sign-in link never reaches Stripe", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  sqlite.exec("DELETE FROM public_oauth_session_links");
+  let called = 0;
+  const request = (path, method) =>
+    new Request(ORIGIN + path, {
+      method,
+      headers: {
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        cookie: "__Host-liveward_session=" + TOKEN,
+      },
+      body: method === "POST" ? "{}" : undefined,
+    });
+  const fetchImpl = async () => {
+    called++;
+    return new Response("{}");
+  };
+  const out = await handleBilling(request("/api/billing/portal", "POST"), env, {
+    now: NOW,
+    fetchImpl,
+  });
+  assert.equal(out.status, 401);
+  assert.equal(called, 0);
+  const plans = await handleBilling(request("/api/billing/plans", "GET"), env, {
+    now: NOW,
+    fetchImpl,
+  });
+  assert.equal((await plans.json()).canManageBilling, false, "no Manage billing button either");
+});
+
+test("portal: time is read fresh on every lookup; expiry during the Stripe call, rolled-back or invalid clocks fail closed", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const expiry = NOW + 3600000;
+  let called = 0;
+  const run = (times, hook = () => {}) => {
+    const queue = [...times];
+    called = 0;
+    return handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+        },
+        body: "{}",
+      }),
+      env,
+      {
+        clock: () => (queue.length > 1 ? queue.shift() : queue[0]),
+        fetchImpl: async () => {
+          called++;
+          hook();
+          return new Response(
+            JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/t_1" }),
+            { status: 200 },
+          );
+        },
+      },
+    );
+  };
+  // Calls to the clock: the route entry, the lookup before dispatch, the lookup after.
+  assert.equal((await run([NOW, NOW, NOW + 1])).status, 200);
+  // Expired between the first read and the pre-dispatch lookup: no Stripe call.
+  assert.equal((await run([NOW, expiry + 1, expiry + 1])).status, 401);
+  assert.equal(called, 0);
+  // Expired while the provider call was in flight: the URL is withheld.
+  const late = await run([NOW, NOW, expiry + 1]);
+  assert.equal(late.status, 401);
+  assert.equal(called, 1);
+  assert.equal(JSON.stringify(await late.json()).includes("billing.stripe.com"), false);
+  // A clock that rolls back between lookups fails closed.
+  assert.equal((await run([NOW, NOW, NOW - 1])).status, 401);
+  assert.equal(called, 1);
+  // The route-entry tick is part of the chain: a rollback from entry to the
+  // pre-dispatch lookup, or an invalid entry tick, fails closed.
+  assert.equal((await run([NOW + 500, NOW, NOW + 10])).status, 401);
+  assert.equal(called, 0);
+  assert.equal((await run([NaN, NOW, NOW + 10])).status, 503);
+  assert.equal(called, 0);
+  // Invalid time fails closed before any dispatch.
+  for (const bad of [NaN, -1, 1.5, "x"]) {
+    assert.equal((await run([NOW, bad, NOW])).status, 401);
+    assert.equal(called, 0);
+  }
+});
+
+test("createPortal refuses a raw account id with no live session", async () => {
+  const { sqlite, db } = await d1();
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  let called = 0;
+  const out = await createPortal({
+    env: { ...ENV, DB: db },
+    db,
+    accountId: "acct-1",
+    origin: ORIGIN,
+    fetchImpl: async () => {
+      called++;
+      return new Response("{}");
+    },
+  });
+  assert.deepEqual([out.ok, out.code, called], [false, "sign_in_required", 0]);
 });

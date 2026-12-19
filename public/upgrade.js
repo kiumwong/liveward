@@ -17,9 +17,10 @@ export const MODES = Object.freeze({
   }),
 });
 const CANCEL = "Checkout was cancelled. Nothing was charged.";
+const PORTAL = "Back from billing. Any plan change shows here once Stripe confirms it.";
 
 export const TERMS =
-  "Cancel anytime; a paid plan runs to the end of the period you paid for. Plan allowances are a preview and aren't enforced yet.";
+  "You can cancel a paid plan anytime; it runs to the end of the period you paid for. Plan allowances are a preview and aren't enforced yet.";
 export const SHARED_POOL =
   "Every plan generates on one shared daily capacity, so a busy day can pause generation for everyone.";
 
@@ -95,10 +96,18 @@ export function upgradeView(data) {
       const isCurrent = current === p.id;
       let action = null;
       let hint = "";
-      if (known && p.priceCents > 0 && !isCurrent) {
+      // Manage billing only when the server says this account has its own
+      // Stripe customer; a founder-granted plan has nothing to manage.
+      const manage = data.canManageBilling === true;
+      // Shown on the current card whatever its price, so an account that
+      // dropped to Free after a cancel or a failed payment can still fix it.
+      if (known && isCurrent && manage) {
+        action = { kind: "portal", label: "Manage billing" };
+        hint = "Change your card, cancel, or see invoices.";
+      } else if (known && p.priceCents > 0 && !isCurrent) {
         if (!data.signedIn) hint = "Customer sign-in opens soon. Plans can be chosen then.";
-        else if (subscribed) hint = "To switch plans, use Manage billing.";
-        else action = { kind: "checkout", label: "Choose " + p.name };
+        else if (subscribed && manage) hint = "To switch plans, use Manage billing.";
+        else if (!subscribed) action = { kind: "checkout", label: "Choose " + p.name };
       }
       return {
         id: p.id,
@@ -117,11 +126,12 @@ export function upgradeView(data) {
 // neutral cancel line is safe to show.
 // The ?billing= values Liveward's own return URLs use. Anything else is
 // ignored: it neither opens the panel nor writes a status.
-export const RETURN_VALUES = new Set(["success", "cancel"]);
+export const RETURN_VALUES = new Set(["success", "cancel", "portal"]);
 
 export function returnMessage(search, mode) {
   const value = new URLSearchParams(search).get("billing");
   if (value === "cancel") return CANCEL;
+  if (value === "portal") return PORTAL;
   if (value === "success" && Object.hasOwn(MODES, mode)) return MODES[mode].success;
   return "";
 }
@@ -141,6 +151,10 @@ export function statusMessage(data, search) {
   return returnMessage(search, data.mode);
 }
 
+export const PORTAL_ERRORS = Object.freeze({
+  sign_in_required: "Your session ended. Sign in again to manage billing.",
+  no_subscription: "There's no billing account to manage yet.",
+});
 export const CHECKOUT_ERRORS = Object.freeze({
   sign_in_required: "Your session ended. Sign in again, then choose a plan.",
   already_subscribed: "You already have a plan. To switch plans, use Manage billing.",
@@ -148,9 +162,12 @@ export const CHECKOUT_ERRORS = Object.freeze({
 });
 const CHECKOUT_DOWN = "Checkout isn't available right now. Nothing was charged.";
 
-// Only a Stripe-hosted checkout page is ever opened.
+// Only Stripe-hosted checkout and billing pages are ever opened.
 export const safeCheckoutUrl = (url) =>
   typeof url === "string" && url.startsWith("https://checkout.stripe.com/");
+export const safePortalUrl = (url) =>
+  typeof url === "string" && url.startsWith("https://billing.stripe.com/");
+const PORTAL_DOWN = "Billing isn't available right now. Try again shortly.";
 
 export async function mountUpgrade(
   doc,
@@ -201,24 +218,25 @@ export async function mountUpgrade(
         // One checkout at a time, across every card.
         if (buttons.some((b) => b.disabled)) return;
         for (const b of buttons) b.disabled = true;
-        status.textContent = "Opening secure checkout…";
+        const portal = card.action.kind === "portal";
+        const down = portal ? PORTAL_DOWN : CHECKOUT_DOWN;
+        status.textContent = portal ? "Opening billing…" : "Opening secure checkout…";
         try {
-          const res = await fetchImpl("/api/billing/checkout", {
+          const res = await fetchImpl(portal ? "/api/billing/portal" : "/api/billing/checkout", {
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json", "X-Liveward-Mutation": "1" },
-            body: JSON.stringify({ plan: card.id }),
+            body: JSON.stringify(portal ? {} : { plan: card.id }),
           });
           const body = await res.json().catch(() => ({}));
-          if (res.ok && safeCheckoutUrl(body.url)) {
+          if (res.ok && (portal ? safePortalUrl(body.url) : safeCheckoutUrl(body.url))) {
             location.assign(body.url);
             return;
           }
-          status.textContent = Object.hasOwn(CHECKOUT_ERRORS, body?.error)
-            ? CHECKOUT_ERRORS[body.error]
-            : CHECKOUT_DOWN;
+          const errors = portal ? PORTAL_ERRORS : CHECKOUT_ERRORS;
+          status.textContent = Object.hasOwn(errors, body?.error) ? errors[body.error] : down;
         } catch {
-          status.textContent = CHECKOUT_DOWN;
+          status.textContent = down;
         }
         for (const b of buttons) b.disabled = false;
       });

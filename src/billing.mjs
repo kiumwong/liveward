@@ -143,8 +143,14 @@ export async function createCheckout({
     if (!CUSTOMER.test(customer)) return { ok: false, code: "billing_off" };
     form.set("customer", customer);
   }
+  return stripePost({ env, url: API, form, hostPrefix: "https://checkout.stripe.com/", fetchImpl });
+}
+
+// One bounded, timed POST to Stripe. The reply must be test mode and carry
+// a URL on the expected Stripe host; anything else is provider_error.
+async function stripePost({ env, url, form, hostPrefix, fetchImpl }) {
   try {
-    const res = await fetchImpl(API, {
+    const res = await fetchImpl(url, {
       method: "POST",
       headers: {
         Authorization: "Bearer " + env.STRIPE_SECRET_KEY,
@@ -152,17 +158,95 @@ export async function createCheckout({
       },
       body: form,
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      // Never follow a redirect with the Stripe key attached: a 3xx is refused.
+      redirect: "error",
     });
     const text = await readBounded(res);
     if (!res.ok) return { ok: false, code: "provider_error" };
     const data = JSON.parse(text);
     if (data?.livemode !== false) return { ok: false, code: "not_test_mode" };
-    if (typeof data.url !== "string" || !data.url.startsWith("https://checkout.stripe.com/"))
+    if (typeof data.url !== "string" || !data.url.startsWith(hostPrefix))
       return { ok: false, code: "provider_error" };
     return { ok: true, url: data.url };
   } catch {
     return { ok: false, code: "provider_error" };
   }
+}
+
+const PORTAL_API = "https://api.stripe.com/v1/billing_portal/sessions";
+
+// Opens Stripe's customer portal (change card, cancel, invoices) for the
+// account's own test-mode customer. Only the customer recorded by the
+// verified webhook is used; an account without one gets no_subscription.
+// The account's own test-mode Stripe customer, as recorded by the verified
+// webhook. Shared by the portal route and the plans response, so the
+// "Manage billing" button shows exactly when the route would accept it.
+// Returns { customer } (null when there is none) or { error }.
+// With a session ({ digest, now }) the customer is read in the same statement
+// that proves the session is still live: unrevoked and unexpired, issued by the
+// public sign-in (it has a public_oauth_session_links row), and owned by an
+// account that is still active (closure deactivates it and revokes sessions).
+// A legacy session with no link row gets no customer.
+export async function portalCustomer(db, accountId, session = null) {
+  if (typeof accountId !== "string" || !accountId) return { customer: null };
+  try {
+    // Fresh trusted time for every lookup; invalid or rolled-back time fails closed.
+    let at = null;
+    if (session) {
+      at = session.clock();
+      if (!Number.isSafeInteger(at) || at < 0 || at < (session.last ?? 0))
+        return { customer: null, live: false };
+      session.last = at;
+    }
+    if (!session) return { customer: null, live: false };
+    const row = await db
+      .prepare(
+        `SELECT e.stripe_customer FROM auth_account_sessions s
+             JOIN public_oauth_session_links l ON l.digest = s.digest
+             JOIN auth_accounts a ON a.id = s.account_id
+             LEFT JOIN account_entitlements e ON e.account_id = s.account_id AND e.source = 'stripe_test'
+             WHERE s.digest = ?1 AND s.account_id = ?2 AND s.revoked = 0 AND a.active = 1
+               AND s.expires_at > ?3`,
+      )
+      .bind(session.digest, accountId, at)
+      .first();
+    const customer = row?.stripe_customer;
+    return {
+      customer: typeof customer === "string" && CUSTOMER.test(customer) ? customer : null,
+      live: Boolean(row),
+    };
+  } catch {
+    return { error: "plan_unavailable" };
+  }
+}
+
+export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch, session }) {
+  if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
+  if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
+  // No caller can dispatch on a raw account id alone: a live session is required.
+  if (!session || typeof session.clock !== "function" || typeof session.digest !== "string")
+    return { ok: false, code: "sign_in_required" };
+  // Fresh session and customer lookup immediately before the external call.
+  const found = await portalCustomer(db, accountId, session);
+  if (found.error) return { ok: false, code: found.error };
+  if (!found.live) return { ok: false, code: "sign_in_required" };
+  const customer = found.customer;
+  if (!customer) return { ok: false, code: "no_subscription" };
+  const form = new URLSearchParams({ customer, return_url: origin + "/?billing=portal" });
+  const out = await stripePost({
+    env,
+    url: PORTAL_API,
+    form,
+    hostPrefix: "https://billing.stripe.com/",
+    fetchImpl,
+  });
+  if (!out.ok) return out;
+  // The session may have ended, or the customer changed, while Stripe worked:
+  // revalidate before the portal URL leaves the server.
+  const after = await portalCustomer(db, accountId, session);
+  if (after.error) return { ok: false, code: after.error };
+  if (!after.live || after.customer !== customer) return { ok: false, code: "sign_in_required" };
+  return out;
 }
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -337,26 +421,68 @@ const reply = (status, body) =>
 export const isBillingPath = (path) =>
   path === "/api/billing/plans" ||
   path === "/api/billing/checkout" ||
+  path === "/api/billing/portal" ||
   path === "/api/stripe/webhook";
 
-export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+export async function handleBilling(req, env, { fetchImpl = fetch, now: fixed, clock } = {}) {
+  // Every protected lookup reads the clock again; a fixed `now` is for tests only.
+  const tick = clock ?? (typeof fixed === "number" ? () => fixed : Date.now);
+  const now = tick();
   const path = new URL(req.url).pathname;
   if (!billingEnabled(env) || !env.DB) return reply(404, { error: "not_found" });
+  // The first trusted tick must be sane before any auth or protected work.
+  if (!Number.isSafeInteger(now) || now < 0) return reply(503, { error: "clock_unavailable" });
   if (path === "/api/billing/plans") {
     // Plans for the upgrade screen, plus the caller's current plan when
     // signed in. Read-only; an unreadable plan store reports known:false.
     if (req.method !== "GET") return reply(405, { error: "method" });
     const accountId = await accountFromRequest(req, env.DB, now);
     const current = accountId ? await readPlan(env.DB, accountId, now, env) : null;
+    // Only a yes/no leaves the server; the customer id never does.
+    const token = accountId ? readSessionCookie(req.headers.get("cookie")) : null;
+    const digest = token ? await digestToken(token) : null;
+    const portal =
+      accountId && digest
+        ? await portalCustomer(env.DB, accountId, { digest, clock: tick, last: now })
+        : { customer: null };
     return reply(200, {
       mode: "test",
       signedIn: Boolean(accountId),
       plan: current ? current.plan : null,
-      known: current ? current.known : true,
+      known: current ? current.known && !portal.error : true,
+      canManageBilling: Boolean(portal.customer),
       plans: publicPlans(),
     });
   }
   if (req.method !== "POST") return reply(405, { error: "method" });
+  if (path === "/api/billing/portal") {
+    if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
+    const accountId = await accountFromRequest(req, env.DB, now);
+    if (!accountId) return reply(401, { error: "sign_in_required" });
+    const token = readSessionCookie(req.headers.get("cookie"));
+    const digest = token ? await digestToken(token) : null;
+    if (!digest) return reply(401, { error: "sign_in_required" });
+    const out = await createPortal({
+      env,
+      db: env.DB,
+      accountId,
+      origin: env.STUDIO_ORIGIN,
+      fetchImpl,
+      session: { digest, clock: tick, last: now },
+    });
+    if (!out.ok)
+      return reply(
+        out.code === "sign_in_required"
+          ? 401
+          : out.code === "no_subscription"
+            ? 404
+            : out.code === "plan_unavailable"
+              ? 503
+              : 502,
+        { error: out.code },
+      );
+    return reply(200, { url: out.url });
+  }
   if (path === "/api/billing/checkout") {
     if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
     const accountId = await accountFromRequest(req, env.DB, now);
