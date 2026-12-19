@@ -473,6 +473,16 @@ export async function deployGeneration({
     new Blob([JSON.stringify(metadata)], { type: "application/json" }),
     "metadata.json",
   );
+  // The final PUT may be applied even if this invocation then stops before it
+  // can record anything. Persist that uncertainty first, so the next run
+  // (taking over an expired lease) keeps "unknown" until it has verified what
+  // is serving, and never reports a plain failure over it.
+  await fencedWrite(
+    store,
+    generation,
+    "UPDATE static_deploy SET prior_unknown = 1 WHERE id = 1 AND generation = ?9",
+    [],
+  );
   const put = await api("/scripts/" + SITES_SCRIPT, { method: "PUT", body: form }, "deploy");
   // Content-free audit: the deployed version id only, when Cloudflare returns one.
   const versionId = typeof put?.id === "string" && put.id.length <= 64 ? put.id : null;

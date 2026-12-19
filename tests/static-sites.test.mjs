@@ -1009,3 +1009,49 @@ test("a live set over the pilot cap is refused before any work", async () => {
   assert.ok(UPLOAD_DOC_BUDGET >= MAX_STATIC_SITES, "the upload budget covers the cap");
   assert.ok(DB_QUERIES_PER_RUN <= 45);
 });
+
+test("a run stopped during the final PUT leaves the uncertainty marked, and the next run keeps it through a preparation stop", async () => {
+  const w = world();
+  w.put(1);
+  const stuck = cloud({
+    hooks: {
+      // The upload is applied, then the invocation stops: no catch, no finalization.
+      put: async (apply) => {
+        apply();
+        return new Promise(() => {});
+      },
+    },
+  });
+  const t0 = Date.now();
+  void reconcile(args(w, stuck, { now: () => t0 }));
+  for (let i = 0; i < 200 && w.deploy().prior_unknown !== 1; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  const held = w.deploy();
+  assert.deepEqual([held.state, held.prior_unknown], ["pending", 1], "marked before the PUT");
+  // After the lease expires, a burst of cold sites makes the next run stop in preparation.
+  for (let n = 1; n <= MAX_STATIC_SITES; n++) w.put(n);
+  const next = cloud({ blobs: stuck.blobs });
+  const later = () => t0 + LEASE_MS + 1000;
+  const stats = { queries: 0 };
+  let out = await reconcile(
+    args(w, next, {
+      now: later,
+      store: counting(w.db, stats),
+      projection: counting(w.db, stats),
+    }),
+  );
+  assert.equal(out.code, "incomplete_budget");
+  assert.equal(
+    w.deploy().state,
+    "unknown",
+    "not a plain failure: what is serving was never verified",
+  );
+  assert.ok(stats.queries <= DB_QUERIES_PER_RUN, "queries " + stats.queries);
+  assert.equal(uploads(next), 0, "no premature upload or claim");
+  assert.equal((await releaseStatus(w.db)).released, false);
+  for (let i = 0; i < 10 && out.state !== "deployed"; i++)
+    out = await reconcile(args(w, next, { now: later }));
+  assert.equal(out.state, "deployed");
+  assert.equal(uploads(next), 1);
+  assert.equal(w.deploy().prior_unknown, 0);
+});
