@@ -64,6 +64,12 @@ Commit both prediction digests before opening the sealed labels for scoring.
 The programmatic paired scorer requires legacy baseline → expanded candidate
 and identical detector and catalog bytes, so only the mode differs. Its
 aggregate report includes each side’s mode, lock hash, and prediction hash.
+It also includes absolute supported correct and unsupported false-match
+counts (with denominators) per side, plus per-industry paired changes for
+supported cases. Relative wins and losses alone cannot establish an
+absolute ceiling. The tool does not choose thresholds or issue a launch
+verdict. Unsupported cases are combined; any language split needs a
+separately frozen mapping before prediction.
 
 Run offline from a trusted local repository:
 

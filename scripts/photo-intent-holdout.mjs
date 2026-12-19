@@ -265,7 +265,8 @@ export function compareHoldouts({
     throw Error("Paired matcher-mode comparison requires the same detector and catalog");
   const make = () => ({ total: 0, wins: 0, losses: 0, unchanged: 0, changedPrediction: 0 });
   const total = make(),
-    byGroup = Object.fromEntries(groups.map((g) => [g, make()]));
+    byGroup = Object.fromEntries(groups.map((g) => [g, make()])),
+    byIndustry = Object.fromEntries(Object.keys(a.score.byIndustry).map((key) => [key, make()]));
   for (const { id, expected, group } of read(labelsBytes).cases) {
     const before = a.actual.get(id),
       after = b.actual.get(id);
@@ -275,12 +276,31 @@ export function compareHoldouts({
         : after === expected
           ? "wins"
           : "losses";
-    for (const out of [total, byGroup[group]]) {
+    const buckets = [total, byGroup[group]];
+    if (expected !== null) buckets.push(byIndustry[expected]);
+    for (const out of buckets) {
       out.total++;
       out[outcome]++;
       if (before !== after) out.changedPrediction++;
     }
   }
+  // Return only predeclared group totals, never individual outcomes.
+  const absolute = (score) => ({
+    supported: { correct: score.correctPositive, total: score.supported },
+    business: {
+      correct: score.byGroup.business.correctPositive,
+      total: score.byGroup.business.total,
+    },
+    multilingual: {
+      correct: score.byGroup.multilingual.correctPositive,
+      total: score.byGroup.multilingual.total,
+    },
+    unsupported: {
+      falseMatches: score.falsePositive,
+      correctAbstentions: score.correctAbstention,
+      total: score.unsupported,
+    },
+  });
   return {
     setId: a.score.setId,
     baselineDetectorMode: a.score.detectorMode,
@@ -293,5 +313,8 @@ export function compareHoldouts({
     candidatePredictionsSha256: b.score.predictionsSha256,
     total,
     byGroup,
+    byIndustry,
+    baselineAbsolute: absolute(a.score),
+    candidateAbsolute: absolute(b.score),
   };
 }

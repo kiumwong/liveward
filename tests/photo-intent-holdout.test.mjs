@@ -335,6 +335,17 @@ test("paired holdout reports changes by subgroup without dropping IDs", () => {
     unchanged: 23,
     changedPrediction: 1,
   });
+  assert.deepEqual(r.byIndustry[industries[0]], {
+    total: 6,
+    wins: 1,
+    losses: 1,
+    unchanged: 4,
+    changedPrediction: 3,
+  });
+  assert.equal(
+    Object.values(r.byIndustry).reduce((n, row) => n + row.total, 0),
+    72,
+  );
   const broken = structuredClone(next);
   broken.predictions[1].id = broken.predictions[0].id;
   assert.throws(() => compareHoldouts({ ...args, candidate: pack(broken) }), /prediction/);
@@ -349,4 +360,45 @@ test("paired holdout reports changes by subgroup without dropping IDs", () => {
       }),
     /hash mismatch/,
   );
+});
+
+test("identical paired totals cannot conceal absolute false matches", () => {
+  const legacy = fixture("legacy");
+  const expanded = fixture();
+  const labels = new Map(expanded.labels.cases.map(({ id, expected }) => [id, expected]));
+  const pack = (f, unsupportedChoice) => {
+    const predictions = fixtureResult(f);
+    for (const row of predictions.predictions) row.actual = labels.get(row.id) ?? unsupportedChoice;
+    const predictionsBytes = bytes(predictions);
+    return {
+      lockBytes: f.base().lockBytes,
+      predictionsBytes,
+      committedPredictionsSha256: sha256(predictionsBytes),
+    };
+  };
+  const compare = (choice) =>
+    compareHoldouts({
+      ...expanded.base(),
+      labelsBytes: bytes(expanded.labels),
+      baseline: pack(legacy, choice),
+      candidate: pack(expanded, choice),
+    });
+  const abstained = compare(null);
+  const mismatched = compare(industries[0]);
+  for (const key of ["total", "byGroup", "byIndustry"])
+    assert.deepEqual(abstained[key], mismatched[key]);
+  for (const side of ["baselineAbsolute", "candidateAbsolute"]) {
+    assert.deepEqual(abstained[side], {
+      supported: { correct: 72, total: 72 },
+      business: { correct: 48, total: 48 },
+      multilingual: { correct: 24, total: 24 },
+      unsupported: { falseMatches: 0, correctAbstentions: 24, total: 24 },
+    });
+    assert.deepEqual(mismatched[side].unsupported, {
+      falseMatches: 24,
+      correctAbstentions: 0,
+      total: 24,
+    });
+  }
+  assert.doesNotMatch(JSON.stringify(mismatched), /h-001|Protocol fixture/);
 });
