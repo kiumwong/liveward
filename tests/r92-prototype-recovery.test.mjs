@@ -406,7 +406,12 @@ test(
     check(document.documentElement.scrollWidth<=innerWidth+2,"workspace overflow");
     const previousRevision=project.revision;const savedBeforeCheck=localStorage.getItem(key);
     demoState.storage="unknown";persistDraft(project);project.revision=project.next++;persistDraft(project);render();
+    button("Check save status").click();
+    check(document.activeElement.textContent.trim()==="Keep working","receipt safe focus missing");
+    button("Keep working",document.querySelector("#dialog")).click();
+    check(document.activeElement===button("Check save status"),"receipt close did not restore focus");
     button("Check save status").click();button("Check original receipt",document.querySelector("#dialog")).click();
+    check(document.activeElement===button("Save changes"),"replacement save action not focused");
     check(localStorage.getItem(key)===savedBeforeCheck,"receipt check wrote storage");
     check(savedSnapshots.get(project.id).revision===previousRevision,"original receipt changed");
     check(saveState==="dirty"&&project.revision!==previousRevision,"newer revision falsely saved");
@@ -573,4 +578,28 @@ test("signout dialog confirms only a matching pending original and leaves newer 
   assert.deepEqual([...storage.entries()], before);
   assert.equal(run("saveState"), "dirty");
   assert.match(run('$("status").textContent'), /Revision 7 confirmed/);
+});
+
+test("unmatched receipt stays visible and announces exactly once", () => {
+  const { run, node, writes } = fixture();
+  run(
+    'render=announceStateChanges;current().revision=3;demoState.storage="unknown";persistDraft(current());render()',
+  );
+  const live = node("criticalAnnouncement");
+  let mutations = 0,
+    value = live.textContent;
+  Object.defineProperty(live, "textContent", {
+    get: () => value,
+    set: (next) => {
+      mutations++;
+      value = next;
+    },
+  });
+  const before = writes();
+  run("checkOriginalSaveStatus();checkOriginalSaveStatus()");
+  assert.equal(writes(), before);
+  assert.equal(mutations, 1);
+  assert.match(value, /Original save still unconfirmed/);
+  assert.equal(node("status").textContent, "");
+  assert.match(run("saveIndicator(current())"), /Original save still unconfirmed/);
 });
