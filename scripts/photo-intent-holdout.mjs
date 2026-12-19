@@ -230,3 +230,52 @@ export function scoreHoldout({
     failures: outcomes.filter((x) => x.actual !== x.expected),
   };
 }
+
+export function compareHoldouts({
+  developmentBytes,
+  briefsBytes,
+  labelsBytes,
+  baseline,
+  candidate,
+}) {
+  const shared = { developmentBytes, briefsBytes, labelsBytes };
+  function side({ lockBytes, predictionsBytes, committedPredictionsSha256 }) {
+    const score = scoreHoldout({
+      ...shared,
+      lockBytes,
+      predictionsBytes,
+      committedPredictionsSha256,
+    });
+    return {
+      score,
+      actual: new Map(read(predictionsBytes).predictions.map(({ id, actual }) => [id, actual])),
+    };
+  }
+  const a = side(baseline),
+    b = side(candidate);
+  const make = () => ({ total: 0, wins: 0, losses: 0, unchanged: 0, changedPrediction: 0 });
+  const total = make(),
+    byGroup = Object.fromEntries(groups.map((g) => [g, make()]));
+  for (const { id, expected, group } of read(labelsBytes).cases) {
+    const before = a.actual.get(id),
+      after = b.actual.get(id);
+    const outcome =
+      (before === expected) === (after === expected)
+        ? "unchanged"
+        : after === expected
+          ? "wins"
+          : "losses";
+    for (const out of [total, byGroup[group]]) {
+      out.total++;
+      out[outcome]++;
+      if (before !== after) out.changedPrediction++;
+    }
+  }
+  return {
+    setId: a.score.setId,
+    baselinePredictionsSha256: a.score.predictionsSha256,
+    candidatePredictionsSha256: b.score.predictionsSha256,
+    total,
+    byGroup,
+  };
+}

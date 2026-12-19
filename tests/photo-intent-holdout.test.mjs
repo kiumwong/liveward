@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { predictHoldout, scoreHoldout, sha256 } from "../scripts/photo-intent-holdout.mjs";
+import {
+  compareHoldouts,
+  predictHoldout,
+  scoreHoldout,
+  sha256,
+} from "../scripts/photo-intent-holdout.mjs";
 import { validateCorpus } from "../scripts/photo-intent-corpus.mjs";
 
 const developmentBytes = await readFile(
@@ -209,5 +214,68 @@ test("mixed intent outcomes distinguish wrong industry, unsupported positives an
   await assert.rejects(
     f.predict({ loadDetector: async () => () => undefined }),
     /Invalid detector result/,
+  );
+});
+
+test("paired holdout reports changes by subgroup without dropping IDs", () => {
+  const f = fixture();
+  const base = fixtureResult(f);
+  for (const row of base.predictions)
+    row.actual = f.labels.cases.find((x) => x.id === row.id).expected;
+  base.predictions[0].actual = null;
+  base.predictions[4].actual = industries[1];
+  base.predictions[72].actual = industries[0];
+  const next = structuredClone(base);
+  next.predictions[0].actual = industries[0];
+  next.predictions[1].actual = null;
+  next.predictions[4].actual = industries[2];
+  next.predictions[72].actual = null;
+  const pack = (p) => ({
+    lockBytes: f.base().lockBytes,
+    predictionsBytes: bytes(p),
+    committedPredictionsSha256: sha256(bytes(p)),
+  });
+  const args = {
+    ...f.base(),
+    labelsBytes: bytes(f.labels),
+    baseline: pack(base),
+    candidate: pack(next),
+  };
+  const r = compareHoldouts(args);
+  assert.deepEqual(r.total, { total: 96, wins: 2, losses: 1, unchanged: 93, changedPrediction: 4 });
+  assert.deepEqual(r.byGroup.business, {
+    total: 48,
+    wins: 1,
+    losses: 1,
+    unchanged: 46,
+    changedPrediction: 2,
+  });
+  assert.deepEqual(r.byGroup.multilingual, {
+    total: 24,
+    wins: 0,
+    losses: 0,
+    unchanged: 24,
+    changedPrediction: 1,
+  });
+  assert.deepEqual(r.byGroup.unsupported, {
+    total: 24,
+    wins: 1,
+    losses: 0,
+    unchanged: 23,
+    changedPrediction: 1,
+  });
+  const broken = structuredClone(next);
+  broken.predictions[1].id = broken.predictions[0].id;
+  assert.throws(() => compareHoldouts({ ...args, candidate: pack(broken) }), /prediction/);
+  assert.throws(
+    () =>
+      compareHoldouts({
+        ...args,
+        candidate: {
+          ...args.candidate,
+          committedPredictionsSha256: args.baseline.committedPredictionsSha256,
+        },
+      }),
+    /hash mismatch/,
   );
 });
