@@ -47,7 +47,15 @@ rows contain the same ID, `expected` (taxonomy value or null) and `group`
 - `developmentSha256`, the exact frozen development fixture digest;
 - `briefsSha256` and `labelsSha256`, from the independent reviewer;
 - `detectorSha256` and `catalogSha256`, of the pinned candidate and catalog
-  manifest (the manifest must identify its asset/eligibility evidence).
+  manifest (the manifest must identify its asset/eligibility evidence);
+- `matcherMode`: `legacy` or `expanded`, never implicit. The prediction
+  envelope repeats this mode and scoring rejects a mismatch or missing mode.
+
+For a comparison that isolates the expansion switch, lock a legacy baseline
+and an expanded candidate before prediction. The paired scorer requires them
+in that order with identical detector and catalog digests. Commit both
+prediction digests before either side is scored; retain the old mode-less
+protocol fixtures as historical only, not valid paired receipts.
 
 Run offline from a trusted local repository:
 

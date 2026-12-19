@@ -33,7 +33,7 @@ const fixture = () => {
   for (let i = 0; i < 24; i++) add(null, "unsupported");
   const detectorBytes = Buffer.from("synthetic local detector");
   const catalogBytes = Buffer.from("synthetic catalog manifest");
-  const lock = () =>
+  const lock = (matcherMode = "expanded") =>
     bytes({
       protocol,
       setId,
@@ -42,8 +42,13 @@ const fixture = () => {
       labelsSha256: sha256(bytes(labels)),
       detectorSha256: sha256(detectorBytes),
       catalogSha256: sha256(catalogBytes),
+      matcherMode,
     });
-  const base = () => ({ lockBytes: lock(), developmentBytes, briefsBytes: bytes(briefs) });
+  const base = (matcherMode) => ({
+    lockBytes: lock(matcherMode),
+    developmentBytes,
+    briefsBytes: bytes(briefs),
+  });
   return {
     briefs,
     labels,
@@ -170,11 +175,12 @@ test("invalid prediction and label joins fail before scoring", async () => {
   f.labels.cases[1].id = f.labels.cases[0].id;
   assert.throws(() => f.score(fixtureResult(f)), /label/);
 });
-function fixtureResult(f) {
+function fixtureResult(f, matcherMode = "expanded") {
   return {
     protocol,
     setId,
-    lockSha256: sha256(f.base().lockBytes),
+    lockSha256: sha256(f.base(matcherMode).lockBytes),
+    matcherMode,
     predictions: f.briefs.cases.map(({ id }) => ({ id, actual: null })),
   };
 }
@@ -219,19 +225,19 @@ test("mixed intent outcomes distinguish wrong industry, unsupported positives an
 
 test("paired holdout reports changes by subgroup without dropping IDs", () => {
   const f = fixture();
-  const base = fixtureResult(f);
+  const base = fixtureResult(f, "legacy");
   for (const row of base.predictions)
     row.actual = f.labels.cases.find((x) => x.id === row.id).expected;
   base.predictions[0].actual = null;
   base.predictions[4].actual = industries[1];
   base.predictions[72].actual = industries[0];
-  const next = structuredClone(base);
+  const next = { ...fixtureResult(f), predictions: structuredClone(base.predictions) };
   next.predictions[0].actual = industries[0];
   next.predictions[1].actual = null;
   next.predictions[4].actual = industries[2];
   next.predictions[72].actual = null;
   const pack = (p) => ({
-    lockBytes: f.base().lockBytes,
+    lockBytes: f.base(p.matcherMode).lockBytes,
     predictionsBytes: bytes(p),
     committedPredictionsSha256: sha256(bytes(p)),
   });
@@ -241,7 +247,35 @@ test("paired holdout reports changes by subgroup without dropping IDs", () => {
     baseline: pack(base),
     candidate: pack(next),
   };
+  assert.throws(
+    () => compareHoldouts({ ...args, baseline: args.candidate }),
+    /legacy baseline and expanded candidate/,
+  );
+  assert.throws(
+    () => compareHoldouts({ ...args, baseline: args.candidate, candidate: args.baseline }),
+    /legacy baseline and expanded candidate/,
+  );
+  for (const key of ["detectorSha256", "catalogSha256"]) {
+    const lockBytes = bytes({ ...JSON.parse(args.candidate.lockBytes), [key]: "0".repeat(64) });
+    const predictionsBytes = bytes({ ...next, lockSha256: sha256(lockBytes) });
+    assert.throws(
+      () =>
+        compareHoldouts({
+          ...args,
+          candidate: {
+            lockBytes,
+            predictionsBytes,
+            committedPredictionsSha256: sha256(predictionsBytes),
+          },
+        }),
+      /same detector and catalog/,
+    );
+  }
   const r = compareHoldouts(args);
+  assert.equal(r.baselineMatcherMode, "legacy");
+  assert.equal(r.candidateMatcherMode, "expanded");
+  assert.equal(r.detectorSha256, sha256(f.detectorBytes));
+  assert.equal(r.catalogSha256, sha256(f.catalogBytes));
   assert.deepEqual(r.total, { total: 96, wins: 2, losses: 1, unchanged: 93, changedPrediction: 4 });
   assert.deepEqual(r.byGroup.business, {
     total: 48,
@@ -278,4 +312,35 @@ test("paired holdout reports changes by subgroup without dropping IDs", () => {
       }),
     /hash mismatch/,
   );
+});
+
+test("legacy lock drives every call and mode-less or mislabeled receipts fail closed", async () => {
+  const f = fixture();
+  const legacy = f.base("legacy");
+  let calls = 0;
+  const result = await f.predict({
+    ...legacy,
+    loadDetector: async () => (_brief, options) => {
+      calls++;
+      assert.deepEqual(options, { expanded: false });
+      return null;
+    },
+  });
+  assert.equal(calls, 96);
+  assert.equal(f.score(result, legacy).matcherMode, "legacy");
+  assert.throws(
+    () => f.score({ ...result, matcherMode: "expanded" }, legacy),
+    /predictions envelope/,
+  );
+  const oldReceipt = { ...result };
+  delete oldReceipt.matcherMode;
+  assert.throws(() => f.score(oldReceipt, legacy), /predictions envelope/);
+  const oldLock = JSON.parse(legacy.lockBytes);
+  delete oldLock.matcherMode;
+  for (const lock of [oldLock, { ...oldLock, matcherMode: null }]) {
+    await assert.rejects(
+      f.predict({ lockBytes: bytes(lock), loadDetector: async () => assert.fail("loaded") }),
+      /Invalid holdout lock/,
+    );
+  }
 });

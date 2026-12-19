@@ -16,15 +16,15 @@ const normalized = (brief) => brief.normalize("NFKC").toLowerCase().replace(/\s+
 const groups = ["business", "multilingual", "unsupported"];
 const total = 96;
 const expectedGroups = { business: 48, multilingual: 24, unsupported: 24 };
-const lockKeys = [
-  "protocol",
-  "setId",
+const matcherModes = ["legacy", "expanded"];
+const hashKeys = [
   "developmentSha256",
   "briefsSha256",
   "labelsSha256",
   "detectorSha256",
   "catalogSha256",
 ];
+const lockKeys = ["protocol", "setId", ...hashKeys, "matcherMode"];
 
 function requireHash(bytes, expected, label) {
   if (!isHash(expected) || sha256(bytes) !== expected) throw Error(label + " hash mismatch");
@@ -37,7 +37,8 @@ function context({ lockBytes, developmentBytes, briefsBytes }) {
     lock.protocol !== protocol ||
     typeof lock.setId !== "string" ||
     !/^[a-z0-9-]{1,64}$/.test(lock.setId) ||
-    !lockKeys.slice(2).every((key) => isHash(lock[key]))
+    !hashKeys.every((key) => isHash(lock[key])) ||
+    !matcherModes.includes(lock.matcherMode)
   )
     throw Error("Invalid holdout lock");
   requireHash(developmentBytes, lock.developmentSha256, "Development corpus");
@@ -101,11 +102,17 @@ export async function predictHoldout({
   const detector = await loadDetector(detectorBytes);
   if (typeof detector !== "function") throw Error("Missing detector function");
   const predictions = c.cases.map(({ id, brief }) => {
-    const actual = detector(brief, { expanded: true });
+    const actual = detector(brief, { expanded: c.lock.matcherMode === "expanded" });
     if (!validIndustry(actual, c.industries)) throw Error("Invalid detector result");
     return { id, actual };
   });
-  return { protocol, setId: c.lock.setId, lockSha256: c.lockSha256, predictions };
+  return {
+    protocol,
+    setId: c.lock.setId,
+    lockSha256: c.lockSha256,
+    matcherMode: c.lock.matcherMode,
+    predictions,
+  };
 }
 
 function labelMap(bytes, c) {
@@ -192,10 +199,11 @@ export function scoreHoldout({
   const labels = labelMap(labelsBytes, c);
   const data = read(predictionsBytes);
   if (
-    !exact(data, ["protocol", "setId", "lockSha256", "predictions"]) ||
+    !exact(data, ["protocol", "setId", "lockSha256", "matcherMode", "predictions"]) ||
     data.protocol !== protocol ||
     data.setId !== c.lock.setId ||
     data.lockSha256 !== c.lockSha256 ||
+    data.matcherMode !== c.lock.matcherMode ||
     !Array.isArray(data.predictions) ||
     data.predictions.length !== total
   )
@@ -216,6 +224,7 @@ export function scoreHoldout({
     protocol,
     setId: c.lock.setId,
     lockSha256: c.lockSha256,
+    matcherMode: c.lock.matcherMode,
     predictionsSha256: committedPredictionsSha256,
     ...summary(outcomes),
     byGroup: Object.fromEntries(
@@ -248,11 +257,19 @@ export function compareHoldouts({
     });
     return {
       score,
+      lock: read(lockBytes),
       actual: new Map(read(predictionsBytes).predictions.map(({ id, actual }) => [id, actual])),
     };
   }
   const a = side(baseline),
     b = side(candidate);
+  if (a.score.matcherMode !== "legacy" || b.score.matcherMode !== "expanded")
+    throw Error("Paired holdout requires a legacy baseline and expanded candidate");
+  if (
+    a.lock.detectorSha256 !== b.lock.detectorSha256 ||
+    a.lock.catalogSha256 !== b.lock.catalogSha256
+  )
+    throw Error("Paired matcher-mode comparison requires the same detector and catalog");
   const make = () => ({ total: 0, wins: 0, losses: 0, unchanged: 0, changedPrediction: 0 });
   const total = make(),
     byGroup = Object.fromEntries(groups.map((g) => [g, make()]));
@@ -273,6 +290,10 @@ export function compareHoldouts({
   }
   return {
     setId: a.score.setId,
+    baselineMatcherMode: a.score.matcherMode,
+    candidateMatcherMode: b.score.matcherMode,
+    detectorSha256: a.lock.detectorSha256,
+    catalogSha256: a.lock.catalogSha256,
     baselinePredictionsSha256: a.score.predictionsSha256,
     candidatePredictionsSha256: b.score.predictionsSha256,
     total,
