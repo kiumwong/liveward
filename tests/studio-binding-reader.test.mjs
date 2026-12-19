@@ -27,6 +27,7 @@ test("local reader is explicit test-only and sends only a fixed credentialed GET
     return json(binding());
   });
   assert.deepEqual(await read({ accountId: "not permitted" }), binding());
+  assert.ok(calls[0][1].signal instanceof AbortSignal);
   assert.deepEqual(calls, [
     [
       path,
@@ -36,6 +37,7 @@ test("local reader is explicit test-only and sends only a fixed credentialed GET
         credentials: "same-origin",
         cache: "no-store",
         redirect: "error",
+        signal: calls[0][1].signal,
       },
     ],
   ]);
@@ -155,4 +157,146 @@ test("a response delivered after invalidation cannot reactivate private state", 
   assert.deepEqual(await pending, { status: "session_changed" });
   assert.equal(controller.current(), null);
   controller.dispose();
+});
+
+function controlledReader(transport) {
+  let nextTimer = 0;
+  const timers = new Map();
+  const read = createStudioBindingReader({
+    mode: "test",
+    transport,
+    clock: () => now,
+    setTimer: (fn, delay) => {
+      timers.set(++nextTimer, { fn, delay });
+      return nextTimer;
+    },
+    clearTimer: (id) => timers.delete(id),
+  });
+  return { read, timers };
+}
+
+test("deadline settles an uncooperative transport, aborts it and ignores late authenticated response", async () => {
+  let deliver, signal;
+  const { read, timers } = controlledReader((_path, options) => {
+    signal = options.signal;
+    return new Promise((resolve) => {
+      deliver = resolve;
+    });
+  });
+  const pending = read();
+  const deadline = [...timers.values()][0];
+  assert.equal(deadline.delay, 8000);
+  deadline.fn();
+  assert.deepEqual(await pending, unavailable);
+  assert.equal(signal.aborted, true);
+  assert.equal(timers.size, 0);
+  const late = json(binding());
+  deliver(late);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(late.bodyUsed, true);
+});
+
+test("verification deadline includes a stalled body and cancels its reader", async () => {
+  let cancelled = 0;
+  const stream = new ReadableStream({
+    start() {},
+    cancel() {
+      cancelled++;
+    },
+  });
+  const { read, timers } = controlledReader(
+    async () =>
+      new Response(stream, {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }),
+  );
+  const pending = read();
+  await Promise.resolve();
+  [...timers.values()][0].fn();
+  assert.deepEqual(await pending, unavailable);
+  assert.equal(cancelled, 1);
+  assert.equal(timers.size, 0);
+});
+
+test("supersede and dispose cancel pending verification promptly despite ignored signals", async () => {
+  const requests = [];
+  const { read, timers } = controlledReader(
+    (_path, { signal }) => new Promise((resolve) => requests.push({ signal, resolve })),
+  );
+  const controller = createStudioBindingController({
+    mode: "test",
+    readBinding: read,
+    clock: () => now,
+    hide: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {},
+  });
+  const first = controller.refresh();
+  const second = controller.refresh();
+  assert.equal(requests[0].signal.aborted, true);
+  assert.deepEqual(await first, { status: "session_changed" });
+  requests[1].resolve(json(binding("B")));
+  const latest = await second;
+  assert.equal(latest.status, "authenticated");
+  requests[0].resolve(json(binding("A")));
+  await Promise.resolve();
+  assert.equal(controller.current(), latest.handle);
+  const third = controller.refresh();
+  controller.dispose();
+  assert.equal(requests[2].signal.aborted, true);
+  assert.deepEqual(await third, { status: "session_changed" });
+  assert.equal(controller.current(), null);
+  assert.equal(timers.size, 0);
+  requests[2].resolve(json(binding("A")));
+});
+
+test("already aborted caller avoids transport; timer setup failure fails closed", async () => {
+  const aborter = new AbortController();
+  aborter.abort();
+  let calls = 0;
+  const { read, timers } = controlledReader(async () => {
+    calls++;
+    return json(binding());
+  });
+  assert.deepEqual(await read({ signal: aborter.signal }), unavailable);
+  assert.equal(calls, 0);
+  assert.equal(timers.size, 0);
+  const broken = createStudioBindingReader({
+    mode: "test",
+    transport: async () => {
+      calls++;
+      return json(binding());
+    },
+    setTimer: () => {
+      throw Error("timer unavailable");
+    },
+  });
+  assert.deepEqual(await broken(), unavailable);
+  assert.equal(calls, 0);
+  for (const deadlineMs of [0, 10001, NaN])
+    assert.throws(() =>
+      createStudioBindingReader({ mode: "test", transport: () => {}, deadlineMs }),
+    );
+});
+
+test("a delayed timer cannot allow an already-late success or clock rollback", async () => {
+  for (const end of [now + 8000, now - 1]) {
+    let time = now,
+      deliver;
+    const read = createStudioBindingReader({
+      mode: "test",
+      transport: () =>
+        new Promise((resolve) => {
+          deliver = resolve;
+        }),
+      clock: () => time,
+      setTimer: () => 1,
+      clearTimer: () => {},
+    });
+    const pending = read();
+    time = end;
+    deliver(json(binding()));
+    assert.deepEqual(await pending, unavailable);
+  }
 });
