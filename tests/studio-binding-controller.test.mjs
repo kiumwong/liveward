@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
+import {
+  createStudioBindingController,
+  connectStudioBindingLifecycle,
+} from "../src/workspace/studio-binding-controller.mjs";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const draft = {
@@ -149,4 +152,98 @@ test("timer setup failure closes the handle rather than allowing unscheduled pri
   assert.deepEqual(await controller.refresh(), { status: "unavailable" });
   assert.equal(controller.current(), null);
   assert.equal(hidden, 2);
+});
+
+function lifecycleFixture(onBinding) {
+  const f = fixture();
+  const page = new EventTarget();
+  const visibility = new EventTarget();
+  visibility.visibilityState = "visible";
+  const signoutSignal = new EventTarget();
+  const presented = [];
+  const lifecycle = connectStudioBindingLifecycle({
+    mode: "test",
+    controller: f.controller,
+    page,
+    visibility,
+    signoutSignal,
+    onBinding: onBinding ?? ((handle) => presented.push(handle)),
+  });
+  const signal = (data) => signoutSignal.dispatchEvent(new MessageEvent("message", { data }));
+  const event = (type, persisted) =>
+    page.dispatchEvent(Object.assign(new Event(type), { persisted }));
+  const show = (state) => {
+    visibility.visibilityState = state;
+    visibility.dispatchEvent(new Event("visibilitychange"));
+  };
+  const settle = async (value) => {
+    f.readers.at(-1).resolve(value);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  return { ...f, lifecycle, presented, signal, event, show, settle };
+}
+
+test("pagehide fences before restoration and fresh binding alone can present", async () => {
+  const f = lifecycleFixture();
+  const initial = f.lifecycle.refresh();
+  await f.settle(binding("A"));
+  const { handle } = await initial;
+  handle.retain(draft);
+  f.event("pagehide", true);
+  assert.equal(handle.isCurrent(), false);
+  assert.equal(f.controller.current(), null);
+  f.event("pageshow", true);
+  assert.equal(f.controller.current(), null);
+  await f.settle(binding("B"));
+  assert.deepEqual(f.presented.at(-1).read(projectId), { status: "empty" });
+  f.event("pageshow", true);
+  await f.settle(binding("A"));
+  assert.deepEqual(f.presented.at(-1).read(projectId), { status: "ok", draft });
+  f.lifecycle.dispose();
+});
+
+test("hidden-page and signout events fence unresolved reads and refuse hidden refresh", async () => {
+  const f = lifecycleFixture();
+  const pending = f.lifecycle.refresh();
+  f.show("hidden");
+  assert.deepEqual(await f.lifecycle.refresh(), { status: "session_changed" });
+  assert.equal(f.readers.length, 1);
+  await f.settle(binding("A"));
+  assert.deepEqual(await pending, { status: "session_changed" });
+  assert.equal(f.presented.length, 0);
+  f.show("visible");
+  f.signal("signout");
+  await f.settle(binding("A"));
+  assert.equal(f.presented.length, 0);
+  assert.equal(f.controller.current(), null);
+  f.lifecycle.dispose();
+});
+
+test("non-signout message cannot authenticate; disposal removes listeners and purges", async () => {
+  const f = lifecycleFixture();
+  f.signal({ accountRef: binding("A").accountRef });
+  assert.equal(f.readers.length, 0);
+  const pending = f.lifecycle.refresh();
+  await f.settle(binding("A"));
+  const { handle } = await pending;
+  handle.retain(draft);
+  f.lifecycle.dispose();
+  f.event("pageshow", true);
+  f.show("visible");
+  f.signal("signout");
+  assert.equal(f.readers.length, 1);
+  assert.equal(handle.isCurrent(), false);
+  assert.deepEqual(await f.lifecycle.refresh(), { status: "session_changed" });
+});
+
+test("presentation failure fences the active handle rather than keeping private state", async () => {
+  const f = lifecycleFixture(() => {
+    throw Error("cannot present");
+  });
+  const pending = f.lifecycle.refresh();
+  await f.settle(binding("A"));
+  assert.deepEqual(await pending, { status: "unavailable" });
+  assert.equal(f.controller.current(), null);
+  f.lifecycle.dispose();
 });

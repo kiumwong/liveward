@@ -102,3 +102,81 @@ export function createStudioBindingController({
     },
   });
 }
+
+// Local event adapter for the future Studio mount. The signal carries no
+// identity or authority: it can only invalidate; recovery always reads a
+// fresh verified binding. pagehide/hidden fence before a page can be cached.
+export function connectStudioBindingLifecycle({
+  mode,
+  controller,
+  page,
+  visibility,
+  signoutSignal,
+  onBinding,
+} = {}) {
+  if (
+    mode !== "test" ||
+    !controller ||
+    !page ||
+    !visibility ||
+    !signoutSignal ||
+    typeof onBinding !== "function"
+  )
+    throw Error("Local lifecycle adapter requires explicit test configuration");
+  let disposed = false;
+  let generation = 0;
+  function invalidate() {
+    generation++;
+    controller.invalidate();
+  }
+  async function refresh() {
+    if (disposed) return { status: "session_changed" };
+    if (visibility.visibilityState !== "visible") {
+      invalidate();
+      return { status: "session_changed" };
+    }
+    const captured = ++generation;
+    try {
+      const result = await controller.refresh();
+      if (disposed || captured !== generation) return { status: "session_changed" };
+      if (visibility.visibilityState !== "visible") {
+        invalidate();
+        return { status: "session_changed" };
+      }
+      if (result.status === "authenticated" && controller.current() === result.handle)
+        onBinding(result.handle);
+      return result;
+    } catch {
+      if (disposed || captured !== generation) return { status: "session_changed" };
+      invalidate();
+      return { status: "unavailable" };
+    }
+  }
+  function onPageShow(event) {
+    if (event.persisted) void refresh();
+  }
+  function onVisibility() {
+    if (visibility.visibilityState === "visible") void refresh();
+    else invalidate();
+  }
+  function onSignal(event) {
+    if (event.data === "signout") invalidate();
+  }
+  page.addEventListener("pagehide", invalidate);
+  page.addEventListener("pageshow", onPageShow);
+  visibility.addEventListener("visibilitychange", onVisibility);
+  signoutSignal.addEventListener("message", onSignal);
+  return Object.freeze({
+    refresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      generation++;
+      page.removeEventListener("pagehide", invalidate);
+      page.removeEventListener("pageshow", onPageShow);
+      visibility.removeEventListener("visibilitychange", onVisibility);
+      signoutSignal.removeEventListener("message", onSignal);
+      controller.dispose();
+    },
+  });
+}
