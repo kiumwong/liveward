@@ -48,14 +48,22 @@ rows contain the same ID, `expected` (taxonomy value or null) and `group`
 - `briefsSha256` and `labelsSha256`, from the independent reviewer;
 - `detectorSha256` and `catalogSha256`, of the pinned candidate and catalog
   manifest (the manifest must identify its asset/eligibility evidence);
-- `matcherMode`: `legacy` or `expanded`, never implicit. The prediction
-  envelope repeats this mode and scoring rejects a mismatch or missing mode.
+- `detectorMode`, explicitly `legacy` (flag-off) or `expanded` (candidate).
+  Missing/unknown modes fail closed; the selected mode is part of the exact
+  lock hash and scored report, not a CLI override. The brief/label commitments
+  and schema are unchanged.
 
-For a comparison that isolates the expansion switch, lock a legacy baseline
-and an expanded candidate before prediction. The paired scorer requires them
-in that order with identical detector and catalog digests. Commit both
-prediction digests before either side is scored; retain the old mode-less
-protocol fixtures as historical only, not valid paired receipts.
+For a paired test, record two distinct exact locks for the same brief and
+label commitments, with exact detector/catalog hashes and the explicit mode
+per side before opening the briefs. Mode binding proves which option was
+passed, not that arbitrary detector code honors it; independently verify the
+pinned detector supports the mode and retains flag-off parity. A legacy
+mode supports fewer industries by design; report subgroup denominators and
+do not interpret the legacy comparison as a twelve-industry capability.
+Commit both prediction digests before opening the sealed labels for scoring.
+The programmatic paired scorer requires legacy baseline → expanded candidate
+and identical detector and catalog bytes, so only the mode differs. Its
+aggregate report includes each side’s mode, lock hash, and prediction hash.
 
 Run offline from a trusted local repository:
 
