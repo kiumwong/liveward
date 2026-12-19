@@ -16,15 +16,15 @@ const normalized = (brief) => brief.normalize("NFKC").toLowerCase().replace(/\s+
 const groups = ["business", "multilingual", "unsupported"];
 const total = 96;
 const expectedGroups = { business: 48, multilingual: 24, unsupported: 24 };
-const lockKeys = [
-  "protocol",
-  "setId",
+const detectorModes = ["legacy", "expanded"];
+const hashKeys = [
   "developmentSha256",
   "briefsSha256",
   "labelsSha256",
   "detectorSha256",
   "catalogSha256",
 ];
+const lockKeys = ["protocol", "setId", ...hashKeys, "detectorMode"];
 
 function requireHash(bytes, expected, label) {
   if (!isHash(expected) || sha256(bytes) !== expected) throw Error(label + " hash mismatch");
@@ -37,7 +37,8 @@ function context({ lockBytes, developmentBytes, briefsBytes }) {
     lock.protocol !== protocol ||
     typeof lock.setId !== "string" ||
     !/^[a-z0-9-]{1,64}$/.test(lock.setId) ||
-    !lockKeys.slice(2).every((key) => isHash(lock[key]))
+    !hashKeys.every((key) => isHash(lock[key])) ||
+    !detectorModes.includes(lock.detectorMode)
   )
     throw Error("Invalid holdout lock");
   requireHash(developmentBytes, lock.developmentSha256, "Development corpus");
@@ -101,7 +102,7 @@ export async function predictHoldout({
   const detector = await loadDetector(detectorBytes);
   if (typeof detector !== "function") throw Error("Missing detector function");
   const predictions = c.cases.map(({ id, brief }) => {
-    const actual = detector(brief, { expanded: true });
+    const actual = detector(brief, { expanded: c.lock.detectorMode === "expanded" });
     if (!validIndustry(actual, c.industries)) throw Error("Invalid detector result");
     return { id, actual };
   });
@@ -217,6 +218,7 @@ export function scoreHoldout({
     setId: c.lock.setId,
     lockSha256: c.lockSha256,
     predictionsSha256: committedPredictionsSha256,
+    detectorMode: c.lock.detectorMode,
     ...summary(outcomes),
     byGroup: Object.fromEntries(
       groups.map((group) => [group, summary(outcomes.filter((x) => x.group === group))]),

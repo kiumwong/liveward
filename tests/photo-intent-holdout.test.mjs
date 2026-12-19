@@ -12,7 +12,7 @@ const industries = [...validateCorpus(dev).industries];
 const protocol = "liveward-photo-holdout-v1";
 const setId = "synthetic-protocol-test";
 const bytes = (x) => Buffer.from(JSON.stringify(x));
-const fixture = () => {
+const fixture = (detectorMode = "expanded") => {
   const briefs = { protocol, setId, cases: [] };
   const labels = { protocol, setId, cases: [] };
   const add = (expected, group) => {
@@ -37,6 +37,7 @@ const fixture = () => {
       labelsSha256: sha256(bytes(labels)),
       detectorSha256: sha256(detectorBytes),
       catalogSha256: sha256(catalogBytes),
+      detectorMode,
     });
   const base = () => ({ lockBytes: lock(), developmentBytes, briefsBytes: bytes(briefs) });
   return {
@@ -210,4 +211,42 @@ test("mixed intent outcomes distinguish wrong industry, unsupported positives an
     f.predict({ loadDetector: async () => () => undefined }),
     /Invalid detector result/,
   );
+});
+
+test("locked legacy and expanded modes invoke the exact requested detector option", async () => {
+  for (const detectorMode of ["legacy", "expanded"]) {
+    const f = fixture(detectorMode);
+    let calls = 0;
+    const result = await f.predict({
+      loadDetector: async () => (_brief, options) => {
+        calls++;
+        assert.deepEqual(options, { expanded: detectorMode === "expanded" });
+        return null;
+      },
+    });
+    assert.equal(calls, 96);
+    assert.equal(f.score(result).detectorMode, detectorMode);
+    const opposite = detectorMode === "legacy" ? "expanded" : "legacy";
+    const differentLock = JSON.parse(f.base().lockBytes);
+    differentLock.detectorMode = opposite;
+    assert.throws(
+      () => f.score(result, { lockBytes: bytes(differentLock) }),
+      /predictions envelope/,
+    );
+  }
+});
+
+test("missing, ambiguous or invalid mode fails before detector loading and scoring", async () => {
+  const f = fixture();
+  const result = await f.predict();
+  for (const invalid of [undefined, null, true, "auto", "Expanded", ""]) {
+    const lock = JSON.parse(f.base().lockBytes);
+    lock.detectorMode = invalid;
+    const lockBytes = bytes(lock);
+    await assert.rejects(
+      f.predict({ lockBytes, loadDetector: async () => assert.fail("loaded") }),
+      /Invalid holdout lock/,
+    );
+    assert.throws(() => f.score(result, { lockBytes }), /Invalid holdout lock/);
+  }
 });
