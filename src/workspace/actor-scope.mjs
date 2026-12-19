@@ -1,0 +1,29 @@
+// Local-only workspace SQL actor. Legacy fixture mode remains unchanged.
+// Bound mode is constructed per request with a server-verified account id;
+// neither browser-supplied identities nor preflight reads grant access.
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function createWorkspaceActorScope(expectedAccountId) {
+  const bound = expectedAccountId !== undefined;
+  if (bound && (typeof expectedAccountId !== "string" || !uuid.test(expectedAccountId)))
+    throw Error("Invalid server account scope");
+  return {
+    actor(index) {
+      return `actor AS (
+        SELECT a.id FROM auth_account_sessions s
+        JOIN auth_accounts a ON a.id=s.account_id
+        WHERE s.digest=?1 AND s.revoked=0 AND s.expires_at>?2 AND a.active=1
+        ${
+          bound
+            ? `AND a.id=?${index}
+          AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)
+          AND EXISTS(SELECT 1 FROM public_oauth_session_links l WHERE l.digest=s.digest)`
+            : ""
+        }
+      )`;
+    },
+    args(...args) {
+      return bound ? [...args, expectedAccountId] : args;
+    },
+  };
+}

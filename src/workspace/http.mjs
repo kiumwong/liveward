@@ -137,9 +137,10 @@ function resultResponse(result, action, expectedProjectId = null) {
 export function createWorkspaceHttp({
   mode,
   studioOrigin,
-  store,
-  revisions,
+  store: legacyStore,
+  revisions: legacyRevisions,
   accountBinding,
+  bindStores,
   clock = Date.now,
 }) {
   return async function handle(request) {
@@ -230,10 +231,51 @@ export function createWorkspaceHttp({
           return error("invalid_request", 400);
         }
       }
-      // Take the server timestamp after reading potentially slow request bodies.
-      const now = clock();
-      if (!sessionDigest || !Number.isSafeInteger(now) || now < 0)
+      let store = legacyStore;
+      let revisions = legacyRevisions;
+      // The bound local adapter checks the displayed account before *every*
+      // scoped operation. The ref is a precondition, not authorization.
+      // bindStores uses the verified server owner and rechecks it in SQL.
+      let authorizedUntil = null;
+      const started = bindStores === undefined ? null : clock();
+      if (bindStores !== undefined && (!Number.isSafeInteger(started) || started < 0))
         return error("outcome_unconfirmed", 503);
+      if (bindStores !== undefined) {
+        const expected = request.headers.get("X-Liveward-Account-Ref");
+        if (!expected || !/^w1_[A-Za-z0-9_-]{43}$/.test(expected))
+          return error("session_changed", 409);
+        if (typeof bindStores !== "function" || typeof accountBinding?.authorize !== "function")
+          return error("outcome_unconfirmed", 503);
+        const result = await accountBinding.authorize(request.headers.get("Cookie"), expected);
+        if (result?.status === "anonymous") return error("session_ended", 401);
+        if (result?.status === "session_changed") return error("session_changed", 409);
+        if (
+          !exactKeys(result, ["status", "accountRef", "expiresAt", "accountId"]) ||
+          result.status !== "authenticated" ||
+          result.accountRef !== expected ||
+          !isUuid(result.accountId) ||
+          typeof result.expiresAt !== "string"
+        )
+          return error("outcome_unconfirmed", 503);
+        authorizedUntil = Date.parse(result.expiresAt);
+        if (
+          !Number.isSafeInteger(authorizedUntil) ||
+          new Date(authorizedUntil).toISOString() !== result.expiresAt
+        )
+          return error("outcome_unconfirmed", 503);
+        ({ store, revisions } = bindStores(result.accountId));
+      }
+      // Take the server timestamp after reading potentially slow request bodies
+      // and resolving the binding; never admit a backwards clock or stale ref.
+      const now = clock();
+      if (
+        !sessionDigest ||
+        !Number.isSafeInteger(now) ||
+        now < 0 ||
+        (started !== null && now < started)
+      )
+        return error("outcome_unconfirmed", 503);
+      if (authorizedUntil !== null && now >= authorizedUntil) return error("session_ended", 401);
       const context = { sessionDigest, now };
       if (action === "list")
         return resultResponse(await store.list({ ...context, limit: 50 }), action);
