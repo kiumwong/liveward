@@ -128,6 +128,20 @@ test("catalog feature picks keep the HTML path so they are not dropped", async (
   assert.match(seen[0][1].content, /libraryFeatures/);
 });
 
+test("the HTML path keeps the photo option whether or not the switch is on (Dot #119)", async () => {
+  const ASSETS = { fetch: async () => new Response("", { status: 404 }) };
+  const photos = { ASSETS_PHOTOS_ENABLED: "true", ASSETS };
+  const prompts = [];
+  for (const env of [{}, photos, { ...photos, SECTION_GENERATION: "on" }]) {
+    const seen = [];
+    const r = await generate({ prompt: "Cafe" }, { AI: aiReturning(html, seen), ...env });
+    assert.equal(r.status, 200);
+    prompts.push(JSON.stringify(seen[0]));
+  }
+  assert.notEqual(prompts[0], prompts[1], "the photo option changes the HTML prompt");
+  assert.equal(prompts[2], prompts[1], "the section switch doesn't drop the photo option");
+});
+
 test("an invalid reply fails with structured_output after exactly one inference", async () => {
   for (const content of [html, "not json", JSON.stringify({ sections: [] })]) {
     const seen = [];

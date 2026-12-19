@@ -188,7 +188,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
       sourceEdits.push(...pictureSourceEdits(html, match.index));
       const sanitized = sanitizeMarkedTag(tag);
       if (sanitized !== tag)
-        sanitizations.push({ index: match.index, length: tag.length, replacement: sanitized });
+        sanitizations.push({
+          index: match.index,
+          length: tag.length,
+          replacement: sanitized,
+        });
       alreadyUsed.push(marked);
       used.push({
         industry: marked.industry,
@@ -209,7 +213,12 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     }
     const subject = attrValue(tag, "data-subject");
     const alt = attrValue(tag, "alt");
-    const industry = detectCuratedIndustry(subject + " " + alt) ?? detectCuratedIndustry(docText);
+    // This resolver only runs under the validated ASSETS option
+    // (src/generation.mjs), so it uses expanded detection to match the
+    // guidance that option selected; bundled paths keep legacy.
+    const industry =
+      detectCuratedIndustry(subject + " " + alt, { expanded: true }) ??
+      detectCuratedIndustry(docText, { expanded: true });
     found.push({ tag, index: match.index, slot, subject, alt, industry });
   }
 
@@ -219,7 +228,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     if (!item.industry) continue;
     const key = item.industry + "." + item.slot;
     if (seen.has(key)) {
-      unavailable.push({ industry: item.industry, slot: item.slot, reason: "duplicate slot" });
+      unavailable.push({
+        industry: item.industry,
+        slot: item.slot,
+        reason: "duplicate slot",
+      });
       removals.push({ index: item.index, length: item.tag.length });
       sourceEdits.push(...pictureSourceEdits(html, item.index));
       continue;
@@ -227,7 +240,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     const asset = byIndustrySlot.get(key);
     if (!asset) continue;
     if (!curatedSubjectMatches(item.subject, asset) || !curatedAltMatches(item.alt, asset)) {
-      unavailable.push({ industry: item.industry, slot: item.slot, reason: "subject mismatch" });
+      unavailable.push({
+        industry: item.industry,
+        slot: item.slot,
+        reason: "subject mismatch",
+      });
       removals.push({ index: item.index, length: item.tag.length });
       sourceEdits.push(...pictureSourceEdits(html, item.index));
       continue;
@@ -247,7 +264,10 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     });
     const { embeds } = await resolvePhotoEmbeds({
       catalog: list,
-      selections: candidates.map((c) => ({ slot: c.asset.slot, assetId: c.asset.id })),
+      selections: candidates.map((c) => ({
+        slot: c.asset.slot,
+        assetId: c.asset.id,
+      })),
       assets,
       baseUrl,
       budgetChars,
@@ -261,10 +281,23 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
           slot: candidate.asset.slot,
           reason: embed?.reason ?? "fetch-failed",
         });
+        // Missing/bad/over-budget bytes: keep the slot tag (alt and
+        // subject intact, any src/marker stripped) so repairDocument's
+        // illustration fallback renders artwork instead of deleting
+        // the hero outright (#187 Dot review a95acfb). The slot stays
+        // retryable on refine; no marker or credits claim a photo
+        // that is not there, and `unavailable` records the reason.
+        // Duplicate/subject-mismatch removals above stay deletions.
         edits.push({
           index: candidate.item.index,
           length: candidate.item.tag.length,
-          replacement: "",
+          replacement: stripAttributes(candidate.item.tag, [
+            "srcset",
+            "src",
+            "width",
+            "height",
+            ASSET_MARKER_ATTRIBUTE,
+          ]),
         });
         return;
       }
@@ -288,7 +321,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
         /\s*\/?>$/,
         ` src="${embed.src}" width="${embed.width}" height="${embed.height}" ${ASSET_MARKER_ATTRIBUTE}="${candidate.asset.id}">`,
       );
-      edits.push({ index: candidate.item.index, length: candidate.item.tag.length, replacement });
+      edits.push({
+        index: candidate.item.index,
+        length: candidate.item.tag.length,
+        replacement,
+      });
     });
   }
 
