@@ -21,3 +21,61 @@ Use `fixtures/photo-intent-benchmark.json` for deterministic regression and futu
 Independent recheck by Dot at detector `16c581f`: ordinary businesses 53/72 correct, multilingual 1/24 correct, and unsupported 17/24 correctly abstained. The next iteration must improve multilingual and incidental-mention handling; independent holdout remains separate.
 
 Version 1 is fixed to 72 ordinary business, 24 multilingual and 24 unsupported cases; each of the twelve named industries must have six ordinary and two multilingual cases. The runner validates these invariants before scoring, including group relabeling and cross-industry imbalance negative controls. Labels are unchanged; no holdout has been executed.
+
+## Independent blind holdout — proposed protocol, not executed
+
+Use 96 separately authored, synthetic briefs never used for detector tuning:
+four ordinary and two multilingual per each of the twelve industries, plus
+24 unsupported or ambiguous businesses. Include specialties, incidental
+mentions, competing inspirations and unsupported software/informational
+requests. Dot/Muse independently author and adjudicate the labels; the
+detector author may not see the briefs or labels until the candidate is frozen.
+Normalized exact duplicate/overlapping development briefs are rejected by
+the runner; semantic independence still requires the nonauthor review.
+
+A reviewer records the SHA-256 of the separate brief and label files **before
+tuning**, keeps their contents private, and later records the exact trusted
+standalone detector source and complete catalog-manifest digest. Commit the
+lock and candidate identity to the existing PR discussion before revealing
+briefs; do not store actual holdout labels in the repo. The two files have
+`protocol: "liveward-photo-holdout-v1"`, the same `setId`, and `cases`.
+Brief rows contain opaque `id` (h-001 through h-096) and `brief` only; label
+rows contain the same ID, `expected` (taxonomy value or null) and `group`
+(business, multilingual or unsupported). The lock also contains:
+
+- `protocol` and `setId`;
+- `developmentSha256`, the exact frozen development fixture digest;
+- `briefsSha256` and `labelsSha256`, from the independent reviewer;
+- `detectorSha256` and `catalogSha256`, of the pinned candidate and catalog
+  manifest (the manifest must identify its asset/eligibility evidence).
+
+Run offline from a trusted local repository:
+
+```sh
+node scripts/audit-photo-holdout.mjs predict lock.json briefs.json detector.js catalog-manifest.json > predictions.json
+sha256sum predictions.json
+```
+
+Record the predictions hash with the nonauthor before opening the labels.
+Then verify and score:
+
+```sh
+node scripts/audit-photo-holdout.mjs score lock.json briefs.json labels.json predictions.json <committed-predictions-sha256>
+```
+
+The tool validates hashes, split, per-industry denominators, IDs and taxonomy;
+timestamps and nonauthor custody must be evidenced separately. Run once per
+sealed set; a later tuning cycle needs a new unseen set. Publish subgroup and
+industry counts including misses, wrong positives and abstentions. Numeric
+activation thresholds require product/design agreement before the run.
+
+Separate **asset relevance review**: using independently rendered offline
+fixtures from the same pinned resolver and manifest, two nonauthor raters
+score each expected hero/product/section slot for subject and specialty fit
+(relevant, irrelevant, missing/abstained), provenance/disclosure and whether
+the image falsely implies the customer's actual product or premises
+(yes/no). Reconcile differences, record denominator per slot and per group,
+and record fallback/unsupported outcomes without excluding misses. No known
+misleading product/premises claims may remain before recommending activation.
+Intent success is not evidence of image fit, rights or production readiness.
+No provider calls, image acquisition, real-user data or switch-on is authorized.
