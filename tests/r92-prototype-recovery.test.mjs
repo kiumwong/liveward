@@ -410,6 +410,9 @@ test(
     check(localStorage.getItem(key)===savedBeforeCheck,"receipt check wrote storage");
     check(savedSnapshots.get(project.id).revision===previousRevision,"original receipt changed");
     check(saveState==="dirty"&&project.revision!==previousRevision,"newer revision falsely saved");
+    document.querySelector("#navProfile").click();button("Sign out").click();
+    button("Check save status",document.querySelector("#dialog")).click();
+    check(localStorage.getItem(key)===savedBeforeCheck&&saveState==="dirty","signout status check saved newer draft");
     demoState.storage="unknown";persistDraft(project);document.querySelector("#navProfile").click();
     button("Sign out").click();check(document.querySelector("#dialogTitle").textContent==="Sign out without confirming save?","unsafe logout");
     button("Sign out without confirming save",document.querySelector("#dialog")).click();
@@ -529,4 +532,45 @@ test("missing or unavailable receipt cannot claim success", () => {
   run('demoState.session="expired";checkOriginalSaveStatus()');
   assert.equal(writes(), before);
   assert.equal(run("saveState"), "unknown");
+});
+
+test("signout dialog status action is read-only for all nonpending save states", () => {
+  for (const state of ["dirty", "offline", "error", "conflict", "unknown", "saving", "session"]) {
+    const { run, storage, writes } = fixture();
+    run(
+      `current().revision=7;current().next=8;save();current().revision=8;current().next=9;saveState="${state}";logout()`,
+    );
+    const handler = run("lastDialogActions").match(/onclick="([^"]+)">Check save status/)[1];
+    const before = [...storage.entries()];
+    const n = writes();
+    run(handler);
+    assert.equal(writes(), n, state);
+    assert.deepEqual([...storage.entries()], before, state);
+    assert.equal(run("saveState"), state);
+    assert.equal(run("current().revision"), 8);
+    assert.equal(run("account"), true);
+    assert.match(run('$("status").textContent'), /No pending save receipt/);
+  }
+});
+
+test("signout dialog confirms only a matching pending original and leaves newer edits dirty", () => {
+  const { run, storage, writes } = fixture();
+  run(
+    'current().revision=7;current().next=8;save();demoState.storage="unknown";persistDraft(current());current().revision=8;current().next=9;persistDraft(current());logout()',
+  );
+  const handler = run("lastDialogActions").match(/onclick="([^"]+)">Check save status/)[1];
+  const before = [...storage.entries()];
+  const n = writes();
+  run(handler);
+  assert.equal(writes(), n);
+  assert.deepEqual([...storage.entries()], before);
+  assert.equal(run("savedSnapshots.get('one').revision"), 7);
+  assert.equal(run("current().revision"), 8);
+  assert.equal(run("saveState"), "dirty");
+  run("logout()");
+  run(run("lastDialogActions").match(/onclick="([^"]+)">Check save status/)[1]);
+  assert.equal(writes(), n);
+  assert.deepEqual([...storage.entries()], before);
+  assert.equal(run("saveState"), "dirty");
+  assert.match(run('$("status").textContent'), /Revision 7 confirmed/);
 });
