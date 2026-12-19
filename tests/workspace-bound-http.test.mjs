@@ -8,6 +8,9 @@ import { digestToken } from "../src/auth/session.mjs";
 import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
+import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
+import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
@@ -126,6 +129,7 @@ async function fixture(t) {
     b,
     digests,
     request,
+    handle,
     refA,
     refB,
     ns,
@@ -342,3 +346,118 @@ test("post-binding unlink prevents project list, detail, brief, draft and receip
   assert.deepEqual({ ...row }, { brief: "original", input_version: 1, draft_version: 0 });
   assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_draft_operations").get().n, 0);
 });
+
+for (const [name, nextCookie] of [
+  ["different owner", 2],
+  ["same owner", 3],
+]) {
+  test(
+    "captured save meets real bound HTTP and SQLite after cookie rotation: " + name,
+    async (t) => {
+      const f = await fixture(t);
+      const created = await f.request(1, f.refA, "/api/projects", "POST", {
+        operationId: uid(),
+        title: "A",
+        brief: "A private brief",
+      });
+      assert.equal(created.status, 201);
+      const { project } = await created.json();
+      const projectId = project.id;
+      const operationId = uid();
+      let cookie = 1;
+      let pending = null;
+      let posts = 0;
+      let hides = 0;
+      let switchOnPost = true;
+      const controller = createStudioBindingController({
+        mode: "test",
+        clock: () => f.now,
+        setTimer: () => 1,
+        clearTimer: () => {},
+        hide: () => hides++,
+        readBinding: async () =>
+          (await f.request(cookie, undefined, "/api/workspace/account-binding")).json(),
+      });
+      await controller.refresh();
+      const makeClient = () =>
+        createStudioSaveClient({
+          mode: "test",
+          ...captureBoundStudioTransport({
+            mode: "test",
+            controller,
+            transport: async (path, init) => {
+              if (init.method === "POST") {
+                posts++;
+                if (switchOnPost) cookie = nextCookie;
+              }
+              const headers = new Headers(init.headers);
+              headers.set("Cookie", "__Host-liveward_session=" + token(cookie));
+              headers.set("Origin", origin);
+              return f.handle(new Request(origin + path, { ...init, headers }));
+            },
+          }),
+          allowTransfer: () => true,
+          newId: () => operationId,
+          journal: {
+            read: async () => pending,
+            reserve: async (value) => {
+              if (pending) return false;
+              pending = value;
+              return true;
+            },
+            clear: async () => {
+              pending = null;
+              return true;
+            },
+          },
+        });
+      const client = makeClient();
+      const input = { projectId, baseRevisionId: null, draftVersion: 0, html: document.html };
+      const result = await client.save(input);
+      assert.equal(posts, 1);
+      if (nextCookie === 2) {
+        assert.deepEqual(result, { status: "session_changed" });
+        assert.equal(controller.current(), null);
+        assert.ok(hides > 0);
+        assert.equal(pending.operationId, operationId);
+        assert.equal("html" in pending, false);
+        assert.equal(
+          f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_draft_operations").get().n,
+          0,
+        );
+        assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions").get().n, 0);
+        await controller.refresh();
+        assert.deepEqual(await client.replay(projectId, input.html), { status: "session_changed" });
+        assert.deepEqual(await client.check(projectId), { status: "session_changed" });
+        assert.equal(posts, 1);
+        const b = makeClient();
+        // Even an accidentally shared journal cannot replay bytes to B: its
+        // current-project GET is rejected by the real owner-scoped store.
+        assert.deepEqual(await b.replay(projectId, input.html), { status: "not_found" });
+        assert.equal(posts, 1);
+        assert.equal((await f.request(2, f.refB, "/api/projects/" + projectId)).status, 404);
+        cookie = 3;
+        switchOnPost = false;
+        await controller.refresh();
+        assert.equal((await makeClient().check(projectId)).status, "outcome_unconfirmed");
+        assert.equal(pending.operationId, operationId);
+        // Only an explicit same-owner replay with original bytes may proceed.
+        assert.equal((await makeClient().replay(projectId, input.html)).status, "confirmed");
+        assert.equal(posts, 2);
+      } else {
+        assert.equal(result.status, "confirmed");
+        assert.ok(controller.current());
+      }
+      assert.equal(pending, null);
+      const row = f.sql.prepare("SELECT owner, draft_version FROM workspace_projects").get();
+      assert.deepEqual({ ...row }, { owner: f.a, draft_version: 1 });
+      assert.equal(
+        f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_draft_operations").get().n,
+        1,
+      );
+      assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions").get().n, 1);
+      const reopened = await (await f.request(3, f.refA, "/api/projects/" + projectId)).json();
+      assert.equal(reopened.project.revision.html, input.html);
+    },
+  );
+}
