@@ -2001,7 +2001,8 @@ function renderReferences() {
           ? " · Browser layout measured"
           : e.projectionStatus === "signals-only"
             ? " · Source signals only — browser layout not measured"
-            : " · Source signals ready");
+            : " · Source signals ready") +
+      (e.sourceSampled === true ? " · Source sampled — only the first part was analyzed" : "");
     const trait = document.createElement("input");
     trait.type = "text";
     trait.className = "reference-trait";
@@ -2172,9 +2173,11 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : references.length === 3
-          ? "All three websites added."
-          : "Website added. Enter another link to add more inspiration.",
+        : data.evidence.sourceSampled === true
+          ? "Website added. Only the first part of its source was analyzed."
+          : references.length === 3
+            ? "All three websites added."
+            : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient

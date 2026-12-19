@@ -99,6 +99,11 @@ function studio() {
           return Response.json({
             evidence: { kind: "website", source: "https://example.com/final-page" },
           });
+        if (body.url?.includes("sampled"))
+          return Response.json({
+            evidence: { kind: "website", source: body.url, sourceSampled: true },
+            projectionStatus: "unavailable",
+          });
         if (body.url?.includes("partial"))
           return Response.json({
             evidence: { kind: "website", source: body.url, coverage: "partial" },
@@ -408,4 +413,18 @@ test("oversized partial reference is visibly distinct from measured and failed r
   assert.match(entries, /Partial source evidence/);
   assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
   assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
+});
+
+test("sampled source is visible without claiming partial fetch or measured layout", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/sampled");
+  assert.match(s.get("referenceList").children[0].textContent, /Source sampled/);
+  assert.doesNotMatch(
+    s.get("referenceList").children[0].textContent,
+    /Partial source|Browser layout measured/,
+  );
+  assert.match(s.get("referenceStatus").textContent, /Only the first part/);
+  await s.get("generate").onclick();
+  assert.equal(s.requests.at(-1).body.references[0].sourceSampled, true);
 });

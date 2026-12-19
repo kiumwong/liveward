@@ -244,6 +244,9 @@ export function validateEvidence(value) {
       policy: kind === "repository" ? policy(license) : "analysis-only",
       observations,
       ...(partial ? { coverage: "partial" } : {}),
+      ...(kind === "website" && !partial && e.sourceSampled === true
+        ? { sourceSampled: true }
+        : {}),
       ...(kind === "website" && userIntent(e.trait) ? { trait: userIntent(e.trait) } : {}),
       ...(kind === "website" && borrowIds(e.borrow, observations.features).length
         ? { borrow: borrowIds(e.borrow, observations.features) }
@@ -492,6 +495,7 @@ export function evidenceContext(evidence) {
       ? { closeness: "high" }
       : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
+    ...(e.sourceSampled === true ? { sourceSampled: true } : {}),
     ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
     usage: "original-design-only",
   }));
@@ -1107,7 +1111,8 @@ async function renderedEvidence(url, fetcher, browser) {
   if (CHALLENGE.test(html)) return { reason: strongChallenge(html) ? "blocked" : "failed" };
   if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
-  const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
+  const compact = compactHtml(html, styles);
+  const markup = compact.slice(0, MAX_SNAPSHOT);
   if (!markup.trim()) return { reason: "failed" };
   let evidence;
   try {
@@ -1116,6 +1121,7 @@ async function renderedEvidence(url, fetcher, browser) {
     return { reason: "failed" };
   }
   browser.onRendered?.();
+  if (compact.length > MAX_SNAPSHOT) evidence.sourceSampled = true;
   return { evidence };
 }
 // What the person sees when a site refused the plain read and the browser
@@ -1204,5 +1210,6 @@ export async function inspectInspirationLink(
       if (onProjectionError) onProjectionError("projection-unavailable");
     }
   }
+  if (page.text.length > MAX_SNAPSHOT) evidence.sourceSampled = true;
   return evidence;
 }

@@ -191,3 +191,50 @@ test("a prefix ending inside the long head stays unusable", async () => {
     (error) => error.code === "page_too_large",
   );
 });
+
+test("compact snapshot sampling is separate from a partial byte-cap read", async () => {
+  const opening = "<main><h1>Design</h1><p>",
+    closing = "</p></main><footer>Contact</footer>";
+  const page = (length) => opening + "x".repeat(length - opening.length - closing.length) + closing;
+  for (const browser of [false, true]) {
+    for (const size of [100000, 100001]) {
+      let reads = 0,
+        renders = 0;
+      const result = await inspectInspirationLink(
+        source,
+        provider((url) => {
+          if (url.endsWith("/robots.txt")) return new Response("");
+          assert.equal(url, source);
+          reads++;
+          return browser ? new Response("Forbidden", { status: 403 }) : html(page(size));
+        }),
+        undefined,
+        undefined,
+        undefined,
+        browser
+          ? {
+              render: () => {
+                renders++;
+                return page(size);
+              },
+            }
+          : undefined,
+      );
+      assert.equal(reads, 1);
+      assert.equal(renders, Number(browser));
+      assert.equal(result.coverage, undefined);
+      assert.equal(result.sourceSampled, size === 100001 ? true : undefined);
+      const normalized = validateEvidence([result]);
+      assert.equal(normalized[0].sourceSampled, result.sourceSampled);
+      assert.equal(evidenceContext(normalized)[0].sourceSampled, result.sourceSampled);
+      assert.equal(
+        validateEvidence([{ ...result, sourceSampled: "true" }])[0].sourceSampled,
+        undefined,
+      );
+      assert.equal(
+        validateEvidence([{ ...result, coverage: "partial" }])[0].sourceSampled,
+        undefined,
+      );
+    }
+  }
+});
