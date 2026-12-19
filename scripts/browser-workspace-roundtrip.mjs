@@ -186,7 +186,7 @@ const bindingUi = `<!doctype html><html><head><meta name="viewport" content="wid
 <iframe id="private-preview" title="Private preview" sandbox="" hidden></iframe>
 <p id="binding-status" role="status">hidden</p><script type="module" src="/binding-fixture.mjs"></script></body></html>`;
 const bindingFixture = `
-import {createStudioBindingController} from "/studio-binding-controller.mjs";
+import {createStudioBindingController,connectStudioBindingLifecycle} from "/studio-binding-controller.mjs";
 const draft = document.querySelector("#private-draft");
 const preview = document.querySelector("#private-preview");
 const status = document.querySelector("#binding-status");
@@ -206,22 +206,23 @@ function display(html){
   draft.value=html;draft.hidden=false;draft.disabled=false;
   preview.srcdoc=html;preview.hidden=false;
 }
-async function refresh(){
-  const result=await controller.refresh();
-  if(result.status==="authenticated"&&controller.current()===result.handle){
-    const saved=result.handle.read(projectId);
+const signal=new BroadcastChannel("lw-fixture-signout");
+const lifecycle=connectStudioBindingLifecycle({
+  mode:"test",controller,page:window,visibility:document,signoutSignal:signal,
+  onBinding:handle=>{
+    const saved=handle.read(projectId);
     if(saved.status==="ok")display(saved.draft.html);
     status.textContent="authenticated";
   }
-  return result.status;
-}
-let pending;
-window.startBinding=()=>{pending=refresh();};
+});
+window.startBinding=()=>{void lifecycle.refresh();};
 window.finishBinding=async(owner,ttl)=>{
   const finish=pendingRead;
   pendingRead=null;
   finish({status:"authenticated",accountRef:"w1_"+owner.repeat(43),expiresAt:new Date(Date.now()+ttl).toISOString()});
-  return pending;
+  // Drain the controller and adapter promise reactions before checking DOM.
+  await new Promise(resolve=>setTimeout(resolve,0));
+  return status.textContent;
 };
 window.retainBindingDraft=()=>{
   const current=controller.current();
@@ -230,12 +231,6 @@ window.retainBindingDraft=()=>{
   if(result.status==="retained"){display(sample);}
   return result.status;
 };
-// Synthetic restored-page event; the fixture explicitly holds the new binding
-// unresolved so the test can assert that all bytes are hidden synchronously.
-window.addEventListener("pageshow",event=>{if(event.persisted)window.startBinding();});
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")window.startBinding();});
-const signal=new BroadcastChannel("lw-fixture-signout");
-signal.onmessage=event=>{if(event.data==="signout")controller.invalidate();};
 window.broadcastFixtureSignout=()=>{
   const frame=document.createElement("iframe");
   frame.hidden=true;frame.src="/binding-signal";document.body.append(frame);
@@ -635,6 +630,8 @@ try {
     await evaluate("window.startBinding()");
     assert.equal(await evaluate("window.finishBinding('A', 60000)"), "authenticated");
     assert.equal(await visible(), true);
+    await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))");
+    assert.equal(await hidden(), true, "Pagehide left private DOM in the cached page");
     await evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))");
     assert.equal(await hidden(), true, "Unresolved page restore left private DOM visible");
     assert.equal(await evaluate("window.finishBinding('B', 60000)"), "authenticated");
@@ -646,6 +643,10 @@ try {
     await evaluate("window.broadcastFixtureSignout()");
     await waitFor(hidden, "Cross-context signout did not clear private DOM");
     assert.equal(await evaluate("window.retainBindingDraft()"), "session_changed");
+    await evaluate("window.startBinding()");
+    await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))");
+    assert.equal(await evaluate("window.finishBinding('A', 60000)"), "hidden");
+    assert.equal(await hidden(), true, "Stale binding after pagehide revealed private data");
     assert.equal(postCount, 4, "Lifecycle fixture must never send a project mutation");
     console.log(
       "PASS: verified binding expiry, restored-page fencing and cross-context signout at " + width,
