@@ -291,3 +291,14 @@ Founder report: large homepages such as shopify.com showed "Partial source evide
 - Tag ends are found with a quote-aware scan, so a `>` or `<script>` inside an attribute value is not mistaken for markup. Raw-text elements (`style`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `iframe`, `noscript`) are left unchanged. Close tags need an exact name boundary (`</scripture>` does not close a script), and nested SVG is counted.
 - The compactor is a single forward pass, so hostile input stays linear; an unclosed comment, script or SVG leaves the rest of the page untouched so the partial parser still treats it as raw text.
 - Known limit: analysis still sees the first 100,000 characters of the compacted page (unchanged from before), and that truncation is not reported as partial coverage, so a page with very long markup before its main content can lose later sections. Worst-case local CPU on hostile 2 MB pages of nothing but tags was 20 to 40 ms; such a page can only fail its own request. CPU on a 2 MB page was 3 to 10 ms locally; production CPU on real large pages is not yet measured.
+
+## Browser fallback: say whether the browser was tried (2026-12-18)
+
+Founder report: adding ebay.com showed "This website restricts automated access" with no way to tell whether Cloudflare's browser had been tried. When a site refuses the plain read and the browser fallback is switched on, the error now names what happened (same `access_blocked` code and 422 status, so metrics are unchanged):
+
+- The browser returned strong challenge evidence (a challenge or denial title, or a challenge script on a page with almost no content): "This website blocks automated readers, including Cloudflare's browser."
+- Any other unsuccessful render (provider or quota error, failed or unexpected response, a script-only shell, blank or unusable HTML, or an ambiguous challenge match such as "captcha" in ordinary page text): "Cloudflare's browser couldn't read the page either." This does not claim the site blocked the browser.
+- robots.txt disallows the page, so the browser was not used: the message says so.
+- The browser was not used because today's limit was reached or the counter was unavailable: "Cloudflare's browser is not available right now (it may have reached today's limit)."
+
+With the fallback switched off, the original message is unchanged. Large retail sites (eBay, Amazon, Walmart) run strong bot defenses and are expected to block the browser too, because it always identifies itself as a bot.
