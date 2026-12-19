@@ -875,7 +875,6 @@ function setBusy(v) {
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
   for (const control of $("sectionEditor").querySelectorAll("button,input,textarea,select"))
     control.disabled = v;
-  $("editableSections").disabled = v;
   if (!v) updateSectionButtons();
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
     control.disabled = v;
@@ -2047,6 +2046,29 @@ function renderFeatureLibrary() {
     " picked" +
     (full ? ". Untick one to choose a different feature." : ".");
   if (count && count.textContent !== text) count.textContent = text;
+  renderSectionOption();
+}
+// Catalog picks aren't in the section contract, so a site with picks is
+// built as a regular page. While any pick is chosen the editable-sections
+// box shows unticked and disabled with a note; removing the last pick puts
+// back whatever the person had chosen (Dot #122).
+let sectionOptionLocked = false;
+let sectionPreference = false;
+function renderSectionOption() {
+  const box = $("editableSections");
+  const note = $("sectionOptionNote");
+  if (!box) return;
+  const locked = libraryPicks.length > 0;
+  if (locked && !sectionOptionLocked) {
+    sectionPreference = box.checked;
+    box.checked = false;
+  } else if (!locked && sectionOptionLocked) box.checked = sectionPreference;
+  sectionOptionLocked = locked;
+  box.disabled = busy || locked;
+  const text = locked
+    ? "Not available with library features: they build a regular page without section editing. Untick the features to build editable sections."
+    : "";
+  if (note && note.textContent !== text) note.textContent = text;
 }
 function renderReferences() {
   const list = $("referenceList");
