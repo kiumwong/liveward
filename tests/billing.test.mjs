@@ -33,12 +33,29 @@ const migration = (n) => readFileSync(new URL("../migrations/" + n, import.meta.
 async function d1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
-  for (const m of ["0007_google_auth_test.sql", "0008_entitlements.sql", "0009_billing_events.sql"])
+  for (const m of [
+    "0007_google_auth_test.sql",
+    "0008_entitlements.sql",
+    "0009_billing_events.sql",
+    "0012_public_google_oauth.sql",
+  ])
     sqlite.exec(migration(m));
   sqlite.prepare("INSERT INTO auth_accounts VALUES ('acct-1', 'google', 'sub-1', 1)").run();
   sqlite
     .prepare("INSERT INTO auth_account_sessions VALUES (?, 'acct-1', ?, 0)")
     .run(await digestToken(TOKEN), NOW + 3600000);
+  // The seeded session came from the public sign-in: it has a provenance link.
+  sqlite
+    .prepare("INSERT INTO public_oauth_challenges VALUES ('intent-1', 'b1', ?, ?, 0)")
+    .run(NOW - 60000, NOW + 60000);
+  sqlite
+    .prepare(
+      "INSERT INTO public_oauth_flows VALUES ('state-1', 'intent-1', 'tok-1', 'b1', 'v', 'n', ?, ?, 2)",
+    )
+    .run(NOW - 60000, NOW + 60000);
+  sqlite
+    .prepare("INSERT INTO public_oauth_session_links VALUES ('state-1', ?)")
+    .run(await digestToken(TOKEN));
   const statement = (sql, params = []) => ({
     sql,
     params,
@@ -661,4 +678,133 @@ test("a late event for an old subscription never ends the current one", async ()
     sqlite.prepare("SELECT stripe_subscription AS s FROM account_entitlements").get().s,
     "sub_123",
   );
+});
+
+test("portal: a session must be live public sign-in, fresh before and after the Stripe call; redirects refused", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  const calls = [];
+  let during = () => {};
+  let seen = null;
+  const fetchImpl = async (url, init) => {
+    calls.push(url);
+    seen = init;
+    during();
+    return new Response(
+      JSON.stringify({ livemode: false, url: "https://billing.stripe.com/p/session/test_1" }),
+      { status: 200 },
+    );
+  };
+  const portal = (now = NOW) =>
+    handleBilling(
+      new Request(ORIGIN + "/api/billing/portal", {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          cookie: "__Host-liveward_session=" + TOKEN,
+        },
+        body: "{}",
+      }),
+      env,
+      { now, fetchImpl },
+    );
+  const reset = () => {
+    calls.length = 0;
+    during = () => {};
+  };
+  assert.equal((await portal()).status, 200);
+  assert.equal(seen.redirect, "error", "an upstream redirect is never followed");
+  // A redirect makes the real fetch throw; the route reports a provider error.
+  const redirecting = await handleBilling(
+    new Request(ORIGIN + "/api/billing/portal", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        cookie: "__Host-liveward_session=" + TOKEN,
+      },
+      body: "{}",
+    }),
+    env,
+    {
+      now: NOW,
+      fetchImpl: async () => {
+        throw new TypeError("redirect mode is set to error");
+      },
+    },
+  );
+  assert.equal(redirecting.status, 502);
+  // Expired session.
+  reset();
+  assert.equal((await portal(NOW + 3600001)).status, 401);
+  assert.equal(calls.length, 0);
+  // Revoked before the call.
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 1");
+  assert.equal((await portal()).status, 401);
+  assert.equal(calls.length, 0);
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 0");
+  // Revoked while Stripe works: the URL is withheld.
+  reset();
+  during = () => sqlite.exec("UPDATE auth_account_sessions SET revoked = 1");
+  const late = await portal();
+  assert.equal(late.status, 401);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.stringify(await late.json()).includes("billing.stripe.com"), false);
+  sqlite.exec("UPDATE auth_account_sessions SET revoked = 0");
+  // Customer changed while Stripe works.
+  reset();
+  during = () => sqlite.exec("UPDATE account_entitlements SET stripe_customer = 'cus_other9'");
+  assert.equal((await portal()).status, 401);
+  sqlite.exec("UPDATE account_entitlements SET stripe_customer = 'cus_abc123'");
+  // Closure deactivates the account and revokes its sessions.
+  reset();
+  sqlite.exec("INSERT INTO public_account_closure_write VALUES ('acct-1')");
+  assert.equal((await portal()).status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test("portal: a legacy session with no public sign-in link never reaches Stripe", async () => {
+  const { sqlite, db } = await d1();
+  const env = { ...ENV, DB: db };
+  sqlite
+    .prepare(
+      "INSERT INTO account_entitlements (account_id, plan, status, source, current_period_end, stripe_customer, updated_at) VALUES ('acct-1', 'pro', 'active', 'stripe_test', ?, 'cus_abc123', ?)",
+    )
+    .run(NOW + 86400000, NOW);
+  sqlite.exec("DELETE FROM public_oauth_session_links");
+  let called = 0;
+  const request = (path, method) =>
+    new Request(ORIGIN + path, {
+      method,
+      headers: {
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        cookie: "__Host-liveward_session=" + TOKEN,
+      },
+      body: method === "POST" ? "{}" : undefined,
+    });
+  const fetchImpl = async () => {
+    called++;
+    return new Response("{}");
+  };
+  const out = await handleBilling(request("/api/billing/portal", "POST"), env, {
+    now: NOW,
+    fetchImpl,
+  });
+  assert.equal(out.status, 401);
+  assert.equal(called, 0);
+  const plans = await handleBilling(request("/api/billing/plans", "GET"), env, {
+    now: NOW,
+    fetchImpl,
+  });
+  assert.equal((await plans.json()).canManageBilling, false, "no Manage billing button either");
 });

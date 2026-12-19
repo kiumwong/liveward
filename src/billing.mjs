@@ -158,6 +158,8 @@ async function stripePost({ env, url, form, hostPrefix, fetchImpl }) {
       },
       body: form,
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      // Never follow a redirect with the Stripe key attached: a 3xx is refused.
+      redirect: "error",
     });
     const text = await readBounded(res);
     if (!res.ok) return { ok: false, code: "provider_error" };
@@ -180,37 +182,73 @@ const PORTAL_API = "https://api.stripe.com/v1/billing_portal/sessions";
 // webhook. Shared by the portal route and the plans response, so the
 // "Manage billing" button shows exactly when the route would accept it.
 // Returns { customer } (null when there is none) or { error }.
-export async function portalCustomer(db, accountId) {
+// With a session ({ digest, now }) the customer is read in the same statement
+// that proves the session is still live: unrevoked and unexpired, issued by the
+// public sign-in (it has a public_oauth_session_links row), and owned by an
+// account that is still active (closure deactivates it and revokes sessions).
+// A legacy session with no link row gets no customer.
+export async function portalCustomer(db, accountId, session = null) {
   if (typeof accountId !== "string" || !accountId) return { customer: null };
   try {
-    const row = await db
-      .prepare(
-        "SELECT stripe_customer FROM account_entitlements WHERE account_id = ?1 AND source = 'stripe_test'",
-      )
-      .bind(accountId)
-      .first();
+    const row = session
+      ? await db
+          .prepare(
+            `SELECT e.stripe_customer FROM auth_account_sessions s
+             JOIN public_oauth_session_links l ON l.digest = s.digest
+             JOIN auth_accounts a ON a.id = s.account_id
+             LEFT JOIN account_entitlements e ON e.account_id = s.account_id AND e.source = 'stripe_test'
+             WHERE s.digest = ?1 AND s.account_id = ?2 AND s.revoked = 0 AND a.active = 1
+               AND s.expires_at > ?3`,
+          )
+          .bind(session.digest, accountId, session.now)
+          .first()
+      : await db
+          .prepare(
+            "SELECT stripe_customer FROM account_entitlements WHERE account_id = ?1 AND source = 'stripe_test'",
+          )
+          .bind(accountId)
+          .first();
     const customer = row?.stripe_customer;
-    return { customer: typeof customer === "string" && CUSTOMER.test(customer) ? customer : null };
+    return {
+      customer: typeof customer === "string" && CUSTOMER.test(customer) ? customer : null,
+      live: session ? Boolean(row) : true,
+    };
   } catch {
     return { error: "plan_unavailable" };
   }
 }
 
-export async function createPortal({ env, db, accountId, origin, fetchImpl = fetch }) {
+export async function createPortal({
+  env,
+  db,
+  accountId,
+  origin,
+  fetchImpl = fetch,
+  session = null,
+}) {
   if (!billingEnabled(env)) return { ok: false, code: "billing_off" };
   if (typeof accountId !== "string" || !accountId) return { ok: false, code: "sign_in_required" };
-  const found = await portalCustomer(db, accountId);
+  // Fresh session and customer lookup immediately before the external call.
+  const found = await portalCustomer(db, accountId, session);
   if (found.error) return { ok: false, code: found.error };
+  if (!found.live) return { ok: false, code: "sign_in_required" };
   const customer = found.customer;
   if (!customer) return { ok: false, code: "no_subscription" };
   const form = new URLSearchParams({ customer, return_url: origin + "/?billing=portal" });
-  return stripePost({
+  const out = await stripePost({
     env,
     url: PORTAL_API,
     form,
     hostPrefix: "https://billing.stripe.com/",
     fetchImpl,
   });
+  if (!out.ok || !session) return out;
+  // The session may have ended, or the customer changed, while Stripe worked:
+  // revalidate before the portal URL leaves the server.
+  const after = await portalCustomer(db, accountId, session);
+  if (after.error) return { ok: false, code: after.error };
+  if (!after.live || after.customer !== customer) return { ok: false, code: "sign_in_required" };
+  return out;
 }
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -398,7 +436,12 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     const accountId = await accountFromRequest(req, env.DB, now);
     const current = accountId ? await readPlan(env.DB, accountId, now, env) : null;
     // Only a yes/no leaves the server; the customer id never does.
-    const portal = accountId ? await portalCustomer(env.DB, accountId) : { customer: null };
+    const token = accountId ? readSessionCookie(req.headers.get("cookie")) : null;
+    const digest = token ? await digestToken(token) : null;
+    const portal =
+      accountId && digest
+        ? await portalCustomer(env.DB, accountId, { digest, now })
+        : { customer: null };
     return reply(200, {
       mode: "test",
       signedIn: Boolean(accountId),
@@ -413,16 +456,26 @@ export async function handleBilling(req, env, { fetchImpl = fetch, now = Date.no
     if (!allowSessionMutation(req, env.STUDIO_ORIGIN)) return reply(403, { error: "forbidden" });
     const accountId = await accountFromRequest(req, env.DB, now);
     if (!accountId) return reply(401, { error: "sign_in_required" });
+    const token = readSessionCookie(req.headers.get("cookie"));
+    const digest = token ? await digestToken(token) : null;
+    if (!digest) return reply(401, { error: "sign_in_required" });
     const out = await createPortal({
       env,
       db: env.DB,
       accountId,
       origin: env.STUDIO_ORIGIN,
       fetchImpl,
+      session: { digest, now },
     });
     if (!out.ok)
       return reply(
-        out.code === "no_subscription" ? 404 : out.code === "plan_unavailable" ? 503 : 502,
+        out.code === "sign_in_required"
+          ? 401
+          : out.code === "no_subscription"
+            ? 404
+            : out.code === "plan_unavailable"
+              ? 503
+              : 502,
         { error: out.code },
       );
     return reply(200, { url: out.url });
