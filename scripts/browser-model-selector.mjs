@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../src/worker.mjs";
+import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
 const qwen = "@cf/qwen/qwen2.5-coder-32b-instruct";
@@ -206,18 +207,77 @@ async function setValue(selector, value) {
       '; el.dispatchEvent(new Event("input",{bubbles:true})); return el.value;})()',
   );
 }
+const starterTypes = [
+  "Restaurants & cafés",
+  "Design & portfolios",
+  "Local services",
+  "Beauty & wellness",
+  "Fitness & studios",
+  "Retail & boutiques",
+  "Florists",
+  "Professional services",
+  "Real estate",
+  "Hotels & hospitality",
+  "Events & weddings",
+  "Education & tutoring",
+];
+async function assertStarterPreviews(expectedIndices) {
+  const cards = await evaluate(`
+    Array.from(document.querySelectorAll('#gallery .starter')).map(card => ({
+      type: card.querySelector('.starter-type').textContent,
+      src: card.querySelector('.starter-art img').getAttribute('src')
+    }))
+  `);
+  assert.deepEqual(
+    cards.map((card) => card.type),
+    expectedIndices.map((i) => starterTypes[i]),
+  );
+  for (const [position, index] of expectedIndices.entries()) {
+    assert.ok(
+      cards[position].src === STARTER_PREVIEWS[index],
+      `Wrong preview for ${starterTypes[index]}`,
+    );
+  }
+}
 async function creationChecks(width) {
   await open("gemma", "Default · Gemma 4 26B");
   await waitFor(
     () => evaluate("document.querySelectorAll('#gallery .starter').length === 12"),
     "Gallery did not render 12 starter cards",
   );
+  assert.equal(STARTER_PREVIEWS.length, 12);
+  assert.equal(new Set(STARTER_PREVIEWS).size, 12, "Original previews must be distinct");
+  const allIndices = starterTypes.map((_, i) => i);
+  await assertStarterPreviews(allIndices);
+  // All 12 original images decode and fit their frames without cropping.
+  await waitFor(
+    () =>
+      evaluate(
+        "Array.from(document.querySelectorAll('#gallery .starter-art img')).length === 12 && Array.from(document.querySelectorAll('#gallery .starter-art img')).every(i=>i.complete&&i.naturalWidth>0&&i.naturalHeight>0)",
+      ),
+    "Starter previews did not decode",
+  );
+  const fits = await evaluate(`
+    Array.from(document.querySelectorAll('#gallery .starter-art img')).map(img => {
+      const frame = img.parentElement;
+      const r = img.getBoundingClientRect();
+      const f = frame.getBoundingClientRect();
+      return getComputedStyle(img).objectFit === 'contain' &&
+        getComputedStyle(frame).aspectRatio === '2 / 1' &&
+        r.width > 0 && r.height > 0 &&
+        r.width <= f.width + 1 && r.height <= f.height + 1;
+    })
+  `);
+  assert.deepEqual(fits, Array(12).fill(true), "Starter art cropped or outside its frame");
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"));
   // Search filters the gallery.
   await setValue("#search", "flor");
   assert.equal(await evaluate("document.querySelectorAll('#gallery .starter').length"), 1);
   assert.match(await evaluate("document.querySelector('#galleryCount').textContent"), /1 template/);
+  await assertStarterPreviews([6]);
   await setValue("#search", "");
   assert.equal(await evaluate("document.querySelectorAll('#gallery .starter').length"), 12);
+  await assertStarterPreviews(allIndices);
   // A short brief triggers one clarifying question; it can be dismissed.
   await setValue("#prompt", "cafe");
   assert.equal(await evaluate("document.querySelector('#clarification').hidden"), false);
