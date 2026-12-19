@@ -1052,8 +1052,13 @@ test("a run stopped during the final PUT leaves the uncertainty marked, and the 
   assert.ok(stats.queries <= DB_QUERIES_PER_RUN, "queries " + stats.queries);
   assert.equal(uploads(next), 0, "no premature upload or claim");
   assert.equal((await releaseStatus(w.db)).released, false);
-  for (let i = 0; i < 10 && out.state !== "deployed"; i++)
-    out = await reconcile(args(w, next, { now: later }));
+  for (let i = 0; i < 10 && out.state !== "deployed"; i++) {
+    const run = { queries: 0 };
+    out = await reconcile(
+      args(w, next, { now: later, store: counting(w.db, run), projection: counting(w.db, run) }),
+    );
+    assert.ok(run.queries <= DB_QUERIES_PER_RUN, "run " + i + " used " + run.queries);
+  }
   assert.equal(out.state, "deployed");
   assert.equal(uploads(next), 1);
   assert.equal(w.deploy().prior_unknown, 0);
