@@ -269,6 +269,51 @@ try {
     await open();
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
 
+    // Library picks and editable sections can't be combined (Dot #122):
+    // picking a feature by keyboard unticks and disables the section box
+    // with a note; removing the last pick restores the person's choice.
+    const option = () =>
+      evaluate(
+        '(()=>{const b=document.querySelector("#editableSections");return {checked:b.checked,disabled:b.disabled,note:document.querySelector("#sectionOptionNote").textContent};})()',
+      );
+    const space = async () => {
+      for (const type of ["keyDown", "keyUp"])
+        await send("Input.dispatchKeyEvent", {
+          type,
+          key: " ",
+          code: "Space",
+          windowsVirtualKeyCode: 32,
+          ...(type === "keyDown" ? { text: " " } : {}),
+        });
+    };
+    const firstPick = 'document.querySelector("#featureLibraryList input")';
+    const sent = requests.length;
+    await evaluate(
+      '(()=>{const t=document.querySelector("#optionsToggle");if(t.getAttribute("aria-expanded")!=="true")t.click();})()',
+    );
+    for (const preference of [true, false]) {
+      await evaluate(
+        '(()=>{const b=document.querySelector("#editableSections");if(b.checked!==' +
+          preference +
+          ")b.click();})()",
+      );
+      await evaluate(firstPick + ".focus()");
+      await space();
+      assert.equal(await evaluate(firstPick + ".checked"), true, "Space picks the feature");
+      const locked = await option();
+      assert.equal(locked.checked, false, "section box shows unticked with a pick");
+      assert.equal(locked.disabled, true, "section box is disabled with a pick");
+      assert.match(locked.note, /Not available with library features/);
+      await space();
+      assert.equal(await evaluate(firstPick + ".checked"), false, "Space removes the pick");
+      assert.deepEqual(
+        await option(),
+        { checked: preference, disabled: false, note: "" },
+        "removing the last pick restores the section choice",
+      );
+    }
+    assert.equal(requests.length, sent, "choosing features never submits a generation");
+
     // Unticked: no structured flag and no editor.
     assert.equal("structured" in (await generate(false)), false, "unticked sends no flag");
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
@@ -525,7 +570,7 @@ try {
       /^Started a new website\..*Section editing ended when you started a new website/,
     );
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync, after an import, new website) at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync, after an import, new website), library picks lock the section option by keyboard at " +
         width,
     );
   }
