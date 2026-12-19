@@ -17,6 +17,7 @@ const source = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</scri
 function fixture(storage = new Map()) {
   const nodes = new Map();
   const decodes = new Map();
+  let writes = 0;
   const node = (id) => {
     if (!nodes.has(id)) {
       nodes.set(id, { addEventListener() {}, textContent: "", value: "" });
@@ -37,7 +38,10 @@ function fixture(storage = new Map()) {
     window: { addEventListener() {}, scrollTo() {} },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
-      setItem: (key, value) => storage.set(key, value),
+      setItem: (key, value) => {
+        writes++;
+        storage.set(key, value);
+      },
     },
     createImageBitmap: (file) => new Promise((resolve) => decodes.set(file.marker, resolve)),
   });
@@ -47,7 +51,7 @@ function fixture(storage = new Map()) {
   run(source.slice(0, source.indexOf('$("footerYear").textContent=')));
   run(`
     render=()=>{};
-    modal=(title)=>{lastAction=title};
+    modal=(title,body,actions)=>{lastAction=title;globalThis.lastDialogActions=actions};
     closeDialog=()=>{};
     account=true; releaseView="0.6.0";
     screen="editor";
@@ -64,7 +68,7 @@ function fixture(storage = new Map()) {
     return run("uploadPhoto()");
   };
   const resolve = (marker) => decodes.get(marker)({ marker, width: 100, height: 100, close() {} });
-  return { run, select, resolve, storage, node };
+  return { run, select, resolve, storage, node, writes: () => writes };
 }
 
 test("same-project reopen preserves unknown and failed save state until confirmation", () => {
@@ -77,7 +81,8 @@ test("same-project reopen preserves unknown and failed save state until confirma
     }
     run("logout()");
     assert.equal(run("account"), true);
-    run('demoState.storage="normal";persistDraft(current())');
+    if (state === "unknown") run("checkOriginalSaveStatus()");
+    else run('demoState.storage="normal";persistDraft(current())');
     assert.equal(run("saveState"), "saved");
     run("logout()");
     assert.equal(run("account"), false);
@@ -283,7 +288,7 @@ test("remote photo fallback never copies local upload bytes or replaces actual p
     'current().data.image={kind:"upload",uri:"data:image/png;base64,SECRET",alt:"actual"};current().data.sections[1].image={kind:"licensed",uri:"data:image/png;base64,STOCK"};var other=remotePhotoData(current().data)',
   );
   assert.equal(run("other.image.kind"), "local-missing");
-  assert.match(run("other.image.alt"), /re-add it here/);
+  assert.match(run("other.image.alt"), /re-add it here/i);
   assert.equal(run("other.image.uri"), undefined);
   assert.equal(run("other.sections[1].image.uri"), "data:image/png;base64,STOCK");
   assert.match(run("uploadNotice(current())"), /Photos on this device only/);
@@ -399,6 +404,12 @@ test(
     check(project.data.raw.includes("Changed fixture"),"HTML replacement missing");
     selectRelease("0.6.0");check(!!button("Review & publish"),"full release missing publish");
     check(document.documentElement.scrollWidth<=innerWidth+2,"workspace overflow");
+    const previousRevision=project.revision;const savedBeforeCheck=localStorage.getItem(key);
+    demoState.storage="unknown";persistDraft(project);project.revision=project.next++;persistDraft(project);render();
+    button("Check save status").click();button("Check original receipt",document.querySelector("#dialog")).click();
+    check(localStorage.getItem(key)===savedBeforeCheck,"receipt check wrote storage");
+    check(savedSnapshots.get(project.id).revision===previousRevision,"original receipt changed");
+    check(saveState==="dirty"&&project.revision!==previousRevision,"newer revision falsely saved");
     demoState.storage="unknown";persistDraft(project);document.querySelector("#navProfile").click();
     button("Sign out").click();check(document.querySelector("#dialogTitle").textContent==="Sign out without confirming save?","unsafe logout");
     button("Sign out without confirming save",document.querySelector("#dialog")).click();
@@ -462,3 +473,60 @@ test(
     }
   },
 );
+
+test("Check save status button checks original receipt without writing a newer draft", () => {
+  const { run, storage, writes } = fixture();
+  run(
+    'current().revision=7;current().next=8;save();current().revision=8;current().next=9;demoState.storage="unknown";persistDraft(current());retrySave()',
+  );
+  const before = [...storage.entries()],
+    n = writes();
+  const handler = run("lastDialogActions").match(/onclick="([^"]+)">Check original receipt/)[1];
+  run(handler);
+  assert.equal(writes(), n);
+  assert.deepEqual([...storage.entries()], before);
+  assert.equal(run("savedSnapshots.get('one').revision"), 7);
+  assert.equal(run("current().revision"), 8);
+  assert.equal(run("saveState"), "unknown");
+  assert.match(run("saveMessage()"), /Last locally confirmed revision 7/);
+  // New edits and the ordinary Save button cannot bypass unresolved receipt.
+  run(
+    'current().revision=9;current().next=10;demoState.storage="normal";persistDraft(current());saveAccount()',
+  );
+  assert.equal(writes(), n);
+  assert.equal(run("pendingSaveReceipts.get('one').revision"), 8);
+});
+
+test("confirmed original receipt keeps later edits unsaved and never writes", () => {
+  const { run, storage, writes } = fixture();
+  run(
+    'current().revision=7;current().next=8;save();demoState.storage="unknown";persistDraft(current());current().revision=8;current().next=9;persistDraft(current());retrySave()',
+  );
+  const n = writes(),
+    before = [...storage.entries()];
+  run("checkOriginalSaveStatus()");
+  assert.equal(writes(), n);
+  assert.deepEqual([...storage.entries()], before);
+  assert.equal(run("savedSnapshots.get('one').revision"), 7);
+  assert.equal(run("current().revision"), 8);
+  assert.equal(run("saveState"), "dirty");
+  assert.match(run("saveMessage()"), /Newer edits are not saved.*Revision 7 confirmed/);
+  run("retrySave()");
+  assert.equal(writes(), n + 1);
+  assert.equal(run("saveState"), "saved");
+  assert.equal(run("savedSnapshots.get('one').revision"), 8);
+});
+
+test("missing or unavailable receipt cannot claim success", () => {
+  const { run, storage, writes } = fixture();
+  run('current().revision=7;demoState.storage="unknown";persistDraft(current())');
+  storage.clear();
+  const before = writes();
+  run("checkOriginalSaveStatus()");
+  assert.equal(writes(), before);
+  assert.equal(run("saveState"), "unknown");
+  assert.match(run("saveMessage()"), /No original save receipt available/);
+  run('demoState.session="expired";checkOriginalSaveStatus()');
+  assert.equal(writes(), before);
+  assert.equal(run("saveState"), "unknown");
+});
