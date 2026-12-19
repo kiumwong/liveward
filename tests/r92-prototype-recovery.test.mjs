@@ -406,6 +406,7 @@ test(
     check(document.documentElement.scrollWidth<=innerWidth+2,"workspace overflow");
     const previousRevision=project.revision;const savedBeforeCheck=localStorage.getItem(key);
     demoState.storage="unknown";persistDraft(project);project.revision=project.next++;persistDraft(project);render();
+    button("Check save status").focus();
     button("Check save status").click();
     check(document.activeElement.textContent.trim()==="Keep working","receipt safe focus missing");
     button("Keep working",document.querySelector("#dialog")).click();
