@@ -75,6 +75,7 @@ export function createStudioSaveClient({
     if (response.status === 404 && exactError(value, "not_found")) {
       return { status: "not_found" };
     }
+    if (response.status === 409 && exactError(value, "session_changed")) return changed();
     if (response.status === 409 && exactError(value, "conflict")) {
       return { status: "conflict" };
     }

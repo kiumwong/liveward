@@ -15,6 +15,7 @@ export function createStudioBindingController({
   const buffer = createStudioBuffer({ mode, clock });
   let epoch = 0;
   let handle = null;
+  let accountRef = null;
   let timer = null;
   let verification = null;
   let disposed = false;
@@ -22,6 +23,7 @@ export function createStudioBindingController({
   function fence() {
     const captured = ++epoch;
     handle = null;
+    accountRef = null;
     buffer.invalidate();
     const pending = verification;
     verification = null;
@@ -78,6 +80,7 @@ export function createStudioBindingController({
         if (verification === pending) verification = null;
         if (disposed || captured !== epoch) return { status: "session_changed" };
         handle = buffer.activateVerified(binding);
+        accountRef = binding.accountRef;
         if (!schedule(captured, Date.parse(binding.expiresAt)))
           return { status: "session_changed" };
         return { status: "authenticated", handle };
@@ -96,6 +99,13 @@ export function createStudioBindingController({
         return null;
       }
       return handle;
+    },
+    capture() {
+      if (!handle || !handle.isCurrent()) {
+        if (handle) fence();
+        return null;
+      }
+      return Object.freeze({ handle, accountRef });
     },
     invalidate() {
       if (!disposed) fence();

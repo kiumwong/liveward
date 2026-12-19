@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
+import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
+import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
+
+const project = "/api/projects/11111111-1111-4111-8111-111111111111";
+const receipt = project + "/draft/operations/22222222-2222-4222-8222-222222222222";
+const ref = (owner) => "w1_" + owner.repeat(43);
+function fixture() {
+  let owner = "A",
+    hides = 0,
+    now = 1000;
+  const controller = createStudioBindingController({
+    mode: "test",
+    clock: () => now,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    hide: () => hides++,
+    readBinding: async () => ({
+      status: "authenticated",
+      accountRef: ref(owner),
+      expiresAt: new Date(2000).toISOString(),
+    }),
+  });
+  return {
+    controller,
+    setOwner: (x) => {
+      owner = x;
+    },
+    time: (x) => {
+      now = x;
+    },
+    hides: () => hides,
+  };
+}
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+test("all six scoped routes use one captured ref, strict fetch options and no caller-selected headers", async () => {
+  const f = fixture();
+  const calls = [];
+  const config = {
+    mode: "test",
+    controller: f.controller,
+    transport: async (path, init) => {
+      calls.push({ path, init });
+      return Response.json({ ok: true });
+    },
+  };
+  assert.equal(captureBoundStudioTransport(config), null);
+  await f.controller.refresh();
+  const captured = captureBoundStudioTransport(config);
+  assert.equal(captureBoundStudioTransport({ ...config, mode: "public" }), null);
+  for (const [path, method] of [
+    ["/api/projects", "GET"],
+    ["/api/projects", "POST"],
+    [project, "GET"],
+    [project, "PATCH"],
+    [project + "/draft", "POST"],
+    [receipt, "GET"],
+  ]) {
+    const result = await captured.transport(path, {
+      method,
+      ...(method === "GET" ? {} : { body: "{}" }),
+      headers: { "X-Liveward-Account-Ref": ref("B"), Authorization: "synthetic" },
+      redirect: "follow",
+      credentials: "include",
+    });
+    assert.deepEqual(await result.json(), { ok: true });
+    const { init } = calls.at(-1);
+    assert.equal(init.headers.get("X-Liveward-Account-Ref"), ref("A"));
+    assert.equal(init.headers.get("Authorization"), null);
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.headers.get("X-Liveward-Mutation"), method === "GET" ? null : "1");
+  }
+  assert.equal((await captured.transport("https://external.invalid/api/projects")).status, 400);
+  assert.equal((await captured.transport(project + "?owner=B")).status, 400);
+  assert.equal(calls.length, 6);
+});
+
+test("old captured client never rebinds or dispatches after account switch or expiry", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  let calls = 0;
+  const capture = () =>
+    captureBoundStudioTransport({
+      mode: "test",
+      controller: f.controller,
+      transport: async () => {
+        calls++;
+        return Response.json({});
+      },
+    });
+  const a = capture();
+  f.setOwner("B");
+  await f.controller.refresh();
+  assert.equal(
+    (await a.transport(project + "/draft", { method: "POST", body: "A bytes" })).status,
+    409,
+  );
+  const b = capture();
+  f.time(2000);
+  assert.equal((await b.transport(project)).status, 409);
+  assert.equal(calls, 0);
+});
+
+test("late response and late body cannot reveal old-account data or invalidate a new lease", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const late = deferred();
+  const a = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: () => late.promise,
+  });
+  const p = a.transport(project);
+  f.setOwner("B");
+  await f.controller.refresh();
+  late.resolve(Response.json({ error: "session_changed" }, { status: 409 }));
+  assert.deepEqual(await (await p).json(), { error: "session_changed" });
+  assert.ok(f.controller.current());
+  const body = deferred();
+  const b = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async () => ({ status: 200, json: () => body.promise }),
+  });
+  const response = await b.transport(project);
+  const parsing = response.json();
+  f.setOwner("A");
+  await f.controller.refresh();
+  body.resolve({ html: "B private" });
+  assert.deepEqual(await parsing, { error: "session_changed" });
+  assert.ok(f.controller.current());
+});
+
+test("server session changed hides captured account but conflict does not and no replay is sent", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  let error = "conflict",
+    calls = 0;
+  const a = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async () => {
+      calls++;
+      return Response.json({ error }, { status: 409 });
+    },
+  });
+  assert.equal((await a.transport(project + "/draft", { method: "POST", body: "{}" })).status, 409);
+  assert.equal(a.contextIsCurrent(), true);
+  error = "session_changed";
+  assert.deepEqual(await (await a.transport(project)).json(), { error: "session_changed" });
+  assert.equal(f.controller.current(), null);
+  assert.equal(a.contextIsCurrent(), false);
+  assert.equal((await a.transport(project)).status, 409);
+  assert.equal(calls, 2);
+});
+
+test("save controller retains pending metadata after mismatched account dispatch, never auto-resends", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const projectId = project.split("/").at(-1);
+  const operationId = receipt.split("/").at(-1);
+  let pending = null,
+    posts = 0;
+  const captured = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async (path, init) => {
+      assert.equal(init.headers.get("X-Liveward-Account-Ref"), ref("A"));
+      if (init.method === "POST") {
+        posts++;
+        // Simulated server observes B's cookie while A is displayed.
+        return Response.json({ error: "session_changed" }, { status: 409 });
+      }
+      return Response.json({
+        project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+      });
+    },
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    ...captured,
+    allowTransfer: () => true,
+    newId: () => operationId,
+    journal: {
+      read: async () => pending,
+      reserve: async (value) => {
+        pending = value;
+        return true;
+      },
+      clear: async () => {
+        pending = null;
+        return true;
+      },
+    },
+  });
+  const input = {
+    projectId,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: "<html><body>A private</body></html>",
+  };
+  assert.deepEqual(await client.save(input), { status: "session_changed" });
+  assert.equal(pending.operationId, operationId);
+  assert.equal(f.controller.current(), null);
+  f.setOwner("B");
+  await f.controller.refresh();
+  assert.deepEqual(await client.save(input), { status: "session_changed" });
+  assert.deepEqual(await client.check(projectId), { status: "session_changed" });
+  assert.equal(pending.operationId, operationId);
+  assert.equal(posts, 1);
+});
