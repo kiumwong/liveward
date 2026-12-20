@@ -2,7 +2,13 @@
 
 A record of Cloudflare deployment evidence, not a log of GitHub Release publication. See the [release policy](../RELEASE-POLICY.md) and the [product changelog](../../CHANGELOG.md). The initial backfill is intentionally incomplete: older history and feature-introduction dates are not inferred.
 
-## Current serving snapshot
+## Release and serving evidence reconciled December 20, 2026
+
+- **Published GitHub Release:** [`v0.5.8`](https://github.com/kiumwong/liveward/releases/tag/v0.5.8) was published December 16 at 18:13:18 UTC. It is titled “v0.5.8 — Website quality and Google sign-in (dark)” and the tag points to `0208cb01e8198eef22b4a5ddd4ed692d43e999a4`. The title describes the tagged release record, not a live configuration check. GitHub had no published `v0.5.9` Release as of December 20.
+- **Historical Google sign-in verification:** On December 15, [Dot independently verified](https://github.com/kiumwong/liveward/issues/61#issuecomment-7745815634) that the version at 100% traffic, Worker v82 (recorded as `e32fe67b`), had public Google sign-in enabled and the public sign-in entry responded. [Founder acceptance](https://github.com/kiumwong/liveward/issues/61#issuecomment-7745742692) separately covers sign-in, sign-out and return to the same account. Neither result establishes v0.5.9 private draft recovery, public generation, or hosting.
+- **Later historical build evidence:** On December 19, [the read-only #202 check](https://github.com/kiumwong/liveward/pull/202#issuecomment-7864194880) mapped the Worker at 100% traffic (v96) to `2c92c8e0575deaeee40c60840a328a73dc187ea4`. That establishes the Inspire diagnostic-copy build at that time, not a new product release or a fresh auth check. This reconciliation did not query the current serving version or change tags, Releases or deployments.
+
+## December 12 serving snapshot (historical)
 
 - **Observed December 12, 2026:** Cloudflare dashboard deployment `d4381b11-c4ee-4572-b5bb-585f89d6514c` began December 11 at 14:44:01 UTC; Worker version `daab7a89-7182-4735-8a55-224b153ae146` serves 100%. The exact source SHA of that dashboard deployment is not attributed by a build log in this record. Health returned 200 and reported v0.5.1. The controlled tester page returned 200, but [successful Google sign-in is not verified](https://github.com/kiumwong/liveward/issues/61#issuecomment-7650189539). No public beta release or new tag is recorded.
 - **Latest directly mapped source build:** `c97db055` (#108), Worker version `b48d721f-31ee-4eee-8c8b-1158ffc142b4`; [main CI passed](https://github.com/kiumwong/liveward/actions/runs/48576622299). This older source deployment is not the current dashboard deployment. Do not infer source lineage from nearby timestamps.
