@@ -1,3 +1,4 @@
+/* global document, Image */
 // Test-only harness for the #210 artifact builder, not mounted Studio.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
