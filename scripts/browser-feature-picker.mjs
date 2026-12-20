@@ -65,7 +65,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/auth/google/public/status") return json(res, 404, {});
     if (url.pathname === "/api/references" && req.method === "POST") {
       await read(req);
-      return json(res, 200, { evidence, projectionStatus: "unavailable" });
+      return json(res, 200, { evidence, projectionStatus: "unavailable", readBy: "browser" });
     }
     if (url.pathname === "/api/generate" && req.method === "POST") {
       lastGenerate = await read(req);
@@ -119,6 +119,11 @@ try {
     await tab.click("#addReference");
     const group = tab.locator("#referenceList .reference-features");
     await group.waitFor();
+    // A site read by the browser fallback says so on its entry.
+    assert.match(
+      await tab.locator("#referenceList p").first().textContent(),
+      /Read with Cloudflare's browser/,
+    );
     assert.equal(await group.locator("legend").textContent(), "Features to borrow");
     assert.deepEqual(
       (await group.locator("label").allTextContents()).map((t) => t.trim()),
