@@ -9,9 +9,13 @@ import { chromium } from "playwright-core";
 import { makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
 
 const revisions = [
-  { revisionId: "rev-7", siteName: "Garden Books", accent: "#27443a" },
-  { revisionId: "rev-8", siteName: "Café Orchard", accent: "#6d3a52" },
-].map(({ revisionId, siteName, accent }) => ({
+  { revisionId: "rev-7", siteName: "Garden Books", accent: "#27443a", mode: "default" },
+  { revisionId: "rev-9", siteName: "Café Orchard without icon", mode: "none" },
+  { revisionId: "rev-8", siteName: "Café Orchard", accent: "#6d3a52", mode: "default" },
+  { revisionId: "rev-6", siteName: "Legacy Café Orchard" },
+].map(({ revisionId, siteName, accent, mode }) => ({
+  siteName,
+  expectedFavicon: mode === "default" ? "embedded" : mode === "none" ? "disabled" : "legacy",
   revisionId,
   html:
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' +
@@ -21,10 +25,15 @@ const revisions = [
     '">' +
     siteName +
     "</main></body></html>",
-  faviconIntent: { revisionId, mode: "default", siteName, accent },
+  ...(mode ? { faviconIntent: { revisionId, mode, siteName, accent } } : {}),
 }));
-const href = (revision) => makeDefaultSiteFavicon(revision.faviconIntent).href;
-assert.notEqual(href(revisions[0]), href(revisions[1]));
+const href = (revision) =>
+  revision.expectedFavicon === "embedded"
+    ? makeDefaultSiteFavicon(revision.faviconIntent).href
+    : null;
+const [firstIcon, secondIcon] = revisions.map(href).filter(Boolean);
+assert.ok(firstIcon && secondIcon);
+assert.notEqual(firstIcon, secondIcon);
 
 const moduleSource = await readFile(new URL("../src/site-favicon.mjs", import.meta.url));
 const moduleUrl = "data:text/javascript;base64," + moduleSource.toString("base64");
@@ -45,7 +54,12 @@ try {
   const tab = await context.newPage();
   await tab.setContent(
     '<label>Saved revision <select id="revision">' +
-      '<option value="rev-8">Café Orchard</option><option value="rev-7">Garden Books</option>' +
+      revisions
+        .map(
+          ({ revisionId, siteName }) =>
+            '<option value="' + revisionId + '">' + siteName + "</option>",
+        )
+        .join("") +
       '</select></label><button type="button">Download</button>',
   );
   await tab.evaluate(
@@ -59,7 +73,7 @@ try {
           maxBytes: 160000,
           maxChars: 160000,
         });
-        if (!artifact.ok || artifact.favicon !== "embedded")
+        if (!artifact.ok || artifact.favicon !== revision.expectedFavicon)
           throw new Error("fixture artifact missing");
         const link = document.createElement("a");
         link.download = selected + ".html";
@@ -71,6 +85,8 @@ try {
     { moduleUrl, revisions },
   );
 
+  const offlineTab = await context.newPage();
+  // Reuse a real file tab so both no-icon cases follow previously loaded icons.
   for (const selected of revisions) {
     await tab.getByLabel("Saved revision").selectOption(selected.revisionId);
     const [download] = await Promise.all([
@@ -81,36 +97,41 @@ try {
     const path = join(directory, download.suggestedFilename());
     await download.saveAs(path);
     const document = await readFile(path, "utf8");
-    assert.ok(document.includes(href(selected)));
-    assert.ok(!document.includes(href(revisions.find((item) => item !== selected))));
+    const selectedIcon = href(selected);
+    if (!selectedIcon) assert.equal(document, selected.html);
+    for (const revision of revisions) {
+      const icon = href(revision);
+      if (icon) assert.equal(document.includes(icon), revision === selected);
+    }
 
-    const offlineTab = await context.newPage();
     await offlineTab.goto(pathToFileURL(path).href, { waitUntil: "load" });
     const reopened = await offlineTab.evaluate(async () => {
       const links = [...document.head.querySelectorAll('link[rel="icon"]')];
-      const icon = new Image();
-      icon.src = links[0]?.href ?? "";
-      await icon.decode();
+      let dimensions = null;
+      if (links.length) {
+        const icon = new Image();
+        icon.src = links[0].href;
+        await icon.decode();
+        dimensions = [icon.naturalWidth, icon.naturalHeight];
+      }
       return {
         revisionId: document.querySelector("main")?.dataset.revision,
         links: links.length,
-        href: links[0]?.href,
-        dimensions: [icon.naturalWidth, icon.naturalHeight],
+        href: links[0]?.href ?? null,
+        dimensions,
       };
     });
     assert.deepEqual(reopened, {
       revisionId: selected.revisionId,
-      links: 1,
-      href: href(selected),
-      dimensions: [32, 32],
+      links: selectedIcon ? 1 : 0,
+      href: selectedIcon,
+      dimensions: selectedIcon ? [32, 32] : null,
     });
-    await offlineTab.close();
   }
+  await offlineTab.close();
   assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
-  console.log(
-    "PASS: stock Chrome downloads the selected revision's favicon and reopens it offline",
-  );
+  console.log("PASS: stock Chrome reopens default, opted-out and legacy favicon downloads offline");
 } finally {
   try {
     await browser?.close();
