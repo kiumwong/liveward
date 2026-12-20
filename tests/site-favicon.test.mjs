@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, inflateSync } from "node:zlib";
-import { makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
+import { finalizeNormalizedSiteFavicon, makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
 
 function readIcon(input) {
   const { rel, type, sizes, href } = makeDefaultSiteFavicon(input);
@@ -62,4 +62,69 @@ test("missing, non-Latin and untrusted inputs still yield only safe local image 
     readIcon({ siteName: "a".repeat(256) }),
   );
   readIcon();
+});
+
+const artifact =
+  '<!doctype html>\n<html lang="en"><head>\n<meta charset="utf-8"><title>Café</title></head><body><p>Café</p></body></html>';
+const common = {
+  revisionId: "rev-8",
+  intent: { revisionId: "rev-8", mode: "default", siteName: "Café", accent: "#123456" },
+  maxBytes: 4096,
+  maxChars: 4096,
+};
+
+test("explicit matching revision inserts exactly one icon without changing other bytes", () => {
+  const out = finalizeNormalizedSiteFavicon(artifact, common);
+  const expected = readIcon(common.intent).href;
+  const link =
+    '\n<link rel="icon" type="image/png" sizes="32x32" data-liveward-favicon="v1" href="' +
+    expected +
+    '">';
+  assert.ok(out.includes('<meta charset="utf-8">' + link + "<title>Café</title>"));
+  assert.equal(out.replace(link, ""), artifact);
+  assert.equal(finalizeNormalizedSiteFavicon(out, common), out);
+  assert.equal(
+    finalizeNormalizedSiteFavicon(out, {
+      ...common,
+      intent: { ...common.intent, accent: "#FF0000" },
+    }),
+    out,
+  );
+});
+
+test("legacy, opt-out, stale revision and unfamiliar or linked documents stay byte-identical", () => {
+  for (const intent of [
+    undefined,
+    { ...common.intent, mode: "none" },
+    { ...common.intent, revisionId: "rev-7" },
+  ]) {
+    assert.equal(finalizeNormalizedSiteFavicon(artifact, { ...common, intent }), artifact);
+  }
+  for (const input of [
+    "<!-- <head> -->" + artifact,
+    artifact.replace("<head>", '<head data-note="<head>">'),
+    artifact.replace("</head>", ""),
+    artifact.replace("<title>", '<link rel="icon" href="/other.png"><title>'),
+    artifact.replace("<title>", '<link data-liveward-favicon="v1" href="/other.png"><title>'),
+  ]) {
+    assert.equal(finalizeNormalizedSiteFavicon(input, common), input);
+  }
+});
+
+test("both character and UTF-8 byte caps guard the complete artifact", () => {
+  const out = finalizeNormalizedSiteFavicon(artifact, common);
+  const bytes = Buffer.byteLength(out);
+  assert.ok(bytes > out.length); // the accented content distinguishes the two ceilings
+  assert.equal(
+    finalizeNormalizedSiteFavicon(artifact, { ...common, maxBytes: bytes, maxChars: out.length }),
+    out,
+  );
+  assert.equal(
+    finalizeNormalizedSiteFavicon(artifact, { ...common, maxBytes: bytes - 1 }),
+    artifact,
+  );
+  assert.equal(
+    finalizeNormalizedSiteFavicon(artifact, { ...common, maxChars: out.length - 1 }),
+    artifact,
+  );
 });
