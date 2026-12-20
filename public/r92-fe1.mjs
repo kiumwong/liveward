@@ -60,7 +60,28 @@ export function fe1Surface(env = {}, state = {}) {
 // Confirm brief (Dot #207 follow-up): confirmed admission plus a
 // valid positive integer count; "3"/1.5/null never qualify.
 export const fe1GuestEligible = (adm, rem) =>
-  adm === "confirmed" && Number.isInteger(rem) && rem > 0;
+  adm === "confirmed" && Number.isSafeInteger(rem) && rem > 0;
+// A single guest classification drives both displayed status and actions.
+// This is a presentation contract, not a server quota reservation. The
+// mounted caller must update verified state before dispatching a click.
+function guestStatus(adm, rem) {
+  if (fe1GuestEligible(adm, rem))
+    return { allowed: true, reason: null, copy: "Guest preview available today" };
+  if (adm === "unavailable")
+    return {
+      allowed: false,
+      reason: "guest_unavailable",
+      copy: "Guest previews aren't available right now — sign in to continue",
+    };
+  if (adm === "exhausted" || rem === 0)
+    return {
+      allowed: false,
+      reason: "guest_exhausted",
+      copy: "Guest previews are full today — sign in to continue",
+    };
+  return { allowed: false, reason: "guest_admission_unverified", copy: null };
+}
+
 const claimMatches = (s, e) =>
   typeof s.claimOperationId === "string" &&
   !!s.claimOperationId &&
@@ -86,20 +107,14 @@ export function fe1Next(state = {}, event = {}) {
         : deny("prompt_too_short", "Tell us what your business does, in a sentence or two.");
     case "confirm_brief": {
       if (step !== "brief") return deny("not_brief");
-      const adm = event.guestAdmission ?? state.guestAdmission;
-      const rem = event.guestRemaining ?? state.guestRemaining;
-      if (state.signedIn === true || event.signedIn === true)
-        return { step: "generating", allowed: true };
-      if (adm === "unavailable")
-        return deny(
-          "guest_unavailable",
-          "Guest previews aren't available right now — sign in to continue",
-        );
-      if (fe1GuestEligible(adm, rem))
-        return { step: "generating", allowed: true, guestAdmission: "confirmed" };
+      // A click is intent, not proof of authentication or admission.
+      // Ignore event fields, even when they are newer-looking or non-null.
+      if (state.signedIn === true) return { step: "generating", allowed: true };
+      const gate = guestStatus(state.guestAdmission, state.guestRemaining);
+      if (gate.allowed) return { step: "generating", allowed: true, guestAdmission: "confirmed" };
       return deny(
-        "guest_admission_unverified",
-        "We couldn't confirm a guest preview — sign in to continue",
+        gate.reason,
+        gate.copy ?? "We couldn't confirm a guest preview — sign in to continue",
       );
     }
     case "generation_done":
@@ -112,7 +127,7 @@ export function fe1Next(state = {}, event = {}) {
         : deny("not_generating");
     case "request_save":
       return step === "preview"
-        ? state.signedIn
+        ? state.signedIn === true
           ? { step: "workspace", allowed: true }
           : {
               step: "signin_save",
@@ -234,20 +249,14 @@ export function fe1BriefModal(state = {}) {
 export function fe1LandingCopy({ guestRemaining = null, guestAdmission = null } = {}) {
   // Promise no-account preview only after admission is confirmed;
   // unavailable != exhausted != unknown (Dot #207).
-  const confirmed = fe1GuestEligible(guestAdmission, guestRemaining);
+  const gate = guestStatus(guestAdmission, guestRemaining);
   return {
     headline: "Describe your business. See your website.",
     cta: "Create my site",
-    sub: confirmed
+    sub: gate.allowed
       ? "No account needed to preview. Sign in only when you want to save."
       : "Describe your business to get started. Sign in when you want to save.",
-    guestNote: confirmed
-      ? "Guest preview available today"
-      : guestAdmission === "unavailable"
-        ? "Guest previews aren't available right now — sign in to continue"
-        : guestAdmission === "exhausted" || guestRemaining === 0
-          ? "Guest previews are full today — sign in to continue"
-          : null,
+    guestNote: gate.copy,
   };
 }
 // Single live-region announcement (#206 semantics): one message,

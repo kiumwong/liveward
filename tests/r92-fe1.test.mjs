@@ -242,13 +242,125 @@ test("Dot3: stale claim_failed/unknown cannot overwrite newer claim", () => {
 test("Dot3: one guest predicate, string/float/null counts rejected both places", () => {
   for (const rem of ["3", 1.5, null, 0, -1, NaN]) {
     assert.equal(
-      fe1Next({ step: "brief", guestAdmission: "confirmed", guestRemaining: rem }, { type: "confirm_brief" }).allowed,
-      false, String(rem));
+      fe1Next(
+        { step: "brief", guestAdmission: "confirmed", guestRemaining: rem },
+        { type: "confirm_brief" },
+      ).allowed,
+      false,
+      String(rem),
+    );
     assert.doesNotMatch(
       fe1LandingCopy({ guestAdmission: "confirmed", guestRemaining: rem }).sub,
-      /No account needed/, String(rem));
+      /No account needed/,
+      String(rem),
+    );
   }
   assert.equal(
-    fe1Next({ step: "brief", guestAdmission: "confirmed", guestRemaining: 3 }, { type: "confirm_brief" }).step,
-    "generating");
+    fe1Next(
+      { step: "brief", guestAdmission: "confirmed", guestRemaining: 3 },
+      { type: "confirm_brief" },
+    ).step,
+    "generating",
+  );
+});
+
+// Admission responses belong to verified state, not the click payload.
+// The names deliberately describe the release-critical conflict direction.
+const click = (extra = {}) => ({ type: "confirm_brief", ...extra });
+const brief = (extra = {}) => ({ step: "brief", ...extra });
+const guest = { guestAdmission: "confirmed", guestRemaining: 2 };
+const eventGuest = { guestAdmission: "confirmed", guestRemaining: 2, signedIn: true };
+for (const [name, state] of [
+  ["unverified state", {}],
+  ["explicitly unavailable state", { guestAdmission: "unavailable", guestRemaining: 0 }],
+  ["exhausted state", { guestAdmission: "exhausted", guestRemaining: 5 }],
+  ["confirmed zero state", { guestAdmission: "confirmed", guestRemaining: 0 }],
+  ["unverified signed-in hint", { signedIn: false }],
+  ["truthy nonboolean sign-in", { signedIn: "true" }],
+  ["numeric nonboolean sign-in", { signedIn: 1 }],
+  ["unknown remaining allowance", { guestAdmission: "confirmed", guestRemaining: null }],
+]) {
+  test("stale permissive click cannot override " + name, () => {
+    const displayed = brief(state);
+    const result = fe1Next(displayed, click(eventGuest));
+    assert.equal(result.allowed, false);
+    assert.equal(result.step, "brief");
+    assert.doesNotMatch(fe1LandingCopy(displayed).sub, /No account needed/);
+  });
+}
+for (const [name, stale] of [
+  ["unavailable event", { guestAdmission: "unavailable" }],
+  ["zero-count event", { guestRemaining: 0 }],
+  ["negative-count event", { guestRemaining: -1 }],
+  ["exhausted event", { guestAdmission: "exhausted", guestRemaining: 0 }],
+  ["false-signin event", { signedIn: false, guestAdmission: "unavailable" }],
+]) {
+  test("verified available guest is not denied or reclassified by " + name, () => {
+    const displayed = brief(guest);
+    const result = fe1Next(displayed, click(stale));
+    assert.deepEqual(result, { step: "generating", allowed: true, guestAdmission: "confirmed" });
+    assert.match(fe1LandingCopy(displayed).sub, /No account needed/);
+  });
+}
+test("verified signed-in state can continue even when guest admission is unavailable", () => {
+  const result = fe1Next(
+    brief({ signedIn: true, guestAdmission: "unavailable", guestRemaining: 0 }),
+    click({ signedIn: false }),
+  );
+  assert.deepEqual(result, { step: "generating", allowed: true });
+});
+test("unsafe integer allowance cannot be considered verified in action or copy", () => {
+  const displayed = brief({
+    guestAdmission: "confirmed",
+    guestRemaining: Number.MAX_SAFE_INTEGER + 1,
+  });
+  assert.equal(fe1Next(displayed, click()).allowed, false);
+  assert.doesNotMatch(fe1LandingCopy(displayed).sub, /No account needed/);
+});
+test("unavailable status has same actionable copy in landing and confirmation", () => {
+  const displayed = brief({ guestAdmission: "unavailable", guestRemaining: 0 });
+  const action = fe1Next(displayed, click());
+  assert.equal(action.reason, "guest_unavailable");
+  assert.equal(action.copy, fe1LandingCopy(displayed).guestNote);
+});
+test("exhausted status has same actionable copy in landing and confirmation", () => {
+  const displayed = brief({ guestAdmission: "exhausted", guestRemaining: 0 });
+  const action = fe1Next(displayed, click());
+  assert.equal(action.reason, "guest_exhausted");
+  assert.equal(action.copy, fe1LandingCopy(displayed).guestNote);
+});
+test("confirmed zero allowance has same exhausted copy in landing and confirmation", () => {
+  const displayed = brief({ guestAdmission: "confirmed", guestRemaining: 0 });
+  const action = fe1Next(displayed, click());
+  assert.equal(action.reason, "guest_exhausted");
+  assert.equal(action.copy, fe1LandingCopy(displayed).guestNote);
+});
+test("nonboolean sign-in cannot skip sign-in-to-save even when event asserts it", () => {
+  for (const signedIn of ["true", 1, {}, false, null]) {
+    assert.equal(
+      fe1Next({ step: "preview", signedIn }, { type: "request_save", signedIn: true }).step,
+      "signin_save",
+    );
+  }
+  assert.equal(
+    fe1Next({ step: "preview", signedIn: true }, { type: "request_save" }).step,
+    "workspace",
+  );
+});
+test("click never reads admission fields and cannot mutate displayed state", () => {
+  const displayed = Object.freeze(brief(guest));
+  const event = Object.freeze({
+    type: "confirm_brief",
+    get guestAdmission() {
+      throw Error("click must not be read");
+    },
+    get guestRemaining() {
+      throw Error("click must not be read");
+    },
+    get signedIn() {
+      throw Error("click must not be read");
+    },
+  });
+  assert.equal(fe1Next(displayed, event).allowed, true);
+  assert.deepEqual(displayed, brief(guest));
 });
