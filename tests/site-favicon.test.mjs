@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, inflateSync } from "node:zlib";
+import { resolveCuratedPhotos } from "../public/curated-photos.js";
 import { repairDocument } from "../public/design.js";
 import {
   buildSiteRevisionArtifact,
@@ -173,7 +174,10 @@ const build = (html, options = {}) =>
       revisionId: options.revisionId ?? common.revisionId,
       faviconIntent: Object.hasOwn(options, "intent") ? options.intent : common.intent,
     },
-    { maxBytes: options.maxBytes ?? common.maxBytes, maxChars: common.maxChars },
+    {
+      maxBytes: options.maxBytes ?? common.maxBytes,
+      maxChars: options.maxChars ?? common.maxChars,
+    },
   );
 
 test("Download candidate and Publish repair modes consume matching revision icon bytes", async () => {
@@ -220,4 +224,55 @@ test("egress uses only the selected revision, reports missing icons, and honors 
     favicon: "skipped",
   });
   assert.deepEqual(build(fresh, { maxBytes: bytes - 1 }), { ok: false, reason: "artifact_limit" });
+});
+
+test("photo-rich export and both Publish modes keep the icon stable without changing photo policy", async () => {
+  const external = "https://example.invalid/remote-illustration.png";
+  const source = artifact.replace(
+    "<p>Café</p>",
+    '<h1>Offline bakery café</h1><img id="licensed" data-slot="hero">' +
+      '<img id="fallback" alt="Mountain view" src="' +
+      external +
+      '">',
+  );
+  const prepared = resolveCuratedPhotos(source).html;
+  assert.match(prepared, /id="licensed"[^>]*src="data:image\/webp;base64,/);
+  // Derive accepted bytes from the real fixture catalog, not a remote fetch.
+  const photo = /id="licensed"[^>]*src="([^"]+)"/.exec(prepared)?.[1];
+  assert.ok(photo);
+  const cases = [
+    {
+      html: prepared,
+      retains: true,
+      legacy: /id="licensed"[^>]*src="data:image\/webp;base64,/,
+      preserve: /id="licensed"[^>]*src="data:image\/webp;base64,/,
+    },
+    {
+      html: source,
+      legacy: /id="licensed"[^>]*src="data:image\/webp;base64,/,
+      preserve: /id="licensed"[^>]*src="data:image\/svg\+xml,/,
+    },
+  ];
+  const extractIcon = (html) => html.match(/\n<link rel="icon"[^>]* href="([^"]+)">/)?.[1];
+  for (const scenario of cases) {
+    const make = (mode) =>
+      build(repairDocument(scenario.html, mode).html, { maxBytes: 160000, maxChars: 160000 });
+    const download = make(undefined); // #192/#198 candidate invokes repairDocument(html)
+    const publishDefault = make(null); // main, asset photos disabled or binding unavailable
+    const publishPreserve = make("preserve"); // main, asset photos enabled and binding present
+    const downloadBytes = await new Blob([download.html], { type: "text/html" }).text();
+    assert.equal(downloadBytes, publishDefault.html);
+    assert.match(downloadBytes, scenario.legacy);
+    assert.match(publishPreserve.html, scenario.preserve);
+    for (const result of [download, publishDefault, publishPreserve]) {
+      assert.equal(result.favicon, "embedded");
+      assert.equal(extractIcon(result.html), readIcon(common.intent).href);
+      assert.match(result.html, /id="fallback"[^>]*src="data:image\/svg\+xml,/);
+      assert.ok(!result.html.includes(external));
+      if (scenario.retains) assert.ok(result.html.includes(photo));
+    }
+  }
+  const defaultMode = repairDocument(source).html;
+  const preserveMode = repairDocument(source, "preserve").html;
+  assert.notEqual(defaultMode, preserveMode);
 });
