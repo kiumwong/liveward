@@ -11,9 +11,18 @@ export function createWorkspaceJournal({ indexedDB, name, mode } = {}) {
       request.onupgradeneeded = () => {
         request.result.createObjectStore("pending", { keyPath: "projectId" });
       };
+      let blocked = false;
       request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(Error("Journal blocked"));
-      request.onsuccess = () => resolve(request.result);
+      request.onblocked = () => {
+        blocked = true;
+        reject(Error("Journal blocked"));
+      };
+      request.onsuccess = () => {
+        // An open request cannot be canceled. A late success following a
+        // blocked open must close its otherwise orphaned connection.
+        if (blocked) request.result.close();
+        else resolve(request.result);
+      };
     }));
   async function transact(mode, action) {
     const db = await open();

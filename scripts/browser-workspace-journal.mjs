@@ -12,6 +12,9 @@ const journalModules = new Map();
 for (const name of [
   "studio-journal.mjs",
   "studio-bound-journal.mjs",
+  "studio-bound-client.mjs",
+  "studio-bound-transport.mjs",
+  "studio-save-client.mjs",
   "studio-binding-controller.mjs",
   "studio-buffer.mjs",
   "document.mjs",
@@ -248,6 +251,46 @@ try {
   assert.equal(scopedRestored.clearedA, true);
   console.log(
     "PASS: actual IndexedDB owner isolation, stale lease refusal, same-owner recovery and reload",
+  );
+  const denied = await evaluate(`(async()=>{
+    ${scopedSetup}
+    const {captureBoundWorkspaceClient}=await import("/studio-bound-client.mjs");
+    await switchTo("A");
+    const prefix="lw-test-storage-version";
+    const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("liveward:workspace-journal:v1:w1_"+"A".repeat(43)));
+    const name=prefix+"-owner-"+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+    // Real IndexedDB VersionError: existing newer schema must not be
+    // overwritten or silently replaced by an in-memory journal.
+    const db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open(name,2);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    db.close();
+    const calls=[];
+    const lease=await captureBoundWorkspaceClient({mode:"test",controller,indexedDB,name:prefix,
+      allowTransfer:()=>true,transport:async(path,init)=>{
+        calls.push(init.method);
+        return Response.json({project:{id:record.projectId,revisionId:null,draftVersion:0,revision:null}});
+      }});
+    const editor=document.createElement("textarea");editor.value="<html><body>Local</body></html>";
+    const save=await lease.client.save({projectId:record.projectId,baseRevisionId:null,draftVersion:0,html:editor.value});
+    const check=await lease.client.check(record.projectId);
+    const callsBeforeReopen=calls.slice();
+    const reopen=await lease.client.reopen(record.projectId);
+    await lease.close();controller.dispose();
+    const version=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open(name);req.onsuccess=()=>{resolve(req.result.version);req.result.close()};req.onerror=()=>reject(req.error);
+    });
+    return {save,check,callsBeforeReopen,calls,reopen:reopen.status,editor:editor.value,version};
+  })()`);
+  assert.deepEqual(denied.save, { status: "storage_unavailable" });
+  assert.deepEqual(denied.check, { status: "storage_unavailable" });
+  assert.deepEqual(denied.callsBeforeReopen, []);
+  assert.deepEqual(denied.calls, ["GET"]);
+  assert.equal(denied.reopen, "empty");
+  assert.equal(denied.editor, "<html><body>Local</body></html>");
+  assert.equal(denied.version, 2);
+  console.log(
+    "PASS: real IndexedDB VersionError refuses untracked Save/Check and preserves local edits and schema",
   );
 } finally {
   ws?.close();

@@ -12,12 +12,19 @@ export async function captureBoundWorkspaceClient({
   name,
   allowTransfer,
   deadlineMs,
+  storageDeadlineMs,
   newId,
 } = {}) {
   if (mode !== "test") return null;
   const captured = captureBoundStudioTransport({ mode, controller, transport, deadlineMs });
   if (!captured) return null;
-  const journal = await captureBoundWorkspaceJournal({ mode, controller, indexedDB, name });
+  const journal = await captureBoundWorkspaceJournal({
+    mode,
+    controller,
+    indexedDB,
+    name,
+    storageDeadlineMs,
+  });
   if (!journal) return null;
   // Hashing/open setup can yield to an identity transition; never return a
   // client that mixes an earlier transport and a later journal capture.
@@ -25,11 +32,23 @@ export async function captureBoundWorkspaceClient({
     await journal.close();
     return null;
   }
-  const client = createStudioSaveClient({ mode, ...captured, journal, allowTransfer, newId });
+  let closed = false;
+  const contextIsCurrent = () => !closed && captured.contextIsCurrent();
+  const client = createStudioSaveClient({
+    mode,
+    ...captured,
+    contextIsCurrent,
+    journal,
+    allowTransfer,
+    newId,
+  });
   return Object.freeze({
     client,
     journal,
-    contextIsCurrent: captured.contextIsCurrent,
-    close: journal.close,
+    contextIsCurrent,
+    close() {
+      closed = true;
+      return journal.close();
+    },
   });
 }

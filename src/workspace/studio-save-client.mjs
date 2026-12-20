@@ -149,6 +149,22 @@ export function createStudioSaveClient({
     }
     return confirm(record, result.value);
   }
+  // A local journal error before dispatch is not evidence that a remote
+  // mutation happened. Distinguish it from a lost response after a POST.
+  async function readPending(projectId) {
+    try {
+      return { record: await journal.read(projectId) };
+    } catch {
+      return { status: "storage_unavailable" };
+    }
+  }
+  async function reservePending(record) {
+    try {
+      return { reserved: await journal.reserve(record) };
+    } catch {
+      return { status: "storage_unavailable" };
+    }
+  }
   async function guarded(projectId, task) {
     if (!enabled) return { status: "disabled" };
     if (!id(projectId)) return { status: "invalid" };
@@ -180,7 +196,9 @@ export function createStudioSaveClient({
           return { status: "invalid" };
         }
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
-        if (await journal.read(projectId)) return { status: "pending_operation" };
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        if (pending.record) return { status: "pending_operation" };
         const access = await current(projectId);
         if (access.status !== "ok" && access.status !== "empty") return access;
         if (
@@ -199,7 +217,9 @@ export function createStudioSaveClient({
         if (!validRecord(record, projectId)) return { status: "invalid" };
         // Reserve atomically before the first write. Journal stores no HTML.
         if (!currentContext()) return changed();
-        if (!(await journal.reserve(record))) return { status: "pending_operation" };
+        const reservation = await reservePending(record);
+        if (reservation.status) return reservation;
+        if (reservation.reserved !== true) return { status: "pending_operation" };
         // Only a definitive write refusal on the first attempt clears the
         // journal. A failed confirmation read must preserve the operation.
         return dispatch(record, html, true);
@@ -207,7 +227,9 @@ export function createStudioSaveClient({
     },
     check(projectId) {
       return guarded(projectId, async () => {
-        const record = await journal.read(projectId);
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        const record = pending.record;
         if (!record) return { status: "no_pending_operation" };
         if (!validRecord(record, projectId)) return unknown();
         const result = await request(route(projectId) + "/draft/operations/" + record.operationId);
@@ -219,7 +241,9 @@ export function createStudioSaveClient({
     },
     replay(projectId, html) {
       return guarded(projectId, async () => {
-        const record = await journal.read(projectId);
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        const record = pending.record;
         if (!validRecord(record, projectId)) return unknown();
         if (
           !validPrivateDocument({ documentContractVersion: 1, html }) ||

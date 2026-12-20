@@ -31,12 +31,16 @@ export async function captureBoundWorkspaceJournal({
   indexedDB,
   name,
   journalFactory = createWorkspaceJournal,
+  storageDeadlineMs = 5000,
 } = {}) {
   if (
     mode !== "test" ||
     typeof name !== "string" ||
     !/^lw-test-[a-z0-9-]{1,48}$/.test(name) ||
-    typeof journalFactory !== "function"
+    typeof journalFactory !== "function" ||
+    !Number.isSafeInteger(storageDeadlineMs) ||
+    storageDeadlineMs < 1 ||
+    storageDeadlineMs > 60000
   )
     throw Error("Local bound journal requires explicit test configuration");
   const captured = controller?.capture();
@@ -56,7 +60,22 @@ export async function captureBoundWorkspaceJournal({
   const namespace = [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
-  const journal = journalFactory({ mode, indexedDB, name: name + "-owner-" + namespace });
+  let journal;
+  try {
+    journal = journalFactory({ mode, indexedDB, name: name + "-owner-" + namespace });
+  } catch {
+    // No memory fallback: saves require a durable receipt. A verified user
+    // may still reopen a remote project without accessing local storage.
+    const unavailable = async () => {
+      throw Error("Workspace receipt storage unavailable");
+    };
+    journal = {
+      read: unavailable,
+      reserve: unavailable,
+      clear: unavailable,
+      close: async () => {},
+    };
+  }
   const stop = new AbortController();
   const current = () => !stop.signal.aborted && currentLease();
   let closing;
@@ -64,7 +83,16 @@ export async function captureBoundWorkspaceJournal({
     if (!closing) {
       stop.abort();
       captured.signal.removeEventListener("abort", onLeaseLoss);
-      closing = Promise.resolve().then(() => journal.close());
+      const cleanup = Promise.resolve()
+        .then(() => journal.close())
+        .catch(() => {});
+      closing = new Promise((resolve) => {
+        const timer = setTimeout(resolve, storageDeadlineMs);
+        void cleanup.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     }
     return closing;
   }
@@ -90,7 +118,19 @@ export async function captureBoundWorkspaceJournal({
         if (!current()) throw changed();
         return action();
       };
-      const value = await Promise.race([work(), stopped]);
+      let timer;
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(Error("Workspace receipt storage unavailable"));
+          void close();
+        }, storageDeadlineMs);
+      });
+      let value;
+      try {
+        value = await Promise.race([work(), stopped, deadline]);
+      } finally {
+        clearTimeout(timer);
+      }
       if (!current()) throw changed();
       return value;
     } finally {
