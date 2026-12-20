@@ -278,3 +278,94 @@ test("generation replaces invented details in model output and reports them", as
   assert.equal(out.quality.facts.times, 2);
   assert.equal(out.quality.facts.years, 1);
 });
+
+test("an explicit UK number never authorizes a US destination with its ten-digit suffix", () => {
+  for (const source of ["Call +44 20 7946 0958", "Call 0044 20 7946 0958", "Call +442079460958"]) {
+    const { html, report } = scrubInventedFacts(
+      page(
+        '<p>+1 207 946 0958</p><a href="tel:+12079460958">US</a><a href="tel:0012079460958">US 00</a><a href="tel:+442079460958">UK</a>',
+      ),
+      source,
+      2026,
+    );
+    assert.ok(html.includes("<p>" + PHONE_PLACEHOLDER + "</p>"), html);
+    assert.ok(html.includes('<a href="#">US</a>'), html);
+    assert.ok(html.includes('<a href="#">US 00</a>'), html);
+    assert.ok(html.includes('<a href="tel:+442079460958">UK</a>'), html);
+    assert.equal(report.contact, 3);
+  }
+});
+test("a standalone North American local number supports +1 and 001 without authorizing other country codes", () => {
+  for (const source of ["Phone 415-555-0132", "Phone:(415) 555-0132", "Phone 4155550132"]) {
+    const { html, report } = scrubInventedFacts(
+      page(
+        '<p>+1 415 555 0132</p><a href="tel:0014155550132">US</a><a href="tel:+444155550132">UK</a>',
+      ),
+      source,
+      2026,
+    );
+    assert.ok(html.includes("<p>+1 415 555 0132</p>"), html);
+    assert.ok(html.includes('<a href="tel:0014155550132">US</a>'), html);
+    assert.ok(html.includes('<a href="#">UK</a>'), html);
+    assert.equal(report.contact, 1);
+  }
+});
+test("explicit matching never joins separate numeric facts or selects a substring of a longer phone", () => {
+  for (const source of [
+    "Order 207; account 946; reference 0958",
+    "Phone 992079460958",
+    "Phone +992079460958",
+    "Phone 207\n9460958",
+  ]) {
+    const { html, report } = scrubInventedFacts(
+      page('<a href="tel:+12079460958">US</a>'),
+      source,
+      2026,
+    );
+    assert.ok(html.includes('href="#"'), html);
+    assert.equal(report.contact, 1);
+  }
+});
+test("a full explicit source number can be represented using either international prefix", () => {
+  for (const source of ["Phone +44 20 7946 0958", "Phone 00442079460958", "Phone 442079460958"]) {
+    const { html, report } = scrubInventedFacts(
+      page('<p>0044 20 7946 0958</p><a href="tel:+442079460958">Call</a>'),
+      source,
+      2026,
+    );
+    assert.ok(html.includes("<p>0044 20 7946 0958</p>"), html);
+    assert.ok(html.includes('href="tel:+442079460958"'), html);
+    assert.equal(report.contact, 0);
+  }
+});
+test("explicit prefix after a label colon is not lost and the invalid destination is scrubbed", () => {
+  const { html, report } = scrubInventedFacts(
+    page('<p>Phone:+1 207 946 0958</p><a href="tel:+12079460958">Call</a>'),
+    "Call +44 20 7946 0958",
+    2026,
+  );
+  assert.ok(html.includes("<p>Phone:(add phone)</p>"), html);
+  assert.ok(html.includes('<a href="#">Call</a>'), html);
+  assert.equal(report.contact, 2);
+});
+test("encoded tel source survives refinement but does not authorize a country-code swap", () => {
+  const source = '<a href="tel:%2B442079460958">Call</a>';
+  const { html, report } = scrubInventedFacts(
+    page('<a href="tel:+442079460958">UK</a><a href="tel:+12079460958">US</a>'),
+    source,
+    2026,
+  );
+  assert.ok(html.includes('href="tel:+442079460958"'), html);
+  assert.ok(html.includes('<a href="#">US</a>'), html);
+  assert.equal(report.contact, 1);
+});
+test("optional international trunk notation conservatively falls back when destination is not exact", () => {
+  const { html, report } = scrubInventedFacts(
+    page('<p>+44 20 7946 0958</p><a href="tel:+442079460958">Call</a>'),
+    "Phone +44 (0)20 7946 0958",
+    2026,
+  );
+  assert.ok(html.includes("<p>" + PHONE_PLACEHOLDER + "</p>"), html);
+  assert.ok(html.includes('<a href="#">Call</a>'), html);
+  assert.equal(report.contact, 2);
+});

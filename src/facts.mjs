@@ -103,7 +103,10 @@ const WEEKENDS_RE = /\bweekends?\b/i;
 const CLAIM_RE = /\b(?:open\w*|closed|hours?)\b/i;
 const DELIVERY_RE =
   /\b(?:deliver(?:y|ies|s|ed|ing)?|shipping|ships?|same[- ]day|next[- ]day|courier)\b/i;
-const PHONE_RE = /(?<![\w$@./:-])\+?\(?\d[\d\s().-]{5,}\d(?![\w@])/g;
+// Explicit dialing prefixes must stay attached even after a label colon.
+const PHONE_RE =
+  /(?<![\w$@./+-])(?:\+|00)\(?\d[\d\s().-]{5,}\d(?![\w@])|(?<![\w$@./:+-])\(?\d[\d\s().-]{5,}\d(?![\w@])/g;
+const SOURCE_PHONE_RE = /(?<![\w$@./+-])\+?\(?\d[\d \t().-]{5,}\d(?![\w@])/g;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 const dayIndex = (word) =>
@@ -133,20 +136,48 @@ function daysOf(text) {
 }
 
 const digitsOf = (text) => String(text).replace(/\D/g, "");
-// A number the user gave, however it is formatted: "415-555-0132" also
-// supports "(415) 555 0132" and "tel:+14155550132". Without an explicit
-// international prefix the last ten digits are compared, so a trunk or
-// country prefix the model dropped doesn't matter. An explicit "+CC" or
-// "00CC" destination must match what the user gave in full (a "+1" on a
-// ten-digit number is the one allowed assumption), so a different country
-// code is never accepted on the strength of the suffix alone.
-const phoneGiven = (number, sourceDigits) => {
+// Explicit destinations require one complete source phone token, not a
+// digit substring of a different country number or multiple source facts.
+// The only inferred country prefix remains +1 for a standalone, plausible
+// ten-digit North American local number. Unprefixed output retains legacy
+// suffix matching; this is not a general international number validator.
+const explicitPhone = (number) => /^\s*(?:\+|00)/.test(number);
+const phoneIdentity = (number) => {
+  const value = number.trim();
+  if (!/^\+?\(?\d[\d \t().-]*\d$/.test(value)) return null;
+  const digits = digitsOf(value);
+  const full = value.startsWith("00") ? digits.slice(2) : digits;
+  return full.length >= 7 && full.length <= 15 ? full : null;
+};
+
+function sourcePhones(source) {
+  const exact = new Set();
+  const northAmericanLocal = new Set();
+  const add = (number) => {
+    const full = phoneIdentity(number);
+    if (full === null) return;
+    exact.add(full);
+    if (!explicitPhone(number) && /^[2-9]\d{2}[2-9]\d{6}$/.test(full)) northAmericanLocal.add(full);
+  };
+  for (const match of source.matchAll(SOURCE_PHONE_RE)) add(match[0]);
+  // Refinement includes the previously supplied HTML. Preserve a complete
+  // percent-encoded tel: target as well as visible/ordinary source numbers.
+  for (const match of source.matchAll(/\bhref\s*=\s*(["'])tel:([^"']*)\1/gi)) {
+    const decoded = safeDecode(match[2].split("?")[0]);
+    if (decoded !== null) add(decoded);
+  }
+  return { exact, northAmericanLocal };
+}
+const phoneGiven = (number, sourceDigits, phones) => {
   const digits = digitsOf(number);
   if (digits === "") return false;
-  if (/^\s*(?:\+|00)/.test(number)) {
-    const full = digits.replace(/^00/, "");
-    if (sourceDigits.includes(full)) return true;
-    return full.length === 11 && full.startsWith("1") && sourceDigits.includes(full.slice(1));
+  if (explicitPhone(number)) {
+    const full = phoneIdentity(number);
+    if (full === null) return false;
+    if (phones.exact.has(full)) return true;
+    return (
+      full.length === 11 && full.startsWith("1") && phones.northAmericanLocal.has(full.slice(1))
+    );
   }
   return sourceDigits.includes(digits.length > 10 ? digits.slice(-10) : digits);
 };
@@ -255,6 +286,7 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
   const sourceNorm = " " + normalize(source) + " ";
   const sourceLower = source.toLowerCase();
   const sourceDigits = digitsOf(source);
+  const phones = sourcePhones(source);
   const allowedTimes = userTimes(source);
   const schedule = scheduleFacts(source);
   const delivery = deliveryFacts(source);
@@ -355,7 +387,7 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
       return email === whole ? EMAIL_PLACEHOLDER : EMAIL_TOKEN;
     });
     next = next.replace(PHONE_RE, (phone) => {
-      if (!isPhone(phone) || phoneGiven(phone, sourceDigits)) return phone;
+      if (!isPhone(phone) || phoneGiven(phone, sourceDigits, phones)) return phone;
       report.contact++;
       return phone === whole ? PHONE_PLACEHOLDER : PHONE_TOKEN;
     });
@@ -392,7 +424,7 @@ export function scrubInventedFacts(html, sourceText = "", year = new Date().getU
       const ok =
         target !== null &&
         (scheme.toLowerCase() === "tel"
-          ? phoneGiven(target, sourceDigits)
+          ? phoneGiven(target, sourceDigits, phones)
           : sourceLower.includes(target.toLowerCase()));
       if (ok || target === "") return all;
       report.contact++;
