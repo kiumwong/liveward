@@ -1,0 +1,13 @@
+import test from "node:test";import assert from "node:assert/strict";
+import{fe1Enabled,fe1Surface,fe1Next,fe1BriefModal,fe1LandingCopy,fe1Announce}from"../public/r92-fe1.mjs";
+const ON={R92_FE1_ENABLED:"true"};
+test("flag default/unknown off, legacy untouched",()=>{for(const e of[{},{R92_FE1_ENABLED:"1"},{R92_FE1_ENABLED:"TRUE"},null]){assert.equal(fe1Enabled(e??{}),false);assert.equal(fe1Surface(e??{},{step:"preview"}).surface,"legacy_studio");}});
+test("flag on preview truthful, publish blocked",()=>{const s=fe1Surface(ON,{step:"preview"});assert.equal(s.banner,"Preview — not saved yet");assert.equal(s.publishAllowed,false);});
+test("publish only workspace saved+clean",()=>{assert.equal(fe1Surface(ON,{step:"workspace",saved:true}).publishAllowed,true);assert.equal(fe1Surface(ON,{step:"workspace",saved:true,dirty:true}).publishAllowed,false);assert.equal(fe1Surface(ON,{step:"workspace"}).banner,"Not saved yet");});
+test("happy path landing to workspace claimed",()=>{let s={step:"landing"};s=fe1Next(s,{type:"submit_prompt",prompt:"a bakery in queens"});assert.equal(s.step,"brief");s=fe1Next(s,{type:"confirm_brief"});s=fe1Next(s,{type:"generation_done"});assert.equal(s.copy,"Preview — not saved yet");s=fe1Next(s,{type:"request_save"});assert.equal(s.step,"signin_save");s=fe1Next(s,{type:"signed_in"});assert.equal(s.claimed,true);});
+test("publish denied before save, signin cancel returns preview",()=>{assert.equal(fe1Next({step:"preview"},{type:"request_publish"}).allowed,false);assert.equal(fe1Next({step:"signin_save"},{type:"signin_cancelled"}).step,"preview");});
+test("generation failure keeps brief",()=>{assert.equal(fe1Next({step:"generating"},{type:"generation_failed"}).step,"brief");});
+test("#164 dismiss keeps goal discards type; add applies both",()=>{const m=fe1BriefModal({stagedType:"cafe",goalText:"bookings"});assert.deepEqual(m.onDismiss,{stagedType:null,goalText:"bookings"});assert.deepEqual(m.onAddToBrief,{type:"cafe",goalText:"bookings"});});
+test("#171 Sunday Studio placeholder only",()=>{const m=fe1BriefModal({});assert.equal(m.businessNameValue,"");assert.equal(m.businessNamePlaceholder,"Sunday Studio");});
+test("landing copy guest truthful",()=>{assert.match(fe1LandingCopy({guestRemaining:0}).guestNote,/full today/);assert.equal(fe1LandingCopy({}).guestNote,null);});
+test("single live region, safe dialog focus",()=>{const a=fe1Announce("preview");assert.equal(a.liveRegions,1);assert.equal(a.messages.length,1);assert.equal(a.dialogInitialFocus,"keep_working");});
