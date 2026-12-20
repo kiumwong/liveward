@@ -120,12 +120,22 @@ test("Dot: sign-in pending, confirmed only with bound revision", () => {
   assert.equal(c.claimed, true);
 });
 test("Dot: claim unknown/failed preserve preview", () => {
+  const id = {
+    claimOperationId: "op1",
+    claimAccountRef: "acct1",
+    claimPreviewId: "prevA",
+    claimRevision: "r1",
+  };
+  const ev = { claimOperationId: "op1", accountRef: "acct1", previewId: "prevA", revision: "r1" };
   assert.equal(
-    fe1Next({ step: "workspace", claimState: "pending" }, { type: "claim_unknown" })
+    fe1Next({ step: "workspace", claimState: "pending", ...id }, { type: "claim_unknown", ...ev })
       .preservePreview,
     true,
   );
-  const f = fe1Next({ step: "workspace", claimState: "unknown" }, { type: "claim_failed" });
+  const f = fe1Next(
+    { step: "workspace", claimState: "unknown", ...id },
+    { type: "claim_failed", ...ev },
+  );
   assert.equal(f.step, "preview");
   assert.equal(f.preservePreview, true);
 });
@@ -213,4 +223,32 @@ test("Dot2: unavailable guest beats stale zero, no generating without admission"
     fe1Next({ step: "brief", signedIn: true }, { type: "confirm_brief" }).step,
     "generating",
   );
+});
+
+// Dot #207 follow-up (7be013ff): stale outcomes + one guest predicate
+test("Dot3: stale claim_failed/unknown cannot overwrite newer claim", () => {
+  for (const type of ["claim_failed", "claim_unknown"]) {
+    const r = fe1Next(PEND, { type, ...MATCH, claimOperationId: "op0" });
+    assert.equal(r.allowed, false, type);
+    assert.equal(r.step, "workspace", type);
+    assert.equal(r.reason, "stale_claim_outcome", type);
+  }
+  assert.equal(fe1Next(PEND, { type: "claim_unknown", ...MATCH }).claimState, "unknown");
+  assert.equal(
+    fe1Next({ ...PEND, claimState: "unknown" }, { type: "claim_failed", ...MATCH }).step,
+    "preview",
+  );
+});
+test("Dot3: one guest predicate, string/float/null counts rejected both places", () => {
+  for (const rem of ["3", 1.5, null, 0, -1, NaN]) {
+    assert.equal(
+      fe1Next({ step: "brief", guestAdmission: "confirmed", guestRemaining: rem }, { type: "confirm_brief" }).allowed,
+      false, String(rem));
+    assert.doesNotMatch(
+      fe1LandingCopy({ guestAdmission: "confirmed", guestRemaining: rem }).sub,
+      /No account needed/, String(rem));
+  }
+  assert.equal(
+    fe1Next({ step: "brief", guestAdmission: "confirmed", guestRemaining: 3 }, { type: "confirm_brief" }).step,
+    "generating");
 });

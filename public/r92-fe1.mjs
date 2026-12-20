@@ -56,6 +56,11 @@ export function fe1Surface(env = {}, state = {}) {
     publishCopy: gate.copy,
   };
 }
+// One verified guest-eligibility predicate for landing copy AND
+// Confirm brief (Dot #207 follow-up): confirmed admission plus a
+// valid positive integer count; "3"/1.5/null never qualify.
+export const fe1GuestEligible = (adm, rem) =>
+  adm === "confirmed" && Number.isInteger(rem) && rem > 0;
 const claimMatches = (s, e) =>
   typeof s.claimOperationId === "string" &&
   !!s.claimOperationId &&
@@ -90,7 +95,7 @@ export function fe1Next(state = {}, event = {}) {
           "guest_unavailable",
           "Guest previews aren't available right now — sign in to continue",
         );
-      if (adm === "confirmed" && (rem == null || rem > 0))
+      if (fe1GuestEligible(adm, rem))
         return { step: "generating", allowed: true, guestAdmission: "confirmed" };
       return deny(
         "guest_admission_unverified",
@@ -172,7 +177,9 @@ export function fe1Next(state = {}, event = {}) {
             "We couldn't confirm your draft yet — it's kept here, not lost.",
           );
     case "claim_unknown":
-      return step === "workspace" && state.claimState === "pending"
+      // Every outcome must name the exact active claim; a stale
+      // outcome for an older operation leaves the newer claim intact.
+      return step === "workspace" && state.claimState === "pending" && claimMatches(state, event)
         ? {
             step,
             allowed: true,
@@ -181,10 +188,11 @@ export function fe1Next(state = {}, event = {}) {
             preservePreview: true,
             copy: "We couldn't confirm your draft yet — it's kept here, not lost.",
           }
-        : deny("no_pending_claim");
+        : deny("stale_claim_outcome");
     case "claim_failed":
       return step === "workspace" &&
-        (state.claimState === "pending" || state.claimState === "unknown")
+        (state.claimState === "pending" || state.claimState === "unknown") &&
+        claimMatches(state, event)
         ? {
             step: "preview",
             allowed: true,
@@ -193,7 +201,7 @@ export function fe1Next(state = {}, event = {}) {
             preservePreview: true,
             copy: "Preview — not saved yet",
           }
-        : deny("no_pending_claim");
+        : deny("stale_claim_outcome");
     case "signin_cancelled":
       return step === "signin_save"
         ? { step: "preview", allowed: true, copy: "Preview — not saved yet" }
@@ -226,8 +234,7 @@ export function fe1BriefModal(state = {}) {
 export function fe1LandingCopy({ guestRemaining = null, guestAdmission = null } = {}) {
   // Promise no-account preview only after admission is confirmed;
   // unavailable != exhausted != unknown (Dot #207).
-  const confirmed =
-    guestAdmission === "confirmed" && typeof guestRemaining === "number" && guestRemaining > 0;
+  const confirmed = fe1GuestEligible(guestAdmission, guestRemaining);
   return {
     headline: "Describe your business. See your website.",
     cta: "Create my site",
