@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, inflateSync } from "node:zlib";
 import { repairDocument } from "../public/design.js";
-import { finalizeNormalizedSiteFavicon, makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
+import {
+  buildSiteRevisionArtifact,
+  finalizeNormalizedSiteFavicon,
+  makeDefaultSiteFavicon,
+} from "../src/site-favicon.mjs";
 
 function readIcon(input) {
   const { rel, type, sizes, href } = makeDefaultSiteFavicon(input);
@@ -159,4 +163,61 @@ test("comment, title, or style text cannot supply a missing real head/body bound
     const input = "<!doctype html><html><head>" + markup + "</html>";
     assert.equal(finalizeNormalizedSiteFavicon(input, common), input);
   }
+});
+
+const build = (html, options = {}) =>
+  buildSiteRevisionArtifact(
+    options.expectedRevisionId ?? common.revisionId,
+    {
+      html,
+      revisionId: options.revisionId ?? common.revisionId,
+      faviconIntent: Object.hasOwn(options, "intent") ? options.intent : common.intent,
+    },
+    { maxBytes: options.maxBytes ?? common.maxBytes, maxChars: common.maxChars },
+  );
+
+test("Download candidate and Publish repair modes consume matching revision icon bytes", async () => {
+  const input = artifact.replace(
+    "<title>",
+    '<link rel="icon" href="https://example.invalid/icon.png"><title>',
+  );
+  const download = build(repairDocument(input).html);
+  const publish = build(repairDocument(input, "preserve").html);
+  assert.equal(download.favicon, "embedded");
+  assert.equal(publish.favicon, "embedded");
+  assert.equal(await new Blob([download.html], { type: "text/html" }).text(), publish.html);
+  assert.ok(publish.html.includes(readIcon(common.intent).href));
+  assert.ok(!publish.html.includes("example.invalid"));
+});
+
+test("egress uses only the selected revision, reports missing icons, and honors explicit opt-out", () => {
+  const previous = build(artifact);
+  assert.ok(previous.ok);
+  assert.deepEqual(build(artifact, { revisionId: "rev-7" }), {
+    ok: false,
+    reason: "revision_unavailable",
+  });
+  assert.deepEqual(build(artifact, { intent: { ...common.intent, revisionId: "rev-7" } }), {
+    ok: false,
+    reason: "favicon_intent_unavailable",
+  });
+  const fresh = repairDocument(previous.html, "preserve").html;
+  assert.deepEqual(build(fresh, { intent: { revisionId: "rev-8", mode: "none" } }), {
+    ok: true,
+    html: fresh,
+    favicon: "disabled",
+  });
+  assert.ok(!fresh.includes("data-liveward-favicon"));
+  assert.deepEqual(build(fresh, { intent: undefined }), {
+    ok: true,
+    html: fresh,
+    favicon: "legacy",
+  });
+  const bytes = Buffer.byteLength(fresh);
+  assert.deepEqual(build(fresh, { maxBytes: bytes }), {
+    ok: true,
+    html: fresh,
+    favicon: "skipped",
+  });
+  assert.deepEqual(build(fresh, { maxBytes: bytes - 1 }), { ok: false, reason: "artifact_limit" });
 });

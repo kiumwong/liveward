@@ -169,3 +169,50 @@ export function finalizeNormalizedSiteFavicon(
     return html;
   return finalized;
 }
+
+// Shared constructor for future egress callers. The caller must verify access,
+// resolve the selected immutable revision, and complete its normal repair and
+// quality checks first. Neither raw HTML nor a request's icon intent is a
+// trusted revision record. Finalized bytes are never fed back into this step.
+export function buildSiteRevisionArtifact(
+  expectedRevisionId,
+  revision,
+  { maxBytes, maxChars } = {},
+) {
+  if (
+    typeof expectedRevisionId !== "string" ||
+    !expectedRevisionId ||
+    revision?.revisionId !== expectedRevisionId ||
+    typeof revision.html !== "string"
+  )
+    return { ok: false, reason: "revision_unavailable" };
+
+  const { html, faviconIntent } = revision;
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    !Number.isSafeInteger(maxChars) ||
+    maxChars < 1 ||
+    html.length > Math.min(maxChars, maxBytes) ||
+    new TextEncoder().encode(html).length > maxBytes
+  )
+    return { ok: false, reason: "artifact_limit" };
+
+  if (faviconIntent !== undefined && faviconIntent?.revisionId !== expectedRevisionId)
+    return { ok: false, reason: "favicon_intent_unavailable" };
+  if (faviconIntent === undefined) return { ok: true, html, favicon: "legacy" };
+  if (faviconIntent.mode === "none") return { ok: true, html, favicon: "disabled" };
+  if (faviconIntent.mode !== "default") return { ok: false, reason: "favicon_intent_unavailable" };
+
+  const finalized = finalizeNormalizedSiteFavicon(html, {
+    revisionId: expectedRevisionId,
+    intent: faviconIntent,
+    maxBytes,
+    maxChars,
+  });
+  return {
+    ok: true,
+    html: finalized,
+    favicon: finalized === html ? "skipped" : "embedded",
+  };
+}
