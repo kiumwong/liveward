@@ -13,7 +13,7 @@ const mf = new Miniflare({
     {
       config: {
         name: "quality-test",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         manifest: {
           mainModule: "fixture.mjs",
           modules: {
@@ -43,6 +43,17 @@ try {
   await mf.dispose();
 }
 const repaired = previewDocument(repairDocument(fixture).html);
+// Curated-photo fixtures (#43 first slice): a dessert patisserie and a
+// florist, each with semantic image slots. The resolver embeds the licensed
+// photographs (dessert: hero + 3 products; florist: hero-600 + 2 products
+// at this document size) and appends the visible illustrative-stock
+// disclosure/credits footer.
+const dessertFixture =
+  '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:16px Arial;color:#3a2a22;background:#fff8f0}main{padding:32px;display:grid;grid-template-columns:1fr 1fr;gap:20px}h1{font:700 56px Georgia}img{width:100%;height:auto}@media(max-width:600px){main{grid-template-columns:1fr;padding:16px}h1{font-size:34px}}</style></head><body><main><h1>Petite Sakura dessert patisserie</h1><p>Fresh cakes, cupcakes and pastries baked every morning.</p><img data-slot="hero" data-subject="croissants and coffee on a wooden counter" alt="Croissants and coffee"><img data-slot="product-1" data-subject="homemade cookies" alt="Homemade cookies"><img data-slot="product-2" data-subject="chocolate cake" alt="Chocolate cake"><img data-slot="product-3" data-subject="strawberry cupcake" alt="Strawberry cupcake"></main></body></html>';
+const floristFixture =
+  '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:16px Arial;color:#2a3a2a;background:#f0f8f0}main{padding:32px;display:grid;grid-template-columns:1fr 1fr;gap:20px}h1{font:700 56px Georgia}img{width:100%;height:auto}@media(max-width:600px){main{grid-template-columns:1fr;padding:16px}h1{font-size:34px}}</style></head><body><main><h1>Bloom and Stem florist</h1><p>Fresh bouquets and flower arrangements.</p><img data-slot="hero" data-subject="flower shop storefront" alt="Flower shop"><img data-slot="product-1" data-subject="flower shop exterior" alt="Flower shop exterior"><img data-slot="product-2" data-subject="pink bouquet" alt="Bouquet"></main></body></html>';
+const curatedDessert = previewDocument(repairDocument(dessertFixture).html);
+const curatedFlorist = previewDocument(repairDocument(floristFixture).html);
 const testPage =
   '<!doctype html><html><body data-result="pending"><script type="module" src="/test.mjs"></script></body></html>';
 const testScript =
@@ -50,7 +61,11 @@ const testScript =
   JSON.stringify(projection) +
   "; const doc=" +
   JSON.stringify(repaired) +
-  '; const measure=async(width)=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=doc;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(d.querySelector("iframe")||d.querySelector("a").getAttribute("href")!== "#")throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440);await measure(390);if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
+  "; const dessertDoc=" +
+  JSON.stringify(curatedDessert) +
+  "; const floristDoc=" +
+  JSON.stringify(curatedFlorist) +
+  '; const measure=async(width,target,opts={})=>{const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-same-origin");frame.style.width=width+"px";frame.style.height="844px";const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=target;document.body.append(frame);await loaded;const d=frame.contentDocument;const images=[...d.images];if(images.some(i=>!i.complete||i.naturalWidth===0))throw Error("broken images");if(opts.webp&&images.some(i=>!i.currentSrc.startsWith("data:image/webp")))throw Error("photo is not an embedded webp");if(opts.credits){const credits=d.querySelector("[data-liveward-credits]");if(!credits||!credits.textContent.includes("Illustrative stock photos:")||!credits.textContent.includes("do not show this business"))throw Error("missing illustrative stock disclosure");const style=d.defaultView.getComputedStyle(credits);if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0)throw Error("illustrative stock disclosure is not visible");}const link=d.querySelector("a");if(d.querySelector("iframe")||(link&&!/^(about:srcdoc)?#$/.test(link.getAttribute("href"))))throw Error("unsafe navigation");if(d.documentElement.scrollWidth>width+2)throw Error("horizontal overflow");frame.remove();};try{const v=await analyzeProjection(projection);if(!v||v.desktop.headingPx!==64||v.mobile.headingPx!==36||v.desktop.layout!=="grid")throw Error(JSON.stringify(v));await measure(1440,doc);await measure(390,doc);await measure(1440,dessertDoc,{webp:true,credits:true});await measure(390,dessertDoc,{webp:true,credits:true});await measure(1440,floristDoc,{webp:true,credits:true});await measure(390,floristDoc,{webp:true,credits:true});if(document.body.dataset.compromised)throw Error("reference script executed");document.body.dataset.result="pass";}catch(e){document.body.dataset.result="fail";document.body.textContent=e.message;}';
 const assets = await readFile(new URL("../public/reference-visual.js", import.meta.url), "utf8");
 let unexpected = 0;
 const server = http.createServer((req, res) => {
@@ -111,8 +126,133 @@ try {
   assert.match(output, /data-result="pass"/, output.slice(-2000));
   assert.equal(unexpected, 0);
   console.log(
-    "PASS: Workerd projection, Chromium desktop/mobile layout, embedded image decode, navigation repair and no unexpected local resource requests",
+    "PASS: Workerd projection, Chromium desktop/mobile layout, embedded image decode, navigation repair, no unexpected local resource requests, curated dessert + florist photos render as embedded WebP with visible illustrative-stock disclosure at desktop and mobile",
   );
 } finally {
   server.close();
+}
+
+// --- Creation landing (V0.6 #59, R8) ------------------------------------------
+// Static checks: serve the real Studio assets and dump the rendered DOM.
+// Landing renders, all 12 starter cards are visible by default, the stage
+// navigation stays hidden until the brief is non-empty, and the publish
+// dialog / clarification start hidden. Interactive checks live in
+// scripts/browser-model-selector.mjs.
+const studioAssets = new Map();
+for (const name of [
+  "index.html",
+  "style.css",
+  "app.js",
+  "design.js",
+  "reference-visual.js",
+  "starter-previews.js",
+  "feature-labels.js",
+  "curated-photos.js",
+  "curated-detection.js",
+  "curated-photos-data.js",
+  "content-csp.js",
+  "photo-swap.js",
+  "studio-public-auth.js",
+]) {
+  studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
+}
+let studioUnexpected = 0;
+const studioServer = http.createServer((req, res) => {
+  if (req.url === "/api/model-default") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ label: "Gemma 4 26B" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/api/auth/google/public/status") {
+    res.statusCode = 404;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ error: "not_found" }));
+    return;
+  }
+  if (req.url === "/api/health") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ configured: true, version: "test" }));
+    return;
+  }
+  const path = req.url === "/" ? "/index.html" : req.url;
+  if (studioAssets.has(path)) {
+    const type = path.endsWith(".js")
+      ? "text/javascript"
+      : path.endsWith(".css")
+        ? "text/css"
+        : "text/html";
+    res.setHeader("content-type", type);
+    res.end(studioAssets.get(path));
+    return;
+  }
+  if (req.url === "/favicon.ico") {
+    res.statusCode = 404;
+    res.end();
+    return;
+  }
+  studioUnexpected++;
+  res.statusCode = 404;
+  res.end();
+});
+await new Promise((resolve) => studioServer.listen(0, "127.0.0.1", resolve));
+try {
+  const url = "http://127.0.0.1:" + studioServer.address().port + "/";
+  // Desktop and mobile widths, as for the generated-page fixtures above.
+  for (const size of ["1440,900", "390,844"]) {
+    const chrome = spawn(
+      process.env.CHROME_BIN ?? "google-chrome",
+      [
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-background-networking",
+        "--no-first-run",
+        "--virtual-time-budget=10000",
+        "--window-size=" + size,
+        "--dump-dom",
+        url,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let output = "",
+      errors = "";
+    chrome.stdout.on("data", (x) => (output += x));
+    chrome.stderr.on("data", (x) => (errors += x));
+    const exit = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        chrome.kill();
+        reject(Error("Browser integration timed out"));
+      }, 30000);
+      chrome.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      chrome.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(exit, 0, errors.slice(-1000));
+    assert.match(output, /What do you want to bring to life\?/);
+    assert.match(output, /liveward\./);
+    assert.equal((output.match(/class="starter"/g) ?? []).length, 12);
+    assert.match(output, /12 templates/);
+    // R8.2 gallery: 12 distinct illustrated thumbnails, action-only cards.
+    assert.equal((output.match(/data:image\/webp;base64,/g) ?? []).length, 12);
+    assert.doesNotMatch(output, /class="starter"[^>]*aria-pressed/);
+    assert.match(output, /id="search"/);
+    assert.match(output, /id="token"/);
+    assert.match(output, /id="flow"[^>]*hidden/);
+    assert.match(output, /id="editor"[^>]*hidden/);
+    assert.match(output, /id="reviewStage"[^>]*hidden/);
+    assert.match(output, /id="publishDialog"[^>]*hidden/);
+    assert.match(output, /id="clarification"[^>]*hidden/);
+    assert.match(output, /id="galleryReplace"[^>]*hidden/);
+    assert.equal(studioUnexpected, 0);
+  }
+  console.log(
+    "PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden",
+  );
+} finally {
+  studioServer.close();
 }

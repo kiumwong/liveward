@@ -9,9 +9,10 @@ import {
   inspectInspirationLink,
   validateEvidence,
   evidenceContext,
+  validateLibraryFeatures,
   ReferenceError,
 } from "./references.mjs";
-import { repairDocument } from "../public/design.js";
+import { repairDocument, stripInjectedFonts } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -29,6 +30,13 @@ import {
   claimDispatch,
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
+import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
+import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
+import { createGoogleCallback } from "./auth/google-callback.mjs";
+import { createGoogleIntent } from "./auth/google-identity.mjs";
+import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
+import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
+import { digestToken, issueSession } from "./auth/session.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -89,6 +97,59 @@ function authorized(req, env) {
     env.PILOT_TOKEN.length >= 32 &&
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
+}
+// Browser fallback for inspiration sites (Cloudflare Browser Run). Off
+// unless BROWSER_REFERENCES is "on" and the BROWSER binding exists. Each
+// render reserves one of DAILY_BROWSER_RENDERS per UTC day in the existing
+// quota table first, so usage stays well inside the Workers Free allowance
+// (10 browser-minutes a day) and at $0 even on a paid plan's included hours.
+export const DAILY_BROWSER_RENDERS = 30;
+export async function reserveBrowserRender(db, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error("Invalid reservation");
+  const result = await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1 WHERE generation_quota.count < ?2 RETURNING count",
+    )
+    .bind("!browser:" + day, DAILY_BROWSER_RENDERS)
+    .all();
+  return (
+    result?.success === true &&
+    Array.isArray(result.results) &&
+    result.results.length === 1 &&
+    Number.isSafeInteger(result.results[0].count) &&
+    result.results[0].count <= DAILY_BROWSER_RENDERS
+  );
+}
+const MAX_RENDERED = 524288;
+export function browserFallback(env, now = Date.now) {
+  if (env.BROWSER_REFERENCES !== "on" || typeof env.BROWSER?.quickAction !== "function" || !env.DB)
+    return undefined;
+  return async (url) => {
+    const day = new Date(now()).toISOString().slice(0, 10);
+    try {
+      if (!(await reserveBrowserRender(env.DB, day))) return null;
+    } catch {
+      return null;
+    }
+    const out = await env.BROWSER.quickAction("content", {
+      url,
+      gotoOptions: { waitUntil: "networkidle2", timeout: 15000 },
+      rejectResourceTypes: ["image", "media", "font"],
+    });
+    let text = null;
+    if (typeof out === "string") text = out;
+    else if (out instanceof Response) {
+      if (!out.ok) {
+        await out.body?.cancel();
+        // The browser ran but got no page: reported as "failed", not unavailable.
+        throw Error("Browser render failed");
+      }
+      const type = out.headers.get("content-type") ?? "";
+      text = /json/i.test(type) ? (await out.json())?.result : await out.text();
+    } else if (typeof out?.result === "string") text = out.result;
+    // null means only "browser not used" (limit reached or counter unavailable).
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : undefined;
+  };
 }
 // The two rows are updated in one SQLite statement, never in separate writes.
 export async function reserveGeneration(db, day, neurons) {
@@ -157,6 +218,7 @@ async function generateWithFallback(
   body,
   progress,
   observe,
+  photoOptions = null,
 ) {
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
@@ -178,8 +240,12 @@ async function generateWithFallback(
     const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
       holdProvider(env.DB, provider),
     );
-    const result = await generateText(runner, model, messages, () =>
-      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    const result = await generateText(
+      runner,
+      model,
+      messages,
+      () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+      photoOptions,
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -216,12 +282,33 @@ async function generateWithFallback(
     );
   }
 }
+// Matches /photos and anything under it, also when percent-encoded, with
+// repeated leading slashes or in another case, so no spelling of the path
+// reaches the static assets.
+// Slice-2 (#165) ASSETS photo switch: default off. Only the exact
+// string "true" enables Worker pre-resolution through env.ASSETS;
+// absent any other value, generation and publish keep today's
+// bundled-catalog behavior and no photo file is ever fetched. The
+// /photos guard below is unchanged either way.
+export const assetsPhotosOptions = (env, url) =>
+  env.ASSETS_PHOTOS_ENABLED === "true" && typeof env.ASSETS?.fetch === "function"
+    ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
+    : null;
+export function isStockPhotoPath(pathname) {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed encoding: check the raw path.
+  }
+  return /^\/+photos(?:[/\\]|$)/i.test(decoded);
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
   if (url.pathname === "/api/health" && req.method === "GET")
     return json({
       status: "ok",
-      version: "0.5.1",
+      version: "0.5.8",
       configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
@@ -244,14 +331,27 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         },
       });
     }
+    // Licensed stock photo files (#165) are read only through env.ASSETS and
+    // embedded inline with credits; they are never served as standalone
+    // public files (Pixabay Content License bars standalone redistribution).
+    if (isStockPhotoPath(url.pathname))
+      return new Response("Not found", { status: 404, headers: base });
     if (!url.pathname.startsWith("/api/")) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(base)) headers.set(key, value);
+      const publicSignIn =
+        // Workers static assets serve /sign-in.html at /sign-in after a redirect.
+        (url.pathname === "/sign-in.html" || url.pathname === "/sign-in") &&
+        env.GOOGLE_AUTH_MODE === "public" &&
+        env.PUBLIC_GOOGLE_AUTH_ENABLED === "true";
       headers.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        publicSignIn
+          ? "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about: https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+          : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       );
+      if (publicSignIn) headers.set("Cross-Origin-Opener-Policy", "same-origin");
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -290,6 +390,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           fallbackUsed: false,
           fallbackResolved: false,
         };
+        const render = browserFallback(env);
+        let readBy = "fetch";
         observe(stats);
         let projection;
         let projectionStatus = "unavailable";
@@ -315,8 +417,23 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           () => {
             projectionStatus = "unavailable";
           },
+          render
+            ? {
+                render,
+                onRendered: () => {
+                  readBy = "browser";
+                  stats.browserRendered = true;
+                  observe(stats);
+                },
+              }
+            : undefined,
         );
-        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
+        return json({
+          evidence,
+          projectionStatus,
+          ...(readBy === "browser" ? { readBy } : {}),
+          ...(projection ? { projection } : {}),
+        });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -325,8 +442,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");
       let references;
+      let library;
       try {
         references = validateEvidence(body.references ?? []);
+        library = validateLibraryFeatures(body.libraryFeatures);
         if (references.some((e) => e.kind !== "website"))
           return json({ error: "Only website inspiration references are accepted." }, 400);
       } catch (e) {
@@ -345,6 +464,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return body.model === undefined || body.model === "auto"
           ? json({ error: "Configured default unavailable" }, 503)
           : json({ error: "Unsupported model" }, 400);
+      // Embedded heading fonts are re-injected after generation; never send them to the model.
+      if (typeof body.html === "string") body.html = stripInjectedFonts(body.html);
       if (body.html && body.html.length > 48000)
         return json(
           {
@@ -359,11 +480,20 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      // One validated ASSETS option for the whole request (#165 P0):
+      // guidance, direct generation, fallback and refinement must all
+      // make the same expanded-vs-legacy decision from the same object,
+      // so guidance can never promise photos the resolver will not
+      // serve (or vice versa). Flag off this is null and every call
+      // below keeps exact legacy behavior.
+      const photoOptions = assetsPhotosOptions(env, url);
       const messages = generationMessages(
         body.prompt,
         body.html,
         model,
         evidenceContext(references),
+        library,
+        photoOptions,
       );
       let neurons;
       try {
@@ -397,6 +527,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           body,
           progress,
           observe,
+          photoOptions,
         );
       if (!quota)
         return json(
@@ -416,8 +547,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       });
       try {
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(env.AI, model, messages, () =>
-          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+        const result = await generateText(
+          env.AI,
+          model,
+          messages,
+          () =>
+            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+          photoOptions,
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -459,7 +595,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("validate", "Checking the website document before publishing.");
       if (!validHtml(body.html))
         return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
-      const repaired = repairDocument(body.html);
+      const repaired = repairDocument(body.html, assetsPhotosOptions(env, url) ? "preserve" : null);
       if (!validHtml(repaired.html) || repaired.report.unsupported)
         return json(
           {
@@ -575,8 +711,27 @@ function streamOperation(req, env) {
   });
 }
 export default {
+  async scheduled(event, env) {
+    if (Object.values(closureSchedules).includes(event?.cron)) {
+      const result = await dispatchClosureSchedule(event, env);
+      if (result.status === "disabled" || result.status === "completed") return;
+      throw Error("Account lifecycle maintenance: " + result.status);
+    }
+    if (event?.cron !== "17 * * * *") throw Error("Unknown maintenance schedule");
+    const result = await runPublicAuthCleanup(env);
+    if (result === "disabled" || result === "completed") return;
+    throw Error("Public authentication cleanup: " + result);
+  },
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
+      return createAuthDispatcher(env, {
+        createGoogleRuntime,
+        createGoogleCallback,
+        createGoogleIntent,
+        digestToken,
+        issueSession,
+      })(req);
     if (
       req.method === "POST" &&
       ["/api/generate", "/api/publish"].includes(path) &&

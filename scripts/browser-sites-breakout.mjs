@@ -49,14 +49,14 @@ const mf = new Miniflare({
     {
       config: {
         name: "liveward-sites-breakout",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         env: { PUBLIC: { type: "d1", id: "public-breakout" } },
         manifest: {
           mainModule: "src/sites-worker.mjs",
           modules: {
             "src/sites-worker.mjs": { type: "esm", contents: source("src/sites-worker.mjs") },
             "src/site-csp.mjs": { type: "esm", contents: source("src/site-csp.mjs") },
-            "public/design.js": { type: "esm", contents: source("public/design.js") },
+            "public/content-csp.js": { type: "esm", contents: source("public/content-csp.js") },
           },
         },
       },
