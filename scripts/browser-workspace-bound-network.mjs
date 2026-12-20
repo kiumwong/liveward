@@ -29,6 +29,9 @@ const id = () => crypto.randomUUID();
 const token = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 const modules = [
   "studio-binding-controller.mjs",
+  "studio-bound-client.mjs",
+  "studio-bound-journal.mjs",
+  "studio-journal.mjs",
   "studio-bound-transport.mjs",
   "studio-save-client.mjs",
   "studio-buffer.mjs",
@@ -61,43 +64,80 @@ function makeClient({
   paint,
   imports,
   deadlineMs = 1500,
+  indexedDB,
 }) {
   const { createStudioBindingController, captureBoundStudioTransport, createStudioSaveClient } =
     imports;
   let pending = null;
   const controller = createStudioBindingController({ mode: "test", readBinding, hide });
-  const client = () =>
-    createStudioSaveClient({
+  const localJournal = {
+    read: async () => pending,
+    reserve: async (value) => {
+      if (pending) return false;
+      pending = value;
+      return true;
+    },
+    clear: async () => {
+      pending = null;
+      return true;
+    },
+  };
+  const capture = async () => {
+    if (indexedDB)
+      return imports.captureBoundWorkspaceClient({
+        mode: "test",
+        controller,
+        transport,
+        deadlineMs,
+        indexedDB,
+        name: "lw-test-bound-network",
+        allowTransfer: () => true,
+      });
+    const captured = captureBoundStudioTransport({
       mode: "test",
-      ...captureBoundStudioTransport({ mode: "test", controller, transport, deadlineMs }),
-      allowTransfer: () => true,
-      journal: {
-        read: async () => pending,
-        reserve: async (value) => {
-          if (pending) return false;
-          pending = value;
-          return true;
-        },
-        clear: async () => {
-          pending = null;
-          return true;
-        },
-      },
+      controller,
+      transport,
+      deadlineMs,
     });
+    if (!captured) return null;
+    return {
+      client: createStudioSaveClient({
+        mode: "test",
+        ...captured,
+        allowTransfer: () => true,
+        journal: localJournal,
+      }),
+      journal: localJournal,
+      contextIsCurrent: captured.contextIsCurrent,
+      close: async () => {},
+    };
+  };
+  const run = async (fn) => {
+    const session = await capture();
+    if (!session) return { status: "session_changed" };
+    try {
+      return await fn(session);
+    } finally {
+      await session.close();
+    }
+  };
   return {
     async refresh() {
       return (await controller.refresh()).status;
     },
     async save(html) {
-      return (await client().save({ projectId, baseRevisionId: null, draftVersion: 0, html }))
-        .status;
+      return (
+        await run(({ client }) =>
+          client.save({ projectId, baseRevisionId: null, draftVersion: 0, html }),
+        )
+      ).status;
     },
     async check() {
-      return (await client().check(projectId)).status;
+      return (await run(({ client }) => client.check(projectId))).status;
     },
     async reopen() {
       const captured = controller.current();
-      const result = await client().reopen(projectId);
+      const result = await run(({ client }) => client.reopen(projectId));
       // Miniature presentation fence only, NOT the production Studio mount.
       if (result.status === "ok" && controller.current() === captured)
         paint(result.project.revision.html);
@@ -105,7 +145,10 @@ function makeClient({
     },
     invalidate: () => controller.invalidate(),
     pending: () =>
-      pending ? { operationId: pending.operationId, hasHtml: "html" in pending } : null,
+      run(async ({ journal }) => {
+        const value = await journal.read(projectId);
+        return value ? { operationId: value.operationId, hasHtml: "html" in value } : null;
+      }),
     dispose: () => controller.dispose(),
   };
 }
@@ -113,6 +156,7 @@ const browserModule = `
 import {createStudioBindingController} from "/modules/studio-binding-controller.mjs";
 import {captureBoundStudioTransport} from "/modules/studio-bound-transport.mjs";
 import {createStudioSaveClient} from "/modules/studio-save-client.mjs";
+import {captureBoundWorkspaceClient} from "/modules/studio-bound-client.mjs";
 const makeClient = ${makeClient.toString()};
 window.fixture = makeClient({
   projectId: new URLSearchParams(location.search).get("project"),
@@ -120,7 +164,8 @@ window.fixture = makeClient({
   transport: (path, init) => fetch(path, init),
   hide: () => { document.querySelector("#editor").value=""; document.querySelector("#preview").removeAttribute("srcdoc"); },
   paint: html => { document.querySelector("#editor").value=html; document.querySelector("#preview").setAttribute("srcdoc",html); },
-  imports: {createStudioBindingController,captureBoundStudioTransport,createStudioSaveClient}
+  indexedDB,
+  imports: {createStudioBindingController,captureBoundStudioTransport,createStudioSaveClient,captureBoundWorkspaceClient}
 });
 `;
 
