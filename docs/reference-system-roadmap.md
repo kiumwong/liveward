@@ -224,3 +224,81 @@ These two Phase 2 pieces don't depend on section editing.
 Neither piece adds a fetch, a binding, storage or a model call, so cost
 stays at $0. New section kinds (reviews, FAQ, booking) and per-section
 restyle still wait for section editing's apply path.
+
+## Inspire Phase 3: browser fallback for blocked and script-only sites (2026-12-17)
+
+Founder chose this direction on 2026-12-17. The code is in place but the
+fallback is **off** (`BROWSER_REFERENCES: "off"` in `wrangler.jsonc`);
+switching it on is a separate founder step.
+
+- **When it runs:** only after the normal bounded fetch, in two cases:
+  - the site returns 401/403 after its host passed the public DNS check;
+  - the served HTML is a script-only shell (`needsBrowser`: scripts present,
+    under 200 characters of text, fewer than 4 structural blocks).
+
+  404, 429, redirects, private addresses and every other failure behave
+  exactly as before.
+
+- **How:** `env.BROWSER.quickAction("content")` (Cloudflare Browser Run
+  Quick Actions through the Workers binding; no API token). Images, media
+  and fonts are skipped, with a 15 s page-load timeout.
+- **Respectful by design:**
+  - Browser Run identifies itself as a bot, so sites that block bots still
+    block it.
+  - The fallback checks the site's `robots.txt` first (`robotsAllows`).
+  - A challenge or block page, or a still-empty render, is discarded and
+    the original error is shown.
+- **Known limits:**
+  - The `robots.txt` check fails open when the file is missing or unreachable.
+  - The challenge filter can also discard a real page that mentions "captcha".
+  - The 30-a-day cap is shared by everyone, and a render that fails still
+    uses a slot.
+- **Switch-on:** change `BROWSER_REFERENCES` to `"on"` in `wrangler.jsonc`
+  through a PR. A dashboard-only change is overwritten by the next deploy,
+  because the var lives in the file. Before switching on:
+  - confirm the account is on Workers Free;
+  - check the real `quickAction("content")` result shape on the first
+    renders;
+  - watch Compute → Browser Run.
+- **Untrusted output:** the rendered HTML goes through `inspectSnapshot`
+  exactly like fetched HTML, so only enums and counts reach the model. No
+  layout projection is built from it.
+- **Cost:** Workers Free includes 10 browser-minutes a day and hard-stops
+  after that, with no billing. On top of that, `reserveBrowserRender`
+  allows at most 30 renders per UTC day, keyed `!browser:<day>` in the
+  existing `generation_quota` table. No migration is needed. At up to 15 s
+  each, 30 renders is at most 7.5 minutes a day, which stays inside the
+  free allowance. On Workers Paid, the included 10 hours a month would
+  also cover this cap.
+- **Studio:** an entry read this way says "Read with Cloudflare's browser".
+- **Runtime:** `quickAction()` needs compatibility date 2026-03-24 or later.
+  The Worker moves from 2025-05-05 to 2026-03-24, and the workerd test
+  harnesses moved with it. The flags that turn on in that range are listed
+  in the PR; none of them changes an API this Worker relies on.
+
+**Switch-on (2026-12-17):** the founder confirmed the account is on Workers
+Free and that inspiration and generation work on the new runtime, so
+this PR sets `BROWSER_REFERENCES` to `"on"`. It takes effect when the founder
+merges it. Set it back to `"off"` in `wrangler.jsonc` to disable it.
+
+## Large pages: compact before the size check (2026-12-18)
+
+Founder report: large homepages such as shopify.com showed "Partial source evidence only — page exceeded the analysis limit", which means structure tags only (no colors, fonts or features). Most of such a page is inline JSON and app scripts, inline SVG icons and base64 data URIs, none of which carry design evidence.
+
+- HTML is now read up to 2 MB (was 512 KB), then `compactHtml` (`src/html-compact.mjs`) drops comments, inline script bodies (the empty `<script src>` tag stays for widget detection), inline SVG drawings and data URIs over 200 characters. Styles and visible markup are kept.
+- `<style>` contents are moved out of the markup and sampled on their own budget (131,072 characters: the first three quarters from the start, the rest from the end), so a large inline stylesheet neither forces the partial path nor pushes nav, main and sections out of the 100,000-character snapshot window. Dot replayed the real shopify.com homepage (694,217 bytes, one ~286k-character inline style, nav near 305k, main near 365k); `tests/html-compact.test.mjs` has a fixture of that shape.
+- Only a page whose markup is still over 524,288 characters after compaction takes the partial path. The rendered-browser result is compacted the same way before its 100,000-character snapshot.
+- Tag ends are found with a quote-aware scan, so a `>` or `<script>` inside an attribute value is not mistaken for markup. Raw-text elements (`style`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `iframe`, `noscript`) are left unchanged. Close tags need an exact name boundary (`</scripture>` does not close a script), and nested SVG is counted.
+- The compactor is a single forward pass, so hostile input stays linear; an unclosed comment, script or SVG leaves the rest of the page untouched so the partial parser still treats it as raw text.
+- Known limit: analysis still sees the first 100,000 characters of the compacted page (unchanged from before), and that truncation is not reported as partial coverage, so a page with very long markup before its main content can lose later sections. Worst-case local CPU on hostile 2 MB pages of nothing but tags was 20 to 40 ms; such a page can only fail its own request. CPU on a 2 MB page was 3 to 10 ms locally; production CPU on real large pages is not yet measured.
+
+## Browser fallback: say whether the browser was tried (2026-12-18)
+
+Founder report: adding ebay.com showed "This website restricts automated access" with no way to tell whether Cloudflare's browser had been tried. When a site refuses the plain read and the browser fallback is switched on, the error now names what happened (same `access_blocked` code and 422 status, so metrics are unchanged):
+
+- The browser returned strong challenge evidence (a challenge or denial title, or a challenge script on a page with almost no content): "This website blocks automated readers, including Cloudflare's browser."
+- Any other unsuccessful render (provider or quota error, failed or unexpected response, a script-only shell, blank or unusable HTML, or an ambiguous challenge match such as "captcha" in ordinary page text): "Cloudflare's browser couldn't read the page either." This does not claim the site blocked the browser.
+- robots.txt disallows the page, so the browser was not used: the message says so.
+- The browser was not used because today's limit was reached or the counter was unavailable: "Cloudflare's browser is not available right now (it may have reached today's limit)."
+
+With the fallback switched off, the original message is unchanged. Large retail sites (eBay, Amazon, Walmart) run strong bot defenses and are expected to block the browser too, because it always identifies itself as a bot.

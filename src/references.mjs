@@ -1,4 +1,5 @@
 import { partialStructure } from "./partial-reference.mjs";
+import { compactHtml } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
 import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
@@ -85,6 +86,12 @@ const TECH = [
   "recharts",
 ];
 const MAX_SNAPSHOT = 100000;
+// HTML is read up to RAW_HTML_BYTES, then compacted (comments, inline
+// scripts, inline SVG and long data: URIs dropped). Only a page still over
+// HTML_CHARS after that is analyzed as a partial prefix.
+const RAW_HTML_BYTES = 2097152;
+const HTML_CHARS = 524288;
+const INLINE_CSS_CHARS = 131072;
 const DESIGN_SIGNALS = [
   "flex",
   "grid",
@@ -268,7 +275,7 @@ function userIntent(value) {
     .trim();
   return text || null;
 }
-export async function inspectSnapshot(url, html, externalCss = "") {
+export async function inspectSnapshot(url, html, externalCss = "", inlineCss = "") {
   const source = websiteSource(url);
   if (typeof html !== "string" || !html.trim() || html.length > MAX_SNAPSHOT)
     fail("Choose an authorized HTML snapshot under 100,000 characters.");
@@ -286,6 +293,8 @@ export async function inspectSnapshot(url, html, externalCss = "") {
       .map((m) => m[1] ?? m[2])
       .join("\n") +
     "\n" +
+    inlineCss.slice(0, INLINE_CSS_CHARS) +
+    "\n" +
     externalCss;
   const design = designSignals(css, markup, Boolean(externalCss));
   const colors = [
@@ -293,7 +302,9 @@ export async function inspectSnapshot(url, html, externalCss = "") {
   ].slice(0, 8);
   const hash = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify([html, externalCss])),
+    new TextEncoder().encode(
+      JSON.stringify(inlineCss ? [html, externalCss, inlineCss] : [html, externalCss]),
+    ),
   );
   const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
   return validateEvidence([
@@ -869,6 +880,13 @@ function isLocalService(url) {
     host === "api.cloudflare.com"
   );
 }
+// Bounded sample of a large inline stylesheet: its start (variables, base
+// rules) and its end (often the page's own overrides).
+function sampleCss(css) {
+  if (css.length <= INLINE_CSS_CHARS) return css;
+  const tail = INLINE_CSS_CHARS / 4;
+  return css.slice(0, INLINE_CSS_CHARS - tail - 1) + "\n" + css.slice(-tail);
+}
 async function fetchPublicPage(
   start,
   fetcher,
@@ -937,11 +955,14 @@ async function fetchPublicPage(
     }
     if ([401, 403].includes(response.status)) {
       await response.body?.cancel();
-      fail(
+      const blocked = new ReferenceError(
         "This website restricts automated access. Try another public page.",
         422,
         "access_blocked",
       );
+      // The final public address, for the optional browser fallback.
+      blocked.url = url;
+      throw blocked;
     }
     if (response.status === 404) {
       await response.body?.cancel();
@@ -956,7 +977,17 @@ async function fetchPublicPage(
         "non_html",
       );
     }
-    return { url, ...(await boundedText(response, css ? 131072 : 524288, signal, !css)) };
+    if (css) return { url, ...(await boundedText(response, 131072, signal)) };
+    const page = await boundedText(response, RAW_HTML_BYTES, signal, true);
+    // Inline styles are sampled separately (up to INLINE_CSS_CHARS), so a
+    // large stylesheet in the head neither forces the partial path nor
+    // pushes the page's landmarks out of the snapshot window.
+    const styles = [];
+    const text = compactHtml(page.text, styles);
+    const inlineCss = sampleCss(styles.join("\n"));
+    return text.length > HTML_CHARS
+      ? { url, text: text.slice(0, HTML_CHARS), partial: true }
+      : { url, text, inlineCss, partial: page.partial };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -977,17 +1008,159 @@ function stylesheetLinks(html, url) {
   }
   return out;
 }
+// A page whose content only appears after its scripts run: almost no text
+// or structure in the served HTML, but scripts present.
+export function needsBrowser(html) {
+  if (typeof html !== "string" || !/<script\b/i.test(html)) return false;
+  const body = (html.match(/<body\b[^>]*>([\s\S]*)/i)?.[1] ?? html).replace(
+    /<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi,
+    "",
+  );
+  const text = body
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const blocks = (body.match(/<(?:section|article|header|footer|main|h1|h2|img|p)\b/gi) || [])
+    .length;
+  return text.length < 200 && blocks < 4;
+}
+// A rendered page that is a bot challenge or block notice, not the site.
+const CHALLENGE =
+  /challenge-platform|cf-chl|captcha|<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+// Strong evidence of a block page, enough to tell the person the site
+// blocked the browser: a challenge or denial title, or a challenge script
+// on a page with almost no content. A word like "captcha" in ordinary page
+// text is not enough.
+const CHALLENGE_TITLE = /<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+const strongChallenge = (html) =>
+  CHALLENGE_TITLE.test(html) || (/challenge-platform|cf-chl/i.test(html) && needsBrowser(html));
+// Minimal robots.txt check for the browser fallback: longest matching Allow
+// or Disallow rule in the group for "*" (or a group naming Liveward).
+export function robotsAllows(robots, path) {
+  if (typeof robots !== "string") return true;
+  let applies = false,
+    inAgents = false,
+    best = { length: -1, allow: true };
+  for (const raw of robots.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, "").trim();
+    const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) continue;
+    const key = m[1].toLowerCase(),
+      val = m[2].trim();
+    if (key === "user-agent") {
+      if (!inAgents) applies = false;
+      inAgents = true;
+      if (val === "*" || /liveward/i.test(val)) applies = true;
+      continue;
+    }
+    inAgents = false;
+    if (!applies || (key !== "allow" && key !== "disallow") || !val) continue;
+    const prefix = val.replace(/\*.*$/, "").replace(/\$$/, "");
+    if (path.startsWith(prefix) && prefix.length > best.length)
+      best = { length: prefix.length, allow: key === "allow" };
+  }
+  return best.allow;
+}
+// Fails open: a missing, unreachable or slow robots.txt allows the render.
+// robots.txt is advisory; Browser Run's bot identity is what lets a site
+// refuse it. Wildcard rules are truncated at the first "*", which can only
+// over-block.
+async function robotsPermit(url, fetcher) {
+  try {
+    const u = new URL(url);
+    const res = await fetcher(u.origin + "/robots.txt", {
+      method: "GET",
+      headers: { Accept: "text/plain", "User-Agent": "Liveward-Inspiration-Pilot" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return true;
+    }
+    const text = (await res.text()).slice(0, 65536);
+    return robotsAllows(text, u.pathname + u.search);
+  } catch {
+    return true;
+  }
+}
+// Browser fallback: Cloudflare's browser renders the page (it identifies
+// itself as a bot, so a site that blocks bots still blocks it). The result
+// is untrusted HTML handled exactly like a fetched page. Returns evidence,
+// or null when the fallback is unavailable or the render is unusable.
+async function renderedEvidence(url, fetcher, browser) {
+  if (!browser?.render) return { reason: "unavailable" };
+  if (!(await robotsPermit(url, fetcher))) return { reason: "robots" };
+  let html;
+  try {
+    html = await browser.render(url);
+  } catch {
+    // A provider error, quota response or timeout: not proof the site blocked it.
+    return { reason: "failed" };
+  }
+  // render resolves null when the browser was not used (daily limit
+  // reached or the counter unavailable).
+  if (html === null) return { reason: "unavailable" };
+  if (typeof html !== "string") return { reason: "failed" };
+  // Only strong challenge evidence is reported as the site blocking it; an
+  // ambiguous match is still not used, but reported neutrally.
+  if (CHALLENGE.test(html)) return { reason: strongChallenge(html) ? "blocked" : "failed" };
+  if (needsBrowser(html)) return { reason: "failed" };
+  const styles = [];
+  const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
+  if (!markup.trim()) return { reason: "failed" };
+  let evidence;
+  try {
+    evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
+  } catch {
+    return { reason: "failed" };
+  }
+  browser.onRendered?.();
+  return { evidence };
+}
+// What the person sees when a site refused the plain read and the browser
+// fallback did not produce evidence, so they can tell whether it was tried.
+const BLOCKED_AFTER = {
+  blocked:
+    "This website blocks automated readers, including Cloudflare's browser. Try another public page.",
+  failed:
+    "This website restricts automated access, and Cloudflare's browser couldn't read the page either. Try another public page.",
+  robots:
+    "This website restricts automated access, and its robots.txt asks readers like Liveward's browser not to visit this page. Try another public page.",
+  unavailable:
+    "This website restricts automated access, and Cloudflare's browser is not available right now (it may have reached today's limit). Try again later or use another public page.",
+};
 export async function inspectInspirationLink(
   value,
   fetcher = fetch,
   observe = () => {},
   onProjection,
   onProjectionError,
+  browser,
 ) {
   const source = websiteSource(value);
   const signal = AbortSignal.timeout(12000),
     cache = new Set();
-  const page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  let page;
+  try {
+    page = await fetchPublicPage(source, fetcher, signal, cache, { observe });
+  } catch (error) {
+    // Only a 401/403 from a host that passed the public DNS check falls
+    // back to the browser; every other failure stays as it was.
+    if (!(error instanceof ReferenceError) || error.code !== "access_blocked" || !browser)
+      throw error;
+    const { evidence, reason } = await renderedEvidence(error.url ?? source, fetcher, browser);
+    if (!evidence) throw new ReferenceError(BLOCKED_AFTER[reason], error.status, error.code);
+    onProjectionError?.("rendered-source");
+    return evidence;
+  }
+  if (!page.partial && browser && needsBrowser(page.text)) {
+    const { evidence } = await renderedEvidence(page.url, fetcher, browser);
+    if (evidence) {
+      onProjectionError?.("rendered-source");
+      return evidence;
+    }
+  }
   if (page.partial) {
     // Scan only the retained prefix, but do not spend the analysis window
     // on long raw-text/head content before the actual page structure.
@@ -1013,10 +1186,15 @@ export async function inspectInspirationLink(
     }
   }
   const externalCss = styles.join("\n");
-  const evidence = await inspectSnapshot(page.url, html, externalCss);
+  const inlineCss = page.inlineCss ?? "";
+  const evidence = await inspectSnapshot(page.url, html, externalCss, inlineCss);
   if (onProjection) {
     try {
-      const snapshot = await projectReference(html, externalCss, globalThis.HTMLRewriter);
+      const snapshot = await projectReference(
+        html,
+        inlineCss.slice(0, 50000) + "\n" + externalCss,
+        globalThis.HTMLRewriter,
+      );
       if (snapshot) onProjection(snapshot);
       // A missing projection is not an analysis failure, but it must not be
       // silent either: report it so the Studio can say the reference uses

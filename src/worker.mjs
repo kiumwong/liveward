@@ -98,6 +98,59 @@ function authorized(req, env) {
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
 }
+// Browser fallback for inspiration sites (Cloudflare Browser Run). Off
+// unless BROWSER_REFERENCES is "on" and the BROWSER binding exists. Each
+// render reserves one of DAILY_BROWSER_RENDERS per UTC day in the existing
+// quota table first, so usage stays well inside the Workers Free allowance
+// (10 browser-minutes a day) and at $0 even on a paid plan's included hours.
+export const DAILY_BROWSER_RENDERS = 30;
+export async function reserveBrowserRender(db, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error("Invalid reservation");
+  const result = await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1 WHERE generation_quota.count < ?2 RETURNING count",
+    )
+    .bind("!browser:" + day, DAILY_BROWSER_RENDERS)
+    .all();
+  return (
+    result?.success === true &&
+    Array.isArray(result.results) &&
+    result.results.length === 1 &&
+    Number.isSafeInteger(result.results[0].count) &&
+    result.results[0].count <= DAILY_BROWSER_RENDERS
+  );
+}
+const MAX_RENDERED = 524288;
+export function browserFallback(env, now = Date.now) {
+  if (env.BROWSER_REFERENCES !== "on" || typeof env.BROWSER?.quickAction !== "function" || !env.DB)
+    return undefined;
+  return async (url) => {
+    const day = new Date(now()).toISOString().slice(0, 10);
+    try {
+      if (!(await reserveBrowserRender(env.DB, day))) return null;
+    } catch {
+      return null;
+    }
+    const out = await env.BROWSER.quickAction("content", {
+      url,
+      gotoOptions: { waitUntil: "networkidle2", timeout: 15000 },
+      rejectResourceTypes: ["image", "media", "font"],
+    });
+    let text = null;
+    if (typeof out === "string") text = out;
+    else if (out instanceof Response) {
+      if (!out.ok) {
+        await out.body?.cancel();
+        // The browser ran but got no page: reported as "failed", not unavailable.
+        throw Error("Browser render failed");
+      }
+      const type = out.headers.get("content-type") ?? "";
+      text = /json/i.test(type) ? (await out.json())?.result : await out.text();
+    } else if (typeof out?.result === "string") text = out.result;
+    // null means only "browser not used" (limit reached or counter unavailable).
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : undefined;
+  };
+}
 // The two rows are updated in one SQLite statement, never in separate writes.
 export async function reserveGeneration(db, day, neurons) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
@@ -165,6 +218,7 @@ async function generateWithFallback(
   body,
   progress,
   observe,
+  photoOptions = null,
 ) {
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
@@ -191,7 +245,7 @@ async function generateWithFallback(
       model,
       messages,
       () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
-      assetsPhotosOptions(env, null),
+      photoOptions,
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -336,6 +390,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           fallbackUsed: false,
           fallbackResolved: false,
         };
+        const render = browserFallback(env);
+        let readBy = "fetch";
         observe(stats);
         let projection;
         let projectionStatus = "unavailable";
@@ -361,8 +417,23 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           () => {
             projectionStatus = "unavailable";
           },
+          render
+            ? {
+                render,
+                onRendered: () => {
+                  readBy = "browser";
+                  stats.browserRendered = true;
+                  observe(stats);
+                },
+              }
+            : undefined,
         );
-        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
+        return json({
+          evidence,
+          projectionStatus,
+          ...(readBy === "browser" ? { readBy } : {}),
+          ...(projection ? { projection } : {}),
+        });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -409,12 +480,20 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      // One validated ASSETS option for the whole request (#165 P0):
+      // guidance, direct generation, fallback and refinement must all
+      // make the same expanded-vs-legacy decision from the same object,
+      // so guidance can never promise photos the resolver will not
+      // serve (or vice versa). Flag off this is null and every call
+      // below keeps exact legacy behavior.
+      const photoOptions = assetsPhotosOptions(env, url);
       const messages = generationMessages(
         body.prompt,
         body.html,
         model,
         evidenceContext(references),
         library,
+        photoOptions,
       );
       let neurons;
       try {
@@ -448,6 +527,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           body,
           progress,
           observe,
+          photoOptions,
         );
       if (!quota)
         return json(
@@ -473,7 +553,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           messages,
           () =>
             progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
-          assetsPhotosOptions(env, url),
+          photoOptions,
         );
         if (!validHtml(result.html))
           throw new GenerationError(
