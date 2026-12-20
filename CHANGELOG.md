@@ -30,6 +30,6 @@ Internal evidence: [#96](https://github.com/kiumwong/liveward/pull/96) also upda
 
 - The preview is founder-only. Customer accounts and stable project URLs aren't available. Each publish creates a new link.
 - Large reference pages may contribute only some design cues.
-- Generation uses a shared daily limit. If other activity uses it up, generation pauses until the next UTC day. An attempt that starts can count even if it doesn't produce a site. See [shared generation limits](docs/CAPABILITIES.md#shared-generation-limits) for the current numbers.
+- Generation uses a shared daily limit. If other activity uses it up, generation pauses until the next UTC day. An attempt that starts can count even if it doesn't produce a site. See [shared generation limits](docs/CAPABILITIES.md#shared-generation-limits) for the historical limits.
 
 Internal evidence: this is the first documented baseline for the observed 0.5.0 version, not its original launch date or a published release. [#55](https://github.com/kiumwong/liveward/pull/55) improved oversized reference handling; [#89](https://github.com/kiumwong/liveward/pull/89) raised the attempt cap. No inference was run for this record.
