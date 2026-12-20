@@ -105,8 +105,9 @@ const DELIVERY_RE =
   /\b(?:deliver(?:y|ies|s|ed|ing)?|shipping|ships?|same[- ]day|next[- ]day|courier)\b/i;
 // Explicit dialing prefixes must stay attached even after a label colon.
 const PHONE_RE =
-  /(?<![\w$@./+-])(?:\+|00)\(?\d[\d\s().-]{5,}\d(?![\w@])|(?<![\w$@./:+-])\(?\d[\d\s().-]{5,}\d(?![\w@])/g;
-const SOURCE_PHONE_RE = /(?<![\w$@./+-])\+?\(?\d[\d \t().-]{5,}\d(?![\w@])/g;
+  /(?<![\w$@./+-])(?:\+|00)\(?\d[\d\s().\u2010\u2011-]{5,}\d(?![\w@])|(?<![\w$@./:+-])\(?\d[\d\s().\u2010\u2011-]{5,}\d(?![\w@])/g;
+const SOURCE_PHONE_RE =
+  /(?<![\w$@./+-])\+?\(?\d[\d \t().-]{5,}\d(?![\w@])(?:(?:;ext=|[ \t]+(?:ext(?:ension)?\.?|x)[ \t]*[:=]?[ \t]*)\d{1,8}(?!\d))?/gi;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 const dayIndex = (word) =>
@@ -142,24 +143,49 @@ const digitsOf = (text) => String(text).replace(/\D/g, "");
 // ten-digit North American local number. Unprefixed output retains legacy
 // suffix matching; this is not a general international number validator.
 const explicitPhone = (number) => /^\s*(?:\+|00)/.test(number);
-const phoneIdentity = (number) => {
-  const value = number.trim();
-  if (!/^\+?\(?\d[\d \t().-]*\d$/.test(value)) return null;
-  const digits = digitsOf(value);
+// Normalize only horizontal presentation separators; never merge source
+// lines. Ordinary hyphen/nonbreaking hyphen are equivalent, not a range dash.
+const phoneSpacing = (text) =>
+  text
+    .replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, " ")
+    .replace(/[\u2010\u2011]/g, "-");
+const phoneIdentity = (number, source = false) => {
+  const value = phoneSpacing(number).trim();
+  // URI extension must be exact. A source may also spell it out adjacent to
+  // the number; the visible/link destination never inherits unrelated digits.
+  const match = source
+    ? /^(\+?\(?\d[\d \t().-]*\d)(?:(?:;ext=|[ \t]+(?:ext(?:ension)?\.?|x)[ \t]*[:=]?[ \t]*)(\d{1,8}))?$/i.exec(
+        value,
+      )
+    : /^(\+?\(?\d[\d \t().-]*\d)(?:;ext=(\d{1,8}))?$/i.exec(value);
+  if (!match) return null;
+  const digits = digitsOf(match[1]);
   const full = value.startsWith("00") ? digits.slice(2) : digits;
-  return full.length >= 7 && full.length <= 15 ? full : null;
+  return full.length >= 7 && full.length <= 15 ? { full, extension: match[2] ?? "" } : null;
 };
+const extensionKey = (full, extension) => (extension ? full + ";ext=" + extension : full);
 
 function sourcePhones(source) {
   const exact = new Set();
   const northAmericanLocal = new Set();
   const add = (number) => {
-    const full = phoneIdentity(number);
-    if (full === null) return;
+    const identity = phoneIdentity(number, true);
+    if (identity === null) return;
+    const { full, extension } = identity;
     exact.add(full);
-    if (!explicitPhone(number) && /^[2-9]\d{2}[2-9]\d{6}$/.test(full)) northAmericanLocal.add(full);
+    if (extension) exact.add(extensionKey(full, extension));
+    if (!explicitPhone(number) && /^[2-9]\d{2}[2-9]\d{6}$/.test(full)) {
+      northAmericanLocal.add(full);
+      if (extension) northAmericanLocal.add(extensionKey(full, extension));
+    }
   };
-  for (const match of source.matchAll(SOURCE_PHONE_RE)) add(match[0]);
+  // An adjacent parenthesized time range is a separate source fact, never
+  // part of a phone. Keep (0), (415), etc. untouched.
+  const normalized = phoneSpacing(source).replace(
+    /\([ \t]*\d{1,2}(?::\d{2})?[ \t]*(?:am|pm)?[ \t]*[-–—][ \t]*\d{1,2}(?::\d{2})?[ \t]*(?:am|pm)?[ \t]*\)/gi,
+    ";",
+  );
+  for (const match of normalized.matchAll(SOURCE_PHONE_RE)) add(match[0]);
   // Refinement includes the previously supplied HTML. Preserve a complete
   // percent-encoded tel: target as well as visible/ordinary source numbers.
   for (const match of source.matchAll(/\bhref\s*=\s*(["'])tel:([^"']*)\1/gi)) {
@@ -172,11 +198,14 @@ const phoneGiven = (number, sourceDigits, phones) => {
   const digits = digitsOf(number);
   if (digits === "") return false;
   if (explicitPhone(number)) {
-    const full = phoneIdentity(number);
-    if (full === null) return false;
-    if (phones.exact.has(full)) return true;
+    const identity = phoneIdentity(number);
+    if (identity === null) return false;
+    const { full, extension } = identity;
+    if (phones.exact.has(extensionKey(full, extension))) return true;
     return (
-      full.length === 11 && full.startsWith("1") && phones.northAmericanLocal.has(full.slice(1))
+      full.length === 11 &&
+      full.startsWith("1") &&
+      phones.northAmericanLocal.has(extensionKey(full.slice(1), extension))
     );
   }
   return sourceDigits.includes(digits.length > 10 ? digits.slice(-10) : digits);

@@ -369,3 +369,67 @@ test("optional international trunk notation conservatively falls back when desti
   assert.ok(html.includes('<a href="#">Call</a>'), html);
   assert.equal(report.contact, 2);
 });
+
+test("pasted Unicode horizontal spaces and nonbreaking hyphens preserve a matching international destination only", () => {
+  for (const source of [
+    "Phone +44\u00a020\u202f7946\u00a00958",
+    "Phone +44\u201120\u20117946\u20110958",
+    "Phone +44\u200920\u20107946\u202f0958",
+  ]) {
+    const { html, report } = scrubInventedFacts(
+      page(
+        '<p>+44\u201120\u20117946\u20110958</p><a href="tel:+442079460958">UK</a><a href="tel:+12079460958">US</a>',
+      ),
+      source,
+      2026,
+    );
+    assert.ok(html.includes("<p>+44\u201120\u20117946\u20110958</p>"), html);
+    assert.ok(html.includes('href="tel:+442079460958"'), html);
+    assert.ok(html.includes('<a href="#">US</a>'), html);
+    assert.equal(report.contact, 1);
+  }
+});
+test("a separate parenthesized availability range does not become part of the supplied phone", () => {
+  for (const source of [
+    "Phone +44 20 7946 0958 (9–5)",
+    "Phone +44 20 7946 0958 (9am-5pm)",
+    "Phone +44 20 7946 0958 (9:00 - 17:00)",
+  ]) {
+    const { html, report } = scrubInventedFacts(
+      page('<a href="tel:+442079460958">UK</a><a href="tel:+12079460958">US</a>'),
+      source,
+      2026,
+    );
+    assert.ok(html.includes('href="tel:+442079460958"'), html);
+    assert.ok(html.includes('<a href="#">US</a>'), html);
+    assert.equal(report.contact, 1);
+  }
+});
+test("explicit extension survives only when paired with the exact source number", () => {
+  for (const source of [
+    "Phone +44 20 7946 0958 ext. 42",
+    "Phone +442079460958;ext=42",
+    '<a href="tel:%2B442079460958%3Bext%3D42">UK</a>',
+  ]) {
+    const { html, report } = scrubInventedFacts(
+      page(
+        '<a href="tel:+442079460958;ext=42">Correct</a><a href="tel:+442079460958;ext=43">Wrong extension</a><a href="tel:+12079460958;ext=42">Wrong country</a>',
+      ),
+      source,
+      2026,
+    );
+    assert.ok(html.includes('href="tel:+442079460958;ext=42"'), html);
+    assert.ok(html.includes('<a href="#">Wrong extension</a>'), html);
+    assert.ok(html.includes('<a href="#">Wrong country</a>'), html);
+    assert.equal(report.contact, 2);
+  }
+});
+test("unrelated extension digits and horizontal spacing cannot join separate source lines", () => {
+  const source = "Phone +44 20 7946 0958; other reference 42\nPhone 415\u00a0555\n0132";
+  const { html, report } = scrubInventedFacts(
+    page('<a href="tel:+442079460958;ext=42">Extension</a><a href="tel:+14155550132">US</a>'),
+    source,
+    2026,
+  );
+  assert.equal(report.contact, 2, html);
+});
