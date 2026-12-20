@@ -290,18 +290,19 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
     const nextDay = now + 86_400_000;
     const finalDay = now + 2 * 86_400_000;
     const neuronDay = finalDay + 86_400_000;
-    async function publicRequest(id) {
+    const computeRaceDay = neuronDay + 86_400_000;
+    async function publicRequest(id, expires = neuronDay + 1) {
       const principal = "principal-" + id;
       const project = "project-" + id;
       const session = "session-" + id;
-      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, neuronDay + 1);
+      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, expires);
       await write("INSERT INTO fixture_dispatch_project VALUES (?,?,1)", project, principal);
       await write(
         "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0,'verified-account')",
         session,
         principal,
         id,
-        neuronDay + 1,
+        expires,
       );
       return { session, project, version: 1, key: "original", fingerprint: "v1:test", units: 25 };
     }
@@ -404,6 +405,53 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
         assert.equal(await reserveFixturePublicOperation(B, exactFit, neuronDay), "reserved");
         assert.deepEqual(await balance(neuronDay), [1, limits.neurons]);
         assert.equal(await reservations(), 1);
+      },
+    );
+
+    await t.test(
+      "two eligible accounts contend for the last shared compute allowance",
+      async () => {
+        const contenders = [];
+        for (const name of ["compute-race-a", "compute-race-b"]) {
+          const request = await publicRequest(name, computeRaceDay + 1);
+          contenders.push({ ...request, key: name });
+        }
+        const [left, right] = contenders;
+        assert.equal(left.units, right.units);
+        const date = new Date(computeRaceDay).toISOString().slice(0, 10);
+        const used = limits.neurons - left.units;
+        await write(
+          "INSERT INTO generation_quota VALUES (?,?),(?,?)",
+          date,
+          0,
+          "!neurons:" + date,
+          used,
+        );
+        const reservations = async () =>
+          (
+            await B.prepare(
+              "SELECT op_key, project, units FROM fixture_public_operation WHERE day=?",
+            )
+              .bind(date)
+              .all()
+          ).results;
+        assert.deepEqual(await balance(computeRaceDay), [0, used]);
+        assert.deepEqual(await reservations(), []);
+        assert.ok(limits.attempts > 1, "compute must be the contested budget");
+
+        // Same shared D1 state, distinct verified accounts and simultaneous ordinary requests.
+        const outcomes = await Promise.all([
+          reserveFixturePublicOperation(A, left, computeRaceDay),
+          reserveFixturePublicOperation(B, right, computeRaceDay),
+        ]);
+        assert.deepEqual([...outcomes].sort(), ["refused", "reserved"]);
+        assert.deepEqual(await balance(computeRaceDay), [1, limits.neurons]);
+        const winner = contenders[outcomes.indexOf("reserved")];
+        const retained = await reservations();
+        assert.deepEqual(
+          retained.map(({ op_key, project, units }) => [op_key, project, units]),
+          [[winner.key, winner.project, winner.units]],
+        );
       },
     );
   });
