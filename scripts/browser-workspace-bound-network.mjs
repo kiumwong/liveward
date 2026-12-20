@@ -64,7 +64,7 @@ function makeClient({
   paint,
   imports,
   deadlineMs = 1500,
-  indexedDB,
+  readIndexedDB,
 }) {
   const { createStudioBindingController, captureBoundStudioTransport, createStudioSaveClient } =
     imports;
@@ -83,13 +83,13 @@ function makeClient({
     },
   };
   const capture = async () => {
-    if (indexedDB)
+    if (readIndexedDB)
       return imports.captureBoundWorkspaceClient({
         mode: "test",
         controller,
         transport,
         deadlineMs,
-        indexedDB,
+        readIndexedDB,
         name: "lw-test-bound-network",
         allowTransfer: () => true,
       });
@@ -109,7 +109,7 @@ function makeClient({
       }),
       journal: localJournal,
       contextIsCurrent: captured.contextIsCurrent,
-      close: async () => {},
+      close: captured.close,
     };
   };
   const run = async (fn) => {
@@ -121,7 +121,18 @@ function makeClient({
       await session.close();
     }
   };
+  let abandoned;
   return {
+    async openForCloseTest() {
+      abandoned = await capture();
+      if (!abandoned) return "session_changed";
+      return (await abandoned.client.reopen(projectId)).status;
+    },
+    async closeForTest() {
+      if (!abandoned) throw Error("No captured request");
+      await abandoned.close();
+      abandoned = null;
+    },
     async refresh() {
       return (await controller.refresh()).status;
     },
@@ -164,7 +175,7 @@ window.fixture = makeClient({
   transport: (path, init) => fetch(path, init),
   hide: () => { document.querySelector("#editor").value=""; document.querySelector("#preview").removeAttribute("srcdoc"); },
   paint: html => { document.querySelector("#editor").value=html; document.querySelector("#preview").setAttribute("srcdoc",html); },
-  indexedDB,
+  readIndexedDB: () => globalThis.indexedDB,
   imports: {createStudioBindingController,captureBoundStudioTransport,createStudioSaveClient,captureBoundWorkspaceClient}
 });
 `;
@@ -416,6 +427,18 @@ try {
     assert.equal(await ui.call("reopen"), "ok");
     assert.equal(await ui.visible(), html);
     assert.equal(counts.get(path).posts, 1);
+    // Discard just one client without revoking the verified account.
+    // Keep the last editor display, cancel the actual stalled response,
+    // and permit a fresh same-account client to reopen.
+    faults.set(path, { method: "GET" });
+    const discarded = ui.call("openForCloseTest");
+    await observed(() => counts.get(path)?.stalls === 3, "explicit-close GET did not stall");
+    await ui.call("closeForTest");
+    assert.equal(await discarded, "session_changed");
+    await observed(() => counts.get(path)?.aborts === 3, "explicit-close GET was not aborted");
+    assert.equal(await ui.visible(), html);
+    assert.equal(await ui.call("reopen"), "ok");
+    assert.equal(counts.get(path).posts, 1);
   }
 
   // Real native HTTPS fetch preflight, also runnable without a Chrome binary.
@@ -443,7 +466,7 @@ try {
       visible: async () => visible,
     });
     console.log(
-      "PASS: native HTTPS fetch, real D1, lost POST body, read-only recovery and aborted old-account GET",
+      "PASS: native HTTPS fetch, real D1, lost POST body, read-only recovery, aborted old-account and explicitly closed GET",
     );
   } finally {
     client.dispose();

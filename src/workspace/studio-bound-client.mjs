@@ -9,6 +9,7 @@ export async function captureBoundWorkspaceClient({
   controller,
   transport,
   indexedDB,
+  readIndexedDB,
   name,
   allowTransfer,
   deadlineMs,
@@ -18,17 +19,41 @@ export async function captureBoundWorkspaceClient({
   if (mode !== "test") return null;
   const captured = captureBoundStudioTransport({ mode, controller, transport, deadlineMs });
   if (!captured) return null;
-  const journal = await captureBoundWorkspaceJournal({
-    mode,
-    controller,
-    indexedDB,
-    name,
-    storageDeadlineMs,
-  });
-  if (!journal) return null;
+  // Browser property getters may themselves throw SecurityError. Read the
+  // capability only after the verified lease, inside this failure boundary.
+  let storage = indexedDB;
+  if (readIndexedDB !== undefined) {
+    if (typeof readIndexedDB !== "function" || indexedDB !== undefined) {
+      captured.close();
+      throw Error("Use one explicit workspace storage source");
+    }
+    try {
+      storage = readIndexedDB();
+    } catch {
+      storage = undefined;
+    }
+  }
+  let journal;
+  try {
+    journal = await captureBoundWorkspaceJournal({
+      mode,
+      controller,
+      indexedDB: storage,
+      name,
+      storageDeadlineMs,
+    });
+  } catch (error) {
+    captured.close();
+    throw error;
+  }
+  if (!journal) {
+    captured.close();
+    return null;
+  }
   // Hashing/open setup can yield to an identity transition; never return a
   // client that mixes an earlier transport and a later journal capture.
   if (!captured.contextIsCurrent()) {
+    captured.close();
     await journal.close();
     return null;
   }
@@ -48,6 +73,7 @@ export async function captureBoundWorkspaceClient({
     contextIsCurrent,
     close() {
       closed = true;
+      captured.close();
       return journal.close();
     },
   });

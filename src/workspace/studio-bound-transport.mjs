@@ -39,9 +39,14 @@ export function captureBoundStudioTransport({
   const captured = controller?.capture();
   if (!captured || !/^w1_[A-Za-z0-9_-]{43}$/.test(captured.accountRef) || !captured.signal)
     return null;
+  const lifetime = new AbortController();
   const current = () => {
     try {
-      return !captured.signal.aborted && controller.current() === captured.handle;
+      return (
+        !lifetime.signal.aborted &&
+        !captured.signal.aborted &&
+        controller.current() === captured.handle
+      );
     } catch {
       return false;
     }
@@ -159,6 +164,7 @@ export function captureBoundStudioTransport({
     };
     try {
       captured.signal.addEventListener("abort", onInvalidated, { once: true });
+      lifetime.signal.addEventListener("abort", onInvalidated, { once: true });
       if (!current()) return stop(changed());
       timer = setTimer(() => stop(current() ? unavailable() : changed()), deadlineMs);
       return await Promise.race([stopResult, work()]);
@@ -166,8 +172,13 @@ export function captureBoundStudioTransport({
       return stop(current() ? unavailable() : changed());
     } finally {
       captured.signal.removeEventListener("abort", onInvalidated);
+      lifetime.signal.removeEventListener("abort", onInvalidated);
       if (timer !== undefined) clearTimer(timer);
     }
   }
-  return Object.freeze({ transport: request, contextIsCurrent: current });
+  return Object.freeze({
+    transport: request,
+    contextIsCurrent: current,
+    close: () => lifetime.abort(),
+  });
 }

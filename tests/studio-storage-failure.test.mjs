@@ -219,3 +219,82 @@ test("blocked IndexedDB open closes late connection", async () => {
   req.onsuccess();
   assert.equal(closed, 1);
 });
+
+test("throwing browser storage getter fails closed before any write or recovery request", async () => {
+  const controller = createStudioBindingController({
+    mode: "test",
+    hide: () => {},
+    readBinding: async () => ({
+      status: "authenticated",
+      accountRef: "w1_" + "A".repeat(43),
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }),
+  });
+  const calls = [];
+  let reads = 0;
+  const config = {
+    mode: "test",
+    controller,
+    name: "lw-test-getter",
+    allowTransfer: () => true,
+    readIndexedDB: () => {
+      reads++;
+      throw new DOMException("Storage denied", "SecurityError");
+    },
+    transport: async (_, init) => {
+      calls.push(init.method);
+      return saved();
+    },
+  };
+  assert.equal(await captureBoundWorkspaceClient(config), null);
+  assert.equal(reads, 0);
+  await controller.refresh();
+  const lease = await captureBoundWorkspaceClient(config);
+  try {
+    assert.equal(reads, 1);
+    assert.deepEqual(await lease.client.save(input), unavailable);
+    assert.deepEqual(await lease.client.check(projectId), unavailable);
+    assert.deepEqual(await lease.client.replay(projectId, html), unavailable);
+    assert.deepEqual(calls, []);
+    assert.equal((await lease.client.reopen(projectId)).project.revision.html, html);
+    assert.deepEqual(calls, ["GET"]);
+    await assert.rejects(captureBoundWorkspaceClient({ ...config, indexedDB: {} }), /one explicit/);
+  } finally {
+    await lease.close();
+    controller.dispose();
+  }
+});
+
+test("composed close aborts in-flight reopen without clearing verified account", async () => {
+  const controller = createStudioBindingController({
+    mode: "test",
+    hide: () => {},
+    readBinding: async () => ({
+      status: "authenticated",
+      accountRef: "w1_" + "A".repeat(43),
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }),
+  });
+  await controller.refresh();
+  let signal;
+  const lease = await captureBoundWorkspaceClient({
+    mode: "test",
+    controller,
+    name: "lw-test-close",
+    transport: async (_, init) => {
+      signal = init.signal;
+      return new Promise(() => {});
+    },
+  });
+  try {
+    const request = lease.client.reopen(projectId);
+    assert.equal(signal.aborted, false);
+    await lease.close();
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(await request, { status: "session_changed" });
+    assert.ok(controller.capture());
+  } finally {
+    await lease.close();
+    controller.dispose();
+  }
+});

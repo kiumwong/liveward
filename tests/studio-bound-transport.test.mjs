@@ -472,3 +472,121 @@ test("expired binding cancels an outstanding read when the controller observes e
   assert.equal((await action).status, 409);
   assert.equal(c.timers(), 0);
 });
+
+test("explicit transport close aborts current request without invalidating a sibling capture", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  let signal;
+  const deferredResponse = deferred();
+  const capture = (transport) =>
+    captureBoundStudioTransport({ mode: "test", controller: f.controller, transport });
+  const old = capture(async (_, init) => {
+    signal = init.signal;
+    return deferredResponse.promise;
+  });
+  const sibling = capture(async () => Response.json({ ok: true }));
+  const request = old.transport(project);
+  assert.equal(signal.aborted, false);
+  old.close();
+  old.close();
+  assert.equal(signal.aborted, true);
+  assert.equal(old.contextIsCurrent(), false);
+  assert.deepEqual(await (await request).json(), { error: "session_changed" });
+  assert.deepEqual(await (await old.transport(project)).json(), { error: "session_changed" });
+  assert.deepEqual(await (await sibling.transport(project)).json(), { ok: true });
+  assert.equal(sibling.contextIsCurrent(), true);
+  deferredResponse.resolve(Response.json({ private: "old" }));
+  sibling.close();
+});
+
+test("explicit close also fences a parsed response consumed later", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const capture = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async () => Response.json({ private: "old" }),
+  });
+  const result = await capture.transport(project);
+  capture.close();
+  assert.deepEqual(await result.json(), { error: "session_changed" });
+  assert.ok(f.controller.capture());
+});
+
+test("close during submitted save retains original receipt for a fresh read-only check", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const id = project.split("/").at(-1);
+  const op = "22222222-2222-4222-8222-222222222222";
+  const revision = "33333333-3333-4333-8333-333333333333";
+  const html = "<html><body>original edits</body></html>";
+  let record = null,
+    committed = false,
+    posts = 0,
+    signal;
+  const entered = deferred(),
+    response = deferred();
+  const journal = {
+    read: async () => record,
+    reserve: async (value) => {
+      if (record) return false;
+      record = value;
+      return true;
+    },
+    clear: async (_, operation) => {
+      if (record?.operationId !== operation) return false;
+      record = null;
+      return true;
+    },
+  };
+  const transport = async (path, init) => {
+    if (init.method === "POST") {
+      posts++;
+      committed = true;
+      signal = init.signal;
+      entered.resolve();
+      return response.promise;
+    }
+    if (path === receipt)
+      return Response.json({ status: "recorded", revisionId: revision, draftVersion: 1 });
+    return Response.json({
+      project: {
+        id,
+        revisionId: committed ? revision : null,
+        draftVersion: committed ? 1 : 0,
+        revision: committed ? { id: "rev-" + revision, documentContractVersion: 1, html } : null,
+      },
+    });
+  };
+  const make = () => {
+    const lease = captureBoundStudioTransport({
+      mode: "test",
+      controller: f.controller,
+      transport,
+    });
+    return {
+      lease,
+      client: createStudioSaveClient({
+        mode: "test",
+        ...lease,
+        journal,
+        allowTransfer: () => true,
+        newId: () => op,
+      }),
+    };
+  };
+  const first = make();
+  const saving = first.client.save({ projectId: id, baseRevisionId: null, draftVersion: 0, html });
+  await entered.promise;
+  first.lease.close();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await saving, { status: "session_changed" });
+  assert.equal(record.operationId, op);
+  assert.equal(posts, 1);
+  response.resolve(Response.json({ revisionId: revision, draftVersion: 1 }));
+  const fresh = make();
+  assert.equal((await fresh.client.check(id)).status, "confirmed");
+  assert.equal(record, null);
+  assert.equal(posts, 1);
+  fresh.lease.close();
+});

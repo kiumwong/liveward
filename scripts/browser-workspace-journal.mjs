@@ -292,6 +292,33 @@ try {
   console.log(
     "PASS: real IndexedDB VersionError refuses untracked Save/Check and preserves local edits and schema",
   );
+  const getterDenied = await evaluate(`(async()=>{
+    ${scopedSetup}
+    const {captureBoundWorkspaceClient}=await import("/studio-bound-client.mjs");
+    await switchTo("A");
+    let reads=0;const calls=[];
+    const lease=await captureBoundWorkspaceClient({mode:"test",controller,name:"lw-test-getter-denial",
+      readIndexedDB:()=>{reads++;throw new DOMException("Synthetic denied getter","SecurityError")},
+      allowTransfer:()=>true,transport:async(path,init)=>{
+        calls.push(init.method);
+        return Response.json({project:{id:record.projectId,revisionId:null,draftVersion:0,revision:null}});
+      }});
+    const editor=document.createElement("textarea");editor.value="<html><body>Local edits</body></html>";
+    const save=await lease.client.save({projectId:record.projectId,baseRevisionId:null,draftVersion:0,html:editor.value});
+    const check=await lease.client.check(record.projectId);
+    const reopen=await lease.client.reopen(record.projectId);
+    await lease.close();controller.dispose();
+    return {save,check,reopen:reopen.status,reads,calls,editor:editor.value};
+  })()`);
+  assert.deepEqual(getterDenied, {
+    save: { status: "storage_unavailable" },
+    check: { status: "storage_unavailable" },
+    reopen: "empty",
+    reads: 1,
+    calls: ["GET"],
+    editor: "<html><body>Local edits</body></html>",
+  });
+  console.log("PASS: simulated browser IndexedDB getter denial fails closed before save or check");
 } finally {
   ws?.close();
   chrome.kill();
