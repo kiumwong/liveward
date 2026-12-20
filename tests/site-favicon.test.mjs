@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, inflateSync } from "node:zlib";
+import { repairDocument } from "../public/design.js";
 import { finalizeNormalizedSiteFavicon, makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
 
 function readIcon(input) {
@@ -80,7 +81,7 @@ test("explicit matching revision inserts exactly one icon without changing other
     '\n<link rel="icon" type="image/png" sizes="32x32" data-liveward-favicon="v1" href="' +
     expected +
     '">';
-  assert.ok(out.includes('<meta charset="utf-8">' + link + "<title>Café</title>"));
+  assert.ok(out.includes('<meta charset="utf-8"><title>Café</title>' + link + "</head>"));
   assert.equal(out.replace(link, ""), artifact);
   assert.equal(finalizeNormalizedSiteFavicon(out, common), out);
   assert.equal(
@@ -102,7 +103,6 @@ test("legacy, opt-out, stale revision and unfamiliar or linked documents stay by
   }
   for (const input of [
     "<!-- <head> -->" + artifact,
-    artifact.replace("<head>", '<head data-note="<head>">'),
     artifact.replace("</head>", ""),
     artifact.replace("<title>", '<link rel="icon" href="/other.png"><title>'),
     artifact.replace("<title>", '<link data-liveward-favicon="v1" href="/other.png"><title>'),
@@ -127,4 +127,36 @@ test("both character and UTF-8 byte caps guard the complete artifact", () => {
     finalizeNormalizedSiteFavicon(artifact, { ...common, maxChars: out.length - 1 }),
     artifact,
   );
+});
+
+test("typical repaired documents get the same revision icon despite head markup variants", () => {
+  const href = readIcon(common.intent).href;
+  for (const input of [
+    artifact.replace("<!doctype html>\n", ""),
+    artifact.replace('lang="en"', "lang=en"),
+    artifact.replace("<head>", '<head data-note="layout > portrait">'),
+    artifact.replace(
+      "<title>",
+      '<!-- note: </head><body> --><style>.a::after{content:"</head><body>"}</style><title>',
+    ),
+    artifact.replace("<title>Café", "<title>Café </head><body>"),
+  ]) {
+    const repaired = repairDocument(input, "preserve").html;
+    const out = finalizeNormalizedSiteFavicon(repaired, common);
+    assert.equal(out.split(href).length, 2);
+    assert.equal(out.replace(/\n<link rel="icon"[^>]*>/, ""), repaired);
+  }
+});
+
+test("comment, title, or style text cannot supply a missing real head/body boundary", () => {
+  for (const markup of [
+    "<!-- </head><body> --><title>Shop</title>",
+    "<title>Shop </head><body></title>",
+    '<style>.a::after{content:"</head><body>"}</style>',
+    '<meta name="note" content="</head><body>">',
+    "<title>Shop</title unexpected> Other </title></head><body>",
+  ]) {
+    const input = "<!doctype html><html><head>" + markup + "</html>";
+    assert.equal(finalizeNormalizedSiteFavicon(input, common), input);
+  }
 });

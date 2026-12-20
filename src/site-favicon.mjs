@@ -85,12 +85,59 @@ export function makeDefaultSiteFavicon({ siteName, accent } = {}) {
   };
 }
 
-// This is an artifact step, NOT a sanitizer. Only pass the exact, trusted
-// post-repair HTML of the selected revision. An unrecognized prefix never
-// becomes eligible merely because it contains something resembling a head.
-const knownPrefix =
-  /^[\t\n\f\r ]*<!doctype html>[\t\n\f\r ]*<html(?:[\t\n\f\r ]+(?:lang=(?:"[a-z0-9-]{1,35}"|'[a-z0-9-]{1,35}')|dir=(?:"(?:ltr|rtl|auto)"|'(?:ltr|rtl|auto)'))){0,2}[\t\n\f\r ]*>[\t\n\f\r ]*<head[\t\n\f\r ]*>/i;
-const firstCharset = /^[\t\n\f\r ]*<meta charset=(?:"utf-8"|'utf-8')\s*\/?>/i;
+// Artifact step only. The caller supplies trusted post-repair HTML and the
+// verified revision. Do not treat this structural check as sanitization.
+const headLimit = 128 * 1024;
+const attributes =
+  /(?:[\t\n\f\r ]+[^\t\n\f\r "'<>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>=]+))?)*[\t\n\f\r ]*/
+    .source;
+const knownPrefix = new RegExp(
+  /^[\t\n\f\r ]*(?:<!doctype[\t\n\f\r ]+html[\t\n\f\r ]*>[\t\n\f\r ]*)?<html/.source +
+    attributes +
+    />[\t\n\f\r ]*<head/.source +
+    attributes +
+    ">",
+  "i",
+);
+
+function findHeadEnd(html) {
+  const scan = html.slice(0, headLimit);
+  if (scan.includes("\0")) return -1;
+  const prefix = knownPrefix.exec(scan.slice(0, 1024));
+  if (!prefix) return -1;
+  const bodyOpen = new RegExp(/[\t\n\f\r ]*<body/.source + attributes + ">", "iy");
+  const next = new RegExp(
+    /[\t\n\f\r ]*/.source +
+      "(?:" +
+      /<!--((?:(?!--)[\s\S])*)-->|<(meta|style|title)/.source +
+      attributes +
+      /\/?>|<\/head[\t\n\f\r ]*>/.source +
+      ")",
+    "iy",
+  );
+  next.lastIndex = prefix[0].length;
+  for (let token; (token = next.exec(scan)); ) {
+    const [, comment, tag] = token;
+    if (comment !== undefined) {
+      if (/^(?:>|->)|<!-$/.test(comment)) return -1;
+      continue;
+    }
+    if (!tag) {
+      bodyOpen.lastIndex = next.lastIndex;
+      return bodyOpen.test(scan) ? next.lastIndex - token[0].trimStart().length : -1;
+    }
+    if (tag.toLowerCase() === "meta") continue;
+    if (token[0].endsWith("/>")) return -1;
+    const rawEnd = new RegExp("<\\/" + tag + "(?=[\\t\\n\\f\\r />])", "ig");
+    rawEnd.lastIndex = next.lastIndex;
+    if (!rawEnd.exec(scan)) return -1;
+    const endOfTag = /[\t\n\f\r ]*>/y;
+    endOfTag.lastIndex = rawEnd.lastIndex;
+    if (!endOfTag.test(scan)) return -1;
+    next.lastIndex = endOfTag.lastIndex;
+  }
+  return -1;
+}
 export function finalizeNormalizedSiteFavicon(
   html,
   { revisionId, intent, maxBytes, maxChars } = {},
@@ -108,19 +155,15 @@ export function finalizeNormalizedSiteFavicon(
     html.length > Math.min(maxChars, maxBytes)
   )
     return html;
-  const prefix = knownPrefix.exec(html.slice(0, 512));
-  if (!prefix || !/<\/head\s*>[\t\n\f\r ]*<body(?:[\s>])/i.test(html)) return html;
-  // Preserve an early charset declaration before the embedded data.
-  const start = prefix[0].length;
-  const afterCharset = firstCharset.exec(html.slice(start, start + 128));
-  const index = start + (afterCharset?.[0].length ?? 0);
+  // Do not remove or promote any existing links.
+  if (/<link\b/i.test(html)) return html;
+  const index = findHeadEnd(html);
+  if (index < 0) return html;
   const { href } = makeDefaultSiteFavicon(intent);
   const link =
     '\n<link rel="icon" type="image/png" sizes="32x32" data-liveward-favicon="v1" href="' +
     href +
     '">';
-  // No existing links are removed or promoted, including lookalike markers.
-  if (html.startsWith(link, index) || /<link\b/i.test(html)) return html;
   const finalized = html.slice(0, index) + link + html.slice(index);
   if (finalized.length > maxChars || new TextEncoder().encode(finalized).length > maxBytes)
     return html;
