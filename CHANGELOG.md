@@ -16,7 +16,7 @@ We updated the documentation. This update didn't add website-building features.
 
 Liveward is an internal preview and isn't open to customers. The generation and publishing limits below still apply.
 
-Internal evidence: [#96](https://github.com/kiumwong/liveward/pull/96) also updated the version reported by the service. The [deployment ledger](docs/releases/README.md#verified-serving-snapshot) records the serving build and health checks. This entry is not a published GitHub Release.
+Internal evidence: [#96](https://github.com/kiumwong/liveward/pull/96) also updated the version reported by the service. The [deployment ledger](docs/releases/README.md#december-9-serving-snapshot-historical) records the serving build and health checks. This historical deployment entry is distinct from the subsequently published [v0.5.1 GitHub Release](https://github.com/kiumwong/liveward/releases/tag/v0.5.1).
 
 ## 0.5.0 — internal preview baseline (observed December 8, 2026)
 
