@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { crc32, inflateSync } from "node:zlib";
+import { makeDefaultSiteFavicon } from "../src/site-favicon.mjs";
+
+function readIcon(input) {
+  const { rel, type, sizes, href } = makeDefaultSiteFavicon(input);
+  assert.deepEqual({ rel, type, sizes }, { rel: "icon", type: "image/png", sizes: "32x32" });
+  assert.match(href, /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/);
+  const png = Buffer.from(href.split(",")[1], "base64");
+  assert.ok(png.length < 300, "default icon must stay under 300 bytes");
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunks = new Map();
+  let offset = 8;
+  while (offset < png.length) {
+    const len = png.readUInt32BE(offset);
+    const start = offset + 4;
+    const end = start + 4 + len;
+    const type = png.toString("ascii", start, start + 4);
+    assert.equal(png.readUInt32BE(end), crc32(png.subarray(start, end)));
+    assert.equal(chunks.has(type), false);
+    chunks.set(type, png.subarray(start + 4, end));
+    offset = end + 4;
+  }
+  assert.equal(offset, png.length);
+  assert.deepEqual([...chunks.keys()], ["IHDR", "PLTE", "IDAT", "IEND"]);
+  const head = chunks.get("IHDR");
+  assert.equal(head.readUInt32BE(0), 32);
+  assert.equal(head.readUInt32BE(4), 32);
+  assert.deepEqual([...head.subarray(8)], [1, 3, 0, 0, 0]);
+  assert.equal(chunks.get("IEND").length, 0);
+  const pixels = inflateSync(chunks.get("IDAT"));
+  assert.equal(pixels.length, 160);
+  assert.ok(pixels.some(Boolean), "must contain a foreground mark");
+  assert.ok(pixels.filter((_, i) => i % 5 === 0).every((byte) => byte === 0));
+  return { href, palette: [...chunks.get("PLTE")] };
+}
+
+test("generated favicon is a deterministic, bounded PNG using the site's safe accent", () => {
+  const icon = readIcon({ siteName: "Café Orchard", accent: "#fafafa" });
+  assert.deepEqual(readIcon({ siteName: "  Cafe\u0301 Orchard ", accent: "#FAFAFA" }), icon);
+  assert.deepEqual(icon.palette, [250, 250, 250, 0, 0, 0]);
+  assert.deepEqual(
+    readIcon({ siteName: "Café Orchard", accent: "#123456" }).palette,
+    [18, 52, 86, 255, 255, 255],
+  );
+  assert.notEqual(readIcon({ siteName: "City Florist", accent: "#fafafa" }).href, icon.href);
+});
+
+test("missing, non-Latin and untrusted inputs still yield only safe local image bytes", () => {
+  const name = "商店";
+  assert.deepEqual(
+    readIcon({ siteName: name, accent: "https://example.invalid/icon" }),
+    readIcon({ siteName: name }),
+  );
+  assert.deepEqual(
+    readIcon({ siteName: "<icon name>", accent: "rgb(0,0,0)" }),
+    readIcon({ siteName: "<icon name>" }),
+  );
+  assert.deepEqual(
+    readIcon({ siteName: "a".repeat(256) + "ignored" }),
+    readIcon({ siteName: "a".repeat(256) }),
+  );
+  readIcon();
+});
