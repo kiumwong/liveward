@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import process from "node:process";
@@ -604,3 +606,195 @@ test("unmatched receipt stays visible and announces exactly once", () => {
   assert.equal(node("status").textContent, "");
   assert.match(run("saveIndicator(current())"), /Original save still unconfirmed/);
 });
+
+test(
+  "R9.2 Chromium keyboard reaches receipt controls and restores focus without saving",
+  {
+    skip: process.env.GITHUB_ACTIONS !== "true" && process.env.LIVEWARD_R92_BROWSER !== "1",
+    timeout: 100_000,
+  },
+  async () => {
+    // Seed only fictional prerequisite state. All focus and activation below
+    // go through Chrome's key input, not script focus/click or DOM key events.
+    const seed =
+      "<script>form.text='A cafe with a menu';form.name='Keyboard fixture';account=true;" +
+      "const q=makeProject();projects=[q];active=q.id;saveState='saved';go('editor');" +
+      "const previousRevision=q.revision, savedBeforeCheck=localStorage.getItem(key);" +
+      "demoState.storage='unknown';persistDraft(q);q.revision=q.next++;persistDraft(q);render();" +
+      "window.receiptFixture={q,previousRevision,savedBeforeCheck};</script>";
+    const end = html.lastIndexOf("</body></html>");
+    assert.ok(end > 0);
+    const server = http.createServer((req, res) => {
+      if (req.url !== "/") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html.slice(0, end) + seed + html.slice(end));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const profile = mkdtempSync(join(tmpdir(), "liveward-r92-keys-"));
+    const chrome = spawn(
+      process.env.CHROME_BIN ?? "google-chrome",
+      [
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-background-networking",
+        "--no-first-run",
+        "--remote-debugging-pipe",
+        "--user-data-dir=" + profile,
+        "about:blank",
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+    );
+    let id = 0,
+      buffer = "",
+      stopped;
+    const pending = new Map();
+    function stop(error) {
+      stopped ??= error;
+      for (const entry of pending.values()) entry.reject(stopped);
+      pending.clear();
+    }
+    chrome.once("close", () => rmSync(profile, { recursive: true, force: true }));
+    chrome.on("error", stop);
+    chrome.on("exit", (code) => stop(Error("Keyboard Chrome exited: " + code)));
+    chrome.stdio[3].on("error", stop);
+    chrome.stdio[4].on("error", stop);
+    chrome.stdio[4].setEncoding("utf8");
+    chrome.stdio[4].on("data", (chunk) => {
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf("\0")) >= 0) {
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        const msg = JSON.parse(frame);
+        const entry = pending.get(msg.id);
+        if (!entry) continue;
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(Error(msg.error.message));
+        else entry.resolve(msg.result);
+      }
+    });
+    function call(method, params = {}, sessionId) {
+      if (stopped) return Promise.reject(stopped);
+      const requestId = ++id;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(requestId);
+          reject(Error("Keyboard Chrome timed out: " + method));
+        }, 8000);
+        pending.set(requestId, {
+          resolve: (x) => {
+            clearTimeout(timer);
+            resolve(x);
+          },
+          reject: (x) => {
+            clearTimeout(timer);
+            reject(x);
+          },
+        });
+        chrome.stdio[3].write(JSON.stringify({ id: requestId, method, params, sessionId }) + "\0");
+      });
+    }
+    try {
+      for (const [width, height] of [
+        [1440, 900],
+        [390, 844],
+      ]) {
+        const { browserContextId } = await call("Target.createBrowserContext");
+        try {
+          const { targetId } = await call("Target.createTarget", {
+            url: "about:blank",
+            browserContextId,
+          });
+          const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+          const tab = (method, params) => call(method, params, sessionId);
+          const value = async (expression) => {
+            const response = await tab("Runtime.evaluate", { expression, returnByValue: true });
+            assert.ok(
+              !response.exceptionDetails,
+              response.exceptionDetails?.exception?.description,
+            );
+            return response.result.value;
+          };
+          await tab("Emulation.setDeviceMetricsOverride", {
+            width,
+            height,
+            deviceScaleFactor: 1,
+            mobile: false,
+          });
+          await tab("Page.bringToFront");
+          const nav = await tab("Page.navigate", {
+            url: "http://127.0.0.1:" + server.address().port + "/",
+          });
+          assert.ok(!nav.errorText, nav.errorText);
+          let ready = false;
+          for (let i = 0; i < 80 && !ready; i++) {
+            ready = await value("Boolean(window.receiptFixture)");
+            if (!ready) await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          assert.ok(ready, "fixture didn't render at " + width);
+          const focus = () => value("document.activeElement?.textContent?.trim() ?? ''");
+          const dialog = () => value("document.querySelector('#dialog').open");
+          const key = async (name, code) => {
+            const params = {
+              key: name,
+              code: name,
+              windowsVirtualKeyCode: code,
+              nativeVirtualKeyCode: code,
+            };
+            await tab("Input.dispatchKeyEvent", {
+              ...params,
+              ...(name === "Enter"
+                ? { type: "keyDown", text: "\r", unmodifiedText: "\r" }
+                : { type: "rawKeyDown" }),
+            });
+            await tab("Input.dispatchKeyEvent", { ...params, type: "keyUp" });
+          };
+          let selected = await focus();
+          for (let i = 0; i < 60 && selected !== "Check save status"; i++) {
+            await key("Tab", 9);
+            selected = await focus();
+          }
+          assert.equal(selected, "Check save status", "not reachable by Tab at " + width);
+          await key("Enter", 13);
+          assert.equal(await dialog(), true);
+          assert.equal(await focus(), "Keep working");
+          await key("Enter", 13);
+          assert.equal(await dialog(), false);
+          assert.equal(await focus(), "Check save status");
+          await key("Enter", 13);
+          await key("Tab", 9);
+          assert.equal(await focus(), "Check original receipt");
+          await key("Enter", 13);
+          assert.equal(await dialog(), false);
+          assert.equal(await focus(), "Save changes");
+          assert.equal(
+            await value("localStorage.getItem(key) === receiptFixture.savedBeforeCheck"),
+            true,
+          );
+          assert.equal(
+            await value(
+              "savedSnapshots.get(receiptFixture.q.id).revision === receiptFixture.previousRevision",
+            ),
+            true,
+          );
+          assert.equal(
+            await value(
+              "saveState === 'dirty' && receiptFixture.q.revision !== receiptFixture.previousRevision",
+            ),
+            true,
+          );
+        } finally {
+          if (!stopped) await call("Target.disposeBrowserContext", { browserContextId });
+        }
+      }
+    } finally {
+      chrome.kill();
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+);
