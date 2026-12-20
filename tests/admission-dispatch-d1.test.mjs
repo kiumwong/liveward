@@ -286,21 +286,22 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
     },
   );
 
-  await t.test("lost public reservation acknowledgment never causes a second debit", async () => {
+  await t.test("lost public reservation acknowledgment never causes a second debit", async (t) => {
     const nextDay = now + 86_400_000;
     const finalDay = now + 2 * 86_400_000;
+    const neuronDay = finalDay + 86_400_000;
     async function publicRequest(id) {
       const principal = "principal-" + id;
       const project = "project-" + id;
       const session = "session-" + id;
-      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, finalDay + 1);
+      await write("INSERT INTO fixture_admission VALUES (?,?,?,0,1)", id, principal, neuronDay + 1);
       await write("INSERT INTO fixture_dispatch_project VALUES (?,?,1)", project, principal);
       await write(
         "INSERT INTO fixture_dispatch_session VALUES (?,?,?,?,0,'verified-account')",
         session,
         principal,
         id,
-        finalDay + 1,
+        neuronDay + 1,
       );
       return { session, project, version: 1, key: "original", fingerprint: "v1:test", units: 25 };
     }
@@ -375,5 +376,35 @@ test("a local D1 dispatch permit is current, single-use and never inferred", asy
       .bind(date)
       .first("n");
     assert.equal(rows, 0);
+
+    await t.test(
+      "shared compute ceiling refuses over-budget work with attempt headroom",
+      async () => {
+        const eligible = await publicRequest("public-shared-neuron-headroom");
+        const date = new Date(neuronDay).toISOString().slice(0, 10);
+        const used = limits.neurons - eligible.units + 1;
+        await write(
+          "INSERT INTO generation_quota VALUES (?,?),(?,?)",
+          date,
+          0,
+          "!neurons:" + date,
+          used,
+        );
+        const reservations = () =>
+          A.prepare("SELECT COUNT(*) AS n FROM fixture_public_operation WHERE day=?")
+            .bind(date)
+            .first("n");
+        assert.deepEqual(await balance(neuronDay), [0, used]);
+        assert.equal(await reserveFixturePublicOperation(B, eligible, neuronDay), "refused");
+        assert.deepEqual(await balance(neuronDay), [0, used]);
+        assert.equal(await reservations(), 0);
+
+        // Same verified account and day: a request exactly within the remaining compute is allowed.
+        const exactFit = { ...eligible, key: "exact-fit", units: eligible.units - 1 };
+        assert.equal(await reserveFixturePublicOperation(B, exactFit, neuronDay), "reserved");
+        assert.deepEqual(await balance(neuronDay), [1, limits.neurons]);
+        assert.equal(await reservations(), 1);
+      },
+    );
   });
 });
