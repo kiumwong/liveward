@@ -619,9 +619,9 @@ test(
     const seed =
       "<script>form.text='A cafe with a menu';form.name='Keyboard fixture';account=true;" +
       "const q=makeProject();projects=[q];active=q.id;saveState='saved';go('editor');" +
-      "const previousRevision=q.revision, savedBeforeCheck=localStorage.getItem(key);" +
+      "const committed=save();const previousRevision=q.revision, savedBeforeCheck=localStorage.getItem(key);" +
       "demoState.storage='unknown';persistDraft(q);q.revision=q.next++;persistDraft(q);render();" +
-      "window.receiptFixture={q,previousRevision,savedBeforeCheck};</script>";
+      "window.receiptFixture={q,committed,previousRevision,savedBeforeCheck};</script>";
     const end = html.lastIndexOf("</body></html>");
     assert.ok(end > 0);
     const server = http.createServer((req, res) => {
@@ -736,6 +736,13 @@ test(
             if (!ready) await new Promise((resolve) => setTimeout(resolve, 50));
           }
           assert.ok(ready, "fixture didn't render at " + width);
+          assert.equal(
+            await value(
+              "receiptFixture.committed && sameReceipt(pendingSaveReceipts.get(receiptFixture.q.id), JSON.parse(receiptFixture.savedBeforeCheck).projects.find(p=>p.id===receiptFixture.q.id))",
+            ),
+            true,
+            "fixture lacked a matching stored original receipt",
+          );
           const focus = () => value("document.activeElement?.textContent?.trim() ?? ''");
           const dialog = () => value("document.querySelector('#dialog').open");
           const key = async (name, code) => {
