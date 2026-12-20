@@ -17,7 +17,7 @@
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
     "prepush": "npm run format && npm run check",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs"
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-site-favicon.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
