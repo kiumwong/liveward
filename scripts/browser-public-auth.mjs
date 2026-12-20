@@ -104,6 +104,7 @@ try {
   const pin = createHash("sha256").update(spki).digest("base64");
   const files = [
     "index.html",
+    "favicon.svg",
     "style.css",
     "app.js",
     "design.js",
@@ -138,11 +139,8 @@ try {
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (!assets.has(path)) return new Response(null, { status: 404 });
-        const type = path.endsWith(".js")
-          ? "text/javascript"
-          : path.endsWith(".css")
-            ? "text/css"
-            : "text/html";
+        const types = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+        const type = types[path.slice(path.lastIndexOf("."))] ?? "text/html";
         return new Response(assets.get(path), { headers: { "Content-Type": type } });
       },
     },
