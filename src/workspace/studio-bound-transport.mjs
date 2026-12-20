@@ -23,13 +23,25 @@ function permitted(path, method) {
   return method === "GET" || method === "PATCH";
 }
 
-export function captureBoundStudioTransport({ mode, controller, transport } = {}) {
+// Test-adapter default only; production policy/SLA remains a separate gate.
+export function captureBoundStudioTransport({
+  mode,
+  controller,
+  transport,
+  deadlineMs = 15000,
+  clock = () => performance.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
   if (mode !== "test" || typeof transport !== "function") return null;
+  if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 60000)
+    throw Error("Invalid local workspace request deadline");
   const captured = controller?.capture();
-  if (!captured || !/^w1_[A-Za-z0-9_-]{43}$/.test(captured.accountRef)) return null;
+  if (!captured || !/^w1_[A-Za-z0-9_-]{43}$/.test(captured.accountRef) || !captured.signal)
+    return null;
   const current = () => {
     try {
-      return controller.current() === captured.handle;
+      return !captured.signal.aborted && controller.current() === captured.handle;
     } catch {
       return false;
     }
@@ -56,70 +68,106 @@ export function captureBoundStudioTransport({ mode, controller, transport } = {}
       headers.set("Content-Type", "application/json");
       headers.set("X-Liveward-Mutation", "1");
     }
+    const abort = new AbortController();
     const opts = {
       method,
       headers,
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
+      signal: abort.signal,
       ...(body === undefined ? {} : { body }),
     };
-    // No await between the last current check and dispatch. The server
-    // independently compares the actual cookie and captured namespace.
-    if (!current()) return changed();
-    let response;
-    try {
-      response = await transport(path, opts);
-    } catch {
-      return current() ? unavailable() : changed();
-    }
-    if (!current()) {
-      discard(response);
-      return changed();
-    }
-    if (!response || response.redirected) {
-      discard(response);
-      return unavailable();
-    }
-    if (response.status === 409 || response.status === 401) {
-      let value;
+    const readClock = () => {
       try {
-        value = await response.json();
+        const value = clock();
+        return Number.isFinite(value) && value >= 0 ? value : null;
       } catch {
-        return current() ? unavailable() : changed();
+        return null;
       }
-      if (!current()) return changed();
-      if (
-        (response.status === 409 && exactError(value, "session_changed")) ||
-        (response.status === 401 && exactError(value, "session_ended"))
-      ) {
-        controller.invalidate();
-        return changed();
-      }
-      // Do not forward arbitrary error envelopes with unexpected content.
-      if (response.status === 409 && exactError(value, "conflict"))
-        return Response.json({ error: "conflict" }, { status: 409 });
-      return unavailable();
-    }
-    // Do not expose the raw response/body to display code. A late parse must
-    // still check the same epoch, even if headers arrived before invalidation.
-    return Object.freeze({
-      status: response.status,
-      redirected: false,
-      async json() {
-        if (!current()) {
-          discard(response);
-          return { error: "session_changed" };
-        }
-        try {
-          const data = await response.json();
-          return current() ? data : { error: "session_changed" };
-        } catch {
-          if (!current()) return { error: "session_changed" };
-          throw Error("Workspace response unavailable");
-        }
-      },
+    };
+    const started = readClock();
+    if (started === null) return unavailable();
+    let last = started;
+    let raw;
+    let timer;
+    let stopped = false;
+    let resolveStop;
+    const stopResult = new Promise((resolve) => {
+      resolveStop = resolve;
     });
+    function stop(result) {
+      if (!stopped) {
+        stopped = true;
+        abort.abort();
+        discard(raw);
+        resolveStop(result);
+      }
+      return result;
+    }
+    const onInvalidated = () => stop(changed());
+    const check = () => {
+      if (!current()) return stop(changed());
+      if (stopped) return unavailable();
+      const now = readClock();
+      if (now === null || now < last || now - started >= deadlineMs) return stop(unavailable());
+      last = now;
+      return null;
+    };
+    const work = async () => {
+      try {
+        const before = check();
+        if (before) return before;
+        // No await between current/deadline check and actual dispatch.
+        raw = await transport(path, opts);
+        const atHeaders = check();
+        if (atHeaders) {
+          discard(raw);
+          return atHeaders;
+        }
+        if (!raw || raw.redirected) return stop(unavailable());
+        // The deadline covers the entire response, including JSON. Returning
+        // headers alone would leave a save indefinitely pending on a stalled body.
+        const value = await raw.json();
+        const atBody = check();
+        if (atBody) return atBody;
+        if (raw.status === 409 || raw.status === 401) {
+          if (
+            (raw.status === 409 && exactError(value, "session_changed")) ||
+            (raw.status === 401 && exactError(value, "session_ended"))
+          ) {
+            controller.invalidate();
+            return changed();
+          }
+          if (raw.status === 409 && exactError(value, "conflict"))
+            return Response.json({ error: "conflict" }, { status: 409 });
+          return unavailable();
+        }
+        const status = raw.status;
+        // Still fence the caller's eventual consumption, even after the
+        // bounded parse finished. Never return old account data after a switch.
+        return Object.freeze({
+          status,
+          redirected: false,
+          async json() {
+            return current() ? value : { error: "session_changed" };
+          },
+        });
+      } catch {
+        return stop(current() ? unavailable() : changed());
+      }
+    };
+    try {
+      captured.signal.addEventListener("abort", onInvalidated, { once: true });
+      if (!current()) return stop(changed());
+      timer = setTimer(() => stop(current() ? unavailable() : changed()), deadlineMs);
+      return await Promise.race([stopResult, work()]);
+    } catch {
+      return stop(current() ? unavailable() : changed());
+    } finally {
+      captured.signal.removeEventListener("abort", onInvalidated);
+      if (timer !== undefined) clearTimer(timer);
+    }
   }
   return Object.freeze({ transport: request, contextIsCurrent: current });
 }

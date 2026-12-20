@@ -133,12 +133,12 @@ test("late response and late body cannot reveal old-account data or invalidate a
     controller: f.controller,
     transport: async () => ({ status: 200, json: () => body.promise }),
   });
-  const response = await b.transport(project);
-  const parsing = response.json();
+  const parsing = b.transport(project);
+  await Promise.resolve();
   f.setOwner("A");
   await f.controller.refresh();
   body.resolve({ html: "B private" });
-  assert.deepEqual(await parsing, { error: "session_changed" });
+  assert.deepEqual(await (await parsing).json(), { error: "session_changed" });
   assert.ok(f.controller.current());
 });
 
@@ -219,4 +219,256 @@ test("save controller retains pending metadata after mismatched account dispatch
   assert.deepEqual(await client.check(projectId), { status: "session_changed" });
   assert.equal(pending.operationId, operationId);
   assert.equal(posts, 1);
+});
+
+function deadlineFixture(f, transport, extra = {}) {
+  let now = 10;
+  const timers = new Map();
+  let next = 0;
+  const capture = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport,
+    deadlineMs: 100,
+    clock: () => now,
+    setTimer: (fn) => {
+      timers.set(++next, fn);
+      return next;
+    },
+    clearTimer: (timer) => timers.delete(timer),
+    ...extra,
+  });
+  return {
+    ...capture,
+    time: (value) => {
+      now = value;
+    },
+    expire: () => {
+      now = 110;
+      for (const fn of [...timers.values()]) fn();
+    },
+    timers: () => timers.size,
+  };
+}
+
+for (const phase of ["headers", "body"]) {
+  for (const reason of ["deadline", "invalidate", "refresh", "dispose"]) {
+    test(`stalled ${phase}: ${reason} settles even if transport ignores AbortSignal`, async () => {
+      const f = fixture();
+      await f.controller.refresh();
+      const pending = deferred();
+      const entered = deferred();
+      let signal,
+        cancelled = 0;
+      const response = {
+        status: 200,
+        body: {
+          cancel: async () => {
+            cancelled++;
+          },
+        },
+        json: () => {
+          entered.resolve();
+          return pending.promise;
+        },
+      };
+      const c = deadlineFixture(f, (_path, init) => {
+        signal = init.signal;
+        if (phase === "headers") {
+          entered.resolve();
+          return pending.promise;
+        }
+        return response;
+      });
+      const action = c.transport(project);
+      await entered.promise;
+      assert.equal(signal.aborted, false);
+      if (reason === "deadline") c.expire();
+      if (reason === "invalidate") f.controller.invalidate();
+      if (reason === "refresh") {
+        f.setOwner("B");
+        await f.controller.refresh();
+      }
+      if (reason === "dispose") f.controller.dispose();
+      const result = await action;
+      assert.equal(result.status, reason === "deadline" ? 503 : 409);
+      assert.deepEqual(await result.json(), {
+        error: reason === "deadline" ? "outcome_unconfirmed" : "session_changed",
+      });
+      assert.equal(signal.aborted, true);
+      assert.equal(c.timers(), 0);
+      pending.resolve(phase === "headers" ? response : { html: "old private data" });
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.ok(cancelled >= 1);
+      if (reason === "refresh") assert.ok(f.controller.current());
+      if (reason === "deadline") assert.equal(c.contextIsCurrent(), true);
+    });
+  }
+}
+
+for (const phase of ["headers", "body"]) {
+  for (const time of [110, 9, NaN]) {
+    test(`late ${phase} rejects elapsed deadline or invalid clock (${time}) without timer delivery`, async () => {
+      const f = fixture();
+      await f.controller.refresh();
+      const pending = deferred(),
+        entered = deferred();
+      const response = {
+        status: 200,
+        json: () => {
+          entered.resolve();
+          return pending.promise;
+        },
+      };
+      const c = deadlineFixture(f, () => {
+        if (phase === "headers") {
+          entered.resolve();
+          return pending.promise;
+        }
+        return response;
+      });
+      const action = c.transport(project);
+      await entered.promise;
+      c.time(time);
+      pending.resolve(phase === "headers" ? Response.json({ ok: true }) : { ok: true });
+      assert.equal((await action).status, 503);
+      assert.equal(c.contextIsCurrent(), true);
+      assert.equal(c.timers(), 0);
+    });
+  }
+}
+
+test("a completed response remains fenced at consumption and its timer is removed", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const c = deadlineFixture(f, () => Response.json({ secret: "old" }));
+  const response = await c.transport(project);
+  assert.equal(c.timers(), 0);
+  f.setOwner("B");
+  await f.controller.refresh();
+  assert.deepEqual(await response.json(), { error: "session_changed" });
+});
+
+test("invalid deadline or failed timer setup never dispatches", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  let calls = 0;
+  const transport = () => {
+    calls++;
+    return Response.json({});
+  };
+  for (const deadlineMs of [0, -1, 60001, 1.5, NaN])
+    assert.throws(() => deadlineFixture(f, transport, { deadlineMs }), /deadline/);
+  const c = deadlineFixture(f, transport, {
+    setTimer: () => {
+      throw Error("timer");
+    },
+  });
+  assert.equal((await c.transport(project)).status, 503);
+  assert.equal(calls, 0);
+});
+
+test("late server session-ended after timeout cannot invalidate the current verified account", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const pending = deferred();
+  const c = deadlineFixture(f, () => pending.promise);
+  const action = c.transport(project);
+  c.expire();
+  assert.equal((await action).status, 503);
+  pending.resolve(Response.json({ error: "session_ended" }, { status: 401 }));
+  await Promise.resolve();
+  assert.equal(c.contextIsCurrent(), true);
+});
+
+test("timed-out POST keeps original receipt metadata and explicit check never replays", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const projectId = project.split("/").at(-1);
+  const operationId = receipt.split("/").at(-1);
+  let pending = null,
+    posts = 0,
+    checks = 0;
+  const posted = deferred(),
+    stalled = deferred();
+  const c = deadlineFixture(f, (path, init) => {
+    if (init.method === "POST") {
+      posts++;
+      posted.resolve();
+      return stalled.promise;
+    }
+    if (path === receipt) {
+      checks++;
+      return Response.json({ status: "not_recorded" });
+    }
+    return Response.json({
+      project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+    });
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    ...c,
+    allowTransfer: () => true,
+    newId: () => operationId,
+    journal: {
+      read: async () => pending,
+      reserve: async (value) => {
+        pending = value;
+        return true;
+      },
+      clear: async () => {
+        pending = null;
+        return true;
+      },
+    },
+  });
+  const input = {
+    projectId,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: "<html><body>A private</body></html>",
+  };
+  const saving = client.save(input);
+  await posted.promise;
+  c.expire();
+  assert.deepEqual(await saving, { status: "outcome_unconfirmed" });
+  assert.equal(pending.operationId, operationId);
+  assert.equal("html" in pending, false);
+  assert.deepEqual(await client.save(input), { status: "pending_operation" });
+  assert.deepEqual(await client.check(projectId), { status: "outcome_unconfirmed" });
+  assert.equal(posts, 1);
+  assert.equal(checks, 1);
+  assert.equal(pending.operationId, operationId);
+  stalled.resolve(Response.json({ revisionId: projectId, draftVersion: 1 }));
+  await Promise.resolve();
+  assert.equal(pending.operationId, operationId);
+});
+
+test("pre-dispatch invalid clock cannot transfer a draft", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  let calls = 0;
+  const c = deadlineFixture(
+    f,
+    () => {
+      calls++;
+      return Response.json({});
+    },
+    { clock: () => NaN },
+  );
+  assert.equal((await c.transport(project + "/draft", { method: "POST", body: "{}" })).status, 503);
+  assert.equal(calls, 0);
+  assert.equal(c.timers(), 0);
+});
+
+test("expired binding cancels an outstanding read when the controller observes expiry", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const c = deadlineFixture(f, () => new Promise(() => {}));
+  const action = c.transport(project);
+  f.time(2000);
+  assert.equal(f.controller.current(), null);
+  assert.equal((await action).status, 409);
+  assert.equal(c.timers(), 0);
 });
