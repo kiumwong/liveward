@@ -2,7 +2,11 @@
 
 A record of Cloudflare deployment evidence, not a log of GitHub Release publication. See the [release policy](../RELEASE-POLICY.md) and the [product changelog](../../CHANGELOG.md). The initial backfill is intentionally incomplete: older history and feature-introduction dates are not inferred.
 
-## December 21 serving snapshot (Worker v97)
+## December 21 serving snapshot (Worker v98)
+
+- **Observed December 21, 2026 at 11:49:54 UTC:** Cloudflare deployment `0125fc91-c063-4200-aaa4-0e08d0727a64` assigned 100% of traffic to Worker v98 `8ac5cdd4-0fed-47d8-847d-c4591b86bcd1`. Workers Builds maps that exact version to successful build `47fc5b97-8c90-4290-9f41-ba8debab6f62` and [merge commit `947e896a`](https://github.com/kiumwong/liveward/commit/947e896a14826bfe9b51da258425e06c04c1335e). [Exact main CI](https://github.com/kiumwong/liveward/actions/runs/50793853963/job/156750596405) passed. The only source change from v97 is [#198’s browser regression test](https://github.com/kiumwong/liveward/pull/198); this deployment adds no user-facing behavior. It does not establish a new GitHub Release, a live Download or Safari test, or any activation.
+
+## December 21 prior serving snapshot (Worker v97)
 
 - **Observed December 21, 2026 at 11:40:52 UTC:** Cloudflare deployment `e7704f6b-748e-475c-94e8-642af0261b87` assigned 100% of traffic to Worker v97 `b51b7b48-da58-468c-ae5e-dfbc2825f012`. The [read-only #192 verification](https://github.com/kiumwong/liveward/pull/192#issuecomment-7910859765) maps that exact version to successful build `9f862ece-beb8-4869-9b56-3ac45dd3923d` and merge commit [`dc77fcbf`](https://github.com/kiumwong/liveward/commit/dc77fcbfa7b33be7509c238a49a9ad5ea5e9d1d6). [Exact main CI](https://github.com/kiumwong/liveward/actions/runs/50792497633/job/156746003180) passed. This is evidence that the repaired Studio Download source is serving, not a live Download button or Safari check. No new GitHub Release, Private Save, generated-site favicon, or ASSETS/pilot activation is established by this record.
 
