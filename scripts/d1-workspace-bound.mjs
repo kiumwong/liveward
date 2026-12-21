@@ -359,10 +359,19 @@ test("real D1: older receipt and stale read cannot move the newer saved revision
     current: await row("SELECT * FROM workspace_revisions WHERE id=?", r2.revisionId),
     revisions: await f.count("workspace_revisions"),
     operations: await f.count("workspace_draft_operations"),
+    receipts: (
+      await db
+        .prepare(
+          "SELECT * FROM workspace_draft_operations WHERE owner=? AND project_id=? ORDER BY operation_id",
+        )
+        .bind(f.a, f.project.id)
+        .all()
+    ).results,
   });
   const before = await snapshot();
   assert.equal(before.revisions, 2);
   assert.equal(before.operations, 2);
+  assert.equal(before.receipts.length, 2);
   assert.deepEqual(before.pointer, {
     revision_id: r2.revisionId,
     draft_version: r2.draftVersion,
@@ -478,6 +487,77 @@ test("real D1: committed but lost acknowledgement reconciles read-only", async (
   assert.equal(c.posts, 1);
   assert.equal(await f.count("workspace_draft_operations"), 1);
   assert.equal(await f.count("workspace_revisions"), 1);
+});
+test("real D1: checking a lost R1 acknowledgement after R2 clears only the local receipt", async () => {
+  const f = await fixture(),
+    c = await clientFixture(f, "lost"),
+    client = c.make();
+  const input = {
+    projectId: f.project.id,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: document.html,
+  };
+  assert.equal((await client.save(input)).status, "outcome_unconfirmed");
+  assert.equal(c.pending.operationId, f.draft.operationId);
+  assert.equal(c.posts, 1);
+  const r1 = (await (await f.request(3, f.refA, f.path)).json()).project;
+  assert.equal(r1.draftVersion, 1);
+  assert.equal(r1.revision.html, input.html);
+  // Another verified session of A saves newer bytes while the first
+  // client is still uncertain. It does not consume the first journal.
+  const r2Html = "<html><body>Another session saved R2</body></html>";
+  const r2Response = await f.request(3, f.refA, f.path + "/draft", "POST", {
+    operationId: id(),
+    baseRevisionId: r1.revisionId,
+    draftVersion: r1.draftVersion,
+    document: { ...document, html: r2Html },
+  });
+  assert.equal(r2Response.status, 200);
+  const r2 = await r2Response.json();
+  assert.equal(r2.draftVersion, 2);
+  assert.equal(c.pending.operationId, f.draft.operationId);
+  const snapshot = async () => ({
+    pointer: await row(
+      "SELECT revision_id,draft_version FROM workspace_projects WHERE id=?",
+      f.project.id,
+    ),
+    revisions: (
+      await db
+        .prepare("SELECT * FROM workspace_revisions WHERE owner=? AND project_id=? ORDER BY id")
+        .bind(f.a, f.project.id)
+        .all()
+    ).results,
+    receipts: (
+      await db
+        .prepare(
+          "SELECT * FROM workspace_draft_operations WHERE owner=? AND project_id=? ORDER BY operation_id",
+        )
+        .bind(f.a, f.project.id)
+        .all()
+    ).results,
+  });
+  const before = await snapshot();
+  assert.equal(before.revisions.length, 2);
+  assert.equal(before.receipts.length, 2);
+  assert.deepEqual(before.pointer, { revision_id: r2.revisionId, draft_version: 2 });
+
+  // Client confirmation must not conflate R1 with R2 or resend either.
+  assert.deepEqual(await client.check(f.project.id), {
+    status: "newer_revision",
+    revisionId: r2.revisionId,
+    draftVersion: 2,
+  });
+  assert.equal(c.pending, null);
+  assert.equal(c.posts, 1);
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(await client.check(f.project.id), { status: "no_pending_operation" });
+  assert.equal(c.posts, 1);
+  const reopened = await client.reopen(f.project.id);
+  assert.equal(reopened.status, "ok");
+  assert.equal(reopened.project.revisionId, r2.revisionId);
+  assert.equal(reopened.project.revision.html, r2Html);
+  assert.deepEqual(await snapshot(), before);
 });
 test("real D1: client cookie changes at POST; neither old nor new capture replays", async () => {
   const f = await fixture(),
