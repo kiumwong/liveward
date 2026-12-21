@@ -212,44 +212,71 @@ export function createCanonicalAdapter({
   const unknown = new Set(); // projectIds with unresolved original receipt
 
   const off = () => ({ action: "blocked", reason: enabled ? "no_client" : "flag_off" });
-  const current = () => {
+  let generation = 0;
+  let pendingCapture = null;
+  const current = (captured) => {
     try {
-      return !!lease && lease.contextIsCurrent() === true;
+      return !!captured && lease === captured && captured.contextIsCurrent() === true;
     } catch {
       return false;
     }
   };
+  async function retire() {
+    generation++;
+    pendingCapture = null;
+    const old = lease;
+    lease = null;
+    // These observations belong to one lease only. The canonical durable
+    // journal, not this transient Set, guards unresolved original receipts.
+    heads.clear();
+    unknown.clear();
+    try {
+      await old?.close();
+    } catch {
+      /* fence already applied */
+    }
+  }
   async function ensureLease() {
     if (!enabled || typeof captureClient !== "function") return null;
-    if (lease && current()) return lease;
+    if (current(lease)) return lease;
+    if (pendingCapture) return pendingCapture;
     if (lease) {
-      const old = lease;
-      lease = null;
-      try {
-        await old.close();
-      } catch {
-        /* fence already applied */
-      }
+      const retired = retire();
+      const expected = generation;
+      await retired;
+      if (generation !== expected) return null;
+      if (pendingCapture) return pendingCapture;
     }
-    const captured = await captureClient();
-    if (!captured?.client || typeof captured.contextIsCurrent !== "function") return null;
-    lease = captured;
-    return current() ? lease : null;
+    const expected = generation;
+    const capture = (async () => {
+      const captured = await captureClient();
+      if (!captured?.client || typeof captured.contextIsCurrent !== "function") return null;
+      if (expected !== generation) {
+        await captured.close();
+        return null;
+      }
+      lease = captured;
+      if (current(captured)) return captured;
+      await retire();
+      return null;
+    })();
+    pendingCapture = capture;
+    try {
+      return await capture;
+    } finally {
+      if (pendingCapture === capture) pendingCapture = null;
+    }
   }
-  // Identity loss closes the lease; recapture only on explicit refresh()
-  // after the binding controller re-verifies (never auto under new account).
-  async function settleIdentity(result) {
+  const stale = () => ({ status: "session_changed" });
+  // A stale result must not close a replacement lease or mutate any of
+  // its observations, even when the old transport reports success.
+  async function settleIdentity(captured, result) {
+    if (lease !== captured) return stale();
     if (result?.status === "session_changed" || result?.status === "session_ended") {
-      const old = lease;
-      lease = null;
-      heads.clear();
-      try {
-        await old?.close();
-      } catch {
-        /* already fenced */
-      }
+      await retire();
+      return result;
     }
-    return result;
+    return current(captured) ? result : stale();
   }
   const observe = (projectId, revisionId, draftVersion) => {
     const prev = heads.get(projectId);
@@ -263,25 +290,14 @@ export function createCanonicalAdapter({
     publishGate: () => ({ allowed: false, reason: "publishing_off" }),
     async refresh() {
       // Explicit re-capture after identity re-verification by the caller.
-      const old = lease;
-      lease = null;
-      try {
-        await old?.close();
-      } catch {
-        /* ignore */
-      }
+      const retired = retire();
+      const expected = generation;
+      await retired;
+      if (expected !== generation) return off();
       return (await ensureLease()) ? { action: "accept", reason: "captured" } : off();
     },
     async close() {
-      const old = lease;
-      lease = null;
-      heads.clear();
-      unknown.clear();
-      try {
-        await old?.close();
-      } catch {
-        /* ignore */
-      }
+      await retire();
     },
     head: (projectId) => heads.get(projectId) ?? null,
     isUnknown: (projectId) => unknown.has(projectId),
@@ -289,8 +305,8 @@ export function createCanonicalAdapter({
     async list() {
       const l = await ensureLease();
       if (!l) return { ...off(), projects: null };
-      const result = await settleIdentity(await l.client.list());
-      if (!current() && result.status === "ok")
+      const result = await settleIdentity(l, await l.client.list());
+      if (!current(l) && result.status === "ok")
         return { ...mapStatus("session_changed"), projects: null };
       return adaptList(result);
     },
@@ -298,10 +314,10 @@ export function createCanonicalAdapter({
       if (!isId(projectId)) return { action: "blocked", reason: "invalid", project: null };
       const l = await ensureLease();
       if (!l) return { ...off(), project: null };
-      const result = await settleIdentity(await l.client.reopen(projectId));
+      const result = await settleIdentity(l, await l.client.reopen(projectId));
       const adapted = adaptReopen(result, projectId);
       if (adapted.action !== "accept") return adapted;
-      if (!current()) return { ...mapStatus("session_changed"), project: null };
+      if (!current(l)) return { ...mapStatus("session_changed"), project: null };
       observe(projectId, adapted.project.revisionId, adapted.project.draftVersion);
       // Exact-content render seam: only paint html the canonical client
       // verified, only while this lease is still the displayed account.
@@ -314,10 +330,10 @@ export function createCanonicalAdapter({
       const l = await ensureLease();
       if (!l) return { ...off(), stale: true, payload: null };
       const minimum = heads.get(projectId)?.draftVersion ?? 0;
-      const result = await settleIdentity(await l.client.history(projectId, minimum));
+      const result = await settleIdentity(l, await l.client.history(projectId, minimum));
       const adapted = adaptHistoryResult(result, projectId);
       if (adapted.action === "accept") {
-        if (!current()) return { ...mapStatus("session_changed"), stale: true, payload: null };
+        if (!current(l)) return { ...mapStatus("session_changed"), stale: true, payload: null };
         observe(projectId, adapted.payload.revisionId, adapted.payload.draftVersion);
       }
       return adapted;
@@ -326,6 +342,7 @@ export function createCanonicalAdapter({
       if (!isId(projectId)) return { action: "blocked", reason: "invalid" };
       if (unknown.has(projectId))
         return { action: "blocked", reason: "unknown_receipt_pending", unknown: true };
+      const l = lease;
       const head = heads.get(projectId);
       if (!head) return { action: "blocked", reason: "no_head" }; // must open/history first
       const draft =
@@ -335,9 +352,12 @@ export function createCanonicalAdapter({
             ? getDraftHtml()
             : null;
       if (typeof draft !== "string") return { action: "blocked", reason: "no_editor" };
-      const l = await ensureLease();
-      if (!l) return off();
+      if (!current(l)) {
+        if (lease === l) await retire();
+        return mapStatus("session_changed");
+      }
       const result = await settleIdentity(
+        l,
         await l.client.save({
           projectId,
           baseRevisionId: head.revisionId,
@@ -346,6 +366,9 @@ export function createCanonicalAdapter({
         }),
       );
       const adapted = adaptReceiptResult(result);
+      if (!current(l)) {
+        return result?.status === "session_ended" ? adapted : adaptReceiptResult(stale());
+      }
       if (adapted.kind === "saved") {
         observe(projectId, adapted.revisionId, adapted.draftVersion);
       } else if (adapted.unknown) {
@@ -360,8 +383,11 @@ export function createCanonicalAdapter({
         return { action: "blocked", reason: "invalid", unknown: unknown.has(projectId) };
       const l = await ensureLease();
       if (!l) return { ...off(), unknown: unknown.has(projectId) };
-      const result = await settleIdentity(await l.client.check(projectId));
+      const result = await settleIdentity(l, await l.client.check(projectId));
       const adapted = adaptReceiptResult(result);
+      if (!current(l)) {
+        return result?.status === "session_ended" ? adapted : adaptReceiptResult(stale());
+      }
       if (adapted.kind === "saved" || adapted.kind === "newer_revision") {
         unknown.delete(projectId);
         if (isVersion(adapted.draftVersion))

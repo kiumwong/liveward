@@ -376,3 +376,146 @@ test("invalid project id never reaches client", async () => {
   assert.equal((await a.open("not-a-uuid")).reason, "invalid");
   assert.equal(calls, 0);
 });
+
+test("a late old-lease reopen cannot paint after a new verified lease is captured", async () => {
+  let release, started;
+  const begun = new Promise((resolve) => {
+    started = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const old = fakeLease(
+    okClient({
+      reopen: async () => {
+        started();
+        return held;
+      },
+    }),
+  );
+  const next = fakeLease(okClient());
+  const leases = [old, next];
+  const rendered = [];
+  const a = createCanonicalAdapter({
+    flags: ON,
+    captureClient: async () => leases.shift(),
+    setDraftHtml: (html) => rendered.push(html),
+  });
+  const opening = a.open(P);
+  await begun;
+  await a.refresh();
+  release(await okClient().reopen());
+  assert.equal((await opening).reason, "session_changed");
+  assert.deepEqual(rendered, []);
+  assert.equal(a.head(P), null);
+  assert.equal(next.closed, false);
+});
+
+test("a late refusal from old lease cannot close the refreshed lease", async () => {
+  let release, started;
+  const begun = new Promise((resolve) => {
+    started = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const old = fakeLease(
+    okClient({
+      list: async () => {
+        started();
+        return held;
+      },
+    }),
+  );
+  const next = fakeLease(okClient());
+  const leases = [old, next];
+  const a = createCanonicalAdapter({ flags: ON, captureClient: async () => leases.shift() });
+  const listing = a.list();
+  await begun;
+  await a.refresh();
+  release({ status: "session_changed" });
+  assert.equal((await listing).reason, "session_changed");
+  assert.equal(next.closed, false);
+  assert.equal((await a.list()).action, "accept");
+});
+
+test("replacing an expired lease cannot dispatch a save with its former project head", async () => {
+  let live = true;
+  let saves = 0;
+  const old = fakeLease(okClient(), { current: () => live });
+  const next = fakeLease(
+    okClient({
+      save: async () => {
+        saves++;
+        return { status: "confirmed", revisionId: R2, draftVersion: 2 };
+      },
+    }),
+  );
+  const leases = [old, next];
+  const a = createCanonicalAdapter({ flags: ON, captureClient: async () => leases.shift() });
+  await a.open(P);
+  live = false;
+  const saved = await a.save(P, "<p>old private content</p>");
+  assert.equal(saved.reason, "session_changed");
+  assert.equal(saves, 0);
+  assert.equal(a.head(P), null);
+});
+
+test("a late save acknowledgement cannot establish a head in a refreshed lease", async () => {
+  let release, started;
+  const begun = new Promise((resolve) => {
+    started = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const old = fakeLease(
+    okClient({
+      save: async () => {
+        started();
+        return held;
+      },
+    }),
+  );
+  const next = fakeLease(okClient());
+  const leases = [old, next];
+  const a = createCanonicalAdapter({ flags: ON, captureClient: async () => leases.shift() });
+  await a.open(P);
+  const saving = a.save(P, "<p>changed</p>");
+  await begun;
+  await a.refresh();
+  release({ status: "confirmed", revisionId: R2, draftVersion: 2 });
+  assert.equal((await saving).reason, "session_changed");
+  assert.equal(a.head(P), null);
+});
+
+test("refresh fences an unfinished capture; a late capture is closed", async () => {
+  let release, started;
+  const begun = new Promise((resolve) => {
+    started = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const old = fakeLease(okClient());
+  const next = fakeLease(okClient());
+  let captures = 0;
+  const a = createCanonicalAdapter({
+    flags: ON,
+    captureClient: async () => {
+      if (++captures === 1) {
+        started();
+        return held;
+      }
+      return next;
+    },
+  });
+  const first = a.list();
+  await begun;
+  assert.equal((await a.refresh()).action, "accept");
+  release(old);
+  assert.equal((await first).action, "blocked");
+  assert.equal(old.closed, true);
+  assert.equal(next.closed, false);
+  assert.equal((await a.list()).action, "accept");
+});
