@@ -35,11 +35,16 @@ export function embedArtwork(html) {
   );
 }
 // Repairs common generated-document mistakes; this is NOT a general sanitizer.
+// Quote-aware tag body: a ">" inside a quoted attribute value must not
+// end the tag early (it left the real src outside the matched tag).
+const TAG_BODY = String.raw`(?:[^>"']|"[^"]*"|'[^']*')*`;
+const tagRe = (names) => new RegExp("<(?:" + names + ")\\b" + TAG_BODY + ">", "gi");
+// Slash is a valid attribute separator to an HTML parser (<img/src=..>).
 const attr = (tag, name) =>
-  tag.match(new RegExp("\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"));
+  tag.match(new RegExp("[\\s/]" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"));
 const val = (m) => (m ? (m[1] ?? m[2] ?? m[3]) : "");
 const strip = (tag, name) =>
-  tag.replace(new RegExp("\\s" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"), "");
+  tag.replace(new RegExp("[\\s/]" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"), "");
 const embedded = (v) =>
   /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(v) ||
   /^data:image\/svg\+xml,(?:%[0-9a-f]{2}|[a-z0-9!'()*._~-])+$/i.test(v);
@@ -78,26 +83,56 @@ export function repairDocument(input, curated = null) {
     report.curated = { used: curatedResult.used, unavailable: curatedResult.unavailable };
     report.images += curatedResult.used.length + curatedResult.unavailable.length;
   }
-  html = html.replace(/<(iframe|object|script|video|audio)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, () => {
-    report.embeds++;
-    return "";
-  });
-  html = html.replace(/<(?:iframe|object|embed|script|video|audio|source|base)\b[^>]*>/gi, () => {
-    report.embeds++;
-    return "";
-  });
-  html = html.replace(/<meta\b[^>]*>/gi, (tag) => {
+  html = html.replace(
+    new RegExp(
+      "<(iframe|object|script|video|audio|applet)\\b" + TAG_BODY + ">[\\s\\S]*?</\\1\\s*>",
+      "gi",
+    ),
+    () => {
+      report.embeds++;
+      return "";
+    },
+  );
+  // Round 17: an unclosed embed/script still applies to EOF in a
+  // browser (an unclosed script executes), so drop it and its body
+  // whole; the closed-element pass above already took paired forms.
+  html = html.replace(
+    new RegExp("<(iframe|object|script|video|audio|applet)\\b" + TAG_BODY + ">[\\s\\S]*$", "gi"),
+    () => {
+      report.embeds++;
+      return "";
+    },
+  );
+  html = html.replace(
+    tagRe("iframe|object|embed|script|video|audio|source|track|base|frame|bgsound|applet"),
+    () => {
+      report.embeds++;
+      return "";
+    },
+  );
+  html = html.replace(tagRe("meta"), (tag) => {
     if (/http-equiv\s*=\s*["']?\s*(?:refresh|content-security-policy)/i.test(tag)) {
       report.navigation++;
       return "";
     }
+    // Social-card image metas are fetched by scrapers, not the browser:
+    // a /photos/... (guarded 404) or external content URL must not ride
+    // out of repair in export/publish. Embedded data URIs stay.
+    const kind = val(attr(tag, "property")) || val(attr(tag, "name")) || val(attr(tag, "itemprop"));
+    if (/^(?:og:image(?::(?:url|secure_url))?|twitter:image(?::src)?|image)$/i.test(kind.trim())) {
+      const content = val(attr(tag, "content"));
+      if (content && !embedded(content)) {
+        report.images++;
+        return "";
+      }
+    }
     return tag;
   });
-  html = html.replace(/<link\b[^>]*>/gi, () => {
+  html = html.replace(tagRe("link"), () => {
     report.styles++;
     return "";
   });
-  html = html.replace(/<img\b[^>]*>/gi, (tag) => {
+  html = html.replace(tagRe("img"), (tag) => {
     const src = val(attr(tag, "src")),
       alt = val(attr(tag, "alt"));
     let next = tag;
@@ -122,18 +157,154 @@ export function repairDocument(input, curated = null) {
     }
     return next;
   });
-  html = html.replace(/<a\b[^>]*>/gi, (tag) => {
+  // Other fetched-image shapes a hand-edited/imported document can
+  // carry: image inputs, SVG image/use references, and presentational
+  // background attributes. Same rule as <img>: embedded data URIs and
+  // same-document fragments stay; anything else (including the guarded
+  // /photos/... namespace) is stripped, never exported as-is.
+  html = html.replace(tagRe("input"), (tag) => {
+    const src = val(attr(tag, "src"));
+    if (!src || embedded(src)) return tag;
+    report.images++;
+    return strip(tag, "src");
+  });
+  html = html.replace(tagRe("image|use|feimage"), (tag) => {
+    let next = tag;
+    for (const name of ["xlink:href", "href"]) {
+      const v = val(attr(next, name));
+      if (v && !v.startsWith("#") && !embedded(v)) {
+        report.images++;
+        next = strip(next, name);
+      }
+    }
+    return next;
+  });
+  // <image src> is parsed as <img> by HTML parsers and fetched; the
+  // href pass above only covers the SVG form.
+  html = html.replace(tagRe("image"), (tag) => {
+    const src = val(attr(tag, "src"));
+    if (!src || embedded(src)) return tag;
+    report.images++;
+    return strip(tag, "src");
+  });
+  // Remaining URL-bearing attributes (legacy image attrs, navigation
+  // and form targets, citation/manifest/archive references, SMIL
+  // animation values): same embedded/fragment-only rule, so no
+  // /photos/... string survives repair in any attribute.
+  html = html.replace(tagRe("[a-z][a-z0-9:-]*"), (tag) => {
+    let next = tag;
+    for (const name of [
+      "dynsrc",
+      "lowsrc",
+      "longdesc",
+      "usemap",
+      "cite",
+      "manifest",
+      "ping",
+      "action",
+      "formaction",
+      "archive",
+      "codebase",
+      "poster",
+      "values",
+      "to",
+      "from",
+    ]) {
+      const v = val(attr(next, name));
+      if (!v || embedded(v) || v.startsWith("#")) continue;
+      if ((name === "values" || name === "to" || name === "from") && !/[/:]/.test(v)) continue;
+      report.navigation++;
+      next = strip(next, name);
+    }
+    return next;
+  });
+  html = html.replace(tagRe("[a-z][a-z0-9:-]*"), (tag) => {
+    const bg = val(attr(tag, "background"));
+    if (!bg || embedded(bg)) return tag;
+    report.images++;
+    return strip(tag, "background");
+  });
+  html = html.replace(tagRe("a|area"), (tag) => {
     const href = attr(tag, "href");
     if (!href || /^#[a-z0-9_-]*$/i.test(val(href))) return tag;
     report.navigation++;
     return strip(strip(tag, "href"), "target").replace(/\s*\/?>$/, ' href="#">');
   });
-  const cleanCss = (css) =>
+  // CSS escapes can respell a fetching function/at-rule (u\72l(...),
+  // image-s\65t(...), @\69mport) and a comment can split name from "(";
+  // both still fetch in a browser but miss the literal passes below.
+  // Normalize only those names (embedded data URIs contain no backslash,
+  // so they cannot be rewritten) before cleaning.
+  const carriesPhotos = (v) => {
+    let d = v
+      .replace(/&#x([0-9a-f]+);?/gi, (_, h) =>
+        String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+      )
+      .replace(/&#(\d+);?/g, (_, n) => String.fromCodePoint(Math.min(parseInt(n, 10), 0x10ffff)))
+      .replace(/&sol;/gi, "/")
+      // URL parsers strip tab/LF/CR anywhere, so /pho\ttos/... (literal
+      // or entity-spelled) still fetches /photos/... when a lazy loader
+      // or handler assigns it. Strip before percent-decoding so a
+      // %09 (which URL parsers keep encoded) is not over-removed.
+      .replace(/[\t\r\n]/g, "")
+      .replace(/\\/g, "/");
+    try {
+      d = decodeURIComponent(d);
+    } catch {
+      /* keep raw */
+    }
+    // Round 16: a path-parameter spelling (/photos;x/...) is the
+    // same namespace to some static servers; fail closed on it too.
+    return /(?:^|[^a-z0-9])photos(?:\/|;[^/\s]*\/)/i.test(d.replace(/\\/g, "/"));
+  };
+  const unescapeCssName = (name) =>
+    name
+      .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) =>
+        String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+      )
+      .replace(/\\(.)/g, "$1");
+  const normalizeCssNames = (css) =>
     css
-      .replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')[^;]*;?/gi, () => {
+      .replace(
+        // eslint-disable-next-line no-control-regex -- C0 controls are the point (URL parsers strip them)
+        /(-?(?:[a-z_]|[^\x00-\x7f]|\\(?:[0-9a-f]{1,6}\s?|.))(?:[a-z0-9_-]|[^\x00-\x7f]|\\(?:[0-9a-f]{1,6}\s?|.))*)(?=\s*(?:\/\*[\s\S]*?\*\/\s*)?\()/gi,
+        (whole) => {
+          if (!whole.includes("\\")) return whole;
+          const plain = unescapeCssName(whole).toLowerCase();
+          return ["url", "image-set", "-webkit-image-set", "cross-fade"].includes(plain)
+            ? plain
+            : whole;
+        },
+      )
+      .replace(
+        /@(\\(?:[0-9a-f]{1,6}\s?|.)[a-z0-9_-]*(?:\\(?:[0-9a-f]{1,6}\s?|.)[a-z0-9_-]*)*)/gi,
+        (whole, name) => (unescapeCssName(name).toLowerCase() === "import" ? "@import" : whole),
+      )
+      .replace(
+        /\b(url|image-set|-webkit-image-set|cross-fade)(?:\s|\/\*[\s\S]*?\*\/)+(?=\()/gi,
+        "$1",
+      );
+  const cleanCss = (css) => {
+    let out = normalizeCssNames(css)
+      // image-set()/cross-fade() fetch string candidates without url().
+      .replace(/(?:-webkit-)?(?:image-set|cross-fade)\((?:[^()]|\([^()]*\))*\)/gi, (whole) => {
+        const refs = [
+          ...whole.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|"([^"]*)"|'([^']*)'/gi),
+        ].map((m) => (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? "").trim());
+        if (refs.length && refs.every((v) => embedded(v))) return whole;
         report.styles++;
-        return "";
+        return "none";
       })
+      // Round 16: a comment is whitespace-equivalent in CSS and a
+      // string needs no separator, so a comment-joined or spaceless
+      // @import of a guarded path fetches like the spaced form.
+      .replace(
+        /@import(?=[\s/"'(]|\/\*)(?:\s|\/\*[\s\S]*?\*\/)*(?:url\([^)]*\)|"[^"]*"|'[^']*')[^;]*;?/gi,
+        () => {
+          report.styles++;
+          return "";
+        },
+      )
       .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi, (whole, a, b, c) => {
         const v = (a ?? b ?? c ?? "").trim();
         // Embedded WOFF2 fonts are allowed by CONTENT_CSP (font-src data:).
@@ -145,12 +316,88 @@ export function repairDocument(input, curated = null) {
         report.styles++;
         return "none";
       });
-  html = html.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (tag, css) =>
-    tag.replace(css, cleanCss(css)),
+    // Round 16 fail-closed CSS sweep: a guarded path left in a CSS
+    // string (content:, @font-face src:, symbols:), a custom property
+    // (later read by var()/script), or a bare token still carries the
+    // namespace out of repair and trips the previewLeaks smoke
+    // detector on repaired output. Embedded data URIs stay (base64
+    // may contain the substring by chance).
+    out = out
+      .replace(/"([^"]*)"|'([^']*)'/g, (whole, a, b) => {
+        const v = a ?? b ?? "";
+        if (embedded(v) || !carriesPhotos(unescapeCssName(v))) return whole;
+        report.styles++;
+        return '""';
+      })
+      .replace(/(--[a-z0-9_-]+\s*:)([^;{}]*)/gi, (whole, name, v) => {
+        if (!carriesPhotos(unescapeCssName(v))) return whole;
+        report.styles++;
+        return name + "none";
+      })
+      .replace(/(?<![a-z0-9+/=])\/?photos(?:\/|;[^/\s;{}()]*\/)[^\s;{}()"'=]*/gi, () => {
+        report.styles++;
+        return "none";
+      });
+    return out;
+  };
+  // An unclosed <style> (or </style/>) still applies to EOF in a
+  // browser and fetches; clean to the close tag or end of input.
+  html = html.replace(
+    new RegExp("<style\\b" + TAG_BODY + ">([\\s\\S]*?)(?:</style\\s*/?>|$)", "gi"),
+    (tag, css) => (css ? tag.replace(css, cleanCss(css)) : tag),
   );
-  html = html.replace(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (whole, a, b) =>
-    whole.replace(a ?? b, cleanCss(a ?? b)),
+  html = html.replace(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (whole, a, b, c) =>
+    whole.replace(a ?? b ?? c, cleanCss(a ?? b ?? c)),
   );
+  // Fail-closed sweep (round 3): any remaining attribute, whatever its
+  // name (data-src lazy-load, on* handlers, SVG fill="url(...)", xlink:href
+  // on a/mpath/cursor, duplicate attributes after an embedded first value,
+  // meta content variants), whose entity/percent-decoded value carries the
+  // guarded /photos/ namespace is stripped whole. Comments carrying it go
+  // too. Plain text mentioning the path is copy, not a fetch, and stays.
+  html = html.replace(/<!--[\s\S]*?(?:-->|$)/g, (c) => {
+    if (!carriesPhotos(c)) return c;
+    report.navigation++;
+    return "";
+  });
+  html = html.replace(tagRe("[a-z][a-z0-9:-]*"), (tag) =>
+    tag
+      .replace(
+        /[\s/]([a-z][a-z0-9:_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        (whole, name, a, b, c) => {
+          const v = a ?? b ?? c ?? "";
+          if (embedded(v) || !carriesPhotos(v)) return whole;
+          report.navigation++;
+          return "";
+        },
+      )
+      // Round 6: a malformed attribute whose name is entity-spelled
+      // (src&#61; then a quoted guarded path) has no literal "=" for the sweep above,
+      // so the quoted value survived. Strip any remaining quoted
+      // segment in the tag that carries the namespace, with its
+      // preceding name characters.
+      .replace(/[^\s<>=/]*(?:"([^"]*)"|'([^']*)')/g, (whole, a, b) => {
+        const v = a ?? b ?? "";
+        if (embedded(v) || !carriesPhotos(v)) return whole;
+        report.navigation++;
+        return "";
+      }),
+  );
+  // Round 17: a DOCTYPE internal subset can declare an entity whose
+  // value is a guarded path (XML-flavoured parsers expand it), and a
+  // trailing incomplete tag at EOF carries its attributes past every
+  // tag pass above (each needs the closing ">"). Fail closed on both;
+  // a clean doctype / incomplete tag is left untouched.
+  html = html.replace(/<!DOCTYPE[\s\S]*?\]\s*>|<!DOCTYPE[^>]*>/gi, (decl) => {
+    if (!carriesPhotos(decl)) return decl;
+    report.navigation++;
+    return "<!DOCTYPE html>";
+  });
+  html = html.replace(/<[a-z][^>]*$/i, (tail) => {
+    if (!carriesPhotos(tail)) return tail;
+    report.navigation++;
+    return "";
+  });
   if (
     /<(?:form|iframe|object|embed|script|base)\b|<meta\b[^>]*http-equiv\s*=\s*["']?refresh|(?:href|src)\s*=\s*["']?\s*javascript:/i.test(
       html,
