@@ -141,6 +141,7 @@ try {
 const studioAssets = new Map();
 for (const name of [
   "index.html",
+  "favicon.svg",
   "style.css",
   "app.js",
   "design.js",
@@ -157,6 +158,7 @@ for (const name of [
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
 let studioUnexpected = 0;
+let studioFaviconRequests = 0;
 const studioServer = http.createServer((req, res) => {
   if (req.url === "/api/model-default") {
     res.setHeader("content-type", "application/json");
@@ -176,11 +178,9 @@ const studioServer = http.createServer((req, res) => {
   }
   const path = req.url === "/" ? "/index.html" : req.url;
   if (studioAssets.has(path)) {
-    const type = path.endsWith(".js")
-      ? "text/javascript"
-      : path.endsWith(".css")
-        ? "text/css"
-        : "text/html";
+    const types = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+    const type = types[path.slice(path.lastIndexOf("."))] ?? "text/html";
+    if (path === "/favicon.svg") studioFaviconRequests++;
     res.setHeader("content-type", type);
     res.end(studioAssets.get(path));
     return;
@@ -235,6 +235,7 @@ try {
     assert.equal(exit, 0, errors.slice(-1000));
     assert.match(output, /What do you want to bring to life\?/);
     assert.match(output, /liveward\./);
+    assert.match(output, /rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/);
     assert.equal((output.match(/class="starter"/g) ?? []).length, 12);
     assert.match(output, /12 templates/);
     // R8.2 gallery: 12 distinct illustrated thumbnails, action-only cards.
@@ -250,6 +251,7 @@ try {
     assert.match(output, /id="galleryReplace"[^>]*hidden/);
     assert.equal(studioUnexpected, 0);
   }
+  assert.ok(studioFaviconRequests > 0, "Chromium did not request the Studio favicon");
   console.log(
     "PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden",
   );

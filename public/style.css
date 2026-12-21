@@ -485,6 +485,11 @@ footer {
   font-size: 13px;
   padding: 6px 12px;
 }
+.clarification .row button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
 .corrupt {
   border-color: #d8a49e;
   background: #fdf6f5;
