@@ -6,10 +6,20 @@ import { mountEnabled, saveStatusCopy, createStudioMount } from "../public/works
 function fakeDoc() {
   const els = {};
   const mk = (tag) => ({
-    tag, children: [], dataset: {}, textContent: "", innerHTML: "",
-    setAttribute() {}, addEventListener() {},
-    appendChild(c) { this.children.push(c); return c; },
-    querySelector(sel) { return els[sel] ??= mk("div"); },
+    tag,
+    children: [],
+    dataset: {},
+    textContent: "",
+    innerHTML: "",
+    setAttribute() {},
+    addEventListener() {},
+    appendChild(c) {
+      this.children.push(c);
+      return c;
+    },
+    querySelector(sel) {
+      return (els[sel] ??= mk("div"));
+    },
   });
   const body = mk("body");
   return { documentElement: mk("html"), body, createElement: mk, querySelector: () => body };
@@ -19,7 +29,13 @@ test("flag default-off: legacy Studio untouched, no UI injected", () => {
   const doc = fakeDoc();
   assert.equal(mountEnabled({}), false);
   assert.equal(mountEnabled({ WORKSPACE_MOUNT_ENABLED: "yes" }), false);
-  const m = createStudioMount({ document: doc, fetchFn: async () => { throw new Error("must not fetch"); }, flags: {} });
+  const m = createStudioMount({
+    document: doc,
+    fetchFn: async () => {
+      throw new Error("must not fetch");
+    },
+    flags: {},
+  });
   assert.equal(m.enabled, false);
   assert.equal(doc.documentElement.dataset.workspaceMount, "off");
   assert.equal(doc.body.children.length, 0);
@@ -27,7 +43,11 @@ test("flag default-off: legacy Studio untouched, no UI injected", () => {
 
 test("flag on: mounts dashboard/save/history UI, publishing off, FE-1 off", () => {
   const doc = fakeDoc();
-  const m = createStudioMount({ document: doc, fetchFn: async () => ({ ok: false, status: 401, json: async () => null }), flags: { WORKSPACE_MOUNT_ENABLED: "true" } });
+  const m = createStudioMount({
+    document: doc,
+    fetchFn: async () => ({ ok: false, status: 401, json: async () => null }),
+    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+  });
   assert.equal(m.enabled, true);
   assert.equal(m.fe1, false);
   assert.equal(doc.documentElement.dataset.workspaceMount, "on");
@@ -42,12 +62,18 @@ test("save copy never claims saved without confirmed clean state", () => {
   assert.equal(saveStatusCopy({ autosave: { status: "clean" } }), "Saved");
   assert.equal(saveStatusCopy({ autosave: { status: "dirty" } }), "Unsaved changes");
   assert.equal(saveStatusCopy({ autosave: { status: "saving" } }), "Saving…");
-  assert.equal(saveStatusCopy({ autosave: { status: "clean" } }, { unknown: true }), "Check save status");
+  assert.equal(
+    saveStatusCopy({ autosave: { status: "clean" } }, { unknown: true }),
+    "Check save status",
+  );
 });
 
 test("44px patch + mount script present in candidate files", () => {
   const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-  assert.match(css, /#featureLibrary \.feature-library-list label \{ min-width: 44px; min-height: 44px; \}/);
+  assert.match(
+    css,
+    /#featureLibrary \.feature-library-list label \{ min-width: 44px; min-height: 44px; \}/,
+  );
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.match(html, /workspace-mount\.mjs/);
   assert.match(html, /Publishing isn't available yet/);
