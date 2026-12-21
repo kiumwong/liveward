@@ -189,8 +189,17 @@ export async function reserveFreeOperation(
     if (!previous) return { status: "not_admitted" };
     if (previous.kind !== kind || previous.fingerprint !== fingerprint || previous.units !== units)
       return { status: "conflict" };
-    const { fingerprint: _fingerprint, units: _units, ...replay } = previous;
-    return { status: "original", row: replay };
+    return {
+      status: "original",
+      row: {
+        account_id: previous.account_id,
+        op_key: previous.op_key,
+        receipt: previous.receipt,
+        kind: previous.kind,
+        state: previous.state,
+        day: previous.day,
+      },
+    };
   } catch {
     return { status: "unknown" };
   }
