@@ -1,5 +1,5 @@
-// Actual Worker fetch dispatch, local D1 and synthetic ledger/provider only.
-// Canonical ledger, real Studio and production activation remain separate.
+// Actual Worker fetch dispatch, local canonical D1 fixture and mock provider.
+// This cannot mount production, apply migrations or exercise the real Studio.
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +26,27 @@ async function addModule(path) {
     await addModule(posix.normalize(posix.join(posix.dirname(path), match[1])));
 }
 await addModule("src/worker.mjs");
+await addModule("src/free-route-ledger.mjs");
+await addModule("src/free-quota-projection.mjs");
+const schemaSql = await readFile(
+  new URL("../tests/fixtures/canonical-free-account-usage.sql", import.meta.url),
+  "utf8",
+);
+const canonicalSchema = [];
+let pending = "",
+  trigger = false;
+for (const line of schemaSql.split("\n")) {
+  const sql = line.replace(/--.*$/, "");
+  if (!sql.trim()) continue;
+  pending += sql + "\n";
+  if (/^\s*CREATE TRIGGER/i.test(sql)) trigger = true;
+  if (trigger ? /^\s*END;\s*$/i.test(sql) : /;\s*$/.test(sql)) {
+    canonicalSchema.push(pending.trim());
+    pending = "";
+    trigger = false;
+  }
+}
+assert.equal(pending, "");
 const root = await mkdtemp(join(tmpdir(), "lw-account-worker-"));
 const mf = new Miniflare({
   resourcePersistencePath: join(root, "data"),
@@ -47,35 +68,12 @@ const mf = new Miniflare({
               type: "esm",
               contents: `
 import worker,{createAccountWorkspaceCandidateWorker} from "./src/worker.mjs";
+import {makeFreeLedgerForRequest} from "./src/free-route-ledger.mjs";
+import {readFreeQuota} from "./src/free-quota-projection.mjs";
 const candidate=createAccountWorkspaceCandidateWorker({
   mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
-  ledgerForRequest(db) {
-    return {
-      async reserve(ctx) {
-        await db.prepare("INSERT INTO fixture_dispatches VALUES (?, ?, ?, 0, 0)").bind(ctx.operationId,ctx.accountId,ctx.kind).run();
-        return {...ctx,day:new Date().toISOString().slice(0,10),status:"reserved"};
-      },
-      async claim(ctx) {
-        await db.prepare("UPDATE fixture_dispatches SET claimed=claimed+1 WHERE op=?").bind(ctx.operationId).run();
-        return {...ctx,status:"claimed"};
-      },
-      async finish(ctx) {
-        await db.prepare("UPDATE fixture_dispatches SET finished=finished+1 WHERE op=?").bind(ctx.operationId).run();
-        return {...ctx,status:"settled"};
-      }
-    };
-  },
-  // Projection fixture only: not the canonical ledger or admission policy.
-  async readQuota(db,ctx) {
-    const rows=(await db.prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches").all()).results;
-    const owned=rows.filter(r=>r.owner===ctx.accountId);
-    const observedAtMs=Date.now();
-    return {...ctx,status:"known",observedAtMs,resetAtUtc:new Date((Math.floor(observedAtMs/86400000)+1)*86400000).toISOString(),
-      generateRemaining:2-owned.filter(r=>r.kind==="generate").length,
-      refineRemaining:3-owned.filter(r=>r.kind==="refine").length,
-      sharedAttemptsRemaining:25-rows.length,sharedComputeExhausted:false,
-      inFlight:owned.some(r=>r.finished===0)};
-  },
+  ledgerForRequest:makeFreeLedgerForRequest,
+  readQuota:readFreeQuota,
   provider:{async run(){return {choices:[{finish_reason:"stop",message:{content:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}}}}
 });
 export default {fetch(req,env,ctx){
@@ -100,7 +98,8 @@ try {
       ...publicCallbackSchema,
       ...workspaceSchema,
       ...sectionRevisionSchema,
-      "CREATE TABLE fixture_dispatches(op TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, claimed INTEGER NOT NULL, finished INTEGER NOT NULL) STRICT",
+      "CREATE TABLE generation_quota(day TEXT PRIMARY KEY, count INTEGER NOT NULL)",
+      ...canonicalSchema,
     ].map((sql) => db.prepare(sql)),
   );
   async function seed(n) {
@@ -212,7 +211,7 @@ try {
   );
   assert.equal((await request(A, "/api/projects/not-a-project", { ref: aRef })).status, 404);
   assert.equal(
-    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    (await db.prepare("SELECT COUNT(*) AS count FROM account_operations").first()).count,
     0,
   );
   const generated = await draft(A, aRef);
@@ -223,13 +222,22 @@ try {
   assert.equal(streamed.data.html, generated.data.html);
   const counts = (
     await db
-      .prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches ORDER BY kind")
+      .prepare("SELECT account_id AS owner,kind,state,units FROM account_operations ORDER BY kind")
       .all()
   ).results;
-  assert.deepEqual(counts, [
-    { owner: A.accountId, kind: "generate", claimed: 1, finished: 1 },
-    { owner: A.accountId, kind: "refine", claimed: 1, finished: 1 },
-  ]);
+  assert.deepEqual(
+    counts.map(({ owner, kind, state }) => ({ owner, kind, state })),
+    [
+      { owner: A.accountId, kind: "generation", state: "finished" },
+      { owner: A.accountId, kind: "refine", state: "finished" },
+    ],
+  );
+  const shared = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
+    .results;
+  assert.deepEqual(
+    shared.map((x) => x.count),
+    [counts.reduce((sum, row) => sum + row.units, 0), 2],
+  );
   const balanceA = await (await quota(A, aRef)).json();
   const balanceB = await (await quota(B, bRef)).json();
   assert.deepEqual(
@@ -241,10 +249,118 @@ try {
     [2, 3, 23],
   );
   assert.equal(
-    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    (await db.prepare("SELECT COUNT(*) AS count FROM account_operations").first()).count,
     2,
   );
   assert(!Object.hasOwn(balanceA, "sessionDigest") && !Object.hasOwn(balanceA, "accountId"));
+  // A's two rows survive an incomplete restore; the plausible-looking
+  // shared totals are lower. B has no personal history to reveal the gap.
+  const replaceShared = (row, value) =>
+    db.prepare("UPDATE generation_quota SET count=? WHERE day=?").bind(value, row.day);
+  await db.batch(shared.map((row) => replaceShared(row, 1)));
+  const frozenUsage = (
+    await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
+  ).results;
+  const frozenShared = (
+    await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+  ).results;
+  const unknownQuota = await quota(B, bRef);
+  assert.equal(unknownQuota.status, 503);
+  assert.deepEqual(await unknownQuota.json(), { status: "unknown", known: false });
+  assert.deepEqual(await draft(B, bRef), { status: 503, data: { status: "unknown" } });
+  assert.deepEqual(
+    (await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()).results,
+    frozenUsage,
+  );
+  assert.deepEqual(
+    (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+    frozenShared,
+  );
+  await db.batch(shared.map((row) => replaceShared(row, row.count)));
+  assert.equal((await quota(B, bRef)).status, 200);
+  console.log(
+    "PASS cross-account incomplete restore: display unknown, no admission or shared debit",
+  );
+  const blocked = async (who, ref, stream, status, data) => {
+    const beforeOps = (
+      await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
+    ).results;
+    const beforeShared = (
+      await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+    ).results;
+    const got = await draft(who, ref, stream);
+    assert.equal(got.status, status);
+    assert.deepEqual(got.data, data);
+    assert.deepEqual(
+      (await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all())
+        .results,
+      beforeOps,
+    );
+    assert.deepEqual(
+      (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+      beforeShared,
+    );
+  };
+  assert.equal((await draft(A, aRef)).status, 200);
+  await blocked(A, aRef, false, 429, { status: "limit", reason: "personal_generate" });
+  // A's Generate limit must not close the separate whole-site Refine bucket.
+  assert.equal((await draft(A, aRef, true)).status, 200);
+  assert.equal((await draft(A, aRef, true)).status, 200);
+  await blocked(A, aRef, true, 429, { status: "limit", reason: "personal_refine" });
+
+  const healthy = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
+    .results;
+  const day = healthy.find((row) => !row.day.startsWith("!neurons:"));
+  const compute = healthy.find((row) => row.day.startsWith("!neurons:"));
+  // Corrupt restored values are not a confirmed limit or authorization.
+  // Use SQL literals to preserve SQLite's stored type in the fixture.
+  for (const row of [day, compute]) {
+    for (const literal of ["5.5", "'invalid-counter'", "9007199254740992"]) {
+      await db
+        .prepare("UPDATE generation_quota SET count=" + literal + " WHERE day=?")
+        .bind(row.day)
+        .run();
+      const unreadable = await quota(B, bRef);
+      assert.equal(unreadable.status, 503);
+      assert.deepEqual(await unreadable.json(), { status: "unknown", known: false });
+      await blocked(B, bRef, false, 503, { status: "unknown" });
+      await replaceShared(row, row.count).run();
+    }
+  }
+  console.log("PASS six malformed restored-counter cases: no quota reason, no dispatch, no debit");
+  await db.batch([replaceShared(day, 25), replaceShared(compute, Math.max(25, compute.count))]);
+  await blocked(B, bRef, false, 429, { status: "limit", reason: "shared_attempts" });
+  await db.batch([replaceShared(day, day.count), replaceShared(compute, 9999)]);
+  await blocked(B, bRef, false, 429, { status: "limit", reason: "shared_compute" });
+  await db.batch(healthy.map((row) => replaceShared(row, row.count)));
+
+  // An earlier unresolved mock attempt stays active across windows and takes
+  // priority over personal exhaustion. It exposes no receipt, reset or counts.
+  const priorDay = await db.prepare("SELECT date('now','-1 day') AS d").first("d");
+  const oldTime = Date.now() - 86400000;
+  await db
+    .prepare(
+      `INSERT INTO account_operations(account_id,op_key,receipt,kind,day,fingerprint,units,plan,state,created_at,updated_at,dispatch_key)
+    VALUES (?,?,?,'generation',?, ?,25,'free','unknown',?,?,?)`,
+    )
+    .bind(
+      A.accountId,
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      priorDay,
+      "f".repeat(64),
+      oldTime,
+      oldTime,
+      crypto.randomUUID(),
+    )
+    .run();
+  await blocked(A, aRef, true, 409, { status: "active" });
+  await db.batch([replaceShared(day, 1), replaceShared(compute, 1)]);
+  await blocked(A, aRef, true, 503, { status: "unknown" });
+  await db.batch(healthy.map((row) => replaceShared(row, row.count)));
+  console.log(
+    "PASS typed Free refusal: personal Generate, personal Refine, shared attempts, shared compute, active, and unknown; no refusal debit",
+  );
   const create = await request(A, "/api/projects", {
     method: "POST",
     ref: aRef,
@@ -317,7 +433,7 @@ try {
     status: "session_ended",
   });
   console.log(
-    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; synthetic ledger/provider only",
+    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; canonical D1 fixture with mock provider only",
   );
 } finally {
   await mf.dispose();
