@@ -1,6 +1,7 @@
 // Local-only mounted Worker route composition. No flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
 
@@ -16,6 +17,7 @@ export function createAccountWorkspaceCandidateRouter({
   studioOrigin,
   key,
   ledgerForRequest,
+  readQuota,
   provider,
 } = {}) {
   if (
@@ -46,6 +48,20 @@ export function createAccountWorkspaceCandidateRouter({
     if (!workspace && !generation) return null;
     try {
       if (!env?.DB || typeof env.DB.withSession !== "function") return refusal(503, "unavailable");
+      if (path === "/api/workspace/quota") {
+        const accountBinding = await createWorkspaceAccountBinding({
+          mode,
+          db: env.DB.withSession("first-primary"),
+          key: localKey,
+        });
+        return await createAccountQuotaHttp({
+          mode,
+          studioOrigin,
+          db: env.DB,
+          accountBinding,
+          readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
+        })(request);
+      }
       if (generation) {
         const accountBinding = await createWorkspaceAccountBinding({
           mode,

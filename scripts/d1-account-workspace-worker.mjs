@@ -65,6 +65,17 @@ const candidate=createAccountWorkspaceCandidateWorker({
       }
     };
   },
+  // Projection fixture only: not the canonical ledger or admission policy.
+  async readQuota(db,ctx) {
+    const rows=(await db.prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches").all()).results;
+    const owned=rows.filter(r=>r.owner===ctx.accountId);
+    const observedAtMs=Date.now();
+    return {...ctx,status:"known",observedAtMs,resetAtUtc:new Date((Math.floor(observedAtMs/86400000)+1)*86400000).toISOString(),
+      generateRemaining:2-owned.filter(r=>r.kind==="generate").length,
+      refineRemaining:3-owned.filter(r=>r.kind==="refine").length,
+      sharedAttemptsRemaining:25-rows.length,sharedComputeExhausted:false,
+      inFlight:owned.some(r=>r.finished===0)};
+  },
   provider:{async run(){return {choices:[{finish_reason:"stop",message:{content:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}}}}
 });
 export default {fetch(req,env,ctx){
@@ -141,6 +152,27 @@ try {
   const aRef = await bind(A),
     bRef = await bind(B);
   assert.notEqual(aRef, bRef);
+  const quota = (identity, ref, headers = {}) =>
+    request(identity, "/api/workspace/quota", { ref, headers });
+  assert.equal((await quota(null, aRef)).status, 401);
+  assert.equal((await quota(B, aRef)).status, 409);
+  assert.equal(
+    (await quota(A, aRef, { Authorization: "Bearer fixture-pilot-bearer-not-a-real-secret" }))
+      .status,
+    403,
+  );
+  const initialQuota = await quota(A, aRef);
+  assert.equal(initialQuota.status, 200);
+  const initial = await initialQuota.json();
+  assert.deepEqual(
+    [
+      initial.generateRemaining,
+      initial.refineRemaining,
+      initial.sharedAttemptsRemaining,
+      initial.inFlight,
+    ],
+    [2, 3, 25, false],
+  );
   const draft = async (identity, ref, stream = false, extra = {}) => {
     const response = await request(identity, "/api/generate", {
       method: "POST",
@@ -198,6 +230,21 @@ try {
     { owner: A.accountId, kind: "generate", claimed: 1, finished: 1 },
     { owner: A.accountId, kind: "refine", claimed: 1, finished: 1 },
   ]);
+  const balanceA = await (await quota(A, aRef)).json();
+  const balanceB = await (await quota(B, bRef)).json();
+  assert.deepEqual(
+    [balanceA.generateRemaining, balanceA.refineRemaining, balanceA.sharedAttemptsRemaining],
+    [1, 2, 23],
+  );
+  assert.deepEqual(
+    [balanceB.generateRemaining, balanceB.refineRemaining, balanceB.sharedAttemptsRemaining],
+    [2, 3, 23],
+  );
+  assert.equal(
+    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    2,
+  );
+  assert(!Object.hasOwn(balanceA, "sessionDigest") && !Object.hasOwn(balanceA, "accountId"));
   const create = await request(A, "/api/projects", {
     method: "POST",
     ref: aRef,
@@ -251,6 +298,9 @@ try {
     .run();
   assert.equal((await request(A, path, { ref: aRef })).status, 401);
   assert.equal((await draft(A, aRef)).status, 401);
+  const invalidQuota = await quota(A, aRef);
+  assert.equal(invalidQuota.status, 401);
+  assert.equal((await invalidQuota.json()).known, false);
   // Model an identity becoming invalid after the HTTP preflight returned the
   // previously verified owner. Every bound SQL actor must still fail closed.
   const staleContext = { sessionDigest: A.digest, now: Date.now(), projectId: project.id };
@@ -267,7 +317,7 @@ try {
     status: "session_ended",
   });
   console.log(
-    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation; synthetic ledger/provider only",
+    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; synthetic ledger/provider only",
   );
 } finally {
   await mf.dispose();
