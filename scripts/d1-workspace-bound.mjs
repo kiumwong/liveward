@@ -1,7 +1,7 @@
 // Local-only real Workerd/D1 integration contract. Synthetic accounts, no
 // network provider, production route, migration, or real user content.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { before, after } from "node:test";
@@ -23,6 +23,28 @@ const document = { documentContractVersion: 1, html: "<html><body>Synthetic A</b
 let root, mf, db;
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "lw-bound-d1-"));
+  // Ship the exact server adapter modules into Workerd for a second path:
+  // actual Worker fetch dispatch (not just Node calling the D1 binding).
+  const modulePaths = [
+    "src/auth/session.mjs",
+    "src/auth/request-security.mjs",
+    "src/section.mjs",
+    "src/workspace/actor-scope.mjs",
+    "src/workspace/account-binding.mjs",
+    "src/workspace/bound-http.mjs",
+    "src/workspace/d1.mjs",
+    "src/workspace/document.mjs",
+    "src/workspace/http.mjs",
+    "src/workspace/revisions.mjs",
+  ];
+  const modules = Object.fromEntries(
+    await Promise.all(
+      modulePaths.map(async (path) => [
+        path,
+        { type: "esm", contents: await readFile(new URL("../" + path, import.meta.url), "utf8") },
+      ]),
+    ),
+  );
   mf = new Miniflare({
     resourcePersistencePath: join(root, "data"),
     unsafeDevRegistryPath: join(root, "registry"),
@@ -35,9 +57,17 @@ before(async () => {
           manifest: {
             mainModule: "index.mjs",
             modules: {
+              ...modules,
               "index.mjs": {
                 type: "esm",
-                contents: "export default{fetch(){return new Response()}}",
+                contents: `import { createBoundWorkspaceHttp } from "./src/workspace/bound-http.mjs";
+                  export default { async fetch(request, env) {
+                    const handle = await createBoundWorkspaceHttp({
+                      mode: "test", studioOrigin: "${origin}", db: env.DB,
+                      key: new Uint8Array(32).fill(9),
+                    });
+                    return (await handle(request)) ?? new Response("Not found", { status: 404 });
+                  } };`,
               },
             },
           },
@@ -171,6 +201,21 @@ async function fixture() {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+  const workerRequest = (n, ref, path, method = "GET", body, extraHeaders = {}) =>
+    mf.dispatchFetch(origin + path, {
+      method,
+      headers: {
+        Cookie: "__Host-liveward_session=" + tokens[n],
+        Origin: origin,
+        "Sec-Fetch-Site": "same-origin",
+        ...(method === "GET"
+          ? {}
+          : { "Content-Type": "application/json", "X-Liveward-Mutation": "1" }),
+        ...(ref === undefined ? {} : { "X-Liveward-Account-Ref": ref }),
+        ...extraHeaders,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
   const binding = async (n) =>
     await (await request(n, undefined, "/api/workspace/account-binding")).json();
   const refA = (await binding(1)).accountRef,
@@ -216,6 +261,7 @@ async function fixture() {
     digests,
     request,
     dispatch,
+    workerRequest,
     binding,
     refA,
     refB,
@@ -677,4 +723,95 @@ test("real D1: inconsistent current pointer and excessive history fail closed", 
   assert.deepEqual(await excessive.json(), { error: "outcome_unconfirmed" });
   assert.equal(await f.count("workspace_revisions"), 201);
   assert.equal(await f.count("workspace_draft_operations"), 1);
+});
+
+test("actual Workerd fetch: bound identity, canonical routes, and exact save/receipt/history/reopen", async () => {
+  const f = await fixture();
+  const binding = await f.workerRequest(1, undefined, "/api/workspace/account-binding");
+  assert.equal(binding.status, 200);
+  const verified = await binding.json();
+  assert.equal(verified.accountRef, f.refA);
+  assert.deepEqual(Object.keys(verified).sort(), ["accountRef", "expiresAt", "status"]);
+  assert.match(binding.headers.get("Cache-Control"), /no-store/);
+  const list = await f.workerRequest(1, f.refA, "/api/projects");
+  assert.deepEqual(
+    (await list.json()).projects.map((p) => p.id),
+    [f.project.id],
+  );
+  const draftPath = f.path + "/draft";
+  const receiptPath = draftPath + "/operations/" + f.draft.operationId;
+  const initial = await f.workerRequest(1, f.refA, receiptPath);
+  assert.deepEqual(await initial.json(), { status: "not_recorded" });
+  const saved = await f.workerRequest(1, f.refA, draftPath, "POST", f.draft);
+  assert.equal(saved.status, 200);
+  const ack = await saved.json();
+  assert.equal(ack.draftVersion, 1);
+  const rotated = await f.workerRequest(3, undefined, "/api/workspace/account-binding");
+  assert.equal((await rotated.json()).accountRef, f.refA);
+  const checked = await f.workerRequest(3, f.refA, receiptPath);
+  assert.deepEqual(await checked.json(), { status: "recorded", ...ack });
+  const history = await f.workerRequest(3, f.refA, f.path + "/history");
+  assert.equal(history.status, 200);
+  const entries = await history.json();
+  assert.equal(entries.revisionId, ack.revisionId);
+  assert.deepEqual(
+    entries.revisions.map((x) => x.revisionId),
+    [ack.revisionId],
+  );
+  const reopened = await f.workerRequest(3, f.refA, f.path);
+  assert.equal((await reopened.json()).project.revision.html, document.html);
+  assert.equal(await f.count("workspace_draft_operations"), 1);
+  assert.equal(await f.count("workspace_revisions"), 1);
+});
+
+test("actual Workerd fetch: wrong owner, wrong origin, revoked cookie and unsupported route fail closed", async () => {
+  const f = await fixture();
+  const path = f.path + "/draft";
+  const rejected = await f.workerRequest(2, f.refA, path, "POST", f.draft);
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(await rejected.json(), { error: "session_changed" });
+  assert.equal((await f.workerRequest(2, f.refB, f.path + "/history")).status, 404);
+  const wrongOrigin = await f.workerRequest(1, f.refA, path, "POST", f.draft, {
+    Origin: "https://other.example.invalid",
+  });
+  assert.equal(wrongOrigin.status, 403);
+  const withoutMutation = await f.workerRequest(1, f.refA, path, "POST", f.draft, {
+    "X-Liveward-Mutation": "0",
+  });
+  assert.equal(withoutMutation.status, 403);
+  await write("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?", f.digests[1]);
+  assert.equal((await f.workerRequest(1, f.refA, f.path)).status, 401);
+  assert.equal((await f.workerRequest(1, undefined, "/api/account-binding")).status, 404);
+  await f.unchanged();
+});
+
+test("actual Workerd fetch: create and brief CAS are scoped and idempotent", async () => {
+  const f = await fixture();
+  const request = {
+    operationId: id(),
+    title: "Created in Workerd",
+    brief: "Initial synthetic brief",
+  };
+  const created = await f.workerRequest(1, f.refA, "/api/projects", "POST", request);
+  assert.equal(created.status, 201);
+  const { project } = await created.json();
+  const replay = await f.workerRequest(3, f.refA, "/api/projects", "POST", request);
+  assert.equal(replay.status, 201);
+  assert.deepEqual(await replay.json(), { project });
+  const path = "/api/projects/" + project.id;
+  const update = { operationId: id(), expectedInputVersion: 1, brief: "Updated synthetic brief" };
+  const patched = await f.workerRequest(3, f.refA, path, "PATCH", update);
+  assert.equal(patched.status, 200);
+  assert.equal((await patched.json()).project.inputVersion, 2);
+  assert.equal(
+    (await f.workerRequest(1, f.refA, path, "PATCH", { ...update, operationId: id() })).status,
+    409,
+  );
+  assert.equal((await f.workerRequest(2, f.refB, path, "PATCH", update)).status, 404);
+  assert.equal((await f.workerRequest(2, f.refB, path)).status, 404);
+  const current = await f.workerRequest(1, f.refA, path);
+  assert.equal((await current.json()).project.brief, update.brief);
+  assert.equal(await f.count("workspace_projects"), 2);
+  assert.equal(await f.count("workspace_operations"), 3);
+  assert.equal(await f.count("workspace_draft_operations"), 0);
 });
