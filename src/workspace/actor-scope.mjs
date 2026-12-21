@@ -17,7 +17,10 @@ export function createWorkspaceActorScope(expectedAccountId) {
           bound
             ? `AND a.id=?${index}
           AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)
-          AND EXISTS(SELECT 1 FROM public_oauth_session_links l WHERE l.digest=s.digest)`
+          AND a.issuer='https://accounts.google.com'
+          AND EXISTS(SELECT 1 FROM public_oauth_session_links l
+            JOIN public_oauth_flows f ON f.state_digest=l.state_digest AND f.phase=2
+            WHERE l.digest=s.digest)`
             : ""
         }
       )`;

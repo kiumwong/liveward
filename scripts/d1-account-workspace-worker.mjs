@@ -1,0 +1,275 @@
+// Actual Worker fetch dispatch, local D1 and synthetic ledger/provider only.
+// Canonical ledger, real Studio and production activation remain separate.
+import assert from "node:assert/strict";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { Miniflare } from "miniflare";
+import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
+import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
+import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
+import { digestToken } from "../src/auth/session.mjs";
+import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
+import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
+import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
+
+const origin = "https://studio.example.invalid";
+const html =
+  "<html><head><title>Private draft</title></head><body><h1>Private draft</h1></body></html>";
+const moduleGraph = {};
+async function addModule(path) {
+  if (moduleGraph[path]) return;
+  const source = await readFile(new URL("../" + path, import.meta.url), "utf8");
+  moduleGraph[path] = { type: "esm", contents: source };
+  for (const match of source.matchAll(/(?:from\s*|import\s*)["'](\.[^"']+)["']/g))
+    await addModule(posix.normalize(posix.join(posix.dirname(path), match[1])));
+}
+await addModule("src/worker.mjs");
+const root = await mkdtemp(join(tmpdir(), "lw-account-worker-"));
+const mf = new Miniflare({
+  resourcePersistencePath: join(root, "data"),
+  unsafeDevRegistryPath: join(root, "registry"),
+  workers: [
+    {
+      config: {
+        name: "lw-account-worker",
+        compatibilityDate: "2026-03-24",
+        env: {
+          DB: { type: "d1", id: "lw-account-worker" },
+          PILOT_TOKEN: { type: "json", value: "fixture-pilot-bearer-not-a-real-secret" },
+        },
+        manifest: {
+          mainModule: "entry.mjs",
+          modules: {
+            ...moduleGraph,
+            "entry.mjs": {
+              type: "esm",
+              contents: `
+import worker,{createAccountWorkspaceCandidateWorker} from "./src/worker.mjs";
+const candidate=createAccountWorkspaceCandidateWorker({
+  mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
+  ledgerForRequest(db) {
+    return {
+      async reserve(ctx) {
+        await db.prepare("INSERT INTO fixture_dispatches VALUES (?, ?, ?, 0, 0)").bind(ctx.operationId,ctx.accountId,ctx.kind).run();
+        return {...ctx,day:new Date().toISOString().slice(0,10),status:"reserved"};
+      },
+      async claim(ctx) {
+        await db.prepare("UPDATE fixture_dispatches SET claimed=claimed+1 WHERE op=?").bind(ctx.operationId).run();
+        return {...ctx,status:"claimed"};
+      },
+      async finish(ctx) {
+        await db.prepare("UPDATE fixture_dispatches SET finished=finished+1 WHERE op=?").bind(ctx.operationId).run();
+        return {...ctx,status:"settled"};
+      }
+    };
+  },
+  provider:{async run(){return {choices:[{finish_reason:"stop",message:{content:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}}}}
+});
+export default {fetch(req,env,ctx){
+  // Only this local fixture can choose the untouched default export.
+  return req.headers.get("X-Fixture-Default")==="1"?worker.fetch(req,env,ctx):candidate.fetch(req,env,ctx);
+}};
+`,
+            },
+          },
+        },
+      },
+    },
+  ],
+  cf: false,
+});
+try {
+  const db = await mf.getD1Database("DB");
+  await db.batch(
+    [
+      ...googleAccountSchema,
+      ...publicOAuthSchema,
+      ...publicCallbackSchema,
+      ...workspaceSchema,
+      ...sectionRevisionSchema,
+      "CREATE TABLE fixture_dispatches(op TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, claimed INTEGER NOT NULL, finished INTEGER NOT NULL) STRICT",
+    ].map((sql) => db.prepare(sql)),
+  );
+  async function seed(n) {
+    const token = Buffer.alloc(32, n).toString("base64url"),
+      accountId = crypto.randomUUID(),
+      digest = await digestToken(token),
+      now = Date.now(),
+      state = "fixture-state-" + n;
+    await db.batch([
+      db
+        .prepare("INSERT INTO auth_accounts VALUES (?,?,?,1)")
+        .bind(accountId, "https://accounts.google.com", "fixture-" + n),
+      db
+        .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+        .bind(digest, accountId, now + 600000),
+      db
+        .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
+        .bind(state, "intent-" + n, "proof-" + n, "browser-" + n, "", "", now, now + 60000),
+      db.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").bind(state, digest),
+    ]);
+    return { token, accountId, state, digest };
+  }
+  const A = await seed(1),
+    B = await seed(2);
+  const request = (identity, path, { method = "GET", ref, body, headers = {} } = {}) => {
+    const h = new Headers(headers);
+    if (identity) h.set("Cookie", "__Host-liveward_session=" + identity.token);
+    if (ref) h.set("X-Liveward-Account-Ref", ref);
+    if (method !== "GET") {
+      h.set("Origin", origin);
+      h.set("Sec-Fetch-Site", "same-origin");
+      h.set("Content-Type", "application/json");
+      h.set("X-Liveward-Mutation", "1");
+    }
+    return mf.dispatchFetch(origin + path, {
+      method,
+      headers: h,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  };
+  const bind = async (identity) => {
+    const response = await request(identity, "/api/workspace/account-binding");
+    assert.equal(response.status, 200);
+    const value = await response.json();
+    assert.equal(value.status, "authenticated");
+    assert.doesNotMatch(JSON.stringify(value), new RegExp(identity.accountId));
+    return value.accountRef;
+  };
+  const aRef = await bind(A),
+    bRef = await bind(B);
+  assert.notEqual(aRef, bRef);
+  const draft = async (identity, ref, stream = false, extra = {}) => {
+    const response = await request(identity, "/api/generate", {
+      method: "POST",
+      ref,
+      body: { prompt: "Build private draft", ...(stream ? { html } : {}) },
+      headers: {
+        "X-Liveward-Operation": crypto.randomUUID(),
+        Accept: stream ? "application/x-ndjson" : "application/json",
+        ...extra,
+      },
+    });
+    return response.headers.get("Content-Type")?.startsWith("application/x-ndjson")
+      ? JSON.parse((await response.text()).trim())
+      : { status: response.status, data: await response.json() };
+  };
+  assert.equal((await draft(null, aRef)).status, 401);
+  assert.equal((await draft(B, aRef, true)).status, 401);
+  assert.equal(
+    (
+      await draft(A, aRef, false, {
+        Authorization: "Bearer fixture-pilot-bearer-not-a-real-secret",
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await draft(A, aRef, false, { "X-Fixture-Default": "1" })).status, 401);
+  assert.equal(
+    (
+      await request(A, "/api/publish", {
+        method: "POST",
+        ref: aRef,
+        body: {},
+        headers: { Authorization: "Bearer fixture-pilot-bearer-not-a-real-secret" },
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await request(A, "/api/projects/not-a-project", { ref: aRef })).status, 404);
+  assert.equal(
+    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    0,
+  );
+  const generated = await draft(A, aRef);
+  assert.equal(generated.status, 200);
+  assert.match(generated.data.html, /Private draft/);
+  const streamed = await draft(A, aRef, true);
+  assert.equal(streamed.status, 200);
+  assert.equal(streamed.data.html, generated.data.html);
+  const counts = (
+    await db
+      .prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches ORDER BY kind")
+      .all()
+  ).results;
+  assert.deepEqual(counts, [
+    { owner: A.accountId, kind: "generate", claimed: 1, finished: 1 },
+    { owner: A.accountId, kind: "refine", claimed: 1, finished: 1 },
+  ]);
+  const create = await request(A, "/api/projects", {
+    method: "POST",
+    ref: aRef,
+    body: { operationId: crypto.randomUUID(), title: "Private draft", brief: "Fixture" },
+  });
+  assert.equal(create.status, 201);
+  const { project } = await create.json();
+  const path = "/api/projects/" + project.id;
+  const receiptId = crypto.randomUUID();
+  const save = async (baseRevisionId, draftVersion, content, operationId = crypto.randomUUID()) =>
+    request(A, path + "/draft", {
+      method: "POST",
+      ref: aRef,
+      body: {
+        operationId,
+        baseRevisionId,
+        draftVersion,
+        document: { documentContractVersion: 1, html: content },
+      },
+    });
+  const first = await save(null, 0, generated.data.html, receiptId);
+  assert.equal(first.status, 200);
+  const rev = await first.json();
+  const receipt = await request(A, path + "/draft/operations/" + receiptId, { ref: aRef });
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(await receipt.json(), { status: "recorded", ...rev });
+  const read = await request(A, path, { ref: aRef });
+  assert.equal(read.status, 200);
+  const reopened = (await read.json()).project;
+  assert.equal(reopened.revisionId, rev.revisionId);
+  assert.equal(reopened.revision.html, generated.data.html);
+  const next = await save(
+    rev.revisionId,
+    rev.draftVersion,
+    "<html><body>Edited after reopen</body></html>",
+  );
+  assert.equal(next.status, 200);
+  const second = await next.json();
+  assert.equal(second.draftVersion, 2);
+  const history = await request(A, path + "/history", { ref: aRef });
+  assert.equal(history.status, 200);
+  assert.deepEqual(
+    new Set((await history.json()).revisions.map((r) => r.revisionId)),
+    new Set([rev.revisionId, second.revisionId]),
+  );
+  assert.equal((await request(B, path, { ref: aRef })).status, 409);
+  assert.equal((await request(B, path, { ref: bRef })).status, 404);
+  await db
+    .prepare("UPDATE public_oauth_flows SET phase=3 WHERE state_digest=?")
+    .bind(A.state)
+    .run();
+  assert.equal((await request(A, path, { ref: aRef })).status, 401);
+  assert.equal((await draft(A, aRef)).status, 401);
+  // Model an identity becoming invalid after the HTTP preflight returned the
+  // previously verified owner. Every bound SQL actor must still fail closed.
+  const staleContext = { sessionDigest: A.digest, now: Date.now(), projectId: project.id };
+  const staleStore = createD1WorkspaceStore(db, { expectedAccountId: A.accountId });
+  const staleRevisions = createRevisionStore(db, { expectedAccountId: A.accountId });
+  assert.deepEqual(await staleStore.readCurrent(staleContext), { status: "session_ended" });
+  assert.deepEqual(await staleRevisions.history(staleContext), { status: "session_ended" });
+  await db
+    .prepare("UPDATE auth_accounts SET issuer=? WHERE id=?")
+    .bind("https://example.invalid", B.accountId)
+    .run();
+  const wrongIssuer = createD1WorkspaceStore(db, { expectedAccountId: B.accountId });
+  assert.deepEqual(await wrongIssuer.list({ sessionDigest: B.digest, now: Date.now() }), {
+    status: "session_ended",
+  });
+  console.log(
+    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation; synthetic ledger/provider only",
+  );
+} finally {
+  await mf.dispose();
+  await rm(root, { recursive: true, force: true });
+}
