@@ -22,7 +22,7 @@ function report(baselineAbsolute, candidateAbsolute) {
   };
 }
 
-test("all relative gates and the inclusive ceiling open only independent review", () => {
+test("relative gates and the inclusive ceiling pass only the numeric rubric", () => {
   const result = evaluatePhotoHoldoutThresholds(report(side(36, 8, 2), side(36, 9, 2)));
   assert.deepEqual(result, {
     checks: {
@@ -33,7 +33,8 @@ test("all relative gates and the inclusive ceiling open only independent review"
     },
     improvesOffline: true,
     withinFalseMatchCeiling: true,
-    readyForIndependentSlotAndRightsReview: true,
+    unsupportedLanguageTotalsConsistent: null,
+    passesNumericGateForIndependentSlotAndRightsReview: true,
   });
 });
 
@@ -46,20 +47,20 @@ test("equal performance and individual relative regressions do not pass", () => 
   ]) {
     const result = evaluatePhotoHoldoutThresholds(report(side(36, 8, 2), candidate));
     assert.equal(result.checks[key], false);
-    assert.equal(result.readyForIndependentSlotAndRightsReview, false);
+    assert.equal(result.passesNumericGateForIndependentSlotAndRightsReview, false);
   }
   const belowCeilingButWorse = evaluatePhotoHoldoutThresholds(
     report(side(36, 8, 1), side(36, 9, 2)),
   );
   assert.equal(belowCeilingButWorse.withinFalseMatchCeiling, true);
-  assert.equal(belowCeilingButWorse.readyForIndependentSlotAndRightsReview, false);
+  assert.equal(belowCeilingButWorse.passesNumericGateForIndependentSlotAndRightsReview, false);
 });
 
 test("relative improvement cannot bypass the absolute ceiling", () => {
   const result = evaluatePhotoHoldoutThresholds(report(side(36, 8, 4), side(36, 9, 3)));
   assert.equal(result.improvesOffline, true);
   assert.equal(result.withinFalseMatchCeiling, false);
-  assert.equal(result.readyForIndependentSlotAndRightsReview, false);
+  assert.equal(result.passesNumericGateForIndependentSlotAndRightsReview, false);
 });
 
 test("missing, inconsistent, and wrong-cohort values are rejected", () => {
@@ -73,6 +74,28 @@ test("missing, inconsistent, and wrong-cohort values are rejected", () => {
     (r) => (r.candidateAbsolute.business.correct = 49),
     (r) => (r.candidateDetectorMode = "legacy"),
     (r) => (r.setId = "unexpected"),
+  ]) {
+    const input = valid();
+    alter(input);
+    assert.throws(() => evaluatePhotoHoldoutThresholds(input), /photo holdout/);
+  }
+});
+
+test("optional language aggregates must have both groups and reconcile on both sides", () => {
+  const valid = () => ({
+    ...report(side(36, 8, 2), side(36, 9, 2)),
+    unsupportedByLanguage: {
+      english: { total: 14, baselineFalseMatches: 1, candidateFalseMatches: 0 },
+      other: { total: 10, baselineFalseMatches: 1, candidateFalseMatches: 2 },
+    },
+  });
+  assert.equal(evaluatePhotoHoldoutThresholds(valid()).unsupportedLanguageTotalsConsistent, true);
+  for (const alter of [
+    (r) => delete r.unsupportedByLanguage.other,
+    (r) => (r.unsupportedByLanguage.english.total = 13),
+    (r) => (r.unsupportedByLanguage.english.baselineFalseMatches = 0),
+    (r) => (r.unsupportedByLanguage.other.candidateFalseMatches = 1),
+    (r) => (r.unsupportedByLanguage.english.candidateFalseMatches = -1),
   ]) {
     const input = valid();
     alter(input);

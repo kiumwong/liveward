@@ -1,5 +1,6 @@
-// Decision rubric only. A passing report is not authorization to score sealed
-// data, activate image matching, or skip independent slot and license review.
+// Numeric rubric only. Passing does not establish independent custody,
+// preregistered language coverage, prediction commitments, or slot and license review.
+// It does not authorize scoring sealed data or activating image matching.
 export function evaluatePhotoHoldoutThresholds(report) {
   if (
     report?.setId !== "dot-candidate-dec19-a" ||
@@ -30,6 +31,28 @@ export function evaluatePhotoHoldoutThresholds(report) {
 
   const baseline = side(report.baselineAbsolute);
   const candidate = side(report.candidateAbsolute);
+  let unsupportedLanguageTotalsConsistent = null;
+  if (report.unsupportedByLanguage !== undefined) {
+    const split = report.unsupportedByLanguage;
+    const english = split?.english;
+    const other = split?.other;
+    if (
+      !Number.isInteger(english?.total) ||
+      !Number.isInteger(other?.total) ||
+      english.total < 0 ||
+      other.total < 0 ||
+      english.total + other.total !== 24 ||
+      count(english, "baselineFalseMatches", english.total) +
+        count(other, "baselineFalseMatches", other.total) !==
+        baseline.falseMatches ||
+      count(english, "candidateFalseMatches", english.total) +
+        count(other, "candidateFalseMatches", other.total) !==
+        candidate.falseMatches
+    )
+      throw Error("Inconsistent photo holdout language totals");
+    unsupportedLanguageTotalsConsistent = true;
+  }
+
   const checks = {
     supportedImproved: candidate.supported > baseline.supported,
     multilingualImproved: candidate.multilingual > baseline.multilingual,
@@ -42,6 +65,7 @@ export function evaluatePhotoHoldoutThresholds(report) {
     checks,
     improvesOffline,
     withinFalseMatchCeiling,
-    readyForIndependentSlotAndRightsReview: improvesOffline && withinFalseMatchCeiling,
+    unsupportedLanguageTotalsConsistent,
+    passesNumericGateForIndependentSlotAndRightsReview: improvesOffline && withinFalseMatchCeiling,
   };
 }
