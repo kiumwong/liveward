@@ -35,6 +35,19 @@ async function fixture(t) {
   // Small synchronous SQLite adapter; an injected hook changes auth state
   // after the HTTP resolver's two lookups but before the store's SQL action.
   const db = {
+    withSession(mode) {
+      assert.equal(mode, "first-primary");
+      return {
+        prepare(statement) {
+          return {
+            bind(...args) {
+              const bound = db.prepare(statement).bind(...args);
+              return { all: async () => bound.run() };
+            },
+          };
+        },
+      };
+    },
     prepare(statement) {
       return {
         bind(...args) {

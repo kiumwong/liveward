@@ -26,6 +26,7 @@ before(async () => {
   // Ship the exact server adapter modules into Workerd for a second path:
   // actual Worker fetch dispatch (not just Node calling the D1 binding).
   const modulePaths = [
+    "src/account-generation-delivery.mjs",
     "src/auth/session.mjs",
     "src/auth/request-security.mjs",
     "src/section.mjs",
@@ -149,6 +150,8 @@ async function fixture() {
     }
   }
   let race = null;
+  let afterRace = null;
+  let failPrimary = false;
   // Only intercept the scoped SQL write/read, AFTER the real two binding
   // lookups. The SQL and transactional batch continue on actual local D1.
   const beforeScoped = async () => {
@@ -156,7 +159,16 @@ async function fixture() {
     race = null;
     if (action) await action();
   };
+  const afterScoped = async () => {
+    const action = afterRace;
+    afterRace = null;
+    if (action) await action();
+  };
   const wrapped = {
+    withSession(mode) {
+      if (failPrimary) throw Error("Fixture primary unavailable");
+      return db.withSession(mode);
+    },
     prepare(sql) {
       const statement = db.prepare(sql);
       return {
@@ -167,7 +179,9 @@ async function fixture() {
             first: (...x) => bound.first(...x),
             async all() {
               await beforeScoped();
-              return bound.all();
+              const result = await bound.all();
+              await afterScoped();
+              return result;
             },
           };
         },
@@ -175,7 +189,9 @@ async function fixture() {
     },
     async batch(statements) {
       await beforeScoped();
-      return db.batch(statements.map((x) => x.statement));
+      const result = await db.batch(statements.map((x) => x.statement));
+      await afterScoped();
+      return result;
     },
   };
   const handle = await createBoundWorkspaceHttp({
@@ -281,6 +297,12 @@ async function fixture() {
     unchanged,
     race: (fn) => {
       race = fn;
+    },
+    afterRace: (fn) => {
+      afterRace = fn;
+    },
+    primaryFailure: (value) => {
+      failPrimary = value;
     },
   };
 }
@@ -1006,4 +1028,84 @@ test("actual Workerd fetch: captured create/brief original receipt is idempotent
   assert.equal(await f.count("workspace_draft_operations"), 1);
   capture.close();
   controller.dispose();
+});
+
+test("late session revocation after authoritative read suppresses private document", async () => {
+  const f = await fixture();
+  assert.equal((await f.request(1, f.refA, f.path + "/draft", "POST", f.draft)).status, 200);
+  f.afterRace(() =>
+    write("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?", f.digests[1]),
+  );
+  const response = await f.request(1, f.refA, f.path);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "session_ended" });
+  const fresh = await f.request(3, f.refA, f.path);
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).project.revision.html, document.html);
+});
+test("late revocation after committed Save withholds receipt without undo or second write", async () => {
+  const f = await fixture();
+  f.afterRace(() =>
+    write("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?", f.digests[1]),
+  );
+  const response = await f.request(1, f.refA, f.path + "/draft", "POST", f.draft);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "session_ended" });
+  assert.equal(await f.count("workspace_draft_operations"), 1);
+  assert.equal(await f.count("workspace_revisions"), 1);
+  const receipt = await f.request(3, f.refA, f.path + "/draft/operations/" + f.draft.operationId);
+  assert.equal(receipt.status, 200);
+  const confirmed = await receipt.json();
+  assert.equal(confirmed.status, "recorded");
+  const reopened = (await (await f.request(3, f.refA, f.path)).json()).project;
+  assert.equal(reopened.revisionId, confirmed.revisionId);
+  assert.equal(reopened.revision.html, document.html);
+  assert.equal(await f.count("workspace_revisions"), 1);
+});
+
+test("primary unavailable after committed Save reports unconfirmed; exact receipt is recoverable", async () => {
+  const f = await fixture();
+  f.afterRace(() => f.primaryFailure(true));
+  const response = await f.request(1, f.refA, f.path + "/draft", "POST", f.draft);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "outcome_unconfirmed" });
+  assert.equal(await f.count("workspace_revisions"), 1);
+  f.primaryFailure(false);
+  const r = await f.request(3, f.refA, f.path + "/draft/operations/" + f.draft.operationId);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "recorded");
+  assert.equal(await f.count("workspace_revisions"), 1);
+});
+test("parallel account reads on shared HTTP constructor never reuse another request owner", async () => {
+  const f = await fixture();
+  const b = await f.request(2, f.refB, "/api/projects", "POST", {
+    operationId: id(),
+    title: "B",
+    brief: "private B",
+  });
+  assert.equal(b.status, 201);
+  const bPath = "/api/projects/" + (await b.json()).project.id;
+  let entered, release;
+  const pending = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const proceed = new Promise((resolve) => {
+    release = resolve;
+  });
+  f.afterRace(async () => {
+    entered();
+    await proceed;
+  });
+  const aRead = f.request(1, f.refA, f.path);
+  await pending;
+  try {
+    const bRead = await f.request(2, f.refB, bPath);
+    assert.equal(bRead.status, 200);
+    assert.equal((await bRead.json()).project.brief, "private B");
+  } finally {
+    release();
+  }
+  const a = await aRead;
+  assert.equal(a.status, 200);
+  assert.equal((await a.json()).project.brief, "private A");
 });
