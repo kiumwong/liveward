@@ -229,3 +229,48 @@ test("canonical adapter exposed, default-off; enabled rename fails closed sendin
   assert.equal((await on.restoreRevision(1, { confirmed: true })).reason, "unsupported_restore");
   assert.equal(fetches, before);
 });
+
+import { localizedResetCopy } from "../public/wire/quota-wire.mjs";
+
+test("quota reset copy: midnight-UTC label only when true, date included", () => {
+  assert.match(localizedResetCopy("2026-12-22T00:00:00Z", "America/New_York"), /\(midnight UTC\)/);
+  const nonMidnight = localizedResetCopy("2026-12-22T16:04:00Z", "America/New_York");
+  assert.doesNotMatch(nonMidnight, /midnight UTC/);
+  assert.match(nonMidnight, /Dec 22/);
+});
+
+test("expiry loop guard: expired identity does not queue unbounded re-reads", async () => {
+  let identityReads = 0;
+  let epoch = 0;
+  const fetchFn = async (url) => {
+    if (url === "/api/workspace/account-binding") {
+      identityReads++;
+      epoch++;
+      return json(200, { epoch, accountRef: REF_A, keyId: "k1", expiresAt: NOW - 1000 });
+    }
+    return json(200, { epoch, accountRef: REF_A, projects: [] });
+  };
+  const timers = [];
+  const m = createStudioMount({
+    document: fakeDoc(),
+    fetchFn,
+    storage: null,
+    channel: null,
+    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    now: () => NOW,
+    timers: {
+      setTimeout: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      clearTimeout: () => {},
+    },
+  });
+  await m.refreshIdentity();
+  const readsAfterFirst = identityReads;
+  // Repeated renders/refreshes at the same instant must not queue
+  // more than the single backoff-gated expiry re-read.
+  for (let i = 0; i < 20; i++) m.dashboard();
+  assert.ok(timers.filter((t) => t.ms === 0).length <= 1);
+  assert.equal(identityReads, readsAfterFirst);
+});

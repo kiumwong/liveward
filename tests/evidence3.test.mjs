@@ -334,13 +334,17 @@ test("12 delete: single confirm, Escape/cancel refocus, last site allowed with e
 });
 
 // 13 restore journey
-test("13 restore: confirm focus, cancel, stale history blocked, conflict/unknown refetch history", async () => {
+test("13 restore: safe cancel focus, cancel, stale history blocked, conflict/unknown refetch history", async () => {
   const srv = mockServer();
   const { doc, m, setHtml } = await signedIn(srv);
   await m.history();
   buttonBy(doc, /Restore revision 2/).dispatch("click");
   await tick();
-  assert.equal(doc.activeElement?.id, "workspaceRestoreConfirm", "confirm receives focus");
+  assert.equal(
+    doc.activeElement?.id,
+    "workspaceRestoreCancel",
+    "safe cancel receives focus, never destructive confirm",
+  );
   buttonBy(doc, /Cancel restore/).dispatch("click");
   await tick();
   assert.ok(!srv.calls.some((c) => c.includes("/restore")));

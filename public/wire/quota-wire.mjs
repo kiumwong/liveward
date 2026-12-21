@@ -22,12 +22,17 @@ export function localizedResetCopy(resetAtUtc, timeZone) {
   if (!Number.isFinite(ms)) return null;
   try {
     const fmt = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
       hour: "numeric",
       minute: "2-digit",
       timeZoneName: "short",
       ...(timeZone ? { timeZone } : {}),
     });
-    return `Resets ${fmt.format(new Date(ms))} (midnight UTC).`;
+    const d = new Date(ms);
+    const isMidnightUtc =
+      d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0;
+    return `Resets ${fmt.format(d)}${isMidnightUtc ? " (midnight UTC)" : ""}.`;
   } catch {
     return null;
   }

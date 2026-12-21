@@ -149,6 +149,8 @@ export function createStudioMount({
   let pendingRestore = null;
   let expiryTimer = null;
   let expiryRefreshQueued = false;
+  let expiryRefreshAttempts = 0;
+  let expiryNextRefreshAt = 0;
   const ownTabId = tabId || `tab-${now()}-${Math.floor(Math.random() * 1e9)}`;
   const ep = {
     identity: "/api/workspace/account-binding",
@@ -320,10 +322,15 @@ export function createStudioMount({
           ? "Your sign-in has expired — sign in again to see your websites."
           : "",
     );
-    if (exp.reason === "expired" && !expiryRefreshQueued) {
-      // Tab slept past expiry: re-verify once instead of painting a
+    if (exp.reason === "expired" && !expiryRefreshQueued && now() >= expiryNextRefreshAt) {
+      // Tab slept past expiry: re-verify instead of painting a
       // live-looking account (server may renew or 401 -> signed out).
+      // Backoff cap: a server that keeps returning expired 200 must
+      // not loop identity reads (69-150 in 1.5s in acceptance).
       expiryRefreshQueued = true;
+      const backoff = Math.min(60_000, 5_000 * 2 ** expiryRefreshAttempts);
+      expiryRefreshAttempts += 1;
+      expiryNextRefreshAt = now() + backoff;
       setT?.(() => {
         expiryRefreshQueued = false;
         refreshIdentity()
@@ -357,7 +364,11 @@ export function createStudioMount({
     const t = now();
     const warnAt = id.expiresAt - 5 * 60_000;
     const target = t < warnAt ? warnAt : id.expiresAt;
-    const delay = Math.min(Math.max(target - t, 0), 2_147_483_647);
+    const rawDelay = Math.max(target - t, 0);
+    const delay = Math.min(
+      rawDelay === 0 ? Math.max(expiryNextRefreshAt - t, 5_000) : rawDelay,
+      2_147_483_647,
+    );
     expiryTimer =
       setT?.(() => {
         expiryTimer = null;
@@ -457,6 +468,10 @@ export function createStudioMount({
     const r = acceptIdentityRead(session, read, now());
     session = r.session;
     if (r.accepted) signedOutNotice = false;
+    if (r.accepted && (session.identity?.expiresAt ?? 0) > now()) {
+      expiryRefreshAttempts = 0;
+      expiryNextRefreshAt = 0;
+    }
     if (r.hideDraft) {
       hideAccountUi();
       saveUnknown = false;
@@ -640,10 +655,17 @@ export function createStudioMount({
             clearInline(deleteBtn);
           }
         });
+        cancelBtn.addEventListener?.("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault?.();
+            showNote(actionNoteEl, "");
+            clearInline(deleteBtn);
+          }
+        });
         inline = [confirmBtn, cancelBtn];
         li.appendChild(confirmBtn);
         li.appendChild(cancelBtn);
-        confirmBtn.focus?.();
+        cancelBtn.focus?.(); // safe choice first, never destructive
       });
       li.appendChild(renameBtn);
       li.appendChild(deleteBtn);
@@ -682,9 +704,14 @@ export function createStudioMount({
     };
     const r = openProject(session, target, now());
     session = r.session ?? session;
-    if (r.action === "opened" || r.action === "reloaded" || r.action === "already_open") {
+    if (r.action === "opened" || r.action === "reloaded") {
       saveUnknown = false;
       unresolvedReceipt = null;
+      editedSinceUnknown = false;
+      lastToken = null;
+    } else if (r.action === "already_open") {
+      // Same project re-open must not clear an unresolved receipt:
+      // the original operation is still unconfirmed (Dot recovery).
       lastToken = null;
     } else if (r.reason === "unsaved_changes") {
       statusEl.textContent = "Save your current website before opening another";
@@ -1153,7 +1180,7 @@ export function createStudioMount({
       pendingRestore = { sourceRevision, plan };
       showNote(actionNoteEl, plan.confirmCopy);
       render();
-      restoreConfirmBtn.focus?.();
+      restoreCancelBtn.focus?.(); // safe choice first, never destructive
       return { action: "prompt", reason: "confirm_restore", copy: plan.confirmCopy };
     }
     pendingRestore = null;
@@ -1472,6 +1499,13 @@ export function createStudioMount({
           now(),
         );
         if (rebased.action === "rebased") session = rebased.session;
+        else {
+          // Settlement failed validation/rebase: keep the exact
+          // still-pending receipt, never clear uncertainty (Dot).
+          showNote(actionNoteEl, "We still can't confirm that save. Check again before saving.");
+          render();
+          return { unknown: true, outcome: "still_unknown", reason: rebased.reason };
+        }
       }
       editedSinceUnknown = false;
       saveUnknown = false;

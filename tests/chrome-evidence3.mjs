@@ -188,8 +188,8 @@ try {
   await key("Enter", "Enter", 13);
   await sleep(300);
   check(
-    "19 delete confirm focused",
-    /Confirm delete Beta site/.test(await active()),
+    "19 delete safe Cancel focused (never destructive first)",
+    /^Cancel$/.test(await active()),
     await active(),
   );
   await key("Escape", "Escape", 27);
@@ -212,10 +212,11 @@ try {
   await key("Enter", "Enter", 13);
   await sleep(200);
   check(
-    "19 restore confirm receives focus",
-    (await ev(`document.activeElement.id`)) === "workspaceRestoreConfirm",
+    "19 restore safe Cancel receives focus (never destructive first)",
+    (await ev(`document.activeElement.id`)) === "workspaceRestoreCancel",
     await active(),
   );
+  await ev(`document.querySelector("#workspaceRestoreConfirm").focus();true`);
   await key("Enter", "Enter", 13);
   await sleep(500);
   check(
