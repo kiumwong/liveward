@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>liveward. — Founder dashboard prototype (#76)</title>
+<style>
+  :root{
+    --bg:#f6f1e7; --surface:#fffdf8; --surface-muted:#f1ead9;
+    --text:#2b2b26; --muted:#6b6558; --border:#e3d9c6;
+    --accent:#214d41; --accent-hover:#1a3d34; --accent-soft:#e4ece7;
+    --danger:#8c2f2f; --danger-soft:#f7e8e8;
+    --warn:#8a6d1b; --warn-soft:#f7f0d8;
+    --ok:#2e6b34; --ok-soft:#e6f0e4;
+    --grey-soft:#ece7db;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px 64px}
+  header.top{display:flex;align-items:center;gap:12px;padding:20px 0 8px;flex-wrap:wrap}
+  .logo{display:flex;align-items:center;gap:8px;font-size:22px;font-weight:700;letter-spacing:-.02em}
+  .logo svg{display:block}
+  .tag{font-size:13px;color:var(--muted);border:1px solid var(--border);border-radius:999px;
+    padding:3px 10px;background:var(--surface)}
+  .profile{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:14px}
+  .chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 10px;
+    font-size:13px;font-weight:600;border:1px solid var(--border);background:var(--surface)}
+  .chip.founder{background:var(--accent-soft);border-color:#c4d4c9;color:var(--accent)}
+  .chip.unconfirmed{background:var(--warn-soft);border-color:#e0cf9a;color:var(--warn)}
+  h1{font-size:26px;margin:8px 0 4px;letter-spacing:-.02em}
+  h2{font-size:19px;margin:0 0 10px;letter-spacing:-.01em}
+  h3{font-size:15px;margin:0 0 8px}
+  p{margin:0 0 10px}
+  .lede{color:var(--muted);max-width:72ch}
+  .banner{background:var(--warn-soft);border:1px solid #e0cf9a;border-radius:10px;
+    padding:10px 14px;font-size:14px;margin:14px 0}
+  .banner strong{color:var(--warn)}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+    padding:18px 20px;margin:16px 0}
+  .card.muted{background:var(--surface-muted)}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}
+  .grow{flex:1 1 280px}
+  label{display:block;font-size:13px;font-weight:600;margin:0 0 4px}
+  select,input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--border);
+    border-radius:8px;background:#fff;font:inherit;font-size:15px}
+  .field{flex:1 1 200px;min-width:180px}
+  button{font:inherit;font-size:15px;font-weight:600;border-radius:8px;cursor:pointer;
+    padding:9px 16px;border:1px solid var(--accent);background:var(--accent);color:#fff}
+  button:hover{background:var(--accent-hover)}
+  button.secondary{background:var(--surface);color:var(--accent);border-color:var(--border)}
+  button.secondary:hover{background:var(--surface-muted)}
+  button.danger{background:var(--danger);border-color:var(--danger)}
+  button.danger:hover{background:#742626}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.small{padding:6px 10px;font-size:13px}
+  .pill{display:inline-block;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;
+    border:1px solid transparent;white-space:nowrap}
+  .pill.pending{background:var(--warn-soft);color:var(--warn);border-color:#e0cf9a}
+  .pill.redeemed{background:var(--ok-soft);color:var(--ok);border-color:#bcd6ba}
+  .pill.revoked{background:var(--grey-soft);color:#5c564a;border-color:#d8d0bd}
+  .pill.expired{background:var(--grey-soft);color:#5c564a;border-color:#d8d0bd}
+  .pill.not_reported{background:var(--grey-soft);color:#5c564a;border-color:#d8d0bd}
+  .pill.not_published{background:var(--warn-soft);color:var(--warn);border-color:#e0cf9a}
+  .pill.published{background:var(--ok-soft);color:var(--ok);border-color:#bcd6ba}
+  .pill.verified{background:var(--ok-soft);color:var(--ok);border-color:#bcd6ba}
+  .pill.exhausted{background:var(--danger-soft);color:var(--danger);border-color:#eec9c9}
+  .pill.unknown{background:var(--grey-soft);color:#5c564a;border-color:#d8d0bd}
+  .invites{border:1px solid var(--border);border-radius:10px;overflow:hidden}
+  .inv-head,.inv-row{display:grid;grid-template-columns:1.4fr .8fr 1.1fr 1.2fr 1.2fr;
+    gap:10px;align-items:center;padding:11px 14px}
+  .inv-head{background:var(--surface-muted);font-size:12px;font-weight:700;
+    text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+  .inv-row{background:var(--surface);border-top:1px solid var(--border)}
+  .inv-row .id{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+  .inv-row .exp{font-size:13px;color:var(--muted)}
+  .inv-row .note{font-size:12px;color:var(--muted)}
+  .actions{display:flex;gap:8px;flex-wrap:wrap}
+  .quota-big{font-size:28px;font-weight:700;letter-spacing:-.02em}
+  .quota-sub{color:var(--muted);font-size:14px}
+  .stat-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:10px 0}
+  .stat{background:var(--surface-muted);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .stat .n{font-size:22px;font-weight:700}
+  .stat .l{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+  .conv{font-size:14px}
+  .conv b{font-size:18px}
+  .copybox{background:#232b26;color:#e8f0e6;border-radius:10px;padding:14px 16px;
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;word-break:break-all;margin:10px 0}
+  .copybox .sim{display:inline-block;background:#3a4a3f;color:#ffd97a;border-radius:6px;
+    padding:1px 8px;font-size:12px;font-weight:700;margin-bottom:6px;font-family:inherit}
+  .dialog-backdrop{position:fixed;inset:0;background:rgba(43,43,38,.45);display:flex;
+    align-items:center;justify-content:center;padding:20px;z-index:10}
+  .dialog{background:var(--surface);border-radius:14px;max-width:520px;width:100%;
+    padding:22px;border:1px solid var(--border)}
+  .dialog h2{margin-top:0}
+  .hidden{display:none !important}
+  .notice{border-radius:10px;padding:12px 14px;font-size:14px;margin:10px 0}
+  .notice.ok{background:var(--ok-soft);border:1px solid #bcd6ba}
+  .notice.warn{background:var(--warn-soft);border:1px solid #e0cf9a}
+  .notice.err{background:var(--danger-soft);border:1px solid #eec9c9}
+  .notice.info{background:var(--accent-soft);border:1px solid #c4d4c9}
+  .denied{border:2px dashed #c9bfa8;border-radius:12px;padding:28px 22px;text-align:center;
+    background:var(--surface);margin:16px 0}
+  .denied h2{color:var(--danger)}
+  .guest-draft{border:1px solid var(--border);border-radius:10px;padding:14px 16px;
+    background:var(--surface-muted)}
+  .steps{font-size:14px;color:var(--muted)}
+  .steps li{margin:2px 0}
+  .fine{font-size:12px;color:var(--muted)}
+  .mocklabel{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;
+    color:var(--warn);margin-bottom:8px}
+  @media (max-width:720px){
+    .inv-head{display:none}
+    .inv-row{grid-template-columns:1fr 1fr;gap:6px 10px;padding:14px}
+    .inv-row .id{grid-column:1 / -1}
+    .stat-grid{grid-template-columns:repeat(2,1fr)}
+    h1{font-size:22px}
+    .profile{margin-left:0}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="logo">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <rect x="4" y="4" width="18" height="18" rx="4" fill="#214d41" transform="rotate(45 13 13)"/>
+        <rect x="9.5" y="9.5" width="7" height="7" rx="1.5" fill="#f6f1e7" transform="rotate(45 13 13)"/>
+      </svg>
+      liveward.
+    </div>
+    <span class="tag">Founder dashboard — offline prototype</span>
+    <div class="profile">
+      <span id="profileChip" class="chip founder">Founder — role verified</span>
+      <button class="secondary small" type="button" id="profileBtn">Profile</button>
+    </div>
+  </header>
+
+  <h1>Founder dashboard</h1>
+  <p class="lede">Manage invitations, see guest allowance, and watch publish milestones for the V0.6 invite-only pilot. This is an offline prototype: every value below comes from Dot's synthetic fixture, not from a server.</p>
+  <div class="banner"><strong>Synthetic fixture data only.</strong> No real invitations, capacity, endpoints, or founder identity are shown or created here. The fixture (PR #77, head <code>9ae7cce2</code>) defines the states; nothing here dispatches AI or touches production.</div>
+
+  <section class="card muted" aria-label="Prototype controls">
+    <div class="mocklabel">Prototype only — mock adapter controls</div>
+    <p style="font-size:14px">In production, role and invitation eligibility come from the server adapter — not from a UI toggle. These controls only switch which synthetic adapter state this prototype renders, so every state can be reviewed.</p>
+    <div class="row">
+      <div class="field">
+        <label for="roleSelect">Founder identity / role (mock adapter)</label>
+        <select id="roleSelect">
+          <option value="confirmed">Founder role confirmed</option>
+          <option value="identity_unavailable">Identity unavailable</option>
+          <option value="role_unconfirmed">Role unconfirmed</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="quotaSelect">Guest allowance evidence (mock adapter)</label>
+        <select id="quotaSelect">
+          <option value="verified">Verified headroom — 2 remaining</option>
+          <option value="exhausted">Verified exhaustion — 0 remaining</option>
+          <option value="unavailable">Unavailable / stale evidence</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="guestSelect">Guest admission case (mock adapter)</label>
+        <select id="guestSelect">
+          <option value="not_admitted">Not admitted — invite required</option>
+          <option value="eligible" selected>Eligible — draft in progress</option>
+          <option value="expired">Invitation expired</option>
+          <option value="revoked">Invitation revoked</option>
+          <option value="quota_unavailable">Eligible — allowance unknown</option>
+          <option value="quota_exhausted">Eligible — allowance exhausted</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section id="deniedState" class="denied hidden" aria-live="polite">
+    <h2>Founder dashboard unavailable</h2>
+    <p>Your identity or founder role could not be confirmed, so no invitation or quota data is shown.</p>
+    <p class="fine">This is an honest denial, not an empty dashboard. No founder data is rendered when the role is unavailable or unconfirmed.</p>
+    <p id="deniedReason" class="fine"></p>
+  </section>
+
+  <div id="dashboard">
+    <section class="card" aria-label="Guest allowance">
+      <h2>Guest allowance</h2>
+      <div id="quotaBox"></div>
+      <p class="fine">Deterministic editing (palette, text) never uses AI and stays available in every state. No state in this prototype dispatches AI.</p>
+    </section>
+
+    <section class="card" aria-label="Pilot totals">
+      <h2>Pilot totals</h2>
+      <p class="fine">Fixture window: <strong>2030-01-15</strong> (synthetic data — not real invites). Counts are unique invite records, by server-recorded state. Publish is a separate derived milestone, not an invite state. Demo events are not counted.</p>
+      <div class="stat-grid" id="aggStats"></div>
+      <div class="conv" id="convBox"></div>
+    </section>
+
+    <section class="card" aria-label="Invitations">
+      <h2>Invitations</h2>
+      <p class="lede" style="font-size:14px">Invite lifecycle and publish milestone are separate columns. Revoking guest eligibility is not unpublishing a site or deleting an already claimed project — a historical publish milestone survives revocation and expiry.</p>
+      <div class="invites" id="inviteList"></div>
+      <p class="fine" style="margin-top:10px">Available actions come from the fixture's per-row capabilities. After integration they come from the server.</p>
+    </section>
+
+    <section class="card" aria-label="Create invitation">
+      <h2>Create invitation</h2>
+      <p class="lede" style="font-size:14px">Single-use, high-entropy, expiring. Share the link manually — no automatic outbound email. An optional label is only a note for you; it is not proof of identity and no recipient address is collected here.</p>
+      <form id="createForm">
+        <div class="row">
+          <div class="field">
+            <label for="inviteLabel">Optional label (for your records only)</label>
+            <input type="text" id="inviteLabel" maxlength="60" placeholder="e.g. Café pilot — first cohort" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="inviteExpiry">Expires after</label>
+            <select id="inviteExpiry">
+              <option value="24h">24 hours</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
+          <button type="submit">Create invitation</button>
+          <button type="button" class="secondary" id="uncertainBtn">Simulate an uncertain write</button>
+        </div>
+      </form>
+      <div id="createResult"></div>
+    </section>
+  </div>
+
+  <section class="card" aria-label="Guest view">
+    <h2>Guest view — what an invited guest sees</h2>
+    <p class="lede" style="font-size:14px">The guest explores and builds a draft with no account. The signup prompt appears only after the guest chooses Publish. Cancelling or failing signup keeps the exact draft and pending intent; a successful signup returns to Review without publishing anything.</p>
+    <div id="guestCaseBox"></div>
+    <div class="guest-draft" id="guestDraft">
+      <h3 style="margin-bottom:4px">Draft — “Crumb &amp; Craft” (fictional example bakery)</h3>
+      <p class="steps" id="draftStatus">Saved brief · draft revision 2 · not published yet</p>
+      <div class="row" style="align-items:center">
+        <button type="button" id="publishBtn">Publish</button>
+        <span class="fine" id="publishHint">Publish is the only place signup appears.</span>
+      </div>
+    </div>
+    <div id="signupBox"></div>
+  </section>
+
+  <footer>
+    <p class="fine">Prototype for issue #76, built from Dot's fixture in PR #77 (docs/V0.6-invitation-UI-fixtures.md + docs/fixtures/v06-invitation-dashboard.json, head 9ae7cce2). No network, no inference, no credentials, no real links, no founder email anywhere. The #74 contract defines what this dashboard will call once it lands; until then every value here is mock.</p>
+  </footer>
+</div>
+
+<div id="revokeDialog" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="revokeTitle">
+  <div class="dialog">
+    <h2 id="revokeTitle">Revoke invitation?</h2>
+    <div id="revokeBody"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button type="button" class="secondary" id="revokeCancel">Cancel — keep as is</button>
+      <button type="button" class="danger" id="revokeConfirm">Revoke invitation</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* Synthetic fixture — Dot, PR #77 head 9ae7cce2. Mock data only. */
+const FIXTURE = {
+  fixtureVersion: 1,
+  asOfUtc: "2030-01-15T12:00:00Z",
+  inviteRows: [
+    { inviteId: "demo-pending",  state: "pending",  expiresAtUtc: "2030-01-15T18:00:00Z", publishMilestone: "not_reported",  availableActions: ["revoke"] },
+    { inviteId: "demo-redeemed", state: "redeemed", expiresAtUtc: "2030-01-15T20:00:00Z", publishMilestone: "not_published", availableActions: ["revoke_guest_access"] },
+    { inviteId: "demo-revoked",  state: "revoked",  expiresAtUtc: "2030-01-15T21:00:00Z", publishMilestone: "published",     availableActions: [] },
+    { inviteId: "demo-expired",  state: "expired",  expiresAtUtc: "2030-01-15T10:00:00Z", publishMilestone: "not_reported",  availableActions: [] }
+  ],
+  guestCases: {
+    not_admitted:      { admission: "not_admitted", generation: "denied",            nextAction: "enter_invite" },
+    eligible:           { admission: "eligible",     generation: "permitted_in_fixture", nextAction: "review_before_signup" },
+    expired:            { admission: "expired",      generation: "denied",            nextAction: "request_new_invite" },
+    revoked:            { admission: "revoked",      generation: "denied",            nextAction: "contact_founder" },
+    quota_unavailable:  { admission: "eligible",     generation: "quota_unavailable", nextAction: "keep_editing" },
+    quota_exhausted:    { admission: "eligible",     generation: "quota_exhausted",   nextAction: "keep_editing" }
+  },
+  capacityCases: {
+    verified:    { state: "verified",    remainingGuestAttempts: 2,    asOfUtc: "2030-01-15T12:00:00Z", resetAtUtc: "2030-01-16T00:00:00Z" },
+    exhausted:   { state: "exhausted",   remainingGuestAttempts: 0,    asOfUtc: "2030-01-15T12:00:00Z", resetAtUtc: "2030-01-16T00:00:00Z" },
+    unavailable: { state: "unavailable", remainingGuestAttempts: null, asOfUtc: null,                 resetAtUtc: null }
+  },
+  outcomes: {
+    create:          { operation: "create",          state: "created",        showCopyOnce: true },
+    list_or_refresh: { operation: "list_or_refresh", state: "loaded",         showCopyOnce: false },
+    redeem:          { operation: "redeem",          state: "admitted",       showCopyOnce: false },
+    revoke:          { operation: "revoke",          state: "revoked",        showCopyOnce: false },
+    write:           { operation: "write",           state: "outcome_unknown", showCopyOnce: false },
+    manage:          { operation: "manage",          state: "not_available",  showCopyOnce: false }
+  }
+};
+
+/* ---------- prototype state (mock adapter only) ---------- */
+const state = {
+  role: "confirmed",          // confirmed | identity_unavailable | role_unconfirmed
+  quota: "verified",          // verified | exhausted | unavailable
+  guest: "eligible",          // not_admitted | eligible | expired | revoked | quota_unavailable | quota_exhausted
+  invites: JSON.parse(JSON.stringify(FIXTURE.inviteRows)),
+  createdCount: 0,
+  signedIn: false,
+  publishPending: false
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const STATE_LABEL = { pending: "Pending", redeemed: "Redeemed", revoked: "Revoked", expired: "Expired" };
+const MILESTONE_LABEL = { not_reported: "Not reported", not_published: "Not published", published: "Published" };
+const fmtUtc = (iso) => iso ? iso.replace("T", " ").replace("Z", " UTC") : "—";
+
+/* ---------- role / access control ---------- */
+function renderRole() {
+  const denied = state.role !== "confirmed";
+  $("dashboard").classList.toggle("hidden", denied);
+  $("deniedState").classList.toggle("hidden", !denied);
+  const chip = $("profileChip");
+  if (state.role === "confirmed") {
+    chip.className = "chip founder";
+    chip.textContent = "Founder — role verified";
+  } else {
+    chip.className = "chip unconfirmed";
+    chip.textContent = state.role === "identity_unavailable" ? "Identity unavailable" : "Role unconfirmed";
+  }
+  if (denied) {
+    $("deniedReason").textContent = state.role === "identity_unavailable"
+      ? "Reason (mock adapter): founder identity could not be confirmed."
+      : "Reason (mock adapter): founder role could not be confirmed.";
+  }
+}
+
+/* ---------- quota: three honest states ---------- */
+function renderQuota() {
+  const c = FIXTURE.capacityCases[state.quota];
+  const box = $("quotaBox");
+  if (c.state === "verified") {
+    box.innerHTML =
+      '<p><span class="pill verified">Verified headroom</span></p>' +
+      '<p class="quota-big">' + c.remainingGuestAttempts + ' guest attempts remaining</p>' +
+      '<p class="quota-sub">Verified ' + fmtUtc(c.asOfUtc) + ' · resets ' + fmtUtc(c.resetAtUtc) + ' (verified). ' +
+      'Guests can generate within this allowance; deterministic editing stays available regardless.</p>';
+  } else if (c.state === "exhausted") {
+    box.innerHTML =
+      '<p><span class="pill exhausted">Verified exhaustion</span></p>' +
+      '<p class="quota-big">0 guest attempts remaining</p>' +
+      '<p class="quota-sub">Verified ' + fmtUtc(c.asOfUtc) + ' · resets ' + fmtUtc(c.resetAtUtc) + ' (verified). ' +
+      'Guests can keep editing their drafts; no AI dispatch until the allowance resets.</p>';
+  } else {
+    box.innerHTML =
+      '<p><span class="pill unknown">Allowance unknown</span></p>' +
+      '<p class="quota-big">Guest allowance unknown</p>' +
+      '<p class="quota-sub">Evidence is unavailable or stale — no verified as-of time and <strong>no reset time is shown</strong>, ' +
+      'because none was verified. Unknown is never converted to zero. Guests can keep editing; no AI dispatch until evidence is verified.</p>';
+  }
+}
+
+/* ---------- aggregates: fixture counting rules ---------- */
+function renderAggregates() {
+  const rows = state.invites;
+  const count = (s) => rows.filter((r) => r.state === s).length;
+  $("aggStats").innerHTML =
+    stat(rows.length, "Created") +
+    stat(count("redeemed"), "Redeemed") +
+    stat(count("pending"), "Pending") +
+    stat(count("revoked"), "Revoked") +
+    stat(count("expired"), "Expired");
+  function stat(n, l) { return '<div class="stat"><div class="n">' + n + '</div><div class="l">' + l + '</div></div>'; }
+
+  // Publish conversion: redeemed cohort only; numerator / denominator / unavailable shown separately.
+  const redeemed = rows.filter((r) => r.state === "redeemed");
+  const published = redeemed.filter((r) => r.publishMilestone === "published").length;
+  const unavailable = redeemed.filter((r) => r.publishMilestone === "not_reported").length;
+  $("convBox").innerHTML =
+    '<p><b>Publish conversion (redeemed cohort): ' + published + ' published of ' + redeemed.length + ' redeemed</b> · ' +
+    unavailable + ' outcome unavailable (not reported).</p>' +
+    '<p class="fine">Publish is a derived milestone, counted separately from invite state. ' +
+    'The revoked row below keeps a historical “Published” milestone — revocation does not erase it, and it is not counted in the redeemed cohort above.</p>';
+}
+
+/* ---------- invitation list ---------- */
+function renderInvites() {
+  const head = '<div class="inv-head"><span>Invite</span><span>State</span><span>Expires</span><span>Publish milestone</span><span>Actions</span></div>';
+  const rows = state.invites.map((r) => {
+    const actions = r.availableActions.map((a) => {
+      if (a === "revoke") return '<button type="button" class="secondary small" data-revoke="' + r.inviteId + '">Revoke</button>';
+      if (a === "revoke_guest_access") return '<button type="button" class="secondary small" data-revoke="' + r.inviteId + '">Revoke guest access</button>';
+      return "";
+    }).join("");
+    const milestoneNote = (r.state === "revoked" && r.publishMilestone === "published")
+      ? '<div class="note">Historic publish — preserved after revocation.</div>' : "";
+    return '<div class="inv-row" data-invite="' + r.inviteId + '">' +
+      '<span class="id">' + esc(r.inviteId) + '</span>' +
+      '<span><span class="pill ' + r.state + '">' + STATE_LABEL[r.state] + '</span></span>' +
+      '<span class="exp">' + fmtUtc(r.expiresAtUtc) + '</span>' +
+      '<span><span class="pill ' + r.publishMilestone + '">' + MILESTONE_LABEL[r.publishMilestone] + '</span>' + milestoneNote + '</span>' +
+      '<span class="actions">' + (actions || '<span class="fine">No actions</span>') + '</span>' +
+      '</div>';
+  }).join("");
+  $("inviteList").innerHTML = head + rows;
+  // No copy action appears anywhere in the list (fixture outcomes: list_or_refresh → showCopyOnce false).
+  $("inviteList").querySelectorAll("[data-revoke]").forEach((b) => {
+    b.addEventListener("click", () => openRevoke(b.getAttribute("data-revoke")));
+  });
+}
+
+/* ---------- create invitation (copy only after a successful create) ---------- */
+function simulatedLink(id) { return "liveward.example/invite/SIMULATED-" + id; }
+
+$("createForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  state.createdCount += 1;
+  const id = "demo-created-" + state.createdCount;
+  const label = $("inviteLabel").value.trim();
+  const expiry = $("inviteExpiry").value;
+  const hours = expiry === "24h" ? 24 : expiry === "7d" ? 168 : 720;
+  const base = new Date(FIXTURE.asOfUtc).getTime() + hours * 3600 * 1000;
+  const expires = new Date(base).toISOString();
+  state.invites.unshift({ inviteId: id, state: "pending", expiresAtUtc: expires, publishMilestone: "not_reported", availableActions: ["revoke"] });
+  renderInvites();
+  renderAggregates();
+  // Fixture outcome: create → created → showCopyOnce TRUE — exactly once, here only.
+  $("createResult").innerHTML =
+    '<div class="notice ok"><strong>Invitation created.</strong> ' + (label ? 'Label: “' + esc(label) + '”. ' : '') +
+    'Single-use, expires ' + fmtUtc(expires) + '. Share the link manually — no email is sent.</div>' +
+    '<div class="copybox"><span class="sim">SIMULATED — NOT A REAL LINK</span><br>' + simulatedLink(id) + '</div>' +
+    '<div class="row"><button type="button" id="copyBtn">Copy simulated link</button>' +
+    '<span class="fine" id="copyNote">This value is simulated. The fixture contains no usable link. ' +
+    'Listing or reopening this invite will not show a copy action again.</span></div>';
+  $("copyBtn").addEventListener("click", () => {
+    const done = $("copyNote");
+    if (done) done.textContent = "Simulated link “copied” (mock clipboard — nothing real was copied).";
+  });
+  $("inviteLabel").value = "";
+});
+
+/* Ambiguous write: outcome unknown → no copy, refresh instead of retry. */
+$("uncertainBtn").addEventListener("click", () => {
+  // Fixture outcome: write → outcome_unknown → showCopyOnce FALSE.
+  $("createResult").innerHTML =
+    '<div class="notice warn"><strong>Outcome unknown.</strong> The write may or may not have completed. ' +
+    'No copy action is shown. Refresh the status instead of automatically repeating the mutation.</div>' +
+    '<div class="row"><button type="button" class="secondary" id="refreshBtn">Refresh status</button></div>';
+  $("refreshBtn").addEventListener("click", () => {
+    renderInvites();
+    renderAggregates();
+    $("createResult").innerHTML =
+      '<div class="notice info">Status refreshed. The list above is the current known state. No mutation was repeated.</div>';
+  });
+});
+
+/* ---------- revoke flow (confirm; milestone survives) ---------- */
+let revokeTarget = null;
+function openRevoke(inviteId) {
+  const row = state.invites.find((r) => r.inviteId === inviteId);
+  if (!row) return;
+  revokeTarget = row;
+  const isGuestAccess = row.availableActions.includes("revoke_guest_access");
+  $("revokeTitle").textContent = isGuestAccess ? "Revoke guest access?" : "Revoke invitation?";
+  $("revokeBody").innerHTML =
+    '<p>You are about to revoke <strong>' + esc(inviteId) + '</strong> ' +
+    (isGuestAccess ? '(the guest can no longer generate with this invitation).' : '(it can no longer be redeemed).') + '</p>' +
+    '<p><strong>Revoking does not unpublish a site and does not delete an already claimed project.</strong> ' +
+    'A historical publish milestone is preserved. The guest draft stays recoverable within its expiry.</p>' +
+    '<p class="fine">Current publish milestone: <strong>' + MILESTONE_LABEL[row.publishMilestone] + '</strong> — it will not change.</p>';
+  $("revokeDialog").classList.remove("hidden");
+}
+$("revokeCancel").addEventListener("click", () => { $("revokeDialog").classList.add("hidden"); revokeTarget = null; });
+$("revokeConfirm").addEventListener("click", () => {
+  if (!revokeTarget) return;
+  revokeTarget.state = "revoked";
+  revokeTarget.availableActions = [];
+  // Publish milestone is deliberately untouched.
+  renderInvites();
+  renderAggregates();
+  $("revokeDialog").classList.add("hidden");
+  $("createResult").innerHTML =
+    '<div class="notice info"><strong>' + esc(revokeTarget.inviteId) + ' revoked.</strong> ' +
+    'Publish milestone unchanged: <strong>' + MILESTONE_LABEL[revokeTarget.publishMilestone] + '</strong>. ' +
+    'No site was unpublished and no claimed project was deleted.</div>';
+  revokeTarget = null;
+});
+
+/* ---------- guest view + signup-at-publish ---------- */
+function renderGuest() {
+  const g = FIXTURE.guestCases[state.guest];
+  const box = $("guestCaseBox");
+  const next = {
+    enter_invite: "Enter your invite code to continue.",
+    review_before_signup: "Your invitation is eligible. Review your draft — signup appears only when you choose Publish.",
+    request_new_invite: "This invitation has expired. Ask the founder for a new invite.",
+    contact_founder: "This invitation was revoked. Contact the founder if you believe this is a mistake.",
+    keep_editing: "Keep editing — your draft is safe. Palette and text edits never use AI."
+  }[g.nextAction];
+  const gen = {
+    denied: "Generation denied",
+    permitted_in_fixture: "Generation permitted (fixture)",
+    quota_unavailable: "Allowance unknown — generation paused",
+    quota_exhausted: "Allowance exhausted — generation paused"
+  }[g.generation];
+  box.innerHTML =
+    '<p><span class="pill ' + (g.admission === "eligible" ? "redeemed" : "unknown") + '">Admission: ' + g.admission + '</span> ' +
+    '<span class="pill ' + (g.generation === "permitted_in_fixture" ? "verified" : "unknown") + '">' + gen + '</span></p>' +
+    '<p>' + next + '</p>';
+  // Draft + Publish availability follow the admission case.
+  const blocked = g.generation !== "permitted_in_fixture";
+  $("publishBtn").disabled = blocked;
+  $("publishHint").textContent = blocked
+    ? "Publish is unavailable in this state — see the note above. Your draft is preserved."
+    : "Publish is the only place signup appears.";
+  $("draftStatus").textContent = state.signedIn
+    ? "Saved brief · draft revision 2 · signed in · not published yet"
+    : "Saved brief · draft revision 2 · not published yet";
+}
+
+$("publishBtn").addEventListener("click", () => {
+  // Signup prompt appears ONLY after the guest chooses Publish.
+  state.publishPending = true;
+  $("signupBox").innerHTML =
+    '<div class="card" id="signupPrompt" style="border-color:#c4d4c9">' +
+    '<h3>Create an account to publish</h3>' +
+    '<p>Your draft (“Crumb &amp; Craft”, revision 2) is saved. Nothing is published yet — publishing happens only after you review and confirm.</p>' +
+    '<div class="row"><button type="button" id="signupGoogle">Continue with Google</button>' +
+    '<button type="button" class="secondary" id="signupEmail">Use email (verification required)</button></div>' +
+    '<div class="row" style="margin-top:10px"><button type="button" class="secondary" id="signupCancel">Cancel signup — keep my draft</button>' +
+    '<button type="button" class="secondary" id="signupFail">Simulate failed signup</button></div>' +
+    '<p class="fine">Cancelling or failing keeps your exact draft and pending publish intent. A successful signup returns you to Review — it does not publish.</p>' +
+    '</div>';
+  $("signupCancel").addEventListener("click", () => {
+    state.publishPending = true; // pending intent retained
+    $("signupBox").innerHTML =
+      '<div class="notice info" id="signupCancelled"><strong>Signup cancelled.</strong> Your draft is preserved exactly — “Crumb &amp; Craft”, revision 2 — ' +
+      'and your intent to publish is still pending. Nothing was published.</div>';
+    renderGuest();
+  });
+  $("signupFail").addEventListener("click", () => {
+    state.publishPending = true;
+    $("signupBox").innerHTML =
+      '<div class="notice err" id="signupFailed"><strong>Sign-in failed.</strong> Your draft is preserved exactly — “Crumb &amp; Craft”, revision 2 — ' +
+      'and your intent to publish is still pending. Try again or keep editing.</div>';
+    renderGuest();
+  });
+  $("signupGoogle").addEventListener("click", () => signupSuccess("Google"));
+  $("signupEmail").addEventListener("click", () => signupSuccess("email"));
+  function signupSuccess(method) {
+    state.signedIn = true;
+    $("signupBox").innerHTML =
+      '<div class="notice ok" id="signupDone"><strong>You are signed in (' + method + ').</strong> ' +
+      'Returned to Review — <strong>nothing has been published</strong>. Review draft revision 2 and choose Publish again when ready.</div>';
+    renderGuest();
+  }
+});
+
+/* ---------- mock adapter controls ---------- */
+$("roleSelect").addEventListener("change", (e) => { state.role = e.target.value; renderRole(); });
+$("quotaSelect").addEventListener("change", (e) => { state.quota = e.target.value; renderQuota(); });
+$("guestSelect").addEventListener("change", (e) => { state.guest = e.target.value; renderGuest(); });
+$("profileBtn").addEventListener("click", () => {
+  alert(state.role === "confirmed"
+    ? "Profile (prototype): Founder — role verified. Sign-out and account settings live here in production."
+    : "Profile (prototype): role unconfirmed — no founder account details are shown.");
+});
+
+/* ---------- initial render ---------- */
+renderRole();
+renderQuota();
+renderAggregates();
+renderInvites();
+renderGuest();
+</script>
+</body>
+</html>
+
