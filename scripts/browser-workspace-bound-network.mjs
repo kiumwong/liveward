@@ -6,18 +6,17 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Miniflare } from "miniflare";
 import { Agent } from "undici";
 import { chromium } from "playwright-core";
+import { stageWorkspaceBrowserAssets } from "./stage-workspace-browser.mjs";
 import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
 import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
-import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
-import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
-import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
 
@@ -27,16 +26,9 @@ let mf, server, agent, browser;
 const html = "<html><body>Synthetic private A</body></html>";
 const id = () => crypto.randomUUID();
 const token = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-const modules = [
-  "studio-binding-controller.mjs",
-  "studio-bound-client.mjs",
-  "studio-bound-journal.mjs",
-  "studio-journal.mjs",
-  "studio-bound-transport.mjs",
-  "studio-save-client.mjs",
-  "studio-buffer.mjs",
-  "document.mjs",
-];
+const stagedPath = join(root, "generated", "workspace");
+let stagedModules = [];
+const stagedPrefix = "/generated/workspace/";
 const faults = new Map();
 const counts = new Map();
 let handle;
@@ -164,23 +156,30 @@ function makeClient({
   };
 }
 const browserModule = `
-import {createStudioBindingController} from "/modules/studio-binding-controller.mjs";
-import {captureBoundStudioTransport} from "/modules/studio-bound-transport.mjs";
-import {createStudioSaveClient} from "/modules/studio-save-client.mjs";
-import {captureBoundWorkspaceClient} from "/modules/studio-bound-client.mjs";
+import {createStudioBindingReader,createStudioBindingController,captureBoundWorkspaceClient} from "/generated/workspace/entry.mjs";
 const makeClient = ${makeClient.toString()};
 window.fixture = makeClient({
   projectId: new URLSearchParams(location.search).get("project"),
-  readBinding: async () => (await fetch("/api/workspace/account-binding",{cache:"no-store", credentials:"same-origin"})).json(),
+  readBinding: createStudioBindingReader({mode:"test",transport:(path,init)=>fetch(path,init)}),
   transport: (path, init) => fetch(path, init),
   hide: () => { document.querySelector("#editor").value=""; document.querySelector("#preview").removeAttribute("srcdoc"); },
   paint: html => { document.querySelector("#editor").value=html; document.querySelector("#preview").setAttribute("srcdoc",html); },
   readIndexedDB: () => globalThis.indexedDB,
-  imports: {createStudioBindingController,captureBoundStudioTransport,createStudioSaveClient,captureBoundWorkspaceClient}
+  imports: {createStudioBindingController,captureBoundWorkspaceClient}
 });
 `;
 
 try {
+  const manifest = await stageWorkspaceBrowserAssets({ mode: "test", outputDir: stagedPath });
+  stagedModules = Object.keys(manifest.files);
+  const stagedEntry = await import(pathToFileURL(join(stagedPath, "entry.mjs")).href);
+  const { createStudioBindingReader, createStudioBindingController } = stagedEntry;
+  const { captureBoundStudioTransport } = await import(
+    pathToFileURL(join(stagedPath, "studio-bound-transport.mjs")).href
+  );
+  const { createStudioSaveClient } = await import(
+    pathToFileURL(join(stagedPath, "studio-save-client.mjs")).href
+  );
   // Ephemeral local certificate. Node trusts only this cert for fixture fetch;
   // Chromium ignores its self-signed error only inside the isolated context.
   execFileSync(
@@ -258,14 +257,12 @@ try {
         }
         if (
           url.pathname === "/fixture.mjs" ||
-          modules.some((name) => url.pathname === "/modules/" + name)
+          stagedModules.some((name) => url.pathname === stagedPrefix + name)
         ) {
           const contents =
             url.pathname === "/fixture.mjs"
               ? browserModule
-              : await readFile(
-                  new URL("../src/workspace/" + url.pathname.split("/").at(-1), import.meta.url),
-                );
+              : await readFile(join(stagedPath, url.pathname.split("/").at(-1)));
           res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
           res.end(contents);
           return;
@@ -447,7 +444,10 @@ try {
     visible = "";
   const client = makeClient({
     projectId: f.projectId,
-    readBinding: async () => (await f.get(owner, "/api/workspace/account-binding")).json(),
+    readBinding: createStudioBindingReader({
+      mode: "test",
+      transport: (path, init) => f.get(owner, path, init),
+    }),
     transport: (path, init) => f.get(owner, path, init),
     hide: () => {
       visible = "";
