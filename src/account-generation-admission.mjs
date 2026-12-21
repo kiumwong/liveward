@@ -179,6 +179,36 @@ export async function runAccountGeneration({
     // atomic SQL write and require it to equal this server-verified accountId.
     const reservation = await ledger.reserve(context);
     if (
+      reservation?.status === "active" ||
+      (reservation?.status === "limit" && reservation.reason !== undefined)
+    ) {
+      const reason = reservation.reason;
+      const active = reservation.status === "active";
+      if (
+        !active &&
+        !(
+          reason === "shared_attempts" ||
+          reason === "shared_compute" ||
+          (reason === "personal_generate" && input.kind === "generate") ||
+          (reason === "personal_refine" && input.kind === "refine")
+        )
+      )
+        return unknown();
+      const latest = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
+      if (latest.status === "unknown") return unknown();
+      if (
+        latest.status !== "valid" ||
+        latest.operationId !== operationId ||
+        latest.sessionDigest !== digest ||
+        latest.accountRef !== accountRef
+      )
+        return refused("session_changed");
+      const delivery = await verifyDelivery(Object.freeze({ accountId, sessionDigest: digest }));
+      if (delivery !== "authorized")
+        return delivery === "session_changed" ? refused("session_changed") : unknown();
+      return active ? refused("active") : { status: "limit", reason };
+    }
+    if (
       ["sign_in_required", "session_changed", "limit", "active", "conflict", "replay"].includes(
         reservation?.status,
       )

@@ -281,6 +281,70 @@ try {
   console.log(
     "PASS cross-account incomplete restore: display unknown, no admission or shared debit",
   );
+  const blocked = async (who, ref, stream, status, data) => {
+    const beforeOps = (
+      await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
+    ).results;
+    const beforeShared = (
+      await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+    ).results;
+    const got = await draft(who, ref, stream);
+    assert.equal(got.status, status);
+    assert.deepEqual(got.data, data);
+    assert.deepEqual(
+      (await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all())
+        .results,
+      beforeOps,
+    );
+    assert.deepEqual(
+      (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+      beforeShared,
+    );
+  };
+  assert.equal((await draft(A, aRef)).status, 200);
+  await blocked(A, aRef, false, 429, { status: "limit", reason: "personal_generate" });
+  // A's Generate limit must not close the separate whole-site Refine bucket.
+  assert.equal((await draft(A, aRef, true)).status, 200);
+  assert.equal((await draft(A, aRef, true)).status, 200);
+  await blocked(A, aRef, true, 429, { status: "limit", reason: "personal_refine" });
+
+  const healthy = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
+    .results;
+  const day = healthy.find((row) => !row.day.startsWith("!neurons:"));
+  const compute = healthy.find((row) => row.day.startsWith("!neurons:"));
+  await db.batch([replaceShared(day, 25), replaceShared(compute, Math.max(25, compute.count))]);
+  await blocked(B, bRef, false, 429, { status: "limit", reason: "shared_attempts" });
+  await db.batch([replaceShared(day, day.count), replaceShared(compute, 9999)]);
+  await blocked(B, bRef, false, 429, { status: "limit", reason: "shared_compute" });
+  await db.batch(healthy.map((row) => replaceShared(row, row.count)));
+
+  // An earlier unresolved mock attempt stays active across windows and takes
+  // priority over personal exhaustion. It exposes no receipt, reset or counts.
+  const priorDay = await db.prepare("SELECT date('now','-1 day') AS d").first("d");
+  const oldTime = Date.now() - 86400000;
+  await db
+    .prepare(
+      `INSERT INTO account_operations(account_id,op_key,receipt,kind,day,fingerprint,units,plan,state,created_at,updated_at,dispatch_key)
+    VALUES (?,?,?,'generation',?, ?,25,'free','unknown',?,?,?)`,
+    )
+    .bind(
+      A.accountId,
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      priorDay,
+      "f".repeat(64),
+      oldTime,
+      oldTime,
+      crypto.randomUUID(),
+    )
+    .run();
+  await blocked(A, aRef, true, 409, { status: "active" });
+  await db.batch([replaceShared(day, 1), replaceShared(compute, 1)]);
+  await blocked(A, aRef, true, 503, { status: "unknown" });
+  await db.batch(healthy.map((row) => replaceShared(row, row.count)));
+  console.log(
+    "PASS typed Free refusal: personal Generate, personal Refine, shared attempts, shared compute, active, and unknown; no refusal debit",
+  );
   const create = await request(A, "/api/projects", {
     method: "POST",
     ref: aRef,

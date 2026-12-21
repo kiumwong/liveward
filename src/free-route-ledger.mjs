@@ -24,6 +24,10 @@ export function makeFreeLedgerForRequest(db) {
         claimKey: crypto.randomUUID(),
       };
       const result = await reserveFreeOperation(db, ticket);
+      if (result.status === "not_admitted" && result.reason === "active")
+        return { status: "active" };
+      if (result.status === "not_admitted" && result.reason)
+        return { status: "limit", reason: result.reason };
       if (result.status !== "reserved")
         return {
           status:

@@ -9,7 +9,7 @@ WITH clock AS MATERIALIZED (
 )
 UPDATE account_operations
 SET state='released', updated_at=(SELECT now FROM clock)
-WHERE account_id=?2 AND op_key<>?3
+WHERE account_id=?2 AND op_key<>?3 AND (SELECT day FROM clock)=?4
   AND plan='free' AND kind IN ('generation','refine')
   AND state='reserved' AND dispatch_key IS NULL
   AND (day<(SELECT day FROM clock) OR created_at<(SELECT now FROM clock)-600000)
@@ -38,7 +38,7 @@ WHERE account_id=?2 AND op_key<>?3
 RETURNING account_id,op_key,state
 `;
 
-const RESERVE_FREE = `
+const RESERVE_CONTEXT = `
 WITH clock AS MATERIALIZED (
   SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now, date('now') AS day
 ), actor AS MATERIALIZED (
@@ -49,7 +49,7 @@ WITH clock AS MATERIALIZED (
     JOIN public_oauth_flows f ON f.state_digest = l.state_digest AND f.phase = 2
     CROSS JOIN clock
    WHERE s.digest = ?1 AND a.id = ?2 AND a.issuer = 'https://accounts.google.com'
-     AND s.revoked = 0 AND s.expires_at > clock.now AND a.active = 1
+     AND s.revoked = 0 AND s.expires_at > clock.now AND a.active = 1 AND clock.day=?8
 ), canonical_day AS MATERIALIZED (
   SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons
   FROM clock JOIN account_operations o ON o.day=clock.day
@@ -59,30 +59,52 @@ WITH clock AS MATERIALIZED (
          (SELECT count FROM generation_quota WHERE day = '!neurons:' || actor.day) AS neurons,
          canonical_day.attempts AS canonical_attempts, canonical_day.neurons AS canonical_neurons
     FROM actor CROSS JOIN canonical_day
+), decision AS MATERIALIZED (
+ SELECT spent.*,
+ CASE
+   WHEN spent.attempts<0 OR COALESCE(spent.neurons,0)<spent.attempts
+     OR (spent.attempts=0 AND COALESCE(spent.neurons,0)<>0)
+     OR spent.attempts<spent.canonical_attempts
+     OR COALESCE(spent.neurons,0)<spent.canonical_neurons THEN 'unknown'
+   WHEN EXISTS (
+     SELECT 1 FROM account_operations active WHERE active.account_id=spent.account_id
+       AND active.state IN ('reserved','dispatched','unknown')
+   ) THEN 'active'
+   WHEN (
+     SELECT COUNT(*) FROM account_operations personal WHERE personal.account_id=spent.account_id
+       AND personal.kind=?5 AND personal.day=spent.day AND personal.state<>'released'
+   ) >= CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 END
+     THEN CASE ?5 WHEN 'generation' THEN 'personal_generate' ELSE 'personal_refine' END
+   WHEN spent.attempts >= ${DAILY_ATTEMPT_LIMIT} THEN 'shared_attempts'
+   WHEN COALESCE(spent.neurons,0) > ${DAILY_NEURON_LIMIT} - ?7 THEN 'shared_compute'
+   ELSE 'eligible'
+ END AS reason
+ FROM spent
 )
+`;
+
+const RESERVE_FREE = `${RESERVE_CONTEXT}
 INSERT INTO account_operations
   (account_id, op_key, receipt, kind, day, fingerprint, units, plan, state, created_at, updated_at)
-SELECT spent.account_id, ?3, ?4, ?5, spent.day, ?6, ?7, 'free', 'reserved', spent.now, spent.now
-FROM spent
-WHERE NOT EXISTS (
-  SELECT 1 FROM account_operations active
-   WHERE active.account_id = spent.account_id
-     AND active.state IN ('reserved', 'dispatched', 'unknown')
-)
-AND (
-  SELECT COUNT(*) FROM account_operations personal
-   WHERE personal.account_id = spent.account_id AND personal.kind = ?5
-     AND personal.day = spent.day AND personal.state <> 'released'
-) < CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 ELSE 0 END
-AND spent.attempts BETWEEN 0 AND ${DAILY_ATTEMPT_LIMIT - 1}
-AND COALESCE(spent.neurons, 0) >= spent.attempts
-AND (spent.attempts > 0 OR COALESCE(spent.neurons, 0) = 0)
-AND spent.attempts >= spent.canonical_attempts
-AND COALESCE(spent.neurons, 0) >= spent.canonical_neurons
-AND COALESCE(spent.neurons, 0) BETWEEN 0 AND ${DAILY_NEURON_LIMIT} - ?7
+SELECT account_id, ?3, ?4, ?5, day, ?6, ?7, 'free', 'reserved', now, now
+FROM decision WHERE reason='eligible'
 ON CONFLICT (account_id, op_key) DO NOTHING
 RETURNING account_id, op_key, receipt, kind, state, day
 `;
+
+// This same-batch status is only used if no original or inserted row exists.
+const REFUSAL_FREE = `${RESERVE_CONTEXT}
+SELECT account_id,day,reason FROM decision
+WHERE NOT EXISTS (
+  SELECT 1 FROM account_operations o WHERE o.account_id=decision.account_id AND o.op_key=?3
+)
+`;
+const limitReasons = new Set([
+  "personal_generate",
+  "personal_refine",
+  "shared_attempts",
+  "shared_compute",
+]);
 
 const RECEIPT_FREE = `
 SELECT o.account_id, o.op_key, o.receipt, o.kind, o.state, o.day, o.fingerprint, o.units
@@ -129,23 +151,26 @@ export async function reserveFreeOperation(
   // operation replay (including a conflicting reuse) does not reconcile.
   // A lost or ambiguous response does not permit dispatch.
   try {
+    // D1 checks that this server-side window is still the database's current
+    // UTC day on each statement. Never describe a refusal from the next day.
+    const expectedDay = new Date().toISOString().slice(0, 10);
+    const args = [sessionDigest, accountId, opKey, receipt, kind, fingerprint, units, expectedDay];
     const batch = await db.batch([
-      db.prepare(RECLAIM_PRIOR_FREE).bind(sessionDigest, accountId, opKey),
-      db
-        .prepare(RESERVE_FREE)
-        .bind(sessionDigest, accountId, opKey, receipt, kind, fingerprint, units),
+      db.prepare(RECLAIM_PRIOR_FREE).bind(sessionDigest, accountId, opKey, expectedDay),
+      db.prepare(RESERVE_FREE).bind(...args),
       db.prepare(RECEIPT_FREE).bind(sessionDigest, accountId, opKey),
+      db.prepare(REFUSAL_FREE).bind(...args),
     ]);
     if (
       !Array.isArray(batch) ||
-      batch.length !== 3 ||
+      batch.length !== 4 ||
       batch.some(
         (entry) =>
           entry?.success !== true || !Array.isArray(entry.results) || entry.results.length > 1,
       )
     )
       return { status: "unknown" };
-    const [recovered, inserted, original] = batch;
+    const [recovered, inserted, original, refused] = batch;
     if (recovered.results.length) {
       const entry = recovered.results[0];
       if (
@@ -198,7 +223,20 @@ export async function reserveFreeOperation(
         previous.units < 1)
     )
       return { status: "unknown" };
-    if (!previous) return { status: "not_admitted" };
+    if (!previous) {
+      const no = refused.results[0];
+      if (
+        !no ||
+        no.account_id !== accountId ||
+        no.day !== expectedDay ||
+        (no.reason === "personal_generate" && kind !== "generation") ||
+        (no.reason === "personal_refine" && kind !== "refine")
+      )
+        return { status: "not_admitted" };
+      return no.reason === "active" || limitReasons.has(no.reason)
+        ? { status: "not_admitted", reason: no.reason }
+        : { status: "not_admitted" };
+    }
     if (previous.kind !== kind || previous.fingerprint !== fingerprint || previous.units !== units)
       return { status: "conflict" };
     return {
