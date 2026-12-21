@@ -671,22 +671,36 @@ export function planRestore(session, model, options, now) {
 
 // Receipt-confirmed rebase (local prep Dec 21, Dot 9d5dfec7 follow-up):
 // original-receipt Check proved the lost-ack save landed at `revision`.
-// Only from error/offline (unstuck unknown), exact project+seq+epoch,
-// live identity, revision > base. Newer edits stay dirty at new base;
+// Only from error/offline (unstuck unknown) or dirty-with-newer-edits
+// (edit() moves error -> dirty), exact project+seq, live identity,
+// revision > base. Receipt epoch is the DISPATCH epoch: identity
+// refresh rebases the buffer epoch forward, so receipt epoch may be
+// older than the buffer epoch (never newer); accountRef, when given,
+// must match the live identity. Newer edits stay dirty at new base;
 // otherwise clean. Anything else changes nothing. Needs Dot/ChatGPT
 // review before any push; canonical client may supersede this.
 export function receiptRebase(session, receipt, now) {
   session = snapSession(session);
-  const r = snapFields(receipt, ["projectId", "seq", "epoch", "revision", "hasNewerEdits"]) ?? {};
+  const r =
+    snapFields(receipt, ["projectId", "seq", "epoch", "revision", "hasNewerEdits", "accountRef"]) ??
+    {};
   if (!session || typeof session !== "object" || !identityLive(session, now))
     return { session, action: "blocked", reason: "not_signed_in" };
   const a = session.autosave;
-  if (!a || a.projectId !== r.projectId || (a.status !== "error" && a.status !== "offline"))
+  const statusOk =
+    a &&
+    (a.status === "error" ||
+      a.status === "offline" ||
+      (a.status === "dirty" && r.hasNewerEdits === true));
+  if (!a || a.projectId !== r.projectId || !statusOk)
     return { session: freeze(session), action: "blocked", reason: "no_unknown_buffer" };
   if (
     !int(r.seq) ||
     r.seq !== a.seq ||
-    r.epoch !== a.epoch ||
+    !int(r.epoch) ||
+    r.epoch < 1 ||
+    r.epoch > a.epoch ||
+    (r.accountRef !== undefined && r.accountRef !== session.identity?.accountRef) ||
     !int(r.revision) ||
     r.revision <= a.baseRevision
   )

@@ -66,6 +66,7 @@ import { buildDashboardView, planReopen } from "./wire/dashboard-wire.mjs";
 import { buildQuotaView } from "./wire/quota-wire.mjs";
 import { createEditorBuffer } from "./wire/editor-buffer-wire.mjs";
 import { createAnnouncer } from "./wire/announce-wire.mjs";
+import { createCanonicalAdapter } from "./canonical-adapter.mjs";
 
 export const mountEnabled = (flags = {}) => flags?.WORKSPACE_MOUNT_ENABLED === "true";
 
@@ -95,6 +96,8 @@ export function createStudioMount({
   tabId = null,
   online = undefined,
   receiptCheck = null,
+  captureClient = null,
+  setDraftHtml = null,
   quotaState = null,
   timeZone = undefined,
 } = {}) {
@@ -115,6 +118,16 @@ export function createStudioMount({
   let editedSinceUnknown = false;
   const announcer = createAnnouncer({ now });
   const editorBuffer = createEditorBuffer({});
+  // Canonical captured-client adapter (#204): enabled only when both
+  // WORKSPACE_MOUNT_ENABLED and CANONICAL_CLIENT_ENABLED are exact
+  // "true" (default-off). Missing canonical methods (create/brief/
+  // rename/delete/restore) fail closed and send nothing.
+  const canonicalAdapter = createCanonicalAdapter({
+    flags,
+    captureClient,
+    getDraftHtml,
+    setDraftHtml,
+  });
   let checking = false;
   let autosaveTimer = null;
   let lastToken = null;
@@ -215,17 +228,49 @@ export function createStudioMount({
       "Browser storage is unavailable here, so drafts can't be kept on this device. " +
       "Saving to your account still works while this tab stays open.";
   }
+  // Announce-loop guard (Dec 21 acceptance): tabs must not ping-pong
+  // identity hints. Announce each epoch at most once from this tab,
+  // and ignore hints at or below the epoch we already hold — a hint
+  // only matters when another tab saw a NEWER epoch (account switch).
+  let lastAnnouncedEpoch = null;
   const announceIdentity = () => {
+    const epoch = session.identity?.epoch ?? 0;
+    if (epoch === lastAnnouncedEpoch) return;
+    lastAnnouncedEpoch = epoch;
     // Hint only (epoch, no account ref): other tabs re-verify.
     try {
-      store?.setItem(IDENTITY_STORAGE_KEY, String(session.identity?.epoch ?? 0));
+      store?.setItem(IDENTITY_STORAGE_KEY, String(epoch));
     } catch {
       /* denied: note already shown */
     }
     try {
-      chan?.postMessage?.({ type: "identity", epoch: session.identity?.epoch ?? 0 });
+      chan?.postMessage?.({ type: "identity", epoch });
     } catch {
       /* hint only */
+    }
+  };
+  const hintIsNewer = (epoch) => Number.isInteger(epoch) && epoch > (session.identity?.epoch ?? 0);
+  // Bound hint-triggered identity reads even if epoch semantics churn:
+  // at most one hint refresh per 250ms, trailing edge preserved so an
+  // account switch still repaints promptly.
+  let lastHintRefreshAt = 0;
+  let hintRefreshTimer = null;
+  const refreshFromHint = () => {
+    const wait = 250 - (now() - lastHintRefreshAt);
+    if (wait <= 0) {
+      lastHintRefreshAt = now();
+      refreshIdentity()
+        .then(() => refreshProjects())
+        .catch(() => {});
+    } else if (hintRefreshTimer === null) {
+      hintRefreshTimer =
+        setT?.(() => {
+          hintRefreshTimer = null;
+          lastHintRefreshAt = now();
+          refreshIdentity()
+            .then(() => refreshProjects())
+            .catch(() => {});
+        }, wait) ?? null;
     }
   };
   let chan = channel;
@@ -339,7 +384,17 @@ export function createStudioMount({
     session.identity.accountRef === binding?.accountRef &&
     session.identity.epoch === binding?.epoch;
 
-  async function refreshIdentity() {
+  let identityRefreshInFlight = null;
+  function refreshIdentity() {
+    // Coalesce concurrent refreshes (hint storms, pageshow+storage):
+    // one identity read at a time, shared by all callers.
+    if (identityRefreshInFlight) return identityRefreshInFlight;
+    identityRefreshInFlight = refreshIdentityOnce().finally(() => {
+      identityRefreshInFlight = null;
+    });
+    return identityRefreshInFlight;
+  }
+  async function refreshIdentityOnce() {
     let read = null,
       unauthorized = false;
     try {
@@ -967,6 +1022,13 @@ export function createStudioMount({
       ? ""
       : fallback;
   async function renameProject(project, nextName) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.renameProject();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
     const plan = renamePlan(
       session,
       { projectId: project?.projectId, currentName: project?.title ?? "", nextName },
@@ -1011,6 +1073,13 @@ export function createStudioMount({
     return { action: "renamed", reason: "ok", projectId: plan.projectId, name: plan.name };
   }
   async function deleteProject(project, choice) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.deleteProject();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
     const plan = deleteProjectPlan(session, project?.projectId, now(), choice);
     if (plan.action !== "delete") {
       if (plan.action === "blocked") showNote(actionNoteEl, guardCopy(plan.reason));
@@ -1050,6 +1119,13 @@ export function createStudioMount({
   // Restore via revisions model: explicit confirm step, CAS request,
   // ack must mint head+1 with source echo (settleRestore).
   async function restoreRevision(sourceRevision, { confirmed = false } = {}) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.restoreRevision();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
     if (!historyModel) return { action: "blocked", reason: "no_history" };
     const plan = planRestore(
       session,
@@ -1389,6 +1465,7 @@ export function createStudioMount({
             epoch: receipt.epoch,
             revision: outcome.revision,
             hasNewerEdits: editedSinceUnknown,
+            accountRef: receipt.binding?.accountRef,
           },
           now(),
         );
@@ -1489,11 +1566,14 @@ export function createStudioMount({
   // Account switch in another tab: hint -> re-verify here. Held
   // responses are fenced by identityMatches at settle time.
   ev?.addEventListener?.("storage", (e) => {
-    if (!e || e.key === IDENTITY_STORAGE_KEY || e.key === null)
-      refreshIdentity()
-        .then(() => refreshProjects())
-        .catch(() => {});
-    else if (e.key === "liveward:projects-changed") {
+    if (!e || e.key === IDENTITY_STORAGE_KEY || e.key === null) {
+      // Ignore stale/duplicate epoch hints (announce loop guard);
+      // a cleared key (null) still re-verifies.
+      const hintEpoch = Number(e?.newValue);
+      if (e?.key === IDENTITY_STORAGE_KEY && Number.isInteger(hintEpoch) && !hintIsNewer(hintEpoch))
+        return;
+      refreshFromHint();
+    } else if (e.key === "liveward:projects-changed") {
       showNote(remoteNoteEl, "Your websites changed in another tab.");
       refreshProjects()
         .then(() => render())
@@ -1512,10 +1592,9 @@ export function createStudioMount({
       const msg = e?.data ?? e;
       if (msg?.type === "saved" || msg?.type === "signed_out" || msg?.type === "projects_changed")
         handleRemoteMessage(msg).catch(() => {});
-      else
-        refreshIdentity()
-          .then(() => refreshProjects())
-          .catch(() => {});
+      else if (msg?.type === "identity" && !hintIsNewer(msg.epoch)) {
+        // Duplicate/stale identity hint: no read, no re-announce.
+      } else refreshFromHint();
     };
     if (typeof chan.addEventListener === "function") chan.addEventListener("message", onMsg);
     else chan.onmessage = onMsg;
@@ -1565,6 +1644,7 @@ export function createStudioMount({
     },
     announcer,
     editorBuffer,
+    canonicalAdapter,
     dashboardView: (projects) =>
       buildDashboardView({
         env: flags,
