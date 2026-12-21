@@ -25,6 +25,16 @@ WHERE account_id=?2 AND op_key<>?3
     WHERE s.digest=?1 AND a.id=?2 AND a.issuer='https://accounts.google.com'
       AND s.revoked=0 AND s.expires_at>clock.now AND a.active=1
   )
+  AND EXISTS (
+    SELECT 1 FROM clock
+    LEFT JOIN generation_quota attempts ON attempts.day=clock.day
+    LEFT JOIN generation_quota compute ON compute.day='!neurons:' || clock.day
+    WHERE COALESCE(attempts.count,0)>=0
+      AND COALESCE(compute.count,0)>=COALESCE(attempts.count,0)
+      AND (COALESCE(attempts.count,0)>0 OR COALESCE(compute.count,0)=0)
+      AND COALESCE(attempts.count,0)>=(SELECT COUNT(*) FROM account_operations o WHERE o.day=clock.day)
+      AND COALESCE(compute.count,0)>=(SELECT COALESCE(SUM(o.units),0) FROM account_operations o WHERE o.day=clock.day)
+  )
 RETURNING account_id,op_key,state
 `;
 
@@ -40,11 +50,15 @@ WITH clock AS MATERIALIZED (
     CROSS JOIN clock
    WHERE s.digest = ?1 AND a.id = ?2 AND a.issuer = 'https://accounts.google.com'
      AND s.revoked = 0 AND s.expires_at > clock.now AND a.active = 1
+), canonical_day AS MATERIALIZED (
+  SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons
+  FROM clock JOIN account_operations o ON o.day=clock.day
 ), spent AS MATERIALIZED (
   SELECT actor.*,
          COALESCE((SELECT count FROM generation_quota WHERE day = actor.day), 0) AS attempts,
-         (SELECT count FROM generation_quota WHERE day = '!neurons:' || actor.day) AS neurons
-    FROM actor
+         (SELECT count FROM generation_quota WHERE day = '!neurons:' || actor.day) AS neurons,
+         canonical_day.attempts AS canonical_attempts, canonical_day.neurons AS canonical_neurons
+    FROM actor CROSS JOIN canonical_day
 )
 INSERT INTO account_operations
   (account_id, op_key, receipt, kind, day, fingerprint, units, plan, state, created_at, updated_at)
@@ -63,10 +77,8 @@ AND (
 AND spent.attempts BETWEEN 0 AND ${DAILY_ATTEMPT_LIMIT - 1}
 AND COALESCE(spent.neurons, 0) >= spent.attempts
 AND (spent.attempts > 0 OR COALESCE(spent.neurons, 0) = 0)
-AND spent.attempts >= (SELECT COUNT(*) FROM account_operations o
-  WHERE o.account_id=spent.account_id AND o.day=spent.day)
-AND COALESCE(spent.neurons, 0) >= (SELECT COALESCE(SUM(o.units), 0) FROM account_operations o
-  WHERE o.account_id=spent.account_id AND o.day=spent.day)
+AND spent.attempts >= spent.canonical_attempts
+AND COALESCE(spent.neurons, 0) >= spent.canonical_neurons
 AND COALESCE(spent.neurons, 0) BETWEEN 0 AND ${DAILY_NEURON_LIMIT} - ?7
 ON CONFLICT (account_id, op_key) DO NOTHING
 RETURNING account_id, op_key, receipt, kind, state, day

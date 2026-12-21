@@ -13,6 +13,9 @@ WITH clock AS MATERIALIZED (
  CROSS JOIN clock
  WHERE s.digest=?1 AND a.id=?2 AND a.issuer='https://accounts.google.com'
  AND s.revoked=0 AND s.expires_at>clock.now AND a.active=1
+), canonical_day AS MATERIALIZED (
+ SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons
+ FROM clock JOIN account_operations o ON o.day=clock.day
 )
 SELECT actor.*,
  (SELECT COUNT(*) FROM account_operations o WHERE o.account_id=actor.account_id
@@ -23,11 +26,9 @@ SELECT actor.*,
  AND o.state IN ('reserved','dispatched','unknown')) AS in_flight,
  (SELECT count FROM generation_quota WHERE day=actor.day) AS attempts,
  (SELECT count FROM generation_quota WHERE day='!neurons:'||actor.day) AS neurons
- ,(SELECT COUNT(*) FROM account_operations o
-    WHERE o.account_id=actor.account_id AND o.day=actor.day) AS own_attempts,
-   (SELECT COALESCE(SUM(o.units),0) FROM account_operations o
-    WHERE o.account_id=actor.account_id AND o.day=actor.day) AS own_neurons
-FROM actor
+ ,canonical_day.attempts AS canonical_attempts,
+ canonical_day.neurons AS canonical_neurons
+FROM actor CROSS JOIN canonical_day
 `;
 export async function readFreeQuota(db, ctx) {
   try {
@@ -49,16 +50,16 @@ export async function readFreeQuota(db, ctx) {
       r.now < 0 ||
       !counted(r.used_generate) ||
       !counted(r.used_refine) ||
-      !counted(r.own_attempts) ||
-      !counted(r.own_neurons) ||
+      !counted(r.canonical_attempts) ||
+      !counted(r.canonical_neurons) ||
       ![0, 1].includes(r.in_flight) ||
       !counted(attempts) ||
       !counted(neurons) ||
       (attempts === 0 && neurons !== 0) ||
       neurons < attempts ||
-      attempts < r.own_attempts ||
-      neurons < r.own_neurons ||
-      r.own_attempts < r.used_generate + r.used_refine
+      attempts < r.canonical_attempts ||
+      neurons < r.canonical_neurons ||
+      r.canonical_attempts < r.used_generate + r.used_refine
     )
       return { status: "unknown" };
     const next = new Date((Math.floor(r.now / 86400000) + 1) * 86400000).toISOString();

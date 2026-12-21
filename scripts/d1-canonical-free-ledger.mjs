@@ -408,6 +408,13 @@ try {
     sql("UPDATE generation_quota SET count=4 WHERE day=?", time.day),
     sql("UPDATE generation_quota SET count=4 WHERE day=?", "!neurons:" + time.day),
   ]);
+  const noHistory = await session("acct-new-after-restore");
+  const noHistoryCheck = req(
+    noHistory,
+    "acct-new-after-restore",
+    "different-owner-incomplete",
+    "generation",
+  );
   const incompleteRestore = await snapshot();
   const nextOnRestored = req(recovery, "acct-recovery", "bad-restored-usage", "refine");
   assert.equal((await reserve(b, nextOnRestored)).status, "not_admitted");
@@ -415,6 +422,21 @@ try {
   assert.deepEqual(
     await readFreeQuota(b, { sessionDigest: recovery, accountId: "acct-recovery" }),
     { status: "unknown" },
+  );
+  assert.deepEqual(
+    await readFreeQuota(b, { sessionDigest: noHistory, accountId: "acct-new-after-restore" }),
+    { status: "unknown" },
+  );
+  assert.equal((await reserve(b, noHistoryCheck)).status, "not_admitted");
+  assert.deepEqual(await snapshot(), incompleteRestore);
+  const plan = (
+    await sql(`EXPLAIN QUERY PLAN
+     WITH clock AS MATERIALIZED (SELECT date('now') AS day)
+     SELECT COUNT(*), COALESCE(SUM(o.units),0) FROM clock JOIN account_operations o ON o.day=clock.day`).all()
+  ).results;
+  assert.match(
+    plan.map((x) => x.detail).join("\n"),
+    /COVERING INDEX account_operations_shared_day/,
   );
   await a.batch(
     healthyShared.map((row) =>

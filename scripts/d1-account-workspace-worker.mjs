@@ -253,6 +253,34 @@ try {
     2,
   );
   assert(!Object.hasOwn(balanceA, "sessionDigest") && !Object.hasOwn(balanceA, "accountId"));
+  // A's two rows survive an incomplete restore; the plausible-looking
+  // shared totals are lower. B has no personal history to reveal the gap.
+  const replaceShared = (row, value) =>
+    db.prepare("UPDATE generation_quota SET count=? WHERE day=?").bind(value, row.day);
+  await db.batch(shared.map((row) => replaceShared(row, 1)));
+  const frozenUsage = (
+    await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
+  ).results;
+  const frozenShared = (
+    await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+  ).results;
+  const unknownQuota = await quota(B, bRef);
+  assert.equal(unknownQuota.status, 503);
+  assert.deepEqual(await unknownQuota.json(), { status: "unknown", known: false });
+  assert.deepEqual(await draft(B, bRef), { status: 503, data: { status: "unknown" } });
+  assert.deepEqual(
+    (await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()).results,
+    frozenUsage,
+  );
+  assert.deepEqual(
+    (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+    frozenShared,
+  );
+  await db.batch(shared.map((row) => replaceShared(row, row.count)));
+  assert.equal((await quota(B, bRef)).status, 200);
+  console.log(
+    "PASS cross-account incomplete restore: display unknown, no admission or shared debit",
+  );
   const create = await request(A, "/api/projects", {
     method: "POST",
     ref: aRef,

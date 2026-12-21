@@ -40,6 +40,9 @@ CREATE TABLE account_operations (
 
 CREATE INDEX account_operations_usage ON account_operations(account_id, kind, day, state);
 
+-- Cover one-day shared COUNT/SUM without visiting historical rows.
+CREATE INDEX account_operations_shared_day ON account_operations(day, units);
+
 -- One account-wide active operation across dates, sessions and operation types.
 CREATE UNIQUE INDEX account_operations_single_active ON account_operations(account_id)
   WHERE state IN ('reserved', 'dispatched', 'unknown');
