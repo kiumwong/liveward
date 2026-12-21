@@ -60,7 +60,11 @@ test("#171 Sunday Studio placeholder only", () => {
   assert.equal(m.businessNamePlaceholder, "Sunday Studio");
 });
 test("landing copy guest truthful", () => {
-  assert.match(fe1LandingCopy({ guestRemaining: 0 }).guestNote, /full today/);
+  assert.match(
+    fe1LandingCopy({ guestAdmission: "confirmed", guestRemaining: 0 }).guestNote,
+    /full today/,
+  );
+  assert.equal(fe1LandingCopy({ guestRemaining: 0 }).guestNote, null);
   assert.equal(fe1LandingCopy({}).guestNote, null);
 });
 test("single live region, safe dialog focus", () => {
@@ -335,6 +339,25 @@ test("confirmed zero allowance has same exhausted copy in landing and confirmati
   assert.equal(action.reason, "guest_exhausted");
   assert.equal(action.copy, fe1LandingCopy(displayed).guestNote);
 });
+for (const [name, guestAdmission] of [
+  ["absent", undefined],
+  ["null", null],
+  ["unknown", "unknown"],
+  ["pending", "pending"],
+  ["malformed", true],
+]) {
+  test("unverified " + name + " admission cannot label a stale zero exhausted", () => {
+    const displayed = brief({ guestAdmission, guestRemaining: 0 });
+    const landing = fe1LandingCopy(displayed);
+    assert.equal(landing.guestNote, null);
+    assert.doesNotMatch(landing.sub, /No account needed|full today/);
+    const action = fe1Next(displayed, click({ guestAdmission: "exhausted", guestRemaining: 0 }));
+    assert.equal(action.allowed, false);
+    assert.equal(action.reason, "guest_admission_unverified");
+    assert.match(action.copy, /couldn't confirm/);
+    assert.doesNotMatch(action.copy, /full today/);
+  });
+}
 test("nonboolean sign-in cannot skip sign-in-to-save even when event asserts it", () => {
   for (const signedIn of ["true", 1, {}, false, null]) {
     assert.equal(

@@ -73,7 +73,8 @@ function guestStatus(adm, rem) {
       reason: "guest_unavailable",
       copy: "Guest previews aren't available right now — sign in to continue",
     };
-  if (adm === "exhausted" || rem === 0)
+  // An old zero count is not proof of exhaustion during an unverified read.
+  if (adm === "exhausted" || (adm === "confirmed" && rem === 0))
     return {
       allowed: false,
       reason: "guest_exhausted",
