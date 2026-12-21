@@ -402,3 +402,59 @@ test("identical paired totals cannot conceal absolute false matches", () => {
   }
   assert.doesNotMatch(JSON.stringify(mismatched), /h-001|Protocol fixture/);
 });
+
+test("optional private map reports only unsupported-language aggregates", () => {
+  const a = fixture("legacy");
+  const b = fixture();
+  const pack = (f, offsets) => {
+    const data = fixtureResult(f);
+    for (const i of offsets) data.predictions[i].actual = industries[0];
+    const predictionsBytes = bytes(data);
+    return {
+      lockBytes: f.base().lockBytes,
+      predictionsBytes,
+      committedPredictionsSha256: sha256(predictionsBytes),
+    };
+  };
+  const args = {
+    ...b.base(),
+    labelsBytes: bytes(b.labels),
+    baseline: pack(a, [72, 86]),
+    candidate: pack(b, [73, 74]),
+  };
+  const map = () => ({
+    protocol: "liveward-photo-unsupported-language-v1",
+    setId,
+    cases: b.labels.cases.slice(72).map(({ id }, i) => ({
+      id,
+      language: i < 14 ? "english" : "other",
+    })),
+  });
+  const compare = (value, digest) => {
+    const mapBytes = bytes(value);
+    return compareHoldouts({
+      ...args,
+      unsupportedLanguages: { mapBytes, committedMapSha256: digest ?? sha256(mapBytes) },
+    });
+  };
+  assert.ok(!Object.hasOwn(compareHoldouts(args), "unsupportedByLanguage"));
+  const result = compare(map());
+  assert.deepEqual(result.unsupportedByLanguage, {
+    english: { total: 14, baselineFalseMatches: 1, candidateFalseMatches: 2 },
+    other: { total: 10, baselineFalseMatches: 1, candidateFalseMatches: 0 },
+  });
+  assert.doesNotMatch(JSON.stringify(result), /h-\d{3}|Protocol fixture/);
+  assert.throws(() => compare(map(), "0".repeat(64)), /hash mismatch/);
+  for (const mutate of [
+    (m) => m.cases.pop(),
+    (m) => (m.cases[0].id = "h-001"),
+    (m) => (m.cases[0].id = m.cases[1].id),
+    (m) => (m.cases[0].language = "unknown"),
+    (m) => (m.cases[0].extra = true),
+    (m) => (m.setId = "wrong-set"),
+  ]) {
+    const m = map();
+    mutate(m);
+    assert.throws(() => compare(m), /unsupported language/);
+  }
+});

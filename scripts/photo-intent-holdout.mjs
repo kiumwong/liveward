@@ -233,12 +233,54 @@ export function scoreHoldout({
   };
 }
 
+// Optional private reporting input: this verifies the committed bytes, not
+// when they were committed or who kept custody. Never return the locale map.
+function summarizeUnsupportedLanguages(input, setId, labels, baseline, candidate) {
+  if (!exact(input, ["mapBytes", "committedMapSha256"]) || !(input.mapBytes instanceof Uint8Array))
+    throw Error("Invalid unsupported language input");
+  requireHash(input.mapBytes, input.committedMapSha256, "Unsupported language map");
+  let map;
+  try {
+    map = read(input.mapBytes);
+  } catch {
+    throw Error("Invalid unsupported language map");
+  }
+  const expected = new Set(
+    labels.filter(({ group }) => group === "unsupported").map(({ id }) => id),
+  );
+  if (
+    !exact(map, ["protocol", "setId", "cases"]) ||
+    map.protocol !== "liveward-photo-unsupported-language-v1" ||
+    map.setId !== setId ||
+    !Array.isArray(map.cases) ||
+    map.cases.length !== expected.size
+  )
+    throw Error("Invalid unsupported language map");
+  const empty = () => ({ total: 0, baselineFalseMatches: 0, candidateFalseMatches: 0 });
+  const report = { english: empty(), other: empty() };
+  for (const row of map.cases) {
+    if (
+      !exact(row, ["id", "language"]) ||
+      (row.language !== "english" && row.language !== "other") ||
+      !expected.delete(row.id)
+    )
+      throw Error("Invalid or duplicate unsupported language row");
+    const bucket = report[row.language];
+    bucket.total++;
+    if (baseline.get(row.id) !== null) bucket.baselineFalseMatches++;
+    if (candidate.get(row.id) !== null) bucket.candidateFalseMatches++;
+  }
+  if (expected.size !== 0) throw Error("Missing unsupported language rows");
+  return report;
+}
+
 export function compareHoldouts({
   developmentBytes,
   briefsBytes,
   labelsBytes,
   baseline,
   candidate,
+  unsupportedLanguages,
 }) {
   const shared = { developmentBytes, briefsBytes, labelsBytes };
   function side({ lockBytes, predictionsBytes, committedPredictionsSha256 }) {
@@ -267,7 +309,8 @@ export function compareHoldouts({
   const total = make(),
     byGroup = Object.fromEntries(groups.map((g) => [g, make()])),
     byIndustry = Object.fromEntries(Object.keys(a.score.byIndustry).map((key) => [key, make()]));
-  for (const { id, expected, group } of read(labelsBytes).cases) {
+  const labels = read(labelsBytes).cases;
+  for (const { id, expected, group } of labels) {
     const before = a.actual.get(id),
       after = b.actual.get(id);
     const outcome =
@@ -316,5 +359,16 @@ export function compareHoldouts({
     byIndustry,
     baselineAbsolute: absolute(a.score),
     candidateAbsolute: absolute(b.score),
+    ...(unsupportedLanguages === undefined
+      ? {}
+      : {
+          unsupportedByLanguage: summarizeUnsupportedLanguages(
+            unsupportedLanguages,
+            a.score.setId,
+            labels,
+            a.actual,
+            b.actual,
+          ),
+        }),
   };
 }

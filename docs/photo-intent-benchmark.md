@@ -68,8 +68,16 @@ It also includes absolute supported correct and unsupported false-match
 counts (with denominators) per side, plus per-industry paired changes for
 supported cases. Relative wins and losses alone cannot establish an
 absolute ceiling. The tool does not choose thresholds or issue a launch
-verdict. Unsupported cases are combined; any language split needs a
-separately frozen mapping before prediction.
+verdict. Unsupported cases are combined by default. The paired comparison optionally
+accepts a private English/other map and its separately committed byte digest;
+pass `{ mapBytes, committedMapSha256 }` as `unsupportedLanguages`. The exact
+JSON envelope is `{ protocol, setId, cases }` with protocol
+`liveward-photo-unsupported-language-v1` and `{ id, language }` rows using
+`english` or `other`. The map must cover exactly the unsupported cases in the
+same set. Only per-side false-match counts and denominators are returned. Keep map membership private,
+freeze its rubric and digest before prediction, and keep independent custody
+and both dated prediction commitments before opening labels. This optional
+reporting path neither verifies chronology nor authorizes a real benchmark.
 
 Run offline from a trusted local repository:
 
