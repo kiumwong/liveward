@@ -7,7 +7,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const cookieName = "__Host-liveward_session";
 const unknown = () => ({ status: "unknown" });
 const refused = (status) => ({ status });
-const completeDocument = (html) =>
+export const completeDocument = (html) =>
   typeof html === "string" &&
   html.length <= 160000 &&
   /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(html) &&
@@ -78,14 +78,9 @@ function matches(receipt, context, status) {
 // The trusted ledger port owns all database predicates and state transitions.
 // "reserved" and "claimed" MUST mean this invocation's newly committed write,
 // not an existing row/readback. Neither a catch nor a retry grants a permit.
-export async function runAccountGeneration({
-  mode,
-  request,
-  studioOrigin,
-  prepared,
-  ledger,
-  dispatch,
-}) {
+// Shared ingress check for the test HTTP adapter and orchestrator. The
+// returned digest is internal-only, never part of a wire response.
+export async function inspectAccountGenerationRequest({ mode, request, studioOrigin }) {
   if (mode !== "test") return refused("disabled");
   try {
     const url = new URL(request.url);
@@ -99,7 +94,35 @@ export async function runAccountGeneration({
       return refused("forbidden");
     const operationId = request.headers.get("X-Liveward-Operation");
     if (!uuid.test(operationId ?? "")) return refused("invalid_operation");
+    const digest = await sessionDigest(request);
+    if (!digest) return refused("sign_in_required");
+    return { status: "valid", operationId, sessionDigest: digest };
+  } catch {
+    return unknown();
+  }
+}
+
+export async function runAccountGeneration({
+  mode,
+  request,
+  studioOrigin,
+  prepared,
+  ledger,
+  dispatch,
+  expectedIngress,
+}) {
+  if (mode !== "test") return refused("disabled");
+  try {
+    // Freeze server-validated model input before awaiting ingress hashing.
     const input = snapshot(prepared);
+    const ingress = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
+    if (ingress.status !== "valid") return refused(ingress.status);
+    if (
+      expectedIngress &&
+      (ingress.operationId !== expectedIngress.operationId ||
+        ingress.sessionDigest !== expectedIngress.sessionDigest)
+    )
+      return refused("forbidden");
     if (!input) return refused("invalid_input");
     if (
       typeof ledger?.reserve !== "function" ||
@@ -108,8 +131,7 @@ export async function runAccountGeneration({
       typeof dispatch !== "function"
     )
       return refused("unavailable");
-    const digest = await sessionDigest(request);
-    if (!digest) return refused("sign_in_required");
+    const { operationId, sessionDigest: digest } = ingress;
     const context = Object.freeze({
       operationId,
       attemptId: crypto.randomUUID(),
