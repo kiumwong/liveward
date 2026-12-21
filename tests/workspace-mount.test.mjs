@@ -1,0 +1,50 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mountEnabled, saveStatusCopy, createStudioMount } from "../public/workspace-mount.mjs";
+
+function fakeDoc() {
+  const els = {};
+  const mk = (tag) => ({
+    tag, children: [], dataset: {}, textContent: "", innerHTML: "",
+    setAttribute() {}, addEventListener() {},
+    appendChild(c) { this.children.push(c); return c; },
+    querySelector(sel) { return els[sel] ??= mk("div"); },
+  });
+  const body = mk("body");
+  return { documentElement: mk("html"), body, createElement: mk, querySelector: () => body };
+}
+
+test("flag default-off: legacy Studio untouched, no UI injected", () => {
+  const doc = fakeDoc();
+  assert.equal(mountEnabled({}), false);
+  assert.equal(mountEnabled({ WORKSPACE_MOUNT_ENABLED: "yes" }), false);
+  const m = createStudioMount({ document: doc, fetchFn: async () => { throw new Error("must not fetch"); }, flags: {} });
+  assert.equal(m.enabled, false);
+  assert.equal(doc.documentElement.dataset.workspaceMount, "off");
+  assert.equal(doc.body.children.length, 0);
+});
+
+test("flag on: mounts dashboard/save/history UI, publishing off, FE-1 off", () => {
+  const doc = fakeDoc();
+  const m = createStudioMount({ document: doc, fetchFn: async () => ({ ok: false, status: 401, json: async () => null }), flags: { WORKSPACE_MOUNT_ENABLED: "true" } });
+  assert.equal(m.enabled, true);
+  assert.equal(m.fe1, false);
+  assert.equal(doc.documentElement.dataset.workspaceMount, "on");
+  assert.equal(doc.body.children.length, 1);
+  assert.equal(m.publishGate().allowed ?? m.publishGate().canPublish ?? false, false);
+});
+
+test("save copy never claims saved without confirmed clean state", () => {
+  assert.equal(saveStatusCopy(null), "Not saved yet");
+  assert.equal(saveStatusCopy({ autosave: { status: "unknown" } }), "Check save status");
+  assert.equal(saveStatusCopy({ autosave: { status: "saved", clean: true } }), "Saved");
+});
+
+test("44px patch + mount script present in candidate files", () => {
+  const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  assert.match(css, /#featureLibrary \.feature-library-list label \{ min-width: 44px; min-height: 44px; \}/);
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /workspace-mount\.mjs/);
+  assert.match(html, /Publishing isn't available yet/);
+});
