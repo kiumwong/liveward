@@ -24,7 +24,8 @@ export function createAccountGenerationDelivery({ db, clock = Date.now } = {}) {
           FROM public_oauth_session_links l
           JOIN auth_account_sessions s ON s.digest=l.digest
           JOIN auth_accounts a ON a.id=s.account_id
-          WHERE s.digest=?1 AND a.id=?2 AND s.revoked=0 AND a.active=1
+          JOIN public_oauth_flows f ON f.state_digest=l.state_digest AND f.phase=2
+          WHERE s.digest=?1 AND a.id=?2 AND a.issuer='https://accounts.google.com' AND s.revoked=0 AND a.active=1
           AND s.expires_at>?3 AND s.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)`,
         )
         .bind(sessionDigest, accountId, now)

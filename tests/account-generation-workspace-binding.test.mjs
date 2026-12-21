@@ -145,6 +145,32 @@ test("genuine two-runtime D1 public session delivery fence and HTTP settlement",
     },
   );
 
+  await t.test(
+    "linked session must come from completed Google flow for binding and delivery",
+    async () => {
+      const binding = await createWorkspaceAccountBinding({
+        mode: "test",
+        db: A.withSession("first-primary"),
+        key: new Uint8Array(32).fill(5),
+      });
+      const wrongPhase = await seed(20);
+      const wrongIssuer = await seed(21);
+      await write(B, "UPDATE public_oauth_flows SET phase=3 WHERE state_digest=?", "state-20");
+      await write(
+        B,
+        "UPDATE auth_accounts SET issuer=? WHERE id=?",
+        "https://example.invalid",
+        wrongIssuer.accountId,
+      );
+      for (const identity of [wrongPhase, wrongIssuer]) {
+        assert.equal(await verify(identity), "session_changed");
+        assert.deepEqual(await binding("__Host-liveward_session=" + identity.raw), {
+          status: "anonymous",
+        });
+      }
+    },
+  );
+
   async function fixture(identity, stream) {
     let reserveCount = 0;
     let finishCount = 0;
@@ -241,6 +267,22 @@ test("genuine two-runtime D1 public session delivery fence and HTTP settlement",
         assert.equal(f.reserves(), 0);
         assert.deepEqual(f.counts(), [0, 0]);
       }
+    },
+  );
+
+  await t.test(
+    "completed dispatch settles but cannot disclose after public provenance changes",
+    async () => {
+      const identity = await seed(22);
+      const f = await fixture(identity, true);
+      const pending = f.handle(f.request);
+      await f.started;
+      await write(B, "UPDATE public_oauth_flows SET phase=3 WHERE state_digest=?", "state-22");
+      f.unblock();
+      const response = await pending;
+      const body = JSON.parse((await response.text()).trim());
+      assert.deepEqual(body, { type: "result", status: 401, data: { status: "session_changed" } });
+      assert.deepEqual(f.counts(), [1, 1]);
     },
   );
 
