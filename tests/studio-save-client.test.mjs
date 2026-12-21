@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const operationId = "22222222-2222-4222-8222-222222222222";
+const receiptId = "33333333-3333-4333-8333-333333333333";
+const otherId = "44444444-4444-4444-8444-444444444444";
+const html = "<html><body>Original</body></html>";
+const hash = Buffer.from(
+  await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html)),
+).toString("hex");
+
+function fixture({ draftVersion = 1, revisionId = receiptId, structured = false } = {}) {
+  let record = {
+    projectId,
+    operationId,
+    baseRevisionId: null,
+    draftVersion: 0,
+    contentHash: hash,
+  };
+  const calls = [];
+  const journal = {
+    read: async () => record,
+    clear: async (project, op) => {
+      if (project !== projectId || op !== record?.operationId) return false;
+      record = null;
+      return true;
+    },
+  };
+  const client = createStudioSaveClient({
+    mode: "test",
+    journal,
+    transport: async (path, init) => {
+      calls.push({ path, method: init.method });
+      if (path.endsWith(operationId)) {
+        return Response.json({ status: "recorded", revisionId: receiptId, draftVersion: 1 });
+      }
+      const revision = structured
+        ? { id: "rev-" + revisionId, sectionContractVersion: 1, sections: [] }
+        : { id: "rev-" + revisionId, documentContractVersion: 1, html };
+      return Response.json({
+        project: { id: projectId, revisionId, draftVersion, revision },
+      });
+    },
+  });
+  return { client, calls, pending: () => record };
+}
+
+test("same-version different revision is uncertain, never clears the pending save", async () => {
+  for (const structured of [false, true]) {
+    const { client, calls, pending } = fixture({ revisionId: otherId, structured });
+    assert.deepEqual(await client.check(projectId), { status: "outcome_unconfirmed" });
+    assert.equal(pending().operationId, operationId);
+    assert.ok(calls.every(({ method }) => method === "GET"));
+  }
+});
+
+test("newer structured pointer settles the old receipt without sending HTML", async () => {
+  const { client, calls, pending } = fixture({
+    draftVersion: 2,
+    revisionId: otherId,
+    structured: true,
+  });
+  assert.deepEqual(await client.check(projectId), {
+    status: "newer_revision",
+    revisionId: otherId,
+    draftVersion: 2,
+  });
+  assert.equal(pending(), null);
+  assert.ok(calls.every(({ method }) => method === "GET"));
+});
+
+test("receipt pointing to its own non-document revision cannot confirm HTML", async () => {
+  const { client, pending } = fixture({ structured: true });
+  assert.deepEqual(await client.check(projectId), { status: "outcome_unconfirmed" });
+  assert.equal(pending().operationId, operationId);
+});
+
+function freshSaveFixture({ afterReserve, afterRead, afterPost, reply } = {}) {
+  let record = null;
+  let epoch = 1;
+  const captured = epoch;
+  const calls = [];
+  const switchAccount = () => epoch++;
+  const client = createStudioSaveClient({
+    mode: "test",
+    newId: () => operationId,
+    contextIsCurrent: () => epoch === captured,
+    allowTransfer: () => true,
+    journal: {
+      read: async () => record,
+      reserve: async (value) => {
+        record = value;
+        afterReserve?.(switchAccount);
+        return true;
+      },
+      clear: async () => {
+        record = null;
+        return true;
+      },
+    },
+    transport: async (path, init) => {
+      calls.push(init.method);
+      if (init.method === "POST") {
+        afterPost?.(switchAccount);
+        return reply();
+      }
+      afterRead?.(switchAccount);
+      return Response.json({
+        project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+      });
+    },
+  });
+  return {
+    client,
+    calls,
+    switchAccount,
+    pending: () => record,
+    save: () => client.save({ projectId, baseRevisionId: null, draftVersion: 0, html }),
+  };
+}
+
+test("only exact definitive server refusals clear a first-attempt journal", async () => {
+  for (const [status, code, expected] of [
+    [409, "conflict", "conflict"],
+    [503, "capacity_unavailable", "capacity"],
+  ]) {
+    const exact = freshSaveFixture({
+      reply: () => Response.json({ error: code }, { status }),
+    });
+    assert.deepEqual(await exact.save(), { status: expected });
+    assert.equal(exact.pending(), null);
+    for (const body of [{ error: "unexpected" }, { error: code, extra: true }]) {
+      const ambiguous = freshSaveFixture({
+        reply: () => Response.json(body, { status }),
+      });
+      assert.deepEqual(await ambiguous.save(), { status: "outcome_unconfirmed" });
+      assert.equal(ambiguous.pending().operationId, operationId);
+      assert.deepEqual(ambiguous.calls, ["GET", "POST"]);
+    }
+  }
+  const nonJson = freshSaveFixture({
+    reply: () => new Response("Unexpected proxy response", { status: 409 }),
+  });
+  assert.deepEqual(await nonJson.save(), { status: "outcome_unconfirmed" });
+  assert.equal(nonJson.pending().operationId, operationId);
+});
+
+test("account epoch changes stop new document transfer and suppress stale results", async () => {
+  for (const hook of ["afterRead", "afterReserve", "afterPost"]) {
+    const f = freshSaveFixture({
+      [hook]: (change) => change(),
+      reply: () => Response.json({ revisionId: receiptId, draftVersion: 1 }),
+    });
+    assert.deepEqual(await f.save(), { status: "session_changed" });
+    assert.deepEqual(f.calls, hook === "afterPost" ? ["GET", "POST"] : ["GET"]);
+    assert.equal(f.pending()?.operationId ?? null, hook === "afterRead" ? null : operationId);
+    assert.deepEqual(await f.client.reopen(projectId), { status: "session_changed" });
+    assert.deepEqual(await f.client.check(projectId), { status: "session_changed" });
+    assert.deepEqual(await f.client.replay(projectId, html), { status: "session_changed" });
+    assert.deepEqual(f.calls, hook === "afterPost" ? ["GET", "POST"] : ["GET"]);
+  }
+});
+
+test("old-session rejected requests retain metadata and suppress stale notices", async () => {
+  for (const phase of ["transport", "body"]) {
+    for (const switched of [false, true]) {
+      let fail;
+      let entered;
+      const started = new Promise((resolve) => {
+        entered = resolve;
+      });
+      const rejectLater = () =>
+        new Promise((resolve, reject) => {
+          fail = reject;
+          entered();
+        });
+      const f = freshSaveFixture({
+        reply: () => {
+          if (phase === "transport") return rejectLater();
+          return { status: 200, json: rejectLater };
+        },
+      });
+      const save = f.save();
+      await started;
+      if (switched) f.switchAccount();
+      fail(Error("synthetic rejection"));
+      assert.deepEqual(await save, {
+        status: switched ? "session_changed" : "outcome_unconfirmed",
+      });
+      assert.equal(f.pending().operationId, operationId);
+      assert.deepEqual(f.calls, ["GET", "POST"]);
+    }
+  }
+});
+
+test("stale in-flight handles and unavailable context sensors fail closed", async () => {
+  let active = true;
+  let calls = 0;
+  let finish;
+  let entered;
+  const started = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    contextIsCurrent() {
+      if (!active) throw Error("identity provider disposed");
+      return true;
+    },
+    transport: async () => {
+      calls++;
+      entered();
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  const pending = client.reopen(projectId);
+  await started;
+  assert.deepEqual(await client.reopen(projectId), { status: "busy" });
+  active = false;
+  // A new call on the obsolete controller must not surface a stale busy state.
+  assert.deepEqual(await client.reopen(projectId), { status: "session_changed" });
+  finish(
+    Response.json({
+      project: { id: projectId, revisionId: null, draftVersion: 0, revision: null },
+    }),
+  );
+  assert.deepEqual(await pending, { status: "session_changed" });
+  assert.deepEqual(await client.reopen(projectId), { status: "session_changed" });
+  assert.equal(calls, 1);
+});

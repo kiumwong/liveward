@@ -1,0 +1,237 @@
+// Unmounted Studio save controller for the local workspace rehearsal.
+// No default network transport, storage or automatic retry. Caller supplies a
+// durable metadata journal and explicit transfer policy; HTML stays in Studio.
+import { validPrivateDocument } from "./document.mjs";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const id = (v) => typeof v === "string" && uuid.test(v);
+const version = (v) => Number.isSafeInteger(v) && v >= 0 && v < Number.MAX_SAFE_INTEGER;
+const unknown = () => ({ status: "outcome_unconfirmed" });
+const changed = () => ({ status: "session_changed" });
+const exactError = (value, code) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === 1 &&
+  value.error === code;
+const validRecord = (r, projectId) =>
+  r &&
+  r.projectId === projectId &&
+  id(r.operationId) &&
+  version(r.draftVersion) &&
+  (r.draftVersion === 0 ? r.baseRevisionId === null : id(r.baseRevisionId)) &&
+  typeof r.contentHash === "string" &&
+  /^[0-9a-f]{64}$/.test(r.contentHash);
+
+async function hash(html) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function createStudioSaveClient({
+  mode,
+  transport,
+  journal,
+  allowTransfer = () => false,
+  // A mounted caller must bind this synchronous predicate to its captured
+  // account/session epoch. The default is for isolated legacy test fixtures.
+  contextIsCurrent = () => true,
+  newId = () => crypto.randomUUID(),
+} = {}) {
+  const enabled = mode === "test";
+  const busy = new Set();
+  const route = (projectId) => "/api/projects/" + projectId;
+  const currentContext = () => {
+    try {
+      return contextIsCurrent() === true;
+    } catch {
+      // Identity state can become unavailable during logout or unmount.
+      // Treat that as a lost session, not a rejected promise or stale notice.
+      return false;
+    }
+  };
+  async function request(path, body) {
+    // No await between the epoch check and transport invocation.
+    if (!currentContext()) return changed();
+    const response = await transport(path, {
+      method: body === undefined ? "GET" : "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      ...(body === undefined
+        ? {}
+        : {
+            headers: { "Content-Type": "application/json", "X-Liveward-Mutation": "1" },
+            body: JSON.stringify(body),
+          }),
+    });
+    if (!currentContext()) return changed();
+    if (!response || response.redirected) return unknown();
+    const value = await response.json();
+    if (!currentContext()) return changed();
+    if (response.status === 401 && exactError(value, "session_ended")) {
+      return { status: "session_ended" };
+    }
+    if (response.status === 404 && exactError(value, "not_found")) {
+      return { status: "not_found" };
+    }
+    if (response.status === 409 && exactError(value, "conflict")) {
+      return { status: "conflict" };
+    }
+    if (response.status === 503 && exactError(value, "capacity_unavailable")) {
+      return { status: "capacity" };
+    }
+    if (response.status !== 200) return unknown();
+    return { status: "ok", value };
+  }
+  async function current(projectId) {
+    const result = await request(route(projectId));
+    if (result.status !== "ok") return result;
+    const p = result.value?.project;
+    if (!p || p.id !== projectId || !version(p.draftVersion)) return unknown();
+    if (p.revisionId === null && p.draftVersion === 0 && p.revision === null)
+      return { status: "empty", project: p };
+    if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId) {
+      return unknown();
+    }
+    if (p.revision.documentContractVersion !== 1) {
+      return { status: "unsupported_revision", project: p };
+    }
+    if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html })) {
+      return unknown();
+    }
+    return { status: "ok", project: p };
+  }
+  async function confirm(record, receipt) {
+    if (!id(receipt?.revisionId) || receipt.draftVersion !== record.draftVersion + 1) {
+      return unknown();
+    }
+    const live = await current(record.projectId);
+    if (live.status !== "ok" && live.status !== "unsupported_revision") {
+      return live.status === "empty" ? unknown() : live;
+    }
+    const p = live.project;
+    // A receipt proves one write, not the currently visible draft.
+    if (p.draftVersion < receipt.draftVersion) return unknown();
+    if (p.draftVersion > receipt.draftVersion) {
+      if (!currentContext()) return changed();
+      if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
+      return { status: "newer_revision", revisionId: p.revisionId, draftVersion: p.draftVersion };
+    }
+    // Same-version mismatches indicate inconsistent authority, not a newer edit.
+    if (p.revisionId !== receipt.revisionId || live.status !== "ok") return unknown();
+    if ((await hash(p.revision.html)) !== record.contentHash) return unknown();
+    if (!currentContext()) return changed();
+    if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
+    return {
+      status: "confirmed",
+      revisionId: p.revisionId,
+      draftVersion: p.draftVersion,
+      contentHash: record.contentHash,
+    };
+  }
+  async function dispatch(record, html, firstAttempt = false) {
+    const result = await request(route(record.projectId) + "/draft", {
+      operationId: record.operationId,
+      baseRevisionId: record.baseRevisionId,
+      draftVersion: record.draftVersion,
+      document: { documentContractVersion: 1, html },
+    });
+    // A terminal refusal after a previous unknown attempt is not sufficient
+    // to discard that original operation. Keep the journal for status check.
+    if (result.status !== "ok") {
+      if (firstAttempt && (result.status === "capacity" || result.status === "conflict")) {
+        if (!currentContext()) return changed();
+        if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
+      }
+      return result;
+    }
+    return confirm(record, result.value);
+  }
+  async function guarded(projectId, task) {
+    if (!enabled) return { status: "disabled" };
+    if (!id(projectId)) return { status: "invalid" };
+    if (!currentContext()) return changed();
+    if (busy.has(projectId)) return { status: "busy" };
+    busy.add(projectId);
+    try {
+      if (!currentContext()) return changed();
+      const result = await task();
+      return currentContext() ? result : changed();
+    } catch {
+      // A rejected old-session request is not a notice for the new session.
+      return currentContext() ? unknown() : changed();
+    } finally {
+      busy.delete(projectId);
+    }
+  }
+  return Object.freeze({
+    reopen(projectId) {
+      return guarded(projectId, () => current(projectId));
+    },
+    save({ projectId, baseRevisionId, draftVersion, html } = {}) {
+      return guarded(projectId, async () => {
+        if (
+          !version(draftVersion) ||
+          !(draftVersion === 0 ? baseRevisionId === null : id(baseRevisionId)) ||
+          !validPrivateDocument({ documentContractVersion: 1, html })
+        ) {
+          return { status: "invalid" };
+        }
+        if ((await allowTransfer(html)) !== true) return { status: "local_only" };
+        if (await journal.read(projectId)) return { status: "pending_operation" };
+        const access = await current(projectId);
+        if (access.status !== "ok" && access.status !== "empty") return access;
+        if (
+          access.project.revisionId !== baseRevisionId ||
+          access.project.draftVersion !== draftVersion
+        ) {
+          return { status: "conflict" };
+        }
+        const record = {
+          projectId,
+          operationId: newId(),
+          baseRevisionId,
+          draftVersion,
+          contentHash: await hash(html),
+        };
+        if (!validRecord(record, projectId)) return { status: "invalid" };
+        // Reserve atomically before the first write. Journal stores no HTML.
+        if (!currentContext()) return changed();
+        if (!(await journal.reserve(record))) return { status: "pending_operation" };
+        // Only a definitive write refusal on the first attempt clears the
+        // journal. A failed confirmation read must preserve the operation.
+        return dispatch(record, html, true);
+      });
+    },
+    check(projectId) {
+      return guarded(projectId, async () => {
+        const record = await journal.read(projectId);
+        if (!record) return { status: "no_pending_operation" };
+        if (!validRecord(record, projectId)) return unknown();
+        const result = await request(route(projectId) + "/draft/operations/" + record.operationId);
+        if (result.status !== "ok") return result;
+        if (result.value?.status === "not_recorded") return unknown();
+        if (result.value?.status !== "recorded") return unknown();
+        return confirm(record, result.value);
+      });
+    },
+    replay(projectId, html) {
+      return guarded(projectId, async () => {
+        const record = await journal.read(projectId);
+        if (!validRecord(record, projectId)) return unknown();
+        if (
+          !validPrivateDocument({ documentContractVersion: 1, html }) ||
+          (await hash(html)) !== record.contentHash
+        )
+          return { status: "original_draft_required" };
+        if ((await allowTransfer(html)) !== true) return { status: "local_only" };
+        // Revalidate the current account's access before sending the original
+        // bytes. A different signed-in account must not replay a private draft.
+        const access = await current(projectId);
+        if (access.status !== "ok" && access.status !== "empty") return access;
+        return dispatch(record, html);
+      });
+    },
+  });
+}

@@ -181,17 +181,21 @@ function send(method, params = {}) {
 }
 async function evaluate(expression) {
   const data = await send("Runtime.evaluate", { expression, returnByValue: true });
-  if (data.exceptionDetails) throw Error(data.exceptionDetails.text);
+  if (data.exceptionDetails) {
+    throw Error(data.exceptionDetails.exception?.description ?? data.exceptionDetails.text);
+  }
   return data.result.value;
 }
 async function open(mode, label) {
+  // Navigation can expose a partially parsed select before its first option.
+  // Poll readiness without accepting a missing, stale or incorrect label.
   await send("Page.navigate", { url: origin + "/?mode=" + mode });
   await waitFor(
     () =>
       evaluate(
         "location.search === " +
           JSON.stringify("?mode=" + mode) +
-          ' && document.querySelector("#model")?.options[0].textContent === ' +
+          ' && document.readyState !== "loading" && document.querySelector("#model")?.options?.[0]?.textContent === ' +
           JSON.stringify(label),
       ),
     "Studio did not render the expected label: " + label,
