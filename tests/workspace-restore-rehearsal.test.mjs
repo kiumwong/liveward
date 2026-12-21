@@ -249,6 +249,39 @@ test("synthetic backup stays frozen until owner erase is replayed and surviving 
     { status: "session_ended" },
   );
 
+  // Synthetic exact operation status after restore; no replay.
+  const statusInput = { ...survivor.project, operationId: older.input.operationId };
+  const dump = (target) =>
+    Object.fromEntries(
+      tables.map((table) => [table, target.sql.prepare("SELECT * FROM " + table).all()]),
+    );
+  const before = dump(restored);
+  assert.deepEqual(await restoredRevisions.operationStatus(statusInput), {
+    status: "recorded",
+    revisionId: older.receipt.revisionId,
+    draftVersion: older.receipt.draftVersion,
+  });
+  assert.deepEqual(dump(restored), before);
+
+  // Independent restore lacking only the earlier operation receipt.
+  const withoutReceipt = fixture(t, {
+    ...backup,
+    workspace_draft_operations: backup.workspace_draft_operations.filter(
+      (row) => row.operation_id !== older.input.operationId,
+    ),
+  });
+  eraseSyntheticOwner(withoutReceipt.sql, deletionRecord.owner);
+  const missingStore = createRevisionStore(withoutReceipt.db);
+  const missingBefore = dump(withoutReceipt);
+  assert.equal(
+    before.workspace_draft_operations.length - missingBefore.workspace_draft_operations.length,
+    1,
+  );
+  assert.equal((await verify(evidence, withoutReceipt)).status, "consistent");
+  assert.deepEqual(await missingStore.operationStatus(statusInput), { status: "not_recorded" });
+  assert.deepEqual(await missingStore.current(survivor.project), survivorOriginal);
+  assert.deepEqual(dump(withoutReceipt), missingBefore);
+
   // A row lost during materialization still freezes reopening after replay.
   restored.sql.prepare("DELETE FROM workspace_revisions WHERE id=?").run(older.receipt.revisionId);
   assert.equal((await checkWorkspaceAccounting(restored.db, testMode)).status, "consistent");
