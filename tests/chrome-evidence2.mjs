@@ -15,7 +15,7 @@ const harness = `<!doctype html><html><head><meta charset="utf-8">
 const REF_A = "w1_" + "a".repeat(43);
 const json = (s,b)=>({ok:s<300,status:s,json:async()=>b});
 window.__fetch = async (url, opts={}) => {
-  if (url==="/api/account-binding") return json(200,{epoch:1,accountRef:REF_A,keyId:"k1",expiresAt:Date.now()+3600000});
+  if (url==="/api/workspace/account-binding") return json(200,{epoch:1,accountRef:REF_A,keyId:"k1",expiresAt:Date.now()+3600000});
   if (url==="/api/projects") return json(200,{epoch:1,accountRef:REF_A,projects:[{projectId:"p-a",title:"Alpha site",revision:3},{projectId:"p-a2",title:"Second site with a fairly long title",revision:1}]});
   if (url.endsWith("/draft")) return json(200,{revision:JSON.parse(opts.body).baseRevision+1});
   if (url.endsWith("/history")) return json(200,{projectId:"p-a",revisions:[{revision:3},{revision:2}]});

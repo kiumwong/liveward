@@ -117,7 +117,7 @@ function mockServer() {
   });
   srv.fetch = async (url, opts = {}) => {
     srv.calls.push(`${opts.method ?? "GET"} ${url}`);
-    if (url === "/api/account-binding") return json(200, { ...srv.identity });
+    if (url === "/api/workspace/account-binding") return json(200, { ...srv.identity });
     const ref = opts.headers?.["X-Liveward-Account-Ref"];
     const bound = () =>
       ref === srv.identity.accountRef ? null : json(409, { error: "session_changed" });
@@ -228,13 +228,13 @@ test("unknown save: transport loss and malformed ack show Check save status, nev
   assert.equal($(doc, "workspaceCheckSave").hidden, false);
   assert.equal(m.saveUnknown, true);
   srv.failSaveTransport = false;
-  srv.malformedSaveAck = true;
-  await m.save();
+  // Dot 9d5dfec7: no new dispatch while receipt unresolved.
+  const blocked = await m.save();
+  assert.equal(blocked.reason, "unknown_receipt_pending");
   assert.equal($(doc, "workspaceSaveStatus").textContent, "Check save status");
-  srv.malformedSaveAck = false;
-  await m.save();
-  assert.equal($(doc, "workspaceSaveStatus").textContent, "Saved");
-  assert.equal(m.saveUnknown, false);
+  const chk = await m.checkSaveStatus(); // no receipt seam: stays unknown, History cannot clear
+  assert.equal(chk.unknown, true);
+  assert.equal(m.saveUnknown, true);
 });
 
 test("stale History held across Save does not paint or move revision", async () => {

@@ -117,7 +117,7 @@ function mockServer() {
   });
   srv.fetch = async (url, opts = {}) => {
     srv.calls.push(`${opts.method ?? "GET"} ${url}`);
-    if (url === "/api/account-binding")
+    if (url === "/api/workspace/account-binding")
       return srv.signedOut ? json(401, { error: "unauthorized" }) : json(200, { ...srv.identity });
     const ref = opts.headers?.["X-Liveward-Account-Ref"];
     const bound = () =>
@@ -274,8 +274,9 @@ test("T13 offline: lost ack never Saved, manual retry recovers; retry model boun
   assert.equal(status(doc), "Check save status");
   assert.equal($(doc, "workspaceCheckSave").hidden, false);
   srv.failSaveTransport = false;
-  await m.save();
-  assert.equal(status(doc), "Saved");
+  const blocked = await m.save(); // Dot: dispatch gate, Check only
+  assert.equal(blocked.reason, "unknown_receipt_pending");
+  assert.equal(status(doc), "Check save status");
   assert.ok(retryDelayMs(0) >= 1000 && retryDelayMs(99) <= 30000);
   assert.equal(MAX_AUTO_RETRIES, 5);
   assert.equal(

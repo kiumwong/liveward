@@ -41,7 +41,7 @@ window.__failSave = false;
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 window.__fetch = async (url, opts = {}) => {
   const s = srv();
-  if (url === "/api/account-binding") return json(200, { ...s.identity });
+  if (url === "/api/workspace/account-binding") return json(200, { ...s.identity });
   const ref = opts.headers?.["X-Liveward-Account-Ref"];
   const bound = () => ref === s.identity.accountRef ? null : json(409, { error: "session_changed" });
   if (url === "/api/projects") return bound() ?? json(200, { epoch: s.identity.epoch, accountRef: s.identity.accountRef,
@@ -62,7 +62,7 @@ let html = "<h1>Alpha</h1>";
 window.__setHtml = (h) => (html = h);
 window.__m = createStudioMount({ document, fetchFn: window.__fetch,
   flags: { WORKSPACE_MOUNT_ENABLED: "true" }, events: window,
-  getDraftHtml: () => html, autosaveMs: 60000 });
+  getDraftHtml: () => html, autosaveMs: 60000, receiptCheck: async () => ({ kind: "not_saved" }) });
 window.__createMount = createStudioMount;
 window.__ready = true;
 </script></body></html>`;
@@ -269,6 +269,7 @@ try {
       "Check save status" && (await t1.ev(`!document.querySelector("#workspaceCheckSave").hidden`)),
   );
   await t1.ev(`window.__failSave = false; true`);
+  await t1.ev(`__m.checkSaveStatus().then(() => true)`); // Dot gate: Check resolves receipt before any re-Save
   await t1.ev(`__m.save().then(() => true)`);
   check(
     "retry recovers to Saved",

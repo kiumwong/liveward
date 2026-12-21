@@ -110,7 +110,7 @@ function mockServer() {
   });
   srv.fetch = async (url, opts = {}) => {
     srv.calls.push(`${opts.method ?? "GET"} ${url} ${opts.body ?? ""}`);
-    if (url === "/api/account-binding")
+    if (url === "/api/workspace/account-binding")
       return srv.signedOut ? json(401, { error: "unauthorized" }) : json(200, { ...srv.identity });
     if (srv.signedOut) return json(401, { error: "unauthorized" });
     if (url === "/api/projects")
@@ -213,14 +213,14 @@ test("sign-out 401 on refresh: signed-out state, list cleared, held save never S
   const c2 = await signedIn(srv2);
   const orig = srv2.fetch;
   srv2.fetch = async (url, o) =>
-    url === "/api/account-binding"
+    url === "/api/workspace/account-binding"
       ? { ok: false, status: 503, json: async () => null }
       : orig(url, o);
   // mount captured srv.fetch at construction; use a fresh mount instead
   const srv3 = mockServer();
   const c3 = mount(srv3, {
     fetchFn: async (url, o) =>
-      url === "/api/account-binding" && srv3.flaky
+      url === "/api/workspace/account-binding" && srv3.flaky
         ? { ok: false, status: 503, json: async () => null }
         : srv3.fetch(url, o),
   });
@@ -340,7 +340,14 @@ test("offline/online listeners: offline holds, reconnect never re-saves unknown 
   await tick();
   srv.failSaveTransport = true;
   await m.save();
+  // Round 3: known-offline save is held, never dispatched into a
+  // manufactured lost-ack unknown.
   assert.notEqual(status(doc), "Saved");
+  assert.equal(m.saveUnknown, false);
+  assert.ok(!srv.calls.some((c) => c.includes("/draft")));
+  // Lost ack while online still goes unknown.
+  events.dispatch("online");
+  await tick(6);
   assert.equal(m.saveUnknown, true);
   // Dot P0: reconnect after unknown outcome must NOT re-Save.
   srv.failSaveTransport = false;

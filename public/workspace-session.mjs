@@ -5,22 +5,36 @@
 // sign-out is ALWAYS reachable (never trapped by an unknown save state)
 // but discarding local work is an explicit, plainly-worded choice;
 // identity switch/rotation/expiry quarantines the buffer with no resend.
-import { initialState, acceptIdentity, endSession, mayUseBuffer, clearQuarantine }
-  from "./identity-epoch.mjs";
-import { initialAutosave, edit, dispatch, settle, quarantine as quarantineSave, saveLabel }
-  from "./autosave-controller.mjs";
+import {
+  initialState,
+  acceptIdentity,
+  endSession,
+  mayUseBuffer,
+  clearQuarantine,
+} from "./identity-epoch.mjs";
+import {
+  initialAutosave,
+  edit,
+  dispatch,
+  settle,
+  quarantine as quarantineSave,
+  saveLabel,
+} from "./autosave-controller.mjs";
 import { restorePlan } from "./revisions-controller.mjs";
-import { markerRevision, markerOverflow, withRemoteMarker,
-         withoutRemoteMarker, syncRemoteMarkers }
-  from "./remote-markers.mjs";
+import {
+  markerRevision,
+  markerOverflow,
+  withRemoteMarker,
+  withoutRemoteMarker,
+  syncRemoteMarkers,
+} from "./remote-markers.mjs";
 
 // Project ids are canonical server tokens: whitespace anywhere (incl.
 // padding) is malformed, never a distinct project or a guard bypass.
 // Bounded to the marker map's key cap (remote-markers.mjs): opening a
 // longer id would create a project whose remote marker can never be
 // recorded, leaving edit unblocked against an unseen newer head.
-const str = (v) => typeof v === "string" && v.length > 0 &&
-  v.length <= 256 && !/\s/.test(v);
+const str = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/\s/.test(v);
 const int = (v) => Number.isInteger(v) && v >= 0;
 const freeze = (s) => Object.freeze(s);
 
@@ -41,30 +55,63 @@ const freeze = (s) => Object.freeze(s);
 const UNREADABLE = Symbol("unreadable");
 function get(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
 function isArr(v) {
-  try { return Array.isArray(v); } catch { return false; }
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
 }
 const unreadableSnapshots = new WeakSet();
 function snapIdentity(id) {
   if (!id || typeof id !== "object")
-    return { value: freeze({ epoch: 0, accountRef: null, keyId: null,
-      expiresAt: null, status: "quarantined" }), bad: true };
-  const epoch = get(id, "epoch"), accountRef = get(id, "accountRef");
-  const keyId = get(id, "keyId"), expiresAt = get(id, "expiresAt");
+    return {
+      value: freeze({
+        epoch: 0,
+        accountRef: null,
+        keyId: null,
+        expiresAt: null,
+        status: "quarantined",
+      }),
+      bad: true,
+    };
+  const epoch = get(id, "epoch"),
+    accountRef = get(id, "accountRef");
+  const keyId = get(id, "keyId"),
+    expiresAt = get(id, "expiresAt");
   const status = get(id, "status");
   if ([epoch, accountRef, keyId, expiresAt, status].includes(UNREADABLE))
-    return { value: freeze({ epoch: int(epoch) ? epoch : 0,
-      accountRef: null, keyId: null, expiresAt: null,
-      status: "quarantined" }), bad: true };
-  return { value: freeze({ epoch, accountRef, keyId, expiresAt, status }),
-           bad: false };
+    return {
+      value: freeze({
+        epoch: int(epoch) ? epoch : 0,
+        accountRef: null,
+        keyId: null,
+        expiresAt: null,
+        status: "quarantined",
+      }),
+      bad: true,
+    };
+  return { value: freeze({ epoch, accountRef, keyId, expiresAt, status }), bad: false };
 }
 function snapAutosave(a) {
   if (a === null || a === undefined) return { value: null, bad: false };
-  const fields = ["projectId", "baseRevision", "epoch", "status",
-    "seq", "inFlight", "pending", "conflictRevision", "lastError"];
+  const fields = [
+    "projectId",
+    "baseRevision",
+    "epoch",
+    "status",
+    "seq",
+    "inFlight",
+    "pending",
+    "conflictRevision",
+    "lastError",
+  ];
   const v = {};
   let bad = !a || typeof a !== "object";
   for (const f of fields) {
@@ -73,7 +120,10 @@ function snapAutosave(a) {
   }
   const snapSlot = (slot, keys) => {
     if (slot === null || slot === undefined) return null;
-    if (!slot || typeof slot !== "object") { bad = true; return null; }
+    if (!slot || typeof slot !== "object") {
+      bad = true;
+      return null;
+    }
     const o = {};
     for (const k of keys) {
       o[k] = get(slot, k);
@@ -81,23 +131,34 @@ function snapAutosave(a) {
     }
     return freeze(o);
   };
-  const inFlight = snapSlot(v.inFlight,
-    ["seq", "epoch", "snapshot", "baseRevision"]);
+  const inFlight = snapSlot(v.inFlight, ["seq", "epoch", "snapshot", "baseRevision"]);
   const pending = snapSlot(v.pending, ["snapshot"]);
   if (bad)
-    return { value: freeze({
-      projectId: str(v.projectId) ? v.projectId : null,
-      baseRevision: int(v.baseRevision) ? v.baseRevision : 0,
-      epoch: int(v.epoch) ? v.epoch : 0, status: "quarantined",
-      seq: int(v.seq) ? v.seq : 0, inFlight: null, pending: null,
-      conflictRevision: int(v.conflictRevision)
-        ? v.conflictRevision : null,
-      lastError: null }), bad: true };
+    return {
+      value: freeze({
+        projectId: str(v.projectId) ? v.projectId : null,
+        baseRevision: int(v.baseRevision) ? v.baseRevision : 0,
+        epoch: int(v.epoch) ? v.epoch : 0,
+        status: "quarantined",
+        seq: int(v.seq) ? v.seq : 0,
+        inFlight: null,
+        pending: null,
+        conflictRevision: int(v.conflictRevision) ? v.conflictRevision : null,
+        lastError: null,
+      }),
+      bad: true,
+    };
   return { value: freeze({ ...v, inFlight, pending }), bad: false };
 }
-const KNOWN_KEYS = new Set(["identity", "autosave", "remoteRevisions",
-  "remoteRevision", "remoteMarkerOrder", "remoteMarkersOverflow",
-  "remoteMarkersOverflowGeneration"]);
+const KNOWN_KEYS = new Set([
+  "identity",
+  "autosave",
+  "remoteRevisions",
+  "remoteRevision",
+  "remoteMarkerOrder",
+  "remoteMarkersOverflow",
+  "remoteMarkersOverflowGeneration",
+]);
 function snapSession(session) {
   if (!session || typeof session !== "object") return session;
   const id = snapIdentity(get(session, "identity"));
@@ -113,7 +174,11 @@ function snapSession(session) {
     if (typeof map !== "object" || isArr(map)) out.remoteRevisions = map;
     else {
       let keys = null;
-      try { keys = Object.keys(map); } catch { markerBad = true; }
+      try {
+        keys = Object.keys(map);
+      } catch {
+        markerBad = true;
+      }
       if (keys) {
         const entries = [];
         for (const k of keys) {
@@ -129,7 +194,8 @@ function snapSession(session) {
   if (legacy === UNREADABLE) markerBad = true;
   else if (legacy !== undefined && legacy !== null) {
     if (typeof legacy === "object") {
-      const pid = get(legacy, "projectId"), rev = get(legacy, "revision");
+      const pid = get(legacy, "projectId"),
+        rev = get(legacy, "revision");
       if (pid === UNREADABLE || rev === UNREADABLE) markerBad = true;
       else out.remoteRevision = freeze({ projectId: pid, revision: rev });
     } else out.remoteRevision = legacy;
@@ -141,11 +207,12 @@ function snapSession(session) {
       const copy = [];
       const len = get(order, "length");
       if (!int(len)) markerBad = true;
-      else for (let i = 0; i < len; i++) {
-        const pid = get(order, i);
-        if (pid === UNREADABLE) markerBad = true;
-        else copy.push(pid);
-      }
+      else
+        for (let i = 0; i < len; i++) {
+          const pid = get(order, i);
+          if (pid === UNREADABLE) markerBad = true;
+          else copy.push(pid);
+        }
       if (!markerBad) out.remoteMarkerOrder = freeze(copy);
     } else out.remoteMarkerOrder = order;
   }
@@ -154,22 +221,25 @@ function snapSession(session) {
   else if (overflow !== undefined) out.remoteMarkersOverflow = overflow;
   const generation = get(session, "remoteMarkersOverflowGeneration");
   if (generation === UNREADABLE) markerBad = true;
-  else if (generation !== undefined)
-    out.remoteMarkersOverflowGeneration = generation;
+  else if (generation !== undefined) out.remoteMarkersOverflowGeneration = generation;
   if (markerBad) {
     out.remoteMarkersOverflow = true;
-    out.remoteMarkersOverflowGeneration =
-      (int(generation) ? generation : 0) + 1;
+    out.remoteMarkersOverflowGeneration = (int(generation) ? generation : 0) + 1;
   }
   // Preserve readable extra fields; unreadable extras are dropped,
   // never a reason to quarantine identity/buffer by themselves.
   let keys = null;
-  try { keys = Object.keys(session); } catch { bad = true; }
-  if (keys) for (const k of keys) {
-    if (KNOWN_KEYS.has(k)) continue;
-    const v = get(session, k);
-    if (v !== UNREADABLE) out[k] = v;
+  try {
+    keys = Object.keys(session);
+  } catch {
+    bad = true;
   }
+  if (keys)
+    for (const k of keys) {
+      if (KNOWN_KEYS.has(k)) continue;
+      const v = get(session, k);
+      if (v !== UNREADABLE) out[k] = v;
+    }
   const snap = freeze(out);
   if (bad) unreadableSnapshots.add(snap);
   return snap;
@@ -190,7 +260,8 @@ export function createSession() {
 
 const identityLive = (session, now) =>
   session?.identity?.status === "active" &&
-  Number.isFinite(now) && Number.isFinite(session.identity.expiresAt) &&
+  Number.isFinite(now) &&
+  Number.isFinite(session.identity.expiresAt) &&
   session.identity.expiresAt > now;
 
 // Accept an identity read. Same account+key renewal revalidates the open
@@ -214,20 +285,39 @@ export function acceptIdentityRead(session, read, now) {
   if (!r.accepted) {
     const drop = r.hideDraft && base.autosave;
     return {
-      session: freeze({ ...base, identity: r.state, autosave: drop ? quarantineSave(base.autosave).state : base.autosave }),
-      accepted: false, reason: r.reason, hideDraft: r.hideDraft,
+      session: freeze({
+        ...base,
+        identity: r.state,
+        autosave: drop ? quarantineSave(base.autosave).state : base.autosave,
+      }),
+      accepted: false,
+      reason: r.reason,
+      hideDraft: r.hideDraft,
     };
   }
   if (r.quarantineBuffers || wasUnreadable) {
     return {
-      session: freeze({ ...base, identity: r.state, autosave: base.autosave ? quarantineSave(base.autosave).state : null }),
-      accepted: true, reason: r.reason, hideDraft: true, quarantineBuffers: true,
+      session: freeze({
+        ...base,
+        identity: r.state,
+        autosave: base.autosave ? quarantineSave(base.autosave).state : null,
+      }),
+      accepted: true,
+      reason: r.reason,
+      hideDraft: true,
+      quarantineBuffers: true,
     };
   }
-  const autosave = base.autosave && base.autosave.status !== "quarantined"
-    ? freeze({ ...base.autosave, epoch: r.state.epoch })
-    : base.autosave;
-  return { session: freeze({ ...base, identity: r.state, autosave }), accepted: true, reason: "ok", hideDraft: false };
+  const autosave =
+    base.autosave && base.autosave.status !== "quarantined"
+      ? freeze({ ...base.autosave, epoch: r.state.epoch })
+      : base.autosave;
+  return {
+    session: freeze({ ...base, identity: r.state, autosave }),
+    accepted: true,
+    reason: "ok",
+    hideDraft: false,
+  };
 }
 
 // After quarantine buffers are dropped, clear to active so a fresh explicit
@@ -240,8 +330,8 @@ export function acknowledgeQuarantine(session) {
   // ack landing on a live session must never silently discard unsaved
   // work; the remote marker survives too, so re-open below it stays
   // blocked until the newer head is actually loaded.
-  if (session.identity?.status !== "quarantined" &&
-      session.autosave?.status !== "quarantined") return original;
+  if (session.identity?.status !== "quarantined" && session.autosave?.status !== "quarantined")
+    return original;
   // An unreadable session acknowledges to a fresh signed-out
   // session (markers preserved), never a manufactured active
   // identity from placeholder fields.
@@ -264,10 +354,8 @@ const unsaved = (a) => a && a.status !== "clean";
 // only path. Malformed input and dead identity fail closed.
 export function openProject(session, target, now) {
   session = snapSession(session);
-  const { projectId, baseRevision } =
-    snapFields(target, ["projectId", "baseRevision"]) ?? {};
-  if (!session || typeof session !== "object" ||
-      !str(projectId) || !int(baseRevision))
+  const { projectId, baseRevision } = snapFields(target, ["projectId", "baseRevision"]) ?? {};
+  if (!session || typeof session !== "object" || !str(projectId) || !int(baseRevision))
     return { session, action: "blocked", reason: "malformed" };
   if (!identityLive(session, now))
     return { session, action: "blocked", reason: "not_signed_in", hideDraft: true };
@@ -283,31 +371,45 @@ export function openProject(session, target, now) {
     if (baseRevision > base.autosave.baseRevision) {
       if (base.autosave.status === "clean") {
         const marker = markerRevision(base, projectId);
-        const next = marker !== null && baseRevision >= marker
-          ? withoutRemoteMarker(base, projectId) : base;
-        return { session: freeze({ ...next, autosave: freeze({ ...base.autosave, baseRevision }) }),
-                 action: "reloaded", reason: "newer_base", revision: baseRevision };
+        const next =
+          marker !== null && baseRevision >= marker ? withoutRemoteMarker(base, projectId) : base;
+        return {
+          session: freeze({ ...next, autosave: freeze({ ...base.autosave, baseRevision }) }),
+          action: "reloaded",
+          reason: "newer_base",
+          revision: baseRevision,
+        };
       }
       // Marker is monotonic: a re-open base below an already-known newer
       // remote head must not downgrade it (a later reload/ack at the
       // lower revision would then unblock editing against a stale base).
       const known = Math.max(baseRevision, markerRevision(base, projectId) ?? 0);
-      return { session: freeze(withRemoteMarker(base, projectId, known)),
-               action: "blocked", reason: "remote_newer", revision: known };
+      return {
+        session: freeze(withRemoteMarker(base, projectId, known)),
+        action: "blocked",
+        reason: "remote_newer",
+        revision: known,
+      };
     }
     return { session: freeze(base), action: "already_open", reason: "same_project" };
   }
   if (unsaved(base.autosave))
-    return { session: freeze(base), action: "blocked", reason: "unsaved_changes", saveLabel: saveLabel(base.autosave) };
+    return {
+      session: freeze(base),
+      action: "blocked",
+      reason: "unsaved_changes",
+      saveLabel: saveLabel(base.autosave),
+    };
   const autosave = initialAutosave({ projectId, baseRevision, epoch: base.identity.epoch });
   if (!autosave) return { session: freeze(base), action: "blocked", reason: "malformed" };
   // This project's marker at/below the revision just opened is already
   // satisfied; a newer one stays and keeps editing blocked. Other
   // projects' markers are untouched either way (per-project map).
   const marker = markerRevision(base, projectId);
-  const next = marker !== null && baseRevision >= marker
-    ? withoutRemoteMarker(base, projectId, projectId)
-    : base;
+  const next =
+    marker !== null && baseRevision >= marker
+      ? withoutRemoteMarker(base, projectId, projectId)
+      : base;
   return { session: freeze({ ...next, autosave }), action: "opened", reason: "ok" };
 }
 
@@ -324,9 +426,13 @@ export function switchProject(session, target, now, choice) {
     return { session, action: "blocked", reason: "not_signed_in", hideDraft: true };
   if (unsaved(session?.autosave) && session.autosave.projectId !== target?.projectId) {
     if (choice !== "discard_local")
-      return { session, action: "prompt", reason: "unsaved_changes",
-               choices: Object.freeze(["stay", "discard_local"]),
-               copy: `You have unsaved changes (${saveLabel(session.autosave)}). Switching projects discards them on this device.` };
+      return {
+        session,
+        action: "prompt",
+        reason: "unsaved_changes",
+        choices: Object.freeze(["stay", "discard_local"]),
+        copy: `You have unsaved changes (${saveLabel(session.autosave)}). Switching projects discards them on this device.`,
+      };
     const discardedId = session.autosave.projectId;
     const kept = withoutRemoteMarker(session, discardedId, null);
     session = freeze({ ...kept, autosave: null });
@@ -334,15 +440,18 @@ export function switchProject(session, target, now, choice) {
   return openProject(session, target, now);
 }
 
-const remotePending = (session) =>
-  markerRevision(session, session?.autosave?.projectId) !== null;
+const remotePending = (session) => markerRevision(session, session?.autosave?.projectId) !== null;
 export function editProject(session, snapshot) {
   session = snapSession(session);
   if (!session?.autosave) return { session, action: "none", reason: "no_project" };
   const base = syncRemoteMarkers(session); // bound crafted maps; open marker protected
   if (remotePending(base))
-    return { session: freeze(base), action: "none", reason: "remote_newer",
-             revision: markerRevision(base, base.autosave.projectId) };
+    return {
+      session: freeze(base),
+      action: "none",
+      reason: "remote_newer",
+      revision: markerRevision(base, base.autosave.projectId),
+    };
   const r = edit(base.autosave, snapshot);
   return { session: freeze({ ...base, autosave: r.state }), action: r.action, reason: r.reason };
 }
@@ -353,16 +462,38 @@ export function dispatchSave(session, now) {
   if (!session?.autosave) return { session, action: "none", reason: "no_project" };
   const base = syncRemoteMarkers(session); // bound crafted maps; open marker protected
   if (remotePending(base))
-    return { session: freeze(base), action: "none", reason: "remote_newer",
-             revision: markerRevision(base, base.autosave.projectId), autoResend: false };
-  const gate = mayUseBuffer(base.identity,
-    { epoch: base.autosave.epoch, accountRef: base.identity.accountRef, keyId: base.identity.keyId }, now);
+    return {
+      session: freeze(base),
+      action: "none",
+      reason: "remote_newer",
+      revision: markerRevision(base, base.autosave.projectId),
+      autoResend: false,
+    };
+  const gate = mayUseBuffer(
+    base.identity,
+    {
+      epoch: base.autosave.epoch,
+      accountRef: base.identity.accountRef,
+      keyId: base.identity.keyId,
+    },
+    now,
+  );
   if (!gate.allowed) {
-    return { session: freeze({ ...base, autosave: quarantineSave(base.autosave).state }),
-             action: "quarantine", reason: gate.reason, hideDraft: true, autoResend: false };
+    return {
+      session: freeze({ ...base, autosave: quarantineSave(base.autosave).state }),
+      action: "quarantine",
+      reason: gate.reason,
+      hideDraft: true,
+      autoResend: false,
+    };
   }
   const r = dispatch(base.autosave, base.identity.epoch);
-  return { session: freeze({ ...base, autosave: r.state }), action: r.action, reason: r.reason, request: r.request };
+  return {
+    session: freeze({ ...base, autosave: r.state }),
+    action: r.action,
+    reason: r.reason,
+    request: r.request,
+  };
 }
 
 export function settleSave(session, result) {
@@ -374,16 +505,30 @@ export function settleSave(session, result) {
     // Bound markers on the identity-end path too; they survive
     // revocation (re-login below a known head stays blocked).
     const base = syncRemoteMarkers(session);
-    return { session: freeze({ ...base, identity: endSession(session.identity, "revoked"), autosave: r.state }),
-             action: "quarantine", reason: "unauthorized", hideDraft: true, autoResend: false };
+    return {
+      session: freeze({
+        ...base,
+        identity: endSession(session.identity, "revoked"),
+        autosave: r.state,
+      }),
+      action: "quarantine",
+      reason: "unauthorized",
+      hideDraft: true,
+      autoResend: false,
+    };
   }
   // An ack at/above the known remote head satisfies the marker; an ack
   // below it keeps editing/announcing blocked until reload.
   const marker = markerRevision(session, session.autosave.projectId);
-  const clear = r.reason === "saved" && result?.kind === "saved" && int(result.revision) &&
-    marker !== null && result.revision >= marker;
-  const next = clear ? withoutRemoteMarker(session, session.autosave.projectId)
-                     : syncRemoteMarkers(session);
+  const clear =
+    r.reason === "saved" &&
+    result?.kind === "saved" &&
+    int(result.revision) &&
+    marker !== null &&
+    result.revision >= marker;
+  const next = clear
+    ? withoutRemoteMarker(session, session.autosave.projectId)
+    : syncRemoteMarkers(session);
   return { session: freeze({ ...next, autosave: r.state }), action: r.action, reason: r.reason };
 }
 
@@ -393,15 +538,17 @@ export function settleSave(session, result) {
 // "Saved" — and only the explicit discard choice signs out.
 export function signOutPlan(session) {
   session = snapSession(session);
-  if (!session || typeof session !== "object" ||
-      !unsaved(session.autosave))
+  if (!session || typeof session !== "object" || !unsaved(session.autosave))
     return { action: "sign_out", reason: "clean", copy: "Sign out?" };
   const saving = session.autosave.status === "saving";
-  return { action: "prompt", reason: session.autosave.status,
-           choices: Object.freeze(["stay", "sign_out_discard_local"]),
-           copy: saving
-             ? "A save is still in flight, so it may or may not have saved. Signing out now discards anything not saved on this device."
-             : `You have unsaved changes (${saveLabel(session.autosave)}). Signing out discards them on this device.` };
+  return {
+    action: "prompt",
+    reason: session.autosave.status,
+    choices: Object.freeze(["stay", "sign_out_discard_local"]),
+    copy: saving
+      ? "A save is still in flight, so it may or may not have saved. Signing out now discards anything not saved on this device."
+      : `You have unsaved changes (${saveLabel(session.autosave)}). Signing out discards them on this device.`,
+  };
 }
 
 export function confirmSignOut(session, choice) {
@@ -409,12 +556,15 @@ export function confirmSignOut(session, choice) {
   const plan = signOutPlan(session);
   // An explicit "stay" (or junk choice) never signs out, even when clean:
   // only no choice (the clean confirm) or the discard token proceeds.
-  if (choice === "stay")
-    return { session, action: "none", reason: "stayed" };
+  if (choice === "stay") return { session, action: "none", reason: "stayed" };
   if (plan.action === "prompt" && choice !== "sign_out_discard_local")
     return { session, action: "none", reason: "unknown_choice" };
-  if (plan.action !== "prompt" && choice !== undefined && choice !== null &&
-      choice !== "sign_out_discard_local")
+  if (
+    plan.action !== "prompt" &&
+    choice !== undefined &&
+    choice !== null &&
+    choice !== "sign_out_discard_local"
+  )
     return { session, action: "none", reason: "unknown_choice" };
   // Preserve every project's remote marker across local sign-out, as
   // remote sign-out, 401, and quarantine-ack already do: re-login +
@@ -426,10 +576,18 @@ export function confirmSignOut(session, choice) {
   if (kept.remoteMarkerOrder) markers.remoteMarkerOrder = kept.remoteMarkerOrder;
   if (kept.remoteMarkersOverflow) markers.remoteMarkersOverflow = true;
   if (kept.remoteMarkersOverflowGeneration)
-    markers.remoteMarkersOverflowGeneration =
-      kept.remoteMarkersOverflowGeneration;
-  return { session: freeze({ identity: endSession(session?.identity, "signed_out"), autosave: null, ...markers }),
-           action: "signed_out", reason: plan.reason, hideDraft: true, autoResend: false };
+    markers.remoteMarkersOverflowGeneration = kept.remoteMarkersOverflowGeneration;
+  return {
+    session: freeze({
+      identity: endSession(session?.identity, "signed_out"),
+      autosave: null,
+      ...markers,
+    }),
+    action: "signed_out",
+    reason: plan.reason,
+    hideDraft: true,
+    autoResend: false,
+  };
 }
 
 function snapModel(model) {
@@ -445,41 +603,45 @@ function snapModel(model) {
     snappedRows = [];
     const len = get(rows, "length");
     if (!int(len)) snappedRows = null;
-    else for (let i = 0; i < len; i++) {
-      const row = get(rows, i);
-      if (!row || typeof row !== "object" || row === UNREADABLE) {
-        snappedRows.push(freeze({ revision: null, isCurrent: null }));
-        continue;
+    else
+      for (let i = 0; i < len; i++) {
+        const row = get(rows, i);
+        if (!row || typeof row !== "object" || row === UNREADABLE) {
+          snappedRows.push(freeze({ revision: null, isCurrent: null }));
+          continue;
+        }
+        const revision = get(row, "revision");
+        const isCurrent = get(row, "isCurrent");
+        snappedRows.push(
+          freeze({
+            revision: revision === UNREADABLE ? null : revision,
+            isCurrent: isCurrent === UNREADABLE ? null : isCurrent,
+          }),
+        );
       }
-      const revision = get(row, "revision");
-      const isCurrent = get(row, "isCurrent");
-      snappedRows.push(freeze({
-        revision: revision === UNREADABLE ? null : revision,
-        isCurrent: isCurrent === UNREADABLE ? null : isCurrent }));
-    }
     if (snappedRows) snappedRows = freeze(snappedRows);
   }
   return freeze({
     projectId: projectId === UNREADABLE ? null : projectId,
     headRevision: headRevision === UNREADABLE ? null : headRevision,
-    rows: snappedRows });
+    rows: snappedRows,
+  });
 }
 
 // Restore gate composed with identity + project binding. A model for a
 // different project is indistinguishable from missing (no existence leak).
 export function planRestore(session, model, options, now) {
   session = snapSession(session);
-  const { sourceRevision, liveHead } =
-    snapFields(options, ["sourceRevision", "liveHead"]) ?? {};
+  const { sourceRevision, liveHead } = snapFields(options, ["sourceRevision", "liveHead"]) ?? {};
   model = snapModel(model);
-  if (!identityLive(session, now)) return { action: "blocked", reason: "not_signed_in", hideDraft: true };
+  if (!identityLive(session, now))
+    return { action: "blocked", reason: "not_signed_in", hideDraft: true };
   if (!session.autosave || !model || model.projectId !== session.autosave.projectId)
     return { action: "blocked", reason: "not_found" };
   // Known newer remote revision: the list/head is stale by definition;
   // reload first instead of CASing a restore against the old head.
   const marker = markerRevision(session, session.autosave.projectId);
-  if (marker !== null)
-    return { action: "blocked", reason: "remote_newer", revision: marker };
+  if (marker !== null) return { action: "blocked", reason: "remote_newer", revision: marker };
   // Overflow: an evicted marker may mean liveHead is already stale;
   // restoring over an unseen newer head is exactly what the marker
   // guard exists to prevent, so fail closed until a refetch.
@@ -497,8 +659,52 @@ export function planRestore(session, model, options, now) {
   // Buffer behind a list that is itself current (liveHead == list head):
   // remote_newer. A list behind liveHead stays stale_list_refetch via
   // restorePlan (round-56 pinned precedence).
-  if (Number.isInteger(base) && Number.isInteger(liveHead) &&
-      base < liveHead && model.headRevision === liveHead)
+  if (
+    Number.isInteger(base) &&
+    Number.isInteger(liveHead) &&
+    base < liveHead &&
+    model.headRevision === liveHead
+  )
     return { action: "blocked", reason: "remote_newer", revision: liveHead };
   return restorePlan(model, { sourceRevision, liveHead, autosaveStatus: session.autosave.status });
+}
+
+// Receipt-confirmed rebase (local prep Dec 21, Dot 9d5dfec7 follow-up):
+// original-receipt Check proved the lost-ack save landed at `revision`.
+// Only from error/offline (unstuck unknown), exact project+seq+epoch,
+// live identity, revision > base. Newer edits stay dirty at new base;
+// otherwise clean. Anything else changes nothing. Needs Dot/ChatGPT
+// review before any push; canonical client may supersede this.
+export function receiptRebase(session, receipt, now) {
+  session = snapSession(session);
+  const r = snapFields(receipt, ["projectId", "seq", "epoch", "revision", "hasNewerEdits"]) ?? {};
+  if (!session || typeof session !== "object" || !identityLive(session, now))
+    return { session, action: "blocked", reason: "not_signed_in" };
+  const a = session.autosave;
+  if (!a || a.projectId !== r.projectId || (a.status !== "error" && a.status !== "offline"))
+    return { session: freeze(session), action: "blocked", reason: "no_unknown_buffer" };
+  if (
+    !int(r.seq) ||
+    r.seq !== a.seq ||
+    r.epoch !== a.epoch ||
+    !int(r.revision) ||
+    r.revision <= a.baseRevision
+  )
+    return { session: freeze(session), action: "blocked", reason: "receipt_mismatch" };
+  const autosave = freeze({
+    ...a,
+    baseRevision: r.revision,
+    inFlight: null,
+    lastError: null,
+    conflictRevision: null,
+    status: r.hasNewerEdits === true ? "dirty" : "clean",
+    pending: r.hasNewerEdits === true ? a.pending : null,
+  });
+  const next = withoutRemoteMarker(session, r.projectId, r.projectId);
+  return {
+    session: freeze({ ...next, autosave }),
+    action: "rebased",
+    reason: "receipt_saved",
+    revision: r.revision,
+  };
 }

@@ -72,7 +72,7 @@ test("44px patch + mount script present in candidate files", () => {
   const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
   assert.match(
     css,
-    /#featureLibrary \.feature-library-list label \{ min-width: 44px; min-height: 44px; \}/,
+    /#featureLibrary \.feature-library-list label \{[^}]*min-width: 44px;[^}]*min-height: 44px;/s,
   );
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.match(html, /workspace-mount\.mjs/);
