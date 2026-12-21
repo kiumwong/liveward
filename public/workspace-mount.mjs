@@ -29,23 +29,28 @@
 // - edit() marks dirty and debounces autosave; focus is restored
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
-// - sign-out fix (evidence round 2): an identity 401 is a signed-out
-//   read, not a malformed one — it ends the session, clears painted
-//   account UI, fences held Save/History/list responses (never a
-//   post-sign-out "Saved"), and shows truthful signed-out copy.
-//   Transient/malformed reads still keep a provably live session.
-// - a save in another tab surfaces a stale notice here instead of
-//   going silently stale; coming back online retries a failed/
-//   unknown save once (CAS-protected).
 import {
   createSession,
   acceptIdentityRead,
   acknowledgeQuarantine,
-  confirmSignOut,
   openProject,
   editProject,
+  confirmSignOut,
+  planRestore,
 } from "./workspace-session.mjs";
-import { listVisibility, goToDashboard, cardBadge } from "./dashboard-nav.mjs";
+import {
+  listVisibility,
+  goToDashboard,
+  cardBadge,
+  renamePlan,
+  deleteProjectPlan,
+} from "./dashboard-nav.mjs";
+import { conflictPrompt, resolveFromPrompt } from "./conflict-resolution.mjs";
+import { listModel, settleRestore } from "./revisions-controller.mjs";
+import { adaptHistory } from "./history-adapter.mjs";
+import { onConnectivity, planRetry, retryDue, MAX_AUTO_RETRIES } from "./connectivity-retry.mjs";
+import { expiryDecision } from "./identity-response-guard.mjs";
+import { announceSaved, announceSignedOut, onRemoteMessage } from "./tab-coordination.mjs";
 import {
   planBoundRead,
   planBoundSave,
@@ -69,7 +74,6 @@ export function saveStatusCopy(session, { unknown = false } = {}) {
 }
 
 const IDENTITY_STORAGE_KEY = "liveward:identity-epoch";
-const REMOTE_SAVE_STORAGE_KEY = "liveward:remote-save";
 
 export function createStudioMount({
   document: doc,
@@ -83,6 +87,8 @@ export function createStudioMount({
   channel = undefined,
   autosaveMs = 1500,
   timers = null,
+  tabId = null,
+  online = undefined,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -95,10 +101,23 @@ export function createStudioMount({
   let session = createSession();
   let saveUnknown = false;
   let checking = false;
-  let signedOut = false;
-  let staleNote = false;
   let autosaveTimer = null;
   let lastToken = null;
+  // Studio-fix round (Dec 21): signed-out notice only after a live
+  // identity ends (initial paint keeps "Not saved yet"); conflict
+  // dismissal is per shown revision; retry attempts are bounded by
+  // the connectivity model; remote/expiry notes are plain notes so
+  // the single status live region stays the only announcer.
+  let signedOutNotice = false;
+  let conflictDismissedFor = null;
+  let currentPrompt = null;
+  let retryAttempt = 0;
+  let retryTimer = null;
+  let isOnline = online ?? (typeof navigator !== "undefined" ? navigator.onLine !== false : true);
+  let remoteRevision = null;
+  let historyModel = null;
+  let pendingRestore = null;
+  const ownTabId = tabId || `tab-${now()}-${Math.floor(Math.random() * 1e9)}`;
   const ep = { identity: "/api/account-binding", projects: "/api/projects", ...endpoints };
 
   const section = doc.createElement("section");
@@ -106,13 +125,23 @@ export function createStudioMount({
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
     '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
-    '<p id="workspaceSaveStatus" role="status">Not saved yet</p>' +
+    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
-    '<ul id="workspaceProjectList"></ul>' +
+    '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
     '<button id="workspaceSave" type="button">Save</button>' +
     '<button id="workspaceHistory" type="button">History</button>' +
-    '<ul id="workspaceHistoryList"></ul>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
+    '<p id="workspaceExpiryNote" role="note" hidden></p>' +
+    '<p id="workspaceRemoteNote" role="note" hidden></p>' +
+    '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
+    '<p id="workspaceConflictNote" role="note" hidden></p>' +
+    '<button id="workspaceConflictKeep" type="button" hidden>Keep my changes</button>' +
+    '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
+    '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
+    '<p id="workspaceActionNote" role="note" hidden></p>' +
+    '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
+    '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
   (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
@@ -121,6 +150,20 @@ export function createStudioMount({
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
   const historyEl = section.querySelector("#workspaceHistoryList");
+  const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
+  const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
+  const remoteReloadBtn = section.querySelector("#workspaceRemoteReload");
+  const conflictNoteEl = section.querySelector("#workspaceConflictNote");
+  const conflictKeepBtn = section.querySelector("#workspaceConflictKeep");
+  const conflictTakeBtn = section.querySelector("#workspaceConflictTake");
+  const conflictLaterBtn = section.querySelector("#workspaceConflictLater");
+  const actionNoteEl = section.querySelector("#workspaceActionNote");
+  const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
+  const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
+  const showNote = (el, text) => {
+    el.hidden = !text;
+    el.textContent = text ?? "";
+  };
 
   // Storage probe: denied storage (private mode, blocked cookies)
   // must surface in UI, never throw or fake a local save.
@@ -177,38 +220,33 @@ export function createStudioMount({
   const render = () => {
     statusEl.textContent = checking
       ? "Checking your account…"
-      : signedOut
-        ? "You're signed out — sign in again to see your websites"
-        : staleNote
-          ? `${saveStatusCopy(session, { unknown: saveUnknown })} — a newer version was saved in another tab`
-          : saveStatusCopy(session, { unknown: saveUnknown });
-    checkBtn.hidden = !saveUnknown || signedOut;
-  };
-  const announceRemoteSave = (projectId) => {
-    try {
-      store?.setItem(REMOTE_SAVE_STORAGE_KEY, JSON.stringify({ projectId, at: now() }));
-    } catch {
-      /* hint only */
-    }
-    try {
-      chan?.postMessage?.({ type: "saved", projectId });
-    } catch {
-      /* hint only */
-    }
-  };
-  const onRemoteSave = (projectId) => {
-    if (signedOut || session.identity?.status !== "active") return;
-    const openId = session.autosave?.projectId;
-    if (
-      projectId &&
-      openId === projectId &&
-      ["dirty", "saving", "conflict", "error", "offline"].includes(session.autosave?.status)
-    ) {
-      staleNote = true;
-      render(); // never silently stale over unsaved work
-    } else {
-      refreshProjects().catch(() => {});
-    }
+      : signedOutNotice && session.identity?.status !== "active"
+        ? "Signed out — sign in to see your websites"
+        : saveStatusCopy(session, { unknown: saveUnknown });
+    checkBtn.hidden = !saveUnknown;
+    // Expiring-soon warning from the identity guard model (5-min warn).
+    const exp = expiryDecision({
+      status: session.identity?.status,
+      expiresAt: session.identity?.expiresAt,
+      now: now(),
+    });
+    showNote(
+      expiryNoteEl,
+      exp.warn ? "Your sign-in expires soon — save now so your changes are kept." : "",
+    );
+    // Conflict choice buttons from the conflict-resolution model:
+    // explicit choices, no default; dismissal hides for this revision.
+    currentPrompt = conflictPrompt(session, now());
+    const showConflict = !!currentPrompt && conflictDismissedFor !== currentPrompt.shownRevision;
+    showNote(conflictNoteEl, showConflict ? currentPrompt.copy : "");
+    conflictKeepBtn.hidden = !showConflict;
+    conflictTakeBtn.hidden = !showConflict;
+    conflictLaterBtn.hidden = !showConflict;
+    remoteReloadBtn.hidden = !(remoteRevision !== null && session.autosave?.status === "clean");
+    restoreConfirmBtn.hidden = !pendingRestore;
+    restoreCancelBtn.hidden = !pendingRestore;
+    if (pendingRestore)
+      restoreConfirmBtn.textContent = `Confirm restore of revision ${pendingRestore.sourceRevision}`;
   };
   const hideAccountUi = () => {
     listEl.innerHTML = "";
@@ -227,37 +265,59 @@ export function createStudioMount({
 
   async function refreshIdentity() {
     let read = null,
-      status = null,
-      error = null;
+      unauthorized = false;
     try {
       const res = await fetchFn(ep.identity, {
         credentials: "same-origin",
         cache: "no-store",
         redirect: "manual",
       });
-      status = res?.status ?? null;
-      const body = await res?.json?.().catch(() => null);
-      if (res?.ok) read = body;
-      else error = body?.error ?? null;
+      // An explicit 401 is a signed-out read, NOT a malformed one
+      // (task-16 bug): end the identity, clear painted account UI,
+      // and fence held saves so they can never settle "Saved".
+      // Transport/5xx/malformed reads keep the old behavior below.
+      unauthorized = res?.status === 401;
+      read = res?.ok ? await res.json().catch(() => null) : null;
     } catch {
       read = null;
     }
-    // 401/unauthorized is a signed-out read, NOT malformed: end the
-    // session (epoch bump fences held responses), clear painted
-    // account UI, and never let a held save settle "Saved" after.
-    if (status === 401 || error === "unauthorized") {
-      session = confirmSignOut(session, "sign_out_discard_local").session;
-      signedOut = true;
+    if (unauthorized) {
+      const wasActive = session.identity?.status === "active";
+      const outMsg = announceSignedOut(session, ownTabId);
+      const r = confirmSignOut(session, "sign_out_discard_local");
+      session = r.session;
+      signedOutNotice = wasActive || signedOutNotice;
       saveUnknown = false;
-      staleNote = false;
+      remoteRevision = null;
+      pendingRestore = null;
+      conflictDismissedFor = null;
+      if (retryTimer !== null) {
+        clearT?.(retryTimer);
+        retryTimer = null;
+      }
       hideAccountUi();
+      showNote(actionNoteEl, "");
+      showNote(remoteNoteEl, "");
       announceIdentity();
+      if (outMsg) {
+        try {
+          chan?.postMessage?.(outMsg);
+        } catch {
+          /* hint only */
+        }
+      }
       render();
-      return { session, accepted: false, reason: "signed_out", hideDraft: true };
+      return {
+        accepted: false,
+        signedOut: true,
+        reason: "signed_out",
+        hideDraft: true,
+        quarantineBuffers: true,
+      };
     }
     const r = acceptIdentityRead(session, read, now());
-    if (r.accepted) signedOut = false;
     session = r.session;
+    if (r.accepted) signedOutNotice = false;
     if (r.hideDraft) {
       hideAccountUi();
       saveUnknown = false;
@@ -301,14 +361,9 @@ export function createStudioMount({
     }
     if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
       const r = await refreshIdentity();
-      if (r.accepted) {
+      if (r.accepted || r.signedOut) {
         render();
-        return { action: "discard", reason: "session_changed" };
-      }
-      if (signedOut) {
-        hideAccountUi();
-        render();
-        return { action: "discard", reason: "signed_out", hideDraft: true };
+        return { action: "discard", reason: r.signedOut ? "signed_out" : "session_changed" };
       }
     }
     const items = Array.isArray(payload) ? payload : payload?.projects;
@@ -354,6 +409,52 @@ export function createStudioMount({
       btn.textContent = (p.title || "Untitled website") + (badge ? ` — ${badge}` : "");
       btn.addEventListener("click", () => open(p));
       li.appendChild(btn);
+      const renameBtn = doc.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.textContent = "Rename";
+      if (renameBtn.dataset) renameBtn.dataset.projectId = p.projectId;
+      const deleteBtn = doc.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.textContent = "Delete";
+      if (deleteBtn.dataset) deleteBtn.dataset.projectId = p.projectId;
+      renameBtn.addEventListener("click", () => {
+        const input = doc.createElement("input");
+        input.value = p.title || "";
+        if (input.setAttribute) input.setAttribute("aria-label", "New website name");
+        const saveNameBtn = doc.createElement("button");
+        saveNameBtn.type = "button";
+        saveNameBtn.textContent = "Save name";
+        saveNameBtn.addEventListener("click", () => renameProject(p, input.value));
+        const cancelBtn = doc.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => refreshProjects());
+        li.appendChild(input);
+        li.appendChild(saveNameBtn);
+        li.appendChild(cancelBtn);
+        input.focus?.();
+      });
+      deleteBtn.addEventListener("click", async () => {
+        const plan = await deleteProject(p);
+        if (plan.action !== "prompt") return;
+        showNote(actionNoteEl, plan.copy);
+        const confirmBtn = doc.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.textContent = "Confirm delete";
+        confirmBtn.addEventListener("click", () => deleteProject(p, "confirm_delete"));
+        const cancelBtn = doc.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          showNote(actionNoteEl, "");
+          refreshProjects();
+        });
+        li.appendChild(confirmBtn);
+        li.appendChild(cancelBtn);
+        confirmBtn.focus?.();
+      });
+      li.appendChild(renameBtn);
+      li.appendChild(deleteBtn);
       listEl.appendChild(li);
       if (focusedId && p.projectId === focusedId) btn.focus?.();
     }
@@ -461,19 +562,16 @@ export function createStudioMount({
       (res.status === 401 || (res.status === 409 && ack?.error === "session_changed"))
     ) {
       const r = await refreshIdentity();
-      if (r.accepted) {
+      if (r.accepted || r.signedOut) {
         saveUnknown = false;
         render();
-        return { action: "discard", reason: "session_changed", hideDraft: true };
+        return {
+          action: "discard",
+          reason: r.signedOut ? "signed_out" : "session_changed",
+          hideDraft: true,
+        };
       }
-      if (signedOut) {
-        // Never settle the held ack after sign-out: no "Saved".
-        saveUnknown = false;
-        hideAccountUi();
-        render();
-        return { action: "discard", reason: "signed_out", hideDraft: true };
-      }
-      // Identity unreadable: fall through, bound settle decides.
+      // Identity read unusable: fall through, bound settle ends identity.
     }
     // Normalize a plain {revision} ack into the autosave result the
     // bound layer settles; anything else stays malformed/unknown.
@@ -527,12 +625,299 @@ export function createStudioMount({
     }
     if (settled.hideDraft) hideAccountUi();
     ackQuarantineIfNeeded();
-    if (!saveUnknown && session.autosave?.status === "clean" && !signedOut) {
-      staleNote = false;
-      announceRemoteSave(plan.request.projectId);
+    if (session.autosave?.status === "clean" && !saveUnknown) {
+      retryAttempt = 0;
+      // Announce the confirmed save to other tabs (model-gated:
+      // clean buffer at a known revision only).
+      const msg = announceSaved(session, ownTabId);
+      if (msg) {
+        try {
+          chan?.postMessage?.(msg);
+        } catch {
+          /* hint only */
+        }
+        try {
+          store?.setItem(
+            "liveward:remote-save",
+            JSON.stringify({ projectId: msg.projectId, revision: msg.revision, tabId: ownTabId }),
+          );
+        } catch {
+          /* denied: note already shown */
+        }
+      }
+    } else if (!saveUnknown) {
+      // Unknown outcome (lost ack / transport failure): never
+      // auto-resend. Keep the receipt; user runs read-only Check.
+      scheduleRetry();
     }
     render();
     return settled;
+  }
+
+  // Bounded auto-retry (connectivity model: offline/error only,
+  // max MAX_AUTO_RETRIES, capped backoff, token fenced to
+  // project+epoch; conflict/quarantine/401 never auto-retry).
+  function scheduleRetry() {
+    if (retryTimer !== null) return;
+    const plan = planRetry(session.autosave, { attempt: retryAttempt });
+    if (plan.action === "manual_retry") {
+      showNote(actionNoteEl, "Couldn't save automatically — use Save to retry.");
+      return;
+    }
+    if (plan.action !== "schedule_retry") return;
+    retryAttempt += 1;
+    retryTimer =
+      setT?.(() => {
+        retryTimer = null;
+        if (retryDue(session.autosave, plan.token, isOnline).action === "dispatch")
+          save().catch(() => {});
+      }, plan.delayMs) ?? null;
+  }
+
+  // Conflict choice buttons -> conflict-resolution model. keep_mine
+  // rebases to dirty and this explicit click dispatches the CAS save;
+  // take-server discards local explicitly; decide-later keeps the
+  // conflict (editing stays blocked) and hides the prompt for now.
+  async function resolveConflictChoice(choice) {
+    const prompt = currentPrompt ?? conflictPrompt(session, now());
+    if (!prompt) {
+      render();
+      return { action: "none", reason: "no_prompt" };
+    }
+    const r = resolveFromPrompt(session, prompt, choice, prompt.shownRevision, now());
+    if (choice === "decide_later" && r.reason === "deferred") {
+      conflictDismissedFor = prompt.shownRevision;
+      render();
+      return r;
+    }
+    if (r.session) session = r.session;
+    if (r.hideDraft) hideAccountUi();
+    conflictDismissedFor = null;
+    showNote(remoteNoteEl, "");
+    remoteRevision = null;
+    render();
+    if (r.action === "schedule") {
+      save().catch(() => {});
+    }
+    if (r.action === "reload") {
+      showNote(actionNoteEl, "Using the newer version. Your changes here were discarded.");
+      refreshProjects().catch(() => {});
+      history().catch(() => {});
+    }
+    return r;
+  }
+
+  // Rename/delete via dashboard-nav guards; server write only on an
+  // explicit plan action, repaint only after a confirmed ack.
+  const guardCopy = (reason) =>
+    ({
+      empty_name: "Enter a name for this website.",
+      name_too_long: "That name is too long (80 characters max).",
+      bad_characters: "That name has characters that can't be used.",
+      unchanged: "That is already the name.",
+      remote_newer: "This website changed somewhere else. Reload it first.",
+      remote_markers_overflow:
+        "This website may have changed somewhere else. Reload the list first.",
+      save_in_flight: "A save is still in flight. Wait for it to finish first.",
+      not_signed_in: "Signed out — sign in to continue.",
+    })[reason] ?? "That change couldn't be made.";
+  async function boundMutation(url, opts, binding) {
+    let res = null,
+      payload = null;
+    try {
+      res = await fetchFn(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        ...opts,
+        headers: { ...(opts.headers ?? {}), ...binding.headers },
+      });
+      payload = await res.json().catch(() => null);
+    } catch {
+      return { ok: false, reason: "transport_failed" };
+    }
+    if (!identityMatches(binding.binding)) return { ok: false, reason: "identity_changed" };
+    if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
+      const r = await refreshIdentity();
+      return { ok: false, reason: r.signedOut ? "signed_out" : "session_changed" };
+    }
+    if (!res.ok) return { ok: false, reason: payload?.error ?? `http_${res.status}` };
+    return { ok: true, payload };
+  }
+  async function renameProject(project, nextName) {
+    const plan = renamePlan(
+      session,
+      { projectId: project?.projectId, currentName: project?.title ?? "", nextName },
+      now(),
+    );
+    if (plan.action !== "rename") {
+      showNote(actionNoteEl, guardCopy(plan.reason));
+      render();
+      return plan;
+    }
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) {
+      showNote(actionNoteEl, guardCopy("not_signed_in"));
+      return { action: "blocked", reason: binding.reason };
+    }
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.projectId)}/rename`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: plan.name }),
+      },
+      binding,
+    );
+    if (!r.ok) {
+      showNote(actionNoteEl, "Couldn't rename — try again.");
+      render();
+      return { action: "blocked", reason: r.reason };
+    }
+    showNote(actionNoteEl, `Renamed to "${plan.name}".`);
+    await refreshProjects();
+    return { action: "renamed", reason: "ok", projectId: plan.projectId, name: plan.name };
+  }
+  async function deleteProject(project, choice) {
+    const plan = deleteProjectPlan(session, project?.projectId, now(), choice);
+    if (plan.action !== "delete") {
+      if (plan.action === "blocked") showNote(actionNoteEl, guardCopy(plan.reason));
+      render();
+      return plan;
+    }
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) return { action: "blocked", reason: binding.reason };
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.projectId)}`,
+      { method: "DELETE" },
+      binding,
+    );
+    if (!r.ok) {
+      showNote(actionNoteEl, "Couldn't delete — try again.");
+      render();
+      return { action: "blocked", reason: r.reason };
+    }
+    session = plan.session; // local post-delete state, only after ack
+    if (!session.autosave) {
+      historyEl.innerHTML = "";
+    }
+    showNote(actionNoteEl, "Website deleted.");
+    await refreshProjects();
+    return { action: "deleted", reason: "ok", projectId: plan.projectId };
+  }
+
+  // Restore via revisions model: explicit confirm step, CAS request,
+  // ack must mint head+1 with source echo (settleRestore).
+  async function restoreRevision(sourceRevision, { confirmed = false } = {}) {
+    if (!historyModel) return { action: "blocked", reason: "no_history" };
+    const plan = planRestore(
+      session,
+      historyModel,
+      { sourceRevision, liveHead: historyModel.headRevision },
+      now(),
+    );
+    if (plan.action !== "send") {
+      showNote(
+        actionNoteEl,
+        plan.reason === "unsaved_changes"
+          ? "Save your changes before restoring an earlier revision."
+          : plan.reason === "already_current"
+            ? "That is already the current revision."
+            : "That revision can't be restored right now — reload history first.",
+      );
+      render();
+      return plan;
+    }
+    if (!confirmed) {
+      pendingRestore = { sourceRevision, plan };
+      showNote(actionNoteEl, plan.confirmCopy);
+      render();
+      return { action: "prompt", reason: "confirm_restore", copy: plan.confirmCopy };
+    }
+    pendingRestore = null;
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) {
+      render();
+      return { action: "blocked", reason: binding.reason };
+    }
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.request.projectId)}/restore`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(plan.request),
+      },
+      binding,
+    );
+    if (!r.ok) {
+      const settled = settleRestore(
+        plan,
+        r.reason === "signed_out" ? { kind: "unauthorized" } : { kind: "error" },
+      );
+      showNote(actionNoteEl, "Restore didn't finish — check history before retrying.");
+      render();
+      return { action: settled.action, reason: r.reason };
+    }
+    const settled = settleRestore(plan, {
+      kind: "restored",
+      revision: r.payload?.revision,
+      sourceRevision: r.payload?.sourceRevision,
+    });
+    if (settled.action !== "reload") {
+      showNote(actionNoteEl, "Restore outcome unknown — check history.");
+      await history();
+      render();
+      return settled;
+    }
+    open({ projectId: plan.request.projectId, revision: settled.newHeadRevision });
+    showNote(
+      actionNoteEl,
+      `Restored revision ${sourceRevision} as new revision ${settled.newHeadRevision}.`,
+    );
+    await refreshProjects();
+    await history();
+    render();
+    return { action: "restored", reason: "ok", newHeadRevision: settled.newHeadRevision };
+  }
+
+  // Remote save / sign-out from another tab (tab-coordination model):
+  // dirty -> conflict prompt, clean -> reload hint + list repaint,
+  // foreign account -> ignored, signed_out -> hide everything.
+  async function handleRemoteMessage(msg) {
+    const r = onRemoteMessage(session, msg, ownTabId);
+    if (r.session) session = r.session;
+    if (r.action === "quarantine") {
+      signedOutNotice = true;
+      saveUnknown = false;
+      remoteRevision = null;
+      hideAccountUi();
+      showNote(remoteNoteEl, "");
+      render();
+      return r;
+    }
+    if (r.action === "prompt_resolve") {
+      conflictDismissedFor = null;
+      showNote(remoteNoteEl, "This website was updated in another tab while you were editing.");
+      render();
+      return r;
+    }
+    if (r.action === "reload") {
+      remoteRevision = r.revision;
+      showNote(
+        remoteNoteEl,
+        "This website was updated in another tab. Reload to see the newer version.",
+      );
+      render();
+      await refreshProjects();
+      render();
+      return r;
+    }
+    if (r.reason === "remote_saved_other") {
+      showNote(remoteNoteEl, "One of your websites was updated in another tab.");
+      await refreshProjects();
+      render();
+    }
+    return r;
   }
 
   // Dot Dec 21 mounted acceptance: a History response held across a
@@ -567,14 +952,9 @@ export function createStudioMount({
     }
     if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
       const r = await refreshIdentity();
-      if (r.accepted) {
+      if (r.accepted || r.signedOut) {
         render();
-        return { stale: true, reason: "session_changed" };
-      }
-      if (signedOut) {
-        hideAccountUi();
-        render();
-        return { stale: true, reason: "signed_out" };
+        return { stale: true, reason: r.signedOut ? "signed_out" : "session_changed" };
       }
       const settled = settleBoundRead(
         session,
@@ -595,31 +975,49 @@ export function createStudioMount({
       return { stale: true, reason: "history_held_across_save" };
     if (!token || settlePresentation(session, token, now())?.action !== "present")
       return { stale: true, reason: "presentation_fenced" };
-    const revisions = Array.isArray(payload) ? payload : payload?.revisions;
     if (
-      !Array.isArray(revisions) ||
-      revisions.some((r) => !Number.isInteger(r?.revision) || r.revision < 0) ||
-      (payload &&
-        !Array.isArray(payload) &&
-        payload.projectId !== undefined &&
-        payload.projectId !== projectId) ||
-      (payload &&
-        !Array.isArray(payload) &&
-        payload.accountRef !== undefined &&
-        payload.accountRef !== plan.binding.accountRef)
+      payload &&
+      !Array.isArray(payload) &&
+      payload.accountRef !== undefined &&
+      payload.accountRef !== plan.binding.accountRef
     )
       return { stale: true, reason: "malformed_payload" };
+    const adapted = adaptHistory(payload, projectId);
+    if (!adapted) return { stale: true, reason: "malformed_payload" };
+    const revisions = adapted.rows.map((r) => ({
+      revision: r.legacyRevision,
+      revisionId: r.revisionId,
+      createdAt: r.createdAt,
+      current: r.current,
+      draftVersion: r.draftVersion,
+    }));
     historyEl.innerHTML = "";
     if (!revisions.length) {
       const li = doc.createElement("li");
       li.textContent = "No earlier revisions";
       historyEl.appendChild(li);
     }
+    const legacy = revisions.filter((r) => r.revision !== null);
+    const headRevision = legacy.length ? Math.max(...legacy.map((r) => r.revision)) : (before ?? 0);
+    historyModel = listModel({ projectId, headRevision, revisions: legacy });
     for (const rev of revisions) {
       const li = doc.createElement("li");
-      li.textContent = `Revision ${rev.revision}` + (rev.revision === before ? " (current)" : "");
+      li.textContent = rev.revisionId
+        ? `Saved version${rev.draftVersion !== null ? " " + rev.draftVersion : ""}` +
+          (rev.current ? " (current)" : "") +
+          (rev.createdAt ? ` — ${new Date(rev.createdAt).toISOString()}` : "")
+        : `Revision ${rev.revision}` + (rev.revision === before ? " (current)" : "");
+      if (rev.revision !== null && rev.revision !== headRevision) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.textContent = `Restore revision ${rev.revision}`;
+        if (btn.dataset) btn.dataset.revision = rev.revision;
+        btn.addEventListener("click", () => restoreRevision(rev.revision));
+        li.appendChild(btn);
+      }
       historyEl.appendChild(li);
     }
+    render();
     return { stale: false, revisions };
   }
 
@@ -639,6 +1037,29 @@ export function createStudioMount({
   section.querySelector("#workspaceSave").addEventListener("click", () => save());
   section.querySelector("#workspaceHistory").addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
+  conflictKeepBtn.addEventListener("click", () => resolveConflictChoice("keep_mine"));
+  conflictTakeBtn.addEventListener("click", () =>
+    resolveConflictChoice("take_server_discard_local"),
+  );
+  conflictLaterBtn.addEventListener("click", () => resolveConflictChoice("decide_later"));
+  restoreConfirmBtn.addEventListener("click", () => {
+    if (pendingRestore) restoreRevision(pendingRestore.sourceRevision, { confirmed: true });
+  });
+  restoreCancelBtn.addEventListener("click", () => {
+    pendingRestore = null;
+    showNote(actionNoteEl, "");
+    render();
+  });
+  remoteReloadBtn.addEventListener("click", async () => {
+    if (remoteRevision === null || !session.autosave) return;
+    const projectId = session.autosave.projectId;
+    await refreshProjects();
+    open({ projectId, revision: remoteRevision });
+    remoteRevision = null;
+    showNote(remoteNoteEl, "");
+    await history();
+    render();
+  });
 
   // Native Back/Forward + BFCache: hide account-bound UI first,
   // then re-verify identity before repainting anything.
@@ -657,33 +1078,54 @@ export function createStudioMount({
   const ev = events ?? (typeof window !== "undefined" ? window : null);
   ev?.addEventListener?.("pageshow", onNavShow);
   ev?.addEventListener?.("popstate", onNavShow);
+  // Connectivity: offline holds (never claims saved, never
+  // dispatches); online dispatches pending work once via the
+  // connectivity model, with bounded auto-retry after failures.
+  ev?.addEventListener?.("offline", () => {
+    isOnline = false;
+    const r = onConnectivity(session.autosave, false, session.identity?.epoch ?? 0);
+    if (r.action === "hold") showNote(actionNoteEl, r.copy);
+    render();
+  });
+  ev?.addEventListener?.("online", () => {
+    isOnline = true;
+    if (saveUnknown) {
+      // Reconnect after an uncertain submission: refresh identity/
+      // availability only. Never issue another Save; the original
+      // receipt stays for the user's explicit read-only Check.
+      showNote(actionNoteEl, "Back online — check save status before saving again.");
+      refreshIdentity()
+        .then(() => render())
+        .catch(() => render());
+      render();
+      return;
+    }
+    showNote(actionNoteEl, "");
+    const r = onConnectivity(session.autosave, true, session.identity?.epoch ?? 0);
+    if (r.action === "dispatch") save().catch(() => {});
+    else render();
+  });
   // Account switch in another tab: hint -> re-verify here. Held
   // responses are fenced by identityMatches at settle time.
   ev?.addEventListener?.("storage", (e) => {
-    if (e?.key === REMOTE_SAVE_STORAGE_KEY) {
-      let projectId = null;
-      try {
-        projectId = JSON.parse(e.newValue ?? "null")?.projectId ?? null;
-      } catch {
-        /* hint only */
-      }
-      onRemoteSave(projectId);
-    } else if (!e || e.key === IDENTITY_STORAGE_KEY || e.key === null)
+    if (!e || e.key === IDENTITY_STORAGE_KEY || e.key === null)
       refreshIdentity()
         .then(() => refreshProjects())
         .catch(() => {});
-  });
-  // Back online: retry a failed/unknown save once (CAS-protected);
-  // never auto-resend after sign-out or into a conflict.
-  ev?.addEventListener?.("online", () => {
-    if (signedOut || session.identity?.status !== "active") return;
-    if (saveUnknown || ["error", "offline"].includes(session.autosave?.status))
-      save().catch(() => {});
+    else if (e.key === "liveward:remote-save") {
+      // Hint only (no account ref in storage): repaint the list from
+      // the server; the channel message carries the fenced model.
+      showNote(remoteNoteEl, "One of your websites was updated in another tab.");
+      refreshProjects()
+        .then(() => render())
+        .catch(() => {});
+    }
   });
   if (chan) {
     const onMsg = (e) => {
       const msg = e?.data ?? e;
-      if (msg?.type === "saved") onRemoteSave(msg.projectId ?? null);
+      if (msg?.type === "saved" || msg?.type === "signed_out")
+        handleRemoteMessage(msg).catch(() => {});
       else
         refreshIdentity()
           .then(() => refreshProjects())
@@ -707,6 +1149,17 @@ export function createStudioMount({
     save,
     history,
     checkSaveStatus,
+    resolveConflictChoice,
+    renameProject,
+    deleteProject,
+    restoreRevision,
+    handleRemoteMessage,
+    get retryAttempt() {
+      return retryAttempt;
+    },
+    get maxAutoRetries() {
+      return MAX_AUTO_RETRIES;
+    },
     dashboard: () => {
       const r = goToDashboard(session, now());
       session = r.session ?? session;
@@ -720,9 +1173,6 @@ export function createStudioMount({
     },
     get saveUnknown() {
       return saveUnknown;
-    },
-    get signedOut() {
-      return signedOut;
     },
   });
 }

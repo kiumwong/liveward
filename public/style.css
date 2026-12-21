@@ -776,3 +776,10 @@ footer {
 /* Mounted workspace candidate (default-off) */
 #workspaceMount { padding: 1rem; }
 #workspaceMount button { min-width: 44px; min-height: 44px; }
+/* Evidence2 a11y hardening (copy only, Dec 21) */
+#workspaceMount ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+#workspaceMount li { overflow-wrap: anywhere; }
+#workspaceMount button:focus-visible { outline: 3px solid var(--focus, currentColor); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

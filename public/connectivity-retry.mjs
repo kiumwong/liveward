@@ -24,7 +24,11 @@ export const MAX_DELAY_MS = 30000;
 const UNREADABLE = Symbol("unreadable");
 function get(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
 function snapAutosave(autosave) {
   return {
@@ -32,6 +36,7 @@ function snapAutosave(autosave) {
     epoch: get(autosave, "epoch"),
     pending: get(autosave, "pending"),
     projectId: get(autosave, "projectId"),
+    pendingUnknown: get(autosave, "pendingUnknown"),
   };
 }
 const unreadableSnap = (snap) => Object.values(snap).includes(UNREADABLE);
@@ -51,8 +56,14 @@ export function retryDelayMs(attempt, jitterMs = 0) {
 export function onConnectivity(autosave, online, epoch) {
   const none = (reason) => ({ action: "none", reason });
   const a = snapAutosave(autosave);
-  if (!autosave || typeof autosave !== "object" || unreadableSnap(a) ||
-      typeof online !== "boolean" || !int(epoch)) return none("malformed");
+  if (
+    !autosave ||
+    typeof autosave !== "object" ||
+    unreadableSnap(a) ||
+    typeof online !== "boolean" ||
+    !int(epoch)
+  )
+    return none("malformed");
   if (a.status === "quarantined") return none("quarantined_no_resend");
   if (epoch !== a.epoch) return { action: "quarantine", reason: "epoch_mismatch" };
   if (!online) {
@@ -62,6 +73,8 @@ export function onConnectivity(autosave, online, epoch) {
   }
   if (a.status === "saving") return none("save_in_flight");
   if (a.status === "conflict") return { action: "prompt_resolve", reason: "conflict_unresolved" };
+  if (a.status === "unknown" || a.pendingUnknown === true)
+    return { action: "prompt_check", reason: "unknown_outcome_no_resend" };
   if (a.pending && ["dirty", "offline", "error"].includes(a.status))
     return { action: "dispatch", reason: "reconnected_pending" };
   return none("nothing_pending");
@@ -75,20 +88,27 @@ export function planRetry(autosave, opts = {}) {
   const attempt = get(opts, "attempt");
   const jitterRaw = get(opts, "jitterMs");
   const jitterMs = jitterRaw === undefined ? 0 : jitterRaw;
-  if (!autosave || typeof autosave !== "object" || unreadableSnap(a) ||
-      attempt === UNREADABLE || jitterMs === UNREADABLE || !int(attempt))
+  if (
+    !autosave ||
+    typeof autosave !== "object" ||
+    unreadableSnap(a) ||
+    attempt === UNREADABLE ||
+    jitterMs === UNREADABLE ||
+    !int(attempt)
+  )
     return none("malformed");
   if (a.status === "quarantined") return none("quarantined_no_resend");
   if (a.status === "conflict") return { action: "prompt_resolve", reason: "conflict_no_retry" };
-  if (!["offline", "error"].includes(a.status) || !a.pending)
-    return none("not_retryable");
+  if (!["offline", "error"].includes(a.status) || !a.pending) return none("not_retryable");
   const delayMs = retryDelayMs(attempt, jitterMs);
   if (delayMs === null)
-    return { action: "manual_retry", reason: "attempts_exhausted",
-             copy: "Couldn't save — retry" };
-  return { action: "schedule_retry", reason: a.status, delayMs,
-           token: Object.freeze({ projectId: a.projectId,
-                                  epoch: a.epoch, attempt }) };
+    return { action: "manual_retry", reason: "attempts_exhausted", copy: "Couldn't save — retry" };
+  return {
+    action: "schedule_retry",
+    reason: a.status,
+    delayMs,
+    token: Object.freeze({ projectId: a.projectId, epoch: a.epoch, attempt }),
+  };
 }
 
 // A fired retry timer is honoured only if project, epoch, and pending
@@ -98,9 +118,16 @@ export function retryDue(autosave, token, online) {
   const a = snapAutosave(autosave);
   const tokenProjectId = get(token, "projectId");
   const tokenEpoch = get(token, "epoch");
-  if (!autosave || typeof autosave !== "object" || unreadableSnap(a) ||
-      !token || typeof token !== "object" ||
-      !str(tokenProjectId) || !int(tokenEpoch)) return none("malformed");
+  if (
+    !autosave ||
+    typeof autosave !== "object" ||
+    unreadableSnap(a) ||
+    !token ||
+    typeof token !== "object" ||
+    !str(tokenProjectId) ||
+    !int(tokenEpoch)
+  )
+    return none("malformed");
   if (tokenProjectId !== a.projectId) return none("project_switched");
   if (tokenEpoch !== a.epoch || a.status === "quarantined")
     return none("identity_changed_no_resend");
