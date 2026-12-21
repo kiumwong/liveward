@@ -380,3 +380,131 @@ test("late list and history cannot return private metadata after owner invalidat
     assert.deepEqual(await result, { status: "session_changed" });
   }
 });
+
+const createInput = { operationId, title: " Synthetic site ", brief: "Brief" };
+const briefInput = { projectId, operationId, expectedInputVersion: 1, brief: "Updated brief" };
+const mutationReceipt = (inputVersion = 1, replacementId = projectId) => ({
+  project: { id: replacementId, title: "Synthetic site", inputVersion, revisionId: null },
+});
+
+test("create/brief require explicit transfer permission and valid operation intent", async () => {
+  let calls = 0;
+  const transport = async () => {
+    calls++;
+    return Response.json({});
+  };
+  const denied = createStudioSaveClient({ mode: "test", transport, journal: deniedJournal });
+  assert.deepEqual(await denied.createProject(createInput), { status: "local_only" });
+  assert.deepEqual(await denied.saveBrief(briefInput), { status: "local_only" });
+  const client = createStudioSaveClient({
+    mode: "test",
+    transport,
+    journal: deniedJournal,
+    allowBriefTransfer: () => true,
+  });
+  for (const input of [
+    { ...createInput, operationId: "invalid" },
+    { ...createInput, title: " " },
+    { ...createInput, brief: "x".repeat(4001) },
+  ])
+    assert.deepEqual(await client.createProject(input), { status: "invalid" });
+  for (const input of [
+    { ...briefInput, operationId: "invalid" },
+    { ...briefInput, expectedInputVersion: 0 },
+    { ...briefInput, brief: "x".repeat(4001) },
+  ])
+    assert.deepEqual(await client.saveBrief(input), { status: "invalid" });
+  assert.equal(calls, 0);
+});
+
+test("create/brief send original operation IDs and return acknowledgement, never a draft pointer", async () => {
+  const calls = [];
+  const client = createStudioSaveClient({
+    mode: "test",
+    journal: deniedJournal,
+    allowBriefTransfer: () => true,
+    transport: async (path, init) => {
+      calls.push({ path, method: init.method, body: JSON.parse(init.body) });
+      return Response.json(mutationReceipt(init.method === "POST" ? 1 : 2), {
+        status: init.method === "POST" ? 201 : 200,
+      });
+    },
+  });
+  assert.deepEqual(await client.createProject(createInput), {
+    status: "accepted",
+    operationId,
+    projectId,
+    inputVersion: 1,
+    title: "Synthetic site",
+  });
+  assert.deepEqual(await client.saveBrief(briefInput), {
+    status: "accepted",
+    operationId,
+    projectId,
+    inputVersion: 2,
+    title: "Synthetic site",
+  });
+  assert.deepEqual(calls, [
+    { path: "/api/projects", method: "POST", body: { ...createInput, title: "Synthetic site" } },
+    {
+      path: "/api/projects/" + projectId,
+      method: "PATCH",
+      body: { operationId, expectedInputVersion: 1, brief: briefInput.brief },
+    },
+  ]);
+});
+
+test("malformed or ambiguous acknowledgement stays unknown; no automatic replay", async () => {
+  let calls = 0,
+    response;
+  const client = createStudioSaveClient({
+    mode: "test",
+    journal: deniedJournal,
+    allowBriefTransfer: () => true,
+    transport: async () => {
+      calls++;
+      return response();
+    },
+  });
+  for (response of [
+    () => Response.json(mutationReceipt(), { status: 200 }),
+    () => Response.json(mutationReceipt(2), { status: 201 }),
+    () =>
+      Response.json(
+        { project: { ...mutationReceipt().project, revisionId: receiptId } },
+        { status: 201 },
+      ),
+    () => {
+      throw Error("lost reply");
+    },
+  ])
+    assert.deepEqual(await client.createProject(createInput), { status: "outcome_unconfirmed" });
+  response = () => Response.json(mutationReceipt(2, otherId));
+  assert.deepEqual(await client.saveBrief(briefInput), { status: "outcome_unconfirmed" });
+  response = () => Response.json({ error: "conflict" }, { status: 409 });
+  assert.deepEqual(await client.saveBrief(briefInput), { status: "conflict" });
+  assert.equal(calls, 6);
+});
+
+test("old lease invalidated during brief transfer policy or acknowledgement cannot submit/paint", async () => {
+  for (const stage of ["policy", "reply"]) {
+    let current = true,
+      calls = 0;
+    const client = createStudioSaveClient({
+      mode: "test",
+      journal: deniedJournal,
+      contextIsCurrent: () => current,
+      allowBriefTransfer: async () => {
+        if (stage === "policy") current = false;
+        return true;
+      },
+      transport: async () => {
+        calls++;
+        current = false;
+        return Response.json(mutationReceipt(2));
+      },
+    });
+    assert.deepEqual(await client.saveBrief(briefInput), { status: "session_changed" });
+    assert.equal(calls, stage === "policy" ? 0 : 1);
+  }
+});

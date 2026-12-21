@@ -12,6 +12,7 @@ export async function captureBoundWorkspaceClient({
   readIndexedDB,
   name,
   allowTransfer,
+  allowBriefTransfer,
   deadlineMs,
   storageDeadlineMs,
   newId,
@@ -65,6 +66,7 @@ export async function captureBoundWorkspaceClient({
     contextIsCurrent,
     journal,
     allowTransfer,
+    allowBriefTransfer,
     newId,
   });
   return Object.freeze({

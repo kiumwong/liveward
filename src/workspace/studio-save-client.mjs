@@ -20,14 +20,18 @@ const exactKeys = (value, keys) =>
   !Array.isArray(value) &&
   Object.keys(value).length === keys.length &&
   keys.every((key) => Object.hasOwn(value, key));
+const validTitle = (title) =>
+  typeof title === "string" &&
+  !!title.trim() &&
+  title.length <= 120 &&
+  title.isWellFormed() &&
+  !title.includes("\0");
+const validBrief = (brief) =>
+  typeof brief === "string" && brief.length <= 4000 && brief.isWellFormed();
 const validSummary = (p) =>
   exactKeys(p, ["id", "title", "inputVersion", "revisionId"]) &&
   id(p.id) &&
-  typeof p.title === "string" &&
-  !!p.title.trim() &&
-  p.title.length <= 120 &&
-  p.title.isWellFormed() &&
-  !p.title.includes("\0") &&
+  validTitle(p.title) &&
   version(p.inputVersion) &&
   p.inputVersion > 0 &&
   (p.revisionId === null || id(p.revisionId));
@@ -68,6 +72,7 @@ export function createStudioSaveClient({
   transport,
   journal,
   allowTransfer = () => false,
+  allowBriefTransfer = () => false,
   // A mounted caller must bind this synchronous predicate to its captured
   // account/session epoch. The default is for isolated legacy test fixtures.
   contextIsCurrent = () => true,
@@ -93,11 +98,16 @@ export function createStudioSaveClient({
       return false;
     }
   };
-  async function request(path, body) {
+  async function request(
+    path,
+    body,
+    method = body === undefined ? "GET" : "POST",
+    expectedStatus = 200,
+  ) {
     // No await between the epoch check and transport invocation.
     if (!currentContext()) return changed();
     const response = await transport(path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
@@ -125,7 +135,7 @@ export function createStudioSaveClient({
     if (response.status === 503 && exactError(value, "capacity_unavailable")) {
       return { status: "capacity" };
     }
-    if (response.status !== 200) return unknown();
+    if (response.status !== expectedStatus) return unknown();
     return { status: "ok", value };
   }
   async function current(projectId) {
@@ -242,6 +252,30 @@ export function createStudioSaveClient({
       return currentContext() ? unknown() : changed();
     }
   }
+  // An operation acknowledgement is intentionally not a current project:
+  // its stored inputVersion belongs to this exact operation, and the server
+  // response's null revisionId does not say that today's draft is empty.
+  function briefAcknowledgement(result, operationId, expectedVersion, projectId, title) {
+    if (result.status !== "ok") return result;
+    const value = result.value;
+    const p = value?.project;
+    if (
+      !exactKeys(value, ["project"]) ||
+      !validSummary(p) ||
+      p.inputVersion !== expectedVersion ||
+      p.revisionId !== null ||
+      (projectId !== null && p.id !== projectId) ||
+      (title !== null && p.title !== title)
+    )
+      return unknown();
+    return {
+      status: "accepted",
+      operationId,
+      projectId: p.id,
+      inputVersion: p.inputVersion,
+      title: p.title,
+    };
+  }
   return Object.freeze({
     list() {
       return readOnly(async () => {
@@ -276,6 +310,54 @@ export function createStudioSaveClient({
           return unknown();
         observe(projectId, value);
         return { status: "ok", ...value };
+      });
+    },
+    // Explicit caller-supplied operation IDs: the mount keeps original intent
+    // under the captured lease. No implicit IDs, retries or journal overwrite.
+    createProject({ operationId, title, brief } = {}) {
+      return guarded(operationId, async () => {
+        if (!validTitle(title) || !validBrief(brief)) return { status: "invalid" };
+        const normalized = title.trim();
+        if (
+          (await allowBriefTransfer({ kind: "create", operationId, title: normalized, brief })) !==
+          true
+        )
+          return { status: "local_only" };
+        const result = await request(
+          "/api/projects",
+          { operationId, title: normalized, brief },
+          "POST",
+          201,
+        );
+        return briefAcknowledgement(result, operationId, 1, null, normalized);
+      });
+    },
+    saveBrief({ projectId, operationId, expectedInputVersion, brief } = {}) {
+      return guarded(projectId, async () => {
+        if (
+          !id(operationId) ||
+          !version(expectedInputVersion) ||
+          expectedInputVersion < 1 ||
+          expectedInputVersion >= Number.MAX_SAFE_INTEGER - 1 ||
+          !validBrief(brief)
+        )
+          return { status: "invalid" };
+        if (
+          (await allowBriefTransfer({
+            kind: "brief",
+            projectId,
+            operationId,
+            expectedInputVersion,
+            brief,
+          })) !== true
+        )
+          return { status: "local_only" };
+        const result = await request(
+          route(projectId),
+          { operationId, expectedInputVersion, brief },
+          "PATCH",
+        );
+        return briefAcknowledgement(result, operationId, expectedInputVersion + 1, projectId, null);
       });
     },
     reopen(projectId) {

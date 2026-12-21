@@ -918,3 +918,92 @@ test("actual Workerd fetch: captured client list/history remain scoped and stale
   capture.close();
   controller.dispose();
 });
+
+test("actual Workerd fetch: captured create/brief original receipt is idempotent and not current draft authority", async () => {
+  const f = await fixture();
+  let cookie = 1,
+    loseCreate = true,
+    posts = 0,
+    patches = 0;
+  const controller = createStudioBindingController({
+    mode: "test",
+    clock: () => f.now,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    hide: () => {},
+    readBinding: async () =>
+      (await f.workerRequest(cookie, undefined, "/api/workspace/account-binding")).json(),
+  });
+  await controller.refresh();
+  const capture = captureBoundStudioTransport({
+    mode: "test",
+    controller,
+    transport: async (path, init) => {
+      if (init.method === "POST") posts++;
+      if (init.method === "PATCH") patches++;
+      const response = await f.workerDispatch(cookie, path, init);
+      if (init.method === "POST" && loseCreate) {
+        loseCreate = false;
+        assert.equal(response.status, 201);
+        await response.arrayBuffer();
+        throw Error("synthetic lost create acknowledgement");
+      }
+      return response;
+    },
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    ...capture,
+    allowBriefTransfer: () => true,
+    journal: {
+      read() {
+        throw Error("journal not needed for explicit brief");
+      },
+    },
+  });
+  const intent = { operationId: id(), title: "Captured create", brief: "Initial" };
+  assert.deepEqual(await client.createProject(intent), { status: "outcome_unconfirmed" });
+  assert.equal(posts, 1);
+  assert.equal(await f.count("workspace_projects"), 2);
+  const created = await client.createProject(intent);
+  assert.equal(created.status, "accepted");
+  assert.equal(posts, 2);
+  assert.equal(await f.count("workspace_projects"), 2);
+  const path = "/api/projects/" + created.projectId;
+  const r = await f.workerRequest(1, f.refA, path + "/draft", "POST", {
+    ...f.draft,
+    operationId: id(),
+  });
+  assert.equal(r.status, 200);
+  const saved = await r.json();
+  const first = {
+    projectId: created.projectId,
+    operationId: id(),
+    expectedInputVersion: 1,
+    brief: "First",
+  };
+  const second = { ...first, operationId: id(), expectedInputVersion: 2, brief: "Second" };
+  assert.equal((await client.saveBrief(first)).inputVersion, 2);
+  assert.equal((await client.saveBrief(second)).inputVersion, 3);
+  const old = await client.saveBrief(first);
+  assert.equal(old.status, "accepted");
+  assert.equal(old.inputVersion, 2);
+  assert.equal(Object.hasOwn(old, "revisionId"), false);
+  const active = (await client.reopen(created.projectId)).project;
+  assert.equal(active.inputVersion, 3);
+  assert.equal(active.brief, "Second");
+  assert.equal(active.revisionId, saved.revisionId);
+  assert.equal(active.revision.html, document.html);
+  assert.deepEqual(await client.saveBrief({ ...first, operationId: id() }), { status: "conflict" });
+  assert.equal(patches, 4);
+  assert.equal(await f.count("workspace_operations"), 4);
+  cookie = 2;
+  assert.deepEqual(
+    await client.saveBrief({ ...second, operationId: id(), expectedInputVersion: 3 }),
+    { status: "session_changed" },
+  );
+  assert.equal(await f.count("workspace_operations"), 4);
+  assert.equal(await f.count("workspace_draft_operations"), 1);
+  capture.close();
+  controller.dispose();
+});
