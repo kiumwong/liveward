@@ -2,6 +2,10 @@
 
 A record of Cloudflare deployment evidence, not a log of GitHub Release publication. See the [release policy](../RELEASE-POLICY.md) and the [product changelog](../../CHANGELOG.md). The initial backfill is intentionally incomplete: older history and feature-introduction dates are not inferred.
 
+## December 21 serving snapshot (Worker v97)
+
+- **Observed December 21, 2026 at 11:40:52 UTC:** Cloudflare deployment `e7704f6b-748e-475c-94e8-642af0261b87` assigned 100% of traffic to Worker v97 `b51b7b48-da58-468c-ae5e-dfbc2825f012`. The [read-only #192 verification](https://github.com/kiumwong/liveward/pull/192#issuecomment-7910859765) maps that exact version to successful build `9f862ece-beb8-4869-9b56-3ac45dd3923d` and merge commit [`dc77fcbf`](https://github.com/kiumwong/liveward/commit/dc77fcbfa7b33be7509c238a49a9ad5ea5e9d1d6). [Exact main CI](https://github.com/kiumwong/liveward/actions/runs/50792497633/job/156746003180) passed. This is evidence that the repaired Studio Download source is serving, not a live Download button or Safari check. No new GitHub Release, Private Save, generated-site favicon, or ASSETS/pilot activation is established by this record.
+
 ## Release and serving evidence reconciled December 20, 2026
 
 - **Published GitHub Release:** [`v0.5.8`](https://github.com/kiumwong/liveward/releases/tag/v0.5.8) was published December 16 at 18:13:18 UTC. It is titled “v0.5.8 — Website quality and Google sign-in (dark)” and the tag points to `0208cb01e8198eef22b4a5ddd4ed692d43e999a4`. The title describes the tagged release record, not a live configuration check. GitHub had no published `v0.5.9` Release as of December 20.
