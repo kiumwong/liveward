@@ -282,6 +282,8 @@ async function fixture() {
     b,
     now,
     digests,
+    tokens,
+    handle,
     request,
     dispatch,
     workerRequest,
@@ -1108,4 +1110,103 @@ test("parallel account reads on shared HTTP constructor never reuse another requ
   const a = await aRead;
   assert.equal(a.status, 200);
   assert.equal((await a.json()).project.brief, "private A");
+});
+
+test("mounted workspace rejects mixed credentials and malformed identity envelope before any write", async () => {
+  const f = await fixture();
+  const routes = [
+    ["/api/workspace/account-binding", undefined, "GET"],
+    ["/api/projects", f.refA, "GET"],
+    [
+      "/api/projects",
+      f.refA,
+      "POST",
+      { operationId: id(), title: "Must not create", brief: "private" },
+    ],
+    [f.path, f.refA, "GET"],
+    [f.path, f.refA, "PATCH", f.patch],
+    [f.path + "/history", f.refA, "GET"],
+    [f.path + "/draft", f.refA, "POST", f.draft],
+    [f.path + "/draft/operations/" + f.draft.operationId, f.refA, "GET"],
+  ];
+  for (const [path, ref, method, body] of routes) {
+    const response = await f.workerRequest(1, ref, path, method, body, {
+      Authorization: "Bearer fixture-not-a-real-token",
+    });
+    assert.equal(response.status, 403, method + " " + path);
+    assert.deepEqual(await response.json(), { error: "forbidden" });
+    assert.equal(response.headers.get("Cache-Control"), "no-store, private");
+  }
+  await f.unchanged();
+});
+
+test("mounted workspace denies ambiguous public session cookie before resolving identity", async () => {
+  const f = await fixture();
+  for (const Cookie of [
+    "__Host-liveward_session=" + f.tokens[1] + "; __Host-liveward_session =" + f.tokens[2],
+    "__Host-liveward_session =" + f.tokens[2] + "; __Host-liveward_session=" + f.tokens[1],
+    "__Host-liveward_session=" + f.tokens[1] + "; __Host-liveward_session",
+    "__Host-liveward_session=" + f.tokens[1] + "; __Host-liveward_session=" + f.tokens[2],
+  ]) {
+    const identity = await f.workerRequest(
+      1,
+      undefined,
+      "/api/workspace/account-binding",
+      "GET",
+      undefined,
+      { Cookie },
+    );
+    assert.equal(identity.status, 401);
+    assert.deepEqual(await identity.json(), { status: "anonymous" });
+    const read = await f.workerRequest(1, f.refA, f.path, "GET", undefined, { Cookie });
+    assert.equal(read.status, 401);
+    assert.deepEqual(await read.json(), { error: "session_ended" });
+    const save = await f.workerRequest(1, f.refA, f.path + "/draft", "POST", f.draft, { Cookie });
+    assert.equal(save.status, 401);
+    assert.deepEqual(await save.json(), { error: "session_ended" });
+  }
+  await f.unchanged();
+  const clean = await f.workerRequest(1, f.refA, f.path, "GET", undefined, {
+    Cookie: "unrelated=1; __Host-liveward_session=" + f.tokens[1] + "; theme=light",
+  });
+  assert.equal(clean.status, 200);
+  assert.equal((await clean.json()).project.brief, "private A");
+});
+
+test("workspace rejects present but empty or foreign origin headers", async () => {
+  const f = await fixture();
+  for (const headers of [
+    { Origin: "" },
+    { Origin: "https://foreign.example.invalid" },
+    { "Sec-Fetch-Site": "" },
+    { "Sec-Fetch-Site": "cross-site" },
+  ]) {
+    for (const [path, ref] of [
+      ["/api/workspace/account-binding", undefined],
+      [f.path, f.refA],
+    ]) {
+      // Workerd transport may strip empty headers; direct Request preserves
+      // explicit presence while still using real D1. Nonempty foreign values
+      // also exercise the actual mounted Worker route.
+      const response = await f.handle(
+        new Request(origin + path, {
+          headers: {
+            Cookie: "__Host-liveward_session=" + f.tokens[1],
+            Origin: origin,
+            "Sec-Fetch-Site": "same-origin",
+            ...(ref ? { "X-Liveward-Account-Ref": ref } : {}),
+            ...headers,
+          },
+        }),
+      );
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { error: "forbidden" });
+      if (!Object.values(headers).includes("")) {
+        const mounted = await f.workerRequest(1, ref, path, "GET", undefined, headers);
+        assert.equal(mounted.status, 403);
+        assert.deepEqual(await mounted.json(), { error: "forbidden" });
+      }
+    }
+  }
+  await f.unchanged();
 });
