@@ -87,7 +87,24 @@ sha256sum predictions.json
 ```
 
 Record the predictions hash with the nonauthor before opening the labels.
-Then verify and score:
+Then verify and score the pair using the aggregate-only entry point; the
+optional private locale map and its separately preregistered digest must be
+supplied together:
+
+```sh
+node scripts/audit-photo-holdout-compare.mjs briefs.json labels.json \
+  legacy-lock.json legacy-predictions.json "$LEGACY_COMMITTED_SHA256" \
+  expanded-lock.json expanded-predictions.json "$EXPANDED_COMMITTED_SHA256" \
+  private-locale-map.json "$MAP_COMMITTED_SHA256"
+```
+
+Supply the three independently recorded digests as environment variables.
+Omit both final arguments to produce an unsplit aggregate. The approved split
+requires both. Only aggregates and provenance hashes reach stdout; validation
+errors are generic and write nothing to stdout. This does not verify custody
+or chronology. The legacy single-side command below is only for private
+custodian diagnostics; its output includes case-level failures and must not
+be published:
 
 ```sh
 node scripts/audit-photo-holdout.mjs score lock.json briefs.json labels.json predictions.json <committed-predictions-sha256>

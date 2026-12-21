@@ -7,6 +7,7 @@ import {
   scoreHoldout,
   sha256,
 } from "../scripts/photo-intent-holdout.mjs";
+import { runPairedHoldoutCli } from "../scripts/audit-photo-holdout-compare.mjs";
 import { validateCorpus } from "../scripts/photo-intent-corpus.mjs";
 
 const developmentBytes = await readFile(
@@ -457,4 +458,87 @@ test("optional private map reports only unsupported-language aggregates", () => 
     mutate(m);
     assert.throws(() => compare(m), /unsupported language/);
   }
+});
+
+test("aggregate-only CLI validates both commitments and keeps success and errors private", async () => {
+  const a = fixture("legacy");
+  const b = fixture();
+  const mapBytes = bytes({
+    protocol: "liveward-photo-unsupported-language-v1",
+    setId,
+    cases: b.labels.cases.slice(72).map(({ id }, i) => ({
+      id,
+      language: i < 14 ? "english" : "other",
+    })),
+  });
+  const first = bytes(fixtureResult(a));
+  const second = bytes(fixtureResult(b));
+  const files = new Map([
+    ["briefs", b.base().briefsBytes],
+    ["labels", bytes(b.labels)],
+    ["first-lock", a.base().lockBytes],
+    ["first", first],
+    ["second-lock", b.base().lockBytes],
+    ["second", second],
+    ["private-map", mapBytes],
+  ]);
+  const args = [
+    "briefs",
+    "labels",
+    "first-lock",
+    "first",
+    sha256(first),
+    "second-lock",
+    "second",
+    sha256(second),
+    "private-map",
+    sha256(mapBytes),
+  ];
+  const run = async (argv, input = files) => {
+    const stdout = [],
+      stderr = [];
+    const code = await runPairedHoldoutCli(argv, {
+      readBytes: async (path) => {
+        if (path instanceof URL) return developmentBytes;
+        if (!input.has(path)) throw Error("File h-001: Protocol fixture private-map");
+        return input.get(path);
+      },
+      stdout: (message) => stdout.push(message),
+      stderr: (message) => stderr.push(message),
+    });
+    return { code, stdout: stdout.join(""), stderr: stderr.join("") };
+  };
+  const ok = await run(args);
+  assert.equal(ok.code, 0);
+  assert.equal(ok.stderr, "");
+  assert.deepEqual(JSON.parse(ok.stdout).unsupportedByLanguage, {
+    english: { total: 14, baselineFalseMatches: 0, candidateFalseMatches: 0 },
+    other: { total: 10, baselineFalseMatches: 0, candidateFalseMatches: 0 },
+  });
+  assert.doesNotMatch(ok.stdout, /h-\d{3}|Protocol fixture|private-map|setId|failures/);
+  const unsplit = await run(args.slice(0, 8));
+  assert.equal(unsplit.code, 0);
+  assert.ok(!Object.hasOwn(JSON.parse(unsplit.stdout), "unsupportedByLanguage"));
+
+  for (const argv of [
+    args.slice(0, 9),
+    args.with(4, "0".repeat(64)),
+    args.with(7, "0".repeat(64)),
+    args.with(9, "0".repeat(64)),
+    args.with(2, "second-lock").with(3, "second").with(4, sha256(second)),
+    args.with(1, "missing-h-001-Protocol fixture"),
+  ]) {
+    const result = await run(argv);
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr);
+    assert.doesNotMatch(result.stderr, /h-\d{3}|Protocol fixture|private-map|Error:|stack/);
+  }
+  const malformed = new Map(files);
+  malformed.set("labels", Buffer.from('{"h-001": "Protocol fixture"'));
+  assert.deepEqual(await run(args, malformed), {
+    code: 1,
+    stdout: "",
+    stderr: "Paired report failed: check inputs and independent commitments privately.\n",
+  });
 });
