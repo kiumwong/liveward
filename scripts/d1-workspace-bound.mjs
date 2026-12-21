@@ -323,6 +323,78 @@ test("real D1: same-owner rotation writes once and reopens exact bytes", async (
   assert.equal(await f.count("workspace_draft_operations"), 1);
   assert.equal(await f.count("workspace_revisions"), 1);
 });
+test("real D1: older receipt and stale read cannot move the newer saved revision", async () => {
+  const f = await fixture();
+  const draftPath = f.path + "/draft";
+  const receiptPath = draftPath + "/operations/" + f.draft.operationId;
+  const first = await f.request(1, f.refA, draftPath, "POST", f.draft);
+  assert.equal(first.status, 200);
+  const r1 = await first.json();
+
+  // Hold an already completed read of R1, then independently save R2.
+  // The mounted UI must fence this old response; this test pins storage semantics.
+  const held = await f.request(1, f.refA, f.path);
+  assert.equal(held.status, 200);
+  const secondDraft = {
+    operationId: id(),
+    baseRevisionId: r1.revisionId,
+    draftVersion: r1.draftVersion,
+    document: { ...document, html: "<html><body>Synthetic R2</body></html>" },
+  };
+  const second = await f.request(3, f.refA, draftPath, "POST", secondDraft);
+  assert.equal(second.status, 200);
+  const r2 = await second.json();
+  assert.notEqual(r2.revisionId, r1.revisionId);
+  assert.equal(r2.draftVersion, r1.draftVersion + 1);
+  const stale = (await held.json()).project;
+  assert.equal(stale.revisionId, r1.revisionId);
+  assert.equal(stale.revision.html, document.html);
+
+  const snapshot = async () => ({
+    pointer: await row(
+      "SELECT revision_id,draft_version FROM workspace_projects WHERE id=?",
+      f.project.id,
+    ),
+    old: await row("SELECT * FROM workspace_revisions WHERE id=?", r1.revisionId),
+    current: await row("SELECT * FROM workspace_revisions WHERE id=?", r2.revisionId),
+    revisions: await f.count("workspace_revisions"),
+    operations: await f.count("workspace_draft_operations"),
+  });
+  const before = await snapshot();
+  assert.equal(before.revisions, 2);
+  assert.equal(before.operations, 2);
+  assert.deepEqual(before.pointer, {
+    revision_id: r2.revisionId,
+    draft_version: r2.draftVersion,
+  });
+  assert.ok(before.old && before.current);
+
+  // Checking the original receipt must return its original identity, never R2.
+  for (const ownerSession of [1, 3]) {
+    const check = await f.request(ownerSession, f.refA, receiptPath);
+    assert.equal(check.status, 200);
+    assert.deepEqual(await check.json(), { status: "recorded", ...r1 });
+  }
+  assert.equal((await f.request(2, f.refA, receiptPath)).status, 409);
+  assert.equal((await f.request(2, f.refB, receiptPath)).status, 404);
+  assert.deepEqual(await snapshot(), before, "receipt checks must be read-only");
+
+  // A fresh operation formed from stale R1 must not overwrite R2.
+  const staleSave = await f.request(1, f.refA, draftPath, "POST", {
+    ...secondDraft,
+    operationId: id(),
+    baseRevisionId: r1.revisionId,
+    draftVersion: r1.draftVersion,
+    document,
+  });
+  assert.equal(staleSave.status, 409);
+  assert.deepEqual(await staleSave.json(), { error: "conflict" });
+  assert.deepEqual(await snapshot(), before, "stale CAS must write nothing");
+  const opened = (await (await f.request(1, f.refA, f.path)).json()).project;
+  assert.equal(opened.revisionId, r2.revisionId);
+  assert.equal(opened.draftVersion, r2.draftVersion);
+  assert.equal(opened.revision.html, secondDraft.document.html);
+});
 test("real D1: even valid B binding cannot read A or list A", async () => {
   const f = await fixture();
   assert.equal((await f.request(2, f.refB, f.path)).status, 404);
