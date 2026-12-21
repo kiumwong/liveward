@@ -1,8 +1,18 @@
 // Explicit local candidate only. One browser module graph, derived from src;
 // no default network, production Worker routing, dependency or activation.
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const dependencies = Object.freeze({
@@ -77,7 +87,22 @@ export async function stageWorkspaceBrowserAssets({ mode, outputDir } = {}) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   if (process.argv.length !== 3 || process.argv[2] !== "--test-only")
     throw Error("Usage: stage-workspace-browser.mjs --test-only");
-  const outputDir = fileURLToPath(new URL("../public/generated/workspace/", import.meta.url));
-  await stageWorkspaceBrowserAssets({ mode: "test", outputDir });
-  console.log("Staged explicit-test workspace browser assets; no activation");
+  // Keep CLI rehearsal output outside the static asset tree. The fixture
+  // maps its own temporary directory to the virtual browser URL.
+  const tempRoot = await realpath(tmpdir());
+  const publicRoot = await realpath(fileURLToPath(new URL("../public/", import.meta.url)));
+  const fromPublic = relative(publicRoot, tempRoot);
+  if (
+    !fromPublic ||
+    (!isAbsolute(fromPublic) && fromPublic !== ".." && !fromPublic.startsWith(".." + sep))
+  )
+    throw Error("Temporary staging root must be outside public assets");
+  const outputDir = await mkdtemp(join(tempRoot, "lw-workspace-stage-"));
+  try {
+    await stageWorkspaceBrowserAssets({ mode: "test", outputDir });
+    console.log(outputDir);
+  } catch (error) {
+    await rm(outputDir, { recursive: true, force: true });
+    throw error;
+  }
 }

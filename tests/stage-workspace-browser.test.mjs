@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { stageWorkspaceBrowserAssets } from "../scripts/stage-workspace-browser.mjs";
 
@@ -120,4 +121,37 @@ test("generated entry links without shims, remains test-gated and performs canon
     ["/api/workspace/account-binding", "GET", undefined],
     ["/api/projects", "GET", accountRef],
   ]);
+});
+
+test("CLI staging uses a disposable temp directory outside production static assets", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lw-stage-cli-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("../scripts/stage-workspace-browser.mjs", import.meta.url));
+  const outputDir = execFileSync(process.execPath, [script, "--test-only"], {
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root },
+  }).trim();
+  assert.ok(outputDir.startsWith(join(root, "lw-workspace-stage-")));
+  assert.equal((await readdir(root)).length, 1);
+  const manifest = JSON.parse(await readFile(join(outputDir, "manifest.json"), "utf8"));
+  assert.equal(manifest.mode, "test");
+  assert.equal(Object.keys(manifest.files).length, 10);
+  assert.equal(
+    (await readFile(new URL("../public/.assetsignore", import.meta.url), "utf8")).trim(),
+    "/generated/workspace/",
+  );
+});
+
+test("CLI refuses an OS temp root resolving into public assets", () => {
+  const script = fileURLToPath(new URL("../scripts/stage-workspace-browser.mjs", import.meta.url));
+  const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [script, "--test-only"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, TMPDIR: publicRoot, TEMP: publicRoot, TMP: publicRoot },
+      }),
+    (error) => error.stderr.includes("Temporary staging root must be outside public assets"),
+  );
 });
