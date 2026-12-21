@@ -101,7 +101,9 @@ node scripts/audit-photo-holdout-compare.mjs briefs.json labels.json \
 Supply the three independently recorded digests as environment variables.
 Omit both final arguments to produce an unsplit aggregate. The approved split
 requires both. Only aggregates and provenance hashes reach stdout; validation
-errors are generic and write nothing to stdout. This does not verify custody
+errors are generic and write nothing to stdout. A verified locale map adds only its
+`unsupportedLanguageMapSha256` digest alongside the language totals; without a map
+both fields are omitted. This does not verify custody
 or chronology. The legacy single-side command below is only for private
 custodian diagnostics; its output includes case-level failures and must not
 be published:

@@ -511,14 +511,18 @@ test("aggregate-only CLI validates both commitments and keeps success and errors
   const ok = await run(args);
   assert.equal(ok.code, 0);
   assert.equal(ok.stderr, "");
-  assert.deepEqual(JSON.parse(ok.stdout).unsupportedByLanguage, {
+  const paired = JSON.parse(ok.stdout);
+  assert.equal(paired.unsupportedLanguageMapSha256, sha256(mapBytes));
+  assert.deepEqual(paired.unsupportedByLanguage, {
     english: { total: 14, baselineFalseMatches: 0, candidateFalseMatches: 0 },
     other: { total: 10, baselineFalseMatches: 0, candidateFalseMatches: 0 },
   });
   assert.doesNotMatch(ok.stdout, /h-\d{3}|Protocol fixture|private-map|setId|failures/);
   const unsplit = await run(args.slice(0, 8));
   assert.equal(unsplit.code, 0);
-  assert.ok(!Object.hasOwn(JSON.parse(unsplit.stdout), "unsupportedByLanguage"));
+  const unsplitReport = JSON.parse(unsplit.stdout);
+  assert.ok(!Object.hasOwn(unsplitReport, "unsupportedByLanguage"));
+  assert.ok(!Object.hasOwn(unsplitReport, "unsupportedLanguageMapSha256"));
 
   for (const argv of [
     args.slice(0, 9),

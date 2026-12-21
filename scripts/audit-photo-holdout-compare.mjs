@@ -87,7 +87,12 @@ export async function runPairedHoldoutCli(args, { readBytes = readFile, stdout, 
       byIndustry: r.byIndustry,
       baselineAbsolute: r.baselineAbsolute,
       candidateAbsolute: r.candidateAbsolute,
-      ...(localeMap === undefined ? {} : { unsupportedByLanguage: r.unsupportedByLanguage }),
+      ...(localeMap === undefined
+        ? {}
+        : {
+            unsupportedLanguageMapSha256: mapDigest,
+            unsupportedByLanguage: r.unsupportedByLanguage,
+          }),
     };
     stdout(JSON.stringify(output, null, 2) + "\n");
     return 0;
