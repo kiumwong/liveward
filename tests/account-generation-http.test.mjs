@@ -62,7 +62,26 @@ function fixture() {
       };
     },
   };
-  const options = { mode: "test", studioOrigin: origin, ledger, provider };
+  const deliveryDb = {
+    withSession(mode) {
+      assert.equal(mode, "first-primary");
+      return {
+        prepare() {
+          return {
+            bind(session_digest, account_id) {
+              return {
+                all: async () => ({
+                  success: true,
+                  results: [{ session_digest, account_id, expires_at: Date.now() + 60000 }],
+                }),
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  const options = { mode: "test", studioOrigin: origin, ledger, provider, deliveryDb };
   return { calls, ledger, provider, options, handle: createAccountGenerationHttp(options) };
 }
 

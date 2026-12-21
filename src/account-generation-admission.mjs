@@ -109,6 +109,7 @@ export async function runAccountGeneration({
   prepared,
   ledger,
   dispatch,
+  verifyDelivery,
   expectedIngress,
 }) {
   if (mode !== "test") return refused("disabled");
@@ -128,7 +129,8 @@ export async function runAccountGeneration({
       typeof ledger?.reserve !== "function" ||
       typeof ledger?.claim !== "function" ||
       typeof ledger?.finish !== "function" ||
-      typeof dispatch !== "function"
+      typeof dispatch !== "function" ||
+      typeof verifyDelivery !== "function"
     )
       return refused("unavailable");
     const { operationId, sessionDigest: digest } = ingress;
@@ -177,7 +179,26 @@ export async function runAccountGeneration({
     // and unresolved. No release, fallback or automatic retry in this lane.
     const settled = await ledger.finish(Object.freeze({ ...bound, terminal }));
     if (!matches(settled, bound, "settled") || settled.terminal !== terminal) return unknown();
-    if (terminal === "completed") return { status: "completed", html };
+    if (terminal === "completed") {
+      // Settle first, even when the original account is no longer current.
+      // Do not use the earlier claim as permission to disclose output.
+      const latest = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
+      if (latest.status === "unknown") return unknown();
+      if (
+        latest.status !== "valid" ||
+        latest.operationId !== bound.operationId ||
+        latest.sessionDigest !== bound.sessionDigest
+      )
+        return refused("session_changed");
+      const delivery = await verifyDelivery(
+        Object.freeze({
+          accountId: bound.accountId,
+          sessionDigest: bound.sessionDigest,
+        }),
+      );
+      if (delivery === "authorized") return { status: "completed", html };
+      return delivery === "session_changed" ? refused("session_changed") : unknown();
+    }
     return refused(terminal);
   } catch {
     return unknown();

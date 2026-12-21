@@ -57,6 +57,7 @@ function fixture() {
     studioOrigin: origin,
     prepared,
     ledger,
+    verifyDelivery: async () => "authorized",
     dispatch: async (input) => {
       calls.push(["dispatch", input]);
       return { status: "completed", html };
@@ -316,4 +317,41 @@ test("an exact operation replay cannot reuse an earlier invocation's receipt", a
   assert.equal((await f.run()).status, "completed");
   assert.equal((await f.run()).status, "unknown");
   assert.equal(f.calls.filter(([name]) => name === "dispatch").length, 1);
+});
+
+test("delivery authorization is required before any reservation and cannot undo the charge", async () => {
+  const absent = fixture();
+  absent.options.verifyDelivery = undefined;
+  assert.deepEqual(await absent.run(), { status: "unavailable" });
+  assert.deepEqual(absent.calls, []);
+  for (const [delivery, status] of [
+    ["session_changed", "session_changed"],
+    ["unknown", "unknown"],
+    [true, "unknown"],
+    [null, "unknown"],
+  ]) {
+    const f = fixture();
+    f.options.verifyDelivery = async (ctx) => {
+      assert.deepEqual(Object.keys(ctx).sort(), ["accountId", "sessionDigest"]);
+      assert.equal(f.calls.at(-1)[0], "finish");
+      assert.equal(f.calls.at(-1)[1].terminal, "completed");
+      return delivery;
+    };
+    assert.deepEqual(await f.run(), { status });
+    assert.equal(f.calls.filter(([name]) => name === "dispatch").length, 1);
+    assert.equal(f.calls.filter(([name]) => name === "finish").length, 1);
+  }
+});
+
+test("changed request identity after provider entry never exposes the finished document", async () => {
+  const f = fixture();
+  const dispatch = f.options.dispatch;
+  f.options.dispatch = async (input) => {
+    const result = await dispatch(input);
+    f.options.request.headers.set("X-Liveward-Operation", accountId);
+    return result;
+  };
+  f.options.verifyDelivery = async () => assert.fail("must not verify the substituted actor");
+  assert.deepEqual(await f.run(), { status: "session_changed" });
+  assert.equal(f.calls.at(-1)[1].terminal, "completed");
 });

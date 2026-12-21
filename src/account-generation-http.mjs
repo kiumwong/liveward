@@ -19,6 +19,7 @@ import {
   ReferenceError,
 } from "./references.mjs";
 import { stripInjectedFonts } from "../public/design.js";
+import { createAccountGenerationDelivery } from "./account-generation-delivery.mjs";
 
 const MAX_BODY_BYTES = 240000;
 const STREAM = "application/x-ndjson";
@@ -131,6 +132,7 @@ const codes = Object.freeze({
   invalid_operation: 400,
   invalid_input: 400,
   sign_in_required: 401,
+  session_changed: 401,
   limit: 429,
   active: 409,
   conflict: 409,
@@ -182,11 +184,14 @@ export function createAccountGenerationHttp({
   configuredModel,
   ledger,
   provider,
+  deliveryDb,
 }) {
+  const verifyDelivery = createAccountGenerationDelivery({ db: deliveryDb });
   return async function handle(request) {
     const ingress = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
     if (ingress.status !== "valid") return response({ status: ingress.status });
-    if (typeof provider?.run !== "function") return response({ status: "unavailable" });
+    if (typeof provider?.run !== "function" || typeof deliveryDb?.withSession !== "function")
+      return response({ status: "unavailable" });
     const body = await readBody(request);
     const prepared = prepare(body, configuredModel);
     if (prepared.status !== "prepared") return response({ status: prepared.status });
@@ -199,6 +204,7 @@ export function createAccountGenerationHttp({
         prepared: prepared.input,
         expectedIngress: ingress,
         dispatch: dispatchOnce(provider),
+        verifyDelivery,
       });
     if (request.headers.get("Accept") !== STREAM) return response(await execute());
 
