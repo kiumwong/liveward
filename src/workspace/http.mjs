@@ -7,6 +7,16 @@ import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (v) => typeof v === "string" && uuid.test(v);
 const maximumBody = 32768;
+// Match the candidate generation/quota ingress. Count every occurrence of
+// the session name, including malformed whitespace or a missing equals sign,
+// rather than allowing an otherwise valid cookie to hide ambiguity.
+function workspaceSessionToken(cookie) {
+  const parts = (cookie ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.split("=", 1)[0].trim() === "__Host-liveward_session");
+  return parts.length === 1 ? readSessionCookie(cookie) : null;
+}
 const responseHeaders = {
   "Cache-Control": "no-store, private",
   "Referrer-Policy": "no-referrer",
@@ -183,8 +193,9 @@ export function createWorkspaceHttp({
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
       if (
-        (originHeader && originHeader !== studioOrigin) ||
-        (site && site !== "same-origin") ||
+        request.headers.has("Authorization") ||
+        (originHeader !== null && originHeader !== studioOrigin) ||
+        (site !== null && site !== "same-origin") ||
         (method !== "GET" && !allowSessionMutation(request, studioOrigin))
       )
         return error("forbidden", 403);
@@ -194,7 +205,7 @@ export function createWorkspaceHttp({
       if (action === "accountBinding") {
         if (typeof accountBinding !== "function") return error("not_found", 404);
         const cookie = request.headers.get("Cookie");
-        if (!readSessionCookie(cookie)) return json({ status: "anonymous" }, 401);
+        if (!workspaceSessionToken(cookie)) return json({ status: "anonymous" }, 401);
         try {
           const result = await accountBinding(cookie);
           if (result?.status === "anonymous") return json({ status: "anonymous" }, 401);
@@ -221,7 +232,7 @@ export function createWorkspaceHttp({
           return json({ status: "unavailable" }, 503);
         }
       }
-      const token = readSessionCookie(request.headers.get("Cookie"));
+      const token = workspaceSessionToken(request.headers.get("Cookie"));
       if (!token) return error("session_ended", 401);
       const sessionDigest = await digestToken(token);
       let body;

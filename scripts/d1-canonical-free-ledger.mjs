@@ -467,6 +467,57 @@ try {
   console.log(
     "PASS canonical quota: consistent over-cap shows exhausted; inconsistent evidence stays unknown",
   );
+  const clockOwner = await session("acct-clock-boundary");
+  const clockReq = req(clockOwner, "acct-clock-boundary", "clock-boundary", "generation");
+  const beforeClock = await snapshot();
+  const UnchangedDate = globalThis.Date;
+  try {
+    // Simulate the Worker observing the previous UTC window while the real
+    // Workerd database has already moved on. No caller-controlled date.
+    globalThis.Date = class EarlierUtcDate extends UnchangedDate {
+      constructor(...args) {
+        if (args.length) super(...args);
+        else super(UnchangedDate.now() - 86400000);
+      }
+    };
+    assert.deepEqual(await reserve(b, clockReq), { status: "not_admitted" });
+  } finally {
+    globalThis.Date = UnchangedDate;
+  }
+  assert.deepEqual(await snapshot(), beforeClock);
+  const afterClock = await reserve(b, clockReq);
+  assert.equal(afterClock.status, "reserved");
+  assert.equal(afterClock.row.day, time.day);
+  await finish(clockReq);
+
+  const receivedOwner = await session("acct-lost-reservation");
+  const uncertain = req(receivedOwner, "acct-lost-reservation", "received-before-loss", "refine");
+  const lostBatch = {
+    prepare: a.prepare.bind(a),
+    async batch(statements) {
+      const persisted = await a.batch(statements);
+      assert.equal(persisted[1].results.length, 1);
+      throw Error("synthetic lost batch acknowledgement");
+    },
+  };
+  const beforeLostBatch = (await snapshot())[1];
+  assert.deepEqual(await reserve(lostBatch, uncertain), { status: "unknown" });
+  const originalAfterLoss = await reserve(b, uncertain);
+  assert.equal(originalAfterLoss.status, "original");
+  assert.equal(originalAfterLoss.row.state, "reserved");
+  const afterLostBatch = (await snapshot())[1];
+  assert.deepEqual(
+    afterLostBatch
+      .map((row, i) => [row.day, row.count - beforeLostBatch[i].count])
+      .filter(([, d]) => d),
+    [
+      ["!neurons:" + time.day, 25],
+      [time.day, 1],
+    ],
+  );
+  console.log(
+    "PASS Worker day mismatch: no refusal reason or debit; lost reservation acknowledgement replays receipt with one debit only",
+  );
   const l1 = await session("acct-last-one");
   const l2 = await session("acct-last-two");
   await a.batch([
