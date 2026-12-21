@@ -1,5 +1,5 @@
-// Actual Worker fetch dispatch, local D1 and synthetic ledger/provider only.
-// Canonical ledger, real Studio and production activation remain separate.
+// Actual Worker fetch dispatch, local canonical D1 fixture and mock provider.
+// This cannot mount production, apply migrations or exercise the real Studio.
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +26,27 @@ async function addModule(path) {
     await addModule(posix.normalize(posix.join(posix.dirname(path), match[1])));
 }
 await addModule("src/worker.mjs");
+await addModule("src/free-route-ledger.mjs");
+await addModule("src/free-quota-projection.mjs");
+const schemaSql = await readFile(
+  new URL("../tests/fixtures/canonical-free-account-usage.sql", import.meta.url),
+  "utf8",
+);
+const canonicalSchema = [];
+let pending = "",
+  trigger = false;
+for (const line of schemaSql.split("\n")) {
+  const sql = line.replace(/--.*$/, "");
+  if (!sql.trim()) continue;
+  pending += sql + "\n";
+  if (/^\s*CREATE TRIGGER/i.test(sql)) trigger = true;
+  if (trigger ? /^\s*END;\s*$/i.test(sql) : /;\s*$/.test(sql)) {
+    canonicalSchema.push(pending.trim());
+    pending = "";
+    trigger = false;
+  }
+}
+assert.equal(pending, "");
 const root = await mkdtemp(join(tmpdir(), "lw-account-worker-"));
 const mf = new Miniflare({
   resourcePersistencePath: join(root, "data"),
@@ -47,35 +68,12 @@ const mf = new Miniflare({
               type: "esm",
               contents: `
 import worker,{createAccountWorkspaceCandidateWorker} from "./src/worker.mjs";
+import {makeFreeLedgerForRequest} from "./src/free-route-ledger.mjs";
+import {readFreeQuota} from "./src/free-quota-projection.mjs";
 const candidate=createAccountWorkspaceCandidateWorker({
   mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
-  ledgerForRequest(db) {
-    return {
-      async reserve(ctx) {
-        await db.prepare("INSERT INTO fixture_dispatches VALUES (?, ?, ?, 0, 0)").bind(ctx.operationId,ctx.accountId,ctx.kind).run();
-        return {...ctx,day:new Date().toISOString().slice(0,10),status:"reserved"};
-      },
-      async claim(ctx) {
-        await db.prepare("UPDATE fixture_dispatches SET claimed=claimed+1 WHERE op=?").bind(ctx.operationId).run();
-        return {...ctx,status:"claimed"};
-      },
-      async finish(ctx) {
-        await db.prepare("UPDATE fixture_dispatches SET finished=finished+1 WHERE op=?").bind(ctx.operationId).run();
-        return {...ctx,status:"settled"};
-      }
-    };
-  },
-  // Projection fixture only: not the canonical ledger or admission policy.
-  async readQuota(db,ctx) {
-    const rows=(await db.prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches").all()).results;
-    const owned=rows.filter(r=>r.owner===ctx.accountId);
-    const observedAtMs=Date.now();
-    return {...ctx,status:"known",observedAtMs,resetAtUtc:new Date((Math.floor(observedAtMs/86400000)+1)*86400000).toISOString(),
-      generateRemaining:2-owned.filter(r=>r.kind==="generate").length,
-      refineRemaining:3-owned.filter(r=>r.kind==="refine").length,
-      sharedAttemptsRemaining:25-rows.length,sharedComputeExhausted:false,
-      inFlight:owned.some(r=>r.finished===0)};
-  },
+  ledgerForRequest:makeFreeLedgerForRequest,
+  readQuota:readFreeQuota,
   provider:{async run(){return {choices:[{finish_reason:"stop",message:{content:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}}}}
 });
 export default {fetch(req,env,ctx){
@@ -100,7 +98,8 @@ try {
       ...publicCallbackSchema,
       ...workspaceSchema,
       ...sectionRevisionSchema,
-      "CREATE TABLE fixture_dispatches(op TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, claimed INTEGER NOT NULL, finished INTEGER NOT NULL) STRICT",
+      "CREATE TABLE generation_quota(day TEXT PRIMARY KEY, count INTEGER NOT NULL)",
+      ...canonicalSchema,
     ].map((sql) => db.prepare(sql)),
   );
   async function seed(n) {
@@ -212,7 +211,7 @@ try {
   );
   assert.equal((await request(A, "/api/projects/not-a-project", { ref: aRef })).status, 404);
   assert.equal(
-    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    (await db.prepare("SELECT COUNT(*) AS count FROM account_operations").first()).count,
     0,
   );
   const generated = await draft(A, aRef);
@@ -223,13 +222,22 @@ try {
   assert.equal(streamed.data.html, generated.data.html);
   const counts = (
     await db
-      .prepare("SELECT owner,kind,claimed,finished FROM fixture_dispatches ORDER BY kind")
+      .prepare("SELECT account_id AS owner,kind,state,units FROM account_operations ORDER BY kind")
       .all()
   ).results;
-  assert.deepEqual(counts, [
-    { owner: A.accountId, kind: "generate", claimed: 1, finished: 1 },
-    { owner: A.accountId, kind: "refine", claimed: 1, finished: 1 },
-  ]);
+  assert.deepEqual(
+    counts.map(({ owner, kind, state }) => ({ owner, kind, state })),
+    [
+      { owner: A.accountId, kind: "generation", state: "finished" },
+      { owner: A.accountId, kind: "refine", state: "finished" },
+    ],
+  );
+  const shared = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
+    .results;
+  assert.deepEqual(
+    shared.map((x) => x.count),
+    [counts.reduce((sum, row) => sum + row.units, 0), 2],
+  );
   const balanceA = await (await quota(A, aRef)).json();
   const balanceB = await (await quota(B, bRef)).json();
   assert.deepEqual(
@@ -241,7 +249,7 @@ try {
     [2, 3, 23],
   );
   assert.equal(
-    (await db.prepare("SELECT COUNT(*) AS count FROM fixture_dispatches").first()).count,
+    (await db.prepare("SELECT COUNT(*) AS count FROM account_operations").first()).count,
     2,
   );
   assert(!Object.hasOwn(balanceA, "sessionDigest") && !Object.hasOwn(balanceA, "accountId"));
@@ -317,7 +325,7 @@ try {
     status: "session_ended",
   });
   console.log(
-    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; synthetic ledger/provider only",
+    "PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; canonical D1 fixture with mock provider only",
   );
 } finally {
   await mf.dispose();

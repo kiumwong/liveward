@@ -1,0 +1,80 @@
+// Read-only projection of the existing canonical #128 schema.
+// This module is only wired to local synthetic candidate fixtures for now.
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
+
+const SQL = `
+WITH clock AS MATERIALIZED (
+ SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now, date('now') AS day
+), actor AS MATERIALIZED (
+ SELECT a.id AS account_id,s.digest,clock.now,clock.day
+ FROM auth_account_sessions s JOIN auth_accounts a ON a.id=s.account_id
+ JOIN public_oauth_session_links l ON l.digest=s.digest
+ JOIN public_oauth_flows f ON f.state_digest=l.state_digest AND f.phase=2
+ CROSS JOIN clock
+ WHERE s.digest=?1 AND a.id=?2 AND a.issuer='https://accounts.google.com'
+ AND s.revoked=0 AND s.expires_at>clock.now AND a.active=1
+)
+SELECT actor.*,
+ (SELECT COUNT(*) FROM account_operations o WHERE o.account_id=actor.account_id
+ AND o.day=actor.day AND o.kind='generation' AND o.state<>'released') AS used_generate,
+ (SELECT COUNT(*) FROM account_operations o WHERE o.account_id=actor.account_id
+ AND o.day=actor.day AND o.kind='refine' AND o.state<>'released') AS used_refine,
+ EXISTS(SELECT 1 FROM account_operations o WHERE o.account_id=actor.account_id
+ AND o.state IN ('reserved','dispatched','unknown')) AS in_flight,
+ (SELECT count FROM generation_quota WHERE day=actor.day) AS attempts,
+ (SELECT count FROM generation_quota WHERE day='!neurons:'||actor.day) AS neurons
+ ,(SELECT COUNT(*) FROM account_operations o
+    WHERE o.account_id=actor.account_id AND o.day=actor.day) AS own_attempts,
+   (SELECT COALESCE(SUM(o.units),0) FROM account_operations o
+    WHERE o.account_id=actor.account_id AND o.day=actor.day) AS own_neurons
+FROM actor
+`;
+export async function readFreeQuota(db, ctx) {
+  try {
+    const result = await db
+      .withSession("first-primary")
+      .prepare(SQL)
+      .bind(ctx.sessionDigest, ctx.accountId)
+      .all();
+    if (result?.success !== true || !Array.isArray(result.results) || result.results.length !== 1)
+      return { status: "unknown" };
+    const r = result.results[0];
+    const counted = (n) => Number.isSafeInteger(n) && n >= 0;
+    const attempts = r.attempts === null ? 0 : r.attempts;
+    const neurons = r.neurons === null ? 0 : r.neurons;
+    if (
+      r.account_id !== ctx.accountId ||
+      r.digest !== ctx.sessionDigest ||
+      !Number.isSafeInteger(r.now) ||
+      r.now < 0 ||
+      !counted(r.used_generate) ||
+      !counted(r.used_refine) ||
+      !counted(r.own_attempts) ||
+      !counted(r.own_neurons) ||
+      ![0, 1].includes(r.in_flight) ||
+      !counted(attempts) ||
+      !counted(neurons) ||
+      (attempts === 0 && neurons !== 0) ||
+      neurons < attempts ||
+      attempts < r.own_attempts ||
+      neurons < r.own_neurons ||
+      r.own_attempts < r.used_generate + r.used_refine
+    )
+      return { status: "unknown" };
+    const next = new Date((Math.floor(r.now / 86400000) + 1) * 86400000).toISOString();
+    if (new Date(r.now).toISOString().slice(0, 10) !== r.day) return { status: "unknown" };
+    return {
+      ...ctx,
+      status: "known",
+      observedAtMs: r.now,
+      resetAtUtc: next,
+      generateRemaining: Math.max(0, 2 - r.used_generate),
+      refineRemaining: Math.max(0, 3 - r.used_refine),
+      sharedAttemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - attempts),
+      sharedComputeExhausted: neurons >= DAILY_NEURON_LIMIT,
+      inFlight: r.in_flight === 1,
+    };
+  } catch {
+    return { status: "unknown" };
+  }
+}
