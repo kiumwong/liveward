@@ -317,7 +317,7 @@ test("held save with no other-tab hint: session_changed recovers to new account,
 
 test("Back/Forward pageshow+popstate: hides account UI synchronously, re-verifies, repaints same/new account", async () => {
   const srv = mockServer();
-  const { doc, events, m } = await signedInWithProject(srv);
+  const { doc, events } = await signedInWithProject(srv);
   assert.deepEqual(listTexts(doc, "workspaceProjectList"), ["Alpha siteRenameDelete"]);
   events.dispatch("pageshow", { persisted: true }); // BFCache restore
   assert.deepEqual(listTexts(doc, "workspaceProjectList"), []); // hidden before fetch resolves

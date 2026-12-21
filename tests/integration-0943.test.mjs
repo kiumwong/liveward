@@ -193,7 +193,8 @@ test("T7 FE-3 autosave/revisions wire + mount history current marker", async () 
       return { kind: "saved", confirmed: true };
     },
   });
-  assert.ok(wire); // shape exercised in fe-wire suite; mount history below is the integration
+  assert.ok(wire);
+  assert.equal(dispatched, 0); // shape exercised in fe-wire suite; mount history below is the integration
   const { doc, m } = await signedIn();
   const h = await m.history();
   assert.equal(h.stale, false);

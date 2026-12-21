@@ -3,7 +3,7 @@
 // logic is NOT forked — the mount's badge fn is injected and wins, so
 // card, header and SR announcement can never disagree. No fetch here;
 // ChatGPT's real #184/#204 routes feed `projects` once mounted.
-import { fe2Enabled, fe2Card, fe2Dashboard, fe2Reopen } from "../r92-fe2.mjs";
+import { fe2Enabled, fe2Dashboard, fe2Reopen } from "../r92-fe2.mjs";
 
 export const BADGE_STATES = [
   "Saved",

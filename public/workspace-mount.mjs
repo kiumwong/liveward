@@ -141,7 +141,9 @@ export function createStudioMount({
   let currentPrompt = null;
   let retryAttempt = 0;
   let retryTimer = null;
-  let isOnline = online ?? (typeof navigator !== "undefined" ? navigator.onLine !== false : true);
+  let isOnline =
+    online ??
+    (typeof globalThis.navigator !== "undefined" ? globalThis.navigator.onLine !== false : true);
   let remoteRevision = null;
   let historyModel = null;
   let pendingRestore = null;
@@ -277,8 +279,8 @@ export function createStudioMount({
   if (chan === undefined) {
     try {
       chan =
-        typeof window !== "undefined" && typeof BroadcastChannel === "function"
-          ? new BroadcastChannel("liveward-identity")
+        typeof window !== "undefined" && typeof globalThis.BroadcastChannel === "function"
+          ? new globalThis.BroadcastChannel("liveward-identity")
           : null;
     } catch {
       chan = null;
@@ -1533,7 +1535,7 @@ export function createStudioMount({
         render();
       });
   };
-  const ev = events ?? (typeof window !== "undefined" ? window : null);
+  const ev = events ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
   ev?.addEventListener?.("pageshow", onNavShow);
   ev?.addEventListener?.("popstate", onNavShow);
   // Connectivity: offline holds (never claims saved, never
@@ -1658,10 +1660,15 @@ export function createStudioMount({
 
 // Browser bootstrap (no-op under Node tests).
 if (
-  typeof document !== "undefined" &&
-  typeof fetch === "function" &&
-  typeof window !== "undefined"
+  typeof globalThis.document !== "undefined" &&
+  typeof globalThis.fetch === "function" &&
+  typeof globalThis.window !== "undefined"
 ) {
   const flags = globalThis.__LW_FLAGS__ ?? {};
-  createStudioMount({ document, fetchFn: fetch.bind(globalThis), flags, events: window });
+  createStudioMount({
+    document: globalThis.document,
+    fetchFn: globalThis.fetch.bind(globalThis),
+    flags,
+    events: globalThis.window,
+  });
 }

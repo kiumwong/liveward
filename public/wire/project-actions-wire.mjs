@@ -20,6 +20,7 @@ export function planRename({ env = {}, project = {}, session = {}, rawTitle } = 
     return { allowed: false, reason: "save_unknown", copy: "Check save status before renaming." };
   if (typeof rawTitle !== "string") return { allowed: false, reason: "malformed_title" };
   const title = rawTitle
+    // eslint-disable-next-line no-control-regex -- intentional: strip control chars from titles
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .trim()
     .replace(/\s+/g, " ");

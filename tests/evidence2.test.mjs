@@ -186,12 +186,7 @@ const tick = async (n = 1) => {
 import { conflictPrompt, resolveFromPrompt } from "../public/conflict-resolution.mjs";
 import { listModel, restorePlan, settleRestore } from "../public/revisions-controller.mjs";
 import { renamePlan, deleteProjectPlan } from "../public/dashboard-nav.mjs";
-import {
-  onConnectivity,
-  planRetry,
-  retryDelayMs,
-  MAX_AUTO_RETRIES,
-} from "../public/connectivity-retry.mjs";
+import { planRetry, retryDelayMs, MAX_AUTO_RETRIES } from "../public/connectivity-retry.mjs";
 import { announceSaved, onRemoteMessage } from "../public/tab-coordination.mjs";
 import { signOutPlan, confirmSignOut } from "../public/workspace-session.mjs";
 import { expiryDecision } from "../public/identity-response-guard.mjs";
@@ -213,13 +208,13 @@ test("T11 conflict: 409 shows conflict copy, never Saved, no auto-overwrite; res
   setHtml("<h1>mine</h1>");
   m.edit();
   srv.conflictRevision = 5;
-  const r = await m.save();
+  await m.save();
   assert.equal(m.session.autosave.status, "conflict");
   assert.match(status(doc), /Save conflict/);
   assert.notEqual(status(doc), "Saved");
   // editing while conflicted must not stack silently
   setHtml("<h1>more</h1>");
-  const e = m.edit();
+  m.edit();
   assert.equal(m.session.autosave.status, "conflict");
   // model prompt: 3 explicit choices, no default
   const prompt = conflictPrompt(m.session, NOW);
@@ -407,7 +402,7 @@ test("T17 two-tab same project: remote-save model prompts when dirty; mount hand
 // A11y hardening (copy): exactly one live region, atomic status, labeled lists
 test("A11y: single role=status live region, aria-atomic, labeled lists, no extra live regions", async () => {
   const srv = mockServer();
-  const { doc } = mount(srv);
+  mount(srv);
   const html = await import("node:fs").then((fs) =>
     fs.readFileSync(new URL("../public/workspace-mount.mjs", import.meta.url), "utf8"),
   );

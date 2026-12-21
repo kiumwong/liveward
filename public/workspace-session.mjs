@@ -337,7 +337,9 @@ export function acknowledgeQuarantine(session) {
   // identity from placeholder fields.
   if (unreadableSnapshots.has(session)) {
     const base = syncRemoteMarkers(session, null);
-    const { identity, autosave, ...markers } = base;
+    const markers = { ...base };
+    delete markers.identity;
+    delete markers.autosave;
     return freeze({ identity: initialState(), autosave: null, ...markers });
   }
   // Normalize BEFORE dropping the buffer, so the quarantined

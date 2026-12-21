@@ -8,8 +8,8 @@ export function createAutosaveWire({
   env = {},
   dispatch,
   makeIdempotencyKey,
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
   debounceMs = 1500,
 } = {}) {
   let timer = null,

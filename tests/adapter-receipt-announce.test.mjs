@@ -69,18 +69,6 @@ function fakeDoc() {
   doc.querySelector = (s) => (s === "main" ? doc.main : null);
   return doc;
 }
-const $ = (doc, id) => doc.main.children[0].querySelector("#" + id);
-const listTexts = (doc, id) => $(doc, id).children.map((c) => c.textContent);
-const buttons = (doc) => {
-  const out = [];
-  const walk = (e) => {
-    if (e.tagName === "BUTTON" && !e.hidden) out.push(e);
-    e.children.forEach(walk);
-  };
-  walk(doc.main.children[0]);
-  return out;
-};
-const buttonBy = (doc, re) => buttons(doc).find((b) => re.test(b.textContent));
 
 const REF_A = "w1_" + "a".repeat(43);
 const NOW = 1_700_000_000_000;
