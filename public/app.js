@@ -325,6 +325,9 @@ let deleteArmedId = null;
 let unpublishArmedId = null;
 let clarificationFor = "";
 let clarificationDismissedFor = "";
+// Staged business-type selection: clicking a chip only highlights it.
+// Nothing is added to the brief until "Add to brief" is clicked.
+let clarificationSelectedType = "";
 let lastSubmittedInstruction = "";
 let pinnedPublish = null;
 // Publish outcomes the server never confirmed, by revision: the release may
@@ -1156,10 +1159,12 @@ function handleBriefInput() {
   const text = brief.trim();
   if (!needsClarification(brief)) {
     $("clarification").hidden = true;
+    clarificationSelectedType = "";
     return;
   }
   if (clarificationFor === text || clarificationDismissedFor === text) return;
   clarificationFor = text;
+  clarificationSelectedType = "";
   $("clarificationQuestion").textContent =
     text.length < CLARIFY_MIN_LENGTH
       ? "Could you say a little more? What kind of business is this?"
@@ -1174,11 +1179,14 @@ function renderClarificationChips() {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.textContent = s.type;
+    chip.setAttribute("aria-pressed", String(clarificationSelectedType === s.type));
     chip.onclick = () => {
-      const base = $("prompt").value.trim();
-      $("prompt").value = base + (base ? " " : "") + "Business type: " + s.type + ".";
-      handleBriefInput();
-      renderGallery();
+      // Stage the selection only — do not touch the brief or close the
+      // panel. "Add to brief" applies it; Dismiss discards it.
+      clarificationSelectedType = clarificationSelectedType === s.type ? "" : s.type;
+      for (const other of box.children) {
+        other.setAttribute("aria-pressed", String(other.textContent === clarificationSelectedType));
+      }
     };
     box.append(chip);
   });
@@ -2543,10 +2551,15 @@ $("galleryReplaceCancel").onclick = () => {
 };
 $("clarificationAdd").onclick = () => {
   const goal = $("clarificationGoal").value.trim().replace(/\.+$/, "");
-  if (goal) {
+  const additions = [];
+  if (clarificationSelectedType)
+    additions.push("Business type: " + clarificationSelectedType + ".");
+  if (goal) additions.push("The site should help visitors " + goal + ".");
+  if (additions.length) {
     const base = $("prompt").value.trim();
-    $("prompt").value = base + (base ? " " : "") + "The site should help visitors " + goal + ".";
+    $("prompt").value = base + (base ? " " : "") + additions.join(" ");
   }
+  clarificationSelectedType = "";
   $("clarificationGoal").value = "";
   $("clarification").hidden = true;
   clarificationDismissedFor = $("prompt").value.trim();
@@ -2555,6 +2568,8 @@ $("clarificationAdd").onclick = () => {
   $("prompt").focus();
 };
 $("clarificationDismiss").onclick = () => {
+  clarificationSelectedType = "";
+  $("clarificationGoal").value = "";
   clarificationDismissedFor = $("prompt").value.trim();
   $("clarification").hidden = true;
   $("prompt").focus();

@@ -8,7 +8,7 @@ Founder-only static website creation and publishing pilot. The pilot is not read
 
 Production: https://liveward.liveward-studio.workers.dev/ (Studio), [`/ops.html`](https://liveward.liveward-studio.workers.dev/ops.html) (founder dashboard), [`/api/health`](https://liveward.liveward-studio.workers.dev/api/health).
 
-This source version is 0.5.8. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
+This source version is 0.5.9. The live version is reported by `/api/health` (exact build identity is tracked in [#40](https://github.com/kiumwong/liveward/issues/40)). A source version is not evidence of deployment. This release contains:
 
 - Describe or import standalone HTML, edit and preview it, and generate or refine it with Workers AI. A failed generation keeps the existing draft.
 - Publishing and unpublishing are temporarily unavailable in the V0.5.2 Studio, including for the founder. The publish server routes and every site already published are unchanged; the new publish flow returns in V0.6 (#78, #59).
@@ -19,6 +19,8 @@ This source version is 0.5.8. The live version is reported by `/api/health` (exa
 - Limits: 25 generation attempts and 10,000 reserved neurons per UTC day (the neuron ceiling is the hard bound).
 - Founder operations dashboard with D1-backed product and reference metrics ([V0.4 operations](docs/V0.4-operations.md)).
 - V0.5.8 targets public Google sign-in, persistent sessions, profile and logout, with manual privacy requests and bot protection. Production activation requires verified configuration, migration, privacy and hosted acceptance evidence; source version alone does not prove availability. Self-service account closure, automated erasure and the separate deletion ledger are deferred to V0.6.0. See [launch preflight](docs/google-auth-launch-preflight.md). Marketing, account saving, public generation and publishing remain out of scope.
+
+This V0.5.9 code-only fallback candidate contains the four bounded fixes documented in [fallback scope](docs/V0.5.9-fallback-candidate.md). It does not include account workspace storage or token-free generation; those remain in development pending integrated acceptance.
 
 V0.6 (customer pilot: guest generation and signup at publish, isolated public hosting, publication core, fallback provider) is **in progress and not released**. See [Roadmap](docs/ROADMAP.md#v06-customer-pilot-in-progress) for the open pull requests.
 
