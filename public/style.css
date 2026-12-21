@@ -775,4 +775,4 @@ footer {
 }
 /* Mounted workspace candidate (default-off) */
 #workspaceMount { padding: 1rem; }
-#workspaceMount button { min-height: 44px; }
+#workspaceMount button { min-width: 44px; min-height: 44px; }

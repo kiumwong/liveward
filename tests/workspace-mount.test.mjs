@@ -38,7 +38,11 @@ test("flag on: mounts dashboard/save/history UI, publishing off, FE-1 off", () =
 test("save copy never claims saved without confirmed clean state", () => {
   assert.equal(saveStatusCopy(null), "Not saved yet");
   assert.equal(saveStatusCopy({ autosave: { status: "unknown" } }), "Check save status");
-  assert.equal(saveStatusCopy({ autosave: { status: "saved", clean: true } }), "Saved");
+  // Real autosave statuses (clean/dirty/saving/...), not invented fields:
+  assert.equal(saveStatusCopy({ autosave: { status: "clean" } }), "Saved");
+  assert.equal(saveStatusCopy({ autosave: { status: "dirty" } }), "Unsaved changes");
+  assert.equal(saveStatusCopy({ autosave: { status: "saving" } }), "Saving…");
+  assert.equal(saveStatusCopy({ autosave: { status: "clean" } }, { unknown: true }), "Check save status");
 });
 
 test("44px patch + mount script present in candidate files", () => {
