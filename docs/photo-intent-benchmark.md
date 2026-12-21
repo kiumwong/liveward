@@ -61,6 +61,23 @@ pinned detector supports the mode and retains flag-off parity. A legacy
 mode supports fewer industries by design; report subgroup denominators and
 do not interpret the legacy comparison as a twelve-industry capability.
 Commit both prediction digests before opening the sealed labels for scoring.
+The programmatic paired scorer requires legacy baseline → expanded candidate
+and identical detector and catalog bytes, so only the mode differs. Its
+aggregate report includes each side’s mode, lock hash, and prediction hash.
+It also includes absolute supported correct and unsupported false-match
+counts (with denominators) per side, plus per-industry paired changes for
+supported cases. Relative wins and losses alone cannot establish an
+absolute ceiling. The tool does not choose thresholds or issue a launch
+verdict. Unsupported cases are combined by default. The paired comparison optionally
+accepts a private English/other map and its separately committed byte digest;
+pass `{ mapBytes, committedMapSha256 }` as `unsupportedLanguages`. The exact
+JSON envelope is `{ protocol, setId, cases }` with protocol
+`liveward-photo-unsupported-language-v1` and `{ id, language }` rows using
+`english` or `other`. The map must cover exactly the unsupported cases in the
+same set. Only per-side false-match counts and denominators are returned. Keep map membership private,
+freeze its rubric and digest before prediction, and keep independent custody
+and both dated prediction commitments before opening labels. This optional
+reporting path neither verifies chronology nor authorizes a real benchmark.
 
 Run offline from a trusted local repository:
 
@@ -70,7 +87,26 @@ sha256sum predictions.json
 ```
 
 Record the predictions hash with the nonauthor before opening the labels.
-Then verify and score:
+Then verify and score the pair using the aggregate-only entry point; the
+optional private locale map and its separately preregistered digest must be
+supplied together:
+
+```sh
+node scripts/audit-photo-holdout-compare.mjs briefs.json labels.json \
+  legacy-lock.json legacy-predictions.json "$LEGACY_COMMITTED_SHA256" \
+  expanded-lock.json expanded-predictions.json "$EXPANDED_COMMITTED_SHA256" \
+  private-locale-map.json "$MAP_COMMITTED_SHA256"
+```
+
+Supply the three independently recorded digests as environment variables.
+Omit both final arguments to produce an unsplit aggregate. The approved split
+requires both. Only aggregates and provenance hashes reach stdout; validation
+errors are generic and write nothing to stdout. A verified locale map adds only its
+`unsupportedLanguageMapSha256` digest alongside the language totals; without a map
+both fields are omitted. This does not verify custody
+or chronology. The legacy single-side command below is only for private
+custodian diagnostics; its output includes case-level failures and must not
+be published:
 
 ```sh
 node scripts/audit-photo-holdout.mjs score lock.json briefs.json labels.json predictions.json <committed-predictions-sha256>

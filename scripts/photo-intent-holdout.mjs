@@ -232,3 +232,143 @@ export function scoreHoldout({
     failures: outcomes.filter((x) => x.actual !== x.expected),
   };
 }
+
+// Optional private reporting input: this verifies the committed bytes, not
+// when they were committed or who kept custody. Never return the locale map.
+function summarizeUnsupportedLanguages(input, setId, labels, baseline, candidate) {
+  if (!exact(input, ["mapBytes", "committedMapSha256"]) || !(input.mapBytes instanceof Uint8Array))
+    throw Error("Invalid unsupported language input");
+  requireHash(input.mapBytes, input.committedMapSha256, "Unsupported language map");
+  let map;
+  try {
+    map = read(input.mapBytes);
+  } catch {
+    throw Error("Invalid unsupported language map");
+  }
+  const expected = new Set(
+    labels.filter(({ group }) => group === "unsupported").map(({ id }) => id),
+  );
+  if (
+    !exact(map, ["protocol", "setId", "cases"]) ||
+    map.protocol !== "liveward-photo-unsupported-language-v1" ||
+    map.setId !== setId ||
+    !Array.isArray(map.cases) ||
+    map.cases.length !== expected.size
+  )
+    throw Error("Invalid unsupported language map");
+  const empty = () => ({ total: 0, baselineFalseMatches: 0, candidateFalseMatches: 0 });
+  const report = { english: empty(), other: empty() };
+  for (const row of map.cases) {
+    if (
+      !exact(row, ["id", "language"]) ||
+      (row.language !== "english" && row.language !== "other") ||
+      !expected.delete(row.id)
+    )
+      throw Error("Invalid or duplicate unsupported language row");
+    const bucket = report[row.language];
+    bucket.total++;
+    if (baseline.get(row.id) !== null) bucket.baselineFalseMatches++;
+    if (candidate.get(row.id) !== null) bucket.candidateFalseMatches++;
+  }
+  if (expected.size !== 0) throw Error("Missing unsupported language rows");
+  return report;
+}
+
+export function compareHoldouts({
+  developmentBytes,
+  briefsBytes,
+  labelsBytes,
+  baseline,
+  candidate,
+  unsupportedLanguages,
+}) {
+  const shared = { developmentBytes, briefsBytes, labelsBytes };
+  function side({ lockBytes, predictionsBytes, committedPredictionsSha256 }) {
+    const score = scoreHoldout({
+      ...shared,
+      lockBytes,
+      predictionsBytes,
+      committedPredictionsSha256,
+    });
+    return {
+      score,
+      lock: read(lockBytes),
+      actual: new Map(read(predictionsBytes).predictions.map(({ id, actual }) => [id, actual])),
+    };
+  }
+  const a = side(baseline),
+    b = side(candidate);
+  if (a.score.detectorMode !== "legacy" || b.score.detectorMode !== "expanded")
+    throw Error("Paired holdout requires a legacy baseline and expanded candidate");
+  if (
+    a.lock.detectorSha256 !== b.lock.detectorSha256 ||
+    a.lock.catalogSha256 !== b.lock.catalogSha256
+  )
+    throw Error("Paired matcher-mode comparison requires the same detector and catalog");
+  const make = () => ({ total: 0, wins: 0, losses: 0, unchanged: 0, changedPrediction: 0 });
+  const total = make(),
+    byGroup = Object.fromEntries(groups.map((g) => [g, make()])),
+    byIndustry = Object.fromEntries(Object.keys(a.score.byIndustry).map((key) => [key, make()]));
+  const labels = read(labelsBytes).cases;
+  for (const { id, expected, group } of labels) {
+    const before = a.actual.get(id),
+      after = b.actual.get(id);
+    const outcome =
+      (before === expected) === (after === expected)
+        ? "unchanged"
+        : after === expected
+          ? "wins"
+          : "losses";
+    const buckets = [total, byGroup[group]];
+    if (expected !== null) buckets.push(byIndustry[expected]);
+    for (const out of buckets) {
+      out.total++;
+      out[outcome]++;
+      if (before !== after) out.changedPrediction++;
+    }
+  }
+  // Return only predeclared group totals, never individual outcomes.
+  const absolute = (score) => ({
+    supported: { correct: score.correctPositive, total: score.supported },
+    business: {
+      correct: score.byGroup.business.correctPositive,
+      total: score.byGroup.business.total,
+    },
+    multilingual: {
+      correct: score.byGroup.multilingual.correctPositive,
+      total: score.byGroup.multilingual.total,
+    },
+    unsupported: {
+      falseMatches: score.falsePositive,
+      correctAbstentions: score.correctAbstention,
+      total: score.unsupported,
+    },
+  });
+  return {
+    setId: a.score.setId,
+    baselineDetectorMode: a.score.detectorMode,
+    candidateDetectorMode: b.score.detectorMode,
+    detectorSha256: a.lock.detectorSha256,
+    catalogSha256: a.lock.catalogSha256,
+    baselineLockSha256: a.score.lockSha256,
+    candidateLockSha256: b.score.lockSha256,
+    baselinePredictionsSha256: a.score.predictionsSha256,
+    candidatePredictionsSha256: b.score.predictionsSha256,
+    total,
+    byGroup,
+    byIndustry,
+    baselineAbsolute: absolute(a.score),
+    candidateAbsolute: absolute(b.score),
+    ...(unsupportedLanguages === undefined
+      ? {}
+      : {
+          unsupportedByLanguage: summarizeUnsupportedLanguages(
+            unsupportedLanguages,
+            a.score.setId,
+            labels,
+            a.actual,
+            b.actual,
+          ),
+        }),
+  };
+}
