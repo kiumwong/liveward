@@ -312,6 +312,22 @@ try {
     .results;
   const day = healthy.find((row) => !row.day.startsWith("!neurons:"));
   const compute = healthy.find((row) => row.day.startsWith("!neurons:"));
+  // Corrupt restored values are not a confirmed limit or authorization.
+  // Use SQL literals to preserve SQLite's stored type in the fixture.
+  for (const row of [day, compute]) {
+    for (const literal of ["5.5", "'invalid-counter'", "9007199254740992"]) {
+      await db
+        .prepare("UPDATE generation_quota SET count=" + literal + " WHERE day=?")
+        .bind(row.day)
+        .run();
+      const unreadable = await quota(B, bRef);
+      assert.equal(unreadable.status, 503);
+      assert.deepEqual(await unreadable.json(), { status: "unknown", known: false });
+      await blocked(B, bRef, false, 503, { status: "unknown" });
+      await replaceShared(row, row.count).run();
+    }
+  }
+  console.log("PASS six malformed restored-counter cases: no quota reason, no dispatch, no debit");
   await db.batch([replaceShared(day, 25), replaceShared(compute, Math.max(25, compute.count))]);
   await blocked(B, bRef, false, 429, { status: "limit", reason: "shared_attempts" });
   await db.batch([replaceShared(day, day.count), replaceShared(compute, 9999)]);

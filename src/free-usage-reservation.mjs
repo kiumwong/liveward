@@ -3,6 +3,11 @@ import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
 // Unwired v0.5.9 Free reservation candidate on #128's proposed canonical tables.
 // The trusted route derives account binding, kind, fingerprint and model bound.
 // It must not use reserveGeneration again after this returns an admission.
+// generation_quota is a legacy non-STRICT table. A D1 restore must not
+// let SQLite affinity turn a text/REAL value into a quota decision.
+const safeCounter = (sql) =>
+  `(typeof(${sql})='integer' AND ${sql} BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER})`;
+
 const RECLAIM_PRIOR_FREE = `
 WITH clock AS MATERIALIZED (
  SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now, date('now') AS day
@@ -29,7 +34,8 @@ WHERE account_id=?2 AND op_key<>?3 AND (SELECT day FROM clock)=?4
     SELECT 1 FROM clock
     LEFT JOIN generation_quota attempts ON attempts.day=clock.day
     LEFT JOIN generation_quota compute ON compute.day='!neurons:' || clock.day
-    WHERE COALESCE(attempts.count,0)>=0
+    WHERE ${safeCounter("COALESCE(attempts.count,0)")}
+      AND ${safeCounter("COALESCE(compute.count,0)")}
       AND COALESCE(compute.count,0)>=COALESCE(attempts.count,0)
       AND (COALESCE(attempts.count,0)>0 OR COALESCE(compute.count,0)=0)
       AND COALESCE(attempts.count,0)>=(SELECT COUNT(*) FROM account_operations o WHERE o.day=clock.day)
@@ -62,7 +68,9 @@ WITH clock AS MATERIALIZED (
 ), decision AS MATERIALIZED (
  SELECT spent.*,
  CASE
-   WHEN spent.attempts<0 OR COALESCE(spent.neurons,0)<spent.attempts
+   WHEN NOT ${safeCounter("spent.attempts")}
+     OR NOT ${safeCounter("COALESCE(spent.neurons,0)")}
+     OR COALESCE(spent.neurons,0)<spent.attempts
      OR (spent.attempts=0 AND COALESCE(spent.neurons,0)<>0)
      OR spent.attempts<spent.canonical_attempts
      OR COALESCE(spent.neurons,0)<spent.canonical_neurons THEN 'unknown'
