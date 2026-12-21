@@ -209,6 +209,7 @@ export function createCanonicalAdapter({
   const enabled = adapterEnabled(flags);
   let lease = null; // {client, contextIsCurrent, close}
   const heads = new Map(); // projectId -> {revisionId, draftVersion} last canonical observation
+  const writeBases = new Map(); // only reopened content or our confirmed save
   const unknown = new Set(); // projectIds with unresolved original receipt
 
   const off = () => ({ action: "blocked", reason: enabled ? "no_client" : "flag_off" });
@@ -229,6 +230,7 @@ export function createCanonicalAdapter({
     // These observations belong to one lease only. The canonical durable
     // journal, not this transient Set, guards unresolved original receipts.
     heads.clear();
+    writeBases.clear();
     unknown.clear();
     try {
       await old?.close();
@@ -318,7 +320,16 @@ export function createCanonicalAdapter({
       const adapted = adaptReopen(result, projectId);
       if (adapted.action !== "accept") return adapted;
       if (!current(l)) return { ...mapStatus("session_changed"), project: null };
+      const observed = heads.get(projectId);
+      if (
+        observed &&
+        (observed.draftVersion > adapted.project.draftVersion ||
+          (observed.draftVersion === adapted.project.draftVersion &&
+            observed.revisionId !== adapted.project.revisionId))
+      )
+        return { ...mapStatus("stale_history"), project: null };
       observe(projectId, adapted.project.revisionId, adapted.project.draftVersion);
+      writeBases.set(projectId, heads.get(projectId));
       // Exact-content render seam: only paint html the canonical client
       // verified, only while this lease is still the displayed account.
       if (typeof setDraftHtml === "function") setDraftHtml(adapted.project.html, adapted.project);
@@ -343,8 +354,9 @@ export function createCanonicalAdapter({
       if (unknown.has(projectId))
         return { action: "blocked", reason: "unknown_receipt_pending", unknown: true };
       const l = lease;
-      const head = heads.get(projectId);
-      if (!head) return { action: "blocked", reason: "no_head" }; // must open/history first
+      const head = writeBases.get(projectId);
+      if (!head) return { action: "blocked", reason: "no_head" }; // must reopen exact content
+      if (head !== heads.get(projectId)) return mapStatus("newer_revision");
       const draft =
         typeof html === "string"
           ? html
@@ -371,6 +383,13 @@ export function createCanonicalAdapter({
       }
       if (adapted.kind === "saved") {
         observe(projectId, adapted.revisionId, adapted.draftVersion);
+        const observed = heads.get(projectId);
+        if (
+          writeBases.get(projectId) === head &&
+          observed?.revisionId === adapted.revisionId &&
+          observed.draftVersion === adapted.draftVersion
+        )
+          writeBases.set(projectId, observed);
       } else if (adapted.unknown) {
         unknown.add(projectId); // dispatch gate closed until check() resolves
       } else if (adapted.kind === "newer_revision" && isVersion(adapted.draftVersion)) {
@@ -383,6 +402,7 @@ export function createCanonicalAdapter({
         return { action: "blocked", reason: "invalid", unknown: unknown.has(projectId) };
       const l = await ensureLease();
       if (!l) return { ...off(), unknown: unknown.has(projectId) };
+      const priorBase = writeBases.get(projectId);
       const result = await settleIdentity(l, await l.client.check(projectId));
       const adapted = adaptReceiptResult(result);
       if (!current(l)) {
@@ -392,6 +412,15 @@ export function createCanonicalAdapter({
         unknown.delete(projectId);
         if (isVersion(adapted.draftVersion))
           observe(projectId, adapted.revisionId, adapted.draftVersion);
+        const observed = heads.get(projectId);
+        if (
+          adapted.kind === "saved" &&
+          priorBase &&
+          writeBases.get(projectId) === priorBase &&
+          observed?.revisionId === adapted.revisionId &&
+          observed.draftVersion === adapted.draftVersion
+        )
+          writeBases.set(projectId, observed);
       }
       // no_pending_operation does NOT clear an adapter-observed unknown:
       // if we saw outcome_unconfirmed a journal record should exist.

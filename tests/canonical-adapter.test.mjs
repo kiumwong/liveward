@@ -519,3 +519,102 @@ test("refresh fences an unfinished capture; a late capture is closed", async () 
   assert.equal(next.closed, false);
   assert.equal((await a.list()).action, "accept");
 });
+
+test("history cannot grant a newer write base without explicitly reopening", async () => {
+  let dispatched = 0;
+  const a = adapter(
+    okClient({
+      history: async () => ({
+        status: "ok",
+        projectId: P,
+        revisionId: R2,
+        draftVersion: 2,
+        revisions: [{ revisionId: R2, createdAt: 1766300000000 }],
+      }),
+      save: async () => {
+        dispatched++;
+        return { status: "confirmed", revisionId: R2, draftVersion: 3 };
+      },
+    }),
+  );
+  await a.open(P);
+  await a.history(P);
+  assert.equal((await a.save(P, "<p>old editor content</p>")).reason, "newer_revision");
+  assert.equal(dispatched, 0);
+});
+
+test("history by itself does not authorize editing a revision never reopened", async () => {
+  let dispatched = 0;
+  const a = adapter(
+    okClient({
+      save: async () => {
+        dispatched++;
+        return { status: "confirmed", revisionId: R2, draftVersion: 2 };
+      },
+    }),
+  );
+  await a.history(P);
+  assert.equal((await a.save(P, "<p>not loaded</p>")).reason, "no_head");
+  assert.equal(dispatched, 0);
+});
+
+test("newer_revision receipt outcome requires explicit reopen before Save", async () => {
+  let dispatched = 0;
+  const a = adapter(
+    okClient({
+      save: async () => {
+        dispatched++;
+        return { status: "outcome_unconfirmed" };
+      },
+      check: async () => ({ status: "newer_revision", revisionId: R2, draftVersion: 2 }),
+    }),
+  );
+  await a.open(P);
+  await a.save(P, "<p>old edits</p>");
+  await a.check(P);
+  assert.equal((await a.save(P, "<p>new edits based on old content</p>")).reason, "newer_revision");
+  assert.equal(dispatched, 1);
+});
+
+test("an explicit exact newer reopen restores the current write base", async () => {
+  let count = 0;
+  let written;
+  const a = adapter(
+    okClient({
+      reopen: async () => {
+        if (++count === 1) return okClient().reopen();
+        return {
+          status: "ok",
+          project: {
+            id: P,
+            draftVersion: 2,
+            revisionId: R2,
+            revision: { id: "rev-" + R2, html: "<p>newer</p>" },
+          },
+        };
+      },
+      history: async () => ({
+        status: "ok",
+        projectId: P,
+        revisionId: R2,
+        draftVersion: 2,
+        revisions: [{ revisionId: R2, createdAt: 1766300000000 }],
+      }),
+      save: async (input) => {
+        written = input;
+        return { status: "confirmed", revisionId: R1, draftVersion: 3 };
+      },
+    }),
+  );
+  await a.open(P);
+  await a.history(P);
+  assert.equal((await a.save(P, "<p>old</p>")).reason, "newer_revision");
+  assert.equal((await a.open(P)).project.html, "<p>newer</p>");
+  assert.equal((await a.save(P, "<p>safe edit</p>")).kind, "saved");
+  assert.deepEqual(written, {
+    projectId: P,
+    baseRevisionId: R2,
+    draftVersion: 2,
+    html: "<p>safe edit</p>",
+  });
+});
