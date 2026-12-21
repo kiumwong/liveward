@@ -4,6 +4,7 @@ import { allowSessionMutation } from "./auth/request-security.mjs";
 import { digestToken } from "./auth/session.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const accountRefPattern = /^w1_[A-Za-z0-9_-]{43}$/;
 const cookieName = "__Host-liveward_session";
 const unknown = () => ({ status: "unknown" });
 const refused = (status) => ({ status });
@@ -94,9 +95,11 @@ export async function inspectAccountGenerationRequest({ mode, request, studioOri
       return refused("forbidden");
     const operationId = request.headers.get("X-Liveward-Operation");
     if (!uuid.test(operationId ?? "")) return refused("invalid_operation");
+    const accountRef = request.headers.get("X-Liveward-Account-Ref");
+    if (!accountRefPattern.test(accountRef ?? "")) return refused("session_changed");
     const digest = await sessionDigest(request);
     if (!digest) return refused("sign_in_required");
-    return { status: "valid", operationId, sessionDigest: digest };
+    return { status: "valid", operationId, sessionDigest: digest, accountRef };
   } catch {
     return unknown();
   }
@@ -108,6 +111,7 @@ export async function runAccountGeneration({
   studioOrigin,
   prepared,
   ledger,
+  accountBinding,
   dispatch,
   verifyDelivery,
   expectedIngress,
@@ -121,11 +125,13 @@ export async function runAccountGeneration({
     if (
       expectedIngress &&
       (ingress.operationId !== expectedIngress.operationId ||
-        ingress.sessionDigest !== expectedIngress.sessionDigest)
+        ingress.sessionDigest !== expectedIngress.sessionDigest ||
+        ingress.accountRef !== expectedIngress.accountRef)
     )
       return refused("forbidden");
     if (!input) return refused("invalid_input");
     if (
+      typeof accountBinding?.authorize !== "function" ||
       typeof ledger?.reserve !== "function" ||
       typeof ledger?.claim !== "function" ||
       typeof ledger?.finish !== "function" ||
@@ -133,27 +139,56 @@ export async function runAccountGeneration({
       typeof verifyDelivery !== "function"
     )
       return refused("unavailable");
-    const { operationId, sessionDigest: digest } = ingress;
+    const { operationId, sessionDigest: digest, accountRef } = ingress;
+    // The same opaque display namespace as private workspace Save. It is
+    // not a credential: authorize joins the cookie to the current public
+    // session and resolves the server-side account ID. A browser account
+    // switch between capture and fetch must not send another user's draft.
+    const binding = await accountBinding.authorize(request.headers.get("Cookie"), accountRef);
+    if (binding?.status === "anonymous") return refused("sign_in_required");
+    if (binding?.status === "session_changed") return refused("session_changed");
+    if (
+      binding?.status !== "authenticated" ||
+      binding.accountRef !== accountRef ||
+      typeof binding.accountId !== "string" ||
+      !uuid.test(binding.accountId) ||
+      typeof binding.expiresAt !== "string" ||
+      !(Date.parse(binding.expiresAt) > Date.now())
+    )
+      return unknown();
+    const accountId = binding.accountId;
+    const checked = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
+    if (
+      checked.status !== "valid" ||
+      checked.operationId !== operationId ||
+      checked.sessionDigest !== digest ||
+      checked.accountRef !== accountRef
+    )
+      return refused("session_changed");
     const context = Object.freeze({
       operationId,
       attemptId: crypto.randomUUID(),
       sessionDigest: digest,
+      accountId,
       fingerprint: await fingerprint(operationId, input),
       kind: input.kind,
       neurons: input.neurons,
     });
     // No caller account ID, day, role, quota or provider override. Reserve
-    // derives owner from the current public OAuth link INSIDE its SQL write.
+    // MUST derive the owner from current public OAuth provenance INSIDE its
+    // atomic SQL write and require it to equal this server-verified accountId.
     const reservation = await ledger.reserve(context);
-    if (["sign_in_required", "limit", "active", "conflict", "replay"].includes(reservation?.status))
+    if (
+      ["sign_in_required", "session_changed", "limit", "active", "conflict", "replay"].includes(
+        reservation?.status,
+      )
+    )
       return refused(reservation.status);
-    if (typeof reservation?.accountId !== "string" || !uuid.test(reservation.accountId))
-      return unknown();
+    if (reservation?.accountId !== accountId) return unknown();
     if (typeof reservation.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(reservation.day))
       return unknown();
     const bound = Object.freeze({
       ...context,
-      accountId: reservation.accountId,
       day: reservation.day,
     });
     if (!matches(reservation, bound, "reserved")) return unknown();
@@ -187,7 +222,8 @@ export async function runAccountGeneration({
       if (
         latest.status !== "valid" ||
         latest.operationId !== bound.operationId ||
-        latest.sessionDigest !== bound.sessionDigest
+        latest.sessionDigest !== bound.sessionDigest ||
+        latest.accountRef !== accountRef
       )
         return refused("session_changed");
       const delivery = await verifyDelivery(

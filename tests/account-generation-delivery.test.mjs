@@ -180,12 +180,27 @@ test("genuine two-runtime D1 public session delivery fence and HTTP settlement",
         };
       },
     };
+    const accountRef = "w1_" + token(Number(identity.accountId.slice(-2)));
+    const accountBinding = {
+      async authorize(raw, ref) {
+        if (raw !== "__Host-liveward_session=" + identity.raw || ref !== accountRef)
+          return { status: "session_changed" };
+        if ((await verify(identity)) !== "authorized") return { status: "anonymous" };
+        return {
+          status: "authenticated",
+          accountId: identity.accountId,
+          accountRef,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        };
+      },
+    };
     const handle = createAccountGenerationHttp({
       mode: "test",
       studioOrigin: origin,
       ledger,
       provider,
       deliveryDb: A,
+      accountBinding,
     });
     const request = new Request(origin + "/api/generate", {
       method: "POST",
@@ -194,6 +209,7 @@ test("genuine two-runtime D1 public session delivery fence and HTTP settlement",
         "Content-Type": "application/json",
         "X-Liveward-Mutation": "1",
         "X-Liveward-Operation": operationId,
+        "X-Liveward-Account-Ref": accountRef,
         Cookie: "__Host-liveward_session=" + identity.raw,
         Accept: stream ? "application/x-ndjson" : "application/json",
       },

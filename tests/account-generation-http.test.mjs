@@ -5,6 +5,7 @@ import { chooseModel, dispatchBound } from "../src/generation.mjs";
 
 const origin = "https://studio.example";
 const accountId = "10000000-0000-4000-8000-000000000001";
+const accountRef = "w1_" + "A".repeat(43);
 const operationId = "20000000-0000-4000-8000-000000000001";
 const cookie = "__Host-liveward_session=" + "A".repeat(43);
 const html =
@@ -25,6 +26,7 @@ function request({
       "Content-Type": "application/json",
       "X-Liveward-Mutation": "1",
       "X-Liveward-Operation": operationId,
+      "X-Liveward-Account-Ref": accountRef,
       Cookie: cookie,
       Accept: stream ? "application/x-ndjson" : "application/json",
       ...extra,
@@ -81,7 +83,27 @@ function fixture() {
       };
     },
   };
-  const options = { mode: "test", studioOrigin: origin, ledger, provider, deliveryDb };
+  const accountBinding = {
+    async authorize(raw, ref) {
+      assert.equal(raw, cookie);
+      return ref === accountRef
+        ? {
+            status: "authenticated",
+            accountId,
+            accountRef,
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+          }
+        : { status: "session_changed" };
+    },
+  };
+  const options = {
+    mode: "test",
+    studioOrigin: origin,
+    ledger,
+    provider,
+    deliveryDb,
+    accountBinding,
+  };
   return { calls, ledger, provider, options, handle: createAccountGenerationHttp(options) };
 }
 
@@ -307,5 +329,18 @@ test("a mutated session or operation header during body reading cannot change th
     push.close();
     assert.equal((await terminal(await result)).status, 403);
     assert.equal(f.calls.length, 0);
+  }
+});
+
+test("missing or changed displayed account reference refuses both transports before admission", async () => {
+  for (const stream of [false, true]) {
+    for (const ref of ["", "w1_" + "B".repeat(43)]) {
+      const f = fixture();
+      const result = await terminal(
+        await f.handle(request({ stream, extra: { "X-Liveward-Account-Ref": ref } })),
+      );
+      assert.deepEqual(result, { status: 401, data: { status: "session_changed" } });
+      assert.equal(f.calls.length, 0);
+    }
   }
 });

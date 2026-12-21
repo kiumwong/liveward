@@ -183,6 +183,7 @@ export function createAccountGenerationHttp({
   studioOrigin,
   configuredModel,
   ledger,
+  accountBinding,
   provider,
   deliveryDb,
 }) {
@@ -190,7 +191,11 @@ export function createAccountGenerationHttp({
   return async function handle(request) {
     const ingress = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
     if (ingress.status !== "valid") return response({ status: ingress.status });
-    if (typeof provider?.run !== "function" || typeof deliveryDb?.withSession !== "function")
+    if (
+      typeof provider?.run !== "function" ||
+      typeof deliveryDb?.withSession !== "function" ||
+      typeof accountBinding?.authorize !== "function"
+    )
       return response({ status: "unavailable" });
     const body = await readBody(request);
     const prepared = prepare(body, configuredModel);
@@ -201,6 +206,7 @@ export function createAccountGenerationHttp({
         request,
         studioOrigin,
         ledger,
+        accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
         dispatch: dispatchOnce(provider),

@@ -5,6 +5,7 @@ import { runAccountGeneration } from "../src/account-generation-admission.mjs";
 const origin = "https://studio.example";
 const accountId = "10000000-0000-4000-8000-000000000001";
 const day = "2026-12-21";
+const accountRef = "w1_" + "A".repeat(43);
 const operationId = "20000000-0000-4000-8000-000000000001";
 const cookie = "__Host-liveward_session=" + "A".repeat(43);
 const html = "<html><body>Draft</body></html>";
@@ -18,6 +19,7 @@ function request({ headers = {}, url = origin + "/api/generate", method = "POST"
       "Content-Type": "application/json",
       "X-Liveward-Mutation": "1",
       "X-Liveward-Operation": operationId,
+      "X-Liveward-Account-Ref": accountRef,
       Cookie: cookie,
       ...headers,
     },
@@ -57,6 +59,19 @@ function fixture() {
     studioOrigin: origin,
     prepared,
     ledger,
+    accountBinding: {
+      async authorize(raw, ref) {
+        assert.equal(raw, cookie);
+        return ref === accountRef
+          ? {
+              status: "authenticated",
+              accountId,
+              accountRef,
+              expiresAt: new Date(Date.now() + 60000).toISOString(),
+            }
+          : { status: "session_changed" };
+      },
+    },
     verifyDelivery: async () => "authorized",
     dispatch: async (input) => {
       calls.push(["dispatch", input]);
@@ -133,6 +148,7 @@ test("JSON and NDJSON requests consume one identical dispatch contract; ledger r
     );
     const [, context] = f.calls[0];
     assert.deepEqual(Object.keys(context).sort(), [
+      "accountId",
       "attemptId",
       "fingerprint",
       "kind",
@@ -354,4 +370,92 @@ test("changed request identity after provider entry never exposes the finished d
   f.options.verifyDelivery = async () => assert.fail("must not verify the substituted actor");
   assert.deepEqual(await f.run(), { status: "session_changed" });
   assert.equal(f.calls.at(-1)[1].terminal, "completed");
+});
+
+test("display account binding must match before the first quota write", async () => {
+  const otherRef = "w1_" + "B".repeat(43);
+  for (const [patch, status] of [
+    [{ request: request({ headers: { "X-Liveward-Account-Ref": "" } }) }, "session_changed"],
+    [{ request: request({ headers: { "X-Liveward-Account-Ref": otherRef } }) }, "session_changed"],
+    [{ accountBinding: null }, "unavailable"],
+    [
+      {
+        accountBinding: {
+          authorize: async () => ({
+            status: "authenticated",
+            accountId,
+            accountRef: otherRef,
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+          }),
+        },
+      },
+      "unknown",
+    ],
+    [
+      {
+        accountBinding: {
+          authorize: async () => ({
+            status: "authenticated",
+            accountId,
+            accountRef,
+            expiresAt: new Date(0).toISOString(),
+          }),
+        },
+      },
+      "unknown",
+    ],
+    [
+      {
+        accountBinding: {
+          authorize: async () => ({
+            status: "authenticated",
+            accountId: "not-an-account",
+            accountRef,
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+          }),
+        },
+      },
+      "unknown",
+    ],
+  ]) {
+    const f = fixture();
+    assert.deepEqual(await runAccountGeneration({ ...f.options, ...patch }), { status });
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test("reservation must use server-bound account, never substitute the owner from a receipt", async () => {
+  const f = fixture();
+  f.ledger.reserve = async (ctx) => {
+    f.calls.push(["reserve", ctx]);
+    return { ...ctx, accountId: operationId, day, status: "reserved" };
+  };
+  assert.deepEqual(await f.run(), { status: "unknown" });
+  assert.deepEqual(
+    f.calls.map(([name]) => name),
+    ["reserve"],
+  );
+  assert.equal(f.calls[0][1].accountId, accountId);
+  assert.equal("accountRef" in f.calls[0][1], false);
+});
+
+test("account reference changes while authorizing or during provider work fail closed", async () => {
+  const f = fixture();
+  const authorize = f.options.accountBinding.authorize;
+  f.options.accountBinding.authorize = async (...args) => {
+    const result = await authorize(...args);
+    f.options.request.headers.set("X-Liveward-Account-Ref", "w1_" + "B".repeat(43));
+    return result;
+  };
+  assert.deepEqual(await f.run(), { status: "session_changed" });
+  assert.deepEqual(f.calls, []);
+  const g = fixture();
+  const dispatch = g.options.dispatch;
+  g.options.dispatch = async (...args) => {
+    const result = await dispatch(...args);
+    g.options.request.headers.set("X-Liveward-Account-Ref", "w1_" + "B".repeat(43));
+    return result;
+  };
+  assert.deepEqual(await g.run(), { status: "session_changed" });
+  assert.equal(g.calls.at(-1)[1].terminal, "completed");
 });
