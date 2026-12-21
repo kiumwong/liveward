@@ -232,3 +232,151 @@ test("stale in-flight handles and unavailable context sensors fail closed", asyn
   assert.deepEqual(await client.reopen(projectId), { status: "session_changed" });
   assert.equal(calls, 1);
 });
+
+const summary = { id: projectId, title: "Synthetic site", inputVersion: 1, revisionId: receiptId };
+const metadata = (draftVersion = 1, revisionId = receiptId) => ({
+  projectId,
+  draftVersion,
+  revisionId,
+  revisions: revisionId === null ? [] : [{ revisionId, createdAt: 1000 }],
+});
+const deniedJournal = {
+  read() {
+    throw Error("no storage");
+  },
+  reserve() {
+    throw Error("no storage");
+  },
+  clear() {
+    throw Error("no storage");
+  },
+};
+
+test("list and history are read-only and usable even with storage denied", async () => {
+  const calls = [];
+  const client = createStudioSaveClient({
+    mode: "test",
+    journal: deniedJournal,
+    transport: async (path, init) => {
+      calls.push([path, init.method]);
+      return Response.json(path.endsWith("/history") ? metadata() : { projects: [summary] });
+    },
+  });
+  assert.deepEqual(await client.list(), { status: "ok", projects: [summary] });
+  assert.deepEqual(await client.history(projectId), { status: "ok", ...metadata() });
+  assert.deepEqual(calls, [
+    ["/api/projects", "GET"],
+    ["/api/projects/" + projectId + "/history", "GET"],
+  ]);
+  assert.deepEqual(await client.history("invalid"), { status: "invalid" });
+  assert.equal(calls.length, 2);
+});
+
+test("list and history reject malformed, duplicate, cross-project and over-limit envelopes", async () => {
+  let value;
+  const client = createStudioSaveClient({
+    mode: "test",
+    journal: deniedJournal,
+    transport: async () => Response.json(value),
+  });
+  const badLists = [
+    { projects: [summary, summary] },
+    { projects: [{ ...summary, owner: "unexpected" }] },
+    { projects: [{ ...summary, title: "" }] },
+    { projects: Array(51).fill(summary) },
+    { projects: [], extra: true },
+  ];
+  for (value of badLists) assert.deepEqual(await client.list(), { status: "outcome_unconfirmed" });
+  const badHistories = [
+    { ...metadata(), projectId: otherId },
+    { ...metadata(), revisions: [{ revisionId: receiptId, createdAt: 1000, html }] },
+    { ...metadata(), revisions: [{ revisionId: receiptId, createdAt: -1 }] },
+    { ...metadata(), revisions: [{ revisionId: otherId, createdAt: 1000 }] },
+    { ...metadata(), revisions: [...metadata().revisions, ...metadata().revisions] },
+    { ...metadata(), revisions: Array(201).fill(metadata().revisions[0]) },
+    { ...metadata(), draftVersion: 0 },
+  ];
+  for (value of badHistories)
+    assert.deepEqual(await client.history(projectId), { status: "outcome_unconfirmed" });
+  value = metadata(0, null);
+  assert.deepEqual(await client.history(projectId), { status: "ok", ...value });
+});
+
+test("held R1 history cannot move a confirmed R2 save, with no extra mutation", async () => {
+  let release;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  let current = receiptId,
+    version = 1,
+    pending = null;
+  const calls = [];
+  const client = createStudioSaveClient({
+    mode: "test",
+    newId: () => operationId,
+    allowTransfer: () => true,
+    journal: {
+      read: async () => pending,
+      reserve: async (r) => {
+        pending = r;
+        return true;
+      },
+      clear: async () => {
+        pending = null;
+        return true;
+      },
+    },
+    transport: async (path, init) => {
+      calls.push(init.method);
+      if (path.endsWith("/history")) {
+        await hold;
+        return Response.json(metadata());
+      }
+      if (init.method === "POST") {
+        current = otherId;
+        version = 2;
+        return Response.json({ revisionId: current, draftVersion: version });
+      }
+      return Response.json({
+        project: {
+          id: projectId,
+          revisionId: current,
+          draftVersion: version,
+          revision: { id: "rev-" + current, documentContractVersion: 1, html },
+        },
+      });
+    },
+  });
+  const old = client.history(projectId);
+  const saved = await client.save({ projectId, baseRevisionId: receiptId, draftVersion: 1, html });
+  assert.equal(saved.status, "confirmed");
+  assert.equal(saved.revisionId, otherId);
+  release();
+  assert.deepEqual(await old, { status: "stale_history" });
+  assert.deepEqual(calls, ["GET", "GET", "POST", "GET"]);
+  assert.equal(pending, null);
+  assert.deepEqual(await client.history(projectId, 2), { status: "stale_history" });
+});
+
+test("late list and history cannot return private metadata after owner invalidation", async () => {
+  for (const action of ["list", "history"]) {
+    let active = true,
+      release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const client = createStudioSaveClient({
+      mode: "test",
+      journal: deniedJournal,
+      contextIsCurrent: () => active,
+      transport: async () => {
+        await held;
+        return Response.json(action === "list" ? { projects: [summary] } : metadata());
+      },
+    });
+    const result = action === "list" ? client.list() : client.history(projectId);
+    active = false;
+    release();
+    assert.deepEqual(await result, { status: "session_changed" });
+  }
+});

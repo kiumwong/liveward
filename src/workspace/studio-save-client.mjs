@@ -14,6 +14,41 @@ const exactError = (value, code) =>
   !Array.isArray(value) &&
   Object.keys(value).length === 1 &&
   value.error === code;
+const exactKeys = (value, keys) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.hasOwn(value, key));
+const validSummary = (p) =>
+  exactKeys(p, ["id", "title", "inputVersion", "revisionId"]) &&
+  id(p.id) &&
+  typeof p.title === "string" &&
+  !!p.title.trim() &&
+  p.title.length <= 120 &&
+  p.title.isWellFormed() &&
+  !p.title.includes("\0") &&
+  version(p.inputVersion) &&
+  p.inputVersion > 0 &&
+  (p.revisionId === null || id(p.revisionId));
+const validHistory = (v, projectId) =>
+  exactKeys(v, ["projectId", "revisionId", "draftVersion", "revisions"]) &&
+  v.projectId === projectId &&
+  version(v.draftVersion) &&
+  (v.draftVersion === 0 ? v.revisionId === null : id(v.revisionId)) &&
+  Array.isArray(v.revisions) &&
+  v.revisions.length <= 200 &&
+  v.revisions.every(
+    (r) =>
+      exactKeys(r, ["revisionId", "createdAt"]) &&
+      id(r.revisionId) &&
+      Number.isSafeInteger(r.createdAt) &&
+      r.createdAt >= 0,
+  ) &&
+  new Set(v.revisions.map((r) => r.revisionId)).size === v.revisions.length &&
+  (v.revisionId === null
+    ? v.revisions.length === 0
+    : v.revisions.some((r) => r.revisionId === v.revisionId));
 const validRecord = (r, projectId) =>
   r &&
   r.projectId === projectId &&
@@ -40,6 +75,14 @@ export function createStudioSaveClient({
 } = {}) {
   const enabled = mode === "test";
   const busy = new Set();
+  // Per captured lease; only successful canonical observations, not list data
+  // or receipt IDs. The History response may race a later acknowledged Save.
+  const observed = new Map();
+  function observe(projectId, value) {
+    const previous = observed.get(projectId);
+    if (!previous || value.draftVersion > previous.draftVersion)
+      observed.set(projectId, { revisionId: value.revisionId, draftVersion: value.draftVersion });
+  }
   const route = (projectId) => "/api/projects/" + projectId;
   const currentContext = () => {
     try {
@@ -90,17 +133,21 @@ export function createStudioSaveClient({
     if (result.status !== "ok") return result;
     const p = result.value?.project;
     if (!p || p.id !== projectId || !version(p.draftVersion)) return unknown();
-    if (p.revisionId === null && p.draftVersion === 0 && p.revision === null)
+    if (p.revisionId === null && p.draftVersion === 0 && p.revision === null) {
+      observe(projectId, p);
       return { status: "empty", project: p };
+    }
     if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId) {
       return unknown();
     }
     if (p.revision.documentContractVersion !== 1) {
+      observe(projectId, p);
       return { status: "unsupported_revision", project: p };
     }
     if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html })) {
       return unknown();
     }
+    observe(projectId, p);
     return { status: "ok", project: p };
   }
   async function confirm(record, receipt) {
@@ -182,7 +229,55 @@ export function createStudioSaveClient({
       busy.delete(projectId);
     }
   }
+  // List and history do not acquire the mutation lock, touch the journal,
+  // or perform Save/Check. They may run with denied IndexedDB; the mounted
+  // caller must still fence paint against its own current project and epoch.
+  async function readOnly(task) {
+    if (!enabled) return { status: "disabled" };
+    if (!currentContext()) return changed();
+    try {
+      const result = await task();
+      return currentContext() ? result : changed();
+    } catch {
+      return currentContext() ? unknown() : changed();
+    }
+  }
   return Object.freeze({
+    list() {
+      return readOnly(async () => {
+        const result = await request("/api/projects");
+        if (result.status !== "ok") return result;
+        const value = result.value;
+        if (
+          !exactKeys(value, ["projects"]) ||
+          !Array.isArray(value.projects) ||
+          value.projects.length > 50 ||
+          !value.projects.every(validSummary) ||
+          new Set(value.projects.map((p) => p.id)).size !== value.projects.length
+        )
+          return unknown();
+        return { status: "ok", projects: value.projects };
+      });
+    },
+    history(projectId, minimumDraftVersion = 0) {
+      return readOnly(async () => {
+        if (!id(projectId) || !version(minimumDraftVersion)) return { status: "invalid" };
+        const result = await request(route(projectId) + "/history");
+        if (result.status !== "ok") return result;
+        const value = result.value;
+        if (!validHistory(value, projectId)) return unknown();
+        const previous = observed.get(projectId);
+        if (value.draftVersion < Math.max(minimumDraftVersion, previous?.draftVersion ?? 0))
+          return { status: "stale_history" };
+        if (
+          previous?.draftVersion === value.draftVersion &&
+          previous.revisionId !== value.revisionId
+        )
+          return unknown();
+        observe(projectId, value);
+        return { status: "ok", ...value };
+      });
+    },
     reopen(projectId) {
       return guarded(projectId, () => current(projectId));
     },

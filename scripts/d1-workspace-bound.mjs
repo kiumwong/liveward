@@ -201,6 +201,13 @@ async function fixture() {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+  const workerDispatch = (n, path, init) => {
+    const headers = new Headers(init.headers);
+    headers.set("Cookie", "__Host-liveward_session=" + tokens[n]);
+    headers.set("Origin", origin);
+    headers.set("Sec-Fetch-Site", "same-origin");
+    return mf.dispatchFetch(origin + path, { ...init, headers });
+  };
   const workerRequest = (n, ref, path, method = "GET", body, extraHeaders = {}) =>
     mf.dispatchFetch(origin + path, {
       method,
@@ -262,6 +269,7 @@ async function fixture() {
     request,
     dispatch,
     workerRequest,
+    workerDispatch,
     binding,
     refA,
     refB,
@@ -814,4 +822,99 @@ test("actual Workerd fetch: create and brief CAS are scoped and idempotent", asy
   assert.equal(await f.count("workspace_projects"), 2);
   assert.equal(await f.count("workspace_operations"), 3);
   assert.equal(await f.count("workspace_draft_operations"), 0);
+});
+
+test("actual Workerd fetch: captured client list/history remain scoped and stale History cannot repaint R2", async () => {
+  const f = await fixture();
+  let cookie = 1,
+    held,
+    release,
+    started,
+    pending = null;
+  const waiting = new Promise((resolve) => {
+    started = resolve;
+  });
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const controller = createStudioBindingController({
+    mode: "test",
+    clock: () => f.now,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    hide: () => {},
+    readBinding: async () =>
+      (await f.workerRequest(cookie, undefined, "/api/workspace/account-binding")).json(),
+  });
+  await controller.refresh();
+  const capture = captureBoundStudioTransport({
+    mode: "test",
+    controller,
+    transport: async (path, init) => {
+      const response = await f.workerDispatch(cookie, path, init);
+      if (held && path.endsWith("/history")) {
+        started();
+        await hold;
+      }
+      return response;
+    },
+  });
+  const client = createStudioSaveClient({
+    mode: "test",
+    ...capture,
+    allowTransfer: () => true,
+    journal: {
+      read: async () => pending,
+      reserve: async (r) => {
+        pending = r;
+        return true;
+      },
+      clear: async () => {
+        pending = null;
+        return true;
+      },
+    },
+  });
+  assert.deepEqual(
+    (await client.list()).projects.map((p) => p.id),
+    [f.project.id],
+  );
+  assert.deepEqual(await client.history(f.project.id), {
+    status: "ok",
+    projectId: f.project.id,
+    revisionId: null,
+    draftVersion: 0,
+    revisions: [],
+  });
+  const r1 = await client.save({
+    projectId: f.project.id,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: document.html,
+  });
+  assert.equal(r1.status, "confirmed");
+  held = true;
+  const late = client.history(f.project.id);
+  await waiting;
+  const html2 = "<html><body>Second local synthetic draft</body></html>";
+  const r2 = await client.save({
+    projectId: f.project.id,
+    baseRevisionId: r1.revisionId,
+    draftVersion: 1,
+    html: html2,
+  });
+  assert.equal(r2.status, "confirmed");
+  release();
+  assert.deepEqual(await late, { status: "stale_history" });
+  held = false;
+  assert.equal((await client.history(f.project.id)).revisionId, r2.revisionId);
+  assert.equal((await client.reopen(f.project.id)).project.revision.html, html2);
+  assert.equal(await f.count("workspace_draft_operations"), 2);
+  assert.equal(await f.count("workspace_revisions"), 2);
+  cookie = 2;
+  assert.deepEqual(await client.list(), { status: "session_changed" });
+  assert.deepEqual(await client.history(f.project.id), { status: "session_changed" });
+  assert.equal(await f.count("workspace_draft_operations"), 2);
+  capture.close();
+  controller.dispose();
 });
