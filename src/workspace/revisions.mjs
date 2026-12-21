@@ -19,6 +19,7 @@
 // - IDs are bare UUIDs in storage and in this API, matching #109. The section
 //   contract needs ids that start with a letter, so contractRevisionId() adds
 //   the "rev-" prefix only when building a section revision object.
+import { createWorkspaceActorScope } from "./actor-scope.mjs";
 import { validateManifest } from "../section.mjs";
 import { decodePrivateDocument, encodePrivateDocument } from "./document.mjs";
 
@@ -75,12 +76,6 @@ const unconfirmed = () => ({ status: "outcome_unconfirmed" });
 const ended = () => ({ status: "session_ended" });
 const invalid = () => ({ status: "invalid" });
 
-const ACTOR = `actor AS (
-  SELECT a.id FROM auth_account_sessions s
-  JOIN auth_accounts a ON a.id=s.account_id
-  WHERE s.digest=?1 AND s.revoked=0 AND s.expires_at>?2 AND a.active=1
-)`;
-
 async function sha256(text) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -106,9 +101,10 @@ function rows(result) {
 
 export function createRevisionStore(
   db,
-  { newId = () => crypto.randomUUID(), limits = WORKSPACE_STORAGE_LIMITS } = {},
+  { newId = () => crypto.randomUUID(), limits = WORKSPACE_STORAGE_LIMITS, expectedAccountId } = {},
 ) {
   const budget = checkedLimits(limits);
+  const scope = createWorkspaceActorScope(expectedAccountId);
   // Runs the guarded write and the outcome lookup as one D1 batch (one
   // transaction). The outcome row is the operation's own stored result.
   async function commit(
@@ -117,7 +113,7 @@ export function createRevisionStore(
   ) {
     const outcome = db
       .prepare(
-        `WITH ${ACTOR}
+        `WITH ${scope.actor(15)}
         SELECT CASE
           WHEN a.id IS NULL THEN 'session_ended'
           WHEN o.operation_id IS NOT NULL THEN
@@ -136,17 +132,19 @@ export function createRevisionStore(
         LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?5`,
       )
       .bind(
-        sessionDigest,
-        now,
-        operationId,
-        fingerprint,
-        projectId,
-        kind,
-        MAX_REVISIONS,
-        MAX_DRAFT_OPERATIONS,
-        bytes,
-        document,
-        ...budget,
+        ...scope.args(
+          sessionDigest,
+          now,
+          operationId,
+          fingerprint,
+          projectId,
+          kind,
+          MAX_REVISIONS,
+          MAX_DRAFT_OPERATIONS,
+          bytes,
+          document,
+          ...budget,
+        ),
       );
     try {
       const results = await db.batch([write, outcome]);
@@ -200,7 +198,7 @@ export function createRevisionStore(
       );
       const write = db
         .prepare(
-          `WITH ${ACTOR}
+          `WITH ${scope.actor(19)}
           INSERT INTO workspace_draft_operations
             (owner, operation_id, fingerprint, kind, project_id, revision_id, from_revision_id,
              base_version, committed_version, content_hash, pending_content, written_at)
@@ -214,21 +212,23 @@ export function createRevisionStore(
           ON CONFLICT(owner, operation_id) DO NOTHING`,
         )
         .bind(
-          sessionDigest,
-          now,
-          operationId,
-          fingerprint,
-          id,
-          hash,
-          content,
-          projectId,
-          draftVersion,
-          baseRevisionId,
-          MAX_REVISIONS,
-          MAX_DRAFT_OPERATIONS,
-          bytes,
-          document,
-          ...budget,
+          ...scope.args(
+            sessionDigest,
+            now,
+            operationId,
+            fingerprint,
+            id,
+            hash,
+            content,
+            projectId,
+            draftVersion,
+            baseRevisionId,
+            MAX_REVISIONS,
+            MAX_DRAFT_OPERATIONS,
+            bytes,
+            document,
+            ...budget,
+          ),
         );
       return commit(
         { sessionDigest, now, operationId, projectId, fingerprint, kind: "apply", bytes, document },
@@ -254,7 +254,7 @@ export function createRevisionStore(
       );
       const write = db
         .prepare(
-          `WITH ${ACTOR}
+          `WITH ${scope.actor(9)}
           INSERT INTO workspace_draft_operations
             (owner, operation_id, fingerprint, kind, project_id, revision_id, from_revision_id,
              base_version, committed_version, content_hash, pending_content, written_at)
@@ -267,14 +267,16 @@ export function createRevisionStore(
           ON CONFLICT(owner, operation_id) DO NOTHING`,
         )
         .bind(
-          sessionDigest,
-          now,
-          operationId,
-          fingerprint,
-          projectId,
-          draftVersion,
-          revisionId,
-          MAX_DRAFT_OPERATIONS,
+          ...scope.args(
+            sessionDigest,
+            now,
+            operationId,
+            fingerprint,
+            projectId,
+            draftVersion,
+            revisionId,
+            MAX_DRAFT_OPERATIONS,
+          ),
         );
       return commit(
         { sessionDigest, now, operationId, projectId, fingerprint, kind: "undo" },
@@ -292,13 +294,13 @@ export function createRevisionStore(
         const found = rows(
           await db
             .prepare(
-              `WITH ${ACTOR}
+              `WITH ${scope.actor(5)}
               SELECT p.id AS project_id, o.operation_id, o.revision_id, o.committed_version
               FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
               LEFT JOIN workspace_draft_operations o
                 ON o.owner=a.id AND o.project_id=p.id AND o.operation_id=?4 AND o.kind='apply'`,
             )
-            .bind(input.sessionDigest, input.now, input.projectId, input.operationId)
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId, input.operationId))
             .all(),
         );
         if (!found.length) return ended();
@@ -324,6 +326,71 @@ export function createRevisionStore(
       }
     },
 
+    // Read-only metadata snapshot: the pointer and history are read in the
+    // same owner-scoped statement. Never select document bytes or receipts.
+    async history(input) {
+      if (!validContext(input)) return ended();
+      if (!isUuid(input.projectId)) return { status: "not_found" };
+      try {
+        const found = rows(
+          await db
+            .prepare(
+              `WITH ${scope.actor(5)}
+             SELECT p.id AS project_id, p.revision_id, p.draft_version,
+                    r.id AS history_id, r.created_at
+             FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+             LEFT JOIN workspace_revisions r ON r.owner=a.id AND r.project_id=p.id
+             ORDER BY r.created_at DESC, r.id ASC LIMIT ?4`,
+            )
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId, MAX_REVISIONS + 1))
+            .all(),
+        );
+        if (!found.length) return ended();
+        const first = found[0];
+        if (first.project_id === null) return { status: "not_found" };
+        if (
+          found.length > MAX_REVISIONS ||
+          first.project_id !== input.projectId ||
+          !validVersion(first.draft_version) ||
+          !(first.revision_id === null || isUuid(first.revision_id)) ||
+          (first.revision_id === null) !== (first.draft_version === 0)
+        )
+          return unconfirmed();
+        const revisions = [];
+        for (const row of found) {
+          if (
+            row.project_id !== first.project_id ||
+            row.revision_id !== first.revision_id ||
+            row.draft_version !== first.draft_version
+          )
+            return unconfirmed();
+          if (row.history_id === null && found.length === 1 && first.revision_id === null) continue;
+          if (
+            !isUuid(row.history_id) ||
+            !Number.isSafeInteger(row.created_at) ||
+            row.created_at < 0
+          )
+            return unconfirmed();
+          revisions.push({ revisionId: row.history_id, createdAt: row.created_at });
+        }
+        if (
+          first.revision_id === null
+            ? revisions.length !== 0
+            : !revisions.some((r) => r.revisionId === first.revision_id)
+        )
+          return unconfirmed();
+        return {
+          status: "ok",
+          projectId: first.project_id,
+          revisionId: first.revision_id,
+          draftVersion: first.draft_version,
+          revisions,
+        };
+      } catch {
+        return unconfirmed();
+      }
+    },
+
     // The current draft for a project the session's account owns.
     async current(input) {
       if (!validContext(input)) return ended();
@@ -332,12 +399,12 @@ export function createRevisionStore(
         const found = rows(
           await db
             .prepare(
-              `WITH ${ACTOR}
+              `WITH ${scope.actor(4)}
               SELECT p.id AS project_id, p.revision_id, p.draft_version, r.content
               FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
               LEFT JOIN workspace_revisions r ON r.id=p.revision_id AND r.project_id=p.id AND r.owner=p.owner`,
             )
-            .bind(input.sessionDigest, input.now, input.projectId)
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId))
             .all(),
         );
         if (!found.length) return ended();

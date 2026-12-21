@@ -19,7 +19,7 @@ export async function createWorkspaceAccountBinding({ mode, db, key, clock = Dat
     false,
     ["sign"],
   );
-  return async function binding(cookieHeader) {
+  async function resolve(cookieHeader, expectedRef) {
     try {
       const token = readSessionCookie(cookieHeader);
       if (!token) return { status: "anonymous" };
@@ -65,13 +65,24 @@ export async function createWorkspaceAccountBinding({ mode, db, key, clock = Dat
         return unavailable();
       }
       const accountRef = "w1_" + encoded;
+      if (expectedRef !== undefined && expectedRef !== accountRef)
+        return { status: "session_changed" };
       return {
         status: "authenticated",
         accountRef,
         expiresAt: new Date(row.expires_at).toISOString(),
+        ...(expectedRef === undefined ? {} : { accountId: row.account_id }),
       };
     } catch {
       return unavailable();
     }
-  };
+  }
+  // The public-shaped reader never returns the raw owner. Only the server
+  // adapter invokes authorize and passes its verified owner to the SQL scope.
+  return Object.assign((cookie) => resolve(cookie), {
+    authorize: (cookie, expectedRef) =>
+      typeof expectedRef === "string" && /^w1_[A-Za-z0-9_-]{43}$/.test(expectedRef)
+        ? resolve(cookie, expectedRef)
+        : Promise.resolve({ status: "session_changed" }),
+  });
 }

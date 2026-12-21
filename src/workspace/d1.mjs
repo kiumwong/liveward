@@ -1,5 +1,6 @@
 // Unmounted private-workspace storage. The caller passes a server-derived digest
 // and time, never an account ID. See tests for the proposed local-only schema.
+import { createWorkspaceActorScope } from "./actor-scope.mjs";
 import { validateManifest } from "../section.mjs";
 import { decodePrivateDocument, MAX_DOCUMENT_RECORD_BYTES } from "./document.mjs";
 
@@ -14,11 +15,6 @@ const validVersion = (v) => Number.isSafeInteger(v) && v >= 1;
 const validBrief = (v) => typeof v === "string" && v.length <= 4000 && v.isWellFormed();
 const unknown = () => ({ status: "outcome_unconfirmed" });
 const ended = () => ({ status: "session_ended" });
-const active = `actor AS (
-  SELECT a.id FROM auth_account_sessions s
-  JOIN auth_accounts a ON a.id=s.account_id
-  WHERE s.digest=?1 AND s.revoked=0 AND s.expires_at>?2 AND a.active=1
-)`;
 const validContext = ({ sessionDigest, now }) =>
   typeof sessionDigest === "string" &&
   digest.test(sessionDigest) &&
@@ -46,7 +42,8 @@ function rows(result) {
   return result.results;
 }
 
-export function createD1WorkspaceStore(db) {
+export function createD1WorkspaceStore(db, { expectedAccountId } = {}) {
+  const scope = createWorkspaceActorScope(expectedAccountId);
   async function mutate(input, kind) {
     if (!validContext(input)) return ended();
     const { sessionDigest, now, operationId, brief } = input;
@@ -82,7 +79,7 @@ export function createD1WorkspaceStore(db) {
            FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?5
            WHERE p.input_version=?6
              AND (SELECT COUNT(*) FROM workspace_operations o WHERE o.owner=a.id)<?9`;
-      const write = db.prepare(`WITH ${active}
+      const write = db.prepare(`WITH ${scope.actor(create ? 11 : 10)}
         INSERT INTO workspace_operations
           (owner, operation_id, fingerprint, kind, project_id, title, input_version, pending_brief, written_at)
         ${writes}
@@ -98,10 +95,12 @@ export function createD1WorkspaceStore(db) {
         now,
       ];
       const results = await db.batch([
-        write.bind(...args, ...(create ? [maxProjects, maxOperations] : [maxOperations])),
+        write.bind(
+          ...scope.args(...args, ...(create ? [maxProjects, maxOperations] : [maxOperations])),
+        ),
         db
           .prepare(
-            `WITH ${active}
+            `WITH ${scope.actor(8)}
           SELECT CASE
             WHEN a.id IS NULL THEN 'session_ended'
             WHEN o.operation_id IS NOT NULL THEN
@@ -114,7 +113,7 @@ export function createD1WorkspaceStore(db) {
           LEFT JOIN workspace_operations o ON o.owner=a.id AND o.operation_id=?3
           LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?5`,
           )
-          .bind(sessionDigest, now, operationId, hash, target, kind, expected),
+          .bind(...scope.args(sessionDigest, now, operationId, hash, target, kind, expected)),
       ]);
       if (!Array.isArray(results) || results.length !== 2 || results[0]?.success !== true)
         return unknown();
@@ -141,12 +140,12 @@ export function createD1WorkspaceStore(db) {
         const found = rows(
           await db
             .prepare(
-              `WITH ${active}
+              `WITH ${scope.actor(4)}
           SELECT p.id AS project_id,p.title,p.input_version
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id
           ORDER BY p.updated_at DESC,p.id LIMIT ?3`,
             )
-            .bind(input.sessionDigest, input.now, limit)
+            .bind(...scope.args(input.sessionDigest, input.now, limit))
             .all(),
         );
         if (!found.length) return ended();
@@ -165,11 +164,11 @@ export function createD1WorkspaceStore(db) {
         const found = rows(
           await db
             .prepare(
-              `WITH ${active}
+              `WITH ${scope.actor(4)}
           SELECT p.id AS project_id,p.title,p.brief,p.input_version
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3`,
             )
-            .bind(input.sessionDigest, input.now, input.projectId)
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId))
             .all(),
         );
         if (!found.length) return ended();
@@ -189,14 +188,14 @@ export function createD1WorkspaceStore(db) {
         const found = rows(
           await db
             .prepare(
-              `WITH ${active}
+              `WITH ${scope.actor(4)}
           SELECT p.id AS project_id,p.title,p.brief,p.input_version,
                  p.revision_id,p.draft_version,r.content
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
           LEFT JOIN workspace_revisions r
             ON r.id=p.revision_id AND r.project_id=p.id AND r.owner=p.owner`,
             )
-            .bind(input.sessionDigest, input.now, input.projectId)
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId))
             .all(),
         );
         if (!found.length) return ended();

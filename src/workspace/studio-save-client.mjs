@@ -14,6 +14,45 @@ const exactError = (value, code) =>
   !Array.isArray(value) &&
   Object.keys(value).length === 1 &&
   value.error === code;
+const exactKeys = (value, keys) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.hasOwn(value, key));
+const validTitle = (title) =>
+  typeof title === "string" &&
+  !!title.trim() &&
+  title.length <= 120 &&
+  title.isWellFormed() &&
+  !title.includes("\0");
+const validBrief = (brief) =>
+  typeof brief === "string" && brief.length <= 4000 && brief.isWellFormed();
+const validSummary = (p) =>
+  exactKeys(p, ["id", "title", "inputVersion", "revisionId"]) &&
+  id(p.id) &&
+  validTitle(p.title) &&
+  version(p.inputVersion) &&
+  p.inputVersion > 0 &&
+  (p.revisionId === null || id(p.revisionId));
+const validHistory = (v, projectId) =>
+  exactKeys(v, ["projectId", "revisionId", "draftVersion", "revisions"]) &&
+  v.projectId === projectId &&
+  version(v.draftVersion) &&
+  (v.draftVersion === 0 ? v.revisionId === null : id(v.revisionId)) &&
+  Array.isArray(v.revisions) &&
+  v.revisions.length <= 200 &&
+  v.revisions.every(
+    (r) =>
+      exactKeys(r, ["revisionId", "createdAt"]) &&
+      id(r.revisionId) &&
+      Number.isSafeInteger(r.createdAt) &&
+      r.createdAt >= 0,
+  ) &&
+  new Set(v.revisions.map((r) => r.revisionId)).size === v.revisions.length &&
+  (v.revisionId === null
+    ? v.revisions.length === 0
+    : v.revisions.some((r) => r.revisionId === v.revisionId));
 const validRecord = (r, projectId) =>
   r &&
   r.projectId === projectId &&
@@ -33,6 +72,7 @@ export function createStudioSaveClient({
   transport,
   journal,
   allowTransfer = () => false,
+  allowBriefTransfer = () => false,
   // A mounted caller must bind this synchronous predicate to its captured
   // account/session epoch. The default is for isolated legacy test fixtures.
   contextIsCurrent = () => true,
@@ -40,6 +80,14 @@ export function createStudioSaveClient({
 } = {}) {
   const enabled = mode === "test";
   const busy = new Set();
+  // Per captured lease; only successful canonical observations, not list data
+  // or receipt IDs. The History response may race a later acknowledged Save.
+  const observed = new Map();
+  function observe(projectId, value) {
+    const previous = observed.get(projectId);
+    if (!previous || value.draftVersion > previous.draftVersion)
+      observed.set(projectId, { revisionId: value.revisionId, draftVersion: value.draftVersion });
+  }
   const route = (projectId) => "/api/projects/" + projectId;
   const currentContext = () => {
     try {
@@ -50,11 +98,16 @@ export function createStudioSaveClient({
       return false;
     }
   };
-  async function request(path, body) {
+  async function request(
+    path,
+    body,
+    method = body === undefined ? "GET" : "POST",
+    expectedStatus = 200,
+  ) {
     // No await between the epoch check and transport invocation.
     if (!currentContext()) return changed();
     const response = await transport(path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
@@ -75,13 +128,14 @@ export function createStudioSaveClient({
     if (response.status === 404 && exactError(value, "not_found")) {
       return { status: "not_found" };
     }
+    if (response.status === 409 && exactError(value, "session_changed")) return changed();
     if (response.status === 409 && exactError(value, "conflict")) {
       return { status: "conflict" };
     }
     if (response.status === 503 && exactError(value, "capacity_unavailable")) {
       return { status: "capacity" };
     }
-    if (response.status !== 200) return unknown();
+    if (response.status !== expectedStatus) return unknown();
     return { status: "ok", value };
   }
   async function current(projectId) {
@@ -89,17 +143,21 @@ export function createStudioSaveClient({
     if (result.status !== "ok") return result;
     const p = result.value?.project;
     if (!p || p.id !== projectId || !version(p.draftVersion)) return unknown();
-    if (p.revisionId === null && p.draftVersion === 0 && p.revision === null)
+    if (p.revisionId === null && p.draftVersion === 0 && p.revision === null) {
+      observe(projectId, p);
       return { status: "empty", project: p };
+    }
     if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId) {
       return unknown();
     }
     if (p.revision.documentContractVersion !== 1) {
+      observe(projectId, p);
       return { status: "unsupported_revision", project: p };
     }
     if (!validPrivateDocument({ documentContractVersion: 1, html: p.revision.html })) {
       return unknown();
     }
+    observe(projectId, p);
     return { status: "ok", project: p };
   }
   async function confirm(record, receipt) {
@@ -148,6 +206,22 @@ export function createStudioSaveClient({
     }
     return confirm(record, result.value);
   }
+  // A local journal error before dispatch is not evidence that a remote
+  // mutation happened. Distinguish it from a lost response after a POST.
+  async function readPending(projectId) {
+    try {
+      return { record: await journal.read(projectId) };
+    } catch {
+      return { status: "storage_unavailable" };
+    }
+  }
+  async function reservePending(record) {
+    try {
+      return { reserved: await journal.reserve(record) };
+    } catch {
+      return { status: "storage_unavailable" };
+    }
+  }
   async function guarded(projectId, task) {
     if (!enabled) return { status: "disabled" };
     if (!id(projectId)) return { status: "invalid" };
@@ -165,7 +239,127 @@ export function createStudioSaveClient({
       busy.delete(projectId);
     }
   }
+  // List and history do not acquire the mutation lock, touch the journal,
+  // or perform Save/Check. They may run with denied IndexedDB; the mounted
+  // caller must still fence paint against its own current project and epoch.
+  async function readOnly(task) {
+    if (!enabled) return { status: "disabled" };
+    if (!currentContext()) return changed();
+    try {
+      const result = await task();
+      return currentContext() ? result : changed();
+    } catch {
+      return currentContext() ? unknown() : changed();
+    }
+  }
+  // An operation acknowledgement is intentionally not a current project:
+  // its stored inputVersion belongs to this exact operation, and the server
+  // response's null revisionId does not say that today's draft is empty.
+  function briefAcknowledgement(result, operationId, expectedVersion, projectId, title) {
+    if (result.status !== "ok") return result;
+    const value = result.value;
+    const p = value?.project;
+    if (
+      !exactKeys(value, ["project"]) ||
+      !validSummary(p) ||
+      p.inputVersion !== expectedVersion ||
+      p.revisionId !== null ||
+      (projectId !== null && p.id !== projectId) ||
+      (title !== null && p.title !== title)
+    )
+      return unknown();
+    return {
+      status: "accepted",
+      operationId,
+      projectId: p.id,
+      inputVersion: p.inputVersion,
+      title: p.title,
+    };
+  }
   return Object.freeze({
+    list() {
+      return readOnly(async () => {
+        const result = await request("/api/projects");
+        if (result.status !== "ok") return result;
+        const value = result.value;
+        if (
+          !exactKeys(value, ["projects"]) ||
+          !Array.isArray(value.projects) ||
+          value.projects.length > 50 ||
+          !value.projects.every(validSummary) ||
+          new Set(value.projects.map((p) => p.id)).size !== value.projects.length
+        )
+          return unknown();
+        return { status: "ok", projects: value.projects };
+      });
+    },
+    history(projectId, minimumDraftVersion = 0) {
+      return readOnly(async () => {
+        if (!id(projectId) || !version(minimumDraftVersion)) return { status: "invalid" };
+        const result = await request(route(projectId) + "/history");
+        if (result.status !== "ok") return result;
+        const value = result.value;
+        if (!validHistory(value, projectId)) return unknown();
+        const previous = observed.get(projectId);
+        if (value.draftVersion < Math.max(minimumDraftVersion, previous?.draftVersion ?? 0))
+          return { status: "stale_history" };
+        if (
+          previous?.draftVersion === value.draftVersion &&
+          previous.revisionId !== value.revisionId
+        )
+          return unknown();
+        observe(projectId, value);
+        return { status: "ok", ...value };
+      });
+    },
+    // Explicit caller-supplied operation IDs: the mount keeps original intent
+    // under the captured lease. No implicit IDs, retries or journal overwrite.
+    createProject({ operationId, title, brief } = {}) {
+      return guarded(operationId, async () => {
+        if (!validTitle(title) || !validBrief(brief)) return { status: "invalid" };
+        const normalized = title.trim();
+        if (
+          (await allowBriefTransfer({ kind: "create", operationId, title: normalized, brief })) !==
+          true
+        )
+          return { status: "local_only" };
+        const result = await request(
+          "/api/projects",
+          { operationId, title: normalized, brief },
+          "POST",
+          201,
+        );
+        return briefAcknowledgement(result, operationId, 1, null, normalized);
+      });
+    },
+    saveBrief({ projectId, operationId, expectedInputVersion, brief } = {}) {
+      return guarded(projectId, async () => {
+        if (
+          !id(operationId) ||
+          !version(expectedInputVersion) ||
+          expectedInputVersion < 1 ||
+          expectedInputVersion >= Number.MAX_SAFE_INTEGER - 1 ||
+          !validBrief(brief)
+        )
+          return { status: "invalid" };
+        if (
+          (await allowBriefTransfer({
+            kind: "brief",
+            projectId,
+            operationId,
+            expectedInputVersion,
+            brief,
+          })) !== true
+        )
+          return { status: "local_only" };
+        const result = await request(
+          route(projectId),
+          { operationId, expectedInputVersion, brief },
+          "PATCH",
+        );
+        return briefAcknowledgement(result, operationId, expectedInputVersion + 1, projectId, null);
+      });
+    },
     reopen(projectId) {
       return guarded(projectId, () => current(projectId));
     },
@@ -179,7 +373,9 @@ export function createStudioSaveClient({
           return { status: "invalid" };
         }
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
-        if (await journal.read(projectId)) return { status: "pending_operation" };
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        if (pending.record) return { status: "pending_operation" };
         const access = await current(projectId);
         if (access.status !== "ok" && access.status !== "empty") return access;
         if (
@@ -198,7 +394,9 @@ export function createStudioSaveClient({
         if (!validRecord(record, projectId)) return { status: "invalid" };
         // Reserve atomically before the first write. Journal stores no HTML.
         if (!currentContext()) return changed();
-        if (!(await journal.reserve(record))) return { status: "pending_operation" };
+        const reservation = await reservePending(record);
+        if (reservation.status) return reservation;
+        if (reservation.reserved !== true) return { status: "pending_operation" };
         // Only a definitive write refusal on the first attempt clears the
         // journal. A failed confirmation read must preserve the operation.
         return dispatch(record, html, true);
@@ -206,7 +404,9 @@ export function createStudioSaveClient({
     },
     check(projectId) {
       return guarded(projectId, async () => {
-        const record = await journal.read(projectId);
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        const record = pending.record;
         if (!record) return { status: "no_pending_operation" };
         if (!validRecord(record, projectId)) return unknown();
         const result = await request(route(projectId) + "/draft/operations/" + record.operationId);
@@ -218,7 +418,9 @@ export function createStudioSaveClient({
     },
     replay(projectId, html) {
       return guarded(projectId, async () => {
-        const record = await journal.read(projectId);
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        const record = pending.record;
         if (!validRecord(record, projectId)) return unknown();
         if (
           !validPrivateDocument({ documentContractVersion: 1, html }) ||

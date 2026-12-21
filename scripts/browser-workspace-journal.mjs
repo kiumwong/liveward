@@ -8,13 +8,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const journalModule = await readFile(
-  new URL("../src/workspace/studio-journal.mjs", import.meta.url),
-);
+const journalModules = new Map();
+for (const name of [
+  "studio-journal.mjs",
+  "studio-bound-journal.mjs",
+  "studio-bound-client.mjs",
+  "studio-bound-transport.mjs",
+  "studio-save-client.mjs",
+  "studio-binding-controller.mjs",
+  "studio-buffer.mjs",
+  "document.mjs",
+]) {
+  journalModules.set(
+    "/" + name,
+    await readFile(new URL("../src/workspace/" + name, import.meta.url)),
+  );
+}
 const server = http.createServer((req, res) => {
-  if (req.url === "/journal.mjs") {
+  const path = req.url === "/journal.mjs" ? "/studio-journal.mjs" : req.url;
+  if (journalModules.has(path)) {
     res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
-    res.end(journalModule);
+    res.end(journalModules.get(path));
   } else if (req.url === "/" || req.url === "/?phase=2") {
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     res.end("<!doctype html><title>Local workspace journal test</title>");
@@ -116,7 +130,12 @@ try {
   async function openFixture() {
     await send("Page.navigate", { url: origin + "/" });
     await waitFor(
-      () => evaluate("location.origin === " + JSON.stringify(origin)).catch(() => false),
+      () =>
+        evaluate(
+          "location.href === " +
+            JSON.stringify(origin + "/") +
+            " && document.readyState === 'complete'",
+        ).catch(() => false),
       "Local fixture did not navigate",
     );
   }
@@ -168,6 +187,138 @@ try {
   console.log(
     "PASS: browser workspace journal reserves once, stores metadata only and survives reload",
   );
+  // Real IndexedDB account-scoped journal on the same origin. Same project
+  // ID intentionally reused across accounts to prove local partitioning.
+  const scopedSetup = `
+    const {createStudioBindingController}=await import("/studio-binding-controller.mjs");
+    const {captureBoundWorkspaceJournal}=await import("/studio-bound-journal.mjs");
+    let owner="A";
+    const controller=createStudioBindingController({mode:"test",hide:()=>{},
+      readBinding:async()=>({status:"authenticated",accountRef:"w1_"+owner.repeat(43),
+        expiresAt:new Date(Date.now()+60000).toISOString()})});
+    const switchTo=async x=>{owner=x;await controller.refresh()};
+    const capture=()=>captureBoundWorkspaceJournal({mode:"test",controller,indexedDB,name:"lw-test-bound-recovery"});
+    const record={projectId:"11111111-1111-4111-8111-111111111111",
+      operationId:"22222222-2222-4222-8222-222222222222",baseRevisionId:null,
+      draftVersion:0,contentHash:"a".repeat(64)};
+    const other="33333333-3333-4333-8333-333333333333";
+  `;
+  const scoped = await evaluate(`(async()=>{
+    ${scopedSetup}
+    await switchTo("A");
+    const a=await capture(), second=await capture();
+    const winners=await Promise.all([a.reserve({...record,html:"private"}),second.reserve(record)]);
+    const saved=await a.read(record.projectId);
+    await switchTo("B");
+    let staleRejected=false;
+    try{await a.read(record.projectId)}catch{staleRejected=true}
+    const b=await capture();
+    const foreign=await b.read(record.projectId);
+    const foreignClear=await b.clear(record.projectId,record.operationId);
+    const bReserved=await b.reserve({...record,operationId:other});
+    await switchTo("A");
+    const fresh=await capture();
+    const sameOwner=await fresh.read(record.projectId);
+    await fresh.close();
+    controller.dispose();
+    return {winners,saved,staleRejected,foreign,foreignClear,bReserved,sameOwner};
+  })()`);
+  assert.deepEqual(scoped.winners.sort(), [false, true]);
+  assert.equal(scoped.saved.operationId, "22222222-2222-4222-8222-222222222222");
+  assert.equal(Object.hasOwn(scoped.saved, "html"), false);
+  assert.equal(scoped.staleRejected, true);
+  assert.equal(scoped.foreign, null);
+  assert.equal(scoped.foreignClear, false);
+  assert.equal(scoped.bReserved, true);
+  assert.deepEqual(scoped.sameOwner, scoped.saved);
+  await openFixture();
+  const scopedRestored = await evaluate(`(async()=>{
+    ${scopedSetup}
+    await switchTo("B");
+    const b=await capture();
+    const restoredB=await b.read(record.projectId);
+    const clearedB=await b.clear(record.projectId,other);
+    await switchTo("A");
+    const a=await capture();
+    const restoredA=await a.read(record.projectId);
+    const clearedA=await a.clear(record.projectId,record.operationId);
+    await a.close();controller.dispose();
+    return {restoredB,clearedB,restoredA,clearedA};
+  })()`);
+  assert.equal(scopedRestored.restoredB.operationId, "33333333-3333-4333-8333-333333333333");
+  assert.equal(scopedRestored.clearedB, true);
+  assert.deepEqual(scopedRestored.restoredA, scoped.saved);
+  assert.equal(scopedRestored.clearedA, true);
+  console.log(
+    "PASS: actual IndexedDB owner isolation, stale lease refusal, same-owner recovery and reload",
+  );
+  const denied = await evaluate(`(async()=>{
+    ${scopedSetup}
+    const {captureBoundWorkspaceClient}=await import("/studio-bound-client.mjs");
+    await switchTo("A");
+    const prefix="lw-test-storage-version";
+    const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("liveward:workspace-journal:v1:w1_"+"A".repeat(43)));
+    const name=prefix+"-owner-"+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+    // Real IndexedDB VersionError: existing newer schema must not be
+    // overwritten or silently replaced by an in-memory journal.
+    const db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open(name,2);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    db.close();
+    const calls=[];
+    const lease=await captureBoundWorkspaceClient({mode:"test",controller,indexedDB,name:prefix,
+      allowTransfer:()=>true,transport:async(path,init)=>{
+        calls.push(init.method);
+        return Response.json({project:{id:record.projectId,revisionId:null,draftVersion:0,revision:null}});
+      }});
+    const editor=document.createElement("textarea");editor.value="<html><body>Local</body></html>";
+    const save=await lease.client.save({projectId:record.projectId,baseRevisionId:null,draftVersion:0,html:editor.value});
+    const check=await lease.client.check(record.projectId);
+    const callsBeforeReopen=calls.slice();
+    const reopen=await lease.client.reopen(record.projectId);
+    await lease.close();controller.dispose();
+    const version=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open(name);req.onsuccess=()=>{resolve(req.result.version);req.result.close()};req.onerror=()=>reject(req.error);
+    });
+    return {save,check,callsBeforeReopen,calls,reopen:reopen.status,editor:editor.value,version};
+  })()`);
+  assert.deepEqual(denied.save, { status: "storage_unavailable" });
+  assert.deepEqual(denied.check, { status: "storage_unavailable" });
+  assert.deepEqual(denied.callsBeforeReopen, []);
+  assert.deepEqual(denied.calls, ["GET"]);
+  assert.equal(denied.reopen, "empty");
+  assert.equal(denied.editor, "<html><body>Local</body></html>");
+  assert.equal(denied.version, 2);
+  console.log(
+    "PASS: real IndexedDB VersionError refuses untracked Save/Check and preserves local edits and schema",
+  );
+  const getterDenied = await evaluate(`(async()=>{
+    ${scopedSetup}
+    const {captureBoundWorkspaceClient}=await import("/studio-bound-client.mjs");
+    await switchTo("A");
+    let reads=0;const calls=[];
+    const lease=await captureBoundWorkspaceClient({mode:"test",controller,name:"lw-test-getter-denial",
+      readIndexedDB:()=>{reads++;throw new DOMException("Synthetic denied getter","SecurityError")},
+      allowTransfer:()=>true,transport:async(path,init)=>{
+        calls.push(init.method);
+        return Response.json({project:{id:record.projectId,revisionId:null,draftVersion:0,revision:null}});
+      }});
+    const editor=document.createElement("textarea");editor.value="<html><body>Local edits</body></html>";
+    const save=await lease.client.save({projectId:record.projectId,baseRevisionId:null,draftVersion:0,html:editor.value});
+    const check=await lease.client.check(record.projectId);
+    const reopen=await lease.client.reopen(record.projectId);
+    await lease.close();controller.dispose();
+    return {save,check,reopen:reopen.status,reads,calls,editor:editor.value};
+  })()`);
+  assert.deepEqual(getterDenied, {
+    save: { status: "storage_unavailable" },
+    check: { status: "storage_unavailable" },
+    reopen: "empty",
+    reads: 1,
+    calls: ["GET"],
+    editor: "<html><body>Local edits</body></html>",
+  });
+  console.log("PASS: simulated browser IndexedDB getter denial fails closed before save or check");
 } finally {
   ws?.close();
   chrome.kill();
