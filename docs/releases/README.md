@@ -2,7 +2,11 @@
 
 A record of Cloudflare deployment evidence, not a log of GitHub Release publication. See the [release policy](../RELEASE-POLICY.md) and the [product changelog](../../CHANGELOG.md). The initial backfill is intentionally incomplete: older history and feature-introduction dates are not inferred.
 
-## December 21 serving snapshot (Worker v98)
+## December 21 serving snapshot (Worker v99)
+
+- **Deployed December 21, 2026 at 17:16:01 UTC:** Cloudflare deployment `91d4f08d-58c8-48d0-9625-2a6c53984fa0` assigned 100% of traffic to Worker v99 `87860c47-5b0e-4947-81b1-ded9701a7bfa`. Workers Builds maps that exact version to successful build `e2c7411e-8fd9-4a8e-8aef-1b85418c0961` and [merge commit `060536c9`](https://github.com/kiumwong/liveward/commit/060536c9c4041e86ba81c6938e11470d7812357c). [Exact main CI](https://github.com/kiumwong/liveward/actions/runs/50855495616) passed. The only source change from v98 is [#191's documentation update](https://github.com/kiumwong/liveward/pull/191). This is serving-build evidence, not a new GitHub Release or a new capability: it does not establish Private Save, token-free Generate/Refine, new quotas, or feature activation.
+
+## December 21 prior serving snapshot (Worker v98)
 
 - **Observed December 21, 2026 at 11:49:54 UTC:** Cloudflare deployment `0125fc91-c063-4200-aaa4-0e08d0727a64` assigned 100% of traffic to Worker v98 `8ac5cdd4-0fed-47d8-847d-c4591b86bcd1`. Workers Builds maps that exact version to successful build `47fc5b97-8c90-4290-9f41-ba8debab6f62` and [merge commit `947e896a`](https://github.com/kiumwong/liveward/commit/947e896a14826bfe9b51da258425e06c04c1335e). [Exact main CI](https://github.com/kiumwong/liveward/actions/runs/50793853963/job/156750596405) passed. The only source change from v97 is [#198’s browser regression test](https://github.com/kiumwong/liveward/pull/198); this deployment adds no user-facing behavior. It does not establish a new GitHub Release, a live Download or Safari test, or any activation.
 
