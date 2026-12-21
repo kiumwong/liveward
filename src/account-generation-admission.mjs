@@ -1,0 +1,163 @@
+// Offline #76 dispatch boundary. Never mount without the canonical atomic
+// public-account ledger and a server-validated preparation/dispatch adapter.
+import { allowSessionMutation } from "./auth/request-security.mjs";
+import { digestToken } from "./auth/session.mjs";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const cookieName = "__Host-liveward_session";
+const unknown = () => ({ status: "unknown" });
+const refused = (status) => ({ status });
+const completeDocument = (html) =>
+  typeof html === "string" &&
+  html.length <= 160000 &&
+  /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(html) &&
+  /<\/html>\s*$/i.test(html);
+
+async function sessionDigest(request) {
+  const cookies = (request.headers.get("Cookie") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.split("=", 1)[0].trim() === cookieName);
+  if (cookies.length !== 1 || !cookies[0].startsWith(cookieName + "=")) return null;
+  return digestToken(cookies[0].slice(cookieName.length + 1));
+}
+
+// These are server-prepared values, not caller-provided policy fields. Snapshot
+// exactly what dispatch will consume before the first asynchronous operation.
+function snapshot(prepared) {
+  const { html, modelId, messages, completionParam, maxTokens, neurons } = prepared ?? {};
+  if (
+    (html !== null && !completeDocument(html)) ||
+    typeof modelId !== "string" ||
+    !modelId ||
+    modelId.length > 128 ||
+    !["max_tokens", "max_completion_tokens"].includes(completionParam) ||
+    !Number.isSafeInteger(maxTokens) ||
+    maxTokens < 1 ||
+    !Number.isSafeInteger(neurons) ||
+    neurons < 1 ||
+    !Array.isArray(messages) ||
+    messages.length !== 2 ||
+    messages[0]?.role !== "system" ||
+    messages[1]?.role !== "user" ||
+    messages.some((message) => typeof message.content !== "string" || !message.content)
+  )
+    return null;
+  return Object.freeze({
+    kind: html === null ? "generate" : "refine",
+    modelId,
+    completionParam,
+    maxTokens,
+    neurons,
+    messages: Object.freeze(messages.map(({ role, content }) => Object.freeze({ role, content }))),
+  });
+}
+
+async function fingerprint(operationId, input) {
+  // Operation UUID salts the hash and keeps retries of this exact operation
+  // stable across session rotation. The ledger never gets message content.
+  const bytes = new TextEncoder().encode(JSON.stringify(["lw-free-v1", operationId, input]));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return "v1:" + Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function matches(receipt, context, status) {
+  return (
+    receipt?.status === status &&
+    receipt.operationId === context.operationId &&
+    receipt.attemptId === context.attemptId &&
+    receipt.day === context.day &&
+    receipt.fingerprint === context.fingerprint &&
+    receipt.kind === context.kind &&
+    receipt.neurons === context.neurons &&
+    receipt.accountId === context.accountId &&
+    receipt.sessionDigest === context.sessionDigest
+  );
+}
+
+// The trusted ledger port owns all database predicates and state transitions.
+// "reserved" and "claimed" MUST mean this invocation's newly committed write,
+// not an existing row/readback. Neither a catch nor a retry grants a permit.
+export async function runAccountGeneration({
+  mode,
+  request,
+  studioOrigin,
+  prepared,
+  ledger,
+  dispatch,
+}) {
+  if (mode !== "test") return refused("disabled");
+  try {
+    const url = new URL(request.url);
+    if (
+      request.method !== "POST" ||
+      url.pathname !== "/api/generate" ||
+      url.search ||
+      request.headers.has("Authorization") ||
+      !allowSessionMutation(request, studioOrigin)
+    )
+      return refused("forbidden");
+    const operationId = request.headers.get("X-Liveward-Operation");
+    if (!uuid.test(operationId ?? "")) return refused("invalid_operation");
+    const input = snapshot(prepared);
+    if (!input) return refused("invalid_input");
+    if (
+      typeof ledger?.reserve !== "function" ||
+      typeof ledger?.claim !== "function" ||
+      typeof ledger?.finish !== "function" ||
+      typeof dispatch !== "function"
+    )
+      return refused("unavailable");
+    const digest = await sessionDigest(request);
+    if (!digest) return refused("sign_in_required");
+    const context = Object.freeze({
+      operationId,
+      attemptId: crypto.randomUUID(),
+      sessionDigest: digest,
+      fingerprint: await fingerprint(operationId, input),
+      kind: input.kind,
+      neurons: input.neurons,
+    });
+    // No caller account ID, day, role, quota or provider override. Reserve
+    // derives owner from the current public OAuth link INSIDE its SQL write.
+    const reservation = await ledger.reserve(context);
+    if (["sign_in_required", "limit", "active", "conflict", "replay"].includes(reservation?.status))
+      return refused(reservation.status);
+    if (typeof reservation?.accountId !== "string" || !uuid.test(reservation.accountId))
+      return unknown();
+    if (typeof reservation.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(reservation.day))
+      return unknown();
+    const bound = Object.freeze({
+      ...context,
+      accountId: reservation.accountId,
+      day: reservation.day,
+    });
+    if (!matches(reservation, bound, "reserved")) return unknown();
+    // Claim must atomically recheck public provenance, owner, fingerprint,
+    // original UTC day, active operation and current session expiry/revocation.
+    const claim = await ledger.claim(bound);
+    if (!matches(claim, bound, "claimed")) return unknown();
+
+    let outcome;
+    try {
+      outcome = await dispatch(input);
+    } catch {
+      outcome = null;
+    }
+    const html = outcome?.html;
+    const terminal =
+      outcome?.status === "completed" && completeDocument(html)
+        ? "completed"
+        : outcome?.status === "failed_counted"
+          ? "failed_counted"
+          : "unknown";
+    // Never supply output or prompt to the ledger; unknown remains charged
+    // and unresolved. No release, fallback or automatic retry in this lane.
+    const settled = await ledger.finish(Object.freeze({ ...bound, terminal }));
+    if (!matches(settled, bound, "settled") || settled.terminal !== terminal) return unknown();
+    if (terminal === "completed") return { status: "completed", html };
+    return refused(terminal);
+  } catch {
+    return unknown();
+  }
+}
