@@ -242,6 +242,7 @@ const scopedRoutes = [
     ],
   ],
   ["detail", (f) => [f.path]],
+  ["history", (f) => [f.path + "/history"]],
   ["brief", (f) => [f.path, "PATCH", f.patch]],
   ["draft", (f) => [f.path + "/draft", "POST", f.draft]],
   ["receipt", (f) => [f.path + "/draft/operations/" + f.draft.operationId]],
@@ -578,4 +579,102 @@ test("real D1: client cookie changes at POST; neither old nor new capture replay
   assert.equal((await c.make().replay(f.project.id, document.html)).status, "not_found");
   assert.equal(c.posts, 1);
   await f.unchanged();
+});
+
+test("real D1: read-only history is bounded, metadata-only and owner-scoped", async () => {
+  const f = await fixture();
+  const history = f.path + "/history";
+  const empty = await f.request(1, f.refA, history);
+  assert.equal(empty.status, 200);
+  assert.match(empty.headers.get("Cache-Control"), /no-store/);
+  assert.deepEqual(await empty.json(), {
+    projectId: f.project.id,
+    revisionId: null,
+    draftVersion: 0,
+    revisions: [],
+  });
+  const first = await (await f.request(1, f.refA, f.path + "/draft", "POST", f.draft)).json();
+  const second = await (
+    await f.request(3, f.refA, f.path + "/draft", "POST", {
+      ...f.draft,
+      operationId: id(),
+      baseRevisionId: first.revisionId,
+      draftVersion: 1,
+      document: { ...document, html: "<html><body>Second private content</body></html>" },
+    })
+  ).json();
+  assert.equal(second.draftVersion, 2);
+  const before = await db
+    .prepare("SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id")
+    .bind(f.project.id)
+    .all();
+  const read = await f.request(3, f.refA, history);
+  assert.equal(read.status, 200);
+  const body = await read.json();
+  assert.deepEqual(body, {
+    projectId: f.project.id,
+    revisionId: second.revisionId,
+    draftVersion: 2,
+    revisions: [first.revisionId, second.revisionId]
+      .sort()
+      .map((revisionId) => ({ revisionId, createdAt: f.now })),
+  });
+  assert.equal((await f.request(2, f.refB, history)).status, 404);
+  assert.equal((await f.request(1, f.refA, history, "POST", {})).status, 405);
+  assert.equal((await f.request(1, f.refA, history + "?limit=1")).status, 404);
+  assert.deepEqual(
+    (
+      await db
+        .prepare("SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id")
+        .bind(f.project.id)
+        .all()
+    ).results,
+    before.results,
+  );
+  assert.equal(await f.count("workspace_draft_operations"), 2);
+});
+
+test("real D1: history denies session revoked between binding and SQL", async () => {
+  const f = await fixture();
+  f.race(() => write("UPDATE auth_account_sessions SET revoked=1 WHERE digest=?", f.digests[1]));
+  assert.equal((await f.request(1, f.refA, f.path + "/history")).status, 401);
+  await f.unchanged();
+});
+
+test("real D1: inconsistent current pointer and excessive history fail closed", async () => {
+  const f = await fixture();
+  const history = f.path + "/history";
+  const first = await (await f.request(1, f.refA, f.path + "/draft", "POST", f.draft)).json();
+  assert.equal(first.draftVersion, 1);
+  await write("UPDATE workspace_projects SET revision_id=? WHERE id=?", id(), f.project.id);
+  const missing = await f.request(1, f.refA, history);
+  assert.equal(missing.status, 503);
+  assert.deepEqual(await missing.json(), { error: "outcome_unconfirmed" });
+  await write(
+    "UPDATE workspace_projects SET revision_id=? WHERE id=?",
+    first.revisionId,
+    f.project.id,
+  );
+  // Inject excess metadata directly to simulate inconsistent retained history;
+  // ordinary Apply already enforces its own capacity limits.
+  await db.batch(
+    Array.from({ length: 200 }, () =>
+      db
+        .prepare("INSERT INTO workspace_revisions VALUES (?,?,?,?,?,?,?)")
+        .bind(
+          id(),
+          f.project.id,
+          f.a,
+          first.revisionId,
+          "a".repeat(64),
+          JSON.stringify(document),
+          f.now,
+        ),
+    ),
+  );
+  const excessive = await f.request(1, f.refA, history);
+  assert.equal(excessive.status, 503);
+  assert.deepEqual(await excessive.json(), { error: "outcome_unconfirmed" });
+  assert.equal(await f.count("workspace_revisions"), 201);
+  assert.equal(await f.count("workspace_draft_operations"), 1);
 });

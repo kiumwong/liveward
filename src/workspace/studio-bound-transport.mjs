@@ -2,7 +2,7 @@
 // operation; never read the newer account's header on behalf of an older draft.
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const project = new RegExp(
-  "^/api/projects/(" + uuid + ")(/draft(?:/operations/(" + uuid + "))?)?$",
+  "^/api/projects/(" + uuid + ")(/history|/draft(?:/operations/(" + uuid + "))?)?$",
 );
 const changed = () => Response.json({ error: "session_changed" }, { status: 409 });
 const invalid = () => Response.json({ error: "invalid_request" }, { status: 400 });
@@ -18,7 +18,7 @@ function permitted(path, method) {
   if (path === "/api/projects") return method === "GET" || method === "POST";
   const match = typeof path === "string" && project.exec(path);
   if (!match) return false;
-  if (match[3]) return method === "GET";
+  if (match[3] || match[2] === "/history") return method === "GET";
   if (match[2]) return method === "POST";
   return method === "GET" || method === "PATCH";
 }

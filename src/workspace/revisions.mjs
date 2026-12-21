@@ -326,6 +326,71 @@ export function createRevisionStore(
       }
     },
 
+    // Read-only metadata snapshot: the pointer and history are read in the
+    // same owner-scoped statement. Never select document bytes or receipts.
+    async history(input) {
+      if (!validContext(input)) return ended();
+      if (!isUuid(input.projectId)) return { status: "not_found" };
+      try {
+        const found = rows(
+          await db
+            .prepare(
+              `WITH ${scope.actor(5)}
+             SELECT p.id AS project_id, p.revision_id, p.draft_version,
+                    r.id AS history_id, r.created_at
+             FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+             LEFT JOIN workspace_revisions r ON r.owner=a.id AND r.project_id=p.id
+             ORDER BY r.created_at DESC, r.id ASC LIMIT ?4`,
+            )
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId, MAX_REVISIONS + 1))
+            .all(),
+        );
+        if (!found.length) return ended();
+        const first = found[0];
+        if (first.project_id === null) return { status: "not_found" };
+        if (
+          found.length > MAX_REVISIONS ||
+          first.project_id !== input.projectId ||
+          !validVersion(first.draft_version) ||
+          !(first.revision_id === null || isUuid(first.revision_id)) ||
+          (first.revision_id === null) !== (first.draft_version === 0)
+        )
+          return unconfirmed();
+        const revisions = [];
+        for (const row of found) {
+          if (
+            row.project_id !== first.project_id ||
+            row.revision_id !== first.revision_id ||
+            row.draft_version !== first.draft_version
+          )
+            return unconfirmed();
+          if (row.history_id === null && found.length === 1 && first.revision_id === null) continue;
+          if (
+            !isUuid(row.history_id) ||
+            !Number.isSafeInteger(row.created_at) ||
+            row.created_at < 0
+          )
+            return unconfirmed();
+          revisions.push({ revisionId: row.history_id, createdAt: row.created_at });
+        }
+        if (
+          first.revision_id === null
+            ? revisions.length !== 0
+            : !revisions.some((r) => r.revisionId === first.revision_id)
+        )
+          return unconfirmed();
+        return {
+          status: "ok",
+          projectId: first.project_id,
+          revisionId: first.revision_id,
+          draftVersion: first.draft_version,
+          revisions,
+        };
+      } catch {
+        return unconfirmed();
+      }
+    },
+
     // The current draft for a project the session's account owns.
     async current(input) {
       if (!validContext(input)) return ended();

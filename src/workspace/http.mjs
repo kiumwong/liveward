@@ -1,5 +1,6 @@
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
+import { MAX_REVISIONS } from "./revisions.mjs";
 import { validateManifest } from "../section.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
 
@@ -145,9 +146,10 @@ export function createWorkspaceHttp({
 }) {
   return async function handle(request) {
     const url = new URL(request.url);
-    const match = /^\/api\/projects(?:\/([^/]+)(\/draft(?:\/operations\/([^/]+))?)?)?$/.exec(
-      url.pathname,
-    );
+    const match =
+      /^\/api\/projects(?:\/([^/]+)(\/history|\/draft(?:\/operations\/([^/]+))?)?)?$/.exec(
+        url.pathname,
+      );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
     if (!match && !bindingRoute) return null;
     if (mode !== "test") return error("not_found", 404);
@@ -168,6 +170,8 @@ export function createWorkspaceHttp({
         action = method === "GET" ? "accountBinding" : null;
       } else if (match[3]) {
         action = method === "GET" ? "operationStatus" : null;
+      } else if (match[2] === "/history") {
+        action = method === "GET" ? "history" : null;
       } else if (match[2]) {
         action = method === "POST" ? "saveDocument" : null;
       } else if (match[1]) {
@@ -285,6 +289,40 @@ export function createWorkspaceHttp({
           action,
           match[1],
         );
+      if (action === "history") {
+        if (!bindStores) return error("not_found", 404);
+        if (typeof revisions?.history !== "function") return error("capacity_unavailable", 503);
+        const result = await revisions.history({ ...context, projectId: match[1] });
+        if (result?.status !== "ok") return resultResponse(result, action);
+        const { projectId, revisionId, draftVersion, revisions: entries } = result;
+        if (
+          projectId !== match[1] ||
+          !(
+            revisionId === null ||
+            (typeof revisionId === "string" && REVISION_UUID.test(revisionId))
+          ) ||
+          !Number.isSafeInteger(draftVersion) ||
+          draftVersion < 0 ||
+          draftVersion >= Number.MAX_SAFE_INTEGER ||
+          (revisionId === null) !== (draftVersion === 0) ||
+          !Array.isArray(entries) ||
+          entries.length > MAX_REVISIONS ||
+          entries.some(
+            (r) =>
+              !exactKeys(r, ["revisionId", "createdAt"]) ||
+              typeof r.revisionId !== "string" ||
+              !REVISION_UUID.test(r.revisionId) ||
+              !Number.isSafeInteger(r.createdAt) ||
+              r.createdAt < 0,
+          ) ||
+          new Set(entries.map((r) => r.revisionId)).size !== entries.length ||
+          (revisionId === null
+            ? entries.length !== 0
+            : !entries.some((r) => r.revisionId === revisionId))
+        )
+          return error("outcome_unconfirmed", 503);
+        return json({ projectId, revisionId, draftVersion, revisions: entries });
+      }
       if (action === "operationStatus") {
         if (!revisions) return error("capacity_unavailable", 503);
         const result = await revisions.operationStatus({

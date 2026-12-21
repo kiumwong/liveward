@@ -42,7 +42,7 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-test("all six scoped routes use one captured ref, strict fetch options and no caller-selected headers", async () => {
+test("all seven scoped routes use one captured ref, strict fetch options and no caller-selected headers", async () => {
   const f = fixture();
   const calls = [];
   const config = {
@@ -61,6 +61,7 @@ test("all six scoped routes use one captured ref, strict fetch options and no ca
     ["/api/projects", "GET"],
     ["/api/projects", "POST"],
     [project, "GET"],
+    [project + "/history", "GET"],
     [project, "PATCH"],
     [project + "/draft", "POST"],
     [receipt, "GET"],
@@ -83,7 +84,11 @@ test("all six scoped routes use one captured ref, strict fetch options and no ca
   }
   assert.equal((await captured.transport("https://external.invalid/api/projects")).status, 400);
   assert.equal((await captured.transport(project + "?owner=B")).status, 400);
-  assert.equal(calls.length, 6);
+  assert.equal(
+    (await captured.transport(project + "/history", { method: "POST", body: "{}" })).status,
+    400,
+  );
+  assert.equal(calls.length, 7);
 });
 
 test("old captured client never rebinds or dispatches after account switch or expiry", async () => {
