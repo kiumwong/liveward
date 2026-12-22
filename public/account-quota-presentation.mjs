@@ -127,7 +127,6 @@ export function createAccountQuotaPresentation({
   section.appendChild(stopButton);
   root.appendChild(section);
 
-  let generation = 0;
   let checkPending = false;
   let destroyed = false;
   let wasActive = false;
@@ -136,7 +135,6 @@ export function createAccountQuotaPresentation({
 
   function render(view, outcome = null, { stoppedWaiting = false } = {}) {
     if (destroyed) return;
-    generation += 1;
     const identityInvalid =
       outcome?.status === "session_changed" ||
       outcome?.status === "sign_in_required";
@@ -218,7 +216,6 @@ export function createAccountQuotaPresentation({
     ) {
       message.focus();
     }
-    generation += 1;
     // Stopping waiting never cancels or refunds the server-side request and
     // never touches the preserved draft; it only changes what is shown.
     message.textContent = COPY.stopWaiting;
@@ -231,7 +228,6 @@ export function createAccountQuotaPresentation({
 
   function destroy() {
     destroyed = true;
-    generation += 1;
     if (typeof section.remove === "function") section.remove();
     else if (typeof root.removeChild === "function") root.removeChild(section);
   }
