@@ -70,16 +70,20 @@ function knownSnapshot(data, now) {
   }
 }
 
-async function readJson(response, current) {
+async function readJson(response, current, signal) {
   if (
     !response?.body ||
     response.redirected ||
     !Number.isInteger(response.status) ||
     response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json"
-  )
+  ) {
+    void response?.body?.cancel().catch(() => {});
     return null;
+  }
   const reader = response.body.getReader();
   const decoder = new globalThis.TextDecoder("utf-8", { fatal: true });
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
   let size = 0,
     raw = "";
   try {
@@ -95,7 +99,8 @@ async function readJson(response, current) {
   } catch {
     return null;
   } finally {
-    void reader.cancel().catch(() => {});
+    signal.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -221,7 +226,7 @@ export function createAccountQuotaClient({
             void response?.body?.cancel().catch(() => {});
             return stale();
           }
-          const data = await readJson(response, current);
+          const data = await readJson(response, current, controller.signal);
           if (!current()) return stale();
           if (
             response.status === 401 &&
