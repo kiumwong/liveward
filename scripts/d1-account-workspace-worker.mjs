@@ -9,6 +9,7 @@ import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
+import { createAccountGenerationClient } from "../public/account-generation-client.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
@@ -408,6 +409,108 @@ try {
   );
   assert.equal((await request(B, path, { ref: aRef })).status, 409);
   assert.equal((await request(B, path, { ref: bRef })).status, 404);
+  // Run the actual standalone Studio transport against the real mounted
+  // Worker and canonical D1, not a synthetic response adapter. This still
+  // does not mount the real Studio editor.
+  const publicBinding = await (await request(B, "/api/workspace/account-binding")).json();
+  let clientIdentity = {
+    status: "active",
+    epoch: 1,
+    accountRef: bRef,
+    expiresAt: Date.parse(publicBinding.expiresAt),
+  };
+  let editorEpoch = 1,
+    calls = 0,
+    hold = false,
+    signal,
+    release;
+  const reached = new Promise((resolve) => {
+    signal = resolve;
+  });
+  const waitForRelease = new Promise((resolve) => {
+    release = resolve;
+  });
+  const generationClient = createAccountGenerationClient({
+    getIdentity: () => clientIdentity,
+    captureEditor: () => editorEpoch,
+    isEditorCurrent: (epoch) => epoch === editorEpoch,
+    fetchFn: async (endpoint, init) => {
+      calls++;
+      assert.equal(endpoint, "/api/generate");
+      const headers = new Headers(init.headers);
+      assert.equal(headers.has("Authorization"), false);
+      headers.set("Cookie", "__Host-liveward_session=" + B.token);
+      headers.set("Origin", origin);
+      headers.set("Sec-Fetch-Site", "same-origin");
+      const response = await mf.dispatchFetch(origin + endpoint, {
+        method: init.method,
+        headers,
+        body: init.body,
+      });
+      if (hold) {
+        signal();
+        await waitForRelease;
+      }
+      return response;
+    },
+  });
+  const clientGenerated = await generationClient.submit(
+    { kind: "generate", prompt: "Build private draft" },
+    { stream: false },
+  );
+  assert.equal(clientGenerated.status, "completed");
+  assert.equal(clientGenerated.canApply(), true);
+  const clientRefined = await generationClient.submit({
+    kind: "refine",
+    prompt: "Refine private draft",
+    html: clientGenerated.html,
+  });
+  assert.equal(clientRefined.status, "completed");
+  assert.equal(clientRefined.canApply(), true);
+  assert.equal(clientGenerated.canApply(), false);
+  hold = true;
+  const late = generationClient.submit(
+    { kind: "generate", prompt: "Build private draft" },
+    { stream: false },
+  );
+  await reached;
+  editorEpoch++;
+  release();
+  assert.deepEqual(await late, { status: "editor_changed" });
+  assert.equal(calls, 3);
+  assert.equal(clientRefined.canApply(), false);
+  const bQuota = await (await quota(B, bRef)).json();
+  assert.equal(bQuota.generateRemaining, 0);
+  assert.equal(bQuota.refineRemaining, 2);
+  hold = false;
+  assert.deepEqual(
+    await generationClient.submit({ kind: "generate", prompt: "Build private draft" }),
+    { status: "limit", reason: "personal_generate" },
+  );
+  assert.equal(calls, 4);
+  clientIdentity = {
+    status: "active",
+    epoch: 2,
+    accountRef: aRef,
+    expiresAt: clientIdentity.expiresAt,
+  };
+  assert.deepEqual(
+    await generationClient.submit({ kind: "generate", prompt: "Build private draft" }),
+    { status: "session_changed" },
+  );
+  assert.equal(calls, 5);
+  assert.equal(
+    (
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM account_operations WHERE account_id=?")
+        .bind(B.accountId)
+        .first()
+    ).n,
+    3,
+  );
+  console.log(
+    "PASS standalone account generation transport: actual JSON/NDJSON, stale editor drop, typed limit, mismatched cookie/ref refusal, exactly three charges",
+  );
   await db
     .prepare("UPDATE public_oauth_flows SET phase=3 WHERE state_digest=?")
     .bind(A.state)
