@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   STRUCTURED_TEMPLATES,
   renderStructuredSite,
+  publishPreflight,
   validateStructuredContent,
 } from "../public/structured-renderer.mjs";
 
@@ -78,4 +79,27 @@ test("template ink and accent meet 4.5 contrast on background", () => {
     assert.ok(contrast(template.ink, template.bg) >= 4.5, `${name} ink`);
     assert.ok(contrast(template.accent, template.bg) >= 4.5, `${name} accent`);
   }
+});
+
+test("unsafe phone/email values never become hrefs", () => {
+  const page = renderStructuredSite(
+    {
+      ...base,
+      knownFacts: { phone: 'x" onclick="alert(1)', email: 'a@b" onclick="x' },
+    },
+    { mode: "publish" },
+  );
+  assert.ok(!page.includes('href="tel:x'));
+  assert.ok(!page.includes('href="mailto:a@b"'));
+  assert.ok(!page.includes('onclick="alert'));
+});
+
+test("publish preflight surfaces unknowns without inventing or blocking", () => {
+  const result = publishPreflight(base);
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.unknowns, ["opening hours", "prices"]);
+  assert.ok(result.warnings.some((w) => w.includes("opening hours")));
+  const bare = publishPreflight({ businessName: "A", headline: "B" });
+  assert.ok(bare.warnings.some((w) => w.includes("cannot contact")));
+  assert.ok(bare.warnings.some((w) => w.includes("No services")));
 });

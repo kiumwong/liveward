@@ -111,13 +111,29 @@ export function validateStructuredContent(content) {
   });
 }
 
+const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+function telHref(phone) {
+  const digits = phone.replace(/[^0-9+]/g, "");
+  return /^\+?[0-9]{7,15}$/.test(digits) ? digits : "";
+}
+
 function contactHtml(facts, publish) {
   const rows = [];
   if (facts.phone) {
-    rows.push(`<p><a href="tel:${esc(facts.phone)}">Call ${esc(facts.phone)}</a></p>`);
+    const href = telHref(facts.phone);
+    rows.push(
+      href
+        ? `<p><a href="tel:${esc(href)}">Call ${esc(facts.phone)}</a></p>`
+        : `<p>${esc(facts.phone)}</p>`,
+    );
   }
   if (facts.email) {
-    rows.push(`<p><a href="mailto:${esc(facts.email)}">${esc(facts.email)}</a></p>`);
+    rows.push(
+      EMAIL_RE.test(facts.email)
+        ? `<p><a href="mailto:${esc(facts.email)}">${esc(facts.email)}</a></p>`
+        : `<p>${esc(facts.email)}</p>`,
+    );
   }
   if (facts.hours) rows.push(`<p>Hours: ${esc(facts.hours)}</p>`);
   if (facts.address) rows.push(`<p>${esc(facts.address)}</p>`);
@@ -153,4 +169,20 @@ export function renderStructuredSite(content, options = {}) {
     ? `<section aria-labelledby="services"><h2 id="services">Services</h2><ul class="services">${services}</ul></section>`
     : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(site.businessName)}</title><style>:root{--bg:${template.bg};--ink:${template.ink};--accent:${template.accent};--radius:${template.radius}}*{box-sizing:border-box}body{margin:0;font-family:${template.font};background:var(--bg);color:var(--ink)}header,main,footer{max-width:72rem;margin:auto;padding:1.25rem}h1{font-size:clamp(2rem,6vw,4.5rem);line-height:1.02}.hero{padding:4rem 0}.card{border:2px solid var(--accent);border-radius:var(--radius);padding:1.25rem}ul.services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem;list-style:none;padding:0}a{color:var(--accent);font-weight:700}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}@media(max-width:480px){header,main,footer{padding:1rem}.hero{padding:2rem 0}}</style></head><body><a href="#main">Skip to content</a><header><strong>${esc(site.businessName)}</strong></header><main id="main"><section class="hero"><h1>${esc(site.headline)}</h1>${subheadline}</section>${servicesSection}${about}<section class="card" aria-labelledby="contact"><h2 id="contact">Contact</h2>${contactHtml(site.knownFacts, publish)}</section>${prompts}</main><footer><p>${esc(site.businessName)}</p></footer></body></html>`;
+}
+
+// Publish gate: never block on unknowns the owner has not supplied, but
+// surface them explicitly so publish is an informed owner decision.
+export function publishPreflight(content) {
+  const site = validateStructuredContent(content);
+  const warnings = site.unknowns.map((unknown) => `Unknown: ${unknown}`);
+  if (!site.knownFacts.phone && !site.knownFacts.email) {
+    warnings.push("No phone or email: visitors cannot contact the business.");
+  }
+  if (!site.services.length) warnings.push("No services listed.");
+  return Object.freeze({
+    ready: true,
+    warnings: Object.freeze(warnings),
+    unknowns: site.unknowns,
+  });
 }
