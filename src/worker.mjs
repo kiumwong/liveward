@@ -50,6 +50,7 @@ import {
   factsFound,
   scrubFieldFacts,
 } from "./section-generation.mjs";
+import { newSelectNonce, renderSelectPreview, sectionSelectEnabled } from "./section-select.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
 import { createGoogleCallback } from "./auth/google-callback.mjs";
@@ -475,6 +476,24 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         revision: result.revision,
         sections: result.sections,
       });
+    }
+    if (url.pathname === "/api/sections/select-preview") {
+      // Click/tap selection preview (#180): renderer output plus one
+      // nonce-authorized select-only script. No inference, storage or quota.
+      // The returned HTML is for an opaque-sandbox preview frame only and is
+      // never a draft (exactRepair rejects it).
+      if (!sectionSelectEnabled(env))
+        return json({ error: "Section selection is not available.", code: "select_off" }, 404);
+      let preview;
+      try {
+        preview = renderSelectPreview(body?.revision, newSelectNonce());
+      } catch {
+        return json(
+          { error: "That page can't be selected by section.", code: "invalid_request" },
+          422,
+        );
+      }
+      return json(preview);
     }
     if (url.pathname === "/api/sections/refine") {
       // AI refinement of one section (#117 item 13, default off, paid).
