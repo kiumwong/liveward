@@ -1,5 +1,7 @@
 # Architecture
 
+> **Release alignment (December 22, 2026):** Historical architecture baseline; candidate changes and production activation are tracked separately. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 GitHub is the source of truth. Contributors (the founder and AI agents such as ChatGPT, Muse, Claude, Dot and Perplexity) propose changes via feature branches and pull requests. GitHub Actions validates code without cloud credentials. Cloudflare Workers Builds is the sole production deployer: every merge to `main` builds with `npm run check` and deploys. `main` changes only through merged pull requests; a pre-push hook and the `Main guard` workflow stand in for branch protection (see AGENTS.md).
 
 Current runtime: Worker serves trusted static studio assets, API and sandboxed public HTML. D1 stores published snapshots and atomic UTC daily generation counters. Workers AI uses a configurable model from a narrow allowlist (Gemma 4 26B default; see model-catalog.md); attempts and reserved neurons are bounded per UTC day (25 attempts, 10,000 neurons). PILOT_TOKEN is a Cloudflare runtime secret, never a build variable or GitHub secret. The first API-upload deployment embedded UI assets; subsequent Wrangler releases use the source-controlled Worker Static Assets binding. This was an intentional migration, not a byte-for-byte match; automated deployment from `main` is now enabled.
