@@ -1,5 +1,6 @@
 // Frozen restore replay for a disposable local candidate only. This module
 // never writes the independent ledger and never enables restored traffic.
+import { matchesVerifiedWorkspaceBackup } from "./workspace-backup-artifact.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
 import {
   encodeWorkspaceLifecycleSchema,
@@ -14,6 +15,7 @@ export const workspaceRestoreLedgerCandidateSchema = [
     source_id TEXT NOT NULL,
     run_id TEXT NOT NULL,
     artifact_ref TEXT NOT NULL,
+    artifact_digest TEXT NOT NULL,
     day TEXT NOT NULL,
     attempts INTEGER NOT NULL,
     units INTEGER NOT NULL
@@ -25,7 +27,8 @@ export const workspaceRestoreCandidateSchema = [
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     source_id TEXT NOT NULL,
     run_id TEXT NOT NULL,
-    artifact_ref TEXT NOT NULL
+    artifact_ref TEXT NOT NULL,
+    artifact_digest TEXT NOT NULL
   ) STRICT`,
   `CREATE TABLE workspace_restore_receipts (
     account_id TEXT PRIMARY KEY,
@@ -57,7 +60,7 @@ export const workspaceRestoreCandidateSchema = [
 const frozen = `
  EXISTS(SELECT 1 FROM deployment_identity WHERE singleton=1 AND id=?2 AND restore_ready=0)
  AND EXISTS(SELECT 1 FROM workspace_restore_run WHERE singleton=1
-   AND source_id=?2 AND run_id=?3 AND artifact_ref=?4)
+   AND source_id=?2 AND run_id=?3 AND artifact_ref=?4 AND artifact_digest=?12)
  AND (SELECT count FROM generation_quota WHERE day=?8 AND typeof(count)='integer')=?9
  AND (SELECT count FROM generation_quota WHERE day='!neurons:'||?8 AND typeof(count)='integer')=?10
  ${workspaceLifecycleSchemaFence}`;
@@ -122,6 +125,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
       sourceId,
       runId,
       artifactRef,
+      artifactDigest,
       protectedSubject,
       reviewedSchema,
       day,
@@ -140,6 +144,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
       !sourceIdValid(sourceId) ||
       !sourceIdValid(runId) ||
       !sourceIdValid(artifactRef) ||
+      !matchesVerifiedWorkspaceBackup(source, plan) ||
       typeof protectedSubject !== "string" ||
       !protectedSubject ||
       !validDay(day) ||
@@ -186,6 +191,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
       attempts,
       units,
       protectedSubject,
+      artifactDigest,
     ];
     const readPage = () =>
       ledger.batch([
@@ -194,9 +200,9 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
             `SELECT 1 AS frozen FROM closure_lifecycle_control c
             JOIN workspace_restore_cut p ON p.source_id=c.source_id AND p.singleton=1
             WHERE c.singleton=1 AND c.source_id=?1 AND c.frozen=1
-               AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6`,
+               AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6 AND p.artifact_digest=?7`,
           )
-          .bind(sourceId, runId, artifactRef, day, attempts, units),
+          .bind(sourceId, runId, artifactRef, day, attempts, units, artifactDigest),
         ledger
           .prepare(
             "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
@@ -304,6 +310,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
     sourceId,
     runId,
     artifactRef,
+    artifactDigest,
     protectedSubject,
     reviewedSchema,
     day,
@@ -322,6 +329,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
     !sourceIdValid(sourceId) ||
     !sourceIdValid(runId) ||
     !sourceIdValid(artifactRef) ||
+    !matchesVerifiedWorkspaceBackup(source, plan) ||
     typeof protectedSubject !== "string" ||
     !protectedSubject ||
     !validDay(day) ||
@@ -369,6 +377,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
       attempts,
       units,
       protectedSubject,
+      artifactDigest,
     ];
     const meterJson = JSON.stringify(expectedMeters);
     async function checkSource() {
@@ -377,7 +386,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
           `
         SELECT 1 AS matched WHERE ${frozen} AND ?1='' AND ?6=0 AND ?7 IS NULL AND length(?11)>0
         AND NOT EXISTS (
-          SELECT 1 FROM json_each(?12) AS m
+          SELECT 1 FROM json_each(?13) AS m
           WHERE (SELECT count FROM generation_quota WHERE day=json_extract(m.value,'$.day')
             AND typeof(count)='integer') IS NOT json_extract(m.value,'$.attempts')
           OR (SELECT count FROM generation_quota WHERE day='!neurons:'||json_extract(m.value,'$.day')
@@ -394,9 +403,11 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
       FROM closure_lifecycle_control c
       JOIN workspace_restore_cut p ON p.source_id=c.source_id AND p.singleton=1
       WHERE c.singleton=1 AND c.source_id=?1 AND c.frozen=1
-      AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6`;
+      AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6 AND p.artifact_digest=?7`;
     const pin = () =>
-      ledger.prepare(selectCut).bind(sourceId, runId, artifactRef, day, attempts, units);
+      ledger
+        .prepare(selectCut)
+        .bind(sourceId, runId, artifactRef, day, attempts, units, artifactDigest);
     const meterStmt = () =>
       ledger
         .prepare(

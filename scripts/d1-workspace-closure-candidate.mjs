@@ -3,6 +3,11 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  bindVerifiedWorkspaceBackup,
+  digestStoppedWorkspaceBackup,
+  stageVerifiedWorkspaceBackup,
+} from "./lib/workspace-backup-artifact.mjs";
+import {
   checkWorkspaceAccounting,
   checkWorkspacePointers,
 } from "../src/workspace/accounting-reconcile.mjs";
@@ -18,7 +23,7 @@ import {
   workspaceErasureCandidateSchema,
   workspaceErasureAuthoritySchema,
 } from "./lib/workspace-erasure-candidate.mjs";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -467,9 +472,12 @@ try {
     "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
     savedC.projectId,
   );
+  const pins = new Map();
   async function stoppedCopy(path, name) {
     await sourceRuntime.dispose();
     sourceRuntime = null;
+    // Independent capture before the candidate copy exists, while source is stopped.
+    pins.set(path, await digestStoppedWorkspaceBackup(sourcePath));
     await cp(sourcePath, path, { recursive: true });
     sourceRuntime = start(name, sourcePath, "source-db");
     source = await sourceRuntime.getD1Database("DB");
@@ -667,14 +675,10 @@ try {
   );
   assert.equal(cutRows.length, 3); // legacy erased control, workspace erased A, close-only C
   const ledgerAtCut = structuredClone(cutRows);
-  const runId = uid(),
-    artifactRef = uid();
   const day = (await one(source, "SELECT date('now') AS day")).day;
-  const plan = {
+  const commonPlan = {
     mode: "test",
     sourceId: expectedSourceId,
-    runId,
-    artifactRef,
     protectedSubject: candidate.protectedSubject,
     reviewedSchema: erasureManifest,
     day,
@@ -686,16 +690,6 @@ try {
     next: null,
   };
   await ledger.batch(workspaceRestoreLedgerCandidateSchema.map((q) => ledger.prepare(q)));
-  await execute(
-    ledger,
-    "INSERT INTO workspace_restore_cut VALUES (1,?,?,?,?,?,?)",
-    plan.sourceId,
-    plan.runId,
-    plan.artifactRef,
-    plan.day,
-    plan.attempts,
-    plan.units,
-  );
   const expectedMeters = beforeShared
     .filter((row) => !row.day.startsWith("!"))
     .map((row) => ({
@@ -704,33 +698,73 @@ try {
       units: beforeShared.find((m) => m.day === "!neurons:" + row.day).count,
     }));
   await ledger.batch(workspaceRestoreSweepLedgerSchema.map((q) => ledger.prepare(q)));
-  await ledger.batch([
-    ...cutRows.map((row) =>
-      sql(
-        ledger,
-        "INSERT INTO workspace_restore_cut_receipts VALUES (?,?,?,?)",
-        runId,
-        row.account_id,
-        row.closed_at,
-        row.erased_at,
-      ),
-    ),
-    ...expectedMeters.map((row) =>
-      sql(
-        ledger,
-        "INSERT INTO workspace_restore_cut_meters VALUES (?,?,?,?)",
-        runId,
-        row.day,
-        row.attempts,
-        row.units,
-      ),
-    ),
-  ]);
-  const sweepPlan = { ...plan, expectedReceipts: cutRows.length, expectedMeters, pageSize: 2 };
+  const extraBackup = join(root, "unexpected-backup-component");
+  await cp(unsettledPath, extraBackup, { recursive: true });
+  await writeFile(join(extraBackup, "unexpected.txt"), "extra component", { mode: 0o600 });
+  const probePlan = {
+    ...commonPlan,
+    runId: uid(),
+    artifactRef: uid(),
+    artifactDigest: pins.get(unsettledPath),
+  };
+  const incompleteBackup = join(root, "incomplete-backup");
+  await mkdir(incompleteBackup, { mode: 0o700 });
+  const entriesBefore = (await readdir(root)).sort();
+  assert.equal(await stageVerifiedWorkspaceBackup(terminalPath, root, probePlan), null);
+  assert.equal(await stageVerifiedWorkspaceBackup(extraBackup, root, probePlan), null);
+  assert.equal(await stageVerifiedWorkspaceBackup(incompleteBackup, root, probePlan), null);
+  assert.deepEqual((await readdir(root)).sort(), entriesBefore);
+
   async function checkRestore(path, label, expected) {
-    const restore = start(label, path, "source-db");
+    const runId = uid(),
+      artifactRef = uid(),
+      artifactDigest = pins.get(path);
+    const basePlan = { ...commonPlan, runId, artifactRef, artifactDigest };
+    await execute(ledger, "DELETE FROM workspace_restore_cut WHERE singleton=1");
+    await execute(
+      ledger,
+      "INSERT INTO workspace_restore_cut VALUES (1,?,?,?,?,?,?,?)",
+      basePlan.sourceId,
+      runId,
+      artifactRef,
+      artifactDigest,
+      basePlan.day,
+      basePlan.attempts,
+      basePlan.units,
+    );
+    await ledger.batch([
+      ...cutRows.map((row) =>
+        sql(
+          ledger,
+          "INSERT INTO workspace_restore_cut_receipts VALUES (?,?,?,?)",
+          runId,
+          row.account_id,
+          row.closed_at,
+          row.erased_at,
+        ),
+      ),
+      ...expectedMeters.map((row) =>
+        sql(
+          ledger,
+          "INSERT INTO workspace_restore_cut_meters VALUES (?,?,?,?)",
+          runId,
+          row.day,
+          row.attempts,
+          row.units,
+        ),
+      ),
+    ]);
+    const stage = await stageVerifiedWorkspaceBackup(path, root, basePlan);
+    assert.ok(stage);
+    const plan = { ...basePlan, backupStage: stage };
+    const sweepPlan = { ...plan, expectedReceipts: cutRows.length, expectedMeters, pageSize: 2 };
+    const restore = start(label, stage.path, "source-db");
     try {
       const target = await restore.getD1Database("DB");
+      assert.equal(bindVerifiedWorkspaceBackup(stage, target), true);
+      assert.equal(bindVerifiedWorkspaceBackup(stage, source), false);
+      // Target is an isolated test runtime and serving is not enabled.
+      await execute(target, "UPDATE deployment_identity SET restore_ready=0 WHERE singleton=1");
       assert.equal(
         (await one(target, "SELECT active FROM auth_accounts WHERE id=?", C.accountId)).active,
         1,
@@ -738,18 +772,22 @@ try {
       assert.ok(await one(target, "SELECT id FROM workspace_projects WHERE owner=?", A.accountId));
       // A restored backup's readiness marker is untrusted. Pin this
       // isolated copy to frozen before starting or exposing anything.
-      await execute(target, "UPDATE deployment_identity SET restore_ready=0 WHERE singleton=1");
       await execute(
         target,
-        "INSERT INTO workspace_restore_run VALUES (1,?,?,?)",
+        "INSERT INTO workspace_restore_run VALUES (1,?,?,?,?)",
         expectedSourceId,
         runId,
         artifactRef,
+        artifactDigest,
       );
       assert.deepEqual(
         await replayFrozenWorkspacePage(target, ledger, { ...plan, units: plan.units + 1 }),
         { status: "frozen", complete: false },
       );
+      assert.deepEqual(await replayFrozenWorkspacePage(target, ledger, { ...plan, runId: uid() }), {
+        status: "frozen",
+        complete: false,
+      });
       assert.deepEqual(
         await replayFrozenWorkspacePage(target, ledger, { ...plan, artifactRef: uid() }),
         { status: "frozen", complete: false },
@@ -930,6 +968,7 @@ try {
     } finally {
       await restore.dispose();
     }
+    assert.equal(await digestStoppedWorkspaceBackup(path), artifactDigest);
   }
   await checkRestore(unsettledPath, "unsettled-restore", {
     status: "frozen",
@@ -948,7 +987,7 @@ try {
     unresolved: 0,
   });
   console.log(
-    "PASS frozen restore replay on two physical copies: exact surviving/close-only drafts, no erased resurrection, unresolved kept frozen, unchanged independent receipts and shared quota",
+    "PASS frozen restore replay on two byte-verified private copies: exact surviving/close-only drafts, no erased resurrection, unresolved kept frozen, unchanged independent receipts and shared quota",
   );
 } finally {
   await Promise.all([
