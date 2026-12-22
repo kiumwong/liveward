@@ -2,6 +2,10 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import {
+  eraseWorkspaceClosedAccount,
+  workspaceErasureCandidateSchema,
+} from "./lib/workspace-erasure-candidate.mjs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -245,7 +249,7 @@ try {
     savedB = await saveProject(source, B);
   await operation(source, A, "finished");
   await operation(source, B, "finished");
-  await operation(source, A, "unknown");
+  const uncertain = await operation(source, A, "unknown");
   const expectedB = await captureRevisionEvidence(source, { ...mode, owner: B.accountId });
   assert.equal(expectedB.status, "captured");
   const beforeShared = await shared(source);
@@ -371,6 +375,152 @@ try {
   assert.equal(denied.status, "session_ended");
   console.log(
     "PASS explicit workspace close: reviewed schema and ready source only, access revoked, independent receipt, both drafts and usage preserved",
+  );
+
+  const preErasureManifest = manifest;
+  for (const db of [source, reference])
+    await db.batch(workspaceErasureCandidateSchema.map((q) => db.prepare(q)));
+  const erasureManifest = await rows(
+    reference,
+    `SELECT type,name,tbl_name,sql FROM sqlite_schema
+    WHERE type IN ('table','index','trigger','view') AND sql IS NOT NULL
+      AND substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' ORDER BY type,name`,
+  );
+  const candidate = {
+    mode: "test",
+    accountId: A.accountId,
+    closedAt: independent.closed_at,
+    protectedSubject: closureContext(A).protectedSubject,
+  };
+  const erase = (db = source, ack = receipt, ctx = candidate, pin = erasureManifest) =>
+    eraseWorkspaceClosedAccount(db, ctx, ack, pin);
+  const marker = () =>
+    one(
+      source,
+      "SELECT committed_at FROM workspace_erasure_receipts WHERE account_id=?",
+      A.accountId,
+    );
+  assert.equal(await erase(source, receipt, { ...candidate, mode: "public" }), "blocked");
+  assert.equal(await erase(source, receipt, candidate, preErasureManifest), "blocked");
+  // Due time is controlled only inside the local disposable rehearsal.
+  await execute(
+    source,
+    "UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1 WHERE account_id=?",
+    A.accountId,
+  );
+  assert.equal(await erase(), "blocked");
+  assert.equal(await marker(), null);
+  assert.deepEqual(await allOps(source), beforeOps);
+  assert.deepEqual(await shared(source), beforeShared);
+  assert.deepEqual(
+    await rows(
+      source,
+      "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
+      savedA.projectId,
+    ),
+    aBefore,
+  );
+  assert.equal((await settleFreeDispatch(source, uncertain, "failed_counted")).status, "settled");
+  // Drop the destructive write reply after D1 commits, then withhold the
+  // independent receipt write once. Retry must query the source marker only.
+  let writes = 0,
+    acks = 0,
+    closes = 0;
+  const adapter = {
+    prepare(query) {
+      const stmt = source.prepare(query);
+      if (!query.includes("INSERT INTO workspace_erasure_receipts")) return stmt;
+      return {
+        bind(...values) {
+          return {
+            async all() {
+              writes++;
+              await stmt.bind(...values).all();
+              throw new Error("synthetic source write acknowledgement lost");
+            },
+          };
+        },
+      };
+    },
+  };
+  const fakeReceipt = {
+    expectedSourceId,
+    isEnabled: () => receipt.isEnabled(),
+    async recordClosed(id) {
+      closes++;
+      return receipt.recordClosed(id);
+    },
+    async recordErased(id) {
+      acks++;
+      return acks === 1 ? false : receipt.recordErased(id);
+    },
+  };
+  assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
+  assert.ok((await marker())?.committed_at);
+  assert.equal(
+    (
+      await one(
+        ledger,
+        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        A.accountId,
+      )
+    ).erased_at,
+    null,
+  );
+  assert.equal(await erase(adapter, fakeReceipt), "erased");
+  const recorded = (
+    await one(
+      ledger,
+      "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+      A.accountId,
+    )
+  ).erased_at;
+  assert.ok(recorded);
+  assert.equal(await erase(adapter, fakeReceipt), "erased");
+  assert.equal(
+    (
+      await one(
+        ledger,
+        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        A.accountId,
+      )
+    ).erased_at,
+    recorded,
+  );
+  assert.deepEqual([writes, closes, acks], [1, 1, 3]);
+  for (const [table, col] of [
+    ["auth_accounts", "id"],
+    ["auth_account_sessions", "account_id"],
+    ["workspace_projects", "owner"],
+    ["workspace_revisions", "owner"],
+    ["workspace_operations", "owner"],
+    ["workspace_draft_operations", "owner"],
+    ["account_operations", "account_id"],
+    ["public_account_erasure_queue", "account_id"],
+  ]) {
+    assert.equal(
+      (await one(source, `SELECT COUNT(*) AS n FROM ${table} WHERE ${col}=?`, A.accountId)).n,
+      0,
+    );
+  }
+  assert.deepEqual(
+    await rows(
+      source,
+      "SELECT * FROM workspace_revision_usage WHERE scope_id IN (?,?)",
+      A.accountId,
+      savedA.projectId,
+    ),
+    [],
+  );
+  assert.deepEqual(await rows(source, "SELECT * FROM account_operations_cleanup"), []);
+  assert.deepEqual(await rows(source, "PRAGMA foreign_key_check"), []);
+  assert.deepEqual(await shared(source), beforeShared);
+  assert.deepEqual(
+    await verifyRevisionEvidence(source, { ...mode, owner: B.accountId, expected: expectedB }),
+    { status: "consistent" },
+  );
+  console.log(
+    "PASS terminal erasure candidate: unresolved retained; committed source write recovered without repeating delete; exact survivor and shared quota retained",
   );
 } finally {
   await Promise.all([sourceRuntime.dispose(), ledgerRuntime.dispose(), referenceRuntime.dispose()]);
