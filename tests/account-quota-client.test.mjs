@@ -356,3 +356,36 @@ test("quota timeout aborts held headers and late response cannot revive counts",
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(f.client.readView(), UNKNOWN);
 });
+
+test("quota deadline cancels a stalled body without awaiting cancel acknowledgment", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let ready;
+  let canceled = 0;
+  const reading = new Promise((resolve) => {
+    ready = resolve;
+  });
+  const f = fixture(
+    () =>
+      new Response(
+        new ReadableStream({
+          pull() {
+            ready();
+            return new Promise(() => {});
+          },
+          cancel() {
+            canceled++;
+            return new Promise(() => {});
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+  );
+  const pending = f.client.refresh();
+  await reading;
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10000);
+  assert.deepEqual(await pending, { status: "unknown" });
+  assert.equal(canceled, 1);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
