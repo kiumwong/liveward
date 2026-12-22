@@ -356,3 +356,28 @@ test("stop waiting does not clear a later request or revive an earlier staged re
   assert.equal(earlier.canApply(), false);
   assert.equal(f.calls.length, 3);
 });
+
+test("Unicode prompts and complete HTML preserve valid surrogate pairs", async () => {
+  const f = fixture();
+  const prompt = "設計 café 🍵";
+  const got = await f.client.submit({ ...refine, prompt });
+  assert.equal(got.status, "completed");
+  assert.equal(got.html, HTML);
+  assert.equal(JSON.parse(f.calls[0].init.body).prompt, prompt);
+  assert.equal(JSON.parse(f.calls[0].init.body).html, HTML);
+});
+
+test("unpaired surrogates are rejected before dispatch or result application", async () => {
+  for (const invalid of ["\ud800", "\udc00", "\ud800x", "\ud800\ud800"]) {
+    const f = fixture();
+    assert.deepEqual(await f.client.submit({ ...generate, prompt: invalid }), {
+      status: "invalid_input",
+    });
+    const html = "<html><body>" + invalid + "</body></html>";
+    assert.deepEqual(await f.client.submit({ ...refine, html }), { status: "invalid_input" });
+    assert.equal(f.calls.length, 0);
+    const remote = fixture(() => json(200, { status: "completed", html }));
+    assert.deepEqual(await remote.client.submit(generate), { status: "unknown" });
+    assert.equal(remote.calls.length, 1);
+  }
+});
