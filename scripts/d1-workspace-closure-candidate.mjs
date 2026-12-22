@@ -16,6 +16,7 @@ import {
 import {
   eraseWorkspaceClosedAccount,
   workspaceErasureCandidateSchema,
+  workspaceErasureAuthoritySchema,
 } from "./lib/workspace-erasure-candidate.mjs";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -414,13 +415,24 @@ try {
     WHERE type IN ('table','index','trigger','view') AND sql IS NOT NULL
       AND substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' ORDER BY type,name`,
   );
+  const incarnation = uid();
+  await execute(ledger, workspaceErasureAuthoritySchema);
+  for (const db of [source, ledger])
+    await execute(
+      db,
+      "INSERT INTO workspace_erasure_authority VALUES (1,?,?)",
+      expectedSourceId,
+      incarnation,
+    );
   const candidate = {
     mode: "test",
+    sourceId: expectedSourceId,
+    incarnation,
     accountId: A.accountId,
     closedAt: independent.closed_at,
     protectedSubject: closureContext(A).protectedSubject,
   };
-  const erase = (db = source, ack = receipt, ctx = candidate, pin = erasureManifest) =>
+  const erase = (db = source, ack = ledger, ctx = candidate, pin = erasureManifest) =>
     eraseWorkspaceClosedAccount(db, ctx, ack, pin);
   const marker = () =>
     one(
@@ -428,8 +440,8 @@ try {
       "SELECT committed_at FROM workspace_erasure_receipts WHERE account_id=?",
       A.accountId,
     );
-  assert.equal(await erase(source, receipt, { ...candidate, mode: "public" }), "blocked");
-  assert.equal(await erase(source, receipt, candidate, preErasureManifest), "blocked");
+  assert.equal(await erase(source, ledger, { ...candidate, mode: "public" }), "blocked");
+  assert.equal(await erase(source, ledger, candidate, preErasureManifest), "blocked");
   // Due time is controlled only inside the local disposable rehearsal.
   await execute(
     source,
@@ -471,11 +483,16 @@ try {
     "closed",
   );
 
-  // Drop the destructive write reply after D1 commits, then withhold the
-  // independent receipt write once. Retry must query the source marker only.
+  assert.equal(await erase(source, ledger, { ...candidate, incarnation: uid() }), "blocked");
+  assert.equal(
+    await erase(source, ledger, { ...candidate, closedAt: candidate.closedAt + 1 }),
+    "blocked",
+  );
+  assert.equal(await marker(), null);
+  // Lose destructive source acknowledgement after commit. Then lose an
+  // independent acknowledgement before, and later after, its actual commit.
   let writes = 0,
-    acks = 0,
-    closes = 0;
+    acks = 0;
   const adapter = {
     prepare(query) {
       const stmt = source.prepare(query);
@@ -494,15 +511,21 @@ try {
     },
   };
   const fakeReceipt = {
-    expectedSourceId,
-    isEnabled: () => receipt.isEnabled(),
-    async recordClosed(id) {
-      closes++;
-      return receipt.recordClosed(id);
-    },
-    async recordErased(id) {
-      acks++;
-      return acks === 1 ? false : receipt.recordErased(id);
+    prepare(query) {
+      const stmt = ledger.prepare(query);
+      if (!query.includes("UPDATE closure_restore_ledger SET erased_at=?5")) return stmt;
+      return {
+        bind(...values) {
+          return {
+            async all() {
+              acks++;
+              if (acks === 1) throw Error("synthetic independent write unavailable before commit");
+              await stmt.bind(...values).all();
+              throw Error("synthetic receipt acknowledgement lost after commit");
+            },
+          };
+        },
+      };
     },
   };
   assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
@@ -517,6 +540,30 @@ try {
     ).erased_at,
     null,
   );
+  // A different retained source incarnation or a frozen ledger may
+  // not acknowledge the prior committed marker.
+  await execute(
+    ledger,
+    "UPDATE workspace_erasure_authority SET incarnation=? WHERE singleton=1",
+    uid(),
+  );
+  assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
+  await execute(
+    ledger,
+    "UPDATE workspace_erasure_authority SET incarnation=? WHERE singleton=1",
+    incarnation,
+  );
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  // Ensure the independent acknowledgement clock is later than source commit;
+  // recorded evidence must preserve the original source timestamp regardless.
+  const srcCommitted = (await marker()).committed_at;
+  for (let wait = 0; wait < 4; wait++) {
+    if ((await one(ledger, "SELECT unixepoch() AS now")).now > srcCommitted) break;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  }
+  assert.ok((await one(ledger, "SELECT unixepoch() AS now")).now > srcCommitted);
   assert.equal(await erase(adapter, fakeReceipt), "erased");
   const recorded = (
     await one(
@@ -525,7 +572,7 @@ try {
       A.accountId,
     )
   ).erased_at;
-  assert.ok(recorded);
+  assert.equal(recorded, srcCommitted);
   assert.equal(await erase(adapter, fakeReceipt), "erased");
   assert.equal(
     (
@@ -537,7 +584,46 @@ try {
     ).erased_at,
     recorded,
   );
-  assert.deepEqual([writes, closes, acks], [1, 1, 3]);
+  // A different existing independent timestamp is never overwritten.
+  await execute(
+    ledger,
+    "UPDATE closure_restore_ledger SET erased_at=? WHERE account_id=?",
+    recorded + 1,
+    A.accountId,
+  );
+  assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
+  assert.equal(
+    (
+      await one(
+        ledger,
+        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        A.accountId,
+      )
+    ).erased_at,
+    recorded + 1,
+  );
+  await execute(
+    ledger,
+    "UPDATE closure_restore_ledger SET erased_at=? WHERE account_id=?",
+    recorded,
+    A.accountId,
+  );
+  const legacyClosedAt = (
+    await one(
+      ledger,
+      "SELECT closed_at FROM closure_restore_ledger WHERE account_id=?",
+      control.accountId,
+    )
+  ).closed_at;
+  assert.equal(
+    await erase(adapter, fakeReceipt, {
+      ...candidate,
+      accountId: control.accountId,
+      closedAt: legacyClosedAt,
+    }),
+    "blocked",
+  );
+  assert.deepEqual([writes, acks], [1, 2]);
   for (const [table, col] of [
     ["auth_accounts", "id"],
     ["auth_account_sessions", "account_id"],
@@ -570,7 +656,7 @@ try {
     { status: "consistent" },
   );
   console.log(
-    "PASS terminal erasure candidate: unresolved retained; committed source write recovered without repeating delete; exact survivor and shared quota retained",
+    "PASS terminal erasure candidate: unresolved retained; both lost acknowledgements reconciled at exact source time; no repeated delete or shared refund",
   );
   // The original ledger freezes only after real closure/erasure receipts
   // exist. Both restored targets are independent stopped physical copies.

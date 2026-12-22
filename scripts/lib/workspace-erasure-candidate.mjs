@@ -6,10 +6,20 @@ import {
 } from "../../src/auth/workspace-lifecycle-schema.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
 
+// Independently pinned to the approved ready-source incarnation. The same
+// shape is initialized separately in source and independent receipt DBs.
+export const workspaceErasureAuthoritySchema = `CREATE TABLE workspace_erasure_authority (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    source_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL
+  ) STRICT`;
+
 export const workspaceErasureCandidateSchema = [
+  workspaceErasureAuthoritySchema,
   `CREATE TABLE workspace_erasure_receipts (
     account_id TEXT PRIMARY KEY,
     source_id TEXT NOT NULL,
+    incarnation TEXT,
     closed_at INTEGER NOT NULL,
     committed_at INTEGER NOT NULL CHECK(committed_at>=closed_at)
   ) STRICT`,
@@ -42,10 +52,12 @@ export const workspaceErasureCandidateSchema = [
 const active = `AND NOT EXISTS (SELECT 1 FROM account_operations o
   WHERE o.account_id=q.account_id AND o.state IN ('reserved','dispatched','unknown'))`;
 const ready = `EXISTS (SELECT 1 FROM deployment_identity
-  WHERE singleton=1 AND id=?2 AND restore_ready=1)`;
+  WHERE singleton=1 AND id=?2 AND restore_ready=1)
+ AND EXISTS(SELECT 1 FROM workspace_erasure_authority
+   WHERE singleton=1 AND source_id=?2 AND incarnation=?6)`;
 const attempt = `
- INSERT INTO workspace_erasure_receipts(account_id,source_id,closed_at,committed_at)
- SELECT q.account_id,?2,q.closed_at,unixepoch()
+ INSERT INTO workspace_erasure_receipts(account_id,source_id,incarnation,closed_at,committed_at)
+ SELECT q.account_id,?2,?6,q.closed_at,unixepoch()
  FROM public_account_erasure_queue q JOIN auth_accounts a ON a.id=q.account_id
  WHERE q.account_id=?1 AND q.closed_at=?3 AND q.closed_at<=unixepoch()
    AND q.eligible_at<=unixepoch() AND q.retry_after<=unixepoch()
@@ -57,9 +69,11 @@ const attempt = `
    ${workspaceLifecycleSchemaFence}
  RETURNING account_id`;
 const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
-  WHERE r.account_id=?1 AND r.source_id=?2 AND r.closed_at=?3 AND ${ready}
+  WHERE r.account_id=?1 AND r.source_id=?2 AND r.closed_at=?3
+    AND r.incarnation=?6 AND r.committed_at<=unixepoch() AND ${ready}
     AND length(?4)>0
     AND NOT EXISTS(SELECT 1 FROM auth_accounts a WHERE a.id=r.account_id)
+    AND NOT EXISTS(SELECT 1 FROM auth_account_sessions a WHERE a.account_id=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM public_account_erasure_queue q WHERE q.account_id=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_projects p WHERE p.owner=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_operations p WHERE p.owner=r.account_id)
@@ -70,63 +84,91 @@ const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
     AND NOT EXISTS(SELECT 1 FROM account_operations_cleanup WHERE scope='account:'||r.account_id)
     ${workspaceLifecycleSchemaFence}`;
 
+const independentReady = `EXISTS (
+  SELECT 1 FROM closure_lifecycle_control c
+  JOIN workspace_erasure_authority a ON a.singleton=1 AND a.source_id=c.source_id
+  WHERE c.singleton=1 AND c.frozen=0 AND c.source_id=?2 AND a.incarnation=?4)`;
+const independentRead = `SELECT erased_at FROM closure_restore_ledger
+  WHERE account_id=?1 AND closed_at=?3 AND ${independentReady}`;
+const independentSet = `UPDATE closure_restore_ledger SET erased_at=?5
+  WHERE account_id=?1 AND closed_at=?3 AND erased_at IS NULL AND ?5>=closed_at
+    AND ${independentReady} RETURNING erased_at`;
+
 export async function eraseWorkspaceClosedAccount(db, context, ledger, reviewedSchema) {
-  const { accountId, closedAt, protectedSubject, mode } = context ?? {};
-  const sourceId = ledger?.expectedSourceId;
+  const { accountId, closedAt, protectedSubject, mode, sourceId, incarnation } = context ?? {};
   if (
     mode !== "test" ||
+    !db ||
+    !ledger ||
+    db === ledger ||
     !sourceIdValid(accountId) ||
     !sourceIdValid(sourceId) ||
+    !sourceIdValid(incarnation) ||
     !Number.isSafeInteger(closedAt) ||
     closedAt < 1 ||
     typeof protectedSubject !== "string" ||
-    !protectedSubject ||
-    typeof ledger?.recordClosed !== "function" ||
-    typeof ledger?.recordErased !== "function" ||
-    typeof ledger?.isEnabled !== "function"
+    !protectedSubject
   )
     return "blocked";
   const manifest = encodeWorkspaceLifecycleSchema(reviewedSchema);
-  if (
-    !manifest ||
-    !workspaceErasureCandidateSchema.every((sql) =>
-      JSON.parse(manifest).some((row) => row.sql === sql),
-    )
-  )
-    return "blocked";
-  // The manifest must be supplied by the trusted operator path from separate
-  // reviewed DDL, never read from the target. This local-only slice does not
-  // establish hosted freeze-cut or migration approval.
-  const args = [accountId, sourceId, closedAt, protectedSubject, manifest];
-  try {
-    if ((await ledger.isEnabled()) !== true) return "blocked";
-    const readCommit = () =>
-      db
-        .prepare(committedEvidence)
-        .bind(...args)
-        .first();
-    const sync = async () => {
-      try {
-        return (await ledger.recordErased(accountId)) === true ? "erased" : "receipt_pending";
-      } catch {
-        return "receipt_pending";
+  if (!manifest) return "blocked";
+  const definitions = new Set(JSON.parse(manifest).map((row) => row.sql));
+  if (!workspaceErasureCandidateSchema.every((sql) => definitions.has(sql))) return "blocked";
+  // Separate trusted manifest/identity from target-controlled rows. Neither
+  // the old auth-only reconciliation nor frozen replay can confirm this write.
+  const src = [accountId, sourceId, closedAt, protectedSubject, manifest, incarnation];
+  const independent = [accountId, sourceId, closedAt, incarnation];
+  const readCommit = () =>
+    db
+      .prepare(committedEvidence)
+      .bind(...src)
+      .first();
+  const readLedger = () =>
+    ledger
+      .prepare(independentRead)
+      .bind(...independent)
+      .first();
+  const validTime = (value) => Number.isSafeInteger(value) && value >= closedAt;
+  const sync = async (committedAt) => {
+    try {
+      let known = await readLedger();
+      if (known?.erased_at === null) {
+        try {
+          await ledger
+            .prepare(independentSet)
+            .bind(...independent, committedAt)
+            .all();
+        } catch {
+          // An unavailable acknowledgement is not evidence of rollback or
+          // failure. Only an exact readback under this pin confirms success.
+        }
+        known = await readLedger();
       }
-    };
-    if (Number.isSafeInteger((await readCommit())?.committed_at)) return sync();
-    // Independent closure receipt first. The exact source queue time and all
-    // source conditions are checked again inside the only destructive statement.
-    if ((await ledger.recordClosed(accountId)) !== true) return "blocked";
+      return known?.erased_at === committedAt && (await readCommit())?.committed_at === committedAt
+        ? "erased"
+        : "receipt_pending";
+    } catch {
+      return "receipt_pending";
+    }
+  };
+  try {
+    const previous = (await readCommit())?.committed_at;
+    if (validTime(previous)) return sync(previous);
+    // The exact independent close receipt must already exist. Never call
+    // recordClosed again: legacy re-close semantics can clear erased_at.
+    if ((await readLedger())?.erased_at !== null) return "blocked";
     let wrote;
     try {
       wrote = await db
         .prepare(attempt)
-        .bind(...args)
+        .bind(...src)
         .all();
     } catch {
-      // A lost acknowledgement is not a reason to issue another DELETE.
-      return Number.isSafeInteger((await readCommit())?.committed_at) ? sync() : "unconfirmed";
+      const committedAt = (await readCommit())?.committed_at;
+      return validTime(committedAt) ? sync(committedAt) : "unconfirmed";
     }
-    if (Number.isSafeInteger((await readCommit())?.committed_at)) return sync();
+    const committedAt = (await readCommit())?.committed_at;
+    if (validTime(committedAt)) return sync(committedAt);
     return wrote?.success === true && wrote.results?.length === 0 ? "blocked" : "unconfirmed";
   } catch {
     return "unconfirmed";
