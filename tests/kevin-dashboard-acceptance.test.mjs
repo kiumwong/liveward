@@ -64,6 +64,12 @@ class FakeElement {
     this.ownerDocument.activeElement = this;
   }
 
+  blur() {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
   findAll(tagName) {
     const found = [];
     for (const child of this.children) {
@@ -152,7 +158,10 @@ test("shared attempts and compute are shared capacity, not personal limits", () 
 test("unknown view invents no numbers or reset claim and offers check again", () => {
   const { presentation, message, checkButton, calls } = setup();
   presentation.render({ status: "unknown", known: false });
-  assert.equal(message.textContent, "We couldn't verify your remaining usage. Check again.");
+  assert.equal(
+    message.textContent,
+    "We couldn't verify your remaining usage. Check again.",
+  );
   assert.doesNotMatch(message.textContent, /\d/);
   assert.doesNotMatch(message.textContent, /midnight/);
   assert.equal(checkButton.hidden, false);
@@ -164,8 +173,14 @@ test("unknown view invents no numbers or reset claim and offers check again", ()
 test("non-canonical views are rejected as unknown", () => {
   assert.equal(isCanonicalQuotaView(knownView()), true);
   assert.equal(isCanonicalQuotaView(knownView({ generateCap: 5 })), false);
-  assert.equal(isCanonicalQuotaView(knownView({ guestGenerationEnabled: true })), false);
-  assert.equal(isCanonicalQuotaView(knownView({ generateRemaining: 9 })), false);
+  assert.equal(
+    isCanonicalQuotaView(knownView({ guestGenerationEnabled: true })),
+    false,
+  );
+  assert.equal(
+    isCanonicalQuotaView(knownView({ generateRemaining: 9 })),
+    false,
+  );
   assert.equal(isCanonicalQuotaView(null), false);
   const { presentation, message } = setup();
   presentation.render(knownView({ generateCap: 5, generateRemaining: 5 }));
@@ -297,4 +312,87 @@ test("explicit root and callback ports are required", () => {
       }),
     /ports required/,
   );
+});
+
+test("check completion after a newer render re-enables the current control", async () => {
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { presentation, message, checkButton } = setup({
+    onCheckAgain: () => pending,
+  });
+  presentation.render({ status: "unknown", known: false });
+  checkButton.click();
+  presentation.render(
+    { status: "unknown", known: false },
+    { status: "unknown" },
+  );
+  assert.equal(checkButton.disabled, true);
+  release();
+  await pending;
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(checkButton.hidden, false);
+  assert.equal(checkButton.disabled, false);
+  assert.match(message.textContent, /couldn't verify/);
+});
+
+test("rejected check-again callback is handled and control recovers", async () => {
+  const { presentation, checkButton } = setup({
+    onCheckAgain: () => Promise.reject(new Error("offline")),
+  });
+  presentation.render({ status: "unknown", known: false });
+  checkButton.click();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(checkButton.disabled, false);
+});
+
+test("identity invalidation suppresses previously known account numbers", () => {
+  const { presentation, message, checkButton } = setup();
+  presentation.render(knownView());
+  assert.match(message.textContent, /1 of 2 generations/);
+  presentation.render(knownView(), { status: "session_changed" });
+  assert.doesNotMatch(message.textContent, /1 of 2|3 of 3|midnight/);
+  assert.match(message.textContent, /session changed/i);
+  assert.equal(checkButton.hidden, false);
+  presentation.render(knownView(), { status: "sign_in_required" });
+  assert.doesNotMatch(message.textContent, /1 of 2|3 of 3|midnight/);
+  assert.match(message.textContent, /Sign in/);
+});
+
+test("stop waiting is idempotent per active operation across re-renders", () => {
+  const { presentation, message, stopButton, calls } = setup();
+  presentation.render(knownView({ inFlight: true }));
+  stopButton.click();
+  assert.equal(calls.stop, 1);
+  presentation.render(knownView({ inFlight: true }));
+  assert.equal(stopButton.hidden, true);
+  stopButton.hidden = false;
+  stopButton.disabled = false;
+  stopButton.click();
+  assert.equal(calls.stop, 1);
+  assert.match(message.textContent, /previous draft is unchanged/);
+  presentation.render(knownView({ inFlight: false }));
+  presentation.render(knownView({ inFlight: true }));
+  assert.equal(stopButton.hidden, false);
+  stopButton.click();
+  assert.equal(calls.stop, 2);
+});
+
+test("focus moves to status when the focused button hides", () => {
+  const { root, presentation, message, checkButton, stopButton } = setup();
+  presentation.render({ status: "unknown", known: false });
+  checkButton.focus();
+  presentation.render(knownView());
+  assert.equal(checkButton.hidden, true);
+  assert.equal(root.ownerDocument.activeElement, message);
+  assert.equal(message.getAttribute("tabindex"), "-1");
+  presentation.render(knownView({ inFlight: true }));
+  stopButton.focus();
+  stopButton.click();
+  assert.equal(stopButton.hidden, true);
+  assert.equal(root.ownerDocument.activeElement, message);
 });

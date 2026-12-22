@@ -14,14 +14,16 @@ const COPY = Object.freeze({
     "You've used today's 3 whole-site refinements. Refinements reset at midnight UTC.",
   sharedAttempts:
     "Liveward's shared daily capacity has been reached. Try again after midnight UTC.",
-  sharedCompute: "Liveward's shared daily capacity has been reached. Try again after midnight UTC.",
+  sharedCompute:
+    "Liveward's shared daily capacity has been reached. Try again after midnight UTC.",
   unknown: "We couldn't verify your remaining usage. Check again.",
   active: "A generation or refinement is already in progress.",
   stopWaiting:
     "We couldn't confirm the result. Your previous draft is unchanged. " +
     "The request may still count toward your limit.",
   signIn: "Sign in to see your remaining usage.",
-  sessionChanged: "Your session changed. Check again to see your remaining usage.",
+  sessionChanged:
+    "Your session changed. Check again to see your remaining usage.",
 });
 
 const LIMIT_REASONS = new Set([
@@ -31,7 +33,8 @@ const LIMIT_REASONS = new Set([
   "shared_compute",
 ]);
 
-const within = (value, cap) => Number.isSafeInteger(value) && value >= 0 && value <= cap;
+const within = (value, cap) =>
+  Number.isSafeInteger(value) && value >= 0 && value <= cap;
 
 // A view is only trusted when it matches the canonical client contract
 // exactly; anything else renders as unknown with no numbers or reset claim.
@@ -86,7 +89,11 @@ const STYLE = [
   "align-items:stretch}.lw-quota button{width:100%}}",
 ].join("");
 
-export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiting } = {}) {
+export function createAccountQuotaPresentation({
+  root,
+  onCheckAgain,
+  onStopWaiting,
+} = {}) {
   const doc = root?.ownerDocument;
   if (
     !root ||
@@ -107,6 +114,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   const message = doc.createElement("p");
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
+  message.setAttribute("tabindex", "-1");
   const checkButton = doc.createElement("button");
   checkButton.type = "button";
   checkButton.textContent = "Check again";
@@ -121,14 +129,19 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
 
   let generation = 0;
   let checkPending = false;
-  let stopPending = false;
   let destroyed = false;
+  let wasActive = false;
+  let activeEpoch = 0;
+  let stoppedEpoch = 0;
 
   function render(view, outcome = null, { stoppedWaiting = false } = {}) {
     if (destroyed) return;
     generation += 1;
-    stopPending = false;
-    const known = isCanonicalQuotaView(view);
+    const identityInvalid =
+      outcome?.status === "session_changed" ||
+      outcome?.status === "sign_in_required";
+    // Identity invalidation suppresses any previously known account numbers.
+    const known = isCanonicalQuotaView(view) && !identityInvalid;
     const parts = [];
     if (known) {
       parts.push(
@@ -148,35 +161,63 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     message.textContent = parts.join(" ");
 
     const active =
-      (known && view.inFlight) || outcome?.status === "active" || outcome?.status === "local_busy";
-    stopButton.hidden = !active;
-    stopButton.disabled = false;
+      !identityInvalid &&
+      ((known && view.inFlight) ||
+        outcome?.status === "active" ||
+        outcome?.status === "local_busy");
+    if (active && !wasActive) activeEpoch += 1;
+    wasActive = active;
+    const alreadyStopped = active && stoppedEpoch === activeEpoch;
+    if (alreadyStopped && !parts.includes(COPY.stopWaiting)) {
+      message.textContent = `${message.textContent} ${COPY.stopWaiting}`.trim();
+    }
+    stopButton.hidden = !active || alreadyStopped;
+    stopButton.disabled = alreadyStopped;
     checkButton.hidden = known && !fromOutcome && !active;
     checkButton.disabled = checkPending;
+    // Never strand focus on a control that just hid; move it to the status.
+    const focused = doc.activeElement;
+    if (
+      (focused === checkButton && checkButton.hidden) ||
+      (focused === stopButton && stopButton.hidden)
+    ) {
+      if (typeof message.focus === "function") message.focus();
+    }
   }
 
   checkButton.addEventListener("click", () => {
     if (destroyed || checkPending) return;
     checkPending = true;
     checkButton.disabled = true;
-    const atClick = generation;
     let result;
     try {
       result = onCheckAgain();
     } catch {
       result = null;
     }
-    Promise.resolve(result).finally(() => {
-      checkPending = false;
-      // A newer render invalidates this completion; never announce stale state.
-      if (!destroyed && generation === atClick) checkButton.disabled = false;
-    });
+    Promise.resolve(result)
+      .catch(() => {
+        // Caller owns recovery; a rejected check must not surface unhandled.
+      })
+      .finally(() => {
+        checkPending = false;
+        // Always reconcile the current control, even after a newer render;
+        // completion itself never applies or announces stale data.
+        if (!destroyed) checkButton.disabled = false;
+      });
   });
 
   stopButton.addEventListener("click", () => {
-    if (destroyed || stopPending) return;
-    stopPending = true;
+    if (destroyed || !wasActive || stoppedEpoch === activeEpoch) return;
+    stoppedEpoch = activeEpoch;
     stopButton.disabled = true;
+    stopButton.hidden = true;
+    if (
+      doc.activeElement === stopButton &&
+      typeof message.focus === "function"
+    ) {
+      message.focus();
+    }
     generation += 1;
     // Stopping waiting never cancels or refunds the server-side request and
     // never touches the preserved draft; it only changes what is shown.
