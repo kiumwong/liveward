@@ -2,6 +2,7 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import { verifyWorkspaceRestoreEvidenceBundle } from "./lib/workspace-restore-evidence-bundle.mjs";
 import {
   digestLegacyReceiptCut,
   legacyCutStagingSchema,
@@ -713,6 +714,8 @@ try {
     savedC.projectId,
   );
   const pins = new Map();
+  const expectedC = await captureRevisionEvidence(source, { ...mode, owner: C.accountId });
+  assert.equal(expectedC.status, "captured");
   async function stoppedCopy(path, name) {
     await sourceRuntime.dispose();
     sourceRuntime = null;
@@ -1310,6 +1313,72 @@ try {
         ),
         null,
       );
+      const expectedOwners = [
+        { owner: B.accountId, evidence: expectedB },
+        { owner: C.accountId, evidence: expectedC },
+      ].sort((x, y) => x.owner.localeCompare(y.owner));
+      const bundle = { sweep: sweepPlan, expectedOwners };
+      if (expected.complete) {
+        const full = {
+          status: "frozen",
+          packetComplete: true,
+          ownersChecked: 2,
+          projectsChecked: 2,
+          revisionsChecked: 4,
+          receiptsChecked: 3,
+        };
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), full);
+        assert.deepEqual(
+          await verifyWorkspaceRestoreEvidenceBundle(target, ledger, {
+            ...bundle,
+            expectedOwners: expectedOwners.slice(0, 1),
+          }),
+          { status: "frozen", packetComplete: false, reason: "workspace_inventory" },
+        );
+        // A legacy/older but internally consistent project title can have
+        // unchanged pointers/counters. Independent bytes must still refuse it.
+        const oldTitle = (
+          await one(target, "SELECT title FROM workspace_projects WHERE id=?", savedC.projectId)
+        ).title;
+        await execute(
+          target,
+          "UPDATE workspace_projects SET title=? WHERE id=?",
+          "Older private title",
+          savedC.projectId,
+        );
+        assert.deepEqual(await checkWorkspacePointers(target, mode), { status: "consistent" });
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), {
+          status: "frozen",
+          packetComplete: false,
+          reason: "workspace_evidence",
+        });
+        await execute(
+          target,
+          "UPDATE workspace_projects SET title=? WHERE id=?",
+          oldTitle,
+          savedC.projectId,
+        );
+        await execute(
+          target,
+          "UPDATE workspace_revision_usage SET content_bytes=content_bytes+1 WHERE scope='database' AND scope_id='all'",
+        );
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), {
+          status: "frozen",
+          packetComplete: false,
+          reason: "workspace_consistency",
+        });
+        await execute(
+          target,
+          "UPDATE workspace_revision_usage SET content_bytes=content_bytes-1 WHERE scope='database' AND scope_id='all'",
+        );
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), full);
+      } else {
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), {
+          status: "frozen",
+          packetComplete: false,
+          reason: "receipt_coverage",
+        });
+      }
       if (expected.complete) {
         assert.deepEqual(
           await one(
