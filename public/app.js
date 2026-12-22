@@ -319,6 +319,7 @@ let pendingStarter = -1;
 // the user switched projects (or a newer operation started) is discarded
 // instead of being committed into the wrong project.
 let operationSeq = 0;
+let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
 // Two-step destructive confirmation for project deletion (project id or null).
 let deleteArmedId = null;
 // Two-step destructive confirmation for release removal (release id or null).
@@ -1381,6 +1382,7 @@ function hideCandidate() {
 }
 // --- Creation ---------------------------------------------------------------
 async function createWebsite() {
+  if (joinedMode) return; // join wire owns generation (capture intercept)
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
@@ -1439,6 +1441,7 @@ async function createWebsite() {
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
 async function refineWebsite() {
+  if (joinedMode) return; // join wire owns refinement (capture intercept)
   if (busy) return;
   const instruction = $("refineInput").value.trim();
   if (!instruction) {
@@ -2190,15 +2193,17 @@ async function addInspiration() {
 // --- Creation readiness & auth gate -----------------------------------------
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
-  const auth = pilotTokenPresent();
+  const auth = joinedMode || pilotTokenPresent();
   // Without the token, Create stays clickable and opens the Pilot access
   // panel, so the gate is discoverable (V0.5.2 hid the token field).
   $("generate").disabled = busy || !hasSummary;
   $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
   $("creationHint").textContent = !hasSummary
     ? "Describe your project first."
-    : !auth
-      ? "Enter the founder pilot token (person icon, top right) to generate or refine."
+    : joinedMode
+      ? "2 generations + 3 refinements per day. Resets daily."
+      : !auth
+        ? "Enter the founder pilot token (person icon, top right) to generate or refine."
       : !references.length
         ? "Ready to generate. Add inspiration to influence the design and outcome."
         : "Ready to generate with your selected website inspiration.";
@@ -2751,3 +2756,32 @@ mountPublicAccount({
 });
 mobile(false);
 enforcePublishBoundary();
+
+// --- Joined-mode seam (Job, Dec 21 21:28 ET) -------------------------------
+// The join layer (join/studio-join.mjs) reads/applies the draft only
+// through this seam. lease() snapshots the canApply fence; applyGenerated
+// commits through the normal commitDraft history path. No token access.
+globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  getHtml: () => html,
+  lease: () =>
+    Object.freeze({
+      projectId: currentProjectId,
+      draftRevision,
+      operationSeq,
+      html,
+    }),
+  applyGenerated: (newHtml, kind) => {
+    if (typeof newHtml !== "string" || !newHtml) return false;
+    commitDraft(newHtml, kind === "refine" ? "Applied refinement" : "Generated website");
+    showStage("editor");
+    return true;
+  },
+  setJoinedMode: (on) => {
+    joinedMode = on === true;
+    updateAuthState();
+    enforcePublishBoundary();
+  },
+  get joinedMode() {
+    return joinedMode;
+  },
+});

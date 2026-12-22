@@ -100,6 +100,8 @@ export function createStudioMount({
   setDraftHtml = null,
   quotaState = null,
   timeZone = undefined,
+  externalSave = null,
+  externalCheckSave = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -129,6 +131,7 @@ export function createStudioMount({
     setDraftHtml,
   });
   let checking = false;
+  let externalSaveLabel = null;
   let autosaveTimer = null;
   let lastToken = null;
   // Studio-fix round (Dec 21): signed-out notice only after a live
@@ -296,16 +299,15 @@ export function createStudioMount({
     showNote(
       quotaNoteEl,
       quota?.mounted
-        ? [quota.copy, quota.allowanceCopy, quota.sharedCopy, quota.resetCopy]
-            .filter(Boolean)
-            .join(" ")
+        ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
         : "",
     );
     statusEl.textContent = checking
       ? "Checking your account…"
       : signedOutNotice && session.identity?.status !== "active"
         ? "Signed out — sign in to see your websites"
-        : saveStatusCopy(session, { unknown: saveUnknown });
+        : externalSaveLabel ??
+          saveStatusCopy(session, { unknown: saveUnknown });
     announcer.announceSaveState(statusEl.textContent);
     checkBtn.hidden = !saveUnknown;
     // Expiring-soon warning from the identity guard model (5-min warn).
@@ -763,6 +765,21 @@ export function createStudioMount({
   }
 
   async function save() {
+    if (typeof externalSave === "function") {
+      // Joined mode: the save/reopen wire owns dispatch + exact-ack
+      // settle. "Saved" only on its exact ack; unknown shows Check
+      // and this path never resends (wire yields no dispatch).
+      const r = await externalSave({
+        projectId: session.autosave?.projectId ?? null,
+        baseRevision: session.autosave?.baseRevision ?? 0,
+        html: getDraftHtml(),
+        identity: session.identity,
+      });
+      saveUnknown = r?.saveUnknown === true;
+      externalSaveLabel = r?.label ?? null;
+      render();
+      return r;
+    }
     if (saveUnknown) {
       showNote(actionNoteEl, "Check save status before saving again.");
       render();
@@ -1426,6 +1443,13 @@ export function createStudioMount({
   }
 
   async function checkSaveStatus() {
+    if (typeof externalCheckSave === "function") {
+      const r = await externalCheckSave();
+      saveUnknown = r?.saveUnknown === true;
+      externalSaveLabel = r?.label ?? externalSaveLabel;
+      render();
+      return r;
+    }
     // Dot 9d5dfec7: Check resolves the ORIGINAL operation receipt,
     // read-only. History never clears uncertainty. No receipt seam
     // injected (ChatGPT canonical client pending) = stays unknown.
@@ -1692,17 +1716,6 @@ export function createStudioMount({
   });
 }
 
-// Browser bootstrap (no-op under Node tests).
-if (
-  typeof globalThis.document !== "undefined" &&
-  typeof globalThis.fetch === "function" &&
-  typeof globalThis.window !== "undefined"
-) {
-  const flags = globalThis.__LW_FLAGS__ ?? {};
-  createStudioMount({
-    document: globalThis.document,
-    fetchFn: globalThis.fetch.bind(globalThis),
-    flags,
-    events: globalThis.window,
-  });
-}
+// No auto-bootstrap in the joined copy: join/studio-join.mjs fetches
+// GET /api/studio/config (exact "true" only, default off) and creates
+// this mount only when enabled. Flag off = legacy page untouched.

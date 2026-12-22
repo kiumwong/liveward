@@ -1,0 +1,242 @@
+// Account quota and recovery presentation (LW-KEVIN-02, Kevin, Muse).
+// JOINED COPY (Job, Dec 21 21:28 ET): consumed, not rebuilt. Two
+// copy/a11y patches only, interface unchanged, for Kevin to adopt
+// upstream: (1) reset copy is frozen "Resets daily" (no midnight-UTC
+// claim), (2) message carries no role/aria-live — joined mode has a
+// single live region (#joinLiveRegion) that announces instead.
+// Renders canonical createAccountQuotaClient.readView() snapshots plus typed
+// account-generation outcomes into accessible UI. Explicit root and callback
+// ports only: no global bootstrap, account transport, or provider calls.
+// Nothing here grants or infers permission to Generate or Refine.
+
+const COPY = Object.freeze({
+  policy:
+    "2 generations + 3 refinements per day. Resets daily.",
+  generationExhausted:
+    "You've used today's 2 generations. Resets daily.",
+  refinementExhausted:
+    "You've used today's 3 refinements. Resets daily.",
+  sharedAttempts:
+    "Liveward's shared daily capacity has been reached. Resets daily.",
+  sharedCompute:
+    "Liveward's shared daily capacity has been reached. Resets daily.",
+  unknown: "We couldn't verify your remaining usage. Check again.",
+  active: "A generation or refinement is already in progress.",
+  stopWaiting:
+    "We couldn't confirm the result. Your previous draft is unchanged. " +
+    "The request may still count toward your limit.",
+  signIn: "Sign in to see your remaining usage.",
+  sessionChanged:
+    "Your session changed. Check again to see your remaining usage.",
+});
+
+const LIMIT_REASONS = new Set([
+  "personal_generate",
+  "personal_refine",
+  "shared_attempts",
+  "shared_compute",
+]);
+
+const within = (value, cap) =>
+  Number.isSafeInteger(value) && value >= 0 && value <= cap;
+
+// A view is only trusted when it matches the canonical client contract
+// exactly; anything else renders as unknown with no numbers or reset claim.
+export function isCanonicalQuotaView(view) {
+  return Boolean(
+    view &&
+      typeof view === "object" &&
+      !Array.isArray(view) &&
+      view.status === "known" &&
+      view.known === true &&
+      view.generateCap === 2 &&
+      within(view.generateRemaining, 2) &&
+      view.refineCap === 3 &&
+      within(view.refineRemaining, 3) &&
+      view.sharedAttemptCap === 25 &&
+      within(view.sharedAttemptsRemaining, 25) &&
+      typeof view.sharedComputeExhausted === "boolean" &&
+      typeof view.inFlight === "boolean" &&
+      view.guestGenerationEnabled === false &&
+      typeof view.resetAtUtc === "string" &&
+      Number.isFinite(Date.parse(view.resetAtUtc)),
+  );
+}
+
+function outcomeMessage(outcome, stoppedWaiting) {
+  if (!outcome || typeof outcome !== "object") return null;
+  if (outcome.status === "limit" && LIMIT_REASONS.has(outcome.reason)) {
+    if (outcome.reason === "personal_generate") return COPY.generationExhausted;
+    if (outcome.reason === "personal_refine") return COPY.refinementExhausted;
+    if (outcome.reason === "shared_attempts") return COPY.sharedAttempts;
+    return COPY.sharedCompute;
+  }
+  if (outcome.status === "active" || outcome.status === "local_busy") {
+    return COPY.active;
+  }
+  if (outcome.status === "unknown") {
+    return stoppedWaiting ? COPY.stopWaiting : COPY.unknown;
+  }
+  if (outcome.status === "sign_in_required") return COPY.signIn;
+  if (outcome.status === "session_changed") return COPY.sessionChanged;
+  return null;
+}
+
+const STYLE = [
+  ".lw-quota{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;",
+  "max-width:100%;box-sizing:border-box}",
+  ".lw-quota p{margin:0;flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}",
+  ".lw-quota button{min-height:44px;padding:.5rem 1rem;cursor:pointer}",
+  ".lw-quota button:focus-visible{outline:3px solid currentColor;",
+  "outline-offset:2px}",
+  "@media (max-width:480px){.lw-quota{flex-direction:column;",
+  "align-items:stretch}.lw-quota button{width:100%}}",
+].join("");
+
+export function createAccountQuotaPresentation({
+  root,
+  onCheckAgain,
+  onStopWaiting,
+} = {}) {
+  const doc = root?.ownerDocument;
+  if (
+    !root ||
+    typeof root.appendChild !== "function" ||
+    !doc ||
+    typeof doc.createElement !== "function" ||
+    typeof onCheckAgain !== "function" ||
+    typeof onStopWaiting !== "function"
+  ) {
+    throw Error("Explicit quota presentation root and callback ports required");
+  }
+
+  const section = doc.createElement("section");
+  section.className = "lw-quota";
+  section.setAttribute("aria-label", "Daily usage");
+  const style = doc.createElement("style");
+  style.textContent = STYLE;
+  const message = doc.createElement("p");
+  message.setAttribute("tabindex", "-1");
+  const checkButton = doc.createElement("button");
+  checkButton.type = "button";
+  checkButton.textContent = "Check again";
+  const stopButton = doc.createElement("button");
+  stopButton.type = "button";
+  stopButton.textContent = "Stop waiting";
+  section.appendChild(style);
+  section.appendChild(message);
+  section.appendChild(checkButton);
+  section.appendChild(stopButton);
+  root.appendChild(section);
+
+  let generation = 0;
+  let checkPending = false;
+  let destroyed = false;
+  let wasActive = false;
+  let activeEpoch = 0;
+  let stoppedEpoch = 0;
+
+  function render(view, outcome = null, { stoppedWaiting = false } = {}) {
+    if (destroyed) return;
+    generation += 1;
+    const identityInvalid =
+      outcome?.status === "session_changed" ||
+      outcome?.status === "sign_in_required";
+    // Identity invalidation suppresses any previously known account numbers.
+    const known = isCanonicalQuotaView(view) && !identityInvalid;
+    const parts = [];
+    if (known) {
+      parts.push(
+        `${view.generateRemaining} of 2 generations and ` +
+          `${view.refineRemaining} of 3 refinements remaining today.`,
+      );
+      parts.push(COPY.policy);
+      if (view.generateRemaining === 0) parts.push(COPY.generationExhausted);
+      if (view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
+      if (view.sharedAttemptsRemaining === 0) parts.push(COPY.sharedAttempts);
+      if (view.sharedComputeExhausted) parts.push(COPY.sharedCompute);
+      if (view.inFlight) parts.push(COPY.active);
+    }
+    const fromOutcome = outcomeMessage(outcome, stoppedWaiting);
+    if (fromOutcome && !parts.includes(fromOutcome)) parts.push(fromOutcome);
+    if (!known && !fromOutcome) parts.push(COPY.unknown);
+    message.textContent = parts.join(" ");
+
+    const active =
+      !identityInvalid &&
+      ((known && view.inFlight) ||
+        outcome?.status === "active" ||
+        outcome?.status === "local_busy");
+    if (active && !wasActive) activeEpoch += 1;
+    wasActive = active;
+    const alreadyStopped = active && stoppedEpoch === activeEpoch;
+    if (alreadyStopped && !parts.includes(COPY.stopWaiting)) {
+      message.textContent = `${message.textContent} ${COPY.stopWaiting}`.trim();
+    }
+    stopButton.hidden = !active || alreadyStopped;
+    stopButton.disabled = alreadyStopped;
+    checkButton.hidden = known && !fromOutcome && !active;
+    checkButton.disabled = checkPending;
+    // Never strand focus on a control that just hid; move it to the status.
+    const focused = doc.activeElement;
+    if (
+      (focused === checkButton && checkButton.hidden) ||
+      (focused === stopButton && stopButton.hidden)
+    ) {
+      if (typeof message.focus === "function") message.focus();
+    }
+  }
+
+  checkButton.addEventListener("click", () => {
+    if (destroyed || checkPending) return;
+    checkPending = true;
+    checkButton.disabled = true;
+    let result;
+    try {
+      result = onCheckAgain();
+    } catch {
+      result = null;
+    }
+    Promise.resolve(result)
+      .catch(() => {
+        // Caller owns recovery; a rejected check must not surface unhandled.
+      })
+      .finally(() => {
+        checkPending = false;
+        // Always reconcile the current control, even after a newer render;
+        // completion itself never applies or announces stale data.
+        if (!destroyed) checkButton.disabled = false;
+      });
+  });
+
+  stopButton.addEventListener("click", () => {
+    if (destroyed || !wasActive || stoppedEpoch === activeEpoch) return;
+    stoppedEpoch = activeEpoch;
+    stopButton.disabled = true;
+    stopButton.hidden = true;
+    if (
+      doc.activeElement === stopButton &&
+      typeof message.focus === "function"
+    ) {
+      message.focus();
+    }
+    generation += 1;
+    // Stopping waiting never cancels or refunds the server-side request and
+    // never touches the preserved draft; it only changes what is shown.
+    message.textContent = COPY.stopWaiting;
+    try {
+      onStopWaiting();
+    } catch {
+      // The caller owns recovery; presentation state is already honest.
+    }
+  });
+
+  function destroy() {
+    destroyed = true;
+    generation += 1;
+    if (typeof section.remove === "function") section.remove();
+    else if (typeof root.removeChild === "function") root.removeChild(section);
+  }
+
+  return Object.freeze({ render, destroy, element: section });
+}

@@ -30,12 +30,7 @@ export function wirePlan(env = {}) {
 }
 export { buildDashboardView, planReopen } from "./dashboard-wire.mjs";
 export { createAutosaveWire, buildHistoryView } from "./autosave-wire.mjs";
-export {
-  buildQuotaView,
-  buildGuestQuotaView,
-  localizedResetCopy,
-  CONFIRMED_CAPS,
-} from "./quota-wire.mjs";
+export { buildQuotaView } from "./quota-wire.mjs";
 export { createEditorBuffer } from "./editor-buffer-wire.mjs";
 export { planRename, planDelete } from "./project-actions-wire.mjs";
 export { buildConflictView, resolveConflictChoice } from "./conflict-wire.mjs";
