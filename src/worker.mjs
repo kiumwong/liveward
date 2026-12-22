@@ -38,6 +38,7 @@ import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
+import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -732,6 +733,9 @@ async function fetchWorker(req, env, candidate = null) {
     if (response !== null) return response;
   }
   const path = new URL(req.url).pathname;
+  // A real runtime env switch cannot activate the local candidate.
+  // An inert public config response also avoids falling through to pilot auth.
+  if (path === STUDIO_CONFIG_PATH) return studioWorkspaceConfig(req);
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {
       createGoogleRuntime,

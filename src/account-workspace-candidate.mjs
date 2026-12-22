@@ -1,7 +1,8 @@
-// Local-only mounted Worker route composition. No flag, runtime secret,
+// Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
+import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
 
@@ -35,6 +36,14 @@ export function createAccountWorkspaceCandidateRouter({
 
   return async (request, env) => {
     const path = new URL(request.url).pathname;
+    if (path === STUDIO_CONFIG_PATH)
+      return studioWorkspaceConfig(request, {
+        studioOrigin,
+        enabled:
+          env?.WORKSPACE_MOUNT_ENABLED === "true" &&
+          typeof env?.DB?.withSession === "function" &&
+          typeof readQuota === "function",
+      });
     const workspace =
       path === "/api/projects" ||
       path.startsWith("/api/projects/") ||

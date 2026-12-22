@@ -60,6 +60,7 @@ const mf = new Miniflare({
         compatibilityDate: "2026-03-24",
         env: {
           DB: { type: "d1", id: "lw-account-worker" },
+          WORKSPACE_MOUNT_ENABLED: { type: "json", value: "true" },
           PILOT_TOKEN: { type: "json", value: "fixture-pilot-bearer-not-a-real-secret" },
         },
         manifest: {
@@ -92,6 +93,23 @@ export default {fetch(req,env,ctx){
   cf: false,
 });
 try {
+  // Same actual Worker and exact env: explicit local candidate may advertise
+  // the presentation flag, default export remains false and cannot opt in.
+  const config = await mf.dispatchFetch(origin + "/api/studio/config");
+  assert.equal(config.status, 200);
+  assert.equal(config.headers.get("Cache-Control"), "no-store, private");
+  assert.deepEqual(await config.json(), { workspaceMountEnabled: true });
+  const inert = await mf.dispatchFetch(origin + "/api/studio/config", {
+    headers: { "X-Fixture-Default": "1" },
+  });
+  assert.equal(inert.status, 200);
+  assert.deepEqual(await inert.json(), { workspaceMountEnabled: false });
+  const spoof = await mf.dispatchFetch(origin + "/api/studio/config?workspaceMountEnabled=true");
+  assert.equal(spoof.status, 403);
+  assert.deepEqual(await spoof.json(), { workspaceMountEnabled: false });
+  console.log(
+    "PASS actual Worker config: local opt-in, default inert even with env true, query override refused",
+  );
   const db = await mf.getD1Database("DB");
   await db.batch(
     [
