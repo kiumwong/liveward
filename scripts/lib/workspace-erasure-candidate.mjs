@@ -116,12 +116,12 @@ const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
     ${workspaceLifecycleSchemaFence}`;
 
 const independentReady = `EXISTS (
-  SELECT 1 FROM closure_lifecycle_control c
+  SELECT 1 FROM workspace_lifecycle_control c
   JOIN workspace_erasure_authority a ON a.singleton=1 AND a.source_id=c.source_id
   WHERE c.singleton=1 AND c.frozen=0 AND c.source_id=?2 AND a.incarnation=?4 AND a.protected_account_id<>?1)`;
-const independentRead = `SELECT erased_at FROM closure_restore_ledger
+const independentRead = `SELECT erased_at FROM workspace_closure_receipts
   WHERE account_id=?1 AND closed_at=?3 AND ${independentReady}`;
-const independentSet = `UPDATE closure_restore_ledger SET erased_at=?5
+const independentSet = `UPDATE workspace_closure_receipts SET erased_at=?5
   WHERE account_id=?1 AND closed_at=?3 AND erased_at IS NULL AND ?5>=closed_at
     AND ${independentReady} RETURNING erased_at`;
 

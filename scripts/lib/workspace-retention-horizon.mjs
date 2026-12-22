@@ -71,11 +71,11 @@ export async function reviewWorkspaceReceiptHorizon(ledger, plan) {
     const [control, receipt, inventory, backups] = await ledger.batch([
       ledger
         .prepare(
-          "SELECT unixepoch() AS now FROM closure_lifecycle_control WHERE singleton=1 AND source_id=?1 AND frozen=1",
+          "SELECT unixepoch() AS now FROM workspace_lifecycle_control WHERE singleton=1 AND source_id=?1 AND frozen=1",
         )
         .bind(sourceId),
       ledger
-        .prepare("SELECT closed_at,erased_at FROM closure_restore_ledger WHERE account_id=?1")
+        .prepare("SELECT closed_at,erased_at FROM workspace_closure_receipts WHERE account_id=?1")
         .bind(accountId),
       ledger
         .prepare(

@@ -2,6 +2,11 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import {
+  createWorkspaceClosureLedger,
+  workspaceClosureLedgerSchema,
+} from "./lib/workspace-closure-ledger.mjs";
+import { dispatchClosureSchedule, closureSchedules } from "../src/auth/closure-schedule.mjs";
 import { freezeWorkspaceLifecycle } from "./lib/workspace-lifecycle-freeze.mjs";
 import {
   reviewWorkspaceReceiptHorizon,
@@ -102,6 +107,7 @@ const unsettledPath = join(root, "unsettled");
 const terminalPath = join(root, "terminal");
 let sourceRuntime = start("source", sourcePath, "source-db");
 const ledgerRuntime = start("ledger", join(root, "ledger"), "ledger-db");
+const legacyRuntime = start("legacy-ledger", join(root, "legacy-ledger"), "legacy-ledger-db");
 const referenceRuntime = start("reference", join(root, "reference"), "reference-db");
 const expectedSourceId = crypto.randomUUID();
 const uid = () => crypto.randomUUID();
@@ -229,40 +235,133 @@ async function operation(db, who, outcome) {
 try {
   let source = await sourceRuntime.getD1Database("DB");
   const ledger = await ledgerRuntime.getD1Database("DB");
+  const legacyLedger = await legacyRuntime.getD1Database("DB");
   for (const name of [
     "0001_initial.sql",
     "0007_google_auth_test.sql",
     "0012_public_google_oauth.sql",
   ])
     await schema(source, "migrations/" + name);
-  await schema(ledger, "ledger-migrations/0001_closure_ledger.sql");
+  await schema(legacyLedger, "ledger-migrations/0001_closure_ledger.sql");
+  await ledger.batch(workspaceClosureLedgerSchema.map((q) => ledger.prepare(q)));
   await execute(source, "INSERT INTO deployment_identity VALUES (1,?,1)", expectedSourceId);
-  await execute(ledger, "INSERT INTO closure_lifecycle_control VALUES (1,?,0)", expectedSourceId);
-  let receipt = createClosureRestoreLedger({ source, ledger, expectedSourceId });
-  // Existing lifecycle works before introducing any new dependencies.
+  await execute(
+    legacyLedger,
+    "INSERT INTO closure_lifecycle_control VALUES (1,?,0)",
+    expectedSourceId,
+  );
+  await execute(legacyLedger, "INSERT INTO closure_reconcile_cursor(singleton) VALUES (1)");
+  await execute(
+    ledger,
+    "INSERT INTO workspace_lifecycle_control VALUES (1,?,0,'workspace_receipt_ledger')",
+    expectedSourceId,
+  );
+  let receipt = createWorkspaceClosureLedger({ mode: "test", source, ledger, expectedSourceId });
+  const legacyReceipt = createClosureRestoreLedger({
+    source,
+    ledger: legacyLedger,
+    expectedSourceId,
+  });
   const control = await seed(source, 3);
-  assert.equal(await closePublicAccountResult(source, closureContext(control), receipt), "closed");
+  assert.equal(
+    await closePublicAccountResult(source, closureContext(control), legacyReceipt),
+    "closed",
+  );
   await execute(
     source,
     "UPDATE public_account_erasure_queue SET eligible_at=unixepoch()-1 WHERE account_id=?",
     control.accountId,
   );
-  assert.equal(await eraseClosedPublicAccounts(source, receipt), true);
+  assert.equal(await eraseClosedPublicAccounts(source, legacyReceipt), true);
   assert.equal(
     (await one(source, "SELECT COUNT(*) AS n FROM auth_accounts WHERE id=?", control.accountId)).n,
     0,
   );
+  // Fixture-only curated import of one verified old legacy receipt. There is
+  // no live migration/import path or dual write in this draft.
+  await execute(
+    legacyLedger,
+    `UPDATE closure_restore_ledger SET closed_at=unixepoch()-800000,
+    erased_at=unixepoch()-790000 WHERE account_id=?`,
+    control.accountId,
+  );
+  const legacyCut = await one(
+    legacyLedger,
+    "SELECT closed_at,erased_at FROM closure_restore_ledger WHERE account_id=?",
+    control.accountId,
+  );
+  assert.ok(legacyCut?.erased_at);
+  await execute(
+    ledger,
+    "INSERT INTO workspace_closure_receipts VALUES (?,?,?)",
+    control.accountId,
+    legacyCut.closed_at,
+    legacyCut.erased_at,
+  );
+  const pendingLegacy = uid();
+  await execute(
+    legacyLedger,
+    "INSERT INTO closure_restore_ledger(account_id,closed_at) VALUES (?,unixepoch()-120)",
+    pendingLegacy,
+  );
+  const legacyEnv = {
+    DB: source,
+    CLOSURE_LEDGER: legacyLedger,
+    CLOSURE_SOURCE_ID: expectedSourceId,
+    ACCOUNT_LIFECYCLE_MAINTENANCE_ENABLED: "true",
+  };
+  const candidateBefore = await rows(
+    ledger,
+    "SELECT * FROM workspace_closure_receipts ORDER BY account_id",
+  );
+  const cron = { cron: closureSchedules.reconcile };
+  assert.equal((await dispatchClosureSchedule(cron, legacyEnv)).status, "completed");
+  assert.equal(
+    await one(
+      legacyLedger,
+      "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+      control.accountId,
+    ),
+    null,
+  );
   assert.ok(
     (
       await one(
-        ledger,
+        legacyLedger,
         "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
-        control.accountId,
+        pendingLegacy,
       )
     ).erased_at,
   );
+  assert.deepEqual(
+    await rows(ledger, "SELECT * FROM workspace_closure_receipts ORDER BY account_id"),
+    candidateBefore,
+  );
+  assert.deepEqual(await dispatchClosureSchedule(cron, { ...legacyEnv, CLOSURE_LEDGER: ledger }), {
+    status: "frozen",
+  });
+  assert.deepEqual(
+    await dispatchClosureSchedule(
+      { cron: closureSchedules.erase },
+      { ...legacyEnv, CLOSURE_LEDGER: ledger },
+    ),
+    { status: "frozen" },
+  );
+  assert.equal(
+    await createWorkspaceClosureLedger({
+      mode: "test",
+      source,
+      ledger: legacyLedger,
+      expectedSourceId,
+    }).isEnabled(),
+    false,
+  );
+  assert.deepEqual(
+    await rows(ledger, "SELECT * FROM workspace_closure_receipts ORDER BY account_id"),
+    candidateBefore,
+  );
   console.log(
-    "PASS existing closure + separate receipt + due hard erasure before candidate tables",
+    "PASS physical and schema-role isolation: exact legacy schedule reconciled and pruned only legacy receipts; crossed ledger roles refused",
   );
 
   // Add proposed tables ONLY to the disposable source.
@@ -293,7 +392,7 @@ try {
   const empty = await seed(source, 4);
   for (const actor of [A, empty]) {
     assert.equal(
-      await closePublicAccountResult(source, closureContext(actor), receipt),
+      await closePublicAccountResult(source, closureContext(actor), legacyReceipt),
       "not_closed",
     );
     assert.equal(
@@ -303,7 +402,7 @@ try {
     assert.equal(
       await one(
         ledger,
-        "SELECT account_id FROM closure_restore_ledger WHERE account_id=?",
+        "SELECT account_id FROM workspace_closure_receipts WHERE account_id=?",
         actor.accountId,
       ),
       null,
@@ -347,7 +446,7 @@ try {
     assert.equal(
       await one(
         ledger,
-        "SELECT account_id FROM closure_restore_ledger WHERE account_id=?",
+        "SELECT account_id FROM workspace_closure_receipts WHERE account_id=?",
         A.accountId,
       ),
       null,
@@ -380,7 +479,7 @@ try {
   );
   const independent = await one(
     ledger,
-    "SELECT closed_at,erased_at FROM closure_restore_ledger WHERE account_id=?",
+    "SELECT closed_at,erased_at FROM workspace_closure_receipts WHERE account_id=?",
     A.accountId,
   );
   assert.ok(independent?.closed_at);
@@ -500,7 +599,7 @@ try {
     await cp(sourcePath, path, { recursive: true });
     sourceRuntime = start(name, sourcePath, "source-db");
     source = await sourceRuntime.getD1Database("DB");
-    receipt = createClosureRestoreLedger({ source, ledger, expectedSourceId });
+    receipt = createWorkspaceClosureLedger({ mode: "test", source, ledger, expectedSourceId });
   }
   await stoppedCopy(unsettledPath, "source-unsettled-reopen");
   assert.equal((await settleFreeDispatch(source, uncertain, "failed_counted")).status, "settled");
@@ -567,7 +666,7 @@ try {
   assert.deepEqual(await shared(source), beforeShared);
   // Reset only this disposable, still-isolated fixture to exercise the
   // independent acknowledgement scenario below; no runtime unfreeze API.
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=0 WHERE singleton=1");
   await execute(source, "UPDATE deployment_identity SET restore_ready=1 WHERE singleton=1");
   // Lose destructive source acknowledgement after commit. Then lose an
   // independent acknowledgement before, and later after, its actual commit.
@@ -593,7 +692,7 @@ try {
   const fakeReceipt = {
     prepare(query) {
       const stmt = ledger.prepare(query);
-      if (!query.includes("UPDATE closure_restore_ledger SET erased_at=?5")) return stmt;
+      if (!query.includes("UPDATE workspace_closure_receipts SET erased_at=?5")) return stmt;
       return {
         bind(...values) {
           return {
@@ -614,7 +713,7 @@ try {
     (
       await one(
         ledger,
-        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        "SELECT erased_at FROM workspace_closure_receipts WHERE account_id=?",
         A.accountId,
       )
     ).erased_at,
@@ -633,9 +732,9 @@ try {
     "UPDATE workspace_erasure_authority SET incarnation=? WHERE singleton=1",
     incarnation,
   );
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=1 WHERE singleton=1");
   assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=0 WHERE singleton=1");
   // Ensure the independent acknowledgement clock is later than source commit;
   // recorded evidence must preserve the original source timestamp regardless.
   const srcCommitted = (await marker()).committed_at;
@@ -656,7 +755,7 @@ try {
   const recorded = (
     await one(
       ledger,
-      "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+      "SELECT erased_at FROM workspace_closure_receipts WHERE account_id=?",
       A.accountId,
     )
   ).erased_at;
@@ -666,40 +765,51 @@ try {
     (
       await one(
         ledger,
-        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        "SELECT erased_at FROM workspace_closure_receipts WHERE account_id=?",
         A.accountId,
       )
     ).erased_at,
     recorded,
   );
-  // A different existing independent timestamp is never overwritten.
-  await execute(
-    ledger,
-    "UPDATE closure_restore_ledger SET erased_at=? WHERE account_id=?",
-    recorded + 1,
-    A.accountId,
+  // Immutable candidate receipt cannot be overwritten or deleted/reinserted.
+  assert.equal(await receipt.recordClosed(A.accountId), false);
+  await assert.rejects(
+    execute(
+      ledger,
+      "INSERT INTO workspace_closure_receipts VALUES (?,?,NULL)",
+      A.accountId,
+      independent.closed_at,
+    ),
+    /workspace closure receipt already exists/,
   );
-  assert.equal(await erase(adapter, fakeReceipt), "receipt_pending");
+
+  await assert.rejects(
+    execute(
+      ledger,
+      "UPDATE workspace_closure_receipts SET erased_at=? WHERE account_id=?",
+      recorded + 1,
+      A.accountId,
+    ),
+    /workspace closure receipt is immutable/,
+  );
+  await assert.rejects(
+    execute(ledger, "DELETE FROM workspace_closure_receipts WHERE account_id=?", A.accountId),
+    /workspace receipt retirement is unavailable/,
+  );
   assert.equal(
     (
       await one(
         ledger,
-        "SELECT erased_at FROM closure_restore_ledger WHERE account_id=?",
+        "SELECT erased_at FROM workspace_closure_receipts WHERE account_id=?",
         A.accountId,
       )
     ).erased_at,
-    recorded + 1,
-  );
-  await execute(
-    ledger,
-    "UPDATE closure_restore_ledger SET erased_at=? WHERE account_id=?",
     recorded,
-    A.accountId,
   );
   const legacyClosedAt = (
     await one(
       ledger,
-      "SELECT closed_at FROM closure_restore_ledger WHERE account_id=?",
+      "SELECT closed_at FROM workspace_closure_receipts WHERE account_id=?",
       control.accountId,
     )
   ).closed_at;
@@ -751,7 +861,7 @@ try {
   const interruptedLedger = {
     prepare(query) {
       const stmt = ledger.prepare(query);
-      if (!query.includes("UPDATE closure_lifecycle_control SET frozen=1")) return stmt;
+      if (!query.includes("UPDATE workspace_lifecycle_control SET frozen=1")) return stmt;
       return {
         bind() {
           return {
@@ -772,7 +882,7 @@ try {
     0,
   );
   assert.equal(
-    (await one(ledger, "SELECT frozen FROM closure_lifecycle_control WHERE singleton=1")).frozen,
+    (await one(ledger, "SELECT frozen FROM workspace_lifecycle_control WHERE singleton=1")).frozen,
     0,
   );
   assert.deepEqual(await freezeWorkspaceLifecycle(source, ledger, freezePlan), {
@@ -842,7 +952,7 @@ try {
   const review = (overrides = {}) =>
     reviewWorkspaceReceiptHorizon(ledger, { ...policy, ...overrides });
   const retentionSnapshot = () =>
-    rows(ledger, "SELECT * FROM closure_restore_ledger ORDER BY account_id");
+    rows(ledger, "SELECT * FROM workspace_closure_receipts ORDER BY account_id");
   const receiptsBeforeReview = await retentionSnapshot();
   assert.deepEqual(await review(), { status: "retain", reason: "legacy_pruner" });
   await execute(
@@ -902,16 +1012,16 @@ try {
     "UPDATE workspace_retention_backups SET lineage_verified=1 WHERE artifact_id=?",
     newerId,
   );
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=0 WHERE singleton=1");
   assert.deepEqual(await review(), { status: "retain", reason: "ledger" });
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=1 WHERE singleton=1");
   assert.deepEqual(await retentionSnapshot(), receiptsBeforeReview);
   console.log(
     "PASS read-only retention horizon: complete inventory, same-second overlap, indefinite backup and legacy pruner refusal, unchanged receipts",
   );
   const cutRows = await rows(
     ledger,
-    "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+    "SELECT account_id,closed_at,erased_at FROM workspace_closure_receipts ORDER BY account_id",
   );
   assert.equal(cutRows.length, 3); // legacy erased control, workspace erased A, close-only C
   const ledgerAtCut = structuredClone(cutRows);
@@ -1233,7 +1343,7 @@ try {
       assert.deepEqual(
         await rows(
           ledger,
-          "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+          "SELECT account_id,closed_at,erased_at FROM workspace_closure_receipts ORDER BY account_id",
         ),
         ledgerAtCut,
       );
@@ -1265,6 +1375,7 @@ try {
   await Promise.all([
     sourceRuntime?.dispose(),
     ledgerRuntime.dispose(),
+    legacyRuntime.dispose(),
     referenceRuntime.dispose(),
   ]);
   await rm(root, { recursive: true, force: true });

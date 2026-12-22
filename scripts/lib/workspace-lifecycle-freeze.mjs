@@ -31,7 +31,7 @@ export async function freezeWorkspaceLifecycle(source, ledger, plan) {
       .first();
   const getLedger = () =>
     ledger
-      .prepare(`SELECT frozen FROM closure_lifecycle_control WHERE ${ledgerScope}`)
+      .prepare(`SELECT frozen FROM workspace_lifecycle_control WHERE ${ledgerScope}`)
       .bind(...args)
       .first();
   try {
@@ -58,7 +58,7 @@ export async function freezeWorkspaceLifecycle(source, ledger, plan) {
   }
   try {
     await ledger
-      .prepare(`UPDATE closure_lifecycle_control SET frozen=1 WHERE ${ledgerScope}`)
+      .prepare(`UPDATE workspace_lifecycle_control SET frozen=1 WHERE ${ledgerScope}`)
       .bind(...args)
       .run();
   } catch {

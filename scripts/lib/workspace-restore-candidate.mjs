@@ -219,7 +219,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
       ledger.batch([
         ledger
           .prepare(
-            `SELECT 1 AS frozen FROM closure_lifecycle_control c
+            `SELECT 1 AS frozen FROM workspace_lifecycle_control c
             JOIN workspace_restore_cut p ON p.source_id=c.source_id AND p.singleton=1
             WHERE c.singleton=1 AND c.source_id=?1 AND c.frozen=1
                AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6 AND p.artifact_digest=?7`,
@@ -227,7 +227,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
           .bind(sourceId, runId, artifactRef, day, attempts, units, artifactDigest),
         ledger
           .prepare(
-            "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
+            "SELECT account_id,closed_at,erased_at FROM workspace_closure_receipts WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
           )
           .bind(after, limit),
       ]);
@@ -420,9 +420,9 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
       return row?.matched === 1;
     }
     const selectCut = `SELECT 1 AS matched,
-      (SELECT count(*) FROM closure_restore_ledger) AS live_count,
+      (SELECT count(*) FROM workspace_closure_receipts) AS live_count,
       (SELECT count(*) FROM workspace_restore_cut_receipts WHERE run_id=?2) AS cut_count
-      FROM closure_lifecycle_control c
+      FROM workspace_lifecycle_control c
       JOIN workspace_restore_cut p ON p.source_id=c.source_id AND p.singleton=1
       WHERE c.singleton=1 AND c.source_id=?1 AND c.frozen=1
       AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6 AND p.artifact_digest=?7`;
@@ -473,7 +473,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
         pin(),
         ledger
           .prepare(
-            "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
+            "SELECT account_id,closed_at,erased_at FROM workspace_closure_receipts WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
           )
           .bind(after, pageSize),
         ledger
@@ -521,7 +521,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
             .bind(runId, expectedReceipts + 1),
           ledger
             .prepare(
-              "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id LIMIT ?1",
+              "SELECT account_id,closed_at,erased_at FROM workspace_closure_receipts ORDER BY account_id LIMIT ?1",
             )
             .bind(expectedReceipts + 1),
         ]);
