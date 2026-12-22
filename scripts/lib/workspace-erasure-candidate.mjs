@@ -11,7 +11,8 @@ import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
 export const workspaceErasureAuthoritySchema = `CREATE TABLE workspace_erasure_authority (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     source_id TEXT NOT NULL,
-    incarnation TEXT NOT NULL
+    incarnation TEXT NOT NULL,
+    protected_account_id TEXT NOT NULL CHECK(length(protected_account_id)=36)
   ) STRICT`;
 
 export const workspaceErasureCandidateSchema = [
@@ -20,9 +21,39 @@ export const workspaceErasureCandidateSchema = [
     account_id TEXT PRIMARY KEY,
     source_id TEXT NOT NULL,
     incarnation TEXT,
-    closed_at INTEGER NOT NULL,
-    committed_at INTEGER NOT NULL CHECK(committed_at>=closed_at)
+    restore_run_id TEXT,
+    closed_at INTEGER NOT NULL CHECK(closed_at>0),
+    committed_at INTEGER NOT NULL CHECK(committed_at>=closed_at),
+    CHECK ((incarnation IS NULL) <> (restore_run_id IS NULL))
   ) STRICT`,
+  `CREATE TRIGGER workspace_erasure_evidence_immutable BEFORE UPDATE ON workspace_erasure_receipts
+    BEGIN SELECT RAISE(ABORT,'workspace erasure evidence is immutable'); END`,
+  `CREATE TRIGGER workspace_erasure_source_guard BEFORE INSERT ON workspace_erasure_receipts BEGIN
+    SELECT RAISE(ABORT,'workspace erasure source prerequisites not met')
+    WHERE NEW.committed_at<>unixepoch() OR NOT EXISTS (
+      SELECT 1 FROM deployment_identity d
+      JOIN workspace_erasure_authority h ON h.singleton=1 AND h.source_id=d.id
+      JOIN auth_accounts a ON a.id=NEW.account_id
+      JOIN public_account_erasure_queue q ON q.account_id=a.id
+      WHERE d.singleton=1 AND d.id=NEW.source_id
+        AND a.id<>h.protected_account_id AND a.active=0 AND a.issuer='https://accounts.google.com'
+        AND q.closed_at=NEW.closed_at
+        AND (
+          (NEW.incarnation=h.incarnation AND NEW.restore_run_id IS NULL
+             AND d.restore_ready=1 AND q.eligible_at<=unixepoch() AND q.retry_after<=unixepoch())
+          OR (NEW.incarnation IS NULL AND d.restore_ready=0 AND EXISTS (
+             SELECT 1 FROM workspace_restore_run r JOIN workspace_restore_receipts c ON c.run_id=r.run_id
+             WHERE r.singleton=1 AND r.source_id=d.id AND r.run_id=NEW.restore_run_id
+               AND c.account_id=a.id AND c.closed_at=NEW.closed_at AND c.erased_at IS NOT NULL))
+        )
+        AND NOT EXISTS (SELECT 1 FROM auth_account_sessions s WHERE s.account_id=a.id
+          AND (s.revoked<>1 OR NOT EXISTS (
+            SELECT 1 FROM public_oauth_session_links l JOIN public_oauth_flows f ON f.state_digest=l.state_digest
+            WHERE l.digest=s.digest AND f.phase=3 AND f.verifier='' AND f.nonce='')))
+        AND NOT EXISTS (SELECT 1 FROM account_operations o WHERE o.account_id=a.id
+          AND o.state IN ('reserved','dispatched','unknown'))
+    );
+  END`,
   `CREATE TRIGGER workspace_erasure_commit AFTER INSERT ON workspace_erasure_receipts BEGIN
     INSERT INTO account_operations_cleanup(scope,created_at)
       VALUES ('account:'||NEW.account_id,NEW.committed_at*1000);
@@ -54,7 +85,7 @@ const active = `AND NOT EXISTS (SELECT 1 FROM account_operations o
 const ready = `EXISTS (SELECT 1 FROM deployment_identity
   WHERE singleton=1 AND id=?2 AND restore_ready=1)
  AND EXISTS(SELECT 1 FROM workspace_erasure_authority
-   WHERE singleton=1 AND source_id=?2 AND incarnation=?6)`;
+   WHERE singleton=1 AND source_id=?2 AND incarnation=?6 AND protected_account_id<>?1)`;
 const attempt = `
  INSERT INTO workspace_erasure_receipts(account_id,source_id,incarnation,closed_at,committed_at)
  SELECT q.account_id,?2,?6,q.closed_at,unixepoch()
@@ -70,7 +101,7 @@ const attempt = `
  RETURNING account_id`;
 const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
   WHERE r.account_id=?1 AND r.source_id=?2 AND r.closed_at=?3
-    AND r.incarnation=?6 AND r.committed_at<=unixepoch() AND ${ready}
+    AND r.incarnation=?6 AND r.restore_run_id IS NULL AND r.committed_at<=unixepoch() AND ${ready}
     AND length(?4)>0
     AND NOT EXISTS(SELECT 1 FROM auth_accounts a WHERE a.id=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM auth_account_sessions a WHERE a.account_id=r.account_id)
@@ -87,7 +118,7 @@ const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
 const independentReady = `EXISTS (
   SELECT 1 FROM closure_lifecycle_control c
   JOIN workspace_erasure_authority a ON a.singleton=1 AND a.source_id=c.source_id
-  WHERE c.singleton=1 AND c.frozen=0 AND c.source_id=?2 AND a.incarnation=?4)`;
+  WHERE c.singleton=1 AND c.frozen=0 AND c.source_id=?2 AND a.incarnation=?4 AND a.protected_account_id<>?1)`;
 const independentRead = `SELECT erased_at FROM closure_restore_ledger
   WHERE account_id=?1 AND closed_at=?3 AND ${independentReady}`;
 const independentSet = `UPDATE closure_restore_ledger SET erased_at=?5

@@ -425,9 +425,10 @@ try {
   for (const db of [source, ledger])
     await execute(
       db,
-      "INSERT INTO workspace_erasure_authority VALUES (1,?,?)",
+      "INSERT INTO workspace_erasure_authority VALUES (1,?,?,?)",
       expectedSourceId,
       incarnation,
+      B.accountId,
     );
   const candidate = {
     mode: "test",
@@ -447,6 +448,19 @@ try {
     );
   assert.equal(await erase(source, ledger, { ...candidate, mode: "public" }), "blocked");
   assert.equal(await erase(source, ledger, candidate, preErasureManifest), "blocked");
+  // Configured exclusions are independently honored at both databases.
+  await execute(
+    source,
+    "UPDATE workspace_erasure_authority SET protected_account_id=? WHERE singleton=1",
+    A.accountId,
+  );
+  assert.equal(await erase(), "blocked");
+  assert.equal(await marker(), null);
+  await execute(
+    source,
+    "UPDATE workspace_erasure_authority SET protected_account_id=? WHERE singleton=1",
+    B.accountId,
+  );
   // Due time is controlled only inside the local disposable rehearsal.
   await execute(
     source,
@@ -573,6 +587,14 @@ try {
   }
   assert.ok((await one(ledger, "SELECT unixepoch() AS now")).now > srcCommitted);
   assert.equal(await erase(adapter, fakeReceipt), "erased");
+  await assert.rejects(
+    execute(
+      source,
+      "UPDATE workspace_erasure_receipts SET committed_at=committed_at+1 WHERE account_id=?",
+      A.accountId,
+    ),
+    /workspace erasure evidence is immutable/,
+  );
   const recorded = (
     await one(
       ledger,
@@ -805,6 +827,38 @@ try {
       );
       assert.deepEqual(await replayFrozenWorkspacePage(target, ledger, plan), expected);
       assert.deepEqual(await replayFrozenWorkspacePage(target, ledger, plan), expected);
+      await assert.rejects(
+        execute(
+          target,
+          "UPDATE workspace_restore_receipts SET closed_at=closed_at+1 WHERE account_id=?",
+          C.accountId,
+        ),
+        /workspace restore evidence is immutable/,
+      );
+      assert.equal(
+        await one(
+          target,
+          "SELECT account_id FROM workspace_erasure_receipts WHERE account_id=?",
+          C.accountId,
+        ),
+        null,
+      );
+      if (expected.complete) {
+        assert.deepEqual(
+          await one(
+            target,
+            "SELECT incarnation,restore_run_id FROM workspace_erasure_receipts WHERE account_id=?",
+            A.accountId,
+          ),
+          { incarnation: null, restore_run_id: runId },
+        );
+        // A frozen target cannot count the historical marker as a ready-source receipt.
+        assert.equal(
+          await eraseWorkspaceClosedAccount(target, candidate, ledger, erasureManifest),
+          "blocked",
+        );
+      }
+
       assert.equal(
         (await one(target, "SELECT restore_ready FROM deployment_identity WHERE singleton=1"))
           .restore_ready,

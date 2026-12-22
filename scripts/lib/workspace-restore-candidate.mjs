@@ -33,9 +33,29 @@ export const workspaceRestoreCandidateSchema = [
   `CREATE TABLE workspace_restore_receipts (
     account_id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL,
-    closed_at INTEGER NOT NULL,
-    erased_at INTEGER
+    closed_at INTEGER NOT NULL CHECK(closed_at>0),
+    erased_at INTEGER CHECK(erased_at IS NULL OR erased_at>=closed_at)
   ) STRICT`,
+  `CREATE TRIGGER workspace_restore_evidence_immutable BEFORE UPDATE ON workspace_restore_receipts
+    BEGIN SELECT RAISE(ABORT,'workspace restore evidence is immutable'); END`,
+  `CREATE TRIGGER workspace_restore_source_guard BEFORE INSERT ON workspace_restore_receipts BEGIN
+    SELECT RAISE(ABORT,'workspace restore source prerequisites not met')
+    WHERE NEW.closed_at>unixepoch() OR NEW.erased_at>unixepoch() OR NOT EXISTS (
+      SELECT 1 FROM deployment_identity d
+      JOIN workspace_restore_run r ON r.singleton=1 AND r.source_id=d.id
+      JOIN workspace_erasure_authority h ON h.singleton=1 AND h.source_id=d.id
+      WHERE d.singleton=1 AND d.restore_ready=0 AND r.run_id=NEW.run_id
+        AND h.protected_account_id<>NEW.account_id
+        AND (NEW.erased_at IS NOT NULL OR EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id))
+        AND NOT EXISTS (SELECT 1 FROM auth_accounts WHERE id=NEW.account_id
+          AND issuer<>'https://accounts.google.com')
+        AND NOT EXISTS (SELECT 1 FROM public_account_erasure_queue
+          WHERE account_id=NEW.account_id AND closed_at<NEW.closed_at)
+        AND (NEW.erased_at IS NULL OR NOT EXISTS (
+          SELECT 1 FROM account_operations WHERE account_id=NEW.account_id
+            AND state IN ('reserved','dispatched','unknown')))
+    );
+  END`,
   `CREATE TRIGGER workspace_restore_apply AFTER INSERT ON workspace_restore_receipts BEGIN
     UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;
     DELETE FROM public_account_reconfirmation WHERE session_digest IN (
@@ -50,8 +70,8 @@ export const workspaceRestoreCandidateSchema = [
       WHERE EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id)
       ON CONFLICT(account_id) DO UPDATE SET closed_at=excluded.closed_at,
         eligible_at=max(public_account_erasure_queue.eligible_at,excluded.eligible_at);
-    INSERT INTO workspace_erasure_receipts(account_id,source_id,closed_at,committed_at)
-      SELECT NEW.account_id,source_id,NEW.closed_at,unixepoch()
+    INSERT INTO workspace_erasure_receipts(account_id,source_id,restore_run_id,closed_at,committed_at)
+      SELECT NEW.account_id,source_id,run_id,NEW.closed_at,unixepoch()
       FROM workspace_restore_run
       WHERE singleton=1 AND run_id=NEW.run_id AND NEW.erased_at IS NOT NULL
         AND EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id);
@@ -59,6 +79,8 @@ export const workspaceRestoreCandidateSchema = [
 ];
 const frozen = `
  EXISTS(SELECT 1 FROM deployment_identity WHERE singleton=1 AND id=?2 AND restore_ready=0)
+ AND EXISTS(SELECT 1 FROM workspace_erasure_authority
+   WHERE singleton=1 AND source_id=?2 AND protected_account_id<>?1)
  AND EXISTS(SELECT 1 FROM workspace_restore_run WHERE singleton=1
    AND source_id=?2 AND run_id=?3 AND artifact_ref=?4 AND artifact_digest=?12)
  AND (SELECT count FROM generation_quota WHERE day=?8 AND typeof(count)='integer')=?9
