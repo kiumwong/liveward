@@ -159,95 +159,112 @@ export function createAccountQuotaClient({
       }
     },
     async refresh() {
-      const request = Symbol();
-      latest = request;
-      snapshot = null;
-      let binding, startedAt, startedElapsed;
-      try {
-        startedAt = clock();
-        startedElapsed = elapsedClock();
-        binding = captureBinding(getIdentity(), startedAt);
-      } catch {
-        return outcome("unknown");
-      }
-      if (latest !== request) return outcome("superseded");
-      if (!binding) return outcome("sign_in_required");
-      const status = () => {
-        if (latest !== request) return "superseded";
+      const controller = new AbortController();
+      let timeout;
+      const expired = new Promise((resolve) => {
+        timeout = setTimeout(() => {
+          controller.abort();
+          resolve(outcome("unknown"));
+        }, 10000);
+      });
+      const work = async () => {
+        const request = Symbol();
+        latest = request;
+        snapshot = null;
+        let binding, startedAt, startedElapsed;
         try {
-          const now = clock();
-          if (elapsedSince(startedAt, startedElapsed, now) === null) return "unknown";
-          if (!sameBinding(binding, captureBinding(getIdentity(), now))) return "session_changed";
-          return latest === request ? "current" : "superseded";
+          startedAt = clock();
+          startedElapsed = elapsedClock();
+          binding = captureBinding(getIdentity(), startedAt);
         } catch {
-          return "unknown";
+          return outcome("unknown");
         }
-      };
-      const current = () => status() === "current";
-      const stale = () => {
-        const reason = status();
-        return outcome(reason === "current" ? "unknown" : reason);
+        if (latest !== request) return outcome("superseded");
+        if (!binding) return outcome("sign_in_required");
+        const status = () => {
+          if (latest !== request) return "superseded";
+          if (controller.signal.aborted) return "unknown";
+          try {
+            const now = clock();
+            if (elapsedSince(startedAt, startedElapsed, now) === null) return "unknown";
+            if (!sameBinding(binding, captureBinding(getIdentity(), now))) return "session_changed";
+            return latest === request ? "current" : "superseded";
+          } catch {
+            return "unknown";
+          }
+        };
+        const current = () => status() === "current";
+        const stale = () => {
+          const reason = status();
+          return outcome(reason === "current" ? "unknown" : reason);
+        };
+        try {
+          if (!current()) return stale();
+          const correlation = mintRequestId();
+          if (typeof correlation !== "string" || !REQUEST_ID.test(correlation))
+            return outcome("unknown");
+          if (!current()) return stale();
+          const response = await fetchFn("/api/workspace/quota", {
+            signal: controller.signal,
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+            headers: {
+              [ACCOUNT_REF_HEADER]: binding.accountRef,
+              Accept: "application/json",
+              [OBSERVATION_HEADER]: correlation,
+            },
+          });
+          if (!current()) {
+            void response?.body?.cancel().catch(() => {});
+            return stale();
+          }
+          const data = await readJson(response, current);
+          if (!current()) return stale();
+          if (
+            response.status === 401 &&
+            exact(data, ["status", "known"]) &&
+            data.known === false &&
+            data.status === "sign_in_required"
+          )
+            return outcome("sign_in_required");
+          if (
+            response.status === 409 &&
+            exact(data, ["status", "known"]) &&
+            data.known === false &&
+            data.status === "session_changed"
+          )
+            return outcome("session_changed");
+          if (response.status !== 200) return outcome("unknown");
+          const rawServerTime = response.headers.get(SERVER_TIME_HEADER);
+          if (
+            response.headers.get(OBSERVATION_HEADER) !== correlation ||
+            !response.headers
+              .get("Cache-Control")
+              ?.split(",")
+              .some((v) => v.trim().toLowerCase() === "no-store") ||
+            !/^(0|[1-9][0-9]{0,15})$/.test(rawServerTime ?? "")
+          )
+            return outcome("unknown");
+          const serverTime = Number(rawServerTime);
+          const elapsed = elapsedSince(startedAt, startedElapsed, clock());
+          if (!Number.isSafeInteger(serverTime) || elapsed === null) return outcome("unknown");
+          const authoritative = knownSnapshot(data, serverTime);
+          const validated = authoritative && knownSnapshot(authoritative, serverTime + elapsed);
+          if (!validated) return outcome("unknown");
+          if (!current()) return stale();
+          snapshot = { binding, startedAt, startedElapsed, serverTime, data: validated };
+          return outcome("updated");
+        } catch {
+          return current() ? outcome("unknown") : stale();
+        }
       };
       try {
-        if (!current()) return stale();
-        const correlation = mintRequestId();
-        if (typeof correlation !== "string" || !REQUEST_ID.test(correlation))
-          return outcome("unknown");
-        if (!current()) return stale();
-        const response = await fetchFn("/api/workspace/quota", {
-          method: "GET",
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "error",
-          referrerPolicy: "no-referrer",
-          headers: {
-            [ACCOUNT_REF_HEADER]: binding.accountRef,
-            Accept: "application/json",
-            [OBSERVATION_HEADER]: correlation,
-          },
-        });
-        if (!current()) {
-          void response?.body?.cancel().catch(() => {});
-          return stale();
-        }
-        const data = await readJson(response, current);
-        if (!current()) return stale();
-        if (
-          response.status === 401 &&
-          exact(data, ["status", "known"]) &&
-          data.known === false &&
-          data.status === "sign_in_required"
-        )
-          return outcome("sign_in_required");
-        if (
-          response.status === 409 &&
-          exact(data, ["status", "known"]) &&
-          data.known === false &&
-          data.status === "session_changed"
-        )
-          return outcome("session_changed");
-        if (response.status !== 200) return outcome("unknown");
-        const rawServerTime = response.headers.get(SERVER_TIME_HEADER);
-        if (
-          response.headers.get(OBSERVATION_HEADER) !== correlation ||
-          !response.headers
-            .get("Cache-Control")
-            ?.split(",")
-            .some((v) => v.trim().toLowerCase() === "no-store") ||
-          !/^(0|[1-9][0-9]{0,15})$/.test(rawServerTime ?? "")
-        )
-          return outcome("unknown");
-        const serverTime = Number(rawServerTime);
-        const elapsed = elapsedSince(startedAt, startedElapsed, clock());
-        if (!Number.isSafeInteger(serverTime) || elapsed === null) return outcome("unknown");
-        const authoritative = knownSnapshot(data, serverTime);
-        const validated = authoritative && knownSnapshot(authoritative, serverTime + elapsed);
-        if (!validated) return outcome("unknown");
-        if (!current()) return stale();
-        snapshot = { binding, startedAt, startedElapsed, serverTime, data: validated };
-        return outcome("updated");
-      } catch {
-        return current() ? outcome("unknown") : stale();
+        return await Promise.race([work(), expired]);
+      } finally {
+        clearTimeout(timeout);
       }
     },
   });
