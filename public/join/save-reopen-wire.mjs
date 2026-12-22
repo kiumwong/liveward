@@ -103,6 +103,7 @@ export function createSaveReopenWire(init = {}) {
   let reopenPin = null; // {projectId, revision, mode:"open"|"take_server"}
   let needsReverify = false;
   let lastError = null;
+  const usedIdempotencyKeys = new Set();
 
   const dirty = () => localSnapshot !== null && localSnapshot !== savedSnapshot;
 
@@ -275,12 +276,20 @@ export function createSaveReopenWire(init = {}) {
       if (!dirty()) return out("noop", { reason: "not_dirty" });
       const suppliedKey = get(opts, "idempotencyKey");
       seq += 1;
+      // A reused idempotency key for a different snapshot would let a
+      // server dedupe return the first save's ack for new work: mint
+      // a fresh key instead of dispatching the reused one.
+      const key =
+        str(suppliedKey) && !usedIdempotencyKeys.has(suppliedKey)
+          ? suppliedKey
+          : `${projectId}:${epoch}:${seq}`;
+      usedIdempotencyKeys.add(key);
       inFlight = Object.freeze({
         seq,
         projectId,
         baseRevision,
         snapshot: localSnapshot,
-        idempotencyKey: str(suppliedKey) ? suppliedKey : `${projectId}:${epoch}:${seq}`,
+        idempotencyKey: key,
       });
       status = "saving";
       lastError = null;
@@ -375,6 +384,9 @@ export function createSaveReopenWire(init = {}) {
         // A rejection naming another project/base/echo settles
         // nothing: the dispatched save's outcome stays unknown.
         if (!exactTarget || !echoes) return markUnknown("rejection_ack_mismatch");
+        const rejRev = get(ack, "revision");
+        if (int(rejRev) && rejRev > inFlight.baseRevision)
+          return markUnknown("rejection_ack_mismatch");
         inFlight = null;
         status = dirty() ? "dirty" : "clean";
         lastError = `http_${http}`;
@@ -409,6 +421,10 @@ export function createSaveReopenWire(init = {}) {
           epoch,
         });
       if (!exact || (outcome !== "saved" && outcome !== "not_saved"))
+        return out("unknown", { reason: "receipt_mismatch", nextStep: "receipt_check" });
+      // not_saved naming a saved revision is contradictory: the save
+      // may have landed, so retry stays blocked (Check first).
+      if (outcome === "not_saved" && get(receipt, "revision") !== undefined)
         return out("unknown", { reason: "receipt_mismatch", nextStep: "receipt_check" });
       if (outcome === "saved") {
         const rev = get(receipt, "revision");

@@ -22,7 +22,12 @@ const isTitle = (v) =>
     v.length <= ADAPTER_TITLE_MAX &&
     // No control chars or bidi overrides: titles paint in the dashboard
     // and must not spoof neighbouring text.
-    !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v));
+    ![...v].some((c) => {
+      const n = c.codePointAt(0);
+      return (
+        n <= 0x1f || n === 0x7f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2066 && n <= 0x2069)
+      );
+    }));
 const blocked = (extra = {}) => ({ action: "blocked", reason: "malformed_payload", ...extra });
 
 const ADAPTER_OFF_FEATURES = [
@@ -58,11 +63,32 @@ const ADAPTER_OFF_FEATURES = [
   "publishing_enabled",
   "billing_enabled",
   "ai_photos_enabled",
+  "enablePublishing",
+  "allowGuestGeneration",
+  "aiPhotoGeneration",
+  "paymentsEnabled",
+  "checkoutEnabled",
+  "customDomainEnabled",
+  "customDomainsEnabled",
 ];
+const normKey = (k) => String(k).toLowerCase().replace(/[-_]/g, "");
+const OFF_FEATURE_KEYS = new Set(ADAPTER_OFF_FEATURES.map(normKey));
 export const adapterEnabled = (flags = {}) => {
   try {
-    if (!flags || typeof flags !== "object") return false;
-    for (const k of ADAPTER_OFF_FEATURES) if (k in flags && flags[k] !== false) return false;
+    if (!flags || typeof flags !== "object" || Array.isArray(flags)) return false;
+    // Nested/array off-feature claims refuse, any case/separator spelling.
+    const seen = new Set();
+    const stack = [flags];
+    while (stack.length) {
+      const c = stack.pop();
+      if (!c || typeof c !== "object" || seen.has(c)) continue;
+      seen.add(c);
+      for (const k of ADAPTER_OFF_FEATURES) if (k in c && c[k] !== false) return false;
+      for (const [k, v] of Object.entries(c)) {
+        if (OFF_FEATURE_KEYS.has(normKey(k)) && v !== false) return false;
+        if (v && typeof v === "object") stack.push(v);
+      }
+    }
     const pair = (x, y) =>
       (x in flags || y in flags) &&
       (!(x in flags) || flags[x] === true) &&
@@ -133,31 +159,39 @@ export function mapStatus(status) {
 // draftVersion in summary) — open() must reopen() before edit/save.
 export function adaptList(result) {
   try {
-    if (result?.status !== "ok" || !Array.isArray(result.projects))
-      return { ...mapStatus(result?.status), projects: null };
-    if (result.projects.length > ADAPTER_LIST_MAX) return blocked({ projects: null });
+    const status = result?.status;
+    const rawProjects = result?.projects;
+    if (status !== "ok" || !Array.isArray(rawProjects))
+      return { ...mapStatus(status), projects: null };
+    if (rawProjects.length > ADAPTER_LIST_MAX) return blocked({ projects: null });
     const seen = new Set();
     const projects = [];
-    for (const p of result.projects) {
+    for (const p of rawProjects) {
+      // Snapshot fields exactly once (getter TOCTOU cannot validate
+      // as one title/version and paint another).
+      const pid = p?.id,
+        title = p?.title,
+        revisionId = p?.revisionId,
+        inputVersion = p?.inputVersion;
       if (
-        !isId(p?.id) ||
-        seen.has(p.id) ||
-        typeof p.title !== "string" ||
-        !isTitle(p.title) ||
-        !(p.revisionId === null || isId(p.revisionId)) ||
-        !(p.inputVersion === undefined || p.inputVersion === null || isVersion(p.inputVersion)) ||
-        (typeof p.title === "string" && p.title.trim() === "") ||
-        (p.revisionId !== null && p.inputVersion === 0) ||
-        (p.revisionId === null && isVersion(p.inputVersion) && p.inputVersion > 0)
+        !isId(pid) ||
+        seen.has(pid) ||
+        typeof title !== "string" ||
+        !isTitle(title) ||
+        !(revisionId === null || isId(revisionId)) ||
+        !(inputVersion === undefined || inputVersion === null || isVersion(inputVersion)) ||
+        title.trim() === "" ||
+        (revisionId !== null && inputVersion === 0) ||
+        (revisionId === null && isVersion(inputVersion) && inputVersion > 0)
       )
         return blocked({ projects: null });
-      seen.add(p.id);
+      seen.add(pid);
       projects.push(
         Object.freeze({
-          projectId: p.id,
-          title: p.title,
-          inputVersion: p.inputVersion,
-          revisionId: p.revisionId,
+          projectId: pid,
+          title,
+          inputVersion,
+          revisionId,
           draftVersion: null, // unknown until reopen/history; never guess
           baseRevision: null, // legacy integer model cannot be fed from UUIDs
         }),
@@ -173,45 +207,54 @@ export function adaptList(result) {
 // revisionId, revision:{id:'rev-'+uuid,documentContractVersion,html}|null}
 export function adaptReopen(result, projectId) {
   try {
-    const mapped = mapStatus(result?.status);
-    if (!["ok", "empty", "unsupported_revision"].includes(result?.status))
+    const status = result?.status;
+    const mapped = mapStatus(status);
+    if (!["ok", "empty", "unsupported_revision"].includes(status))
       return { ...mapped, project: null };
     const p = result.project;
-    if (!p || p.id !== projectId || !isVersion(p.draftVersion) || !isTitle(p.title))
+    // Snapshot fields exactly once (getter TOCTOU cannot swap html).
+    const pid = p?.id,
+      title = p?.title,
+      revisionId = p?.revisionId,
+      draftVersion = p?.draftVersion,
+      revision = p?.revision;
+    if (
+      !p ||
+      pid !== projectId ||
+      !isVersion(draftVersion) ||
+      !isTitle(title) ||
+      (typeof title === "string" && title.trim() === "")
+    )
       return blocked({ project: null });
-    if (result.status === "empty") {
-      if (p.revisionId !== null || p.draftVersion !== 0 || p.revision !== null)
+    if (status === "empty") {
+      if (revisionId !== null || draftVersion !== 0 || revision !== null)
         return blocked({ project: null });
       return {
         action: "accept",
         reason: "empty",
         project: Object.freeze({
           projectId,
-          title: p.title ?? null,
+          title: title ?? null,
           revisionId: null,
           draftVersion: 0,
           html: "",
         }),
       };
     }
-    if (!isId(p.revisionId) || p.draftVersion === 0) return blocked({ project: null });
-    if (result.status === "unsupported_revision")
+    if (!isId(revisionId) || draftVersion === 0) return blocked({ project: null });
+    if (status === "unsupported_revision")
       return {
         ...mapped,
-        project: Object.freeze({
-          projectId,
-          revisionId: p.revisionId,
-          draftVersion: p.draftVersion,
-          html: null,
-        }),
+        project: Object.freeze({ projectId, revisionId, draftVersion, html: null }),
       };
+    const revId = revision?.id;
+    const contract = revision?.documentContractVersion;
+    const html = revision?.html;
     if (
-      (p.revision &&
-        "documentContractVersion" in p.revision &&
-        p.revision.documentContractVersion !== 1) ||
-      p.revision?.id !== "rev-" + p.revisionId ||
-      typeof p.revision.html !== "string" ||
-      p.revision.html.length > ADAPTER_HTML_MAX
+      (contract !== undefined && contract !== 1) ||
+      revId !== "rev-" + revisionId ||
+      typeof html !== "string" ||
+      html.length > ADAPTER_HTML_MAX
     )
       return blocked({ project: null });
     return {
@@ -219,10 +262,10 @@ export function adaptReopen(result, projectId) {
       reason: "ok",
       project: Object.freeze({
         projectId,
-        title: p.title ?? null,
-        revisionId: p.revisionId,
-        draftVersion: p.draftVersion,
-        html: p.revision.html,
+        title: title ?? null,
+        revisionId,
+        draftVersion,
+        html,
       }),
     };
   } catch {
@@ -234,51 +277,64 @@ export function adaptReopen(result, projectId) {
 // adaptHistory UUID form. stale_history/session_changed paint nothing.
 export function adaptHistoryResult(result, projectId) {
   try {
-    if (result?.status !== "ok")
-      return { ...mapStatus(result?.status), stale: true, payload: null };
+    const status = result?.status;
+    if (status !== "ok") return { ...mapStatus(status), stale: true, payload: null };
+    const rProjectId = result.projectId;
+    const rRevisionId = result.revisionId;
+    const rDraftVersion = result.draftVersion;
+    const rawRevisions = result.revisions;
     if (
-      result.projectId !== projectId ||
-      !isVersion(result.draftVersion) ||
-      !Array.isArray(result.revisions) ||
-      result.revisions.length > ADAPTER_HISTORY_MAX ||
-      !(result.draftVersion === 0 ? result.revisionId === null : isId(result.revisionId))
+      rProjectId !== projectId ||
+      !isVersion(rDraftVersion) ||
+      !Array.isArray(rawRevisions) ||
+      rawRevisions.length > ADAPTER_HISTORY_MAX ||
+      !(rDraftVersion === 0 ? rRevisionId === null : isId(rRevisionId))
     )
       return blocked({ stale: true, payload: null });
     const seenRev = new Set();
     const seenVer = new Set();
-    for (const r of result.revisions) {
-      const rid = typeof r?.id === "string" && r.id.startsWith("rev-") ? r.id.slice(4) : r?.id;
+    const revisions = [];
+    for (const r of rawRevisions) {
+      // Snapshot known fields exactly once; extra/nested caller
+      // objects never pass through (post-accept mutation cannot spoof).
+      const rawId = r?.id,
+        draftVersion = r?.draftVersion,
+        title = r?.title,
+        html = r?.html;
+      const rid = typeof rawId === "string" && rawId.startsWith("rev-") ? rawId.slice(4) : rawId;
       if (
         !r ||
         typeof r !== "object" ||
         !isId(rid) ||
         seenRev.has(rid) ||
         !(
-          r.draftVersion === undefined ||
-          (isVersion(r.draftVersion) && r.draftVersion <= result.draftVersion)
+          draftVersion === undefined ||
+          (isVersion(draftVersion) && draftVersion <= rDraftVersion)
         ) ||
-        !(
-          r.html === undefined ||
-          (typeof r.html === "string" && r.html.length <= ADAPTER_HTML_MAX)
-        ) ||
-        !isTitle(r.title)
+        !(html === undefined || (typeof html === "string" && html.length <= ADAPTER_HTML_MAX)) ||
+        !isTitle(title)
       )
         return blocked({ stale: true, payload: null });
-      if (r.draftVersion !== undefined && seenVer.has(r.draftVersion))
+      if (draftVersion !== undefined && seenVer.has(draftVersion))
         return blocked({ stale: true, payload: null });
-      if (r.draftVersion !== undefined) seenVer.add(r.draftVersion);
+      if (draftVersion !== undefined) seenVer.add(draftVersion);
       seenRev.add(rid);
+      const entry = { id: rawId };
+      if (draftVersion !== undefined) entry.draftVersion = draftVersion;
+      if (title !== undefined) entry.title = title;
+      if (html !== undefined) entry.html = html;
+      revisions.push(Object.freeze(entry));
     }
-    if (result.draftVersion > 0 && !seenRev.has(result.revisionId))
+    if (rDraftVersion > 0 && !seenRev.has(rRevisionId))
       return blocked({ stale: true, payload: null });
-    const headEntry = result.revisions.find((r) => {
-      const rid = typeof r?.id === "string" && r.id.startsWith("rev-") ? r.id.slice(4) : r?.id;
-      return rid === result.revisionId;
+    const headEntry = revisions.find((r) => {
+      const rid = typeof r.id === "string" && r.id.startsWith("rev-") ? r.id.slice(4) : r.id;
+      return rid === rRevisionId;
     });
     if (
       headEntry &&
       headEntry.draftVersion !== undefined &&
-      headEntry.draftVersion !== result.draftVersion
+      headEntry.draftVersion !== rDraftVersion
     )
       return blocked({ stale: true, payload: null });
     return {
@@ -287,11 +343,9 @@ export function adaptHistoryResult(result, projectId) {
       stale: false,
       payload: Object.freeze({
         projectId,
-        revisionId: result.revisionId,
-        draftVersion: result.draftVersion,
-        // Snapshot copies: post-accept mutation of caller objects
-        // cannot spoof a validated title/html.
-        revisions: Object.freeze(result.revisions.map((r) => Object.freeze({ ...r }))),
+        revisionId: rRevisionId,
+        draftVersion: rDraftVersion,
+        revisions: Object.freeze(revisions),
       }),
     };
   } catch {
@@ -310,39 +364,31 @@ export function adaptReceiptResult(result, ctx = null) {
     kind: "still_unknown",
   });
   try {
+    // Snapshot fields exactly once (getter TOCTOU cannot validate
+    // as one revision/version and return another).
     const status = result?.status;
+    const revisionId = result?.revisionId;
+    const draftVersion = result?.draftVersion;
     // Bare ok/empty (200-equivalent) is never a receipt: unknown.
     if (status === "ok" || status === "empty") return unknown();
     const mapped = mapStatus(status);
     const baseId = ctx?.baseRevisionId ?? null;
     const baseVersion = ctx?.draftVersion;
     const hasCtx = Number.isSafeInteger(baseVersion) && baseVersion >= 0;
-    const freshId = isId(result?.revisionId) && result.revisionId !== baseId;
+    const freshId = isId(revisionId) && revisionId !== baseId;
     if (status === "confirmed") {
       const exact = hasCtx
-        ? freshId && result.draftVersion === baseVersion + 1
-        : isId(result.revisionId) && isVersion(result.draftVersion) && result.draftVersion > 0;
+        ? freshId && draftVersion === baseVersion + 1
+        : isId(revisionId) && isVersion(draftVersion) && draftVersion > 0;
       if (!exact) return unknown();
-      return {
-        ...mapped,
-        kind: "saved",
-        revisionId: result.revisionId,
-        draftVersion: result.draftVersion,
-      };
+      return { ...mapped, kind: "saved", revisionId, draftVersion };
     }
     if (status === "newer_revision") {
-      // Validated exactly like confirmed: fresh uuid, version > head.
-      // Malformed newer is unknown (latched), never conflict/clear.
       const valid = hasCtx
-        ? freshId && Number.isSafeInteger(result.draftVersion) && result.draftVersion > baseVersion
-        : isId(result.revisionId) && isVersion(result.draftVersion) && result.draftVersion > 0;
+        ? freshId && Number.isSafeInteger(draftVersion) && draftVersion > baseVersion
+        : isId(revisionId) && isVersion(draftVersion) && draftVersion > 0;
       if (!valid) return unknown();
-      return {
-        ...mapped,
-        kind: "newer_revision",
-        revisionId: result.revisionId,
-        draftVersion: result.draftVersion,
-      };
+      return { ...mapped, kind: "newer_revision", revisionId, draftVersion };
     }
     const known = [
       "session_changed",
@@ -522,7 +568,13 @@ export function createCanonicalAdapter({
       } catch {
         result = null;
       }
-      if (!leaseStill(l, gen) && result?.status === "ok")
+      // Any result from a moved lease is discarded, not just ok:
+      // a stale conflict/unknown must not paint under a new session.
+      if (
+        !leaseStill(l, gen) &&
+        result?.status !== "session_changed" &&
+        result?.status !== "session_ended"
+      )
         return { ...mapStatus("session_changed"), projects: null };
       return adaptList(result);
     },
@@ -540,7 +592,15 @@ export function createCanonicalAdapter({
         result = null;
       }
       const adapted = adaptReopen(result, projectId);
-      if (adapted.action !== "accept") return adapted;
+      if (adapted.action !== "accept") {
+        if (
+          !leaseStill(l, gen) &&
+          result?.status !== "session_changed" &&
+          result?.status !== "session_ended"
+        )
+          return { ...mapStatus("session_changed"), project: null };
+        return adapted;
+      }
       if (!leaseStill(l, gen)) return { ...mapStatus("session_changed"), project: null };
       const knownHead = heads.get(projectId);
       if (
@@ -569,6 +629,9 @@ export function createCanonicalAdapter({
     async history(projectId) {
       if (!isId(projectId))
         return { action: "blocked", reason: "invalid", stale: true, payload: null };
+      // History must not move the head while a save/check is in flight.
+      if (inFlight.has(projectId))
+        return { action: "blocked", reason: "save_in_flight", stale: true, payload: null };
       const l = await ensureLease();
       if (!l) return { ...off(), stale: true, payload: null };
       const knownHead = heads.get(projectId);
@@ -616,12 +679,22 @@ export function createCanonicalAdapter({
       } catch {
         draft = null;
       }
-      if (typeof draft !== "string") return { action: "blocked", reason: "no_editor" };
+      if (typeof draft !== "string" || draft.length === 0)
+        return { action: "blocked", reason: "no_editor" };
       if (draft.length > ADAPTER_HTML_MAX) return { action: "blocked", reason: "html_too_large" };
       inFlight.add(projectId); // synchronously, before any await
       try {
         const l = await ensureLease();
         if (!l) return off();
+        // Head may have moved while capturing the lease: never
+        // dispatch from a stale base.
+        const headNow = heads.get(projectId);
+        if (
+          !headNow ||
+          headNow.revisionId !== head.revisionId ||
+          headNow.draftVersion !== head.draftVersion
+        )
+          return { action: "blocked", reason: "stale_head", unknown: unknown.has(projectId) };
         const gen = leaseGen;
         const ctx = { baseRevisionId: head.revisionId, draftVersion: head.draftVersion };
         pending.set(projectId, ctx);

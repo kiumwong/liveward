@@ -33,6 +33,9 @@ const STALE_PATTERNS = Object.freeze([
       /\b(?:5|five)\s+(?:free\s+)?(?:generations?|refinements?|attempts?)\b/i,
       /\bfree\b[^.!?]{0,40}\b(?:5|five)\b/i,
       /\b(?:5|five)\s*(?:\/|per)\s*day\b/i,
+      /\bfive\s*-\s*a\s*-\s*day\b/i,
+      /\ballowance\s+of\s+(?:5|five)\b/i,
+      /\b(?:5|five)\b[^.!?]{0,20}\bper\s+day\b/i,
       /\b(?:5|five)\s+(?:sites?|websites?)\b[^.!?]{0,20}\b(?:day|daily)\b/i,
     ],
   },
@@ -49,7 +52,9 @@ const STALE_PATTERNS = Object.freeze([
       /\bmid-?night\b/i,
       /\bUTC\b/,
       /\b0?0:00\s*(?:GMT|Z|UTC)\b/i,
-      /\b12\s*(?:am|a\.m\.)\b/i,
+      /\b12\s*(?:am\b|a\.m\.)/i,
+      /\b12:00\s*(?:am\b|a\.m\.)/i,
+      /\b(?:00:00|24:00)\b/,
     ],
   },
 ]);
@@ -169,19 +174,20 @@ function normalizePoolInner(kind, reading) {
   };
 
   if (reading == null || typeof reading !== "object") return unknown;
-  if (reading.limit !== undefined && reading.limit !== cap) return unknown;
-
-  const hasUsed = reading.used !== undefined;
-  const hasRemaining = reading.remaining !== undefined;
+  // Snapshot fields exactly once (getter TOCTOU cannot render an
+  // inconsistent used/remaining pair as known).
+  const limit = reading.limit;
+  const usedRaw = reading.used;
+  const remainingRaw = reading.remaining;
+  if (limit !== undefined && limit !== cap) return unknown;
+  const hasUsed = usedRaw !== undefined;
+  const hasRemaining = remainingRaw !== undefined;
   if (!hasUsed && !hasRemaining) return unknown;
-  if (hasUsed && !isCountInRange(reading.used, cap)) return unknown;
-  if (hasRemaining && !isCountInRange(reading.remaining, cap)) return unknown;
-
-  const used = hasUsed ? reading.used : cap - reading.remaining;
+  if (hasUsed && !isCountInRange(usedRaw, cap)) return unknown;
+  if (hasRemaining && !isCountInRange(remainingRaw, cap)) return unknown;
+  const used = hasUsed ? usedRaw : cap - remainingRaw;
   const remaining = cap - used;
-  if (hasUsed && hasRemaining && reading.remaining !== remaining) {
-    return unknown;
-  }
+  if (hasUsed && hasRemaining && remainingRaw !== remaining) return unknown;
 
   const exhausted = remaining === 0;
   const noun = kind; // "generations" | "refinements"

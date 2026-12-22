@@ -21,6 +21,8 @@ import {
   createAccountQuotaPresentation,
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
+import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
+import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 
 export const JOIN_ENDPOINTS = Object.freeze({
   config: "/api/studio/config",
@@ -64,7 +66,19 @@ export const OFF_FEATURES = Object.freeze([
   "publishing_enabled",
   "billing_enabled",
   "ai_photos_enabled",
+  "enablePublishing",
+  "allowGuestGeneration",
+  "aiPhotoGeneration",
+  "paymentsEnabled",
+  "checkoutEnabled",
+  "customDomainEnabled",
+  "customDomainsEnabled",
 ]);
+// Off-feature matching is spelling-insensitive: case, "-" and "_"
+// variants (Guest, GUEST_GENERATION, section-editing) are the same claim.
+const normKey = (k) => String(k).toLowerCase().replace(/[-_]/g, "");
+const OFF_FEATURE_KEYS = new Set(OFF_FEATURES.map(normKey));
+const isOffFeatureKey = (k) => OFF_FEATURE_KEYS.has(normKey(k));
 const freeze = (o) => Object.freeze(o);
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 // Bounds (defence-in-depth placeholders — confirm caps with Dot):
@@ -114,29 +128,28 @@ export function parseStudioConfig(body) {
     // flags|features claims all refuse the join (fail closed).
     if (!Object.prototype.hasOwnProperty.call(body, "workspaceMountEnabled"))
       return off("config_malformed");
-    const containers = [body];
     for (const nest of ["flags", "features"]) {
       if (nest in body && !Object.prototype.hasOwnProperty.call(body, nest))
         return off("config_malformed");
-      if (nest in body && body[nest] !== undefined) {
-        if (!isObj(body[nest])) return off("config_malformed");
-        containers.push(body[nest]);
-      }
-    }
-    // Deep nesting cannot hide an off-feature claim either.
-    const seen = new Set(containers);
-    for (let i = 0; i < containers.length; i++)
-      for (const v of Object.values(containers[i]))
-        if (isObj(v) && !seen.has(v)) {
-          seen.add(v);
-          containers.push(v);
-        }
-    for (const c of containers) {
-      // A nested mount claim contradicting the top level refuses.
-      if (c !== body && "workspaceMountEnabled" in c && c.workspaceMountEnabled !== true)
+      if (nest in body && body[nest] !== undefined && !isObj(body[nest]))
         return off("config_malformed");
+    }
+    // Deep nesting (incl. inside arrays) cannot hide an off-feature
+    // claim, under any case/separator spelling.
+    const seen = new Set();
+    const stack = [body];
+    while (stack.length) {
+      const c = stack.pop();
+      if (!c || typeof c !== "object" || seen.has(c)) continue;
+      seen.add(c);
       for (const k of OFF_FEATURES)
         if (k in c && c[k] !== false) return off("off_feature_enabled:" + k);
+      for (const [k, v] of Object.entries(c)) {
+        if (c !== body && k === "workspaceMountEnabled" && v !== true)
+          return off("config_malformed");
+        if (isOffFeatureKey(k) && v !== false) return off("off_feature_enabled:" + k);
+        if (v && typeof v === "object") stack.push(v);
+      }
     }
     if (body.workspaceMountEnabled !== true) return off("flag_off");
   } catch {
@@ -175,7 +188,12 @@ export function parseAccountBinding(body, now = Date.now()) {
         rawExpiry,
       );
     if (!m) return null;
-    const [, yy, mo, dd, hh, mi, ss] = m;
+    const [, yy, mo, dd, hh, mi, ss, zone] = m;
+    if (!Number.isFinite(now)) return null;
+    if (zone !== "Z") {
+      const zm = /^([+-])(\d{2}):?(\d{2})$/.exec(zone);
+      if (!zm || +zm[2] > 14 || +zm[3] > 59 || (+zm[2] === 14 && +zm[3] !== 0)) return null;
+    }
     const probe = new Date(Date.UTC(+yy, +mo - 1, +dd));
     if (
       probe.getUTCFullYear() !== +yy ||
@@ -187,7 +205,11 @@ export function parseAccountBinding(body, now = Date.now()) {
     )
       return null;
     const expiresAt = Date.parse(rawExpiry);
-    if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
+    // A binding is a session lease, not a perpetual credential:
+    // far-future expiries (year 2999) refuse. Cap is a Dot-confirm
+    // placeholder (31 days).
+    if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + 31 * 864e5)
+      return null;
     return freeze({
       status: "active",
       accountRef,
@@ -221,12 +243,54 @@ async function fetchJson(fetchFn, path) {
   }
 }
 
-export async function fetchStudioConfig(fetchFn) {
-  return parseStudioConfig(await fetchJson(fetchFn, JOIN_ENDPOINTS.config));
+export async function fetchStudioConfig(fetchFn, loadFlag = loadWorkspaceMountFlag) {
+  // Dot 55b8af63 (1): canonical private/no-store loader only; a cached
+  // positive response must stay off, unlike a plain JSON body parse.
+  const enabled = await loadFlag({ fetchFn }).catch(() => false);
+  return enabled === true
+    ? parseStudioConfig({ workspaceMountEnabled: true })
+    : freeze({ enabled: false, reason: "flag_off", flags: freeze({}), account: null });
 }
 
 export async function fetchIdentity(fetchFn, now = Date.now()) {
   return parseAccountBinding(await fetchJson(fetchFn, JOIN_ENDPOINTS.identity), now);
+}
+
+// Canonical clients fence on identity-epoch shape {status:"active",
+// epoch>=1, accountRef, expiresAt}; epoch 0 is the signed-out sentinel.
+// The holder mints a new epoch only when the displayed binding changes.
+export function createIdentityHolder(initial = null) {
+  let epoch = 0;
+  let current = null;
+  const set = (identity) => {
+    const snap = snapshotIdentity(identity);
+    if (!snap) {
+      current = null;
+      return null;
+    }
+    if (!current || current.accountRef !== snap.accountRef || current.expiresAt !== snap.expiresAt)
+      epoch += 1;
+    current = freeze({
+      status: "active",
+      epoch,
+      accountRef: snap.accountRef,
+      expiresAt: snap.expiresAt,
+      verified: true,
+    });
+    return current;
+  };
+  if (initial) set(initial);
+  return freeze({
+    get: () => current,
+    set,
+    clear: () => {
+      current = null;
+      epoch += 1;
+    },
+    async refresh(fetchFn) {
+      return set(await fetchIdentity(fetchFn));
+    },
+  });
 }
 
 // Bound canonical transport: the ONLY fetch the canonical Save /
@@ -234,6 +298,90 @@ export async function fetchIdentity(fetchFn, now = Date.now()) {
 // reference on every request and the mutation header on writes, so
 // no caller can dispatch the legacy headerless shape. Same-origin
 // cookie auth, no-store, redirects refused, no Authorization/token.
+// Duplicate JSON keys are parser-differential smuggling (first-wins
+// vs last-wins servers disagree); detect them at every object level.
+// Input is already JSON.parse-valid, so this is a structural scan only.
+function hasDuplicateJsonKeys(text) {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const str = () => {
+    let out = "";
+    i++; // opening quote
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === "\\") {
+        out += JSON.parse(
+          text
+            .slice(i, i + 6)
+            .match(/^\\u[0-9a-fA-F]{4}|^\\./)[0]
+            .padStart(2, "\\"),
+        );
+        i += text[i + 1] === "u" ? 6 : 2;
+      } else out += text[i++];
+    }
+    i++;
+    return out;
+  };
+  const value = () => {
+    ws();
+    if (text[i] === "{") {
+      i++;
+      const keys = new Set();
+      ws();
+      if (text[i] === "}") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        ws();
+        const k = str();
+        if (keys.has(k)) return true;
+        keys.add(k);
+        ws();
+        i++; // colon
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false; // }
+      }
+    }
+    if (text[i] === "[") {
+      i++;
+      ws();
+      if (text[i] === "]") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false; // ]
+      }
+    }
+    if (text[i] === '"') {
+      str();
+      return false;
+    }
+    while (i < text.length && !" ,}]".includes(text[i])) i++;
+    return false;
+  };
+  try {
+    return value();
+  } catch {
+    return true;
+  }
+}
+
 export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
   return async (path, init = {}) => {
     const bound = snapshotIdentity(identity);
@@ -248,9 +396,7 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
       /[^\x21-\x7e]/.test(path) ||
       path.split("/").some((seg) => seg === ".." || seg === ".") ||
       /[?#;]/.test(path) ||
-      /%(2e|2f|5c|3f|23|3b|0[0-9a-f]|1[0-9a-f]|7f|[89a-f][0-9a-f])/i.test(path) ||
-      /%u/i.test(path) ||
-      /%25/i.test(path)
+      path.includes("%") // any percent-encoding: downstream normalization must not reroute
     )
       throw new Error("canonical transport requires a canonical /api/ path");
     if (!init || typeof init !== "object" || Array.isArray(init))
@@ -272,11 +418,16 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
     if (rawBody !== undefined && typeof rawBody !== "string")
       throw new Error("canonical transport body must be a JSON string");
     if (rawBody !== undefined) {
+      let parsed;
       try {
-        JSON.parse(rawBody);
+        parsed = JSON.parse(rawBody);
       } catch {
         throw new Error("canonical transport body must be valid JSON");
       }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("canonical transport body must be a JSON object");
+      if (hasDuplicateJsonKeys(rawBody))
+        throw new Error("canonical transport body has duplicate keys");
     }
     if ((method === "GET" || method === "HEAD") && rawBody !== undefined)
       throw new Error("canonical transport body not allowed on " + method);
@@ -294,7 +445,27 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
           : Object.entries(raw);
     const seenNames = new Set();
     for (const entry of entries) {
-      const [k, v] = entry ?? [];
+      if (!Array.isArray(entry) || entry.length !== 2)
+        throw new Error("canonical transport header not allowed");
+      const [k, v] = entry;
+      if (
+        typeof k === "string" &&
+        ["__proto__", "constructor", "prototype"].includes(k.toLowerCase())
+      )
+        throw new Error("canonical transport header not allowed");
+      // Dot 55b8af63 (4): preserve legitimate canonical operation /
+      // quota-request UUIDs; strip every other x-liveward-* spoof.
+      if (
+        typeof k === "string" &&
+        ["x-liveward-operation", "x-liveward-quota-request"].includes(k.toLowerCase()) &&
+        typeof v === "string" &&
+        UUID.test(v) &&
+        !seenNames.has(k.toLowerCase())
+      ) {
+        seenNames.add(k.toLowerCase());
+        headers[k] = v;
+        continue;
+      }
       if (
         typeof k !== "string" ||
         drop.has(k.toLowerCase()) ||
@@ -345,71 +516,114 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
 // #219 comment 7934301962). Stop-waiting is presentation-only here:
 // it never cancels or refunds a server request.
 const resetSane = (v) => {
-  // Daily reset: full ISO with zone, future, at most ~48h out. A
-  // date-only or far-future reset is stale/forged, never known.
+  // Daily reset: full ISO with zone, future, at most ~48h out, and a
+  // real calendar time (24:00 / +99:99 rollover never renders known).
+  const m =
+    typeof v === "string" &&
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.exec(v);
+  if (!m) return false;
+  const [, yy, mo, dd, hh, mi, ss, zone] = m;
+  const probe = new Date(Date.UTC(+yy, +mo - 1, +dd));
   if (
-    typeof v !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v)
+    probe.getUTCFullYear() !== +yy ||
+    probe.getUTCMonth() !== +mo - 1 ||
+    probe.getUTCDate() !== +dd ||
+    +hh > 23 ||
+    +mi > 59 ||
+    +(ss ?? 0) > 59
   )
     return false;
+  if (zone !== "Z") {
+    const zm = /^[+-](\d{2}):?(\d{2})$/.exec(zone);
+    if (!zm || +zm[1] > 14 || +zm[2] > 59 || (+zm[1] === 14 && +zm[2] !== 0)) return false;
+  }
   const t = Date.parse(v);
   return Number.isFinite(t) && t > Date.now() && t <= Date.now() + 48 * 3600e3;
 };
 export function mapQuotaPayload(payload) {
-  if (!isObj(payload)) return null;
-  // Wrapper fields conflicting with the inner view refuse, not mask.
-  if (isObj(payload.quota))
+  try {
+    if (!isObj(payload)) return null;
+    const inner = isObj(payload.quota) ? payload.quota : null;
+    const view = inner ?? payload;
+    // Snapshot every field exactly once: getters cannot validate as
+    // one quota and render as another (no spread re-read).
+    const snap = {};
     for (const k of [
-      "generateRemaining",
-      "refineRemaining",
-      "sharedAttemptsRemaining",
-      "sharedComputeExhausted",
-      "inFlight",
-      "resetAtUtc",
       "status",
       "known",
+      "generateCap",
+      "generateRemaining",
+      "generationsRemaining",
+      "refineCap",
+      "refineRemaining",
+      "refinementsRemaining",
+      "sharedAttemptCap",
+      "sharedAttemptsRemaining",
+      "sharedRemaining",
+      "sharedComputeExhausted",
+      "inFlight",
+      "guestGenerationEnabled",
+      "resetAtUtc",
     ])
-      if (k in payload && payload[k] !== payload.quota[k]) return null;
-  // An outer wrapper claim cannot hide behind an inner canonical view.
-  if ("guestGenerationEnabled" in payload && payload.guestGenerationEnabled !== false) return null;
-  const view = isObj(payload.quota) ? payload.quota : payload;
-  // Already-canonical Kevin view passes through untouched.
-  if (isCanonicalQuotaView(view)) return resetSane(view.resetAtUtc) ? freeze({ ...view }) : null;
-  if ("guestGenerationEnabled" in view && view.guestGenerationEnabled !== false) return null;
-  if (
-    ("sharedComputeExhausted" in view && typeof view.sharedComputeExhausted !== "boolean") ||
-    ("inFlight" in view && typeof view.inFlight !== "boolean")
-  )
+      snap[k] = view[k];
+    // Any off-feature claim on wrapper or view refuses, any spelling.
+    for (const src of inner ? [payload, view] : [view])
+      for (const k of Object.keys(src)) if (isOffFeatureKey(k) && src[k] !== false) return null;
+    // Wrapper fields conflicting with the inner view refuse, not mask
+    // (aliases and caps included).
+    if (inner)
+      for (const k of Object.keys(snap)) if (k in payload && payload[k] !== snap[k]) return null;
+    if (
+      ("sharedComputeExhausted" in view && typeof snap.sharedComputeExhausted !== "boolean") ||
+      ("inFlight" in view && typeof snap.inFlight !== "boolean")
+    )
+      return null;
+    for (const [a, b] of [
+      ["generateRemaining", "generationsRemaining"],
+      ["refineRemaining", "refinementsRemaining"],
+      ["sharedAttemptsRemaining", "sharedRemaining"],
+    ])
+      if (snap[a] !== undefined && snap[b] !== undefined && snap[a] !== snap[b]) return null;
+    const int = (v) => (Number.isInteger(v) ? v : null);
+    const gen = int(snap.generateRemaining ?? snap.generationsRemaining);
+    const ref = int(snap.refineRemaining ?? snap.refinementsRemaining);
+    const shared = int(snap.sharedAttemptsRemaining ?? snap.sharedRemaining);
+    if (gen === null || ref === null || shared === null) return null;
+    // Already-canonical Kevin view: rebuild from the snapshot and
+    // validate the rebuilt object, never the getter-bearing original.
+    const candidate = {
+      status: "known",
+      known: true,
+      generateCap: 2,
+      generateRemaining: gen,
+      refineCap: 3,
+      refineRemaining: ref,
+      sharedAttemptCap: 25,
+      sharedAttemptsRemaining: shared,
+      sharedComputeExhausted: snap.sharedComputeExhausted === true,
+      inFlight: snap.inFlight === true,
+      guestGenerationEnabled: false,
+      resetAtUtc: typeof snap.resetAtUtc === "string" ? snap.resetAtUtc : "",
+    };
+    if (snap.status === "known" || snap.known === true) {
+      // Canonical-shaped claims must match caps/flags exactly.
+      if (
+        snap.status !== "known" ||
+        snap.known !== true ||
+        snap.generateCap !== 2 ||
+        snap.refineCap !== 3 ||
+        snap.sharedAttemptCap !== 25 ||
+        snap.guestGenerationEnabled !== false ||
+        typeof snap.sharedComputeExhausted !== "boolean" ||
+        typeof snap.inFlight !== "boolean"
+      )
+        return null;
+    }
+    if (!resetSane(candidate.resetAtUtc)) return null;
+    return isCanonicalQuotaView(candidate) ? freeze(candidate) : null;
+  } catch {
     return null;
-  // Conflicting alias spellings refuse rather than picking one.
-  for (const [a, b] of [
-    ["generateRemaining", "generationsRemaining"],
-    ["refineRemaining", "refinementsRemaining"],
-    ["sharedAttemptsRemaining", "sharedRemaining"],
-  ])
-    if (a in view && b in view && view[a] !== view[b]) return null;
-  const int = (v) => (Number.isInteger(v) ? v : null);
-  const gen = int(view.generateRemaining ?? view.generationsRemaining);
-  const ref = int(view.refineRemaining ?? view.refinementsRemaining);
-  const shared = int(view.sharedAttemptsRemaining ?? view.sharedRemaining);
-  if (gen === null || ref === null || shared === null) return null;
-  const candidate = {
-    status: "known",
-    known: true,
-    generateCap: 2,
-    generateRemaining: gen,
-    refineCap: 3,
-    refineRemaining: ref,
-    sharedAttemptCap: 25,
-    sharedAttemptsRemaining: shared,
-    sharedComputeExhausted: view.sharedComputeExhausted === true,
-    inFlight: view.inFlight === true,
-    guestGenerationEnabled: false,
-    resetAtUtc: typeof view.resetAtUtc === "string" ? view.resetAtUtc : "",
-  };
-  // A past/implausible reset means stale numbers: unknown, never known.
-  if (!resetSane(candidate.resetAtUtc)) return null;
-  return isCanonicalQuotaView(candidate) ? freeze(candidate) : null;
+  }
 }
 
 export function presenterInputFromView(view) {
@@ -423,7 +637,24 @@ export function presenterInputFromView(view) {
   });
 }
 
-export function createQuotaFetchAdapter({ fetchFn, presentation, announce } = {}) {
+export function createQuotaFetchAdapter({
+  fetchFn,
+  presentation,
+  announce,
+  quotaClient = null,
+  createAccountQuotaClient = null,
+  getIdentity = null,
+} = {}) {
+  // Dot 55b8af63 (5): compose canonical quota client (account ref +
+  // fresh quota-request header, verified view); raw GET is removed.
+  let canonicalQuota = quotaClient;
+  if (!canonicalQuota && typeof createAccountQuotaClient === "function") {
+    try {
+      canonicalQuota = createAccountQuotaClient({ fetchFn, getIdentity });
+    } catch {
+      canonicalQuota = null;
+    }
+  }
   let snapshot = null;
   let epoch = 0;
   let refreshSeq = 0;
@@ -435,12 +666,12 @@ export function createQuotaFetchAdapter({ fetchFn, presentation, announce } = {}
     // A paint/announce throw must not reject refresh or lose the
     // honest snapshot; presentation failure is contained here.
     try {
-      presentation?.render(snapshot, outcome);
+      presentation?.render(snapshot, outcome)?.catch?.(() => {});
     } catch {
       /* contained */
     }
     try {
-      announce?.(presented.announcement);
+      announce?.(presented.announcement)?.catch?.(() => {});
     } catch {
       /* contained */
     }
@@ -453,25 +684,23 @@ export function createQuotaFetchAdapter({ fetchFn, presentation, announce } = {}
     async refresh() {
       const myEpoch = epoch;
       const mySeq = ++refreshSeq;
-      let payload = null;
+      let view = null;
       try {
-        const res = await fetchFn(JOIN_ENDPOINTS.quota, {
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "manual",
-          headers: { accept: "application/json" },
-        });
-        if (res?.ok) payload = await res.json().catch(() => null);
+        if (canonicalQuota) {
+          await canonicalQuota.refresh();
+          view = canonicalQuota.readView(); // render verified view at paint time
+        }
       } catch {
-        payload = null;
+        view = null;
       }
       if (myEpoch !== epoch || mySeq !== refreshSeq) return freeze({ stale: true });
-      snapshot = mapQuotaPayload(payload);
+      snapshot = mapQuotaPayload(view);
       return freeze({ stale: false, known: snapshot !== null, presented: render() });
     },
     // Clear first, render second: old account numbers never paint
     // under a new identity, even for one frame.
     identitySwitch() {
+      canonicalQuota?.clear?.();
       epoch += 1;
       snapshot = null;
       return render({ status: "session_changed" });
@@ -498,6 +727,7 @@ export function createCanonicalGeneration({
   identity,
   createAccountGenerationClient = null,
   generationClient = null,
+  getIdentity = null,
   seam = null,
   onApply = null,
 } = {}) {
@@ -505,8 +735,10 @@ export function createCanonicalGeneration({
   if (!client && typeof createAccountGenerationClient === "function" && identity) {
     try {
       client = createAccountGenerationClient({
-        fetchFn: createBoundCanonicalTransport({ fetchFn, identity }),
-        getIdentity: () => identity,
+        // Canonical transport directly: bound wrapper stripped the
+        // legitimate X-Liveward-Operation UUID (Dot blocker 4).
+        fetchFn,
+        getIdentity: getIdentity ?? (() => identity),
         captureEditor: () => ({
           html: seam?.getHtml?.() ?? "",
           projectId: seam?.lease?.().projectId ?? null,
@@ -545,61 +777,62 @@ export function createCanonicalGeneration({
   async function submitInner(kind, payload, fence) {
     if (!identityOk()) return freeze({ status: "blocked", reason: "unverified" });
     if (!client) return freeze({ status: "blocked", reason: "canonical_client_missing" });
-    let method;
-    let genericSubmit;
+    // Dot 55b8af63 (3): exact canonical signature
+    // submit({kind,prompt,html?}, options); brief/instruction map to prompt.
+    let submitFn = null;
     try {
-      // Snapshot the generic submit once too: comparing against a
-      // re-read getter could throw or swap after selection.
-      method =
-        kind === "refine"
-          ? (client.refine ?? client.submitRefine)
-          : (client.generate ?? client.submitGenerate);
-      if (typeof method !== "function") {
-        genericSubmit = client.submit;
-        method = genericSubmit;
-      }
+      submitFn = client.submit;
     } catch {
-      return freeze({ status: "blocked", reason: "canonical_client_missing" });
+      submitFn = null;
     }
-    if (typeof method !== "function")
+    if (typeof submitFn !== "function")
       return freeze({ status: "blocked", reason: "canonical_client_missing" });
-    const accountRef = boundRef;
+    const prompt = payload?.prompt ?? payload?.brief ?? payload?.instruction;
+    const input =
+      kind === "refine"
+        ? { kind, prompt, html: payload?.html }
+        : {
+            kind,
+            prompt,
+            ...(payload?.model ? { model: payload.model } : {}),
+            ...(payload?.references ? { references: payload.references } : {}),
+            ...(payload?.libraryFeatures ? { libraryFeatures: payload.libraryFeatures } : {}),
+          };
     let result;
     try {
-      result =
-        method === genericSubmit
-          ? await method.call(client, kind, payload)
-          : await method.call(client, payload);
+      result = await submitFn.call(client, input, {});
     } catch {
       return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
     }
     // Post-await identity recheck: revoked/expired/switched never applies.
     if (!identityOk()) return freeze({ status: "stale", reason: "identity_changed" });
     try {
-      if (result?.status === "limit" || result?.status === "limited") {
-        // Server copy is announced verbatim downstream: stale-policy
-        // copy (guest/free-5/midnight) never passes through.
-        const copy =
-          typeof result.copy === "string" && lintQuotaCopy(result.copy).ok
-            ? result.copy
-            : undefined;
+      // Snapshot result fields exactly once (getter TOCTOU cannot
+      // validate as completed and settle as limit, or swap html).
+      const rStatus = result?.status;
+      const rCopy = result?.copy;
+      const rLimitedBy = result?.limitedBy;
+      const rReason = result?.reason;
+      const rCanApply = result?.canApply;
+      const copy = typeof rCopy === "string" && lintQuotaCopy(rCopy).ok ? rCopy : undefined;
+      if (rStatus === "limit" || rStatus === "limited") {
+        const reason = typeof rReason === "string" ? rReason : rLimitedBy;
         return freeze({
           status: "limit",
-          limitedBy: ["personal", "shared"].includes(result.limitedBy) ? result.limitedBy : null,
+          limitedBy: String(reason).startsWith("shared") ? "shared" : "personal",
+          reason,
           copy,
         });
       }
       const html = typeof result?.html === "string" ? result.html : null;
-      if (result?.status !== "completed" || !html)
+      if (rStatus !== "completed" || !html)
         return freeze({
-          status: ["blocked", "stale", "unknown"].includes(result?.status)
-            ? result.status
-            : "unknown",
-          reason: result?.reason ?? "outcome_unconfirmed",
-          copy:
-            typeof result?.copy === "string" && lintQuotaCopy(result.copy).ok
-              ? result.copy
-              : undefined,
+          status: ["blocked", "stale", "unknown"].includes(rStatus) ? rStatus : "unknown",
+          reason:
+            typeof rReason === "string" && /^[a-z0-9_:-]{1,80}$/i.test(rReason)
+              ? rReason
+              : "outcome_unconfirmed",
+          copy,
         });
       if (html.length > JOIN_HTML_MAX)
         return freeze({ status: "blocked", reason: "html_too_large" });
@@ -607,7 +840,7 @@ export function createCanonicalGeneration({
       // lease fence canApply === true, fail-closed on throw/missing.
       let canApply = false;
       try {
-        canApply = typeof result.canApply === "function" && result.canApply() === true;
+        canApply = typeof rCanApply === "function" && rCanApply.call(result) === true;
       } catch {
         canApply = false;
       }
@@ -708,8 +941,7 @@ export function createJoinedSaver({
   if (!client && typeof createCanonicalSaveClient === "function" && identity) {
     try {
       client = createCanonicalSaveClient({
-        transport: createBoundCanonicalTransport({ fetchFn, identity }),
-        fetchFn: createBoundCanonicalTransport({ fetchFn, identity }),
+        fetchFn,
         getIdentity: () => identity,
       });
     } catch {
@@ -744,13 +976,18 @@ export function createJoinedSaver({
   const settle = (result, ctx) => {
     const p = st(ctx.projectId);
     try {
-      const status = result?.status;
+      const rawStatus = result?.status;
+      const status = rawStatus ?? (result?.kind === "saved" ? "confirmed" : result?.kind);
       const revisionId = result?.revisionId;
       const draftVersion = result?.draftVersion;
       const resultProjectId = result?.projectId;
       if (resultProjectId !== undefined && resultProjectId !== ctx.projectId)
         throw new Error("receipt project mismatch");
-      if (status === "not_saved") {
+      if (
+        status === "not_saved" &&
+        (revisionId === undefined || revisionId === null) &&
+        draftVersion === undefined
+      ) {
         p.pendingCtx = null;
         // Exact not_saved only: retry allowed, nothing resent here.
         p.unknown = false;
@@ -769,6 +1006,33 @@ export function createJoinedSaver({
         typeof revisionId === "string" &&
         UUID.test(revisionId) &&
         revisionId !== ctx.baseRevisionId;
+      // A receipt settling below an already-reopened newer head is
+      // stale: it must never regress the head or paint Saved.
+      if (
+        ((status === "confirmed" && freshId && draftVersion === ctx.draftVersion + 1) ||
+          (status === "newer_revision" &&
+            freshId &&
+            Number.isSafeInteger(draftVersion) &&
+            draftVersion > ctx.draftVersion)) &&
+        p.draftVersion !== null &&
+        Number.isSafeInteger(draftVersion) &&
+        (draftVersion < p.draftVersion ||
+          (draftVersion === p.draftVersion && revisionId !== p.baseRevisionId))
+      ) {
+        label = SAVE_LABELS.conflict;
+        p.label = label;
+        p.unknown = false;
+        p.conflict = true;
+        p.pendingCtx = null;
+        return freeze({
+          action: "conflict",
+          reason: "stale_receipt",
+          revisionId,
+          draftVersion,
+          label,
+          saveUnknown: false,
+        });
+      }
       if (
         status === "confirmed" &&
         freshId &&
@@ -913,7 +1177,8 @@ export function createJoinedSaver({
         draftVersion < Number.MAX_SAFE_INTEGER &&
         ((draftVersion === 0 && baseRevisionId === null) ||
           (draftVersion > 0 && typeof baseRevisionId === "string" && UUID.test(baseRevisionId))) &&
-        typeof html === "string";
+        typeof html === "string" &&
+        html.length > 0;
       if (!headOk)
         return freeze({
           action: "blocked",
@@ -986,14 +1251,18 @@ export function createJoinedSaver({
     async check(projectId = lastProjectId) {
       // Bound to the latched project + its exact dispatched base.
       if (!projectId || !projects.get(projectId)?.unknown) {
-        if (anyUnknown())
+        // Dot: Check addresses the selected original durable journal
+        // receipt even after reload (no transient latch in this tab).
+        if (projectId && typeof client?.check === "function" && !anyUnknown()) {
+          // fall through to canonical check below
+        } else if (anyUnknown())
           return freeze({
             action: "blocked",
             reason: "cross_project_check",
             label: SAVE_LABELS.unknown,
             saveUnknown: true,
           });
-        return freeze({ action: "none", label, saveUnknown: false });
+        else return freeze({ action: "none", label, saveUnknown: false });
       }
       const p = st(projectId);
       if (!identityOk())
@@ -1079,12 +1348,13 @@ export function createLiveRegion(doc) {
     el.className = "hint";
     (doc.querySelector("main") || doc.body).appendChild(el);
   }
-  let last = "";
   return freeze({
     element: el,
     announce(message) {
-      if (typeof message !== "string" || !message.trim() || message === last) return false;
-      last = message;
+      if (typeof message !== "string" || !message.trim()) return false;
+      // Clear-then-set so a repeat ("Saved" after a second save) is
+      // a fresh mutation screen readers announce again.
+      el.textContent = "";
       el.textContent = message;
       return true;
     },
@@ -1100,7 +1370,9 @@ function seamHead(seam) {
         baseRevisionId: h.baseRevisionId ?? h.revisionId ?? null,
         draftVersion: h.draftVersion,
       };
-  } catch {}
+  } catch {
+    /* seam unavailable: no head */
+  }
   return null;
 }
 
@@ -1115,6 +1387,9 @@ async function bootstrapStudioJoinInner({
   createCanonicalSaveClient = null,
   createAccountGenerationClient = null,
   generationClient = null,
+  createAccountQuotaClient = null,
+  quotaClient = null,
+  captureClient = null,
 } = {}) {
   const config = await fetchStudioConfig(fetchFn);
   if (!config.enabled) {
@@ -1123,11 +1398,28 @@ async function bootstrapStudioJoinInner({
   }
   const appSeam = seam ?? win?.__LW_JOIN_SEAM__ ?? null;
   const live = createLiveRegion(doc);
-  const identity = await fetchIdentity(fetchFn); // null: blocks closed
+  const identityHolder = createIdentityHolder(await fetchIdentity(fetchFn));
+  const identity = identityHolder.get(); // null: blocks closed
+  // Dot blocker 2: capture actual Save factory via canonical adapter
+  // over captureBoundWorkspaceClient lease when composition supplies it.
+  let saveClient = canonicalClient;
+  if (!saveClient && typeof captureClient === "function") {
+    const adapter = createCanonicalAdapter({
+      flags: { WORKSPACE_MOUNT_ENABLED: "true", CANONICAL_CLIENT_ENABLED: "true" },
+      captureClient,
+      getDraftHtml: () => appSeam?.getHtml?.() ?? "",
+      setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
+    });
+    saveClient = {
+      save: async ({ projectId, html }) => adapter.save(projectId, html),
+      check: async (projectId) => adapter.check(projectId),
+      refresh: () => adapter.refresh(),
+    };
+  }
   const saver = createJoinedSaver({
     fetchFn,
     identity,
-    canonicalClient,
+    canonicalClient: saveClient,
     createCanonicalSaveClient,
   });
   const mount = createStudioMount({
@@ -1135,6 +1427,7 @@ async function bootstrapStudioJoinInner({
     fetchFn,
     flags: config.flags,
     events: win,
+    captureClient,
     getDraftHtml: () => appSeam?.getHtml?.() ?? "",
     setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
     externalSave: async ({ projectId, baseRevisionId, draftVersion, html }) => {
@@ -1164,8 +1457,9 @@ async function bootstrapStudioJoinInner({
       live.announce(r.label === SAVE_LABELS.saved ? "Saved" : r.label);
       return r;
     },
-    externalCheckSave: async () => {
-      const r = await saver.check();
+    externalCheckSave: async (projectId) => {
+      const selected = projectId ?? seamHead(appSeam)?.projectId ?? undefined;
+      const r = await saver.check(selected);
       live.announce(r.label);
       return r;
     },
@@ -1183,6 +1477,9 @@ async function bootstrapStudioJoinInner({
   });
   quotaAdapter = createQuotaFetchAdapter({
     fetchFn,
+    createAccountQuotaClient,
+    quotaClient,
+    getIdentity: identityHolder.get,
     presentation,
     announce: (m) => live.announce(m),
   });
@@ -1192,6 +1489,7 @@ async function bootstrapStudioJoinInner({
   const generation = createCanonicalGeneration({
     fetchFn,
     identity,
+    getIdentity: identityHolder.get,
     createAccountGenerationClient,
     generationClient,
     seam: appSeam,
@@ -1265,6 +1563,19 @@ async function bootstrapStudioJoinInner({
       subtree: true,
     });
   }
+  const refreshIdentity = async () => {
+    const before = identityHolder.get()?.accountRef;
+    const next = await identityHolder.refresh(fetchFn);
+    if (next?.accountRef !== before) {
+      quotaAdapter.identitySwitch();
+      await saveClient?.refresh?.().catch(() => {});
+      await mount.refreshIdentity?.().catch(() => {});
+    }
+    return next;
+  };
+  win?.addEventListener?.("focus", () => {
+    refreshIdentity().catch(() => {});
+  });
   await mount.refreshIdentity?.().catch(() => {});
   await mount.refreshProjects?.().catch(() => {});
   await quotaAdapter.refresh().catch(() => {});
@@ -1276,6 +1587,8 @@ async function bootstrapStudioJoinInner({
     generation,
     saver,
     quotaAdapter,
+    identityHolder,
+    refreshIdentity,
     liveRegion: live,
     submit,
   });
@@ -1304,23 +1617,37 @@ export async function bootstrapStudioJoin(opts = {}) {
   }
 }
 
-// Browser entry (no-op under Node tests).
+// Browser entry (no-op under Node tests). Dot blocker 2: capture the
+// actual canonical Save/generation/quota factories, not just mount.
 if (
   typeof globalThis.document !== "undefined" &&
   typeof globalThis.fetch === "function" &&
   typeof globalThis.window !== "undefined"
 ) {
-  import("../workspace-mount.mjs")
-    .then(({ createStudioMount }) =>
+  Promise.all([
+    import("../workspace-mount.mjs"),
+    import("../account-generation-client.mjs"),
+    import("../account-quota-client.mjs"),
+    import("../generated/workspace/entry.mjs").catch(() => null),
+  ])
+    .then(([mountMod, genMod, quotaMod, generated]) =>
       bootstrapStudioJoin({
         document: globalThis.document,
         window: globalThis.window,
         fetchFn: globalThis.fetch.bind(globalThis),
-        createStudioMount,
+        createStudioMount: mountMod.createStudioMount,
+        createAccountGenerationClient: genMod.createAccountGenerationClient,
+        createAccountQuotaClient: quotaMod.createAccountQuotaClient,
+        captureClient:
+          typeof generated?.captureBoundWorkspaceClient === "function"
+            ? () =>
+                generated.captureBoundWorkspaceClient({
+                  fetchFn: globalThis.fetch.bind(globalThis),
+                })
+            : null,
       }),
     )
     .catch(() => {
-      // Config/mount failure: legacy page stays as-is, flag off.
       globalThis.document.documentElement.dataset.workspaceMount = "off";
     });
 }

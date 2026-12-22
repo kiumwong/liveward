@@ -770,6 +770,8 @@ export function createStudioMount({
       const r = await externalSave({
         projectId: session.autosave?.projectId ?? null,
         baseRevision: session.autosave?.baseRevision ?? 0,
+        baseRevisionId: session.autosave?.baseRevisionId ?? null,
+        draftVersion: session.autosave?.draftVersion,
         html: getDraftHtml(),
         identity: session.identity,
       });
