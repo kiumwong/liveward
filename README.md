@@ -8,11 +8,11 @@ Liveward is an early-stage AI-assisted website creation platform. Describe an id
 
 Updated December 22, 2026.
 
-| Version | Status |
-| --- | --- |
-| [v0.5.8](https://github.com/kiumwong/liveward/releases/tag/v0.5.8) | Latest published GitHub release |
-| v0.5.9 | In development and release validation; not released |
-| v0.6.0 | Planned customer workspace and publishing improvements |
+| Version                                                            | Status                                                 |
+| ------------------------------------------------------------------ | ------------------------------------------------------ |
+| [v0.5.8](https://github.com/kiumwong/liveward/releases/tag/v0.5.8) | Latest published GitHub release                        |
+| v0.5.9                                                             | In development and release validation; not released    |
+| v0.6.0                                                             | Planned customer workspace and publishing improvements |
 
 A GitHub release or source version does not establish which features are enabled in production. Account access, saved websites, generation limits and publishing are subject to release and availability checks.
 
