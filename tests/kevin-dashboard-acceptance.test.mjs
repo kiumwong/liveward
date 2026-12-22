@@ -158,10 +158,7 @@ test("shared attempts and compute are shared capacity, not personal limits", () 
 test("unknown view invents no numbers or reset claim and offers check again", () => {
   const { presentation, message, checkButton, calls } = setup();
   presentation.render({ status: "unknown", known: false });
-  assert.equal(
-    message.textContent,
-    "We couldn't verify your remaining usage. Check again.",
-  );
+  assert.equal(message.textContent, "We couldn't verify your remaining usage. Check again.");
   assert.doesNotMatch(message.textContent, /\d/);
   assert.doesNotMatch(message.textContent, /midnight/);
   assert.equal(checkButton.hidden, false);
@@ -173,14 +170,8 @@ test("unknown view invents no numbers or reset claim and offers check again", ()
 test("non-canonical views are rejected as unknown", () => {
   assert.equal(isCanonicalQuotaView(knownView()), true);
   assert.equal(isCanonicalQuotaView(knownView({ generateCap: 5 })), false);
-  assert.equal(
-    isCanonicalQuotaView(knownView({ guestGenerationEnabled: true })),
-    false,
-  );
-  assert.equal(
-    isCanonicalQuotaView(knownView({ generateRemaining: 9 })),
-    false,
-  );
+  assert.equal(isCanonicalQuotaView(knownView({ guestGenerationEnabled: true })), false);
+  assert.equal(isCanonicalQuotaView(knownView({ generateRemaining: 9 })), false);
   assert.equal(isCanonicalQuotaView(null), false);
   const { presentation, message } = setup();
   presentation.render(knownView({ generateCap: 5, generateRemaining: 5 }));
@@ -324,10 +315,7 @@ test("check completion after a newer render re-enables the current control", asy
   });
   presentation.render({ status: "unknown", known: false });
   checkButton.click();
-  presentation.render(
-    { status: "unknown", known: false },
-    { status: "unknown" },
-  );
+  presentation.render({ status: "unknown", known: false }, { status: "unknown" });
   assert.equal(checkButton.disabled, true);
   release();
   await pending;
