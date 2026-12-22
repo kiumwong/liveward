@@ -342,3 +342,17 @@ test("prior response proof is not transferable to the next intentional read", as
   );
   assert.deepEqual(f.client.readView(), UNKNOWN);
 });
+
+test("quota timeout aborts held headers and late response cannot revive counts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const held = deferred();
+  const f = fixture(() => held.promise);
+  const pending = f.client.refresh();
+  t.mock.timers.tick(10000);
+  assert.deepEqual(await pending, { status: "unknown" });
+  assert.equal(f.calls[0].init.signal.aborted, true);
+  assert.equal(f.calls.length, 1);
+  held.resolve(json(known));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
