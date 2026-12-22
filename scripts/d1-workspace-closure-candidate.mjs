@@ -3,7 +3,13 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  checkWorkspaceAccounting,
+  checkWorkspacePointers,
+} from "../src/workspace/accounting-reconcile.mjs";
+import {
   replayFrozenWorkspacePage,
+  verifyFrozenWorkspaceSweep,
+  workspaceRestoreSweepLedgerSchema,
   workspaceRestoreCandidateSchema,
   workspaceRestoreLedgerCandidateSchema,
 } from "./lib/workspace-restore-candidate.mjs";
@@ -253,13 +259,23 @@ try {
   await schema(source, "tests/fixtures/canonical-free-account-usage.sql");
   const A = await seed(source, 1),
     B = await seed(source, 2);
-  const savedA = await saveProject(source, A),
-    savedB = await saveProject(source, B);
+  const savedA = await saveProject(source, A);
+  await saveProject(source, B);
   await operation(source, A, "finished");
   await operation(source, B, "finished");
   const uncertain = await operation(source, A, "unknown");
   const expectedB = await captureRevisionEvidence(source, { ...mode, owner: B.accountId });
   assert.equal(expectedB.status, "captured");
+  // Independently tracked historical legacy usage belongs to another UTC day.
+  const priorDay = (await one(source, "SELECT date('now','-1 day') AS day")).day;
+  await execute(
+    source,
+    "INSERT INTO generation_quota(day,count) VALUES (?,?),(?,?)",
+    priorDay,
+    2,
+    "!neurons:" + priorDay,
+    45,
+  );
   const beforeShared = await shared(source);
   const beforeOps = await allOps(source);
   // Exact current lifecycle refuses even an owner without workspace data.
@@ -567,7 +583,7 @@ try {
   const ledgerAtCut = structuredClone(cutRows);
   const runId = uid(),
     artifactRef = uid();
-  const day = beforeShared.find((row) => !row.day.startsWith("!")).day;
+  const day = (await one(source, "SELECT date('now') AS day")).day;
   const plan = {
     mode: "test",
     sourceId: expectedSourceId,
@@ -594,6 +610,37 @@ try {
     plan.attempts,
     plan.units,
   );
+  const expectedMeters = beforeShared
+    .filter((row) => !row.day.startsWith("!"))
+    .map((row) => ({
+      day: row.day,
+      attempts: row.count,
+      units: beforeShared.find((m) => m.day === "!neurons:" + row.day).count,
+    }));
+  await ledger.batch(workspaceRestoreSweepLedgerSchema.map((q) => ledger.prepare(q)));
+  await ledger.batch([
+    ...cutRows.map((row) =>
+      sql(
+        ledger,
+        "INSERT INTO workspace_restore_cut_receipts VALUES (?,?,?,?)",
+        runId,
+        row.account_id,
+        row.closed_at,
+        row.erased_at,
+      ),
+    ),
+    ...expectedMeters.map((row) =>
+      sql(
+        ledger,
+        "INSERT INTO workspace_restore_cut_meters VALUES (?,?,?,?)",
+        runId,
+        row.day,
+        row.attempts,
+        row.units,
+      ),
+    ),
+  ]);
+  const sweepPlan = { ...plan, expectedReceipts: cutRows.length, expectedMeters, pageSize: 2 };
   async function checkRestore(path, label, expected) {
     const restore = start(label, path, "source-db");
     try {
@@ -710,12 +757,83 @@ try {
       }
       assert.deepEqual(await shared(target), beforeShared);
       assert.deepEqual(await rows(target, "PRAGMA foreign_key_check"), []);
+      assert.deepEqual(await checkWorkspaceAccounting(target, mode), { status: "consistent" });
+      assert.deepEqual(await checkWorkspacePointers(target, mode), { status: "consistent" });
+      assert.deepEqual(await rows(target, "SELECT scope FROM account_operations_cleanup"), []);
+
       // Restore evidence helpers are still read-only; the survivor bytes
       // stay exact while the traffic gate remains frozen.
       assert.deepEqual(
         await verifyRevisionEvidence(target, { ...mode, owner: B.accountId, expected: expectedB }),
         { status: "consistent" },
       );
+      if (expected.complete) {
+        const cover = () => verifyFrozenWorkspaceSweep(target, ledger, sweepPlan);
+        const success = { status: "frozen", covered: true, receipts: 3, pages: 2, days: 2 };
+        assert.deepEqual(
+          await verifyFrozenWorkspaceSweep(target, ledger, { ...sweepPlan, maxPages: 1 }),
+          { status: "frozen", covered: false, reason: "page_budget" },
+        );
+        assert.deepEqual(await cover(), success);
+        await execute(
+          target,
+          "UPDATE generation_quota SET count=count+1 WHERE day=?",
+          "!neurons:" + priorDay,
+        );
+        assert.deepEqual(await cover(), {
+          status: "frozen",
+          covered: false,
+          reason: "restored_meter",
+        });
+        await execute(
+          target,
+          "UPDATE generation_quota SET count=count-1 WHERE day=?",
+          "!neurons:" + priorDay,
+        );
+        const sampleCut = cutRows[0];
+        await execute(
+          ledger,
+          "UPDATE workspace_restore_cut_receipts SET closed_at=closed_at+1 WHERE run_id=? AND account_id=?",
+          runId,
+          sampleCut.account_id,
+        );
+        assert.deepEqual(await cover(), {
+          status: "frozen",
+          covered: false,
+          reason: "receipt_page",
+        });
+        await execute(
+          ledger,
+          "UPDATE workspace_restore_cut_receipts SET closed_at=? WHERE run_id=? AND account_id=?",
+          sampleCut.closed_at,
+          runId,
+          sampleCut.account_id,
+        );
+        assert.deepEqual(await cover(), success);
+        // Exact multiples require a trailing empty page to prove termination.
+        assert.deepEqual(
+          await verifyFrozenWorkspaceSweep(target, ledger, {
+            ...sweepPlan,
+            pageSize: 1,
+            maxPages: 3,
+          }),
+          { status: "frozen", covered: false, reason: "page_budget" },
+        );
+        assert.deepEqual(
+          await verifyFrozenWorkspaceSweep(target, ledger, {
+            ...sweepPlan,
+            pageSize: 1,
+            maxPages: 4,
+          }),
+          { ...success, pages: 4 },
+        );
+      } else {
+        assert.deepEqual(await verifyFrozenWorkspaceSweep(target, ledger, sweepPlan), {
+          status: "frozen",
+          covered: false,
+          reason: "source_coverage",
+        });
+      }
       assert.deepEqual(
         await rows(
           ledger,

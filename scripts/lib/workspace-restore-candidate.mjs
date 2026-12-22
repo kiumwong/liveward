@@ -269,3 +269,253 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
     return refused();
   }
 }
+
+// The complete cut is stored only in the separately retained ledger. These
+// proposed fixture tables are never applied to hosted D1 or used by the Worker.
+export const workspaceRestoreSweepLedgerSchema = [
+  `CREATE TABLE workspace_restore_cut_receipts (
+    run_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    closed_at INTEGER NOT NULL,
+    erased_at INTEGER,
+    PRIMARY KEY(run_id,account_id)
+  ) STRICT`,
+  `CREATE TABLE workspace_restore_cut_meters (
+    run_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    units INTEGER NOT NULL,
+    PRIMARY KEY(run_id,day)
+  ) STRICT`,
+];
+
+const noSweep = (reason) => ({ status: "frozen", covered: false, reason });
+const sameReceipt = (a, b) =>
+  a?.account_id === b?.account_id && a?.closed_at === b?.closed_at && a?.erased_at === b?.erased_at;
+const maxMeters = 14;
+
+// Read-only bounded verification, not a reopen decision. Both databases must
+// remain externally isolated and no other operator may mutate this cut while
+// the sweep runs. The artifact/run and expected totals come from prior
+// independent approval, not inspection of the restored target.
+export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
+  const {
+    mode,
+    sourceId,
+    runId,
+    artifactRef,
+    protectedSubject,
+    reviewedSchema,
+    day,
+    attempts,
+    units,
+    expectedReceipts,
+    expectedMeters,
+    pageSize = 5,
+    maxPages = 5,
+  } = plan ?? {};
+  if (
+    mode !== "test" ||
+    !source ||
+    !ledger ||
+    source === ledger ||
+    !sourceIdValid(sourceId) ||
+    !sourceIdValid(runId) ||
+    !sourceIdValid(artifactRef) ||
+    typeof protectedSubject !== "string" ||
+    !protectedSubject ||
+    !validDay(day) ||
+    !counter(attempts) ||
+    !counter(units) ||
+    !counter(expectedReceipts) ||
+    !Array.isArray(expectedMeters) ||
+    !expectedMeters.length ||
+    expectedMeters.length > maxMeters ||
+    !Number.isInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > 5 ||
+    !Number.isInteger(maxPages) ||
+    maxPages < 1 ||
+    maxPages > 5
+  )
+    return noSweep("input");
+  try {
+    let meterPrev = "";
+    for (const m of expectedMeters) {
+      if (!validDay(m?.day) || m.day <= meterPrev || !counter(m.attempts) || !counter(m.units))
+        return noSweep("input");
+      meterPrev = m.day;
+    }
+    if (!expectedMeters.some((m) => m.day === day && m.attempts === attempts && m.units === units))
+      return noSweep("input");
+    const manifest = encodeWorkspaceLifecycleSchema(reviewedSchema);
+    if (!manifest) return noSweep("schema");
+    const definitions = new Set(JSON.parse(manifest).map((row) => row.sql));
+    if (
+      ![...workspaceErasureCandidateSchema, ...workspaceRestoreCandidateSchema].every((sql) =>
+        definitions.has(sql),
+      )
+    )
+      return noSweep("schema");
+    const argsFor = (row) => [
+      row.account_id,
+      sourceId,
+      runId,
+      artifactRef,
+      manifest,
+      row.closed_at,
+      row.erased_at,
+      day,
+      attempts,
+      units,
+      protectedSubject,
+    ];
+    const meterJson = JSON.stringify(expectedMeters);
+    async function checkSource() {
+      const row = await source
+        .prepare(
+          `
+        SELECT 1 AS matched WHERE ${frozen} AND ?1='' AND ?6=0 AND ?7 IS NULL AND length(?11)>0
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?12) AS m
+          WHERE (SELECT count FROM generation_quota WHERE day=json_extract(m.value,'$.day')
+            AND typeof(count)='integer') IS NOT json_extract(m.value,'$.attempts')
+          OR (SELECT count FROM generation_quota WHERE day='!neurons:'||json_extract(m.value,'$.day')
+            AND typeof(count)='integer') IS NOT json_extract(m.value,'$.units')
+        )`,
+        )
+        .bind(...argsFor({ account_id: "", closed_at: 0, erased_at: null }), meterJson)
+        .first();
+      return row?.matched === 1;
+    }
+    const selectCut = `SELECT 1 AS matched,
+      (SELECT count(*) FROM closure_restore_ledger) AS live_count,
+      (SELECT count(*) FROM workspace_restore_cut_receipts WHERE run_id=?2) AS cut_count
+      FROM closure_lifecycle_control c
+      JOIN workspace_restore_cut p ON p.source_id=c.source_id AND p.singleton=1
+      WHERE c.singleton=1 AND c.source_id=?1 AND c.frozen=1
+      AND p.run_id=?2 AND p.artifact_ref=?3 AND p.day=?4 AND p.attempts=?5 AND p.units=?6`;
+    const pin = () =>
+      ledger.prepare(selectCut).bind(sourceId, runId, artifactRef, day, attempts, units);
+    const meterStmt = () =>
+      ledger
+        .prepare(
+          "SELECT day,attempts,units FROM workspace_restore_cut_meters WHERE run_id=?1 ORDER BY day LIMIT ?2",
+        )
+        .bind(runId, maxMeters + 1);
+    const validPin = (v) =>
+      v?.matched === 1 && v.live_count === expectedReceipts && v.cut_count === expectedReceipts;
+    const validMeters = (rows) =>
+      rows?.length === expectedMeters.length &&
+      expectedMeters.every(
+        (m, i) =>
+          m.day === rows[i].day && m.attempts === rows[i].attempts && m.units === rows[i].units,
+      );
+    const validFence = async () => {
+      const [control, meter] = await ledger.batch([pin(), meterStmt()]);
+      return (
+        control?.success === true &&
+        meter?.success === true &&
+        validPin(control.results?.[0]) &&
+        validMeters(meter.results)
+      );
+    };
+    if (!(await validFence())) return noSweep("independent_cut");
+    if (!(await checkSource())) return noSweep("restored_meter");
+    let after = "",
+      pages = 0;
+    const coveredRows = [];
+    const verifyRows = async (page) => {
+      if (!page.length) return true;
+      const observed = await source.batch(
+        page.map((row) => source.prepare(readReply).bind(...argsFor(row))),
+      );
+      return (
+        observed?.length === page.length &&
+        observed.every((r) => r?.success === true && r.results?.[0]?.matched === 1)
+      );
+    };
+    for (let i = 0; i < maxPages; i++) {
+      const [control, live, pinned] = await ledger.batch([
+        pin(),
+        ledger
+          .prepare(
+            "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger WHERE account_id>?1 ORDER BY account_id LIMIT ?2",
+          )
+          .bind(after, pageSize),
+        ledger
+          .prepare(
+            "SELECT account_id,closed_at,erased_at FROM workspace_restore_cut_receipts WHERE run_id=?1 AND account_id>?2 ORDER BY account_id LIMIT ?3",
+          )
+          .bind(runId, after, pageSize),
+      ]);
+      if (
+        [control, live, pinned].some((r) => r?.success !== true) ||
+        !validPin(control.results?.[0]) ||
+        !Array.isArray(live.results) ||
+        !Array.isArray(pinned.results) ||
+        live.results.length > pageSize ||
+        live.results.length !== pinned.results.length
+      )
+        return noSweep("receipt_page");
+      for (let j = 0; j < live.results.length; j++) {
+        const row = live.results[j];
+        if (
+          !sameReceipt(row, pinned.results[j]) ||
+          !sourceIdValid(row.account_id) ||
+          row.account_id <= after ||
+          !validTime(row.closed_at) ||
+          !(row.erased_at === null || (validTime(row.erased_at) && row.erased_at >= row.closed_at))
+        )
+          return noSweep("receipt_page");
+        after = row.account_id;
+      }
+      if (!(await verifyRows(live.results))) return noSweep("source_coverage");
+      pages++;
+      coveredRows.push(...live.results);
+      if (live.results.length < pageSize) {
+        if (
+          coveredRows.length !== expectedReceipts ||
+          !(await validFence()) ||
+          !(await checkSource())
+        )
+          return noSweep("final_fence");
+        const [independent, current] = await ledger.batch([
+          ledger
+            .prepare(
+              "SELECT account_id,closed_at,erased_at FROM workspace_restore_cut_receipts WHERE run_id=?1 ORDER BY account_id LIMIT ?2",
+            )
+            .bind(runId, expectedReceipts + 1),
+          ledger
+            .prepare(
+              "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id LIMIT ?1",
+            )
+            .bind(expectedReceipts + 1),
+        ]);
+        if (
+          [independent, current].some(
+            (r) => r?.success !== true || r.results?.length !== expectedReceipts,
+          ) ||
+          !coveredRows.every(
+            (row, i) =>
+              sameReceipt(row, independent.results[i]) && sameReceipt(row, current.results[i]),
+          ) ||
+          !(await verifyRows(coveredRows)) ||
+          !(await checkSource()) ||
+          !(await validFence())
+        )
+          return noSweep("final_fence");
+        return {
+          status: "frozen",
+          covered: true,
+          receipts: coveredRows.length,
+          pages,
+          days: expectedMeters.length,
+        };
+      }
+    }
+    return noSweep("page_budget");
+  } catch {
+    return noSweep("unavailable");
+  }
+}
