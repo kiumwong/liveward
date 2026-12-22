@@ -276,3 +276,83 @@ test("account changes while response body is held; bytes not returned", async ()
   assert.deepEqual(await submitted, { status: "session_changed" });
   assert.equal(f.calls.length, 1);
 });
+
+test("stop waiting while headers stall releases local busy without replay; late result ignored", async () => {
+  const held = deferred();
+  let count = 0;
+  const f = fixture(() => (++count === 1 ? held.promise : nd(200, success)));
+  const submitted = f.client.submit(generate);
+  assert.deepEqual(await f.client.submit(generate), { status: "local_busy" });
+  assert.equal(f.client.stopWaiting(), true);
+  assert.equal(f.client.stopWaiting(), false);
+  assert.deepEqual(await submitted, { status: "unknown" });
+  assert.equal(f.calls[0].init.signal.aborted, true);
+  assert.equal(f.calls.length, 1);
+  const later = await f.client.submit(refine);
+  assert.equal(later.status, "completed");
+  assert.equal(later.canApply(), true);
+  assert.notEqual(
+    f.calls[0].init.headers["X-Liveward-Operation"],
+    f.calls[1].init.headers["X-Liveward-Operation"],
+  );
+  held.resolve(nd(200, success));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(later.canApply(), true);
+  assert.equal(f.client.stopWaiting(), false);
+  assert.equal(f.calls.length, 2);
+});
+
+test("stop waiting while terminal body stalls cancels local read even if cancellation hangs", async () => {
+  let started,
+    cancelled = 0;
+  const ready = new Promise((resolve) => {
+    started = resolve;
+  });
+  const f = fixture(
+    () =>
+      new Response(
+        new ReadableStream({
+          pull() {
+            started();
+            return new Promise(() => {});
+          },
+          cancel() {
+            cancelled++;
+            return new Promise(() => {});
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+  );
+  const submitted = f.client.submit(generate);
+  await ready;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.client.stopWaiting(), true);
+  assert.deepEqual(await submitted, { status: "unknown" });
+  assert.equal(cancelled, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.client.stopWaiting(), false);
+});
+
+test("stop waiting does not clear a later request or revive an earlier staged result", async () => {
+  const abandoned = deferred(),
+    next = deferred();
+  let count = 0;
+  const f = fixture(() =>
+    ++count === 1 ? json(200, success) : count === 2 ? abandoned.promise : next.promise,
+  );
+  const earlier = await f.client.submit(generate);
+  assert.equal(f.client.stopWaiting(), false);
+  const pending = f.client.submit(refine);
+  assert.equal(earlier.canApply(), false);
+  assert.equal(f.client.stopWaiting(), true);
+  assert.deepEqual(await pending, { status: "unknown" });
+  const later = f.client.submit(refine);
+  abandoned.resolve(json(200, success));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await f.client.submit(generate), { status: "local_busy" });
+  next.resolve(json(409, { status: "active" }));
+  assert.deepEqual(await later, { status: "active" });
+  assert.equal(earlier.canApply(), false);
+  assert.equal(f.calls.length, 3);
+});

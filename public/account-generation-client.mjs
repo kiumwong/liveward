@@ -82,10 +82,12 @@ function prepare(input) {
   }
 }
 
-async function readBounded(response, current) {
+async function readBounded(response, current, signal) {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const decoder = new globalThis.TextDecoder("utf-8", { fatal: true });
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
   let count = 0,
     output = "";
   try {
@@ -103,7 +105,8 @@ async function readBounded(response, current) {
   } finally {
     // A cancellation must not strand the client busy if a broken stream's
     // underlying cancel callback never settles. It is not a retry/refund.
-    void reader.cancel().catch(() => {});
+    signal.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -169,92 +172,115 @@ export function createAccountGenerationClient({
     )
   )
     throw Error("Explicit account and editor ports required");
-  let busy = false;
+  let active = null;
   let latest = null;
+  async function perform(input, options, signal) {
+    let currentStatus = () => "unknown";
+    try {
+      const stream = options?.stream ?? true;
+      if (options === null || typeof stream !== "boolean") return result("invalid_input");
+      // Capture before serializing input. A getter/transport cannot silently
+      // transfer a captured request to a different displayed account/editor.
+      const start = clock();
+      const binding = captureBinding(getIdentity(), start);
+      if (!binding) return result("sign_in_required");
+      const editor = captureEditor();
+      if (editor === null || editor === undefined) return result("editor_changed");
+      let dispatch = null;
+      currentStatus = () => {
+        try {
+          if (signal.aborted) return "unknown";
+          const now = clock(),
+            current = captureBinding(getIdentity(), now);
+          if (
+            !Number.isFinite(now) ||
+            now < start ||
+            !current ||
+            current.epoch !== binding.epoch ||
+            current.accountRef !== binding.accountRef ||
+            current.expiresAt !== binding.expiresAt
+          )
+            return "session_changed";
+          if ((dispatch !== null && latest !== dispatch) || isEditorCurrent(editor) !== true)
+            return "editor_changed";
+          return "current";
+        } catch {
+          return "unknown";
+        }
+      };
+      const current = () => currentStatus() === "current";
+      const prepared = prepare(input);
+      if (!prepared) return result("invalid_input");
+      const op = mintOperationId();
+      if (typeof op !== "string" || !OP_ID.test(op)) return result("unknown");
+      const before = currentStatus();
+      if (before !== "current") return result(before);
+      // A later intentional send invalidates any earlier staged result,
+      // even if the editor lease itself has not moved yet.
+      dispatch = Symbol();
+      latest = dispatch;
+      const response = await fetchFn(ENDPOINT, {
+        method: "POST",
+        signal,
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          [ACCOUNT_REF_HEADER]: binding.accountRef,
+          "X-Liveward-Operation": op,
+          Accept: stream ? NDJSON : "application/json",
+        },
+        body: prepared.body,
+      });
+      const received = currentStatus();
+      if (received !== "current") {
+        void response?.body?.cancel().catch(() => {});
+        return result(received);
+      }
+      if (!response || response.redirected || !Number.isInteger(response.status))
+        return result("unknown");
+      const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+      const raw = await readBounded(response, current, signal);
+      const after = currentStatus();
+      if (after !== "current") return result(after);
+      if (raw === null) return result("unknown");
+      const decoded = decode(raw, type, response.status, prepared.kind);
+      if (!decoded) return result("unknown");
+      if (decoded.status === "completed") return Object.freeze({ ...decoded, canApply: current });
+      return Object.freeze(decoded);
+    } catch {
+      const status = currentStatus();
+      return result(status === "current" ? "unknown" : status);
+    }
+  }
   return Object.freeze({
     async submit(input, options = {}) {
-      if (busy) return result("local_busy");
-      busy = true;
-      let currentStatus = () => "unknown";
+      if (active) return result("local_busy");
+      const controller = new globalThis.AbortController();
+      let settle;
+      const stopped = new Promise((resolve) => {
+        settle = resolve;
+      });
+      const operation = { controller, settle };
+      active = operation;
       try {
-        const stream = options?.stream ?? true;
-        if (options === null || typeof stream !== "boolean") return result("invalid_input");
-        // Capture before serializing input. A getter/transport cannot silently
-        // transfer a captured request to a different displayed account/editor.
-        const start = clock();
-        const binding = captureBinding(getIdentity(), start);
-        if (!binding) return result("sign_in_required");
-        const editor = captureEditor();
-        if (editor === null || editor === undefined) return result("editor_changed");
-        let dispatch = null;
-        currentStatus = () => {
-          try {
-            const now = clock(),
-              current = captureBinding(getIdentity(), now);
-            if (
-              !Number.isFinite(now) ||
-              now < start ||
-              !current ||
-              current.epoch !== binding.epoch ||
-              current.accountRef !== binding.accountRef ||
-              current.expiresAt !== binding.expiresAt
-            )
-              return "session_changed";
-            if ((dispatch !== null && latest !== dispatch) || isEditorCurrent(editor) !== true)
-              return "editor_changed";
-            return "current";
-          } catch {
-            return "unknown";
-          }
-        };
-        const current = () => currentStatus() === "current";
-        const prepared = prepare(input);
-        if (!prepared) return result("invalid_input");
-        const op = mintOperationId();
-        if (typeof op !== "string" || !OP_ID.test(op)) return result("unknown");
-        const before = currentStatus();
-        if (before !== "current") return result(before);
-        // A later intentional send invalidates any earlier staged result,
-        // even if the editor lease itself has not moved yet.
-        dispatch = Symbol();
-        latest = dispatch;
-        const response = await fetchFn(ENDPOINT, {
-          method: "POST",
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "error",
-          referrerPolicy: "no-referrer",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Liveward-Mutation": "1",
-            [ACCOUNT_REF_HEADER]: binding.accountRef,
-            "X-Liveward-Operation": op,
-            Accept: stream ? NDJSON : "application/json",
-          },
-          body: prepared.body,
-        });
-        const received = currentStatus();
-        if (received !== "current") {
-          void response?.body?.cancel().catch(() => {});
-          return result(received);
-        }
-        if (!response || response.redirected || !Number.isInteger(response.status))
-          return result("unknown");
-        const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-        const raw = await readBounded(response, current);
-        const after = currentStatus();
-        if (after !== "current") return result(after);
-        if (raw === null) return result("unknown");
-        const decoded = decode(raw, type, response.status, prepared.kind);
-        if (!decoded) return result("unknown");
-        if (decoded.status === "completed") return Object.freeze({ ...decoded, canApply: current });
-        return Object.freeze(decoded);
-      } catch {
-        const status = currentStatus();
-        return result(status === "current" ? "unknown" : status);
+        const outcome = await Promise.race([perform(input, options, controller.signal), stopped]);
+        return controller.signal.aborted ? result("unknown") : outcome;
       } finally {
-        busy = false;
+        if (active === operation) active = null;
       }
+    },
+    // Stops waiting locally, never cancels/refunds a server-side operation.
+    // No automatic timeout or retry; server admission remains authoritative.
+    stopWaiting() {
+      const operation = active;
+      if (!operation || operation.controller.signal.aborted) return false;
+      operation.settle(result("unknown"));
+      operation.controller.abort();
+      return true;
     },
   });
 }

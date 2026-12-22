@@ -476,8 +476,12 @@ try {
   );
   await reached;
   editorEpoch++;
+  // The actual Worker already settled; stopping the wait cannot undo that charge.
+  assert.equal(generationClient.stopWaiting(), true);
+  assert.deepEqual(await late, { status: "unknown" });
   release();
-  assert.deepEqual(await late, { status: "editor_changed" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(generationClient.stopWaiting(), false);
   assert.equal(calls, 3);
   assert.equal(clientRefined.canApply(), false);
   const bQuota = await (await quota(B, bRef)).json();
@@ -582,7 +586,7 @@ try {
     3,
   );
   console.log(
-    "PASS standalone account generation transport: actual JSON/NDJSON, stale editor drop, typed limit, mismatched cookie/ref refusal, exactly three charges",
+    "PASS standalone account generation transport: actual JSON/NDJSON, stop waiting after settlement and editor change, typed limit, mismatched cookie/ref refusal, exactly three charges",
   );
   await db
     .prepare("UPDATE public_oauth_flows SET phase=3 WHERE state_digest=?")
