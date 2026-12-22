@@ -724,6 +724,40 @@ footer {
     padding: 15px;
   }
 }
+.section-editor {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  padding: 8px 12px 12px;
+  min-width: 0;
+}
+.section-editor legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.section-editor ol {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.section-editor ol button {
+  width: 100%;
+  margin: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.section-editor ol button[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.section-editor label {
+  display: block;
+  margin-top: 8px;
+}
 
 .public-account-details {
   white-space: pre-line;

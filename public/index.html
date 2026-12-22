@@ -233,6 +233,16 @@
               <option value="glm">GLM 4.7 Flash</option>
               <option value="gpt">GPT-OSS 120B</option>
             </select>
+            <div id="sectionOption" hidden>
+              <label
+                ><input id="editableSections" type="checkbox" style="width: auto" /> Build as
+                editable sections (beta)</label
+              >
+              <p class="hint">
+                A simpler layout you can edit one section at a time. New websites only.
+              </p>
+              <p id="sectionOptionNote" class="hint" role="status" aria-live="polite"></p>
+            </div>
             <p id="creationHint" class="hint" aria-live="polite">
               Describe your project to begin. Inspiration is highly recommended.
             </p>
@@ -341,8 +351,28 @@
             </div>
             <div id="sectionsPanel" role="tabpanel" aria-labelledby="tabSections" hidden>
               <h3>Sections</h3>
-              <p class="hint">Document outline (read-only). Section editing isn't available yet.</p>
-              <ol id="sectionsOutline"></ol>
+              <div id="sectionsReadOnly">
+                <p class="hint">
+                  Document outline (read-only). To edit one section at a time, create a new website
+                  with "Build as editable sections".
+                </p>
+                <ol id="sectionsOutline"></ol>
+              </div>
+              <fieldset id="sectionEditor" class="section-editor" hidden>
+                <legend>Edit sections</legend>
+                <p class="hint">
+                  Each applied change is a draft revision you can undo. Edits stay in this tab until
+                  you export.
+                </p>
+                <ol id="sectionList" aria-label="Sections"></ol>
+                <div id="sectionFields"></div>
+                <div class="row">
+                  <button id="sectionPreview" type="button" disabled>Preview change</button>
+                  <button id="sectionApply" type="button" class="primary" disabled>Apply</button>
+                  <button id="sectionCancel" type="button" disabled>Cancel</button>
+                </div>
+                <p id="sectionStatus" class="hint" role="status" aria-live="polite"></p>
+              </fieldset>
             </div>
             <div id="refinePanel" role="tabpanel" aria-labelledby="tabRefine" hidden>
               <h3>Refine this website</h3>

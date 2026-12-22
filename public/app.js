@@ -4,6 +4,7 @@ import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
 import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
+import * as editor from "/section-editor.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
@@ -273,6 +274,16 @@ function publishBoundaryBlocked() {
 let html = embedArtwork(SAMPLE),
   busy = false;
 let references = [];
+// Section editor (#117 item 11): open only after an editable-sections
+// generation, and only while the draft is exactly what it produced.
+let sectionEditingAvailable = false;
+let sectionDraft = null; // { revision, sections, html }
+let selectedSection = null;
+let pendingSection = null; // { revision, sections, html } awaiting Apply
+let sectionNotice = ""; // why the editor just closed, appended to the next status
+let sectionNoticeAt = 0;
+const SECTION_NOTICE_MS = 120000; // long enough for a generation to finish
+let sectionProblemShown = false;
 // Websites that could not be analyzed. They stay visible in the reference
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
@@ -603,7 +614,21 @@ function render(report = null) {
               "."
             : "")
         : "";
-    setPreview(previewDocument(repaired.html));
+    // Section editing applies only while the committed draft is exactly what
+    // the editor produced; any other change (HTML edit, undo, refine,
+    // photo, import) ends it.
+    if (sectionDraft && html !== sectionDraft.html) closeSectionEditor("elsewhere");
+    const outline =
+      sectionDraft && selectedSection && !candidate && pendingCode === null
+        ? selectedSection
+        : null;
+    setPreview(
+      previewDocument(
+        outline
+          ? editor.highlightSection(pendingSection?.html ?? repaired.html, outline)
+          : repaired.html,
+      ),
+    );
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
@@ -633,6 +658,12 @@ let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
 // Photo changes edit the committed draft, so they get a revision and the
 // Studio's own undo history; uncommitted HTML edits must be settled first.
 function photoEditBlocked() {
+  // An open section edit with unsaved changes would be discarded by a photo
+  // change (the draft changes outside the editor), so it is settled first.
+  if (hasUnsavedSectionEdits()) {
+    status("Apply or cancel your section edit before changing photos.");
+    return true;
+  }
   if (pendingCode === null && !candidate) return false;
   status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
   return true;
@@ -790,7 +821,14 @@ $("photoUndo").onclick = () => {
   status("Photo change undone.");
 };
 function status(message) {
-  $("status").textContent = message;
+  // A section-editor discard notice is appended to the next status written,
+  // even when the action that closed the editor finishes asynchronously
+  // (generate, import, artwork), so its own message never hides it. It is
+  // used once, and dropped if no status follows within a short window.
+  const notice =
+    sectionNotice && Date.now() - sectionNoticeAt <= SECTION_NOTICE_MS ? sectionNotice : "";
+  sectionNotice = "";
+  $("status").textContent = notice ? message + " " + notice : message;
 }
 function referenceStatus(message) {
   $("referenceStatus").textContent = message;
@@ -834,6 +872,9 @@ function setBusy(v) {
     control.disabled = v;
   renderFeatureLibrary();
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("sectionEditor").querySelectorAll("button,input,textarea,select"))
+    control.disabled = v;
+  if (!v) updateSectionButtons();
   for (const control of $("photoSwap").querySelectorAll("select, button, input"))
     control.disabled = v;
   if (!v) $("photoUndo").disabled = !(photoUndo && photoUndo.after === html);
@@ -1390,6 +1431,9 @@ async function createWebsite() {
       "Enter the founder pilot token to generate. The Pilot access panel is open (person icon, top right).",
     );
   }
+  // The Generate button is hidden after a sectioned result: focus the
+  // first section instead (once the controls are enabled again).
+  let focusSections = false;
   saveBrief();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
@@ -1398,9 +1442,19 @@ async function createWebsite() {
   startActivity("Generating website");
   status("Generating…");
   try {
+    // Catalog picks aren't in the section contract yet; the server keeps
+    // such requests on the HTML path, so don't ask for sections with them.
+    const structured =
+      sectionEditingAvailable && $("editableSections").checked && !libraryPicks.length;
     const data = await api(
       "generate",
-      { prompt, model: $("model").value, references, libraryFeatures: libraryPicks },
+      {
+        prompt,
+        model: $("model").value,
+        references,
+        libraryFeatures: libraryPicks,
+        ...(structured ? { structured: true } : {}),
+      },
       activity,
     );
     if (currentProjectId !== opProject || opId !== operationSeq) {
@@ -1417,9 +1471,11 @@ async function createWebsite() {
           check.reason +
           "). Your previous draft is unchanged.",
       );
+    closeSectionEditor("replaced");
     commitDraft(data.html, "Generated website");
     render(data.quality);
     showMetrics(data);
+    const sectioned = structured && data.revision && Array.isArray(data.sections);
     status(
       "Website generated with " +
         data.model +
@@ -1429,12 +1485,18 @@ async function createWebsite() {
     );
     endActivity(true, "Preview updated. Review your website." + referenceShortfall());
     showStage("editor");
+    if (sectioned) {
+      openSectionEditor(data.revision, data.sections, data.html);
+      selectTab("Sections");
+      focusSections = true;
+    }
   } catch (e) {
     showMetrics(e.details);
     status(e.message + " Your previous draft is unchanged.");
     endActivity(false, e.message + " Your previous draft is unchanged.");
   } finally {
     setBusy(false);
+    if (focusSections) $("sectionList").querySelector("button")?.focus();
   }
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
@@ -1983,6 +2045,29 @@ function renderFeatureLibrary() {
     " picked" +
     (full ? ". Untick one to choose a different feature." : ".");
   if (count && count.textContent !== text) count.textContent = text;
+  renderSectionOption();
+}
+// Catalog picks aren't in the section contract, so a site with picks is
+// built as a regular page. While any pick is chosen the editable-sections
+// box shows unticked and disabled with a note; removing the last pick puts
+// back whatever the person had chosen (Dot #122).
+let sectionOptionLocked = false;
+let sectionPreference = false;
+function renderSectionOption() {
+  const box = $("editableSections");
+  const note = $("sectionOptionNote");
+  if (!box) return;
+  const locked = libraryPicks.length > 0;
+  if (locked && !sectionOptionLocked) {
+    sectionPreference = box.checked;
+    box.checked = false;
+  } else if (!locked && sectionOptionLocked) box.checked = sectionPreference;
+  sectionOptionLocked = locked;
+  box.disabled = busy || locked;
+  const text = locked
+    ? "Not available with library features: they build a regular page without section editing. Untick the features to build editable sections."
+    : "";
+  if (note && note.textContent !== text) note.textContent = text;
 }
 function renderReferences() {
   const list = $("referenceList");
@@ -2316,6 +2401,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  closeSectionEditor("switched");
   photoAltDrafts.clear();
   saveCurrentProject();
   currentProjectId = project.id;
@@ -2361,7 +2447,8 @@ function loadProject(project) {
 }
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
-function resetWorkspace() {
+function resetWorkspace(why = "switched") {
+  closeSectionEditor(why);
   photoAltDrafts.clear();
   currentProjectId = null;
   savedBrief = "";
@@ -2401,7 +2488,7 @@ function newProject() {
   // The current project — including any pending brief, refinement, candidate
   // or uncommitted code — is saved first, so nothing is lost.
   saveCurrentProject();
-  resetWorkspace();
+  resetWorkspace("new");
   status("Started a new website. Your previous project is kept in this session's list.");
 }
 function renderProjects() {
@@ -2462,7 +2549,7 @@ function renderProjects() {
         // Reset WITHOUT saving: saveCurrentProject would resurrect the
         // project we just deleted.
         currentProjectId = null;
-        resetWorkspace();
+        resetWorkspace("deleted");
       }
       renderProjects();
       status("Project deleted from this session. Published releases stay live at their URLs.");
@@ -2730,6 +2817,8 @@ fetch("/api/model-default")
 fetch("/api/health")
   .then((r) => r.json())
   .then((r) => {
+    sectionEditingAvailable = r.sectionEditing === true;
+    $("sectionOption").hidden = !sectionEditingAvailable;
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
@@ -2751,3 +2840,272 @@ mountPublicAccount({
 });
 mobile(false);
 enforcePublishBoundary();
+
+// --- Section editor (#117 item 11) -----------------------------------------
+// Shown in the Sections tab after an editable-sections generation. The server
+// validates and renders every edit; nothing here trusts field text as HTML.
+// Apply commits a normal draft revision, so Undo covers it.
+function sectionStatus(message) {
+  $("sectionStatus").textContent = message;
+  sectionProblemShown = false;
+}
+function openSectionEditor(revision, sections, draftHtml) {
+  sectionDraft = { revision, sections, html: draftHtml };
+  selectedSection = null;
+  pendingSection = null;
+  $("sectionEditor").hidden = false;
+  $("sectionsReadOnly").hidden = true;
+  renderSectionList();
+  renderSectionFields();
+  sectionStatus("Select a section to edit it.");
+}
+function hasUnsavedSectionEdits() {
+  if (!sectionDraft || !selectedSection) return false;
+  const section = editor.sectionById(sectionDraft.revision, selectedSection);
+  return !!pendingSection || editor.editState(section, sectionValues()).dirty;
+}
+// Closes the editor. `why` says what happened: "elsewhere" (the draft was
+// changed outside the editor: always said), "replaced" (a new generation)
+// "switched" (project switch), "new" (a new website was started) or
+// "deleted" (the open project was deleted), which are said only
+// when unsaved section edits are lost. The notice is shown now and also
+// appended to the next status written (see status()).
+function closeSectionEditor(why) {
+  const wasOpen = !!sectionDraft;
+  const lost = hasUnsavedSectionEdits();
+  sectionDraft = null;
+  selectedSection = null;
+  pendingSection = null;
+  sectionProblemShown = false;
+  $("sectionEditor").hidden = true;
+  $("sectionsReadOnly").hidden = false;
+  $("sectionList").replaceChildren();
+  $("sectionFields").replaceChildren();
+  if (!wasOpen) return;
+  let notice = "";
+  if (why === "elsewhere")
+    notice =
+      "Section editing is off because the draft was changed outside the section editor." +
+      (lost ? " Your unsaved section edits were discarded." : "");
+  else if (lost)
+    notice =
+      why === "replaced"
+        ? "Your unsaved section edits were discarded by the new generation."
+        : why === "deleted"
+          ? "Section editing ended because the project was deleted, and your unsaved section edits were discarded."
+          : why === "new"
+            ? "Section editing ended when you started a new website, and your unsaved section edits were discarded."
+            : "Section editing ended with the project switch, and your unsaved section edits were discarded.";
+  if (!notice) return;
+  sectionNotice = notice;
+  sectionNoticeAt = Date.now();
+  $("status").textContent = notice;
+}
+// Section edits wait while a refine candidate or uncommitted HTML exists, so
+// one change never silently replaces another.
+function sectionEditBlocked() {
+  if (candidate) return "Apply or discard the refine candidate before editing a section.";
+  if (pendingCode !== null) return "Commit or discard your HTML edits before editing a section.";
+  return "";
+}
+function renderSectionList() {
+  const items = sectionDraft.sections.map((entry) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.sectionId = entry.id;
+    const title = editor.sectionById(sectionDraft.revision, entry.id)?.fields?.title;
+    button.textContent = entry.label + (title ? ": " + title : "");
+    button.setAttribute("aria-pressed", String(entry.id === selectedSection));
+    button.disabled = busy;
+    button.onclick = () => selectSection(entry.id);
+    li.append(button);
+    return li;
+  });
+  $("sectionList").replaceChildren(...items);
+}
+function sectionLabel(id) {
+  return sectionDraft?.sections.find((e) => e.id === id)?.label ?? id;
+}
+function focusSectionButton(id) {
+  $("sectionList").querySelector(`button[data-section-id="${id}"]`)?.focus();
+}
+function focusFirstSectionField() {
+  $("sectionFields").querySelector("[data-field]")?.focus();
+}
+function selectSection(id) {
+  if (busy || !sectionDraft || !editor.validSectionId(id)) return;
+  if (id === selectedSection) return focusFirstSectionField();
+  const lost = hasUnsavedSectionEdits() ? sectionLabel(selectedSection) : null;
+  selectedSection = id;
+  pendingSection = null;
+  renderSectionList();
+  renderSectionFields();
+  render();
+  focusSectionButton(id);
+  const blocked = sectionEditBlocked();
+  sectionStatus(
+    (lost ? `Unsaved changes to ${lost} were discarded. ` : "") +
+      (blocked
+        ? `${sectionLabel(id)} is selected. ${blocked}`
+        : `${sectionLabel(id)} is outlined in the preview. Change a field, then preview it.`),
+  );
+}
+function renderSectionFields() {
+  const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
+  if (!section) {
+    $("sectionFields").replaceChildren();
+    updateSectionButtons();
+    return;
+  }
+  const controls = [];
+  for (const key of editor.SECTION_FIELDS[section.kind] ?? []) {
+    const id = "sectionField-" + key;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = editor.FIELD_LABELS[key];
+    let control;
+    if (key === "ctaTarget") {
+      control = document.createElement("select");
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "Choose a section";
+      control.append(none);
+      // A button can't link to its own section.
+      for (const entry of sectionDraft.sections.filter((e) => e.id !== section.id)) {
+        const option = document.createElement("option");
+        option.value = entry.id;
+        option.textContent = entry.label + " (" + entry.id + ")";
+        control.append(option);
+      }
+    } else {
+      control = document.createElement(key === "body" ? "textarea" : "input");
+      if (key === "body") control.rows = 4;
+    }
+    control.id = id;
+    control.dataset.field = key;
+    control.value = section.fields?.[key] ?? "";
+    control.disabled = busy;
+    let count = null;
+    if (editor.FIELD_LIMITS[key]) {
+      count = document.createElement("p");
+      count.className = "hint field-count";
+      count.id = id + "-count";
+      count.textContent = editor.countLabel(key, control.value);
+    }
+    control.oninput = () => {
+      if (count) count.textContent = editor.countLabel(key, control.value);
+      if (pendingSection) {
+        pendingSection = null;
+        render();
+        sectionStatus("Your preview was cleared because you changed a field. Preview it again.");
+      }
+      updateSectionButtons();
+    };
+    controls.push(label, control);
+    if (count) controls.push(count);
+  }
+  $("sectionFields").replaceChildren(...controls);
+  updateSectionButtons();
+}
+function sectionValues() {
+  const values = {};
+  for (const control of $("sectionFields").querySelectorAll("[data-field]"))
+    values[control.dataset.field] = control.value;
+  return values;
+}
+function updateSectionButtons() {
+  const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
+  const state = editor.editState(section, sectionValues());
+  const problems = [...state.blanks, ...state.tooLong];
+  $("sectionPreview").disabled = busy || !state.dirty || problems.length > 0;
+  $("sectionApply").disabled = busy || !pendingSection;
+  $("sectionCancel").disabled = busy || (!pendingSection && !state.dirty);
+  // Tie each problem to its field, so a screen reader hears it there too.
+  for (const control of $("sectionFields").querySelectorAll("[data-field]")) {
+    const bad = problems.includes(control.dataset.field);
+    const count = $(control.id + "-count");
+    if (bad) control.setAttribute("aria-invalid", "true");
+    else control.removeAttribute("aria-invalid");
+    const described = [count ? count.id : "", bad ? "sectionStatus" : ""].filter(Boolean);
+    if (described.length) control.setAttribute("aria-describedby", described.join(" "));
+    else control.removeAttribute("aria-describedby");
+  }
+  if (problems.length) {
+    sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
+    sectionProblemShown = true;
+  } else if (sectionProblemShown) {
+    // The problem is fixed: clear its message (and only that message).
+    sectionProblemShown = false;
+    sectionStatus(state.dirty ? "Ready to preview your change." : "");
+  }
+}
+async function previewSection() {
+  if (busy || !sectionDraft || !selectedSection) return;
+  const blocked = sectionEditBlocked();
+  if (blocked) return sectionStatus(blocked);
+  const section = editor.sectionById(sectionDraft.revision, selectedSection);
+  const state = editor.editState(section, sectionValues());
+  if (state.blanks.length || state.tooLong.length)
+    return sectionStatus(editor.blankMessage(state.blanks, state.tooLong));
+  const changes = state.changes;
+  if (!Object.keys(changes).length) return sectionStatus("Change a field before previewing.");
+  const opProject = currentProjectId;
+  const opRevision = draftRevision;
+  setBusy(true);
+  sectionStatus("Previewing…");
+  try {
+    const data = await api("sections/preview", {
+      revision: sectionDraft.revision,
+      sectionId: selectedSection,
+      changes,
+    });
+    if (currentProjectId !== opProject || draftRevision !== opRevision || !sectionDraft)
+      throw new Error("The draft changed while the preview was made.");
+    const check = validateDraft(data.html);
+    if (!check.ok) throw new Error("The preview was invalid (" + check.reason + ").");
+    pendingSection = { revision: data.revision, sections: data.sections, html: data.html };
+    sectionStatus("Previewing your change. Apply to keep it, or Cancel.");
+  } catch (e) {
+    pendingSection = null;
+    sectionStatus(e.message + " Your draft is unchanged.");
+  } finally {
+    setBusy(false);
+    render();
+    // Preview was disabled while busy; put focus where the next step is.
+    (pendingSection ? $("sectionApply") : $("sectionPreview")).focus();
+  }
+}
+function applySection() {
+  if (busy || !pendingSection || !sectionDraft) return;
+  const blocked = sectionEditBlocked();
+  if (blocked) return sectionStatus(blocked);
+  const applied = pendingSection;
+  const keep = selectedSection;
+  // Point the editor at the new HTML first, so the commit's render keeps it open.
+  sectionDraft = { revision: applied.revision, sections: applied.sections, html: applied.html };
+  pendingSection = null;
+  commitDraft(applied.html, "Edited section: " + sectionLabel(keep));
+  selectedSection = keep;
+  renderSectionList();
+  renderSectionFields();
+  render();
+  focusSectionButton(keep);
+  sectionStatus(
+    "Change applied as draft revision " +
+      draftRevision +
+      ". Undo reverts it (and closes the section editor). Edits stay in this tab until you export.",
+  );
+  status("Section updated. Review before publishing.");
+}
+function cancelSection() {
+  if (busy || !sectionDraft) return;
+  pendingSection = null;
+  renderSectionFields();
+  render();
+  focusFirstSectionField();
+  sectionStatus("Change discarded. Your draft is unchanged.");
+}
+$("sectionPreview").onclick = () => previewSection();
+$("sectionApply").onclick = () => applySection();
+$("sectionCancel").onclick = () => cancelSection();

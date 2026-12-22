@@ -151,6 +151,7 @@ for (const name of [
   "curated-detection.js",
   "curated-photos-data.js",
   "content-csp.js",
+  "section-editor.js",
   "photo-swap.js",
   "studio-public-auth.js",
 ]) {

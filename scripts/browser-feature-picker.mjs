@@ -25,6 +25,7 @@ for (const name of [
   "reference-visual.js",
   "starter-previews.js",
   "feature-labels.js",
+  "section-editor.js",
   "curated-photos.js",
   "curated-detection.js",
   "photo-swap.js",

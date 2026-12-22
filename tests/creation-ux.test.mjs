@@ -10,6 +10,7 @@ import {
   MAX_LIBRARY_FEATURES,
   tooClose,
 } from "../public/feature-labels.js";
+import * as editor from "../public/section-editor.js";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
@@ -134,6 +135,7 @@ function studio(origin = "https://example.liveward.test") {
     LIBRARY_FEATURES,
     MAX_LIBRARY_FEATURES,
     tooClose,
+    editor,
     fetch: async (url, options) => {
       if (url === "/api/health") return Response.json({ configured: true });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });

@@ -115,6 +115,7 @@ try {
     "curated-photos-data.js",
     "photo-swap.js",
     "content-csp.js",
+    "section-editor.js",
     "studio-public-auth.js",
     "sign-in.html",
     "privacy.html",
