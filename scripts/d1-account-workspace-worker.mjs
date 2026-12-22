@@ -10,6 +10,7 @@ import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
 import { createAccountGenerationClient } from "../public/account-generation-client.mjs";
+import { createAccountQuotaClient } from "../public/account-quota-client.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
@@ -482,6 +483,78 @@ try {
   const bQuota = await (await quota(B, bRef)).json();
   assert.equal(bQuota.generateRemaining, 0);
   assert.equal(bQuota.refineRemaining, 2);
+  const quotaBeforeOps = (
+    await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
+  ).results;
+  const quotaBeforeShared = (await db.prepare("SELECT * FROM generation_quota ORDER BY day").all())
+    .results;
+  let quotaIdentity = clientIdentity,
+    quotaHeld = false,
+    quotaCalls = 0,
+    quotaSignal,
+    quotaRelease;
+  const quotaReached = new Promise((resolve) => {
+    quotaSignal = resolve;
+  });
+  const quotaProceed = new Promise((resolve) => {
+    quotaRelease = resolve;
+  });
+  const quotaClient = createAccountQuotaClient({
+    getIdentity: () => quotaIdentity,
+    fetchFn: async (endpoint, init) => {
+      quotaCalls++;
+      assert.equal(endpoint, "/api/workspace/quota");
+      assert.equal(init.method, "GET");
+      const headers = new Headers(init.headers);
+      assert.equal(headers.has("Authorization"), false);
+      assert.equal(headers.has("X-Liveward-Mutation"), false);
+      headers.set("Cookie", "__Host-liveward_session=" + B.token);
+      headers.set("Sec-Fetch-Site", "same-origin");
+      const response = await mf.dispatchFetch(origin + endpoint, { method: init.method, headers });
+      if (quotaHeld) {
+        quotaSignal();
+        await quotaProceed;
+      }
+      return response;
+    },
+  });
+  assert.deepEqual(await quotaClient.refresh(), { status: "updated" });
+  const view = quotaClient.readView();
+  assert.deepEqual(
+    [
+      view.generateCap,
+      view.generateRemaining,
+      view.refineCap,
+      view.refineRemaining,
+      view.sharedAttemptsRemaining,
+      view.guestGenerationEnabled,
+    ],
+    [2, 0, 3, 2, bQuota.sharedAttemptsRemaining, false],
+  );
+  assert.equal(Object.hasOwn(view, "canGenerate"), false);
+  quotaHeld = true;
+  const lateQuota = quotaClient.refresh();
+  await quotaReached;
+  quotaIdentity = { ...quotaIdentity, accountRef: aRef, epoch: 2 };
+  quotaRelease();
+  assert.deepEqual(await lateQuota, { status: "session_changed" });
+  assert.deepEqual(quotaClient.readView(), { status: "unknown", known: false });
+  quotaHeld = false;
+  assert.deepEqual(await quotaClient.refresh(), { status: "session_changed" });
+  assert.deepEqual(quotaClient.readView(), { status: "unknown", known: false });
+  assert.equal(quotaCalls, 3);
+  assert.deepEqual(
+    (await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()).results,
+    quotaBeforeOps,
+  );
+  assert.deepEqual(
+    (await db.prepare("SELECT * FROM generation_quota ORDER BY day").all()).results,
+    quotaBeforeShared,
+  );
+  console.log(
+    "PASS standalone quota client: exact independent counters, stale read discarded, cookie/ref mismatch refused, no writes or debit",
+  );
+
   hold = false;
   assert.deepEqual(
     await generationClient.submit({ kind: "generate", prompt: "Build private draft" }),
