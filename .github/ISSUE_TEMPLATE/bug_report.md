@@ -6,7 +6,7 @@ labels: ""
 assignees: ""
 ---
 
-Do not include credentials, personal information, private logs or security vulnerabilities. See [SECURITY.md](../../SECURITY.md) for confidential reports.
+Do not include credentials, personal information, private logs or security vulnerabilities. See [security policy](https://github.com/kiumwong/liveward/security/policy) for confidential reports.
 
 ## Expected behavior
 
