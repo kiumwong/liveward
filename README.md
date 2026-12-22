@@ -16,7 +16,7 @@ Updated December 22, 2026.
 
 A GitHub release or source version does not establish which features are enabled in production. Account access, saved websites, generation limits and publishing are subject to release and availability checks.
 
-[Visit Liveward](https://liveward.liveward-studio.workers.dev/) · [Releases](https://github.com/kiumwong/liveward/releases) · [Roadmap](docs/ROADMAP.md) · [Issues](https://github.com/kiumwong/liveward/issues)
+[Visit Liveward](https://liveward.liveward-studio.workers.dev/) · [Releases](https://github.com/kiumwong/liveward/releases) · [Roadmap](docs/PUBLIC-ROADMAP.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/kiumwong/liveward/issues)
 
 ## What Liveward is building
 
