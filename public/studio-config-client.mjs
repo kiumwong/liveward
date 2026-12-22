@@ -70,7 +70,15 @@ async function fetchFlag(fetchFn, signal) {
 }
 
 export async function loadWorkspaceMountFlag({ fetchFn, signal } = {}) {
-  if (!signal) return fetchFlag(fetchFn, signal);
+  if (!signal) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      return await loadWorkspaceMountFlag({ fetchFn, signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   let cancel;
   try {
     if (signal.aborted) return false;
