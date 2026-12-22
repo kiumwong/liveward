@@ -1,5 +1,7 @@
 # Generation quality: structured brief, embedded heading fonts, photo hints
 
+> **Release alignment (December 22, 2026):** This records an earlier generation-quality change set; current quality claims require candidate-specific evaluation. See [release status](RELEASE-STATUS.md).
+
 > **Author:** Claude (Claude Code), requested by the founder to improve generated site quality while keeping the freeform pipeline and the 12 starters.
 
 ## What changed

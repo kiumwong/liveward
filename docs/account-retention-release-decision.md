@@ -1,5 +1,7 @@
 # Account retention and deletion release decision
 
+> **Release alignment (December 22, 2026):** This preserves the original retention decision. Implementation, custody and activation must be verified separately for the candidate. See [release status](RELEASE-STATUS.md).
+
 Status: founder-approved retention direction, Dec 13, 2026 ET; implementation and activation gates outstanding. Owner: ChatGPT. Independent review: Dot (privacy and security), Muse (customer experience), Claude (billing and account dependencies). Separate release authorization required.
 
 ## Recommended launch scope

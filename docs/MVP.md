@@ -1,5 +1,7 @@
 # Liveward — MVP implementation brief
 
+> **Release alignment (December 22, 2026):** Historical planning baseline; this document is not a statement of current feature availability. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 Working brand: Liveward. Tagline: Bring your vision to life.
 This is a concise implementation derivative of the combined BRD/PRD v0.1, not the full document.
 

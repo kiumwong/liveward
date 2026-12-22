@@ -1,5 +1,7 @@
 # Decision register
 
+> **Release alignment (December 22, 2026):** This register preserves historical decisions; later approved decisions may supersede earlier entries. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 - D001: Liveward is the provisional brand; no domain purchase yet.
 - D002: Cloudflare Workers, D1, Workers AI; free-first; no paid upgrade without explicit approval.
 - D003: Plain HTML/CSS/JS pilot rather than React initially. Revisit after validation.

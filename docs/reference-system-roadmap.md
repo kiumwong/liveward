@@ -1,5 +1,7 @@
 # Reference system roadmap
 
+> **Release alignment (December 22, 2026):** This records the historical reference-system pilot baseline; current customer availability and security gates are separate. See [release status](RELEASE-STATUS.md).
+
 How Liveward turns public websites into design inspiration, in priority order.
 The reference system is founder-only pilot scope: bounded, read-only analysis of
 public HTTPS sites, with typed observations — never prose, code, URLs, brands

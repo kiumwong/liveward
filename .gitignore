@@ -161,3 +161,14 @@ vite.config.ts.timestamp-*
 .dev.vars.*
 !.dev.vars.example
 .wrangler/
+
+# Local credentials, databases and review archives (defense in depth)
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.tar.gz

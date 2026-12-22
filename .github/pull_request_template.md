@@ -18,18 +18,17 @@ Describe what changed, why, and how to reproduce the intended behavior. Include 
 - [ ] Ran npm run test:browser (real runtime/browser integration).
 - [ ] Added relevant regression tests and updated documentation, or explained why not applicable.
 - [ ] Reviewed security, privacy, accessibility, performance and licensing impact.
+- [ ] Public text, screenshots and logs contain no credentials, personal data or confidential findings.
 
 Evidence / CI links, test counts, failures or checks not run:
 
 ## Operational impact
 
 - Incremental cost and quota impact:
-- Dependencies, secrets, bindings and migrations (none or details):
+- Dependencies and configuration changes (public-safe summary only; never include secret values or private operational details):
 - Risks, known limitations and rollback plan:
 - Production acceptance steps:
-- Studio: https://liveward.liveward-studio.workers.dev/
-- Dashboard: https://liveward.liveward-studio.workers.dev/ops.html
-- Health: https://liveward.liveward-studio.workers.dev/api/health
+- Sensitive acceptance evidence: retain privately; report only safe outcomes here.
 
 ## Review and release
 

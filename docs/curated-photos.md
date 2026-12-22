@@ -1,5 +1,7 @@
 # Curated photography (issue #43, first slice)
 
+> **Release alignment (December 22, 2026):** This first-slice catalog record does not establish current catalog coverage or candidate acceptance. See [release status](RELEASE-STATUS.md).
+
 Real photographs for generated sites, from a small catalog of CC0
 photographs bundled locally as optimized WebP data. No network, no
 inference, no credentials, no migration. The first slice covers two

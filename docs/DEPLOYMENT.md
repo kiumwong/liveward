@@ -1,5 +1,7 @@
 # Deployment runbook
 
+> **Release alignment (December 22, 2026):** Historical deployment baseline; do not use this document alone as authorization or evidence of current production configuration. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 ## Current production
 
 Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.

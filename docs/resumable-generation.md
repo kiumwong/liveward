@@ -1,5 +1,7 @@
 # Resumable generation (#45)
 
+> **Release alignment (December 22, 2026):** This offline implementation record is not evidence of enabled resumable generation in v0.5.9. See [release status](RELEASE-STATUS.md).
+
 Original author: ChatGPT. Delivery owner since Dec 8, 2026 (LW-CLAUDE-03): Claude. Storage contract: Dot. Independent reviewer: Muse.
 
 ## Offline vertical slice
