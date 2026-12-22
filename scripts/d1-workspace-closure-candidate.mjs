@@ -2,6 +2,7 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import { verifyWorkspaceDrain } from "./lib/workspace-drain-evidence.mjs";
 import {
   checkPinnedWorkspaceSchema,
   workspaceFixtureSchemaDigest,
@@ -1156,6 +1157,34 @@ try {
   console.log(
     "PASS source-first lifecycle freeze: in-flight ready erase refused; partial ledger outage stays source-frozen; both markers confirmed on retry",
   );
+  const drainPlan = { ...freezePlan, fixtureSchemaPin: ddlLock.erasureAndRestore };
+  assert.deepEqual(await verifyWorkspaceDrain(source, ledger, drainPlan), {
+    status: "frozen",
+    quiescent: true,
+  });
+  await execute(
+    source,
+    "INSERT INTO account_operations_cleanup VALUES ('closed_months',?)",
+    Date.now(),
+  );
+  assert.deepEqual(await verifyWorkspaceDrain(source, ledger, drainPlan), {
+    status: "frozen",
+    quiescent: false,
+    reason: "outstanding_work",
+    outstanding: ["cleanup"],
+  });
+  assert.ok(
+    await one(source, "SELECT scope FROM account_operations_cleanup WHERE scope='closed_months'"),
+  );
+  await execute(source, "DELETE FROM account_operations_cleanup WHERE scope='closed_months'");
+  assert.deepEqual(
+    await verifyWorkspaceDrain(source, ledger, {
+      ...drainPlan,
+      fixtureSchemaPin: ddlLock.closeOnly,
+    }),
+    { status: "frozen", quiescent: false, reason: "fixture_schema" },
+  );
+
   // Retention gate is read-only and fixture-scoped. Only the independently
   // held inventory describes all restore paths; do not use provider defaults.
   await ledger.batch(retentionInventoryCandidateSchema.map((q) => ledger.prepare(q)));
@@ -1400,6 +1429,19 @@ try {
     assert.equal(duplicate, null);
     const target = restore.target;
     try {
+      const drain = await verifyWorkspaceDrain(target, ledger, drainPlan);
+      assert.deepEqual(
+        drain,
+        expected.complete
+          ? { status: "frozen", quiescent: true }
+          : {
+              status: "frozen",
+              quiescent: false,
+              reason: "outstanding_work",
+              outstanding: ["generation"],
+            },
+      );
+
       assert.equal(matchesVerifiedWorkspaceBackup(target, plan), true);
       assert.equal(matchesVerifiedWorkspaceBackup(source, plan), false);
       assert.equal(
