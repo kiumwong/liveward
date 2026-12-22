@@ -3,10 +3,15 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  replayFrozenWorkspacePage,
+  workspaceRestoreCandidateSchema,
+  workspaceRestoreLedgerCandidateSchema,
+} from "./lib/workspace-restore-candidate.mjs";
+import {
   eraseWorkspaceClosedAccount,
   workspaceErasureCandidateSchema,
 } from "./lib/workspace-erasure-candidate.mjs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -75,7 +80,10 @@ const start = (name, data, id) =>
     ],
     cf: false,
   });
-const sourceRuntime = start("source", join(root, "source"), "source-db");
+const sourcePath = join(root, "source");
+const unsettledPath = join(root, "unsettled");
+const terminalPath = join(root, "terminal");
+let sourceRuntime = start("source", sourcePath, "source-db");
 const ledgerRuntime = start("ledger", join(root, "ledger"), "ledger-db");
 const referenceRuntime = start("reference", join(root, "reference"), "reference-db");
 const expectedSourceId = crypto.randomUUID();
@@ -202,7 +210,7 @@ async function operation(db, who, outcome) {
   return req;
 }
 try {
-  const source = await sourceRuntime.getD1Database("DB");
+  let source = await sourceRuntime.getD1Database("DB");
   const ledger = await ledgerRuntime.getD1Database("DB");
   for (const name of [
     "0001_initial.sql",
@@ -213,7 +221,7 @@ try {
   await schema(ledger, "ledger-migrations/0001_closure_ledger.sql");
   await execute(source, "INSERT INTO deployment_identity VALUES (1,?,1)", expectedSourceId);
   await execute(ledger, "INSERT INTO closure_lifecycle_control VALUES (1,?,0)", expectedSourceId);
-  const receipt = createClosureRestoreLedger({ source, ledger, expectedSourceId });
+  let receipt = createClosureRestoreLedger({ source, ledger, expectedSourceId });
   // Existing lifecycle works before introducing any new dependencies.
   const control = await seed(source, 3);
   assert.equal(await closePublicAccountResult(source, closureContext(control), receipt), "closed");
@@ -379,7 +387,11 @@ try {
 
   const preErasureManifest = manifest;
   for (const db of [source, reference])
-    await db.batch(workspaceErasureCandidateSchema.map((q) => db.prepare(q)));
+    await db.batch(
+      [...workspaceErasureCandidateSchema, ...workspaceRestoreCandidateSchema].map((q) =>
+        db.prepare(q),
+      ),
+    );
   const erasureManifest = await rows(
     reference,
     `SELECT type,name,tbl_name,sql FROM sqlite_schema
@@ -420,7 +432,29 @@ try {
     ),
     aBefore,
   );
+  const C = await seed(source, 6);
+  const savedC = await saveProject(source, C);
+  const cBefore = await rows(
+    source,
+    "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
+    savedC.projectId,
+  );
+  async function stoppedCopy(path, name) {
+    await sourceRuntime.dispose();
+    sourceRuntime = null;
+    await cp(sourcePath, path, { recursive: true });
+    sourceRuntime = start(name, sourcePath, "source-db");
+    source = await sourceRuntime.getD1Database("DB");
+    receipt = createClosureRestoreLedger({ source, ledger, expectedSourceId });
+  }
+  await stoppedCopy(unsettledPath, "source-unsettled-reopen");
   assert.equal((await settleFreeDispatch(source, uncertain, "failed_counted")).status, "settled");
+  await stoppedCopy(terminalPath, "source-terminal-reopen");
+  assert.equal(
+    await closeWorkspacePublicAccountResult(source, closureContext(C), receipt, erasureManifest),
+    "closed",
+  );
+
   // Drop the destructive write reply after D1 commits, then withhold the
   // independent receipt write once. Retry must query the source marker only.
   let writes = 0,
@@ -522,7 +556,201 @@ try {
   console.log(
     "PASS terminal erasure candidate: unresolved retained; committed source write recovered without repeating delete; exact survivor and shared quota retained",
   );
+  // The original ledger freezes only after real closure/erasure receipts
+  // exist. Both restored targets are independent stopped physical copies.
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  const cutRows = await rows(
+    ledger,
+    "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+  );
+  assert.equal(cutRows.length, 3); // legacy erased control, workspace erased A, close-only C
+  const ledgerAtCut = structuredClone(cutRows);
+  const runId = uid(),
+    artifactRef = uid();
+  const day = beforeShared.find((row) => !row.day.startsWith("!")).day;
+  const plan = {
+    mode: "test",
+    sourceId: expectedSourceId,
+    runId,
+    artifactRef,
+    protectedSubject: candidate.protectedSubject,
+    reviewedSchema: erasureManifest,
+    day,
+    attempts: beforeShared.find((row) => row.day === day).count,
+    units: beforeShared.find((row) => row.day === "!neurons:" + day).count,
+    after: "",
+    limit: 5,
+    receipts: cutRows,
+    next: null,
+  };
+  await ledger.batch(workspaceRestoreLedgerCandidateSchema.map((q) => ledger.prepare(q)));
+  await execute(
+    ledger,
+    "INSERT INTO workspace_restore_cut VALUES (1,?,?,?,?,?,?)",
+    plan.sourceId,
+    plan.runId,
+    plan.artifactRef,
+    plan.day,
+    plan.attempts,
+    plan.units,
+  );
+  async function checkRestore(path, label, expected) {
+    const restore = start(label, path, "source-db");
+    try {
+      const target = await restore.getD1Database("DB");
+      assert.equal(
+        (await one(target, "SELECT active FROM auth_accounts WHERE id=?", C.accountId)).active,
+        1,
+      );
+      assert.ok(await one(target, "SELECT id FROM workspace_projects WHERE owner=?", A.accountId));
+      // A restored backup's readiness marker is untrusted. Pin this
+      // isolated copy to frozen before starting or exposing anything.
+      await execute(target, "UPDATE deployment_identity SET restore_ready=0 WHERE singleton=1");
+      await execute(
+        target,
+        "INSERT INTO workspace_restore_run VALUES (1,?,?,?)",
+        expectedSourceId,
+        runId,
+        artifactRef,
+      );
+      assert.deepEqual(
+        await replayFrozenWorkspacePage(target, ledger, { ...plan, units: plan.units + 1 }),
+        { status: "frozen", complete: false },
+      );
+      assert.deepEqual(
+        await replayFrozenWorkspacePage(target, ledger, { ...plan, artifactRef: uid() }),
+        { status: "frozen", complete: false },
+      );
+      assert.deepEqual(
+        await replayFrozenWorkspacePage(target, ledger, {
+          ...plan,
+          receipts: plan.receipts.slice(1),
+        }),
+        { status: "frozen", complete: false },
+      );
+      assert.equal(
+        (await one(target, "SELECT active FROM auth_accounts WHERE id=?", C.accountId)).active,
+        1,
+      );
+      assert.deepEqual(await replayFrozenWorkspacePage(target, ledger, plan), expected);
+      assert.deepEqual(await replayFrozenWorkspacePage(target, ledger, plan), expected);
+      assert.equal(
+        (await one(target, "SELECT restore_ready FROM deployment_identity WHERE singleton=1"))
+          .restore_ready,
+        0,
+      );
+      assert.equal(
+        (await one(target, "SELECT active FROM auth_accounts WHERE id=?", C.accountId)).active,
+        0,
+      );
+      assert.equal(
+        (
+          await one(
+            target,
+            "SELECT revoked FROM auth_account_sessions WHERE account_id=?",
+            C.accountId,
+          )
+        ).revoked,
+        1,
+      );
+      assert.deepEqual(
+        await rows(
+          target,
+          "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
+          savedC.projectId,
+        ),
+        cBefore,
+      );
+      assert.equal(
+        Boolean(await one(target, "SELECT id FROM workspace_projects WHERE owner=?", A.accountId)),
+        !expected.complete,
+      );
+      if (!expected.complete) {
+        assert.equal(
+          (
+            await one(
+              target,
+              "SELECT state FROM account_operations WHERE account_id=? AND op_key=?",
+              A.accountId,
+              uncertain.opKey,
+            )
+          ).state,
+          "unknown",
+        );
+        assert.equal(
+          await one(
+            target,
+            "SELECT account_id FROM workspace_restore_receipts WHERE account_id=?",
+            A.accountId,
+          ),
+          null,
+        );
+      } else {
+        assert.equal(
+          await one(target, "SELECT id FROM auth_accounts WHERE id=?", A.accountId),
+          null,
+        );
+        assert.equal(
+          await one(
+            target,
+            "SELECT account_id FROM account_operations WHERE account_id=?",
+            A.accountId,
+          ),
+          null,
+        );
+        assert.equal(
+          await one(
+            target,
+            "SELECT scope_id FROM workspace_revision_usage WHERE scope_id IN (?,?)",
+            A.accountId,
+            savedA.projectId,
+          ),
+          null,
+        );
+      }
+      assert.deepEqual(await shared(target), beforeShared);
+      assert.deepEqual(await rows(target, "PRAGMA foreign_key_check"), []);
+      // Restore evidence helpers are still read-only; the survivor bytes
+      // stay exact while the traffic gate remains frozen.
+      assert.deepEqual(
+        await verifyRevisionEvidence(target, { ...mode, owner: B.accountId, expected: expectedB }),
+        { status: "consistent" },
+      );
+      assert.deepEqual(
+        await rows(
+          ledger,
+          "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+        ),
+        ledgerAtCut,
+      );
+    } finally {
+      await restore.dispose();
+    }
+  }
+  await checkRestore(unsettledPath, "unsettled-restore", {
+    status: "frozen",
+    complete: false,
+    next: null,
+    reclosed: 1,
+    erased: 1,
+    unresolved: 1,
+  });
+  await checkRestore(terminalPath, "terminal-restore", {
+    status: "frozen",
+    complete: true,
+    next: null,
+    reclosed: 1,
+    erased: 2,
+    unresolved: 0,
+  });
+  console.log(
+    "PASS frozen restore replay on two physical copies: exact surviving/close-only drafts, no erased resurrection, unresolved kept frozen, unchanged independent receipts and shared quota",
+  );
 } finally {
-  await Promise.all([sourceRuntime.dispose(), ledgerRuntime.dispose(), referenceRuntime.dispose()]);
+  await Promise.all([
+    sourceRuntime?.dispose(),
+    ledgerRuntime.dispose(),
+    referenceRuntime.dispose(),
+  ]);
   await rm(root, { recursive: true, force: true });
 }
