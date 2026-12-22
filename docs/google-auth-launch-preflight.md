@@ -1,5 +1,7 @@
 # Public Google sign-in: launch preflight (draft)
 
+> **Release alignment (December 22, 2026):** The sign-in-only scope below records the v0.5.8 decision. It does not authorize v0.5.9 account or generation activation. See [release status](RELEASE-STATUS.md).
+
 Owner: ChatGPT. This is a read-only operator contract, not a public endpoint or automatic release authority. The preflight module checks configuration categories and requires external evidence. It does not retrieve secret values into reports, provision databases, change runtime flags, or activate public sign-in.
 
 ## V0.5.8 sign-in-only release (founder direction, December 14)
