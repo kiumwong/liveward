@@ -159,10 +159,10 @@ export function createAccountQuotaClient({
       }
     },
     async refresh() {
-      const controller = new AbortController();
+      const controller = new globalThis.AbortController();
       let timeout;
       const expired = new Promise((resolve) => {
-        timeout = setTimeout(() => {
+        timeout = globalThis.setTimeout(() => {
           controller.abort();
           resolve(outcome("unknown"));
         }, 10000);
@@ -264,7 +264,7 @@ export function createAccountQuotaClient({
       try {
         return await Promise.race([work(), expired]);
       } finally {
-        clearTimeout(timeout);
+        globalThis.clearTimeout(timeout);
       }
     },
   });
