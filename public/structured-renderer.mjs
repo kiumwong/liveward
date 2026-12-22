@@ -65,7 +65,8 @@ function cleanString(value, field, { required = false, max = 300 } = {}) {
     if (required) throw new TypeError(`${field} is required`);
     return "";
   }
-  if (typeof value !== "string") throw new TypeError(`${field} must be a string`);
+  if (typeof value !== "string")
+    throw new TypeError(`${field} must be a string`);
   const trimmed = value.trim();
   if (required && !trimmed) throw new TypeError(`${field} is required`);
   if (trimmed.length > max) throw new TypeError(`${field} is too long`);
@@ -91,7 +92,9 @@ export function validateStructuredContent(content) {
     throw new TypeError("knownFacts must be an object");
   }
   for (const field of FACT_FIELDS) {
-    const value = cleanString(rawFacts[field], `knownFacts.${field}`, { max: 200 });
+    const value = cleanString(rawFacts[field], `knownFacts.${field}`, {
+      max: 200,
+    });
     if (value) facts[field] = value;
   }
   return Object.freeze({
@@ -154,7 +157,9 @@ export function renderStructuredSite(content, options = {}) {
     throw new TypeError(`unknown mode: ${mode}`);
   }
   const publish = mode === "publish";
-  const services = site.services.map((service) => `<li>${esc(service)}</li>`).join("");
+  const services = site.services
+    .map((service) => `<li>${esc(service)}</li>`)
+    .join("");
   const prompts =
     !publish && site.unknowns.length
       ? `<aside aria-label="Owner prompts"><h2>Before publishing</h2><ul>${site.unknowns
@@ -168,14 +173,63 @@ export function renderStructuredSite(content, options = {}) {
   const servicesSection = services
     ? `<section aria-labelledby="services"><h2 id="services">Services</h2><ul class="services">${services}</ul></section>`
     : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(site.businessName)}</title><style>:root{--bg:${template.bg};--ink:${template.ink};--accent:${template.accent};--radius:${template.radius}}*{box-sizing:border-box}body{margin:0;font-family:${template.font};background:var(--bg);color:var(--ink)}header,main,footer{max-width:72rem;margin:auto;padding:1.25rem}h1{font-size:clamp(2rem,6vw,4.5rem);line-height:1.02}.hero{padding:4rem 0}.card{border:2px solid var(--accent);border-radius:var(--radius);padding:1.25rem}ul.services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem;list-style:none;padding:0}a{color:var(--accent);font-weight:700}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}@media(max-width:480px){header,main,footer{padding:1rem}.hero{padding:2rem 0}}</style></head><body><a href="#main">Skip to content</a><header><strong>${esc(site.businessName)}</strong></header><main id="main"><section class="hero"><h1>${esc(site.headline)}</h1>${subheadline}</section>${servicesSection}${about}<section class="card" aria-labelledby="contact"><h2 id="contact">Contact</h2>${contactHtml(site.knownFacts, publish)}</section>${prompts}</main><footer><p>${esc(site.businessName)}</p></footer></body></html>`;
+  const description = (site.subheadline || site.about || site.headline).slice(
+    0,
+    160,
+  );
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="${esc(description)}"><title>${esc(site.businessName)} — ${esc(site.headline)}</title><style>:root{--bg:${template.bg};--ink:${template.ink};--accent:${template.accent};--radius:${template.radius}}*{box-sizing:border-box}body{margin:0;font-family:${template.font};background:var(--bg);color:var(--ink)}header,main,footer{max-width:72rem;margin:auto;padding:1.25rem}h1{font-size:clamp(2rem,6vw,4.5rem);line-height:1.02}.hero{padding:4rem 0}.card{border:2px solid var(--accent);border-radius:var(--radius);padding:1.25rem}ul.services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem;list-style:none;padding:0}a{color:var(--accent);font-weight:700}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}@media(max-width:480px){header,main,footer{padding:1rem}.hero{padding:2rem 0}}</style></head><body><a href="#main">Skip to content</a><header><strong>${esc(site.businessName)}</strong></header><main id="main"><section class="hero"><h1>${esc(site.headline)}</h1>${subheadline}</section>${servicesSection}${about}<section class="card" aria-labelledby="contact"><h2 id="contact">Contact</h2>${contactHtml(site.knownFacts, publish)}</section>${prompts}</main><footer><p>${esc(site.businessName)}</p></footer></body></html>`;
 }
 
 // Publish gate: never block on unknowns the owner has not supplied, but
 // surface them explicitly so publish is an informed owner decision.
+const MONEY_RE =
+  /(?:[$£€]\s?\d[\d,]*(?:\.\d{2})?|\d[\d,]*(?:\.\d{2})?\s?(?:dollars|usd|eur|gbp))/gi;
+const PHONE_RE = /(?:\+?\d[\d\s().-]{6,}\d)/g;
+const HOURS_RE =
+  /\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\s?(?:-|–|to)\s?\d{1,2}(?::\d{2})?\s?(?:am|pm)\b/gi;
+
+function factualWarnings(site) {
+  const copy = [
+    site.headline,
+    site.subheadline,
+    site.about,
+    ...site.services,
+  ].join(" ");
+  const known = Object.values(site.knownFacts).join(" ").toLowerCase();
+  const warnings = [];
+  const scan = (regex, label) => {
+    for (const match of copy.matchAll(regex)) {
+      const value = match[0].trim();
+      if (!known.includes(value.toLowerCase())) {
+        warnings.push(
+          `Unverified ${label} in copy: "${value}" — confirm it or add it to known facts.`,
+        );
+      }
+    }
+  };
+  scan(MONEY_RE, "price");
+  scan(HOURS_RE, "opening hours");
+  // Phone-like runs only count when they carry enough digits to dial.
+  for (const match of copy.matchAll(PHONE_RE)) {
+    const value = match[0].trim();
+    if (
+      value.replace(/\D/g, "").length >= 7 &&
+      !known.includes(value.toLowerCase())
+    ) {
+      warnings.push(
+        `Unverified phone in copy: "${value}" — confirm it or add it to known facts.`,
+      );
+    }
+  }
+  return [...new Set(warnings)];
+}
+
 export function publishPreflight(content) {
   const site = validateStructuredContent(content);
-  const warnings = site.unknowns.map((unknown) => `Unknown: ${unknown}`);
+  const warnings = [
+    ...site.unknowns.map((unknown) => `Unknown: ${unknown}`),
+    ...factualWarnings(site),
+  ];
   if (!site.knownFacts.phone && !site.knownFacts.email) {
     warnings.push("No phone or email: visitors cannot contact the business.");
   }
