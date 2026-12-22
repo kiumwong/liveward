@@ -30,17 +30,27 @@ const deferred = () => {
   });
   return { promise, resolve };
 };
-function fixture(fetch = () => json(known)) {
+function fixture(fetch = () => json(known), options = {}) {
   let clock = NOW,
     identity = { status: "active", epoch: 1, accountRef: A, expiresAt: NOW + 5 * 3600000 };
   const calls = [];
   const client = createAccountQuotaClient({
-    fetchFn: (path, init) => {
+    fetchFn: async (path, init) => {
       calls.push({ path, init });
-      return fetch(path, init);
+      const response = await fetch(path, init);
+      if (options.proof !== false && response.status === 200) {
+        response.headers.set("X-Liveward-Quota-Request", init.headers["X-Liveward-Quota-Request"]);
+        response.headers.set(
+          "X-Liveward-Quota-Server-Time",
+          String(options.serverClock?.() ?? clock),
+        );
+        response.headers.set("Cache-Control", "no-store, private");
+      }
+      return response;
     },
     getIdentity: () => identity,
     clock: () => clock,
+    elapsedClock: options.elapsedClock ?? (() => clock),
   });
   return {
     client,
@@ -64,7 +74,14 @@ test("read-only exact canonical request and verified separate counters", async (
     [init.method, init.credentials, init.cache, init.redirect, init.referrerPolicy],
     ["GET", "same-origin", "no-store", "error", "no-referrer"],
   );
-  assert.deepEqual(init.headers, { "X-Liveward-Account-Ref": A, Accept: "application/json" });
+  assert.deepEqual(Object.keys(init.headers).sort(), [
+    "Accept",
+    "X-Liveward-Account-Ref",
+    "X-Liveward-Quota-Request",
+  ]);
+  assert.equal(init.headers["X-Liveward-Account-Ref"], A);
+  assert.equal(init.headers.Accept, "application/json");
+  assert.match(init.headers["X-Liveward-Quota-Request"], /^[0-9a-f-]{36}$/);
   assert.equal(Object.hasOwn(init, "body"), false);
   assert.equal(Object.hasOwn(f.client.readView(), "canGenerate"), false);
   assert.equal(Object.hasOwn(f.client.readView(), "guestRemaining"), false);
@@ -212,5 +229,116 @@ test("clear invalidates the held read and visible snapshot after mutation", asyn
   f.client.clear();
   slow.resolve(json(known));
   assert.deepEqual(await pending, { status: "superseded" });
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
+
+for (const skew of [-500, 61000, -5000]) {
+  test(
+    "stable device offset " + skew + "ms preserves fresh server-authoritative quota",
+    async () => {
+      let elapsed = 0;
+      const f = fixture(() => json(known), { serverClock: () => NOW, elapsedClock: () => elapsed });
+      f.time(NOW + skew);
+      assert.deepEqual(await f.client.refresh(), { status: "updated" });
+      assert.deepEqual(f.client.readView(), known);
+      elapsed = 60001;
+      f.time(NOW + skew + elapsed);
+      assert.deepEqual(f.client.readView(), UNKNOWN);
+    },
+  );
+}
+
+test("midnight upper bound hides prior-day quota even when device clock is slow", async () => {
+  const t = Date.parse(RESET) - 50;
+  let elapsed = 0;
+  const f = fixture(() => json({ ...known, observedAtMs: t }), {
+    serverClock: () => t,
+    elapsedClock: () => elapsed,
+  });
+  f.time(t - 5000);
+  assert.deepEqual(await f.client.refresh(), { status: "updated" });
+  elapsed = 50;
+  f.time(t - 5000 + elapsed);
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
+
+test("full observed round trip is counted conservatively at midnight", async () => {
+  const t = Date.parse(RESET) - 10;
+  let elapsed = 0;
+  const held = deferred();
+  const f = fixture(() => held.promise, { serverClock: () => t, elapsedClock: () => elapsed });
+  f.time(t - 500);
+  const pending = f.client.refresh();
+  elapsed = 20;
+  f.time(t - 500 + 20);
+  held.resolve(json({ ...known, observedAtMs: t }));
+  assert.deepEqual(await pending, { status: "unknown" });
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
+
+test("absent, mismatched or cached observation proof stays unknown", async () => {
+  for (const headers of [
+    {},
+    {
+      "X-Liveward-Quota-Request": "12345678-1234-4234-8234-123456789abc",
+      "X-Liveward-Quota-Server-Time": String(NOW),
+      "Cache-Control": "no-store, private",
+    },
+    { "Cache-Control": "public,max-age=600" },
+  ]) {
+    const f = fixture(() => Response.json(known, { headers }), { proof: false });
+    assert.deepEqual(await f.client.refresh(), { status: "unknown" });
+    assert.deepEqual(f.client.readView(), UNKNOWN);
+  }
+});
+
+test("wall jump or reversed elapsed clock invalidates and cannot revive a view", async () => {
+  let elapsed = 10;
+  const f = fixture(() => json(known), { serverClock: () => NOW, elapsedClock: () => elapsed });
+  await f.client.refresh();
+  f.time(NOW + 3000);
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+  f.time(NOW);
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+  await f.client.refresh();
+  elapsed = 9;
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+  elapsed = 10;
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
+
+test("wall jump while read pending settles unknown without conflating identity", async () => {
+  let elapsed = 0;
+  const held = deferred();
+  const f = fixture(() => held.promise, { serverClock: () => NOW, elapsedClock: () => elapsed });
+  const pending = f.client.refresh();
+  elapsed = 10;
+  f.time(NOW + 5000);
+  held.resolve(json(known));
+  assert.deepEqual(await pending, { status: "unknown" });
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+});
+
+test("prior response proof is not transferable to the next intentional read", async () => {
+  let proof;
+  const f = fixture(
+    (path, init) => {
+      proof ??= init.headers["X-Liveward-Quota-Request"];
+      return Response.json(known, {
+        headers: {
+          "X-Liveward-Quota-Request": proof,
+          "X-Liveward-Quota-Server-Time": String(NOW),
+          "Cache-Control": "no-store, private",
+        },
+      });
+    },
+    { proof: false },
+  );
+  assert.deepEqual(await f.client.refresh(), { status: "updated" });
+  assert.deepEqual(await f.client.refresh(), { status: "unknown" });
+  assert.notEqual(
+    f.calls[0].init.headers["X-Liveward-Quota-Request"],
+    f.calls[1].init.headers["X-Liveward-Quota-Request"],
+  );
   assert.deepEqual(f.client.readView(), UNKNOWN);
 });

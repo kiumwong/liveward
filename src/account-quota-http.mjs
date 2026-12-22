@@ -9,7 +9,10 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
-const reply = (status, body) => Response.json(body, { status, headers });
+const reply = (status, body, extra = {}) =>
+  Response.json(body, { status, headers: { ...headers, ...extra } });
+const observationHeader = "X-Liveward-Quota-Request";
+const serverTimeHeader = "X-Liveward-Quota-Server-Time";
 const unknown = () => reply(503, { status: "unknown", known: false });
 const deny = (status, code) => reply(status, { status: code, known: false });
 const refPattern = /^w1_[A-Za-z0-9_-]{43}$/;
@@ -87,6 +90,12 @@ export function createAccountQuotaHttp({
       )
         return deny(403, "forbidden");
       if (request.method !== "GET") return deny(405, "method_not_allowed");
+      // An optional read correlation identifier is not identity or admission.
+      // Only known, request-fresh observations echo it with server UTC.
+      const correlation = request.headers.get(observationHeader);
+      if (correlation !== null && !uuid.test(correlation)) return deny(400, "invalid_request");
+      const requestedAt = clock();
+      if (!Number.isSafeInteger(requestedAt) || requestedAt < 0) return unknown();
       const cookie = request.headers.get("Cookie");
       const ref = request.headers.get("X-Liveward-Account-Ref");
       const cookieParts = (cookie ?? "")
@@ -119,12 +128,22 @@ export function createAccountQuotaHttp({
       if (
         request.headers.get("Cookie") !== cookie ||
         request.headers.get("X-Liveward-Account-Ref") !== ref ||
+        request.headers.get(observationHeader) !== correlation ||
         checked === "session_changed"
       )
         return deny(409, "session_changed");
       if (checked !== "authorized") return unknown();
-      const display = validateSnapshot(snapshot, ctx, clock());
-      return display ? reply(200, display) : unknown();
+      const serverTime = clock();
+      const display = validateSnapshot(snapshot, ctx, serverTime);
+      if (!display || serverTime < requestedAt) return unknown();
+      if (correlation === null) return reply(200, display);
+      // Refuse a pre-request/cached projection rather than stamping it fresh.
+      // The production candidate must use the current primary SQL read.
+      if (display.observedAtMs < requestedAt) return unknown();
+      return reply(200, display, {
+        [observationHeader]: correlation,
+        [serverTimeHeader]: String(serverTime),
+      });
     } catch {
       return unknown();
     }

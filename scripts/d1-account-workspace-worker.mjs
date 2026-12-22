@@ -522,6 +522,8 @@ try {
     quotaRelease = resolve;
   });
   const quotaClient = createAccountQuotaClient({
+    // Exercise stable slow device clock against the actual correlated D1 read.
+    clock: () => Date.now() - 500,
     getIdentity: () => quotaIdentity,
     fetchFn: async (endpoint, init) => {
       quotaCalls++;
@@ -530,6 +532,7 @@ try {
       const headers = new Headers(init.headers);
       assert.equal(headers.has("Authorization"), false);
       assert.equal(headers.has("X-Liveward-Mutation"), false);
+      assert.match(headers.get("X-Liveward-Quota-Request"), /^[0-9a-f-]{36}$/);
       headers.set("Cookie", "__Host-liveward_session=" + B.token);
       headers.set("Sec-Fetch-Site", "same-origin");
       const response = await mf.dispatchFetch(origin + endpoint, { method: init.method, headers });
@@ -574,7 +577,7 @@ try {
     quotaBeforeShared,
   );
   console.log(
-    "PASS standalone quota client: exact independent counters, stale read discarded, cookie/ref mismatch refused, no writes or debit",
+    "PASS standalone quota client: stable slow device clock, exact independent counters, stale read discarded, cookie/ref mismatch refused, no writes or debit",
   );
 
   hold = false;
