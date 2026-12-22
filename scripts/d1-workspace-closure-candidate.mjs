@@ -3,6 +3,10 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  checkPinnedWorkspaceSchema,
+  workspaceFixtureSchemaDigest,
+} from "./lib/workspace-schema-review.mjs";
+import {
   assessStagedLegacyProvenance,
   legacyProvenanceEvidenceSchema,
 } from "./lib/workspace-legacy-provenance.mjs";
@@ -454,6 +458,20 @@ try {
     workspaceScoped: 0,
   };
   assert.deepEqual(await assess(), provenancePass);
+  await execute(
+    custody,
+    "UPDATE workspace_history_owner_proofs SET verified_through=unixepoch()+900 WHERE erased_at IS NOT NULL",
+  );
+  assert.deepEqual(await assess(), {
+    status: "frozen",
+    provenanceComplete: false,
+    reason: "custody_cut",
+  });
+  await execute(
+    custody,
+    "UPDATE workspace_history_owner_proofs SET verified_through=erased_at WHERE erased_at IS NOT NULL",
+  );
+
   assert.deepEqual(await assess({ ...provenancePlan, artifactRef: uid() }), {
     status: "frozen",
     provenanceComplete: false,
@@ -633,12 +651,33 @@ try {
     [...workspaceSchema, ...sectionRevisionSchema].map((q) => reference.prepare(q)),
   );
   await schema(reference, "tests/fixtures/canonical-free-account-usage.sql");
-  const manifest = await rows(
-    reference,
-    `SELECT type,name,tbl_name,sql FROM sqlite_schema
-    WHERE type IN ('table','index','trigger','view') AND sql IS NOT NULL
-      AND substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' ORDER BY type,name`,
+  const ddlLock = JSON.parse(
+    await readFile(
+      new URL("../tests/fixtures/workspace-lifecycle-schema-lock.json", import.meta.url),
+      "utf8",
+    ),
   );
+  assert.equal(ddlLock.format, "liveward-workspace-fixture-ddl-v1");
+  assert.equal(ddlLock.scope, "synthetic-workerd-only");
+  const independentlyMatched = await checkPinnedWorkspaceSchema(reference, ddlLock.closeOnly, mode);
+  assert.equal(independentlyMatched.status, "fixture_schema_matches");
+  const manifest = independentlyMatched.manifest;
+  assert.equal(workspaceFixtureSchemaDigest([...manifest].reverse()), ddlLock.closeOnly);
+  assert.notEqual(
+    workspaceFixtureSchemaDigest(
+      manifest.map((row) =>
+        row.name === "account_operations_kept" ? { ...row, sql: row.sql + " " } : row,
+      ),
+    ),
+    ddlLock.closeOnly,
+  );
+  assert.equal(
+    (await checkPinnedWorkspaceSchema(source, ddlLock.closeOnly, mode)).status,
+    "fixture_schema_matches",
+  );
+  assert.deepEqual(await checkPinnedWorkspaceSchema(source, ddlLock.erasureAndRestore, mode), {
+    status: "schema_mismatch",
+  });
   const aBefore = await rows(
     source,
     "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
@@ -727,11 +766,26 @@ try {
         db.prepare(q),
       ),
     );
-  const erasureManifest = await rows(
+  const expandedMatched = await checkPinnedWorkspaceSchema(
     reference,
-    `SELECT type,name,tbl_name,sql FROM sqlite_schema
-    WHERE type IN ('table','index','trigger','view') AND sql IS NOT NULL
-      AND substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' ORDER BY type,name`,
+    ddlLock.erasureAndRestore,
+    mode,
+  );
+  assert.equal(expandedMatched.status, "fixture_schema_matches");
+  const erasureManifest = expandedMatched.manifest;
+  assert.equal(
+    (await checkPinnedWorkspaceSchema(source, ddlLock.erasureAndRestore, mode)).status,
+    "fixture_schema_matches",
+  );
+  assert.deepEqual(await checkPinnedWorkspaceSchema(source, ddlLock.closeOnly, mode), {
+    status: "schema_mismatch",
+  });
+  assert.deepEqual(
+    await checkPinnedWorkspaceSchema(source, ddlLock.erasureAndRestore, { mode: "public" }),
+    { status: "unavailable" },
+  );
+  console.log(
+    "PASS independently pinned exact fixture DDL: close-only and expanded manifests are not interchangeable; same-name definition change refused",
   );
   const incarnation = uid();
   await execute(ledger, workspaceErasureAuthoritySchema);

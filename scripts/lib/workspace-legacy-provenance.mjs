@@ -103,7 +103,9 @@ export async function assessStagedLegacyProvenance(candidate, custody, plan) {
           .prepare(
             `SELECT account_id,closed_at,erased_at,scope,verified_through,
           reviewed_schema,owner_absence,accounting_verified FROM workspace_history_owner_proofs
-          WHERE run_id=?1 ORDER BY account_id LIMIT ?2`,
+          WHERE run_id=?1 AND verified_through<=unixepoch() AND closed_at<=unixepoch()
+            AND (erased_at IS NULL OR erased_at<=unixepoch())
+          ORDER BY account_id LIMIT ?2`,
           )
           .bind(runId, maxReceipts + 1),
       ]);
