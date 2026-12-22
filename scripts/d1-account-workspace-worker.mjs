@@ -11,6 +11,7 @@ import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mj
 import { digestToken } from "../src/auth/session.mjs";
 import { createAccountGenerationClient } from "../public/account-generation-client.mjs";
 import { createAccountQuotaClient } from "../public/account-quota-client.mjs";
+import { loadWorkspaceMountFlag } from "../public/studio-config-client.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
@@ -109,6 +110,23 @@ try {
   assert.deepEqual(await spoof.json(), { workspaceMountEnabled: false });
   console.log(
     "PASS actual Worker config: local opt-in, default inert even with env true, query override refused",
+  );
+  const fetchFlag = (useDefault) =>
+    loadWorkspaceMountFlag({
+      fetchFn: (path, init) => {
+        assert.equal(path, "/api/studio/config");
+        assert.equal(init.credentials, "omit");
+        const headers = new Headers(init.headers);
+        assert.equal(headers.has("Authorization"), false);
+        assert.equal(headers.has("Cookie"), false);
+        if (useDefault) headers.set("X-Fixture-Default", "1");
+        return mf.dispatchFetch(origin + path, { method: init.method, headers });
+      },
+    });
+  assert.equal(await fetchFlag(false), true);
+  assert.equal(await fetchFlag(true), false);
+  console.log(
+    "PASS standalone Studio config client uses real default/candidate Worker response, no credential or override",
   );
   const db = await mf.getD1Database("DB");
   await db.batch(
