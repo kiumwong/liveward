@@ -1,6 +1,6 @@
 # Liveward agent instructions
 
-Mission: bring any vision to life through creation and managed deployment. Read docs/BRD-PRD.md, MVP.md, ARCHITECTURE.md, ROADMAP.md, DECISIONS.md and DEPLOYMENT.md before changes. Keep scope founder-only static pilot until release gates are met.
+Mission: bring any vision to life through creation and managed deployment. Read docs/BRD-PRD.md, MVP.md, ARCHITECTURE.md, ROADMAP.md, DECISIONS.md and DEPLOYMENT.md before changes. Follow the approved release scope and activation gates in docs/RELEASE-STATUS.md. Historical pilot documents are not current activation authority.
 
 - Use feature branches and PRs; do not push directly to main or deploy unreviewed changes. Founder explicitly approves production releases, paid services and all remote database migrations (including additive migrations).
 - Run npm run check before claiming completion; disclose unrun tests and live verification. Keep tests credential-free and mock inference. No production calls that consume AI quota in CI.
