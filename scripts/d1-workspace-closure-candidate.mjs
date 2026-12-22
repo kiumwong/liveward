@@ -1457,7 +1457,11 @@ try {
         { owner: B.accountId, evidence: expectedB },
         { owner: C.accountId, evidence: expectedC },
       ].sort((x, y) => x.owner.localeCompare(y.owner));
-      const bundle = { sweep: sweepPlan, expectedOwners };
+      const bundle = {
+        sweep: sweepPlan,
+        expectedOwners,
+        fixtureSchemaPin: ddlLock.erasureAndRestore,
+      };
       if (expected.complete) {
         const full = {
           status: "frozen",
@@ -1468,6 +1472,36 @@ try {
           receiptsChecked: 3,
         };
         assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), full);
+        assert.deepEqual(
+          await verifyWorkspaceRestoreEvidenceBundle(target, ledger, {
+            ...bundle,
+            fixtureSchemaPin: ddlLock.closeOnly,
+          }),
+          { status: "frozen", packetComplete: false, reason: "fixture_schema" },
+        );
+        // Harmless historical fixture rows make an otherwise valid restore
+        // exceed the scan limit. Reject instead of doing the global checks.
+        await execute(
+          target,
+          `WITH RECURSIVE dates(n) AS (
+           SELECT 0 UNION ALL SELECT n+1 FROM dates WHERE n<256)
+           INSERT INTO generation_quota(day,count) SELECT date('1990-01-01','+'||n||' day'),0 FROM dates`,
+        );
+        assert.deepEqual(await verifyFrozenWorkspaceSweep(target, ledger, sweepPlan), {
+          status: "frozen",
+          covered: true,
+          receipts: 3,
+          pages: 2,
+          days: 2,
+        });
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), {
+          status: "frozen",
+          packetComplete: false,
+          reason: "source_scope_bound",
+        });
+        await execute(target, "DELETE FROM generation_quota WHERE day LIKE '1990-%'");
+        assert.deepEqual(await verifyWorkspaceRestoreEvidenceBundle(target, ledger, bundle), full);
+
         assert.deepEqual(
           await verifyWorkspaceRestoreEvidenceBundle(target, ledger, {
             ...bundle,

@@ -1,5 +1,7 @@
 // Read-only local operator evidence. A complete packet is NOT permission
 // to reconnect a restored database, loosen freeze, or deploy anything.
+import { matchesVerifiedWorkspaceBackup } from "./workspace-backup-artifact.mjs";
+import { checkPinnedWorkspaceSchema } from "./workspace-schema-review.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
 import { verifyRevisionEvidence } from "../../src/workspace/restore-evidence.mjs";
 import {
@@ -12,9 +14,42 @@ const maxOwners = 8;
 const maxProjects = 40;
 const maxRevisions = 64;
 const maxBytes = 8 * 1024 * 1024;
+const maxTables = 40;
+const maxRowsPerTable = 256;
+const maxTotalRows = 2048;
+const identifier = /^[a-zA-Z][a-zA-Z0-9_]{0,127}$/;
 const held = (reason) => ({ status: "frozen", packetComplete: false, reason });
 const digest = /^[a-f0-9]{64}$/;
 const count = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+
+// Check each pinned source table before any grouping, payload hashing, or
+// global FK/accounting scan. Each inner SELECT stops at the first overflow.
+async function withinFixtureScanBudget(db, manifest) {
+  const tables = manifest.filter((row) => row.type === "table").map((row) => row.name);
+  if (
+    !tables.length ||
+    tables.length > maxTables ||
+    new Set(tables).size !== tables.length ||
+    tables.some((name) => !identifier.test(name))
+  )
+    return false;
+  const results = await db.batch(
+    tables.map((name) =>
+      db
+        .prepare(`SELECT COUNT(*) AS rows FROM (SELECT 1 FROM "${name}" LIMIT ?1)`)
+        .bind(maxRowsPerTable + 1),
+    ),
+  );
+  if (!Array.isArray(results) || results.length !== tables.length) return false;
+  let total = 0;
+  for (const r of results) {
+    const n = r.results?.[0]?.rows;
+    if (r?.success !== true || !count(n, maxRowsPerTable)) return false;
+    total += n;
+    if (total > maxTotalRows) return false;
+  }
+  return true;
+}
 
 // expectedOwners is a separate retained, complete owner inventory captured
 // from the appropriate pre-restore state (surviving and close-only owners).
@@ -22,9 +57,10 @@ const count = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 // All reads assume external exclusive control and a frozen disposable target.
 export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, options) {
   try {
-    const { sweep, expectedOwners } = options ?? {};
+    const { sweep, expectedOwners, fixtureSchemaPin } = options ?? {};
     if (
       sweep?.mode !== "test" ||
+      !matchesVerifiedWorkspaceBackup(source, sweep) ||
       !Array.isArray(expectedOwners) ||
       expectedOwners.length > maxOwners
     )
@@ -51,6 +87,11 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       revisionTotal += e.count;
     }
     if (projectTotal > maxProjects || revisionTotal > maxRevisions) return held("scope_bound");
+    // Schema trust and the read budget precede every whole-workspace scan.
+    const schema = await checkPinnedWorkspaceSchema(source, fixtureSchemaPin, { mode: "test" });
+    if (schema.status !== "fixture_schema_matches") return held("fixture_schema");
+    if (!(await withinFixtureScanBudget(source, schema.manifest)))
+      return held("source_scope_bound");
     const baseline = await verifyFrozenWorkspaceSweep(source, ledger, sweep);
     if (baseline.covered !== true) return held("receipt_coverage");
     const snapshot = () =>
