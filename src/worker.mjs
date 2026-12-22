@@ -148,12 +148,14 @@ export function browserFallback(env, now = Date.now) {
     else if (out instanceof Response) {
       if (!out.ok) {
         await out.body?.cancel();
-        return null;
+        // The browser ran but got no page: reported as "failed", not unavailable.
+        throw Error("Browser render failed");
       }
       const type = out.headers.get("content-type") ?? "";
       text = /json/i.test(type) ? (await out.json())?.result : await out.text();
     } else if (typeof out?.result === "string") text = out.result;
-    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : null;
+    // null means only "browser not used" (limit reached or counter unavailable).
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : undefined;
   };
 }
 // The two rows are updated in one SQLite statement, never in separate writes.
