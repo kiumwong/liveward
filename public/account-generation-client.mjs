@@ -36,9 +36,20 @@ const exact = (value, keys) =>
   !Array.isArray(value) &&
   Object.keys(value).length === keys.length &&
   keys.every((key) => Object.hasOwn(value, key));
+// Reject unpaired UTF-16 surrogates without requiring newer Safari string APIs.
+function wellFormed(value) {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(++i);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+  }
+  return true;
+}
 const complete = (html) =>
   typeof html === "string" &&
-  html.isWellFormed() &&
+  wellFormed(html) &&
   html.length <= 160000 &&
   /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(html) &&
   /<\/html>\s*$/i.test(html);
@@ -58,7 +69,7 @@ function prepare(input) {
       typeof prompt !== "string" ||
       !prompt.trim() ||
       prompt.length > 4000 ||
-      !prompt.isWellFormed() ||
+      !wellFormed(prompt) ||
       (kind === "generate" ? html !== undefined && html !== null : !complete(html)) ||
       (model !== undefined && typeof model !== "string") ||
       (references !== undefined && !Array.isArray(references)) ||
