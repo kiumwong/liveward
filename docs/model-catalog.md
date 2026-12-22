@@ -1,5 +1,7 @@
 # Narrow Gemma release (issue #33)
 
+> **Release alignment (December 22, 2026):** This describes the narrow model release baseline. Verify the effective model configuration and approved limits for each release. See [release status](RELEASE-STATUS.md).
+
 The API and Studio allow only Gemma 4 26B, Qwen 2.5 Coder 32B, GLM 4.7 Flash,
 and GPT-OSS 120B. Eight other candidates from #35 are deferred. The configured
 Worker AI_MODEL selects the default; an unknown configured ID fails closed.
