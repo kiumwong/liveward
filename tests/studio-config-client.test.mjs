@@ -185,3 +185,23 @@ test("default timeout aborts held configuration headers without retry", async (t
   assert.equal(signal.aborted, true);
   assert.equal(calls, 1);
 });
+
+test("caller signal does not bypass configuration deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const caller = new AbortController();
+  let calls = 0;
+  let transportSignal;
+  const pending = loadWorkspaceMountFlag({
+    signal: caller.signal,
+    fetchFn: (_path, init) => {
+      calls++;
+      transportSignal = init.signal;
+      return new Promise(() => {});
+    },
+  });
+  t.mock.timers.tick(10000);
+  assert.equal(await pending, false);
+  assert.equal(transportSignal.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+  assert.equal(calls, 1);
+});
