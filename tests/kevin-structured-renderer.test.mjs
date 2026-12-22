@@ -20,10 +20,7 @@ const base = {
 test("renders every template deterministically with zero JavaScript", () => {
   for (const template of Object.keys(STRUCTURED_TEMPLATES)) {
     const page = renderStructuredSite(base, { template, mode: "publish" });
-    assert.equal(
-      page,
-      renderStructuredSite(base, { template, mode: "publish" }),
-    );
+    assert.equal(page, renderStructuredSite(base, { template, mode: "publish" }));
     assert.ok(!page.includes("<script"), template);
     assert.equal(page.match(/<h1>/g).length, 1, template);
     assert.ok(page.includes('name="viewport"'), template);
@@ -57,18 +54,9 @@ test("escapes script injection in content", () => {
 });
 
 test("validates required fields, template and mode", () => {
-  assert.throws(
-    () => validateStructuredContent({ headline: "x" }),
-    /businessName/,
-  );
-  assert.throws(
-    () => renderStructuredSite(base, { template: "nope" }),
-    /unknown template/,
-  );
-  assert.throws(
-    () => renderStructuredSite(base, { mode: "live" }),
-    /unknown mode/,
-  );
+  assert.throws(() => validateStructuredContent({ headline: "x" }), /businessName/);
+  assert.throws(() => renderStructuredSite(base, { template: "nope" }), /unknown template/);
+  assert.throws(() => renderStructuredSite(base, { mode: "live" }), /unknown mode/);
   assert.throws(
     () => validateStructuredContent({ ...base, services: "Bouquets" }),
     /services must be an array/,
@@ -79,9 +67,7 @@ test("template ink and accent meet 4.5 contrast on background", () => {
   const luminance = (hex) => {
     const channels = [1, 3, 5].map((index) => {
       const value = parseInt(hex.slice(index, index + 2), 16) / 255;
-      return value <= 0.03928
-        ? value / 12.92
-        : ((value + 0.055) / 1.055) ** 2.4;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
     });
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
   };
@@ -124,9 +110,7 @@ test("preflight flags invented price, hours and phone in copy", () => {
     about: "Bouquets from $25. Open 9am-5pm. Call 555-0199 today.",
   });
   assert.ok(result.warnings.some((w) => w.includes("Unverified price")));
-  assert.ok(
-    result.warnings.some((w) => w.includes("Unverified opening hours")),
-  );
+  assert.ok(result.warnings.some((w) => w.includes("Unverified opening hours")));
   assert.ok(result.warnings.some((w) => w.includes("Unverified phone")));
   const known = publishPreflight({
     ...base,
@@ -143,7 +127,5 @@ test("publish output carries escaped meta description and title", () => {
   );
   assert.ok(page.includes('name="description"'));
   assert.ok(page.includes("&quot;daily&quot; &lt;flowers&gt;"));
-  assert.ok(
-    page.includes("<title>Bloom &amp; Co — Flowers for every week</title>"),
-  );
+  assert.ok(page.includes("<title>Bloom &amp; Co — Flowers for every week</title>"));
 });
