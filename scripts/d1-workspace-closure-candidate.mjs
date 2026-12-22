@@ -18,7 +18,9 @@ import {
   retentionInventoryCandidateSchema,
 } from "./lib/workspace-retention-horizon.mjs";
 import {
-  bindVerifiedWorkspaceBackup,
+  disposeUnopenedWorkspaceBackup,
+  matchesVerifiedWorkspaceBackup,
+  openVerifiedWorkspaceBackup,
   digestStoppedWorkspaceBackup,
   stageVerifiedWorkspaceBackup,
 } from "./lib/workspace-backup-artifact.mjs";
@@ -1185,7 +1187,25 @@ try {
   assert.equal(await stageVerifiedWorkspaceBackup(incompleteBackup, root, probePlan), null);
   assert.deepEqual((await readdir(root)).sort(), entriesBefore);
 
-  async function checkRestore(path, label, expected) {
+  const misbound = await stageVerifiedWorkspaceBackup(unsettledPath, root, {
+    ...probePlan,
+    sourceId: uid(),
+  });
+  assert.ok(misbound);
+  assert.equal(await openVerifiedWorkspaceBackup(misbound), null);
+  assert.equal(await openVerifiedWorkspaceBackup(misbound), null);
+  assert.deepEqual((await readdir(root)).sort(), entriesBefore);
+  const oneStage = await stageVerifiedWorkspaceBackup(unsettledPath, root, probePlan);
+  const twoStage = await stageVerifiedWorkspaceBackup(unsettledPath, root, probePlan);
+  assert.ok(oneStage && twoStage);
+  assert.equal(await stageVerifiedWorkspaceBackup(unsettledPath, root, probePlan), null);
+  assert.equal(await disposeUnopenedWorkspaceBackup(oneStage), true);
+  assert.equal(await disposeUnopenedWorkspaceBackup(twoStage), true);
+  assert.deepEqual((await readdir(root)).sort(), entriesBefore);
+  console.log(
+    "PASS bounded direct verified opener rejects mismatched source, revokes duplicate token and removes unused/failed clones",
+  );
+  async function checkRestore(path, expected) {
     const runId = uid(),
       artifactRef = uid(),
       artifactDigest = pins.get(path);
@@ -1228,28 +1248,27 @@ try {
     assert.ok(stage);
     const plan = { ...basePlan, backupStage: stage };
     const sweepPlan = { ...plan, expectedReceipts: cutRows.length, expectedMeters, pageSize: 2 };
-    const restore = start(label, stage.path, "source-db");
+    assert.deepEqual(Object.keys(stage), []);
+    const [restore, duplicate] = await Promise.all([
+      openVerifiedWorkspaceBackup(stage),
+      openVerifiedWorkspaceBackup(stage),
+    ]);
+    assert.ok(restore);
+    assert.equal(duplicate, null);
+    const target = restore.target;
     try {
-      const target = await restore.getD1Database("DB");
-      assert.equal(bindVerifiedWorkspaceBackup(stage, target), true);
-      assert.equal(bindVerifiedWorkspaceBackup(stage, source), false);
-      // Target is an isolated test runtime and serving is not enabled.
-      await execute(target, "UPDATE deployment_identity SET restore_ready=0 WHERE singleton=1");
+      assert.equal(matchesVerifiedWorkspaceBackup(target, plan), true);
+      assert.equal(matchesVerifiedWorkspaceBackup(source, plan), false);
+      assert.equal(
+        (await one(target, "SELECT restore_ready FROM deployment_identity WHERE singleton=1"))
+          .restore_ready,
+        0,
+      );
       assert.equal(
         (await one(target, "SELECT active FROM auth_accounts WHERE id=?", C.accountId)).active,
         1,
       );
       assert.ok(await one(target, "SELECT id FROM workspace_projects WHERE owner=?", A.accountId));
-      // A restored backup's readiness marker is untrusted. Pin this
-      // isolated copy to frozen before starting or exposing anything.
-      await execute(
-        target,
-        "INSERT INTO workspace_restore_run VALUES (1,?,?,?,?)",
-        expectedSourceId,
-        runId,
-        artifactRef,
-        artifactDigest,
-      );
       assert.deepEqual(
         await replayFrozenWorkspacePage(target, ledger, { ...plan, units: plan.units + 1 }),
         { status: "frozen", complete: false },
@@ -1468,11 +1487,13 @@ try {
         ledgerAtCut,
       );
     } finally {
-      await restore.dispose();
+      assert.equal(await restore.close(), true);
+      assert.equal(await restore.close(), true);
+      assert.equal(matchesVerifiedWorkspaceBackup(target, plan), false);
     }
     assert.equal(await digestStoppedWorkspaceBackup(path), artifactDigest);
   }
-  await checkRestore(unsettledPath, "unsettled-restore", {
+  await checkRestore(unsettledPath, {
     status: "frozen",
     complete: false,
     next: null,
@@ -1480,7 +1501,7 @@ try {
     erased: 1,
     unresolved: 1,
   });
-  await checkRestore(terminalPath, "terminal-restore", {
+  await checkRestore(terminalPath, {
     status: "frozen",
     complete: true,
     next: null,
