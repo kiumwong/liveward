@@ -371,6 +371,21 @@
                   <button id="sectionApply" type="button" class="primary" disabled>Apply</button>
                   <button id="sectionCancel" type="button" disabled>Cancel</button>
                 </div>
+                <div id="sectionAi" hidden>
+                  <label for="sectionInstruction">Ask AI to rewrite this section</label>
+                  <textarea
+                    id="sectionInstruction"
+                    rows="2"
+                    maxlength="500"
+                    placeholder="For example: make it warmer and mention weekend brunch"
+                  ></textarea>
+                  <button id="sectionRefine" type="button" disabled>Rewrite with AI</button>
+                  <p class="hint">Uses one of today's generations. Creator and Pro plans.</p>
+                </div>
+                <div id="sectionSuggestion" class="section-suggestion" hidden>
+                  <p class="hint">AI suggestion. Apply to keep it, or Cancel.</p>
+                  <dl id="sectionSuggestionFields"></dl>
+                </div>
                 <p id="sectionStatus" class="hint" role="status" aria-live="polite"></p>
               </fieldset>
             </div>

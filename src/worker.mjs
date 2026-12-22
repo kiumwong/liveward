@@ -32,10 +32,23 @@ import {
 import { SITE_CSP } from "./site-csp.mjs";
 import { previewSectionEdit } from "./section-editor.mjs";
 import {
+  ACTION_ID,
+  claimAction,
+  effectiveChanges,
+  releaseAction,
+  refineMessages,
+  refineSection,
+  sectionRefineEnabled,
+  validRefineRequest,
+} from "./section-refine.mjs";
+import {
   generateSections,
   sectionMessages,
   structuredGenerationEnabled,
   exactRepair,
+  emptyFactsReport,
+  factsFound,
+  scrubFieldFacts,
 } from "./section-generation.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
@@ -320,6 +333,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // A boolean only, never configuration: lets the Studio offer the
       // editable-sections option (#117 item 11).
       sectionEditing: structuredGenerationEnabled(env),
+      sectionRefine: sectionRefineEnabled(env),
     });
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
@@ -461,6 +475,138 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         revision: result.revision,
         sections: result.sections,
       });
+    }
+    if (url.pathname === "/api/sections/refine") {
+      // AI refinement of one section (#117 item 13, default off, paid).
+      if (!sectionRefineEnabled(env))
+        return json({ error: "AI section refinement is not available.", code: "refine_off" }, 404);
+      if (typeof body?.actionId !== "string" || !ACTION_ID.test(body.actionId))
+        return json(
+          {
+            error: "actionId must be a lowercase UUID v4, new for each rewrite.",
+            code: "invalid_action",
+          },
+          400,
+        );
+      if (!validRefineRequest(body))
+        return json(
+          {
+            error: "Select a section and describe the change in 1 to 500 characters.",
+            code: "invalid_request",
+          },
+          400,
+        );
+      const model = chooseModel(body.model, env.AI_MODEL);
+      if (!model) return json({ error: "Configured default unavailable" }, 503);
+      const section = body.revision.sections.find((s) => s.id === body.sectionId);
+      const messages = refineMessages(body.revision, body.sectionId, body.instruction.trim());
+      let neurons;
+      try {
+        neurons = dispatchBound(model, messages);
+      } catch (error) {
+        if (error instanceof GenerationError)
+          return json({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+      // One charge per user action: a repeated actionId is refused before
+      // any reservation or inference (double submit, uncertain-response retry).
+      let claimed;
+      try {
+        claimed = await claimAction(env.DB, body.actionId);
+      } catch {
+        return json(
+          {
+            error: "Rewrites are unavailable right now, and you were not charged. Try again later.",
+            code: "action_unavailable",
+          },
+          503,
+        );
+      }
+      if (!claimed)
+        return json(
+          {
+            error:
+              "This rewrite request was already received, so it was not charged again. Ask again to make a new rewrite.",
+            code: "duplicate_action",
+          },
+          409,
+        );
+      // Charged to the same daily caps as a generation, before dispatch.
+      const day = new Date().toISOString().slice(0, 10);
+      const quota = await reserveGeneration(env.DB, day, neurons);
+      if (!quota) await releaseAction(env.DB, body.actionId);
+      if (!quota)
+        return json(
+          {
+            error: "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
+            code: "pilot_limit",
+            attemptsRemaining: 0,
+          },
+          429,
+        );
+      const attemptsRemaining = Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count);
+      try {
+        const result = await refineSection(env.AI, model, messages, section.kind);
+        // A reply that repeats the current text is not a new revision. The
+        // completed inference stays charged.
+        // Invented-fact guard (0.5.8): the user's facts are their
+        // instruction plus the current page copy, which they can edit.
+        const factsReport = emptyFactsReport();
+        const source = [
+          body.instruction,
+          ...body.revision.sections.flatMap((s) => Object.values(s.fields ?? {})),
+        ]
+          .filter((t) => typeof t === "string")
+          .join("\n");
+        const changes = effectiveChanges(
+          section,
+          scrubFieldFacts(result.changes, source, factsReport),
+        );
+        if (!Object.keys(changes).length)
+          throw new GenerationError(
+            "no_change",
+            "The AI kept this section as it is. Try a more specific instruction.",
+            422,
+            result.metrics,
+          );
+        const edit = previewSectionEdit(
+          { revision: body.revision, sectionId: body.sectionId, changes },
+          "rev-" + crypto.randomUUID(),
+        );
+        if (!edit.ok)
+          throw new GenerationError(
+            "section_output",
+            "The model's edit did not pass the section checks. Try again.",
+            502,
+            result.metrics,
+          );
+        return json({
+          html: edit.html,
+          quality: factsFound(factsReport) ? { ...edit.quality, facts: factsReport } : edit.quality,
+          revision: edit.revision,
+          sections: edit.sections,
+          changes: Object.keys(changes),
+          model: model.id,
+          metrics: result.metrics,
+          attemptsRemaining,
+        });
+      } catch (error) {
+        const e =
+          error instanceof GenerationError
+            ? error
+            : new GenerationError("generation_error", "Section refinement failed.");
+        console.warn("Liveward section refine", model.id, e.code);
+        return json(
+          {
+            error: e.message,
+            code: e.code,
+            model: model.id,
+            metrics: e.metrics,
+            attemptsRemaining,
+          },
+          e.status,
+        );
+      }
     }
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");

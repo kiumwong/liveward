@@ -34,8 +34,20 @@ const reply = JSON.stringify({
     },
   ],
 });
+const claimedActions = new Set();
 const DB = {
-  prepare() {
+  prepare(sql) {
+    // Single-use rewrite action claims ("!section-action:<id>").
+    if (sql.includes("DO NOTHING RETURNING count"))
+      return {
+        bind: (key) => ({
+          all: async () => {
+            const fresh = !claimedActions.has(key);
+            claimedActions.add(key);
+            return { success: true, results: fresh ? [{ count: 1 }] : [] };
+          },
+        }),
+      };
     return {
       bind(day, key, neurons) {
         return {
@@ -55,15 +67,18 @@ const env = {
   PILOT_TOKEN: secret,
   DB,
   SECTION_GENERATION: "on",
+  SECTION_REFINE: "on",
   AI: {
     // Section plans get the JSON reply; the HTML path gets a plain page.
     run: async (id, options) => ({
       choices: [
         {
           message: {
-            content: /editable sections/.test(options.messages[0].content)
-              ? reply
-              : '<!doctype html><html lang="en"><head><title>Cafe</title></head><body><main><h1>Corner Cafe</h1><p>Coffee.</p></main></body></html>',
+            content: /You edit one section/.test(options.messages[0].content)
+              ? JSON.stringify({ body: "Warm espresso and weekend brunch." })
+              : /editable sections/.test(options.messages[0].content)
+                ? reply
+                : '<!doctype html><html lang="en"><head><title>Cafe</title></head><body><main><h1>Corner Cafe</h1><p>Coffee.</p></main></body></html>',
           },
           finish_reason: "stop",
         },
@@ -469,6 +484,45 @@ try {
       "Menu: Our menu",
     );
 
+    // AI rewrite of one section: preview first, then Apply.
+    assert.equal(await evaluate('document.querySelector("#sectionAi").hidden'), false);
+    assert.equal(await evaluate('document.querySelector("#sectionRefine").disabled'), true);
+    await evaluate(
+      '(()=>{const t=document.querySelector("#sectionInstruction");t.value="Warmer, mention brunch";t.dispatchEvent(new Event("input"));})()',
+    );
+    const beforeAi = await code();
+    await click("sectionRefine");
+    await waitFor(
+      async () => /AI suggested a new text/.test(await sectionStatus()),
+      "No AI preview",
+    );
+    assert.equal(requests.at(-1).path, "/api/sections/refine");
+    assert.equal(requests.at(-1).body.sectionId, "menu");
+    assert.match(requests.at(-1).body.actionId, /^[0-9a-f-]{36}$/, "one action id per click");
+    assert.match(await srcdoc(), /weekend brunch/);
+    assert.equal(await code(), beforeAi, "AI preview does not change the draft");
+    // The suggested text is readable in the panel (LW123 Muse P2-4).
+    assert.equal(await evaluate('document.querySelector("#sectionSuggestion").hidden'), false);
+    assert.match(
+      await evaluate('document.querySelector("#sectionSuggestionFields").textContent'),
+      /Warm espresso and weekend brunch\./,
+    );
+    // While that candidate awaits Apply or Cancel, Rewrite is disabled and
+    // a forced second call sends nothing (LW123 ChatGPT 1).
+    assert.equal(await disabled("sectionRefine"), true, "rewrite disabled while pending");
+    const pendingCount = requests.length;
+    await evaluate(
+      '(()=>{const b=document.querySelector("#sectionRefine");b.disabled=false;b.click();})()',
+    );
+    await delay(200);
+    assert.equal(requests.length, pendingCount, "no second refine request or charge");
+    assert.match(await srcdoc(), /weekend brunch/, "first candidate still previewed");
+    await click("sectionApply");
+    const aiApplied = await code();
+    assert.match(aiApplied, /Warm espresso and weekend brunch\./);
+    assert.match(aiApplied, /Our menu/, "earlier manual edit kept");
+    assert.equal(await evaluate('document.querySelector("#sectionSuggestion").hidden'), true);
+
     // CTA target: a select of this page's sections.
     await evaluate('document.querySelector("#sectionList button[data-section-id=hero]").click()');
     const options = await evaluate(
@@ -501,17 +555,14 @@ try {
     // discarded, so one change never silently replaces another.
     await evaluate('document.querySelector("#sectionList button[data-section-id=menu]").click()');
     await typeField("body", "Unsaved words");
+    const beforeBlocked = requests.length;
     await evaluate(
       '(()=>{const c=document.querySelector("#code");c.value=c.value.replace("Our menu","Hand edit");c.dispatchEvent(new Event("input"));})()',
     );
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), false);
     await click("sectionPreview");
     assert.match(await sectionStatus(), /Commit or discard your HTML edits/);
-    assert.equal(requests.at(-1).path, "/api/sections/preview", "no new request");
-    assert.deepEqual(requests.at(-1).body.changes, {
-      title: "Our menu",
-      body: "Espresso & pastries.",
-    });
+    assert.equal(requests.length, beforeBlocked, "no request while HTML edits are uncommitted");
     // Committing the HTML edit (blur) is a change outside the editor: section
     // editing ends, and says unsaved section edits were lost (Muse P2 2).
     await evaluate('document.querySelector("#code").dispatchEvent(new Event("change"))');
@@ -520,11 +571,13 @@ try {
       await evaluate('document.querySelector("#status").textContent'),
       /Section editing is off.*unsaved section edits were discarded/,
     );
-    // Undo walks back through the HTML edit and the applied section change.
+    // Undo walks back through the HTML edit and both applied section changes.
     await click("undoButton");
-    assert.match(await code(), /Our menu/);
+    assert.equal(await code(), aiApplied, "undo reverts the HTML edit");
     await click("undoButton");
-    assert.equal(await code(), draft, "undo reverts the applied section change");
+    assert.doesNotMatch(await code(), /weekend brunch/, "undo reverts the AI rewrite");
+    await click("undoButton");
+    assert.equal(await code(), draft, "undo reverts the manual section change");
     assert.equal(await evaluate('document.querySelector("#sectionEditor").hidden'), true);
     assert.equal(await evaluate('document.querySelector("#sectionsReadOnly").hidden'), false);
     // An outside change that discards unsaved section edits says so, even
@@ -570,7 +623,7 @@ try {
       /^Started a new website\..*Section editing ended when you started a new website/,
     );
     console.log(
-      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, HTML-edit block and close, undo, discard notices (sync, after an import, new website), library picks lock the section option by keyboard at " +
+      "PASS: Studio section editor — list, highlight, preview, cancel, apply, typed errors, CTA targets, AI rewrite preview and apply, HTML-edit block and close, undo, discard notices (sync, after an import, new website), library picks lock the section option by keyboard at " +
         width,
     );
   }

@@ -277,6 +277,7 @@ let references = [];
 // Section editor (#117 item 11): open only after an editable-sections
 // generation, and only while the draft is exactly what it produced.
 let sectionEditingAvailable = false;
+let sectionRefineAvailable = false;
 let sectionDraft = null; // { revision, sections, html }
 let selectedSection = null;
 let pendingSection = null; // { revision, sections, html } awaiting Apply
@@ -2819,6 +2820,7 @@ fetch("/api/health")
   .then((r) => {
     sectionEditingAvailable = r.sectionEditing === true;
     $("sectionOption").hidden = !sectionEditingAvailable;
+    sectionRefineAvailable = sectionEditingAvailable && r.sectionRefine === true;
     $("health").textContent = r.configured
       ? "Pilot ready · v" + (r.version ?? "unknown")
       : "Cloud setup required";
@@ -2881,6 +2883,7 @@ function closeSectionEditor(why) {
   $("sectionsReadOnly").hidden = false;
   $("sectionList").replaceChildren();
   $("sectionFields").replaceChildren();
+  renderSectionSuggestion();
   if (!wasOpen) return;
   let notice = "";
   if (why === "elsewhere")
@@ -3014,7 +3017,23 @@ function sectionValues() {
     values[control.dataset.field] = control.value;
   return values;
 }
+// Shows the AI's suggested text for the pending rewrite, so the person can
+// read what Apply would keep, not only see it in the preview (LW123 Muse P2-4).
+function renderSectionSuggestion() {
+  const suggested = pendingSection?.suggested;
+  $("sectionSuggestion").hidden = !suggested;
+  const rows = [];
+  for (const [key, value] of Object.entries(suggested ?? {})) {
+    const term = document.createElement("dt");
+    term.textContent = editor.FIELD_LABELS[key] ?? key;
+    const detail = document.createElement("dd");
+    detail.textContent = key === "ctaTarget" ? sectionLabel(value) : value;
+    rows.push(term, detail);
+  }
+  $("sectionSuggestionFields").replaceChildren(...rows);
+}
 function updateSectionButtons() {
+  renderSectionSuggestion();
   const section = selectedSection && editor.sectionById(sectionDraft?.revision, selectedSection);
   const state = editor.editState(section, sectionValues());
   const problems = [...state.blanks, ...state.tooLong];
@@ -3038,6 +3057,64 @@ function updateSectionButtons() {
     // The problem is fixed: clear its message (and only that message).
     sectionProblemShown = false;
     sectionStatus(state.dirty ? "Ready to preview your change." : "");
+  }
+  $("sectionAi").hidden = !sectionRefineAvailable || !section;
+  $("sectionRefine").disabled =
+    busy || !section || state.dirty || !!pendingSection || !$("sectionInstruction").value.trim();
+}
+async function refineSection() {
+  // A pending candidate must be applied or cancelled first, so a second
+  // click never charges another attempt or loses the first preview.
+  if (busy || pendingSection || !sectionDraft || !selectedSection || !sectionRefineAvailable)
+    return;
+  const blocked = sectionEditBlocked();
+  if (blocked) return sectionStatus(blocked);
+  const instruction = $("sectionInstruction").value.trim();
+  if (!instruction) return sectionStatus("Describe the change you want first.");
+  const opProject = currentProjectId;
+  const opRevision = draftRevision;
+  setBusy(true);
+  sectionStatus("Rewriting this section with AI…");
+  try {
+    const data = await api("sections/refine", {
+      // One fresh id per click: the server charges an id at most once.
+      actionId: crypto.randomUUID(),
+      revision: sectionDraft.revision,
+      sectionId: selectedSection,
+      instruction,
+      model: $("model").value,
+    });
+    if (currentProjectId !== opProject || draftRevision !== opRevision || !sectionDraft)
+      throw new Error("The draft changed while the rewrite was made, so it was not shown.");
+    const check = validateDraft(data.html);
+    if (!check.ok) throw new Error("The rewrite was invalid (" + check.reason + ").");
+    const fields = editor.sectionById(data.revision, selectedSection)?.fields ?? {};
+    const suggested = {};
+    for (const key of data.changes ?? [])
+      if (typeof fields[key] === "string") suggested[key] = fields[key];
+    pendingSection = {
+      revision: data.revision,
+      sections: data.sections,
+      html: data.html,
+      suggested,
+    };
+    const names = (data.changes ?? []).map((k) => editor.FIELD_LABELS[k] ?? k).join(", ");
+    sectionStatus(
+      "AI suggested a new " +
+        (names || "version").toLowerCase() +
+        ". Previewing it now. Apply to keep it, or Cancel." +
+        (data.attemptsRemaining != null
+          ? " " + data.attemptsRemaining + " generations left today."
+          : ""),
+    );
+  } catch (e) {
+    // Entry requires no pending candidate and it is set only on success, so
+    // a failure (network included) leaves nothing to clear (LW123 Muse P2-6).
+    sectionStatus(e.message + " Your draft is unchanged.");
+  } finally {
+    setBusy(false);
+    render();
+    (pendingSection ? $("sectionApply") : $("sectionRefine")).focus();
   }
 }
 async function previewSection() {
@@ -3109,3 +3186,5 @@ function cancelSection() {
 $("sectionPreview").onclick = () => previewSection();
 $("sectionApply").onclick = () => applySection();
 $("sectionCancel").onclick = () => cancelSection();
+$("sectionInstruction").addEventListener("input", () => updateSectionButtons());
+$("sectionRefine").onclick = () => refineSection();
