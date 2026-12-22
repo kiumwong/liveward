@@ -30,6 +30,12 @@ import {
   claimDispatch,
 } from "./providers.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
+import {
+  generateSections,
+  sectionMessages,
+  structuredGenerationEnabled,
+  exactRepair,
+} from "./section-generation.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
 import { createGoogleCallback } from "./auth/google-callback.mjs";
@@ -487,14 +493,26 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       // serve (or vice versa). Flag off this is null and every call
       // below keeps exact legacy behavior.
       const photoOptions = assetsPhotosOptions(env, url);
-      const messages = generationMessages(
-        body.prompt,
-        body.html,
-        model,
-        evidenceContext(references),
-        library,
-        photoOptions,
-      );
+      // Section generation (V0.6, default off): new sites only, Workers AI
+      // only. Without the switch the request is byte-identical to before.
+      // Catalog feature picks (libraryFeatures) aren't in the section
+      // contract yet, so a request with picks takes the HTML path rather
+      // than silently dropping them.
+      const structured =
+        structuredGenerationEnabled(env) &&
+        body.structured === true &&
+        !body.html &&
+        !library.length;
+      const messages = structured
+        ? sectionMessages(body.prompt, evidenceContext(references))
+        : generationMessages(
+            body.prompt,
+            body.html,
+            model,
+            evidenceContext(references),
+            library,
+            photoOptions,
+          );
       let neurons;
       try {
         neurons = dispatchBound(model, messages);
@@ -510,6 +528,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       const autoModel = body.model === undefined || body.model === "auto";
       const fallback =
         !quota &&
+        !structured &&
         autoModel &&
         body.allowExternalFallback === true &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
@@ -546,6 +565,37 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         visualReferences: references.filter((e) => e.observations.visual).length,
       });
       try {
+        if (structured) {
+          progress("generate", "Planning editable sections with " + model.label + ".");
+          const result = await generateSections(
+            env.AI,
+            model,
+            messages,
+            "rev-" + crypto.randomUUID(),
+          );
+          // Same repair pipeline as the HTML path. The renderer's own CSP
+          // meta is removed by repair (served pages get SITE_CSP as a header,
+          // and publish repairs again), so that one change is expected; any
+          // other adjustment means the renderer drifted and fails closed.
+          const repaired = exactRepair(result.html);
+          if (!repaired || !validHtml(repaired.html))
+            throw new GenerationError(
+              "structured_output",
+              "The model did not return an editable website. Try again.",
+              502,
+              result.metrics,
+            );
+          progress("ready", "Editable sections validated. Preparing preview.");
+          return json({
+            html: repaired.html,
+            model: model.id,
+            metrics: result.metrics,
+            quality: result.facts ? { ...repaired.quality, facts: result.facts } : repaired.quality,
+            revision: result.revision,
+            sections: result.manifest,
+            attemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - quota.count),
+          });
+        }
         progress("generate", "Generating website with " + model.label + ".");
         const result = await generateText(
           env.AI,
