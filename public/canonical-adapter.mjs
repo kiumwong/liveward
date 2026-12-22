@@ -25,7 +25,15 @@ const isTitle = (v) =>
     ![...v].some((c) => {
       const n = c.codePointAt(0);
       return (
-        n <= 0x1f || n === 0x7f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2066 && n <= 0x2069)
+        n <= 0x1f ||
+        n === 0x7f ||
+        n === 0x00ad ||
+        n === 0x061c ||
+        n === 0x180e ||
+        (n >= 0x200b && n <= 0x200f) ||
+        (n >= 0x202a && n <= 0x202e) ||
+        (n >= 0x2060 && n <= 0x2069) ||
+        n === 0xfeff
       );
     }));
 const blocked = (extra = {}) => ({ action: "blocked", reason: "malformed_payload", ...extra });
@@ -71,7 +79,10 @@ const ADAPTER_OFF_FEATURES = [
   "customDomainEnabled",
   "customDomainsEnabled",
 ];
-const normKey = (k) => String(k).toLowerCase().replace(/[-_]/g, "");
+const normKey = (k) =>
+  String(k)
+    .toLowerCase()
+    .replace(/[-_\s]/g, "");
 const OFF_FEATURE_KEYS = new Set(ADAPTER_OFF_FEATURES.map(normKey));
 export const adapterEnabled = (flags = {}) => {
   try {
@@ -222,8 +233,9 @@ export function adaptReopen(result, projectId) {
       !p ||
       pid !== projectId ||
       !isVersion(draftVersion) ||
+      typeof title !== "string" ||
       !isTitle(title) ||
-      (typeof title === "string" && title.trim() === "")
+      title.trim() === ""
     )
       return blocked({ project: null });
     if (status === "empty") {
@@ -234,7 +246,7 @@ export function adaptReopen(result, projectId) {
         reason: "empty",
         project: Object.freeze({
           projectId,
-          title: title ?? null,
+          title,
           revisionId: null,
           draftVersion: 0,
           html: "",
@@ -251,9 +263,10 @@ export function adaptReopen(result, projectId) {
     const contract = revision?.documentContractVersion;
     const html = revision?.html;
     if (
-      (contract !== undefined && contract !== 1) ||
+      contract !== 1 ||
       revId !== "rev-" + revisionId ||
       typeof html !== "string" ||
+      html.length === 0 ||
       html.length > ADAPTER_HTML_MAX
     )
       return blocked({ project: null });
@@ -262,7 +275,7 @@ export function adaptReopen(result, projectId) {
       reason: "ok",
       project: Object.freeze({
         projectId,
-        title: title ?? null,
+        title,
         revisionId,
         draftVersion,
         html,
@@ -288,7 +301,7 @@ export function adaptHistoryResult(result, projectId) {
       !isVersion(rDraftVersion) ||
       !Array.isArray(rawRevisions) ||
       rawRevisions.length > ADAPTER_HISTORY_MAX ||
-      !(rDraftVersion === 0 ? rRevisionId === null : isId(rRevisionId))
+      !(rDraftVersion === 0 ? rRevisionId === null && rawRevisions.length === 0 : isId(rRevisionId))
     )
       return blocked({ stale: true, payload: null });
     const seenRev = new Set();
@@ -297,8 +310,9 @@ export function adaptHistoryResult(result, projectId) {
     for (const r of rawRevisions) {
       // Snapshot known fields exactly once; extra/nested caller
       // objects never pass through (post-accept mutation cannot spoof).
-      const rawId = r?.id,
+      const rawId = r?.revisionId ?? r?.id,
         draftVersion = r?.draftVersion,
+        createdAt = r?.createdAt,
         title = r?.title,
         html = r?.html;
       const rid = typeof rawId === "string" && rawId.startsWith("rev-") ? rawId.slice(4) : rawId;
@@ -307,19 +321,29 @@ export function adaptHistoryResult(result, projectId) {
         typeof r !== "object" ||
         !isId(rid) ||
         seenRev.has(rid) ||
+        // Every entry is a real revision: version 1..head required
+        // (head entry included); draft-0 history has no entries.
         !(
           draftVersion === undefined ||
-          (isVersion(draftVersion) && draftVersion <= rDraftVersion)
+          (isVersion(draftVersion) && draftVersion >= 1 && draftVersion <= rDraftVersion)
         ) ||
-        !(html === undefined || (typeof html === "string" && html.length <= ADAPTER_HTML_MAX)) ||
-        !isTitle(title)
+        !(createdAt === undefined || typeof createdAt === "string") ||
+        !(
+          html === undefined ||
+          (typeof html === "string" && html.trim().length > 0 && html.length <= ADAPTER_HTML_MAX)
+        ) ||
+        !(
+          title === undefined ||
+          (typeof title === "string" && isTitle(title) && title.trim() !== "")
+        )
       )
         return blocked({ stale: true, payload: null });
       if (draftVersion !== undefined && seenVer.has(draftVersion))
         return blocked({ stale: true, payload: null });
       if (draftVersion !== undefined) seenVer.add(draftVersion);
       seenRev.add(rid);
-      const entry = { id: rawId };
+      const entry = { id: rawId, revisionId: rid };
+      if (createdAt !== undefined) entry.createdAt = createdAt;
       if (draftVersion !== undefined) entry.draftVersion = draftVersion;
       if (title !== undefined) entry.title = title;
       if (html !== undefined) entry.html = html;
@@ -436,6 +460,8 @@ export function createCanonicalAdapter({
   const pending = new Map(); // projectId -> {baseRevisionId, draftVersion} dispatched base
   const inFlight = new Set(); // single-flight save/check per project
   let closed = false;
+  let fenced = false; // session_changed/ended: explicit refresh only
+  let identityGen = 0; // bumped on identity-change refresh
 
   const off = () => ({ action: "blocked", reason: enabled ? "no_client" : "flag_off" });
   const current = () => {
@@ -446,7 +472,7 @@ export function createCanonicalAdapter({
     }
   };
   async function ensureLease() {
-    if (closed || !enabled || typeof captureClient !== "function") return null;
+    if (closed || fenced || !enabled || typeof captureClient !== "function") return null;
     if (lease && current()) return lease;
     if (capturePromise) return capturePromise;
     const gen = leaseGen;
@@ -501,6 +527,7 @@ export function createCanonicalAdapter({
       const old = lease;
       lease = null;
       leaseGen += 1;
+      fenced = true;
       heads.clear();
       // Receipt/conflict latches belong to the old session: they must
       // never dispatch a check under a recaptured (new-account) lease.
@@ -525,8 +552,17 @@ export function createCanonicalAdapter({
     enabled,
     fe1: false,
     publishGate: () => ({ allowed: false, reason: "publishing_off" }),
-    async refresh() {
-      closed = false;
+    async refresh(opts = {}) {
+      if (closed) return { action: "blocked", reason: "closed" };
+      fenced = false;
+      if (opts?.identityChanged) {
+        identityGen += 1;
+        // Old account latches must never dispatch under the new lease.
+        heads.clear();
+        unknown.clear();
+        conflict.clear();
+        pending.clear();
+      }
       // Explicit re-capture after identity re-verification by the caller.
       const old = lease;
       lease = null;
@@ -576,7 +612,17 @@ export function createCanonicalAdapter({
         result?.status !== "session_ended"
       )
         return { ...mapStatus("session_changed"), projects: null };
-      return adaptList(result);
+      const adapted = adaptList(result);
+      // A list older than a known canonical head paints nothing stale.
+      if (
+        adapted.action === "accept" &&
+        adapted.projects.some((p) => {
+          const h = heads.get(p.projectId);
+          return h && h.draftVersion > 0 && p.revisionId !== h.revisionId;
+        })
+      )
+        return { ...mapStatus("stale_history"), projects: null };
+      return adapted;
     },
     async open(projectId) {
       if (!isId(projectId)) return { action: "blocked", reason: "invalid", project: null };
@@ -644,6 +690,19 @@ export function createCanonicalAdapter({
         result = null;
       }
       const adapted = adaptHistoryResult(result, projectId);
+      let hStatus;
+      try {
+        hStatus = result?.status;
+      } catch {
+        hStatus = null;
+      }
+      if (
+        adapted.action !== "accept" &&
+        !leaseStill(l, gen) &&
+        hStatus !== "session_changed" &&
+        hStatus !== "session_ended"
+      )
+        return { ...mapStatus("session_changed"), stale: true, payload: null };
       if (adapted.action === "accept") {
         if (!leaseStill(l, gen))
           return { ...mapStatus("session_changed"), stale: true, payload: null };
@@ -658,7 +717,7 @@ export function createCanonicalAdapter({
       }
       return adapted;
     },
-    async save(projectId, html) {
+    async save(projectId, html, ctxHead = null) {
       if (!isId(projectId)) return { action: "blocked", reason: "invalid" };
       if (inFlight.has(projectId))
         return { action: "blocked", reason: "save_in_flight", unknown: unknown.has(projectId) };
@@ -666,7 +725,22 @@ export function createCanonicalAdapter({
         return { action: "blocked", reason: "unknown_receipt_pending", unknown: true };
       if (conflict.has(projectId))
         return { action: "blocked", reason: "reopen_first", unknown: false };
-      const head = heads.get(projectId);
+      let head = heads.get(projectId);
+      if (ctxHead) {
+        // Mount-supplied selected head seeds the adapter (join never
+        // calls adapter.open); a mismatch with a known head is stale.
+        const { baseRevisionId = null, draftVersion } = ctxHead;
+        const ctxOk =
+          Number.isSafeInteger(draftVersion) &&
+          draftVersion >= 0 &&
+          draftVersion < Number.MAX_SAFE_INTEGER &&
+          ((draftVersion === 0 && baseRevisionId === null) ||
+            (draftVersion > 0 && isId(baseRevisionId)));
+        if (!ctxOk) return { action: "blocked", reason: "invalid_head" };
+        if (head && (head.revisionId !== baseRevisionId || head.draftVersion !== draftVersion))
+          return { action: "blocked", reason: "stale_head", unknown: unknown.has(projectId) };
+        if (!head) head = { revisionId: baseRevisionId, draftVersion }; // seeded only after lease+draft validate
+      }
       if (!head) return { action: "blocked", reason: "no_head" }; // must open/history first
       let draft;
       try {
@@ -679,7 +753,7 @@ export function createCanonicalAdapter({
       } catch {
         draft = null;
       }
-      if (typeof draft !== "string" || draft.length === 0)
+      if (typeof draft !== "string" || draft.trim().length === 0)
         return { action: "blocked", reason: "no_editor" };
       if (draft.length > ADAPTER_HTML_MAX) return { action: "blocked", reason: "html_too_large" };
       inFlight.add(projectId); // synchronously, before any await
@@ -690,12 +764,15 @@ export function createCanonicalAdapter({
         // dispatch from a stale base.
         const headNow = heads.get(projectId);
         if (
-          !headNow ||
-          headNow.revisionId !== head.revisionId ||
-          headNow.draftVersion !== head.draftVersion
+          headNow &&
+          (headNow.revisionId !== head.revisionId || headNow.draftVersion !== head.draftVersion)
         )
           return { action: "blocked", reason: "stale_head", unknown: unknown.has(projectId) };
+        if (typeof l.client.save !== "function")
+          return { action: "blocked", reason: "no_client", unknown: unknown.has(projectId) };
+        if (!headNow) heads.set(projectId, head);
         const gen = leaseGen;
+        const idGen = identityGen;
         const ctx = { baseRevisionId: head.revisionId, draftVersion: head.draftVersion };
         pending.set(projectId, ctx);
         let result;
@@ -723,11 +800,11 @@ export function createCanonicalAdapter({
         // or clear gates under a moved context (incl. refresh to a new
         // lease mid-save); latch unknown instead.
         if (!leaseStill(l, gen)) {
-          unknown.add(projectId);
+          if (idGen === identityGen) unknown.add(projectId);
           return {
             action: "unknown",
             reason: "unknown_receipt_pending",
-            unknown: true,
+            unknown: unknown.has(projectId),
             kind: "still_unknown",
           };
         }
@@ -743,8 +820,11 @@ export function createCanonicalAdapter({
           pending.delete(projectId);
         } else if (adapted.kind === "conflict") {
           conflict.add(projectId);
+          pending.delete(projectId);
         } else if (adapted.kind === "not_saved") {
           pending.delete(projectId);
+        } else if (!adapted.unknown) {
+          pending.delete(projectId); // terminal blocked: no stale check ctx
         }
         return { ...adapted, unknown: unknown.has(projectId) };
       } finally {
@@ -754,13 +834,16 @@ export function createCanonicalAdapter({
     async check(projectId) {
       if (!isId(projectId))
         return { action: "blocked", reason: "invalid", unknown: unknown.has(projectId) };
-      // Check is bound to a latched unknown + its dispatched base:
-      // no pending receipt (incl. cross-project) dispatches nothing.
-      if (!unknown.has(projectId) || !pending.has(projectId))
+      // Check is bound to a latched unknown + its dispatched base, or
+      // (Dot durable journal) to the selected project after reload:
+      // the canonical client addresses its journal by projectId and
+      // answers no_pending_operation when nothing is recorded. A
+      // different project's latched unknown still blocks cross-checks.
+      if (!unknown.has(projectId) && unknown.size > 0)
         return {
           action: "blocked",
-          reason: "no_pending_operation",
-          unknown: unknown.has(projectId),
+          reason: "cross_project_check",
+          unknown: false,
         };
       if (inFlight.has(projectId))
         return { action: "blocked", reason: "save_in_flight", unknown: unknown.has(projectId) };
@@ -768,6 +851,8 @@ export function createCanonicalAdapter({
       try {
         const l = await ensureLease();
         if (!l) return { ...off(), unknown: unknown.has(projectId) };
+        if (typeof l.client.check !== "function")
+          return { action: "blocked", reason: "no_client", unknown: unknown.has(projectId) };
         const gen = leaseGen;
         const head = heads.get(projectId);
         const ctx =
@@ -799,6 +884,28 @@ export function createCanonicalAdapter({
             kind: "still_unknown",
           };
         const adapted = adaptReceiptResult(result, ctx);
+        const headNow = heads.get(projectId);
+        if (
+          (adapted.kind === "saved" || adapted.kind === "newer_revision") &&
+          headNow &&
+          (adapted.draftVersion < headNow.draftVersion ||
+            (adapted.draftVersion === headNow.draftVersion &&
+              adapted.revisionId !== headNow.revisionId))
+        ) {
+          // Receipt settled below an already-known newer head: never
+          // paint Saved or regress; reopen is the remedy.
+          unknown.delete(projectId);
+          pending.delete(projectId);
+          conflict.add(projectId);
+          return {
+            action: "conflict",
+            reason: "stale_receipt",
+            kind: "newer_revision",
+            revisionId: headNow.revisionId,
+            draftVersion: headNow.draftVersion,
+            unknown: false,
+          };
+        }
         // Only exact confirmed / valid newer clear unknown. Malformed
         // newer, bare ok, not_recorded, no_pending never clear it.
         if (adapted.kind === "saved") {
@@ -813,8 +920,25 @@ export function createCanonicalAdapter({
         } else if (adapted.kind === "not_saved") {
           unknown.delete(projectId);
           pending.delete(projectId);
-        } else if (adapted.unknown && unknown.has(projectId)) {
-          // stays latched
+        } else if (adapted.kind === "conflict") {
+          // Receipt resolved as conflict: reopen is the remedy, the
+          // unknown latch must not deadlock Check forever.
+          unknown.delete(projectId);
+          pending.delete(projectId);
+          conflict.add(projectId);
+        } else if (adapted.kind === "no_pending_operation" && unknown.has(projectId)) {
+          // Empty journal does not resolve a latched receipt.
+          return {
+            action: "unknown",
+            reason: "unknown_receipt_pending",
+            unknown: true,
+            kind: "still_unknown",
+          };
+        } else if (adapted.unknown) {
+          unknown.add(projectId); // incl. durable-check malformed receipt
+          if (ctx && !pending.has(projectId)) pending.set(projectId, ctx);
+        } else if (adapted.kind === "no_pending_operation" && !unknown.has(projectId)) {
+          pending.delete(projectId);
         }
         return { ...adapted, unknown: unknown.has(projectId) };
       } finally {

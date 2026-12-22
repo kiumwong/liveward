@@ -70,6 +70,85 @@ function knownSnapshot(data, now) {
   }
 }
 
+// Duplicate JSON keys are parser-differential smuggling (first-wins vs
+// last-wins disagree); reject at every object level before JSON.parse.
+function hasDuplicateJsonKeys(text) {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const str = () => {
+    let out = "";
+    i++;
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === "\\") {
+        const m = text.slice(i, i + 6).match(/^\\u[0-9a-fA-F]{4}|^\\./);
+        out += JSON.parse(m[0].padStart(2, "\\"));
+        i += text[i + 1] === "u" ? 6 : 2;
+      } else out += text[i++];
+    }
+    i++;
+    return out;
+  };
+  const value = () => {
+    ws();
+    if (text[i] === "{") {
+      i++;
+      const keys = new Set();
+      ws();
+      if (text[i] === "}") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        ws();
+        const k = str();
+        if (keys.has(k)) return true;
+        keys.add(k);
+        ws();
+        i++;
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false;
+      }
+    }
+    if (text[i] === "[") {
+      i++;
+      ws();
+      if (text[i] === "]") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false;
+      }
+    }
+    if (text[i] === '"') {
+      str();
+      return false;
+    }
+    while (i < text.length && !" ,}]".includes(text[i])) i++;
+    return false;
+  };
+  try {
+    return value();
+  } catch {
+    return true;
+  }
+}
+
 async function readJson(response, current, signal) {
   if (
     !response?.body ||
@@ -81,7 +160,7 @@ async function readJson(response, current, signal) {
     return null;
   }
   const reader = response.body.getReader();
-  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true });
+  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const cancel = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   let size = 0,
@@ -90,7 +169,10 @@ async function readJson(response, current, signal) {
     while (current()) {
       const part = await reader.read();
       if (!current()) return null;
-      if (part.done) return JSON.parse(raw + decoder.decode());
+      if (part.done) {
+        const text = raw + decoder.decode();
+        return hasDuplicateJsonKeys(text) ? null : JSON.parse(text);
+      }
       size += part.value.byteLength;
       if (size > MAX_BYTES) return null;
       raw += decoder.decode(part.value, { stream: true });

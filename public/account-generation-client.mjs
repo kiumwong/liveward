@@ -96,7 +96,7 @@ function prepare(input) {
 async function readBounded(response, current, signal) {
   if (!response.body) return null;
   const reader = response.body.getReader();
-  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true });
+  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const cancel = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   let count = 0,
@@ -122,8 +122,88 @@ async function readBounded(response, current, signal) {
   }
 }
 
+// Duplicate JSON keys are parser-differential smuggling (first-wins vs
+// last-wins disagree); reject at every object level before JSON.parse.
+function hasDuplicateJsonKeys(text) {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const str = () => {
+    let out = "";
+    i++;
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === "\\") {
+        const m = text.slice(i, i + 6).match(/^\\u[0-9a-fA-F]{4}|^\\./);
+        out += JSON.parse(m[0].padStart(2, "\\"));
+        i += text[i + 1] === "u" ? 6 : 2;
+      } else out += text[i++];
+    }
+    i++;
+    return out;
+  };
+  const value = () => {
+    ws();
+    if (text[i] === "{") {
+      i++;
+      const keys = new Set();
+      ws();
+      if (text[i] === "}") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        ws();
+        const k = str();
+        if (keys.has(k)) return true;
+        keys.add(k);
+        ws();
+        i++;
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false;
+      }
+    }
+    if (text[i] === "[") {
+      i++;
+      ws();
+      if (text[i] === "]") {
+        i++;
+        return false;
+      }
+      for (;;) {
+        if (value()) return true;
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        i++;
+        return false;
+      }
+    }
+    if (text[i] === '"') {
+      str();
+      return false;
+    }
+    while (i < text.length && !" ,}]".includes(text[i])) i++;
+    return false;
+  };
+  try {
+    return value();
+  } catch {
+    return true;
+  }
+}
+
 function decode(raw, type, status, kind) {
   try {
+    if (hasDuplicateJsonKeys(raw)) return null;
     let actual = status,
       body;
     if (type === NDJSON) {
@@ -189,7 +269,14 @@ export function createAccountGenerationClient({
     let currentStatus = () => "unknown";
     try {
       const stream = options?.stream ?? true;
-      if (options === null || typeof stream !== "boolean") return result("invalid_input");
+      if (
+        !options ||
+        typeof options !== "object" ||
+        Array.isArray(options) ||
+        Object.keys(options).some((k) => k !== "stream") ||
+        typeof stream !== "boolean"
+      )
+        return result("invalid_input");
       // Capture before serializing input. A getter/transport cannot silently
       // transfer a captured request to a different displayed account/editor.
       const start = clock();
@@ -293,5 +380,85 @@ export function createAccountGenerationClient({
       operation.controller.abort();
       return true;
     },
+  });
+}
+
+// Dot case 42: only factory-minted snapshots accepted by bound adapter.
+// Canonical serializer validates/bounds before independent JSON copy, so
+// nested references/features cannot mutate after capture.
+const editorSnapshots = new WeakSet();
+function freezeJson(value) {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeJson(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+export function createAccountEditorSnapshot(identity, input, now = Date.now()) {
+  try {
+    const binding = captureBinding(identity, now);
+    const prepared = prepare(input);
+    if (!binding || !prepared) return null;
+    const body = JSON.parse(prepared.body);
+    delete body.allowExternalFallback;
+    const snapshot = Object.freeze({
+      identity: Object.freeze({ status: "active", ...binding }),
+      input: freezeJson({ kind: prepared.kind, ...body }),
+    });
+    editorSnapshots.add(snapshot);
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+export function createBoundEditorGenerationClient({
+  getIdentity,
+  getEditorSnapshot,
+  clock = Date.now,
+  ...ports
+} = {}) {
+  if (![getIdentity, getEditorSnapshot, clock].every((fn) => typeof fn === "function"))
+    throw Error("Explicit verified identity and displayed editor ports required");
+  const matches = (snapshot) => {
+    try {
+      if (!editorSnapshots.has(snapshot) || snapshot !== getEditorSnapshot()) return false;
+      const now = clock();
+      const current = captureBinding(getIdentity(), now);
+      const displayed = captureBinding(snapshot.identity, now);
+      return (
+        !!current &&
+        !!displayed &&
+        current.epoch === displayed.epoch &&
+        current.accountRef === displayed.accountRef &&
+        current.expiresAt === displayed.expiresAt
+      );
+    } catch {
+      return false;
+    }
+  };
+  let submitted = null;
+  const client = createAccountGenerationClient({
+    ...ports,
+    clock,
+    getIdentity,
+    captureEditor: () => {
+      const snapshot = getEditorSnapshot();
+      return snapshot === submitted && matches(snapshot) ? snapshot : null;
+    },
+    isEditorCurrent: matches,
+  });
+  return Object.freeze({
+    async submit(snapshot, options = {}) {
+      if (!matches(snapshot)) return result("editor_changed");
+      const input = snapshot.input;
+      if (!matches(snapshot)) return result("editor_changed");
+      submitted = snapshot;
+      try {
+        return client.submit(input, options);
+      } finally {
+        submitted = null;
+      }
+    },
+    stopWaiting: () => client.stopWaiting(),
   });
 }

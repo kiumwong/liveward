@@ -118,7 +118,6 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   section.appendChild(stopButton);
   root.appendChild(section);
 
-  let generation = 0;
   let checkPending = false;
   let destroyed = false;
   let wasActive = false;
@@ -127,7 +126,6 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
 
   function render(view, outcome = null, { stoppedWaiting = false } = {}) {
     if (destroyed) return;
-    generation += 1;
     const identityInvalid =
       outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
     // Identity invalidation suppresses any previously known account numbers.
@@ -199,26 +197,31 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
 
   stopButton.addEventListener("click", () => {
     if (destroyed || !wasActive || stoppedEpoch === activeEpoch) return;
-    stoppedEpoch = activeEpoch;
+    const epochAtClick = activeEpoch;
     stopButton.disabled = true;
-    stopButton.hidden = true;
-    if (doc.activeElement === stopButton && typeof message.focus === "function") {
-      message.focus();
-    }
-    generation += 1;
-    // Stopping waiting never cancels or refunds the server-side request and
-    // never touches the preserved draft; it only changes what is shown.
-    message.textContent = COPY.stopWaiting;
-    try {
-      onStopWaiting();
-    } catch {
-      // The caller owns recovery; presentation state is already honest.
-    }
+    // Only a confirmed canonical stopWaiting() === true may claim success,
+    // hide Stop, or move focus. False/throw/reject keeps recovery visible.
+    Promise.resolve()
+      .then(() => onStopWaiting())
+      .then((stopped) => {
+        if (destroyed || stopped !== true || epochAtClick !== activeEpoch) {
+          if (!destroyed) stopButton.disabled = false;
+          return;
+        }
+        stoppedEpoch = epochAtClick;
+        stopButton.hidden = true;
+        if (doc.activeElement === stopButton && typeof message.focus === "function") {
+          message.focus();
+        }
+        message.textContent = COPY.stopWaiting;
+      })
+      .catch(() => {
+        if (!destroyed) stopButton.disabled = false;
+      });
   });
 
   function destroy() {
     destroyed = true;
-    generation += 1;
     if (typeof section.remove === "function") section.remove();
     else if (typeof root.removeChild === "function") root.removeChild(section);
   }

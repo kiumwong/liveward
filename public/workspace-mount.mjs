@@ -68,8 +68,51 @@ import { createEditorBuffer } from "./wire/editor-buffer-wire.mjs";
 import { createAnnouncer } from "./wire/announce-wire.mjs";
 import { createCanonicalAdapter } from "./canonical-adapter.mjs";
 
-export const mountEnabled = (flags = {}) =>
-  flags?.workspaceMountEnabled === true || flags?.WORKSPACE_MOUNT_ENABLED === true;
+export const mountEnabled = (flags = {}) => {
+  const MOUNT_OFF_FEATURES = [
+    "guest",
+    "guestGeneration",
+    "sectionEditing",
+    "publishing",
+    "publish",
+    "billing",
+    "payments",
+    "aiPhotos",
+    "subscriptions",
+    "checkout",
+    "customDomain",
+    "customDomains",
+  ];
+  const mountNormKey = (k) =>
+    String(k)
+      .toLowerCase()
+      .replace(/[-_\s]/g, "")
+      .replace(/enabled$/, "");
+  try {
+    if (!flags || typeof flags !== "object" || Array.isArray(flags)) return false;
+    // Off-feature claims refuse the mount itself, any spelling/nesting:
+    // config/join checks are not the only gate a direct caller faces.
+    const off = new Set(MOUNT_OFF_FEATURES.map(mountNormKey));
+    const seen = new Set();
+    const stack = [flags];
+    while (stack.length) {
+      const c = stack.pop();
+      if (!c || typeof c !== "object" || seen.has(c)) continue;
+      seen.add(c);
+      for (const [k, v] of Object.entries(c)) {
+        if (off.has(mountNormKey(k)) && v !== false) return false;
+        if (v && typeof v === "object") stack.push(v);
+      }
+    }
+    return (
+      (flags.workspaceMountEnabled === true || flags.WORKSPACE_MOUNT_ENABLED === true) &&
+      (flags.workspaceMountEnabled === undefined || flags.workspaceMountEnabled === true) &&
+      (flags.WORKSPACE_MOUNT_ENABLED === undefined || flags.WORKSPACE_MOUNT_ENABLED === true)
+    );
+  } catch {
+    return false;
+  }
+};
 
 export function saveStatusCopy(session, { unknown = false } = {}) {
   const a = session?.autosave;
@@ -103,6 +146,7 @@ export function createStudioMount({
   timeZone = undefined,
   externalSave = null,
   externalCheckSave = null,
+  canonicalAdapter: suppliedCanonicalAdapter = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -125,12 +169,9 @@ export function createStudioMount({
   // WORKSPACE_MOUNT_ENABLED and CANONICAL_CLIENT_ENABLED are exact
   // "true" (default-off). Missing canonical methods (create/brief/
   // rename/delete/restore) fail closed and send nothing.
-  const canonicalAdapter = createCanonicalAdapter({
-    flags,
-    captureClient,
-    getDraftHtml,
-    setDraftHtml,
-  });
+  const canonicalAdapter =
+    suppliedCanonicalAdapter ??
+    createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml });
   let checking = false;
   let externalSaveLabel = null;
   let autosaveTimer = null;
@@ -432,6 +473,7 @@ export function createStudioMount({
       session = r.session;
       signedOutNotice = wasActive || signedOutNotice;
       saveUnknown = false;
+      externalSaveLabel = null; // old account Saved label never paints
       unresolvedReceipt = null;
       remoteRevision = null;
       pendingRestore = null;
@@ -475,6 +517,7 @@ export function createStudioMount({
     if (r.hideDraft) {
       hideAccountUi();
       saveUnknown = false;
+      externalSaveLabel = null;
     }
     // Quarantine acknowledged here: held responses are fenced by
     // identityMatches/presentation at settle, so clearing the old
@@ -764,6 +807,9 @@ export function createStudioMount({
 
   async function save() {
     if (typeof externalSave === "function") {
+      const identityKey = (i) =>
+        i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
+      const identityAtStart = identityKey(session.identity);
       // Joined mode: the save/reopen wire owns dispatch + exact-ack
       // settle. "Saved" only on its exact ack; unknown shows Check
       // and this path never resends (wire yields no dispatch).
@@ -775,6 +821,12 @@ export function createStudioMount({
         html: getDraftHtml(),
         identity: session.identity,
       });
+      // Identity moved while held: stale label/unknown never paints
+      // under the new account (discard whole).
+      if (identityKey(session.identity) !== identityAtStart) {
+        render();
+        return { action: "discard", reason: "identity_changed", hideDraft: true };
+      }
       saveUnknown = r?.saveUnknown === true;
       externalSaveLabel = r?.label ?? null;
       render();
@@ -1444,7 +1496,14 @@ export function createStudioMount({
 
   async function checkSaveStatus() {
     if (typeof externalCheckSave === "function") {
-      const r = await externalCheckSave();
+      const identityKey = (i) =>
+        i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
+      const identityAtStart = identityKey(session.identity);
+      const r = await externalCheckSave(session.autosave?.projectId ?? null);
+      if (identityKey(session.identity) !== identityAtStart) {
+        render();
+        return { action: "discard", reason: "identity_changed", unknown: saveUnknown };
+      }
       saveUnknown = r?.saveUnknown === true;
       externalSaveLabel = r?.label ?? externalSaveLabel;
       render();

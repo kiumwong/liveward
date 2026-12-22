@@ -5,12 +5,52 @@
 // is the admission authority. Unknown quota invents no numbers.
 import { presentQuota, FROZEN_QUOTA_COPY } from "../join/quota-presenter.mjs";
 
+const OFF_KEYS = new Set(
+  [
+    "guest",
+    "guestGeneration",
+    "sectionEditing",
+    "publishing",
+    "publish",
+    "billing",
+    "payments",
+    "aiPhotos",
+    "subscriptions",
+    "customDomain",
+    "customDomains",
+    "checkout",
+  ].map((k) => k.toLowerCase()),
+);
+const normKey = (k) =>
+  String(k)
+    .toLowerCase()
+    .replace(/[-_\s]/g, "")
+    .replace(/enabled$/, "");
+
 export function buildQuotaView({ env = {}, state = {} } = {}) {
-  if (env?.WORKSPACE_MOUNT_ENABLED !== "true") return { mounted: false, state: "off", copy: null };
+  // Any off-feature claim in env refuses the wire, any spelling.
+  try {
+    for (const [k, v] of Object.entries(env ?? {}))
+      if (OFF_KEYS.has(normKey(k)) && v !== false)
+        return { mounted: false, state: "off", copy: null };
+  } catch {
+    return { mounted: false, state: "off", copy: null };
+  }
+  // Canonical boolean flag (join) or legacy env string; conflicting
+  // spellings fail closed off.
+  const boolFlag = env?.workspaceMountEnabled;
+  const strFlag = env?.WORKSPACE_MOUNT_ENABLED;
+  const mounted =
+    (boolFlag === true || strFlag === "true") &&
+    (boolFlag === undefined || boolFlag === true) &&
+    (strFlag === undefined || strFlag === "true");
+  if (!mounted) return { mounted: false, state: "off", copy: null };
+  const inRange = (v, cap) => Number.isInteger(v) && v >= 0 && v <= cap;
   const known =
     state?.known === true &&
-    Number.isInteger(state.generateRemaining) &&
-    Number.isInteger(state.refineRemaining);
+    inRange(state.generateRemaining, 2) &&
+    inRange(state.refineRemaining, 3) &&
+    inRange(state.sharedAttemptsRemaining, 25);
   const presented = presentQuota(
     known
       ? {

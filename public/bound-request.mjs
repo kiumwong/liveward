@@ -154,7 +154,7 @@ export function settleBoundResponse(binding, identity, response, now) {
       autoResend: false,
       replay: false,
     });
-  if (status === 409 && error === "session_changed") return invalidate("session_changed");
+  if (error === "session_changed") return invalidate("session_changed");
   if (status === 401) return invalidate("signed_out");
   const current = captureBinding(identity, now);
   if (!current || !matchesBinding(binding, current))

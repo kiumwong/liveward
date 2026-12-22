@@ -76,7 +76,10 @@ export const OFF_FEATURES = Object.freeze([
 ]);
 // Off-feature matching is spelling-insensitive: case, "-" and "_"
 // variants (Guest, GUEST_GENERATION, section-editing) are the same claim.
-const normKey = (k) => String(k).toLowerCase().replace(/[-_]/g, "");
+const normKey = (k) =>
+  String(k)
+    .toLowerCase()
+    .replace(/[-_\s]/g, "");
 const OFF_FEATURE_KEYS = new Set(OFF_FEATURES.map(normKey));
 const isOffFeatureKey = (k) => OFF_FEATURE_KEYS.has(normKey(k));
 const freeze = (o) => Object.freeze(o);
@@ -100,7 +103,8 @@ export function snapshotIdentity(identity, now = Date.now()) {
       !ACCOUNT_REF.test(accountRef) ||
       !Number.isFinite(expiresAt) ||
       !Number.isFinite(now) ||
-      expiresAt <= now
+      expiresAt <= now ||
+      expiresAt > now + 31 * 864e5
     )
       return null;
     return freeze({ verified: true, accountRef, expiresAt });
@@ -226,6 +230,9 @@ export function parseAccountBinding(body, now = Date.now()) {
 }
 
 async function fetchJson(fetchFn, path) {
+  // Identity body is exact JSON only: content-type required, bounded,
+  // BOM/duplicate-key refused (parser differentials must not pick an
+  // account). Oversize/malformed = no identity, never a partial read.
   try {
     const res = await fetchFn(path, {
       credentials: "same-origin",
@@ -233,11 +240,31 @@ async function fetchJson(fetchFn, path) {
       redirect: "manual",
       headers: { accept: "application/json" },
     });
-    if (!res?.ok || res.redirected === true) return null;
+    if (!res?.ok || res.redirected === true || !res.body) return null;
     const ct = res.headers?.get?.("content-type");
-    if (typeof ct === "string" && !/^application\/(json|[^;]*\+json)(;|$)/i.test(ct.trim()))
+    if (typeof ct !== "string" || !/^application\/(json|[^;]*\+json)(;|$)/i.test(ct.trim())) {
+      void res.body.cancel?.().catch(() => {});
       return null;
-    return await res.json().catch(() => null);
+    }
+    const reader = res.body.getReader();
+    const decoder = new globalThis.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    let size = 0,
+      raw = "";
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > 4096) return null;
+        raw += decoder.decode(part.value, { stream: true });
+      }
+      raw += decoder.decode();
+    } finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    if (hasDuplicateJsonKeys(raw)) return null;
+    return JSON.parse(raw);
   } catch {
     return null;
   }
@@ -262,9 +289,11 @@ export async function fetchIdentity(fetchFn, now = Date.now()) {
 export function createIdentityHolder(initial = null) {
   let epoch = 0;
   let current = null;
-  const set = (identity) => {
+  let refreshSeq = 0; // older refresh landing last must not overwrite newer
+  const apply = (identity) => {
     const snap = snapshotIdentity(identity);
     if (!snap) {
+      if (current) epoch += 1; // signed-out is an epoch move, never reuse
       current = null;
       return null;
     }
@@ -279,16 +308,28 @@ export function createIdentityHolder(initial = null) {
     });
     return current;
   };
+  const set = (identity) => {
+    refreshSeq += 1;
+    return apply(identity);
+  };
   if (initial) set(initial);
   return freeze({
-    get: () => current,
+    get: () => (current && snapshotIdentity(current) ? current : null),
     set,
     clear: () => {
+      refreshSeq += 1;
       current = null;
       epoch += 1;
     },
     async refresh(fetchFn) {
-      return set(await fetchIdentity(fetchFn));
+      const seq = ++refreshSeq;
+      // Dot case 41: synchronously invalidate/hide prior identity before
+      // await; never retain A while revalidating, clear() fences pending.
+      if (current) epoch += 1;
+      current = null;
+      const identity = await fetchIdentity(fetchFn);
+      if (seq !== refreshSeq) return current && snapshotIdentity(current) ? current : null;
+      return apply(identity);
     },
   });
 }
@@ -413,7 +454,7 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
     if (rawMethod !== undefined && typeof rawMethod !== "string")
       throw new Error("canonical transport method not allowed");
     const method = String(rawMethod ?? "GET").toUpperCase();
-    if (!["GET", "HEAD", "POST"].includes(method))
+    if (!["GET", "POST"].includes(method))
       throw new Error("canonical transport method not allowed");
     if (rawBody !== undefined && typeof rawBody !== "string")
       throw new Error("canonical transport body must be a JSON string");
@@ -429,7 +470,7 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
       if (hasDuplicateJsonKeys(rawBody))
         throw new Error("canonical transport body has duplicate keys");
     }
-    if ((method === "GET" || method === "HEAD") && rawBody !== undefined)
+    if (method === "GET" && rawBody !== undefined)
       throw new Error("canonical transport body not allowed on " + method);
     if (rawHeaders !== undefined && (rawHeaders === null || typeof rawHeaders !== "object"))
       throw new Error("canonical transport headers not allowed");
@@ -448,6 +489,15 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
       if (!Array.isArray(entry) || entry.length !== 2)
         throw new Error("canonical transport header not allowed");
       const [k, v] = entry;
+      // Duplicate normal header names are smuggling: refuse.
+      // x-liveward-* duplicates keep the prior contract: first
+      // legitimate UUID preserved, later spoofs stripped, one dispatch.
+      if (
+        typeof k === "string" &&
+        !k.toLowerCase().startsWith("x-liveward-") &&
+        seenNames.has(k.toLowerCase())
+      )
+        throw new Error("canonical transport header not allowed");
       if (
         typeof k === "string" &&
         ["__proto__", "constructor", "prototype"].includes(k.toLowerCase())
@@ -470,8 +520,10 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
         typeof k !== "string" ||
         drop.has(k.toLowerCase()) ||
         k.toLowerCase().startsWith("x-liveward-")
-      )
+      ) {
+        if (typeof k === "string") seenNames.add(k.toLowerCase());
         continue;
+      }
       if (
         !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k) ||
         typeof v !== "string" ||
@@ -483,9 +535,16 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
       headers[k] = v;
     }
     headers["X-Liveward-Account-Ref"] = bound.accountRef;
-    if (method !== "GET" && method !== "HEAD") {
+    {
+      const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === "content-type");
+      if (ctKey && !/^application\/(json|[^;\s]*\+json)(;|$)/i.test(headers[ctKey].trim()))
+        throw new Error("canonical transport content-type not allowed");
+    }
+    if (method !== "GET") {
       headers["X-Liveward-Mutation"] = "1";
       const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === "content-type");
+      if (ctKey && !/^application\/(json|[^;\s]*\+json)(;|$)/i.test(headers[ctKey].trim()))
+        throw new Error("canonical transport content-type not allowed");
       if (rawBody !== undefined) {
         // A caller content-type cannot downgrade a JSON body to a
         // simple-request shape; only JSON types dispatch.
@@ -494,6 +553,14 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
         if (!ctKey) headers["Content-Type"] = "application/json";
       }
     }
+    if (
+      rawSignal !== undefined &&
+      (!rawSignal ||
+        typeof rawSignal !== "object" ||
+        typeof rawSignal.aborted !== "boolean" ||
+        typeof rawSignal.addEventListener !== "function")
+    )
+      throw new Error("canonical transport signal not allowed");
     const dispatched = {
       method,
       credentials: "same-origin",
@@ -564,6 +631,7 @@ export function mapQuotaPayload(payload) {
       "inFlight",
       "guestGenerationEnabled",
       "resetAtUtc",
+      "observedAtMs",
     ])
       snap[k] = view[k];
     // Any off-feature claim on wrapper or view refuses, any spelling.
@@ -578,16 +646,14 @@ export function mapQuotaPayload(payload) {
       ("inFlight" in view && typeof snap.inFlight !== "boolean")
     )
       return null;
-    for (const [a, b] of [
-      ["generateRemaining", "generationsRemaining"],
-      ["refineRemaining", "refinementsRemaining"],
-      ["sharedAttemptsRemaining", "sharedRemaining"],
-    ])
-      if (snap[a] !== undefined && snap[b] !== undefined && snap[a] !== snap[b]) return null;
+    // Alias spellings are not the canonical view: any alias present refuses
+    // (a partial/alias payload must not invent caps/guest=false as known).
+    for (const alias of ["generationsRemaining", "refinementsRemaining", "sharedRemaining"])
+      if (snap[alias] !== undefined) return null;
     const int = (v) => (Number.isInteger(v) ? v : null);
-    const gen = int(snap.generateRemaining ?? snap.generationsRemaining);
-    const ref = int(snap.refineRemaining ?? snap.refinementsRemaining);
-    const shared = int(snap.sharedAttemptsRemaining ?? snap.sharedRemaining);
+    const gen = int(snap.generateRemaining);
+    const ref = int(snap.refineRemaining);
+    const shared = int(snap.sharedAttemptsRemaining);
     if (gen === null || ref === null || shared === null) return null;
     // Already-canonical Kevin view: rebuild from the snapshot and
     // validate the rebuilt object, never the getter-bearing original.
@@ -604,21 +670,24 @@ export function mapQuotaPayload(payload) {
       inFlight: snap.inFlight === true,
       guestGenerationEnabled: false,
       resetAtUtc: typeof snap.resetAtUtc === "string" ? snap.resetAtUtc : "",
+      observedAtMs: snap.observedAtMs,
     };
-    if (snap.status === "known" || snap.known === true) {
-      // Canonical-shaped claims must match caps/flags exactly.
-      if (
-        snap.status !== "known" ||
-        snap.known !== true ||
-        snap.generateCap !== 2 ||
-        snap.refineCap !== 3 ||
-        snap.sharedAttemptCap !== 25 ||
-        snap.guestGenerationEnabled !== false ||
-        typeof snap.sharedComputeExhausted !== "boolean" ||
-        typeof snap.inFlight !== "boolean"
-      )
-        return null;
-    }
+    // Only the exact canonical view is known: status/caps/flags/fresh
+    // observation all required, nothing synthesized from a partial payload.
+    if (
+      snap.status !== "known" ||
+      snap.known !== true ||
+      snap.generateCap !== 2 ||
+      snap.refineCap !== 3 ||
+      snap.sharedAttemptCap !== 25 ||
+      snap.guestGenerationEnabled !== false ||
+      typeof snap.sharedComputeExhausted !== "boolean" ||
+      typeof snap.inFlight !== "boolean" ||
+      !Number.isSafeInteger(snap.observedAtMs) ||
+      snap.observedAtMs > Date.now() + 5000 ||
+      Date.now() - snap.observedAtMs > 65_000
+    )
+      return null;
     if (!resetSane(candidate.resetAtUtc)) return null;
     return isCanonicalQuotaView(candidate) ? freeze(candidate) : null;
   } catch {
@@ -656,9 +725,16 @@ export function createQuotaFetchAdapter({
     }
   }
   let snapshot = null;
+  let snapshotAt = 0;
   let epoch = 0;
   let refreshSeq = 0;
   const render = (outcome = null) => {
+    // A snapshot past its reset / freshness window never repaints numbers.
+    if (
+      snapshot &&
+      (Date.now() - snapshotAt > 65_000 || Date.parse(snapshot.resetAtUtc) <= Date.now())
+    )
+      snapshot = null;
     const presented = presentQuota(presenterInputFromView(snapshot));
     // Frozen copy guard: stale quota copy can never reach the page.
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
@@ -695,12 +771,17 @@ export function createQuotaFetchAdapter({
       }
       if (myEpoch !== epoch || mySeq !== refreshSeq) return freeze({ stale: true });
       snapshot = mapQuotaPayload(view);
+      snapshotAt = Date.now();
       return freeze({ stale: false, known: snapshot !== null, presented: render() });
     },
     // Clear first, render second: old account numbers never paint
     // under a new identity, even for one frame.
     identitySwitch() {
-      canonicalQuota?.clear?.();
+      try {
+        canonicalQuota?.clear?.();
+      } catch {
+        /* clear failure must not keep old-account numbers painted */
+      }
       epoch += 1;
       snapshot = null;
       return render({ status: "session_changed" });
@@ -732,21 +813,35 @@ export function createCanonicalGeneration({
   onApply = null,
 } = {}) {
   let client = generationClient;
-  if (!client && typeof createAccountGenerationClient === "function" && identity) {
+  // Lazy: sign-in after bootstrap must construct (identity may be null at
+  // bootstrap); the factory always receives the LIVE identity getter.
+  const ensureClient = () => {
+    if (client || typeof createAccountGenerationClient !== "function") return client;
     try {
       client = createAccountGenerationClient({
         // Canonical transport directly: bound wrapper stripped the
         // legitimate X-Liveward-Operation UUID (Dot blocker 4).
         fetchFn,
         getIdentity: getIdentity ?? (() => identity),
-        captureEditor: () => ({
-          html: seam?.getHtml?.() ?? "",
-          projectId: seam?.lease?.().projectId ?? null,
-        }),
+        captureEditor: () => {
+          const l = seam?.lease?.() ?? null;
+          return {
+            html: seam?.getHtml?.() ?? l?.html ?? "",
+            projectId: l?.projectId ?? null,
+            draftRevision: l?.draftRevision ?? null,
+            operationSeq: l?.operationSeq ?? null,
+          };
+        },
         isEditorCurrent: (capture) => {
           try {
             const now = seam?.lease?.();
-            return !!now && now.html === capture?.html && now.projectId === capture?.projectId;
+            return (
+              !!now &&
+              now.html === capture?.html &&
+              now.projectId === capture?.projectId &&
+              (now.draftRevision ?? null) === capture?.draftRevision &&
+              (now.operationSeq ?? null) === capture?.operationSeq
+            );
           } catch {
             return false;
           }
@@ -755,17 +850,50 @@ export function createCanonicalGeneration({
     } catch {
       client = null;
     }
-  }
-  const boundRef = snapshotIdentity(identity)?.accountRef ?? null;
+    return client;
+  };
+  if (identity) ensureClient();
   let inFlight = false;
-  const identityOk = () => boundRef !== null && snapshotIdentity(identity)?.accountRef === boundRef;
+  // Live identity (holder) wins over the bootstrap snapshot: sign-in
+  // after bootstrap works, and a switch mid-flight never applies.
+  const currentRef = () => {
+    try {
+      return snapshotIdentity(getIdentity ? getIdentity() : identity)?.accountRef ?? null;
+    } catch {
+      return null;
+    }
+  };
+  let submitRef = null;
+  let displayedHtmlOwner = null; // {ref, html} provenance, never re-stamp
+  const identityOk = () => submitRef !== null && currentRef() === submitRef;
   return freeze({
-    available: !!client,
+    get available() {
+      return !!client || typeof createAccountGenerationClient === "function";
+    },
+    stopWaiting() {
+      try {
+        return ensureClient()?.stopWaiting?.() === true;
+      } catch {
+        return false;
+      }
+    },
     async submit(kind, payload, fence) {
       if (kind !== "generate" && kind !== "refine")
         return freeze({ status: "blocked", reason: "invalid_kind" });
       if (inFlight) return freeze({ status: "blocked", reason: "generation_in_flight" });
+      submitRef = currentRef();
       if (!identityOk()) return freeze({ status: "blocked", reason: "unverified" });
+      // Case 41/42/43: retained A editor HTML must never dispatch under B.
+      if (kind === "refine" && typeof payload?.html === "string") {
+        if (
+          displayedHtmlOwner &&
+          displayedHtmlOwner.html === payload.html &&
+          displayedHtmlOwner.ref !== submitRef
+        )
+          return freeze({ status: "blocked", reason: "editor_changed" });
+        if (!displayedHtmlOwner || displayedHtmlOwner.html !== payload.html)
+          displayedHtmlOwner = { ref: submitRef, html: payload.html };
+      }
       inFlight = true;
       try {
         return await submitInner(kind, payload, fence);
@@ -776,6 +904,7 @@ export function createCanonicalGeneration({
   });
   async function submitInner(kind, payload, fence) {
     if (!identityOk()) return freeze({ status: "blocked", reason: "unverified" });
+    ensureClient();
     if (!client) return freeze({ status: "blocked", reason: "canonical_client_missing" });
     // Dot 55b8af63 (3): exact canonical signature
     // submit({kind,prompt,html?}, options); brief/instruction map to prompt.
@@ -787,17 +916,20 @@ export function createCanonicalGeneration({
     }
     if (typeof submitFn !== "function")
       return freeze({ status: "blocked", reason: "canonical_client_missing" });
-    const prompt = payload?.prompt ?? payload?.brief ?? payload?.instruction;
-    const input =
+    const prompt =
       kind === "refine"
-        ? { kind, prompt, html: payload?.html }
-        : {
-            kind,
-            prompt,
-            ...(payload?.model ? { model: payload.model } : {}),
-            ...(payload?.references ? { references: payload.references } : {}),
-            ...(payload?.libraryFeatures ? { libraryFeatures: payload.libraryFeatures } : {}),
-          };
+        ? (payload?.instruction ?? payload?.prompt)
+        : (payload?.brief ?? payload?.prompt);
+    const input = {
+      kind,
+      prompt,
+      ...(kind === "refine" ? { html: payload?.html } : {}),
+      ...(payload?.model !== undefined ? { model: payload.model } : {}),
+      ...(payload?.references !== undefined ? { references: payload.references } : {}),
+      ...(payload?.libraryFeatures !== undefined
+        ? { libraryFeatures: payload.libraryFeatures }
+        : {}),
+    };
     let result;
     try {
       result = await submitFn.call(client, input, {});
@@ -824,7 +956,8 @@ export function createCanonicalGeneration({
           copy,
         });
       }
-      const html = typeof result?.html === "string" ? result.html : null;
+      const rawHtml = result?.html;
+      const html = typeof rawHtml === "string" ? rawHtml : null;
       if (rStatus !== "completed" || !html)
         return freeze({
           status: ["blocked", "stale", "unknown"].includes(rStatus) ? rStatus : "unknown",
@@ -934,28 +1067,41 @@ export const receiptCheckStub = async () => null; // superseded by canonical che
 export function createJoinedSaver({
   fetchFn,
   identity,
+  getIdentity = null,
   canonicalClient = null,
   createCanonicalSaveClient = null,
 } = {}) {
   let client = canonicalClient;
-  if (!client && typeof createCanonicalSaveClient === "function" && identity) {
+  // Lazy + live identity: sign-in after bootstrap constructs, and the
+  // factory never captures the stale bootstrap snapshot.
+  const ensureClient = () => {
+    if (client || typeof createCanonicalSaveClient !== "function") return client;
     try {
       client = createCanonicalSaveClient({
         fetchFn,
-        getIdentity: () => identity,
+        getIdentity: getIdentity ?? (() => identity),
       });
     } catch {
       client = null;
     }
-  }
+    return client;
+  };
+  if (identity) ensureClient();
   // Per-project latch state: unknown/conflict/head never leak across
   // projects. label/lastProjectId keep the single-label UI contract.
   const projects = new Map(); // id -> {unknown, conflict, baseRevisionId, draftVersion}
   const inFlight = new Set(); // projectIds with save/check dispatched
+  let identityGen = 0; // bumped by identitySwitch: held settles discard
   let label = SAVE_LABELS.notSavedYet;
   let lastProjectId = null;
-  const boundRef = snapshotIdentity(identity)?.accountRef ?? null;
-  const identityOk = () => boundRef !== null && snapshotIdentity(identity)?.accountRef === boundRef;
+  const currentRef = () => {
+    try {
+      return snapshotIdentity(getIdentity ? getIdentity() : identity)?.accountRef ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const identityOk = (ref = currentRef()) => ref !== null && currentRef() === ref;
   const st = (id) => {
     if (!projects.has(id))
       projects.set(id, {
@@ -983,10 +1129,47 @@ export function createJoinedSaver({
       const resultProjectId = result?.projectId;
       if (resultProjectId !== undefined && resultProjectId !== ctx.projectId)
         throw new Error("receipt project mismatch");
+      const resultAction = result?.action;
+      const resultReason = result?.reason;
+      // Adapter-blocked (stale_head/no_client/flag_off/...) and terminal
+      // canonical statuses are NOT unknown receipts: surface blocked,
+      // never latch check_first deadlock. A pre-existing unknown latch
+      // (check path) is preserved, not cleared, by a blocked check.
+      const TERMINAL = [
+        "storage_unavailable",
+        "local_only",
+        "busy",
+        "not_found",
+        "capacity",
+        "unsupported_revision",
+        "disabled",
+        "invalid",
+        "stale_history",
+        "session_changed",
+        "session_ended",
+      ];
+      if (
+        (resultAction === "blocked" &&
+          typeof resultReason === "string" &&
+          /^[a-z0-9_]{1,60}$/.test(resultReason)) ||
+        TERMINAL.includes(status)
+      ) {
+        const reason = resultAction === "blocked" ? resultReason : status;
+        if (reason === "reopen_first") p.conflict = true;
+        if (reason === "unknown_receipt_pending") p.unknown = true;
+        if (!p.unknown) p.pendingCtx = null;
+        label = p.unknown
+          ? SAVE_LABELS.unknown
+          : p.conflict
+            ? SAVE_LABELS.conflict
+            : SAVE_LABELS.unsaved;
+        p.label = label;
+        return freeze({ action: "blocked", reason, label, saveUnknown: p.unknown });
+      }
       if (
         status === "not_saved" &&
         (revisionId === undefined || revisionId === null) &&
-        draftVersion === undefined
+        (draftVersion === undefined || draftVersion === null)
       ) {
         p.pendingCtx = null;
         // Exact not_saved only: retry allowed, nothing resent here.
@@ -1000,20 +1183,39 @@ export function createJoinedSaver({
           saveUnknown: false,
         });
       }
+      // Durable check after reload: dispatched base is in the canonical
+      // journal, not this tab (ctx.draftVersion null). A valid fresh
+      // receipt still settles, fenced by the known-head guard below.
+      const durableCtx = !Number.isSafeInteger(ctx.draftVersion);
+      if (status === "no_pending_operation" && !p.unknown) {
+        // Durable journal empty after reload: nothing to check, and
+        // Save must not be latched unknown by an empty journal.
+        p.pendingCtx = null;
+        label = p.label;
+        return freeze({
+          action: "none",
+          reason: "no_pending_operation",
+          label,
+          saveUnknown: false,
+        });
+      }
       const freshId =
-        Number.isSafeInteger(ctx.draftVersion) &&
-        ctx.draftVersion >= 0 &&
+        (durableCtx || ctx.draftVersion >= 0) &&
         typeof revisionId === "string" &&
         UUID.test(revisionId) &&
         revisionId !== ctx.baseRevisionId;
       // A receipt settling below an already-reopened newer head is
       // stale: it must never regress the head or paint Saved.
       if (
-        ((status === "confirmed" && freshId && draftVersion === ctx.draftVersion + 1) ||
+        ((status === "confirmed" &&
+          freshId &&
+          (durableCtx
+            ? Number.isSafeInteger(draftVersion) && draftVersion > 0
+            : draftVersion === ctx.draftVersion + 1)) ||
           (status === "newer_revision" &&
             freshId &&
             Number.isSafeInteger(draftVersion) &&
-            draftVersion > ctx.draftVersion)) &&
+            (durableCtx ? draftVersion > 0 : draftVersion > ctx.draftVersion))) &&
         p.draftVersion !== null &&
         Number.isSafeInteger(draftVersion) &&
         (draftVersion < p.draftVersion ||
@@ -1037,12 +1239,13 @@ export function createJoinedSaver({
         status === "confirmed" &&
         freshId &&
         Number.isSafeInteger(draftVersion) &&
-        draftVersion === ctx.draftVersion + 1
+        (durableCtx ? draftVersion > 0 : draftVersion === ctx.draftVersion + 1)
       ) {
         label = SAVE_LABELS.saved;
         p.label = label;
         p.unknown = false;
         p.conflict = false;
+        p.pendingCtx = null;
         p.baseRevisionId = revisionId;
         p.draftVersion = draftVersion;
         return freeze({ action: "saved", revisionId, draftVersion, label, saveUnknown: p.unknown });
@@ -1051,12 +1254,13 @@ export function createJoinedSaver({
         status === "newer_revision" &&
         freshId &&
         Number.isSafeInteger(draftVersion) &&
-        draftVersion > ctx.draftVersion
+        (durableCtx ? draftVersion > 0 : draftVersion > ctx.draftVersion)
       ) {
         label = SAVE_LABELS.conflict;
         p.label = label;
         p.unknown = false;
         p.conflict = true;
+        p.pendingCtx = null;
         return freeze({
           action: "conflict",
           reason: "newer_revision",
@@ -1069,7 +1273,9 @@ export function createJoinedSaver({
       if (status === "conflict") {
         label = SAVE_LABELS.conflict;
         p.label = label;
-        p.conflict = true; // unknown (if latched) is preserved
+        p.conflict = true; // receipt resolved as conflict: reopen remedy
+        p.unknown = false;
+        p.pendingCtx = null;
         return freeze({ action: "conflict", reason: "conflict", label, saveUnknown: p.unknown });
       }
       label = SAVE_LABELS.unknown;
@@ -1097,7 +1303,17 @@ export function createJoinedSaver({
   };
 
   return freeze({
-    available: !!client,
+    get available() {
+      return !!client || typeof createCanonicalSaveClient === "function";
+    },
+    // Identity switch: old account unknown/conflict/head/label never
+    // deadlock or paint under the new account (bootstrap wires this).
+    identitySwitch() {
+      identityGen += 1;
+      projects.clear();
+      label = SAVE_LABELS.notSavedYet;
+      lastProjectId = null;
+    },
     state: (projectId = lastProjectId) => {
       const p = projectId ? projects.get(projectId) : null;
       return freeze({
@@ -1148,14 +1364,17 @@ export function createJoinedSaver({
     },
     label: () => label,
     async save({ projectId, baseRevisionId = null, draftVersion, html } = {}) {
+      const gen = identityGen;
       const known = typeof projectId === "string" ? projects.get(projectId) : null;
-      if (!identityOk())
+      const ownerRef = currentRef();
+      if (!identityOk(ownerRef))
         return freeze({
           action: "blocked",
           reason: "unverified",
           label,
           saveUnknown: known?.unknown ?? anyUnknown(),
         });
+      ensureClient();
       let saveFn = null;
       try {
         saveFn = client?.save;
@@ -1178,7 +1397,7 @@ export function createJoinedSaver({
         ((draftVersion === 0 && baseRevisionId === null) ||
           (draftVersion > 0 && typeof baseRevisionId === "string" && UUID.test(baseRevisionId))) &&
         typeof html === "string" &&
-        html.length > 0;
+        html.trim().length > 0;
       if (!headOk)
         return freeze({
           action: "blocked",
@@ -1236,6 +1455,7 @@ export function createJoinedSaver({
       // Pin the dispatched base: noteReopened while unknown must not
       // move the receipt-check context to the reopened head.
       p.pendingCtx = { baseRevisionId, draftVersion };
+      p.ownerRef = ownerRef;
       let result;
       try {
         result = await saveFn.call(client, { projectId, baseRevisionId, draftVersion, html });
@@ -1244,16 +1464,35 @@ export function createJoinedSaver({
       } finally {
         inFlight.delete(projectId);
       }
+      // Explicit switch cleared this account's state: held settle
+      // discards whole, never relatches/paints under the new account.
+      if (gen !== identityGen)
+        return freeze({ action: "blocked", reason: "identity_changed", label, saveUnknown: false });
       // Post-await identity recheck before painting Saved/conflict.
-      if (!identityOk()) return latchUnknown(projectId, "identity_changed");
+      if (!identityOk(ownerRef)) return latchUnknown(projectId, "identity_changed");
       return settle(result, { projectId, baseRevisionId, draftVersion });
     },
     async check(projectId = lastProjectId) {
+      const gen = identityGen;
+      if (projectId != null && !(typeof projectId === "string" && UUID.test(projectId)))
+        return freeze({
+          action: "blocked",
+          reason: "invalid",
+          label: anyUnknown() ? SAVE_LABELS.unknown : label,
+          saveUnknown: anyUnknown(),
+        });
+      ensureClient();
+      let earlyCheckFn = null;
+      try {
+        earlyCheckFn = client?.check;
+      } catch {
+        earlyCheckFn = null;
+      }
       // Bound to the latched project + its exact dispatched base.
       if (!projectId || !projects.get(projectId)?.unknown) {
         // Dot: Check addresses the selected original durable journal
         // receipt even after reload (no transient latch in this tab).
-        if (projectId && typeof client?.check === "function" && !anyUnknown()) {
+        if (projectId && typeof earlyCheckFn === "function" && !anyUnknown()) {
           // fall through to canonical check below
         } else if (anyUnknown())
           return freeze({
@@ -1262,16 +1501,28 @@ export function createJoinedSaver({
             label: SAVE_LABELS.unknown,
             saveUnknown: true,
           });
+        else if (projectId)
+          return freeze({
+            action: "blocked",
+            reason: "canonical_client_missing",
+            label,
+            saveUnknown: false,
+          });
         else return freeze({ action: "none", label, saveUnknown: false });
       }
       const p = st(projectId);
-      if (!identityOk())
+      const ownerRef = p.ownerRef ?? currentRef();
+      // Pin durable-check owner before dispatch: a switch mid-check must
+      // not let the next check dispatch A's journal under B.
+      if (!p.ownerRef && ownerRef) p.ownerRef = ownerRef;
+      if (!identityOk(ownerRef))
         return freeze({
           action: "unknown",
           reason: "unverified",
           label: SAVE_LABELS.unknown,
           saveUnknown: true,
         });
+      ensureClient();
       let checkFn = null;
       try {
         checkFn = client?.check;
@@ -1279,7 +1530,12 @@ export function createJoinedSaver({
         checkFn = null;
       }
       if (typeof checkFn !== "function")
-        return freeze({ action: "unknown", label: SAVE_LABELS.unknown, saveUnknown: true });
+        return freeze({
+          action: "blocked",
+          reason: "canonical_client_missing",
+          label: p.unknown ? SAVE_LABELS.unknown : label,
+          saveUnknown: p.unknown,
+        });
       if (inFlight.has(projectId))
         return freeze({
           action: "blocked",
@@ -1302,7 +1558,9 @@ export function createJoinedSaver({
       } finally {
         inFlight.delete(projectId);
       }
-      if (!identityOk()) return latchUnknown(projectId, "identity_changed");
+      if (gen !== identityGen)
+        return freeze({ action: "blocked", reason: "identity_changed", label, saveUnknown: false });
+      if (!identityOk(ownerRef)) return latchUnknown(projectId, "identity_changed");
       // not_recorded/no_pending/malformed newer never clear unknown;
       // only exact confirmed (base+1) or valid newer settle it.
       return settle(result, ctx);
@@ -1403,22 +1661,28 @@ async function bootstrapStudioJoinInner({
   // Dot blocker 2: capture actual Save factory via canonical adapter
   // over captureBoundWorkspaceClient lease when composition supplies it.
   let saveClient = canonicalClient;
+  let sharedAdapter = null;
   if (!saveClient && typeof captureClient === "function") {
     const adapter = createCanonicalAdapter({
-      flags: { WORKSPACE_MOUNT_ENABLED: "true", CANONICAL_CLIENT_ENABLED: "true" },
+      flags: { WORKSPACE_MOUNT_ENABLED: true, CANONICAL_CLIENT_ENABLED: true },
       captureClient,
       getDraftHtml: () => appSeam?.getHtml?.() ?? "",
       setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
     });
+    sharedAdapter = adapter;
     saveClient = {
-      save: async ({ projectId, html }) => adapter.save(projectId, html),
+      save: async ({ projectId, baseRevisionId, draftVersion, html }) =>
+        adapter.save(projectId, html, { baseRevisionId, draftVersion }),
       check: async (projectId) => adapter.check(projectId),
-      refresh: () => adapter.refresh(),
+      open: async (projectId) => adapter.open(projectId),
+      history: async (projectId) => adapter.history(projectId),
+      refresh: (opts) => adapter.refresh(opts),
     };
   }
   const saver = createJoinedSaver({
     fetchFn,
     identity,
+    getIdentity: identityHolder.get,
     canonicalClient: saveClient,
     createCanonicalSaveClient,
   });
@@ -1428,6 +1692,7 @@ async function bootstrapStudioJoinInner({
     flags: config.flags,
     events: win,
     captureClient,
+    canonicalAdapter: sharedAdapter,
     getDraftHtml: () => appSeam?.getHtml?.() ?? "",
     setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
     externalSave: async ({ projectId, baseRevisionId, draftVersion, html }) => {
@@ -1470,10 +1735,11 @@ async function bootstrapStudioJoinInner({
   quotaRoot.id = "joinQuota";
   (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
   let quotaAdapter = null;
+  const generationRef = { current: null };
   const presentation = createAccountQuotaPresentation({
     root: quotaRoot,
     onCheckAgain: () => quotaAdapter?.refresh(),
-    onStopWaiting: () => live.announce("Stopped waiting. Your draft is unchanged."),
+    onStopWaiting: () => generationRef.current?.stopWaiting?.() === true,
   });
   quotaAdapter = createQuotaFetchAdapter({
     fetchFn,
@@ -1501,6 +1767,7 @@ async function bootstrapStudioJoinInner({
       quotaAdapter.refresh().catch(() => {});
     },
   });
+  generationRef.current = generation;
   const submit = async (kind, payload) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
@@ -1563,12 +1830,16 @@ async function bootstrapStudioJoinInner({
       subtree: true,
     });
   }
+  let lastIdentityRef = identity?.accountRef ?? null;
   const refreshIdentity = async () => {
-    const before = identityHolder.get()?.accountRef;
     const next = await identityHolder.refresh(fetchFn);
-    if (next?.accountRef !== before) {
+    // Compare against the last displayed ref, not holder.get(): after
+    // expiry get() is already null, and loss must still clear latches.
+    if ((next?.accountRef ?? null) !== lastIdentityRef) {
+      lastIdentityRef = next?.accountRef ?? null;
+      saver.identitySwitch();
       quotaAdapter.identitySwitch();
-      await saveClient?.refresh?.().catch(() => {});
+      await saveClient?.refresh?.({ identityChanged: true }).catch(() => {});
       await mount.refreshIdentity?.().catch(() => {});
     }
     return next;
@@ -1594,19 +1865,28 @@ async function bootstrapStudioJoinInner({
   });
 }
 
-const bootstrappedDocs = new WeakSet();
+const bootstrappedDocs = new WeakMap(); // doc -> "pending" | "joined" | "failed"
 export async function bootstrapStudioJoin(opts = {}) {
   // One join per document: a second bootstrap must not double-intercept
   // buttons, duplicate the quota root, or double-dispatch generation.
+  // A flag-off result has no side effects, so a later retry may join;
+  // a failure after partial side effects stays fenced.
+  const doc = opts.document;
+  const trackable = doc && (typeof doc === "object" || typeof doc === "function");
   try {
-    const doc = opts.document;
-    if (doc && (typeof doc === "object" || typeof doc === "function")) {
+    if (trackable) {
       if (bootstrappedDocs.has(doc))
         return freeze({ enabled: false, reason: "already_bootstrapped" });
-      bootstrappedDocs.add(doc);
+      bootstrappedDocs.set(doc, "pending");
     }
-    return await bootstrapStudioJoinInner(opts);
+    const result = await bootstrapStudioJoinInner(opts);
+    if (trackable) {
+      if (result.enabled) bootstrappedDocs.set(doc, "joined");
+      else bootstrappedDocs.delete(doc); // flag-off: retry allowed
+    }
+    return result;
   } catch {
+    if (trackable) bootstrappedDocs.set(doc, "failed");
     try {
       if (opts.document?.documentElement)
         opts.document.documentElement.dataset.workspaceMount = "off";

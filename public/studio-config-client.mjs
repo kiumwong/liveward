@@ -22,7 +22,7 @@ async function readConfig(response, signal) {
     return false;
   }
   const reader = response.body.getReader();
-  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true });
+  const decoder = new globalThis.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const cancel = () => void reader.cancel().catch(() => {});
   signal?.addEventListener("abort", cancel, { once: true });
   let size = 0,
