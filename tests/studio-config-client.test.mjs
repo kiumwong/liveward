@@ -165,3 +165,20 @@ test("refused response does not retain a stalled body", async () => {
   assert.equal(await loadWorkspaceMountFlag({ fetchFn: () => response }), false);
   assert.equal(canceled, 1);
 });
+
+test("default timeout aborts held configuration headers without retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  let signal;
+  const pending = loadWorkspaceMountFlag({
+    fetchFn: (_path, init) => {
+      calls++;
+      signal = init.signal;
+      return new Promise(() => {});
+    },
+  });
+  t.mock.timers.tick(10000);
+  assert.equal(await pending, false);
+  assert.equal(signal.aborted, true);
+  assert.equal(calls, 1);
+});
