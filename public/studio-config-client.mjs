@@ -70,26 +70,23 @@ async function fetchFlag(fetchFn, signal) {
 }
 
 export async function loadWorkspaceMountFlag({ fetchFn, signal } = {}) {
-  if (!signal) {
-    const controller = new globalThis.AbortController();
-    const timeout = globalThis.setTimeout(() => controller.abort(), 10000);
-    try {
-      return await loadWorkspaceMountFlag({ fetchFn, signal: controller.signal });
-    } finally {
-      globalThis.clearTimeout(timeout);
-    }
-  }
+  if (signal?.aborted) return false;
+  const controller = new globalThis.AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timeout = globalThis.setTimeout(abort, 10000);
   let cancel;
   try {
-    if (signal.aborted) return false;
     const stopped = new Promise((resolve) => {
       cancel = () => resolve(false);
-      signal.addEventListener("abort", cancel, { once: true });
+      controller.signal.addEventListener("abort", cancel, { once: true });
     });
-    return await Promise.race([fetchFlag(fetchFn, signal), stopped]);
+    return await Promise.race([fetchFlag(fetchFn, controller.signal), stopped]);
   } catch {
     return false;
   } finally {
-    if (cancel) signal.removeEventListener("abort", cancel);
+    globalThis.clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+    if (cancel) controller.signal.removeEventListener("abort", cancel);
   }
 }
