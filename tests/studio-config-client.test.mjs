@@ -17,6 +17,8 @@ test("strict server enabled reply only, one private-data-free same-origin GET", 
     }),
     true,
   );
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+  assert.equal(calls[0].init.signal.aborted, false);
   assert.deepEqual(calls, [
     {
       path: "/api/studio/config",
@@ -27,6 +29,7 @@ test("strict server enabled reply only, one private-data-free same-origin GET", 
         redirect: "error",
         referrerPolicy: "no-referrer",
         headers: { Accept: "application/json" },
+        signal: calls[0].init.signal,
       },
     },
   ]);
