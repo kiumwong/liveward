@@ -2204,9 +2204,9 @@ function updateCreationReady() {
       ? "2 generations + 3 refinements per day. Resets daily."
       : !auth
         ? "Enter the founder pilot token (person icon, top right) to generate or refine."
-      : !references.length
-        ? "Ready to generate. Add inspiration to influence the design and outcome."
-        : "Ready to generate with your selected website inspiration.";
+        : !references.length
+          ? "Ready to generate. Add inspiration to influence the design and outcome."
+          : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";

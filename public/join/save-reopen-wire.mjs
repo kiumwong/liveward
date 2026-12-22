@@ -76,7 +76,12 @@ export const SAVE_LABELS = Object.freeze({
 export function isStrictlyVerified(identity) {
   if (!identity || typeof identity !== "object") return false;
   if (get(identity, "status") !== "active") return false;
-  return get(identity, "verified") === true || get(identity, "emailVerified") === true;
+  // Contradictory verified fields refuse: neither may be
+  // present-but-not-true, and at least one must be true.
+  const v = get(identity, "verified");
+  const e = get(identity, "emailVerified");
+  if ((v !== undefined && v !== true) || (e !== undefined && e !== true)) return false;
+  return v === true || e === true;
 }
 
 export function createSaveReopenWire(init = {}) {
@@ -127,10 +132,7 @@ export function createSaveReopenWire(init = {}) {
       fenced: status === "fenced",
       fenceReason,
       needsReverify,
-      canSave:
-        !needsReverify &&
-        (status === "dirty") &&
-        inFlight === null,
+      canSave: !needsReverify && status === "dirty" && inFlight === null,
       localSnapshot,
       savedSnapshot,
       reopenPin: reopenPin ? Object.freeze({ ...reopenPin }) : null,
@@ -161,10 +163,8 @@ export function createSaveReopenWire(init = {}) {
       return out("blocked", { reason: "identity_unreadable" });
     if ((str(ref) && ref !== accountRef) || (int(ep) && ep !== epoch))
       return fence("account_switch");
-    if (ref !== accountRef || ep !== epoch)
-      return out("blocked", { reason: "identity_mismatch" });
-    if (!isStrictlyVerified(identity))
-      return out("blocked", { reason: "not_verified" });
+    if (ref !== accountRef || ep !== epoch) return out("blocked", { reason: "identity_mismatch" });
+    if (!isStrictlyVerified(identity)) return out("blocked", { reason: "not_verified" });
     return null;
   }
 
@@ -214,10 +214,8 @@ export function createSaveReopenWire(init = {}) {
       const pid = get(payload, "projectId");
       const rev = get(payload, "revision");
       const snap = get(payload, "snapshot");
-      if (!str(pid) || !int(rev) || !str(snap))
-        return out("blocked", { reason: "malformed_open" });
-      if (!echoOk(payload, { accountRef, epoch }))
-        return fence("account_switch");
+      if (!str(pid) || !int(rev) || !str(snap)) return out("blocked", { reason: "malformed_open" });
+      if (!echoOk(payload, { accountRef, epoch })) return fence("account_switch");
       projectId = pid;
       baseRevision = rev;
       savedSnapshot = snap;
@@ -238,8 +236,7 @@ export function createSaveReopenWire(init = {}) {
       if (status === "fenced") return out("blocked", { reason: fenceReason ?? "fenced" });
       if (status === "empty") return out("blocked", { reason: "no_project_open" });
       localSnapshot = snapshot;
-      if (status === "clean" || status === "dirty")
-        status = dirty() ? "dirty" : "clean";
+      if (status === "clean" || status === "dirty") status = dirty() ? "dirty" : "clean";
       // saving/unknown/conflict: status stands; dirty() tracks the
       // newer local work so an ack can never claim it saved.
       if (identity !== undefined) {
@@ -247,11 +244,14 @@ export function createSaveReopenWire(init = {}) {
         if (blocked) return out(blocked.action, { reason: blocked.reason, localPreserved: true });
       }
       if (status === "unknown")
-        return out("blocked", { reason: "save_unknown_no_resend", localPreserved: true, nextStep: "receipt_check" });
+        return out("blocked", {
+          reason: "save_unknown_no_resend",
+          localPreserved: true,
+          nextStep: "receipt_check",
+        });
       if (status === "conflict")
         return out("blocked", { reason: "conflict_unresolved", localPreserved: true });
-      if (needsReverify)
-        return out("blocked", { reason: "needs_reverify", localPreserved: true });
+      if (needsReverify) return out("blocked", { reason: "needs_reverify", localPreserved: true });
       if (!dirty()) return out("none", { reason: "back_to_saved_snapshot" });
       return out("schedule_autosave", { reason: inFlight ? "edit_during_save" : "dirty" });
     },
@@ -269,8 +269,7 @@ export function createSaveReopenWire(init = {}) {
       if (blocked) return blocked;
       if (status === "unknown")
         return out("blocked", { reason: "save_unknown_no_resend", nextStep: "receipt_check" });
-      if (status === "conflict")
-        return out("blocked", { reason: "conflict_unresolved" });
+      if (status === "conflict") return out("blocked", { reason: "conflict_unresolved" });
       if (inFlight) return out("blocked", { reason: "save_in_flight" });
       if (status === "empty") return out("blocked", { reason: "no_project_open" });
       if (!dirty()) return out("noop", { reason: "not_dirty" });
@@ -310,13 +309,16 @@ export function createSaveReopenWire(init = {}) {
       if (kind === UNREADABLE || http === UNREADABLE) return markUnknown("ack_unreadable");
 
       // Definitive auth loss: fence, never resend under this buffer.
-      if (kind === "unauthorized" || http === 401 || http === 403)
-        return fence("unauthorized");
+      if (kind === "unauthorized" || http === 401 || http === 403) return fence("unauthorized");
       // Unknown outcome class first: 5xx (incl. 503), timeout,
       // network, or an explicit unknown — even if the body claims
       // "saved", a 503 is never Saved.
       if (
-        kind === "unknown" || kind === "timeout" || kind === "network" ||
+        kind === "unknown" ||
+        kind === "timeout" ||
+        kind === "network" ||
+        http === 408 || // timeout: the save may have landed
+        http === 429 || // rate-limited: outcome not definitive here
         (int(http) && http >= 500 && http <= 599)
       )
         return markUnknown(int(http) ? `http_${http}` : String(kind));
@@ -370,6 +372,9 @@ export function createSaveReopenWire(init = {}) {
       // Definitive 4xx rejection: not saved, not unknown; local work
       // stays dirty and an explicit retry is allowed after a fix.
       if (int(http) && http >= 400 && http <= 499) {
+        // A rejection naming another project/base/echo settles
+        // nothing: the dispatched save's outcome stays unknown.
+        if (!exactTarget || !echoes) return markUnknown("rejection_ack_mismatch");
         inFlight = null;
         status = dirty() ? "dirty" : "clean";
         lastError = `http_${http}`;
@@ -416,7 +421,9 @@ export function createSaveReopenWire(init = {}) {
         status = dirty() ? "dirty" : "clean";
         return out(dirty() ? "saved_snapshot" : "saved", {
           revision: rev,
-          ...(dirty() ? { reason: "edit_during_save_still_unsaved", nextStep: "schedule_autosave" } : {}),
+          ...(dirty()
+            ? { reason: "edit_during_save_still_unsaved", nextStep: "schedule_autosave" }
+            : {}),
         });
       }
       // not_saved: retry becomes allowed, but nothing is resent here.
@@ -506,9 +513,7 @@ export function createSaveReopenWire(init = {}) {
         const ep = get(identity, "epoch");
         if (ref === accountRef && ep === epoch && get(identity, "status") === "active")
           return out("none", { reason: "same_account" });
-        return fence(
-          str(ref) && ref !== accountRef ? "account_switch" : "identity_ended",
-        );
+        return fence(str(ref) && ref !== accountRef ? "account_switch" : "identity_ended");
       }
       return fence("identity_ended");
     },

@@ -39,12 +39,7 @@ export const RESET_COPY = "Resets daily";
 
 export const GENERATION_KINDS = Object.freeze(["generate", "refine"]);
 
-const ACTIVE_STATUSES = new Set([
-  "active",
-  "signed_in",
-  "signed-in",
-  "authenticated",
-]);
+const ACTIVE_STATUSES = new Set(["active", "signed_in", "signed-in", "authenticated"]);
 
 const GUEST_STATUSES = new Set(["guest", "anonymous", "signed_out", "signed-out"]);
 
@@ -106,8 +101,7 @@ export function accountKeyOf(identity) {
 // non-guest account with an account key is allowed; everything else
 // is blocked with a distinct reason and must not dispatch.
 export function classifyIdentity(identity) {
-  const blocked = (reason, copy) =>
-    freeze({ allowed: false, reason, copy, accountKey: null });
+  const blocked = (reason, copy) => freeze({ allowed: false, reason, copy, accountKey: null });
   const snap = snapshotIdentity(identity);
   if (!snap) {
     return blocked("sign_in_required", "Sign in to generate your site.");
@@ -120,10 +114,7 @@ export function classifyIdentity(identity) {
     snap.role === "guest" ||
     (typeof snap.status === "string" && GUEST_STATUSES.has(snap.status));
   if (isGuest) {
-    return blocked(
-      "guest_not_allowed",
-      "Sign in with a verified account to generate your site.",
-    );
+    return blocked("guest_not_allowed", "Sign in with a verified account to generate your site.");
   }
   if (snap.status !== undefined && snap.status !== null) {
     if (typeof snap.status !== "string" || !ACTIVE_STATUSES.has(snap.status)) {
@@ -133,16 +124,10 @@ export function classifyIdentity(identity) {
   // Fail closed on contradiction: an explicit false anywhere blocks,
   // and at least one explicit true is required.
   if (snap.verified === false || snap.emailVerified === false) {
-    return blocked(
-      "unverified",
-      "Verify your account before generating your site.",
-    );
+    return blocked("unverified", "Verify your account before generating your site.");
   }
   if (snap.verified !== true && snap.emailVerified !== true) {
-    return blocked(
-      "unverified",
-      "Verify your account before generating your site.",
-    );
+    return blocked("unverified", "Verify your account before generating your site.");
   }
   const accountKey = accountKeyFromSnapshot(snap);
   if (accountKey === null) {
@@ -156,12 +141,7 @@ export function isVerifiedAccount(identity) {
 }
 
 function validCount(value, max) {
-  return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= max
-  );
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
 function nounFor(kind, count) {
@@ -222,8 +202,7 @@ export function quotaView(quota, kind = "generate") {
   if (!validCount(personal, personalCap)) return unknown;
   if (!validCount(shared, SHARED_DAILY_LIMIT)) return unknown;
   const effective = Math.min(personal, shared);
-  const limitedBy =
-    effective === 0 ? (personal === 0 ? "personal" : "shared") : null;
+  const limitedBy = effective === 0 ? (personal === 0 ? "personal" : "shared") : null;
   return freeze({
     known: true,
     kind,
@@ -264,8 +243,7 @@ function nonBlankString(value) {
 // .html is the exact string passed in. `path` is whatever route the
 // mount supplies via options.endpoints; this module invents none.
 export function buildGenerationRequest(kind, payload, options = {}) {
-  const refuse = (reason, copy) =>
-    freeze({ allowed: false, reason, copy, request: null });
+  const refuse = (reason, copy) => freeze({ allowed: false, reason, copy, request: null });
   if (!GENERATION_KINDS.includes(kind)) {
     return refuse("unknown_kind", "That action isn't available.");
   }
@@ -434,9 +412,7 @@ export function classifyGenerationOutcome({ kind = "generate", response, error }
   }
   if (status === 429) {
     const limitedBy =
-      limitedByRaw === "personal" || limitedByRaw === "shared"
-        ? limitedByRaw
-        : null;
+      limitedByRaw === "personal" || limitedByRaw === "shared" ? limitedByRaw : null;
     return freeze({
       status: "limit",
       reason: limitedBy === null ? "limit_unknown_scope" : `limit_${limitedBy}`,
@@ -535,12 +511,7 @@ export function classifyGenerationOutcome({ kind = "generate", response, error }
 // Each submit also takes a fence: { lease, canApply } where canApply
 // is the mount's lease check. A missing or throwing canApply fails
 // closed. There is deliberately no retry, queue, or fallback path.
-export function createAccountGenerationWire({
-  dispatch,
-  getIdentity,
-  onApply,
-  endpoints,
-} = {}) {
+export function createAccountGenerationWire({ dispatch, getIdentity, onApply, endpoints } = {}) {
   if (typeof dispatch !== "function") {
     throw new TypeError("createAccountGenerationWire requires a dispatch function");
   }
@@ -585,11 +556,7 @@ export function createAccountGenerationWire({
     // Single-flight is claimed synchronously, before any await, and
     // is shared across generate and refine.
     if (inFlight) {
-      return refused(
-        "blocked",
-        "in_flight",
-        "One generation is already in progress.",
-      );
+      return refused("blocked", "in_flight", "One generation is already in progress.");
     }
     const plan = planGeneration({
       identity: readIdentity(),
@@ -609,11 +576,7 @@ export function createAccountGenerationWire({
     }
     // Lease fence before dispatch: a stale lease sends nothing.
     if (!fencePasses(fence)) {
-      return refused(
-        "stale",
-        "stale_lease",
-        "Your site changed, so nothing was sent.",
-      );
+      return refused("stale", "stale_lease", "Your site changed, so nothing was sent.");
     }
     inFlight = true;
     let outcome;
@@ -636,11 +599,7 @@ export function createAccountGenerationWire({
       // stale lease or an account switch discards the result whole,
       // with no HTML or quota leaking into the new context.
       const nowVerdict = classifyIdentity(readIdentity());
-      if (
-        !fencePasses(fence) ||
-        !nowVerdict.allowed ||
-        nowVerdict.accountKey !== plan.accountKey
-      ) {
+      if (!fencePasses(fence) || !nowVerdict.allowed || nowVerdict.accountKey !== plan.accountKey) {
         return freeze({
           status: "stale",
           reason: "stale_or_account_changed",

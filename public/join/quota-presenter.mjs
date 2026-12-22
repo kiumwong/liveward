@@ -5,8 +5,7 @@
 // never decrements optimistically, and never invents a counter.
 //
 // Frozen customer copy (exact, do not paraphrase):
-export const FROZEN_QUOTA_COPY =
-  "2 generations + 3 refinements per day. Resets daily.";
+export const FROZEN_QUOTA_COPY = "2 generations + 3 refinements per day. Resets daily.";
 
 // Separate personal pools: exhausting one never exhausts the other.
 export const QUOTA_CAPS = Object.freeze({ generations: 2, refinements: 3 });
@@ -34,6 +33,7 @@ const STALE_PATTERNS = Object.freeze([
       /\b(?:5|five)\s+(?:free\s+)?(?:generations?|refinements?|attempts?)\b/i,
       /\bfree\b[^.!?]{0,40}\b(?:5|five)\b/i,
       /\b(?:5|five)\s*(?:\/|per)\s*day\b/i,
+      /\b(?:5|five)\s+(?:sites?|websites?)\b[^.!?]{0,20}\b(?:day|daily)\b/i,
     ],
   },
   {
@@ -44,9 +44,13 @@ const STALE_PATTERNS = Object.freeze([
   },
   {
     code: "stale_midnight_utc",
-    message:
-      'Stale midnight-UTC reset copy; frozen copy says only "Resets daily."',
-    patterns: [/\bmidnight\b/i, /\bUTC\b/, /\b00:00\s*(?:GMT|Z)\b/i],
+    message: 'Stale midnight-UTC reset copy; frozen copy says only "Resets daily."',
+    patterns: [
+      /\bmid-?night\b/i,
+      /\bUTC\b/,
+      /\b0?0:00\s*(?:GMT|Z|UTC)\b/i,
+      /\b12\s*(?:am|a\.m\.)\b/i,
+    ],
   },
 ]);
 
@@ -57,9 +61,33 @@ const STALE_PATTERNS = Object.freeze([
  * on copy content, so callers can surface every violation at once.
  */
 export function lintQuotaCopy(input) {
-  const texts = (Array.isArray(input) ? input : [input]).filter(
-    (t) => typeof t === "string",
-  );
+  // Strip zero-width/format chars so an evasion spelling cannot pass.
+  const texts = (Array.isArray(input) ? input : [input])
+    .filter((t) => typeof t === "string")
+    .map((t) =>
+      t
+        .normalize("NFKC")
+        .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "")
+        // Cyrillic/Greek confusables that spell stale words (guest…).
+        .replace(
+          /[\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u03bf\u03b1\u03b5]/g,
+          (c) =>
+            ({
+              "\u0430": "a",
+              "\u0435": "e",
+              "\u043e": "o",
+              "\u0440": "p",
+              "\u0441": "c",
+              "\u0445": "x",
+              "\u0443": "y",
+              "\u0456": "i",
+              "\u0458": "j",
+              "\u03bf": "o",
+              "\u03b1": "a",
+              "\u03b5": "e",
+            })[c],
+        ),
+    );
   const violations = [];
   for (const text of texts) {
     for (const rule of STALE_PATTERNS) {
@@ -105,6 +133,26 @@ function isCountInRange(value, cap) {
 }
 
 function normalizePool(kind, reading) {
+  try {
+    return normalizePoolInner(kind, reading);
+  } catch {
+    const cap = QUOTA_CAPS[kind],
+      label = POOL_LABELS[kind];
+    return {
+      kind,
+      label,
+      known: false,
+      state: "unknown",
+      used: null,
+      remaining: null,
+      limit: cap,
+      exhausted: null,
+      text: `${label}: usage unavailable right now.`,
+      progressbar: null,
+    };
+  }
+}
+function normalizePoolInner(kind, reading) {
   const cap = QUOTA_CAPS[kind];
   const label = POOL_LABELS[kind];
   const unknown = {
@@ -185,13 +233,19 @@ function normalizePool(kind, reading) {
 
 export function presentQuota(input = {}) {
   const source = input != null && typeof input === "object" ? input : {};
-  const generations = normalizePool("generations", source.generations);
-  const refinements = normalizePool("refinements", source.refinements);
+  const read = (k) => {
+    try {
+      return source[k];
+    } catch {
+      return undefined;
+    }
+  };
+  const generations = normalizePool("generations", read("generations"));
+  const refinements = normalizePool("refinements", read("refinements"));
 
+  const sharedRaw = read("sharedPool");
   const sharedState =
-    source.sharedPool === "exhausted" || source.sharedPool === "available"
-      ? source.sharedPool
-      : "unknown";
+    sharedRaw === "exhausted" || sharedRaw === "available" ? sharedRaw : "unknown";
   const sharedExhausted = sharedState === "exhausted";
   const sharedPool = {
     state: sharedState,
@@ -225,8 +279,7 @@ export function presentQuota(input = {}) {
   // known; unknown pools say so plainly instead of implying 0/exhausted.
   const parts = [generations.text, refinements.text];
   if (sharedPool.text) parts.push(sharedPool.text);
-  const anyBlocked =
-    !actions.generate.enabled || !actions.refine.enabled;
+  const anyBlocked = !actions.generate.enabled || !actions.refine.enabled;
   if (anyBlocked) {
     parts.push("You can still edit, save, and reopen your work.");
   }

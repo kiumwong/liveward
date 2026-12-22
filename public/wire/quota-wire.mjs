@@ -6,8 +6,7 @@
 import { presentQuota, FROZEN_QUOTA_COPY } from "../join/quota-presenter.mjs";
 
 export function buildQuotaView({ env = {}, state = {} } = {}) {
-  if (env?.WORKSPACE_MOUNT_ENABLED !== "true")
-    return { mounted: false, state: "off", copy: null };
+  if (env?.WORKSPACE_MOUNT_ENABLED !== "true") return { mounted: false, state: "off", copy: null };
   const known =
     state?.known === true &&
     Number.isInteger(state.generateRemaining) &&
@@ -17,8 +16,7 @@ export function buildQuotaView({ env = {}, state = {} } = {}) {
       ? {
           generations: { remaining: state.generateRemaining },
           refinements: { remaining: state.refineRemaining },
-          sharedPool:
-            state.sharedAttemptsRemaining === 0 ? "exhausted" : "available",
+          sharedPool: state.sharedAttemptsRemaining === 0 ? "exhausted" : "available",
         }
       : { generations: null, refinements: null, sharedPool: "unknown" },
   );

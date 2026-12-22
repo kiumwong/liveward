@@ -10,24 +10,18 @@
 // Nothing here grants or infers permission to Generate or Refine.
 
 const COPY = Object.freeze({
-  policy:
-    "2 generations + 3 refinements per day. Resets daily.",
-  generationExhausted:
-    "You've used today's 2 generations. Resets daily.",
-  refinementExhausted:
-    "You've used today's 3 refinements. Resets daily.",
-  sharedAttempts:
-    "Liveward's shared daily capacity has been reached. Resets daily.",
-  sharedCompute:
-    "Liveward's shared daily capacity has been reached. Resets daily.",
+  policy: "2 generations + 3 refinements per day. Resets daily.",
+  generationExhausted: "You've used today's 2 generations. Resets daily.",
+  refinementExhausted: "You've used today's 3 refinements. Resets daily.",
+  sharedAttempts: "Liveward's shared daily capacity has been reached. Resets daily.",
+  sharedCompute: "Liveward's shared daily capacity has been reached. Resets daily.",
   unknown: "We couldn't verify your remaining usage. Check again.",
   active: "A generation or refinement is already in progress.",
   stopWaiting:
     "We couldn't confirm the result. Your previous draft is unchanged. " +
     "The request may still count toward your limit.",
   signIn: "Sign in to see your remaining usage.",
-  sessionChanged:
-    "Your session changed. Check again to see your remaining usage.",
+  sessionChanged: "Your session changed. Check again to see your remaining usage.",
 });
 
 const LIMIT_REASONS = new Set([
@@ -37,8 +31,7 @@ const LIMIT_REASONS = new Set([
   "shared_compute",
 ]);
 
-const within = (value, cap) =>
-  Number.isSafeInteger(value) && value >= 0 && value <= cap;
+const within = (value, cap) => Number.isSafeInteger(value) && value >= 0 && value <= cap;
 
 // A view is only trusted when it matches the canonical client contract
 // exactly; anything else renders as unknown with no numbers or reset claim.
@@ -93,11 +86,7 @@ const STYLE = [
   "align-items:stretch}.lw-quota button{width:100%}}",
 ].join("");
 
-export function createAccountQuotaPresentation({
-  root,
-  onCheckAgain,
-  onStopWaiting,
-} = {}) {
+export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiting } = {}) {
   const doc = root?.ownerDocument;
   if (
     !root ||
@@ -140,8 +129,7 @@ export function createAccountQuotaPresentation({
     if (destroyed) return;
     generation += 1;
     const identityInvalid =
-      outcome?.status === "session_changed" ||
-      outcome?.status === "sign_in_required";
+      outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
     // Identity invalidation suppresses any previously known account numbers.
     const known = isCanonicalQuotaView(view) && !identityInvalid;
     const parts = [];
@@ -214,10 +202,7 @@ export function createAccountQuotaPresentation({
     stoppedEpoch = activeEpoch;
     stopButton.disabled = true;
     stopButton.hidden = true;
-    if (
-      doc.activeElement === stopButton &&
-      typeof message.focus === "function"
-    ) {
+    if (doc.activeElement === stopButton && typeof message.focus === "function") {
       message.focus();
     }
     generation += 1;

@@ -68,7 +68,8 @@ import { createEditorBuffer } from "./wire/editor-buffer-wire.mjs";
 import { createAnnouncer } from "./wire/announce-wire.mjs";
 import { createCanonicalAdapter } from "./canonical-adapter.mjs";
 
-export const mountEnabled = (flags = {}) => flags?.WORKSPACE_MOUNT_ENABLED === "true";
+export const mountEnabled = (flags = {}) =>
+  flags?.workspaceMountEnabled === true || flags?.WORKSPACE_MOUNT_ENABLED === true;
 
 export function saveStatusCopy(session, { unknown = false } = {}) {
   const a = session?.autosave;
@@ -298,16 +299,13 @@ export function createStudioMount({
       : null;
     showNote(
       quotaNoteEl,
-      quota?.mounted
-        ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
-        : "",
+      quota?.mounted ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ") : "",
     );
     statusEl.textContent = checking
       ? "Checking your account…"
       : signedOutNotice && session.identity?.status !== "active"
         ? "Signed out — sign in to see your websites"
-        : externalSaveLabel ??
-          saveStatusCopy(session, { unknown: saveUnknown });
+        : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
     announcer.announceSaveState(statusEl.textContent);
     checkBtn.hidden = !saveUnknown;
     // Expiring-soon warning from the identity guard model (5-min warn).
