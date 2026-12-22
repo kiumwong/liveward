@@ -153,10 +153,33 @@ for (const name of [
   "content-csp.js",
   "photo-swap.js",
   "studio-public-auth.js",
+  // Default-off workspace entry still loads its exact static module graph.
+  "autosave-controller.mjs",
+  "bound-request.mjs",
+  "bound-session.mjs",
+  "canonical-adapter.mjs",
+  "conflict-resolution.mjs",
+  "connectivity-retry.mjs",
+  "dashboard-nav.mjs",
+  "history-adapter.mjs",
+  "identity-epoch.mjs",
+  "identity-response-guard.mjs",
+  "r92-fe1.mjs",
+  "r92-fe2.mjs",
+  "r92-fe4.mjs",
+  "remote-markers.mjs",
+  "revisions-controller.mjs",
+  "tab-coordination.mjs",
+  "wire/announce-wire.mjs",
+  "wire/dashboard-wire.mjs",
+  "wire/editor-buffer-wire.mjs",
+  "wire/quota-wire.mjs",
+  "workspace-mount.mjs",
+  "workspace-session.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
-let studioUnexpected = 0;
+const studioUnexpected = [];
 const studioServer = http.createServer((req, res) => {
   if (req.url === "/api/model-default") {
     res.setHeader("content-type", "application/json");
@@ -176,11 +199,12 @@ const studioServer = http.createServer((req, res) => {
   }
   const path = req.url === "/" ? "/index.html" : req.url;
   if (studioAssets.has(path)) {
-    const type = path.endsWith(".js")
-      ? "text/javascript"
-      : path.endsWith(".css")
-        ? "text/css"
-        : "text/html";
+    const type =
+      path.endsWith(".js") || path.endsWith(".mjs")
+        ? "text/javascript"
+        : path.endsWith(".css")
+          ? "text/css"
+          : "text/html";
     res.setHeader("content-type", type);
     res.end(studioAssets.get(path));
     return;
@@ -190,7 +214,7 @@ const studioServer = http.createServer((req, res) => {
     res.end();
     return;
   }
-  studioUnexpected++;
+  studioUnexpected.push(req.url);
   res.statusCode = 404;
   res.end();
 });
@@ -248,7 +272,7 @@ try {
     assert.match(output, /id="publishDialog"[^>]*hidden/);
     assert.match(output, /id="clarification"[^>]*hidden/);
     assert.match(output, /id="galleryReplace"[^>]*hidden/);
-    assert.equal(studioUnexpected, 0);
+    assert.deepEqual(studioUnexpected, [], "Unexpected Studio requests");
   }
   console.log(
     "PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden",

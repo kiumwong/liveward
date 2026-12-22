@@ -161,3 +161,6 @@ vite.config.ts.timestamp-*
 .dev.vars.*
 !.dev.vars.example
 .wrangler/
+
+# Explicit local workspace candidate generated browser assets
+/public/generated/workspace/

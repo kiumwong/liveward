@@ -119,6 +119,29 @@ try {
     "sign-in.html",
     "privacy.html",
     "sign-in.js",
+    // Default-off workspace entry still loads its exact static module graph.
+    "autosave-controller.mjs",
+    "bound-request.mjs",
+    "bound-session.mjs",
+    "canonical-adapter.mjs",
+    "conflict-resolution.mjs",
+    "connectivity-retry.mjs",
+    "dashboard-nav.mjs",
+    "history-adapter.mjs",
+    "identity-epoch.mjs",
+    "identity-response-guard.mjs",
+    "r92-fe1.mjs",
+    "r92-fe2.mjs",
+    "r92-fe4.mjs",
+    "remote-markers.mjs",
+    "revisions-controller.mjs",
+    "tab-coordination.mjs",
+    "wire/announce-wire.mjs",
+    "wire/dashboard-wire.mjs",
+    "wire/editor-buffer-wire.mjs",
+    "wire/quota-wire.mjs",
+    "workspace-mount.mjs",
+    "workspace-session.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -138,11 +161,12 @@ try {
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (!assets.has(path)) return new Response(null, { status: 404 });
-        const type = path.endsWith(".js")
-          ? "text/javascript"
-          : path.endsWith(".css")
-            ? "text/css"
-            : "text/html";
+        const type =
+          path.endsWith(".js") || path.endsWith(".mjs")
+            ? "text/javascript"
+            : path.endsWith(".css")
+              ? "text/css"
+              : "text/html";
         return new Response(assets.get(path), { headers: { "Content-Type": type } });
       },
     },

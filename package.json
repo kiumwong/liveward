@@ -6,6 +6,7 @@
   "scripts": {
     "prepare": "node scripts/install-git-hooks.mjs",
     "dev": "wrangler dev",
+    "stage:workspace": "node scripts/stage-workspace-browser.mjs --test-only",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",
     "check": "npm run format:check && npm run lint && node --check src/worker.mjs && node --check src/generation.mjs && node --check public/design.js && node --check public/app.js && node --check scripts/smoke.mjs && node --check scripts/benchmark-generation.mjs && node --check scripts/install-git-hooks.mjs && npm test",
@@ -17,7 +18,7 @@
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
     "prepush": "npm run format && npm run check",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs"
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-workspace-journal.mjs && node scripts/browser-workspace-roundtrip.mjs && node scripts/d1-workspace-bound.mjs && node scripts/browser-workspace-bound-network.mjs && node scripts/d1-account-workspace-worker.mjs && node scripts/d1-canonical-free-ledger.mjs && node scripts/d1-workspace-lifecycle-rehearsal.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

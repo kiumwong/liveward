@@ -768,3 +768,65 @@ footer {
 #featureLibrary {
   margin: 10px 0;
 }
+
+/* Feature Library 44px touch target (Dot handoff #59, Dec 21) */
+@media (max-width: 700px), (any-pointer: coarse) {
+  #featureLibrary .feature-library-list label {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+/* Mounted workspace candidate (default-off) */
+#workspaceMount {
+  padding: 1rem;
+}
+#workspaceMount button {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#workspaceMount input {
+  min-height: 44px;
+  font-size: 16px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#workspaceMount li {
+  min-width: 0;
+}
+/* Evidence2 a11y hardening (copy only, Dec 21) */
+#workspaceMount ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#workspaceMount li {
+  overflow-wrap: anywhere;
+}
+#workspaceMount button:focus-visible,
+#workspaceMount input:focus-visible {
+  outline: 3px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #workspaceMount,
+  #workspaceMount *,
+  #workspaceMount *::before,
+  #workspaceMount *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+#workspaceMount p {
+  line-height: 1.45;
+}
+#workspaceMount input {
+  min-height: 44px;
+  font-size: 16px;
+}
