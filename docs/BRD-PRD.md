@@ -1,5 +1,7 @@
 # Liveward — combined BRD/PRD implementation summary
 
+> **Release alignment (December 22, 2026):** Historical planning baseline; this document is not a statement of current feature availability. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 Based on the founding product blueprint v0.1 (November 29, 2026); this is an engineering summary, not a verbatim copy of the 16-page original.
 
 ## Business
