@@ -18,6 +18,8 @@ A GitHub release or source version does not establish which features are enabled
 
 [Visit Liveward](https://liveward.liveward-studio.workers.dev/) · [Releases](https://github.com/kiumwong/liveward/releases) · [Roadmap](docs/PUBLIC-ROADMAP.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/kiumwong/liveward/issues)
 
+See [release status and version alignment](docs/RELEASE-STATUS.md) for candidate scope and release gates.
+
 ## What Liveward is building
 
 - AI-assisted website generation and refinement.
