@@ -2,6 +2,10 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import {
+  assessStagedLegacyProvenance,
+  legacyProvenanceEvidenceSchema,
+} from "./lib/workspace-legacy-provenance.mjs";
 import { verifyWorkspaceRestoreEvidenceBundle } from "./lib/workspace-restore-evidence-bundle.mjs";
 import {
   digestLegacyReceiptCut,
@@ -116,6 +120,11 @@ const terminalPath = join(root, "terminal");
 let sourceRuntime = start("source", sourcePath, "source-db");
 const ledgerRuntime = start("ledger", join(root, "ledger"), "ledger-db");
 const legacyRuntime = start("legacy-ledger", join(root, "legacy-ledger"), "legacy-ledger-db");
+const custodyRuntime = start(
+  "history-custody",
+  join(root, "history-custody"),
+  "history-custody-db",
+);
 const referenceRuntime = start("reference", join(root, "reference"), "reference-db");
 const expectedSourceId = crypto.randomUUID();
 const uid = () => crypto.randomUUID();
@@ -244,6 +253,7 @@ try {
   let source = await sourceRuntime.getD1Database("DB");
   const ledger = await ledgerRuntime.getD1Database("DB");
   const legacyLedger = await legacyRuntime.getD1Database("DB");
+  const custody = await custodyRuntime.getD1Database("DB");
   for (const name of [
     "0001_initial.sql",
     "0007_google_auth_test.sql",
@@ -385,6 +395,82 @@ try {
     captured,
   );
   // Exercise conflict rollback on a separately pinned synthetic staging run.
+  // Historical Workspace status must come from separate custody, not
+  // timestamps in either database or absence of an old login record.
+  const artifactRefForHistory = uid();
+  const provenancePlan = { ...importPlan, artifactRef: artifactRefForHistory };
+  await custody.batch(legacyProvenanceEvidenceSchema.map((q) => custody.prepare(q)));
+  await execute(
+    custody,
+    "INSERT INTO workspace_history_proof_control VALUES (1,?,?,?,?,?,'workspace_history_custody',1)",
+    expectedSourceId,
+    importRun,
+    artifactRefForHistory,
+    cutDigest,
+    captured.length,
+  );
+  const assess = (plan = provenancePlan) => assessStagedLegacyProvenance(ledger, custody, plan);
+  assert.deepEqual(await assess(), {
+    status: "frozen",
+    provenanceComplete: false,
+    reason: "custody_cut",
+  });
+  for (const row of captured) {
+    const isClosedOnly = row.erased_at === null;
+    await execute(
+      custody,
+      "INSERT INTO workspace_history_owner_proofs VALUES (?,?,?,?,?,?,1,0,0)",
+      importRun,
+      row.account_id,
+      row.closed_at,
+      row.erased_at,
+      isClosedOnly ? "closure_only" : "workspace_absence_verified",
+      row.erased_at ?? row.closed_at,
+    );
+  }
+  assert.deepEqual(await assess(), {
+    status: "frozen",
+    provenanceComplete: false,
+    reason: "historical_scope",
+  });
+  await execute(
+    custody,
+    "UPDATE workspace_history_owner_proofs SET scope='legacy_only_verified',verified_through=erased_at-1 WHERE erased_at IS NOT NULL",
+  );
+  assert.deepEqual(await assess(), {
+    status: "frozen",
+    provenanceComplete: false,
+    reason: "historical_scope",
+  });
+  await execute(
+    custody,
+    "UPDATE workspace_history_owner_proofs SET verified_through=erased_at WHERE erased_at IS NOT NULL",
+  );
+  const provenancePass = {
+    status: "frozen",
+    provenanceComplete: true,
+    closedOnly: 1,
+    legacyScoped: 1,
+    workspaceScoped: 0,
+  };
+  assert.deepEqual(await assess(), provenancePass);
+  assert.deepEqual(await assess({ ...provenancePlan, artifactRef: uid() }), {
+    status: "frozen",
+    provenanceComplete: false,
+    reason: "custody_cut",
+  });
+  assert.deepEqual(await assess(), provenancePass);
+  assert.deepEqual(await rows(ledger, "SELECT * FROM workspace_closure_receipts"), []);
+  assert.deepEqual(
+    await rows(
+      legacyLedger,
+      "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+    ),
+    captured,
+  );
+  console.log(
+    "PASS independent staged history review: unproven Workspace erasure refused, complete legacy-only evidence recognized, no promotion or traffic",
+  );
   const conflictRun = uid();
   await execute(
     ledger,
@@ -1586,6 +1672,7 @@ try {
     sourceRuntime?.dispose(),
     ledgerRuntime.dispose(),
     legacyRuntime.dispose(),
+    custodyRuntime.dispose(),
     referenceRuntime.dispose(),
   ]);
   await rm(root, { recursive: true, force: true });
