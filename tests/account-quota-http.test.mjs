@@ -216,3 +216,63 @@ test("projection exceptions/missing port fail without any balance", async () => 
   const noPort = createAccountQuotaHttp({ mode: "test", studioOrigin: origin });
   assert.equal((await noPort(request())).status, 503);
 });
+
+const observationHeader = "X-Liveward-Quota-Request";
+const serverTimeHeader = "X-Liveward-Quota-Server-Time";
+const correlation = "12345678-1234-4234-8234-123456789abc";
+
+test("correlated known snapshot proves a current request observation and server UTC; no body change", async () => {
+  const f = fixture();
+  const response = await f.handler(request({ [observationHeader]: correlation }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get(observationHeader), correlation);
+  assert.equal(response.headers.get(serverTimeHeader), String(now));
+  assert.equal(response.headers.get("Cache-Control"), "no-store, private");
+  const body = await response.json();
+  assert.equal(body.observedAtMs, now);
+  assert.equal(Object.hasOwn(body, "correlation"), false);
+  assert.deepEqual(f.counters(), [1, 1, 1]);
+  const uncorrelated = await f.handler(request());
+  assert.equal(uncorrelated.status, 200);
+  assert.equal(uncorrelated.headers.has(observationHeader), false);
+  assert.equal(uncorrelated.headers.has(serverTimeHeader), false);
+});
+
+test("old projection within usual freshness window cannot be stamped as a current request", async () => {
+  const f = fixture({ result: { ...snapshot, observedAtMs: now - 1 } });
+  const response = await f.handler(request({ [observationHeader]: correlation }));
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.has(observationHeader), false);
+  assert.equal(response.headers.has(serverTimeHeader), false);
+  assert.deepEqual(await response.json(), { status: "unknown", known: false });
+});
+
+test("malformed, duplicate or modified observation identifier never proves freshness", async () => {
+  for (const value of ["", "not-a-uuid", correlation + ", " + correlation]) {
+    const f = fixture();
+    const response = await f.handler(request({ [observationHeader]: value }));
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.has(observationHeader), false);
+    assert.equal(f.counters()[0], 0);
+  }
+  const req = request({ [observationHeader]: correlation });
+  const f = fixture({
+    read: async () => {
+      req.headers.set(observationHeader, "87654321-1234-4234-8234-123456789abc");
+      return snapshot;
+    },
+  });
+  const response = await f.handler(req);
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.has(observationHeader), false);
+  assert.equal(response.headers.has(serverTimeHeader), false);
+});
+
+test("non-authorized or failed response does not echo server observation proof", async () => {
+  for (const f of [fixture({ delivery: false }), fixture({ result: null })]) {
+    const response = await f.handler(request({ [observationHeader]: correlation }));
+    assert.notEqual(response.status, 200);
+    assert.equal(response.headers.has(observationHeader), false);
+    assert.equal(response.headers.has(serverTimeHeader), false);
+  }
+});

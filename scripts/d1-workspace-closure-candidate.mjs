@@ -3,6 +3,11 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  digestLegacyReceiptCut,
+  legacyCutStagingSchema,
+  stageLegacyReceiptCut,
+} from "./lib/workspace-legacy-cut.mjs";
+import {
   createWorkspaceClosureLedger,
   workspaceClosureLedgerSchema,
 } from "./lib/workspace-closure-ledger.mjs";
@@ -291,18 +296,133 @@ try {
     control.accountId,
   );
   assert.ok(legacyCut?.erased_at);
+  const pendingLegacy = uid();
+  await execute(
+    legacyLedger,
+    "INSERT INTO closure_restore_ledger(account_id,closed_at) VALUES (?,unixepoch()-120)",
+    pendingLegacy,
+  );
+  await ledger.batch(legacyCutStagingSchema.map((q) => ledger.prepare(q)));
+  await execute(source, "UPDATE deployment_identity SET restore_ready=0 WHERE singleton=1");
+  await execute(legacyLedger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=1 WHERE singleton=1");
+  // This synthetic cut is captured once before any attempt, and pinned outside
+  // the staging transaction. No receipt is trusted merely because it exists.
+  const captured = await rows(
+    legacyLedger,
+    "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+  );
+  const importRun = uid(),
+    cutDigest = digestLegacyReceiptCut(captured);
+  assert.ok(cutDigest);
+  const importPlan = {
+    mode: "test",
+    sourceId: expectedSourceId,
+    runId: importRun,
+    cutDigest,
+    expectedCount: captured.length,
+    isolated: true,
+    exclusiveOperator: true,
+  };
+  await execute(
+    ledger,
+    "INSERT INTO workspace_legacy_import_pin VALUES(1,?,?,?,?)",
+    expectedSourceId,
+    importRun,
+    cutDigest,
+    captured.length,
+  );
+  assert.deepEqual(
+    await stageLegacyReceiptCut(legacyLedger, ledger, { ...importPlan, expectedCount: 1 }),
+    { status: "held", reason: "legacy_cut" },
+  );
+  assert.deepEqual(
+    await stageLegacyReceiptCut(legacyLedger, ledger, { ...importPlan, runId: uid() }),
+    { status: "held", reason: "staging_scope" },
+  );
+  assert.deepEqual(await rows(ledger, "SELECT * FROM workspace_legacy_staged_receipts"), []);
+  let stagedWrites = 0;
+  const lostImportAck = {
+    prepare(query) {
+      const stmt = ledger.prepare(query);
+      if (!query.includes("INSERT INTO workspace_legacy_staged_receipts")) return stmt;
+      return {
+        bind(...values) {
+          return {
+            async run() {
+              stagedWrites++;
+              await stmt.bind(...values).run();
+              throw Error("synthetic staging acknowledgement lost after commit");
+            },
+          };
+        },
+      };
+    },
+  };
+  const stagedResult = { status: "historical_review_only", staged: 2 };
+  assert.deepEqual(
+    await stageLegacyReceiptCut(legacyLedger, lostImportAck, importPlan),
+    stagedResult,
+  );
+  assert.equal(stagedWrites, 1);
+  assert.deepEqual(await stageLegacyReceiptCut(legacyLedger, ledger, importPlan), stagedResult);
+  assert.deepEqual(
+    await rows(
+      ledger,
+      "SELECT account_id,closed_at,erased_at FROM workspace_legacy_staged_receipts ORDER BY account_id",
+    ),
+    captured,
+  );
+  assert.deepEqual(await rows(ledger, "SELECT * FROM workspace_closure_receipts"), []);
+  assert.deepEqual(
+    await rows(
+      legacyLedger,
+      "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
+    ),
+    captured,
+  );
+  // Exercise conflict rollback on a separately pinned synthetic staging run.
+  const conflictRun = uid();
+  await execute(
+    ledger,
+    "UPDATE workspace_legacy_import_pin SET run_id=? WHERE singleton=1",
+    conflictRun,
+  );
+  await execute(
+    ledger,
+    "INSERT INTO workspace_legacy_staged_receipts VALUES (?,?,?,?)",
+    conflictRun,
+    control.accountId,
+    legacyCut.closed_at - 1,
+    legacyCut.erased_at,
+  );
+  assert.deepEqual(
+    await stageLegacyReceiptCut(legacyLedger, ledger, { ...importPlan, runId: conflictRun }),
+    { status: "held", reason: "staging_scope" },
+  );
+  assert.equal(
+    (
+      await one(
+        ledger,
+        "SELECT count(*) AS n FROM workspace_legacy_staged_receipts WHERE run_id=?",
+        conflictRun,
+      )
+    ).n,
+    1,
+  );
+  // Resume only the disposable fixture. The staging operator has no unfreeze or promotion.
+  await execute(ledger, "UPDATE workspace_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(legacyLedger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(source, "UPDATE deployment_identity SET restore_ready=1 WHERE singleton=1");
+  console.log(
+    "PASS exact frozen legacy history staged for review only: lost ack, wrong pin and atomic conflict, no source/legacy/operational receipt changes",
+  );
   await execute(
     ledger,
     "INSERT INTO workspace_closure_receipts VALUES (?,?,?)",
     control.accountId,
     legacyCut.closed_at,
     legacyCut.erased_at,
-  );
-  const pendingLegacy = uid();
-  await execute(
-    legacyLedger,
-    "INSERT INTO closure_restore_ledger(account_id,closed_at) VALUES (?,unixepoch()-120)",
-    pendingLegacy,
   );
   const legacyEnv = {
     DB: source,
