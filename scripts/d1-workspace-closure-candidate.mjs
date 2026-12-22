@@ -3,6 +3,10 @@
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
 import {
+  reviewWorkspaceReceiptHorizon,
+  retentionInventoryCandidateSchema,
+} from "./lib/workspace-retention-horizon.mjs";
+import {
   bindVerifiedWorkspaceBackup,
   digestStoppedWorkspaceBackup,
   stageVerifiedWorkspaceBackup,
@@ -691,6 +695,134 @@ try {
   // The original ledger freezes only after real closure/erasure receipts
   // exist. Both restored targets are independent stopped physical copies.
   await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  // Retention gate is read-only and fixture-scoped. Only the independently
+  // held inventory describes all restore paths; do not use provider defaults.
+  await ledger.batch(retentionInventoryCandidateSchema.map((q) => ledger.prepare(q)));
+  const inventoryId = uid(),
+    backupId = uid(),
+    newerId = uid(),
+    formerId = uid();
+  const pinTime = (await one(ledger, "SELECT unixepoch() AS now")).now;
+  const horizon = pinTime + 2000,
+    margin = 50;
+  await execute(
+    ledger,
+    "INSERT INTO workspace_retention_inventory VALUES (?,?,?,?,1,0)",
+    inventoryId,
+    expectedSourceId,
+    pinTime,
+    3,
+  );
+  await ledger.batch([
+    // Inclusive cutoff: a same-second artifact can contain pre-erase state.
+    sql(
+      ledger,
+      "INSERT INTO workspace_retention_backups VALUES (?,?,?,?,?,'restorable',1,0)",
+      inventoryId,
+      backupId,
+      expectedSourceId,
+      recorded,
+      horizon,
+    ),
+    sql(
+      ledger,
+      "INSERT INTO workspace_retention_backups VALUES (?,?,?,?,NULL,'restorable',1,0)",
+      inventoryId,
+      newerId,
+      expectedSourceId,
+      recorded + 1,
+    ),
+    sql(
+      ledger,
+      "INSERT INTO workspace_retention_backups VALUES (?,?,?,NULL,NULL,'unavailable',1,1)",
+      inventoryId,
+      formerId,
+      expectedSourceId,
+    ),
+  ]);
+  const policy = {
+    mode: "test",
+    sourceId: expectedSourceId,
+    accountId: A.accountId,
+    inventoryId,
+    closedAt: independent.closed_at,
+    erasedAt: recorded,
+    expectedPinnedAt: pinTime,
+    expectedBackupCount: 3,
+    retentionThrough: horizon + margin,
+    safetySeconds: margin,
+    maxInventoryAge: 3600,
+  };
+  const review = (overrides = {}) =>
+    reviewWorkspaceReceiptHorizon(ledger, { ...policy, ...overrides });
+  const retentionSnapshot = () =>
+    rows(ledger, "SELECT * FROM closure_restore_ledger ORDER BY account_id");
+  const receiptsBeforeReview = await retentionSnapshot();
+  assert.deepEqual(await review(), { status: "retain", reason: "legacy_pruner" });
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_inventory SET legacy_pruner_excluded=1 WHERE inventory_id=?",
+    inventoryId,
+  );
+  assert.deepEqual(await review(), {
+    status: "policy_review_only",
+    requiredThrough: horizon + margin,
+    backupsChecked: 3,
+  });
+  assert.deepEqual(await review({ retentionThrough: horizon + margin - 1 }), {
+    status: "retain",
+    reason: "policy_too_short",
+    requiredThrough: horizon + margin,
+  });
+  assert.deepEqual(await review({ accountId: C.accountId }), {
+    status: "retain",
+    reason: "receipt",
+  });
+  assert.deepEqual(await review({ expectedBackupCount: 2 }), {
+    status: "retain",
+    reason: "inventory",
+  });
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET unrestorable_after=NULL WHERE artifact_id=?",
+    backupId,
+  );
+  assert.deepEqual(await review(), { status: "retain", reason: "backup_horizon_unknown" });
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET unrestorable_after=? WHERE artifact_id=?",
+    horizon,
+    backupId,
+  );
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET retirement_verified=0 WHERE artifact_id=?",
+    formerId,
+  );
+  assert.deepEqual(await review(), { status: "retain", reason: "retirement_unverified" });
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET retirement_verified=1 WHERE artifact_id=?",
+    formerId,
+  );
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET lineage_verified=0 WHERE artifact_id=?",
+    newerId,
+  );
+  assert.deepEqual(await review(), { status: "retain", reason: "lineage" });
+  await execute(
+    ledger,
+    "UPDATE workspace_retention_backups SET lineage_verified=1 WHERE artifact_id=?",
+    newerId,
+  );
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  assert.deepEqual(await review(), { status: "retain", reason: "ledger" });
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  assert.deepEqual(await retentionSnapshot(), receiptsBeforeReview);
+  console.log(
+    "PASS read-only retention horizon: complete inventory, same-second overlap, indefinite backup and legacy pruner refusal, unchanged receipts",
+  );
   const cutRows = await rows(
     ledger,
     "SELECT account_id,closed_at,erased_at FROM closure_restore_ledger ORDER BY account_id",
