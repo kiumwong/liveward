@@ -1,5 +1,7 @@
 # Roadmap
 
+> **Release alignment (December 22, 2026):** Historical planning baseline; this document is not a statement of current feature availability. See [release status](RELEASE-STATUS.md) for the v0.5.9 candidate and [public roadmap](PUBLIC-ROADMAP.md) for current planning.
+
 1. Foundation: reviewed source, deterministic validation, documented deployment and secret handling.
 2. Founder acceptance: verify live health, desktop/mobile preview, one generation, publish/read/unpublish and error handling.
 3. Persistent projects, revision history, approval and rollback.
