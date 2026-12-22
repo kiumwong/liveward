@@ -2,6 +2,7 @@
 // Keep the source and independent closure ledger separate; no real identities,
 // hosted D1, provider calls, production flags, or unfreeze of a restored source.
 import assert from "node:assert/strict";
+import { freezeWorkspaceLifecycle } from "./lib/workspace-lifecycle-freeze.mjs";
 import {
   reviewWorkspaceReceiptHorizon,
   retentionInventoryCandidateSchema,
@@ -515,6 +516,59 @@ try {
     "blocked",
   );
   assert.equal(await marker(), null);
+  const freezePlan = {
+    mode: "test",
+    sourceId: expectedSourceId,
+    incarnation,
+    isolated: true,
+    exclusiveOperator: true,
+  };
+  // Pause an ordinary eligible erase at its source write. The coordinated
+  // freeze must close the source gate before setting the independent flag.
+  let crossedFreeze = false;
+  const heldWrite = {
+    prepare(query) {
+      const stmt = source.prepare(query);
+      if (!query.includes("INSERT INTO workspace_erasure_receipts")) return stmt;
+      return {
+        bind(...values) {
+          return {
+            async all() {
+              assert.deepEqual(await freezeWorkspaceLifecycle(source, ledger, freezePlan), {
+                status: "frozen",
+              });
+              crossedFreeze = true;
+              return stmt.bind(...values).all();
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.deepEqual(
+    await freezeWorkspaceLifecycle(source, ledger, { ...freezePlan, isolated: false }),
+    { status: "refused" },
+  );
+  assert.equal(await erase(heldWrite, ledger), "blocked");
+  assert.equal(crossedFreeze, true);
+  assert.equal(await marker(), null);
+  assert.equal(
+    (await one(source, "SELECT active FROM auth_accounts WHERE id=?", A.accountId)).active,
+    0,
+  );
+  assert.deepEqual(
+    await rows(
+      source,
+      "SELECT * FROM workspace_revisions WHERE project_id=? ORDER BY id",
+      savedA.projectId,
+    ),
+    aBefore,
+  );
+  assert.deepEqual(await shared(source), beforeShared);
+  // Reset only this disposable, still-isolated fixture to exercise the
+  // independent acknowledgement scenario below; no runtime unfreeze API.
+  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=0 WHERE singleton=1");
+  await execute(source, "UPDATE deployment_identity SET restore_ready=1 WHERE singleton=1");
   // Lose destructive source acknowledgement after commit. Then lose an
   // independent acknowledgement before, and later after, its actual commit.
   let writes = 0,
@@ -694,7 +748,39 @@ try {
   );
   // The original ledger freezes only after real closure/erasure receipts
   // exist. Both restored targets are independent stopped physical copies.
-  await execute(ledger, "UPDATE closure_lifecycle_control SET frozen=1 WHERE singleton=1");
+  const interruptedLedger = {
+    prepare(query) {
+      const stmt = ledger.prepare(query);
+      if (!query.includes("UPDATE closure_lifecycle_control SET frozen=1")) return stmt;
+      return {
+        bind() {
+          return {
+            async run() {
+              throw Error("synthetic independent freeze unavailable");
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.deepEqual(await freezeWorkspaceLifecycle(source, interruptedLedger, freezePlan), {
+    status: "source_frozen_ledger_unconfirmed",
+  });
+  assert.equal(
+    (await one(source, "SELECT restore_ready FROM deployment_identity WHERE singleton=1"))
+      .restore_ready,
+    0,
+  );
+  assert.equal(
+    (await one(ledger, "SELECT frozen FROM closure_lifecycle_control WHERE singleton=1")).frozen,
+    0,
+  );
+  assert.deepEqual(await freezeWorkspaceLifecycle(source, ledger, freezePlan), {
+    status: "frozen",
+  });
+  console.log(
+    "PASS source-first lifecycle freeze: in-flight ready erase refused; partial ledger outage stays source-frozen; both markers confirmed on retry",
+  );
   // Retention gate is read-only and fixture-scoped. Only the independently
   // held inventory describes all restore paths; do not use provider defaults.
   await ledger.batch(retentionInventoryCandidateSchema.map((q) => ledger.prepare(q)));
