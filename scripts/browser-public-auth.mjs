@@ -47,6 +47,7 @@ const sockets = [];
 let server, chrome, origin, intent, lastCallback;
 let exchanges = 0;
 let challengeLoads = 0;
+let studioConfigReads = 0;
 let mode = "public";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const ddl = (path) =>
@@ -309,13 +310,21 @@ try {
         fetchImpl: provider(clock),
       });
       const authResponse = await auth(request);
-      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      // The public Studio bootstrap reads the real default-off Worker config.
+      const allowed =
+        assets.has(path) ||
+        ["/api/health", "/api/model-default", "/api/studio/config"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
         return;
       }
       const response = authResponse ?? (await worker.fetch(request, config));
+      if (path === "/api/studio/config") {
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.clone().json(), { workspaceMountEnabled: false });
+        studioConfigReads++;
+      }
       if (path.startsWith("/api/auth/")) {
         console.log("Auth fixture response:", req.method, path, response.status);
       }
@@ -622,6 +631,7 @@ try {
     await checkDraft();
   }
   assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");
+  assert.ok(studioConfigReads > 0, "Studio must read the real default-off config");
   assert.deepEqual(unexpected, []);
   console.log(
     "PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief",

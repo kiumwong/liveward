@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const journalModules = new Map();
 for (const name of [
+  "studio-client-mode.mjs",
   "studio-journal.mjs",
   "studio-bound-journal.mjs",
   "studio-bound-client.mjs",

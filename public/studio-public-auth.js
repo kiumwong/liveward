@@ -28,12 +28,23 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
       return unavailable();
     }
   }
-  async function session() {
+  async function readPublicSession() {
     try {
-      const enabled = await availability();
-      if (enabled.status !== "available") return enabled;
       const value = await request("/api/auth/google/public/session");
-      if (value?.status === "anonymous") return { status: "anonymous" };
+      if (value?.status === "disabled") return { status: "disabled" };
+      if (
+        value?.status === "anonymous" &&
+        value.actor === "visitor" &&
+        value.expiresAt === null &&
+        value.capacity === "unknown" &&
+        Object.keys(value).length === 5 &&
+        value.capabilities &&
+        Object.keys(value.capabilities).length === 4 &&
+        ["generate", "refine", "manageInvites", "publish"].every(
+          (key) => value.capabilities[key] === false,
+        )
+      )
+        return { status: "anonymous" };
       const expiry = Date.parse(value?.expiresAt);
       if (
         value?.status !== "authenticated" ||
@@ -57,6 +68,16 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
     } catch {
       return unavailable();
     }
+  }
+  async function session() {
+    const enabled = await availability();
+    if (enabled.status === "disabled") return enabled;
+    const result = await readPublicSession();
+    // Provider readiness determines whether anonymous users can sign in, not
+    // whether an existing session can be inspected or revoked.
+    return enabled.status === "available" || result.status === "authenticated"
+      ? result
+      : unavailable();
   }
   async function challenge() {
     try {
@@ -143,10 +164,16 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
   }
   async function logout() {
     try {
-      if ((await availability()).status !== "available") return unavailable();
-      if ((await request("/api/auth/google/public/logout", {}))?.status !== "signed_out")
+      const result = await request("/api/auth/google/public/logout", {});
+      if (
+        result?.status !== "signed_out" ||
+        typeof result !== "object" ||
+        Object.keys(result).length !== 1
+      )
         return unavailable();
-      return (await session()).status === "anonymous" ? { status: "anonymous" } : unavailable();
+      return (await readPublicSession()).status === "anonymous"
+        ? { status: "anonymous" }
+        : unavailable();
     } catch {
       return unavailable();
     }
@@ -191,7 +218,9 @@ export function mountPublicAccount({
       const result = await client.session();
       section.hidden = result.status === "disabled";
       showSignIn(result.status === "anonymous");
-      logout.hidden = result.status !== "authenticated";
+      // An unavailable status is not proof of a revoked session. Keep
+      // explicit sign-out reachable without displaying an unverified profile.
+      logout.hidden = !["authenticated", "unavailable"].includes(result.status);
       showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
         result.status === "authenticated"
@@ -213,11 +242,14 @@ export function mountPublicAccount({
     try {
       const result = await client.logout();
       logout.hidden = result.status === "anonymous";
-      showSignIn(result.status === "anonymous");
       state.textContent =
         result.status === "anonymous"
           ? "Signed out. Your current draft is unchanged."
           : "Sign-out could not be confirmed. Refresh account status before retrying.";
+      if (result.status === "anonymous") {
+        const enabled = await client.availability();
+        showSignIn(enabled.status === "available");
+      }
     } finally {
       busy = false;
       logout.disabled = false;

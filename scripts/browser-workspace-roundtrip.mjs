@@ -96,6 +96,7 @@ const handle = createWorkspaceHttp({
 });
 const modules = new Map();
 for (const name of [
+  "studio-client-mode.mjs",
   "studio-save-client.mjs",
   "studio-journal.mjs",
   "document.mjs",

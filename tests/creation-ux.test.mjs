@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { historicalStudioSource } from "./fixtures/historical-studio-source.mjs";
+import {
+  historicalStudioSource,
+  historicalStudioMarkup,
+} from "./fixtures/historical-studio-source.mjs";
 import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 import {
@@ -120,7 +123,20 @@ function studio(
     },
     URL,
     TextDecoder,
-    document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
+    document: {
+      getElementById: get,
+      createElement: (tagName) => ({
+        ...element(),
+        tagName,
+        ...(tagName === "canvas"
+          ? {
+              getContext: () => ({ drawImage() {} }),
+              toDataURL: () => "data:image/webp;base64,AAAA",
+            }
+          : {}),
+      }),
+    },
+    createImageBitmap: (...args) => behavior.prepareImage(...args),
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
@@ -381,6 +397,9 @@ function studio(
   vm.runInNewContext(publicBuild ? source : historicalStudioSource(source), context);
   return {
     seam: context.__LW_JOIN_SEAM__,
+    prepareImage: (fn) => {
+      behavior.prepareImage = fn;
+    },
     get,
     requests,
     setPublishFail: (mode) => {
@@ -1663,6 +1682,25 @@ test("v0.5.9 joined-mode readiness cannot assert an unverified quota", () => {
   s.seam.setJoinedMode(true);
   assert.doesNotMatch(s.get("creationHint").textContent, /2 generations.*3 refinements/i);
 });
+test("historical photo-swap fixture can generate with its mock token without enabling the public bearer path", async () => {
+  const publicStudio = studio(undefined, true);
+  const historical = studio();
+  for (const s of [publicStudio, historical]) {
+    s.get("token").value = "x".repeat(40);
+    s.typeBrief("A bakery cafe");
+  }
+  assert.equal(publicStudio.get("generate").disabled, true);
+  await publicStudio.generate();
+  assert.equal(publicStudio.requests.filter((r) => r.url === "/api/generate").length, 0);
+  assert.equal(historical.get("generate").disabled, false);
+  await historical.generate();
+  assert.equal(historical.requests.filter((r) => r.url === "/api/generate").length, 1);
+  assert.match(historical.get("status").textContent, /Website generated with mock/);
+  assert.match(markup, /\/workspace-mount\.mjs/);
+  assert.match(markup, /\/join\/studio-entry\.mjs/);
+  assert.doesNotMatch(historicalStudioMarkup(markup), /workspace-mount\.mjs|studio-entry\.mjs/);
+});
+
 test("v0.5.9 pending public bootstrap must not dispatch the legacy bearer path", async () => {
   const s = studio(undefined, true);
   s.typeBrief("A bakery website with menus and hours.");
@@ -1711,4 +1749,66 @@ test("public startup shows visible maintenance outside the account panel and pre
   assert.equal(banner.hidden, false);
   assert.equal(banner.getAttribute("role"), "status");
   assert.match(banner.textContent, /temporarily unavailable/);
+});
+
+test("pending file preparation is discarded on editor replacement and inputs reset", async () => {
+  const s = studio(undefined, true);
+  const document = (title) =>
+    "<!doctype html><html><head><title>" +
+    title +
+    "</title></head><body>" +
+    title +
+    "</body></html>";
+  s.seam.setJoinedMode(true);
+  s.seam.replaceCanonicalProject(document("Original"), { projectId: "first", draftVersion: 1 });
+  let finish;
+  s.get("import").files = [{ size: 100, text: () => new Promise((resolve) => (finish = resolve)) }];
+  s.get("import").value = "example.html";
+  const pending = s.get("import").onchange();
+  assert.equal(s.get("import").disabled, true);
+  s.get("referenceUrl").value = "https://example.test/";
+  s.get("referenceTrait").value = "Editorial";
+  s.get("referenceConsent").checked = true;
+  s.get("photoRights").checked = true;
+  s.seam.replaceCanonicalProject(document("New project"), { projectId: "second", draftVersion: 1 });
+  finish(document("Imported"));
+  await pending;
+  assert.equal(s.seam.getHtml(), document("New project"));
+  assert.equal(s.seam.lease().draftRevision, 1);
+  assert.equal(s.get("referenceUrl").value, "");
+  assert.equal(s.get("referenceTrait").value, "");
+  assert.equal(s.get("referenceConsent").checked, false);
+  assert.equal(s.get("photoRights").checked, false);
+  assert.equal(s.get("import").value, "");
+  assert.equal(s.get("import").disabled, false);
+  s.get("import").files = [{ size: 100, text: async () => document("Current import") }];
+  await s.get("import").onchange();
+  assert.equal(s.seam.getHtml(), document("Current import"));
+  assert.equal(s.seam.lease().draftRevision, 2);
+});
+
+test("image preparation completion belongs to the initiating editor operation", async () => {
+  const s = studio(undefined, true);
+  const document =
+    "<!doctype html><html><head><title>Example</title></head><body>Example</body></html>";
+  s.seam.setJoinedMode(true);
+  s.seam.replaceCanonicalProject(document, { projectId: "first", draftVersion: 1 });
+  let finishOld, finishNew;
+  const bitmap = { width: 3, height: 3, close() {} };
+  s.prepareImage(() => new Promise((resolve) => (finishOld = resolve)));
+  s.get("imageUpload").files = [{ name: "example.webp", type: "image/webp", size: 100 }];
+  const old = s.get("imageUpload").onchange();
+  s.seam.replaceCanonicalProject(document, { projectId: "second", draftVersion: 1 });
+  s.prepareImage(() => new Promise((resolve) => (finishNew = resolve)));
+  s.get("imageUpload").files = [{ name: "current.webp", type: "image/webp", size: 100 }];
+  const current = s.get("imageUpload").onchange();
+  finishOld(bitmap);
+  await old;
+  assert.equal(s.seam.getHtml(), document);
+  assert.equal(s.get("imageUpload").disabled, true);
+  finishNew(bitmap);
+  await current;
+  assert.match(s.seam.getHtml(), /data:image\/webp;base64,AAAA/);
+  assert.equal(s.seam.lease().draftRevision, 2);
+  assert.equal(s.get("imageUpload").disabled, false);
 });

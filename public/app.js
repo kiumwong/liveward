@@ -728,6 +728,8 @@ function renderPhotoSwap() {
     upload.textContent = "Use my own photo";
     upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
     upload.disabled = busy;
+    let pickerOperation = null;
+    let pickerFileSequence = null;
     upload.onclick = () => {
       if (photoEditBlocked()) return;
       if (!alt.value.trim()) {
@@ -738,20 +740,34 @@ function renderPhotoSwap() {
         $("photoRights").focus();
         return status("Confirm you have the right to use photos you upload.");
       }
+      pickerOperation = operationSeq;
+      pickerFileSequence = editorFileSequence;
       file.click();
     };
+    const rowProject = currentProjectId;
+    const rowRevision = draftRevision;
+    const rowHtml = html;
     file.onchange = async () => {
       const chosen = file.files[0];
-      if (!chosen || busy) return;
+      if (
+        !chosen ||
+        busy ||
+        rowProject !== currentProjectId ||
+        rowRevision !== draftRevision ||
+        rowHtml !== html ||
+        (pickerOperation !== null &&
+          (pickerOperation !== operationSeq || pickerFileSequence !== editorFileSequence))
+      )
+        return;
+      pickerOperation = null;
+      pickerFileSequence = null;
       // The page may change while the photo is processed; apply only to
       // the exact document the row was built from (LW121 Muse P3).
-      const startHtml = html;
-      setBusy(true);
+      const task = beginEditorFileTask({ ownsBusy: true });
       let next = null;
       try {
         const image = await compressUpload(chosen);
-        if (html !== startHtml || pendingCode !== null || candidate)
-          throw Error("The page changed while your photo was processing. Choose it again.");
+        if (!task.current() || pendingCode !== null || candidate) return;
         const out = replaceWithUpload(html, photo.position, image.src, {
           alt: alt.value.trim(),
           width: image.width,
@@ -761,12 +777,14 @@ function renderPhotoSwap() {
         next = out.html;
         photoAltDrafts.delete(photo.position);
       } catch (e) {
+        if (!task.current()) return;
         status(e.message);
         photoFocus = upload.id;
       } finally {
-        file.value = "";
-        setBusy(false);
+        if (task.owns()) file.value = "";
+        task.finish();
       }
+      if (!task.current()) return;
       if (next)
         applyPhotoChange(
           next,
@@ -797,6 +815,51 @@ $("photoUndo").onclick = () => {
   render();
   status("Photo change undone.");
 };
+// File preparation can finish after the editor has changed. Keep ownership of
+// the local UI operation separate from the saved document revision.
+let editorFileSequence = 0;
+let editorFileBusy = null;
+function beginEditorFileTask({ ownsBusy = false } = {}) {
+  const id = ++editorFileSequence;
+  const project = currentProjectId;
+  const operation = operationSeq;
+  const revision = draftRevision;
+  const original = html;
+  const pending = pendingCode;
+  const originalCandidate = candidate;
+  const joined = joinedMode;
+  const owns = () =>
+    id === editorFileSequence &&
+    project === currentProjectId &&
+    operation === operationSeq &&
+    joined === joinedMode;
+  if (ownsBusy) {
+    editorFileBusy = id;
+    setBusy(true);
+  }
+  return {
+    owns,
+    current: () =>
+      owns() &&
+      revision === draftRevision &&
+      original === html &&
+      pending === pendingCode &&
+      originalCandidate === candidate,
+    finish() {
+      if (editorFileBusy === id) {
+        editorFileBusy = null;
+        setBusy(false);
+      }
+    },
+  };
+}
+function invalidateEditorFileTask() {
+  editorFileSequence++;
+  if (editorFileBusy !== null) {
+    editorFileBusy = null;
+    setBusy(false);
+  }
+}
 function status(message) {
   $("status").textContent = message;
 }
@@ -2376,7 +2439,16 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  invalidateEditorFileTask();
   photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("photoRights").checked = false;
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2422,7 +2494,16 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  invalidateEditorFileTask();
   photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("photoRights").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2681,23 +2762,27 @@ $("discardCode").onclick = () => {
 };
 $("import").onchange = async () => {
   const file = $("import").files[0];
-  if (!file) return;
+  if (!file || busy) return;
   if (file.size > 160000) {
     status("HTML file exceeds the pilot limit.");
     $("import").value = "";
     return;
   }
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
     const value = await file.text();
+    if (!task.current()) return;
     const check = validateDraft(value);
     if (!check.ok) throw new Error("The imported file is invalid (" + check.reason + ").");
     commitDraft(value, "Imported HTML");
     status("HTML imported.");
   } catch (e) {
+    if (!task.current()) return;
     showCorrupt(e.message + " The current draft is unchanged.");
     status(e.message);
   } finally {
-    $("import").value = "";
+    if (task.owns()) $("import").value = "";
+    task.finish();
   }
 };
 $("download").onclick = () => {
@@ -2751,17 +2836,18 @@ async function compressUpload(file) {
 }
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
-  if (!file) return;
-  setBusy(true);
+  if (!file || busy) return;
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
     const { src } = await compressUpload(file);
+    if (!task.current()) return;
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
-    status(e.message);
+    if (task.current()) status(e.message);
   } finally {
-    $("imageUpload").value = "";
-    setBusy(false);
+    if (task.owns()) $("imageUpload").value = "";
+    task.finish();
   }
 };
 $("artwork").addEventListener("change", updateCreationReady);
@@ -2927,12 +3013,14 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     return true;
   },
   setWorkspaceUnavailable: () => {
+    invalidateEditorFileTask();
     workspaceBootState = "unavailable";
     joinedMode = false;
     updateAuthState();
     enforcePublishBoundary();
   },
   setJoinedMode: (on) => {
+    if (joinedMode !== (on === true)) invalidateEditorFileTask();
     workspaceBootState = on === true ? "available" : "unavailable";
     joinedMode = on === true;
     updateAuthState();
