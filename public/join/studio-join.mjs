@@ -16,13 +16,21 @@
 // joined mode. Guest/section/publishing/billing/AI photos stay off:
 // if config claims any of them on, the join refuses to mount.
 import { SAVE_LABELS } from "./save-reopen-wire.mjs";
-import { presentQuota, FROZEN_QUOTA_COPY, lintQuotaCopy } from "./quota-presenter.mjs";
+import { presentQuota, lintQuotaCopy } from "./quota-presenter.mjs";
 import {
   createAccountQuotaPresentation,
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
+import {
+  createVerifiedWorkspacePorts,
+  connectVerifiedWorkspaceLifecycle,
+} from "./verified-workspace-ports.mjs";
+import {
+  createBoundEditorGenerationClient,
+  createAccountEditorSnapshot,
+} from "../account-generation-client.mjs";
 
 export const JOIN_ENDPOINTS = Object.freeze({
   config: "/api/studio/config",
@@ -582,7 +590,7 @@ export function createBoundCanonicalTransport({ fetchFn, identity } = {}) {
 // clears the snapshot BEFORE any render (Kevin adapter decision,
 // #219 comment 7934301962). Stop-waiting is presentation-only here:
 // it never cancels or refunds a server request.
-const resetSane = (v) => {
+const resetSane = (v, canonical = false) => {
   // Daily reset: full ISO with zone, future, at most ~48h out, and a
   // real calendar time (24:00 / +99:99 rollover never renders known).
   const m =
@@ -605,9 +613,9 @@ const resetSane = (v) => {
     if (!zm || +zm[1] > 14 || +zm[2] > 59 || (+zm[1] === 14 && +zm[2] !== 0)) return false;
   }
   const t = Date.parse(v);
-  return Number.isFinite(t) && t > Date.now() && t <= Date.now() + 48 * 3600e3;
+  return Number.isFinite(t) && (canonical || (t > Date.now() && t <= Date.now() + 48 * 3600e3));
 };
-export function mapQuotaPayload(payload) {
+export function mapQuotaPayload(payload, { canonical = false } = {}) {
   try {
     if (!isObj(payload)) return null;
     const inner = isObj(payload.quota) ? payload.quota : null;
@@ -684,11 +692,11 @@ export function mapQuotaPayload(payload) {
       typeof snap.sharedComputeExhausted !== "boolean" ||
       typeof snap.inFlight !== "boolean" ||
       !Number.isSafeInteger(snap.observedAtMs) ||
-      snap.observedAtMs > Date.now() + 5000 ||
-      Date.now() - snap.observedAtMs > 65_000
+      (!canonical &&
+        (snap.observedAtMs > Date.now() + 5000 || Date.now() - snap.observedAtMs > 65_000))
     )
       return null;
-    if (!resetSane(candidate.resetAtUtc)) return null;
+    if (!resetSane(candidate.resetAtUtc, canonical)) return null;
     return isCanonicalQuotaView(candidate) ? freeze(candidate) : null;
   } catch {
     return null;
@@ -724,25 +732,30 @@ export function createQuotaFetchAdapter({
       canonicalQuota = null;
     }
   }
-  let snapshot = null;
-  let snapshotAt = 0;
+  let suspended = true;
+  let localOperation = null;
   let epoch = 0;
   let refreshSeq = 0;
-  const render = (outcome = null) => {
-    // A snapshot past its reset / freshness window never repaints numbers.
-    if (
-      snapshot &&
-      (Date.now() - snapshotAt > 65_000 || Date.parse(snapshot.resetAtUtc) <= Date.now())
-    )
-      snapshot = null;
-    const presented = presentQuota(presenterInputFromView(snapshot));
-    // Frozen copy guard: stale quota copy can never reach the page.
-    if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
-      throw new Error("stale quota copy rejected");
-    // A paint/announce throw must not reject refresh or lose the
-    // honest snapshot; presentation failure is contained here.
+  const readCurrent = () => {
+    if (suspended) return null;
     try {
-      presentation?.render(snapshot, outcome)?.catch?.(() => {});
+      return mapQuotaPayload(canonicalQuota?.readView?.(), { canonical: true });
+    } catch {
+      return null;
+    }
+  };
+  const render = (outcome = null) => {
+    const snapshot = readCurrent();
+    const presented = presentQuota(presenterInputFromView(snapshot));
+    if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
+      throw Error("stale quota copy rejected");
+    try {
+      presentation
+        ?.render(snapshot, outcome, {
+          localActive: localOperation !== null,
+          operationToken: localOperation,
+        })
+        ?.catch?.(() => {});
     } catch {
       /* contained */
     }
@@ -755,36 +768,62 @@ export function createQuotaFetchAdapter({
   };
   return freeze({
     get snapshot() {
-      return snapshot;
+      return readCurrent();
     },
     async refresh() {
-      const myEpoch = epoch;
-      const mySeq = ++refreshSeq;
-      let view = null;
+      const myEpoch = epoch,
+        mySeq = ++refreshSeq;
+      suspended = true;
+      render(); // hide counts and reset synchronously before transport
+      let outcome = null;
       try {
-        if (canonicalQuota) {
-          await canonicalQuota.refresh();
-          view = canonicalQuota.readView(); // render verified view at paint time
-        }
+        outcome = await canonicalQuota?.refresh?.();
       } catch {
-        view = null;
+        /* unavailable */
       }
       if (myEpoch !== epoch || mySeq !== refreshSeq) return freeze({ stale: true });
-      snapshot = mapQuotaPayload(view);
-      snapshotAt = Date.now();
-      return freeze({ stale: false, known: snapshot !== null, presented: render() });
+      suspended = outcome?.status !== "updated";
+      return freeze({ stale: false, known: readCurrent() !== null, presented: render(outcome) });
     },
-    // Clear first, render second: old account numbers never paint
-    // under a new identity, even for one frame.
     identitySwitch() {
+      suspended = true;
+      localOperation = null;
+      epoch += 1;
+      refreshSeq += 1;
       try {
         canonicalQuota?.clear?.();
       } catch {
-        /* clear failure must not keep old-account numbers painted */
+        /* still suspended */
       }
-      epoch += 1;
-      snapshot = null;
       return render({ status: "session_changed" });
+    },
+    clearForOperation() {
+      suspended = true;
+      refreshSeq += 1;
+      try {
+        canonicalQuota?.clear?.();
+      } catch {
+        /* still suspended */
+      }
+      return render();
+    },
+    beginOperation() {
+      suspended = true;
+      refreshSeq += 1;
+      localOperation = Symbol();
+      try {
+        canonicalQuota?.clear?.();
+      } catch {
+        /* still suspended */
+      }
+      render({ status: "local_busy" });
+      return localOperation;
+    },
+    endOperation(token) {
+      if (token !== localOperation) return false;
+      localOperation = null;
+      render();
+      return true;
     },
     renderOutcome: (outcome) => render(outcome),
   });
@@ -801,6 +840,81 @@ export function createGenerationDispatch() {
   return async () => {
     throw new Error("canonical generation client required; hand-rolled dispatch removed");
   };
+}
+
+// Mounted path: the owner comes only from a previously verified exact reopen,
+// never from a click-time account stamp. The caller's fingerprint covers
+// full input and editor state, including local-image masking/restore.
+export function createMountedBoundGeneration({
+  fetchFn,
+  getIdentity,
+  getOwner,
+  seam,
+  onBegin = () => {},
+  onEnd = () => {},
+}) {
+  let active = false,
+    displayed = null,
+    port = null;
+  const same = (a, b) =>
+    !!a &&
+    !!b &&
+    a.accountRef === b.accountRef &&
+    a.epoch === b.epoch &&
+    a.expiresAt === b.expiresAt;
+  const getSnapshot = () => {
+    try {
+      return displayed &&
+        port?.isCurrent() === true &&
+        same(displayed.identity, getOwner()) &&
+        same(displayed.identity, getIdentity())
+        ? displayed
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const client = createBoundEditorGenerationClient({
+    fetchFn,
+    getIdentity,
+    getEditorSnapshot: getSnapshot,
+  });
+  return freeze({
+    stopWaiting: () => client.stopWaiting(),
+    async submit(kind) {
+      if (active) return freeze({ status: "local_busy" });
+      if (!["generate", "refine"].includes(kind))
+        return freeze({ status: "blocked", reason: "invalid_kind" });
+      const owner = getOwner();
+      if (!same(owner, getIdentity()))
+        return freeze({ status: "blocked", reason: "editor_owner_unverified" });
+      try {
+        port = seam?.captureCanonicalGeneration?.(kind);
+        displayed = port ? createAccountEditorSnapshot(owner, port.input) : null;
+      } catch {
+        displayed = null;
+      }
+      if (!getSnapshot()) return freeze({ status: "blocked", reason: "editor_changed" });
+      const captured = displayed,
+        receiver = port;
+      active = true;
+      let result, operationToken;
+      try {
+        operationToken = onBegin();
+        result = await client.submit(captured);
+        if (result.status !== "completed") return result;
+        const canApply = () => getSnapshot() === captured && result.canApply?.() === true;
+        if (!canApply() || receiver.receive(result.html, canApply) !== true)
+          return freeze({ status: "stale", reason: "editor_changed" });
+        return freeze({ status: "ok" });
+      } catch {
+        return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
+      } finally {
+        active = false;
+        onEnd(result, operationToken);
+      }
+    },
+  });
 }
 
 export function createCanonicalGeneration({
@@ -1643,20 +1757,88 @@ async function bootstrapStudioJoinInner({
   seam = null,
   canonicalClient = null,
   createCanonicalSaveClient = null,
-  createAccountGenerationClient = null,
-  generationClient = null,
   createAccountQuotaClient = null,
   quotaClient = null,
   captureClient = null,
+  stagedWorkspace = null,
+  localWorkspacePolicy = null,
+  loadProductionWorkspace = null,
 } = {}) {
   const config = await fetchStudioConfig(fetchFn);
   if (!config.enabled) {
+    (seam ?? win?.__LW_JOIN_SEAM__)?.setWorkspaceUnavailable?.();
     if (doc?.documentElement) doc.documentElement.dataset.workspaceMount = "off";
     return freeze({ enabled: false, reason: config.reason });
   }
   const appSeam = seam ?? win?.__LW_JOIN_SEAM__ ?? null;
+  let productionWorkspace = null;
+  if (!stagedWorkspace && typeof loadProductionWorkspace === "function") {
+    try {
+      const loaded = await loadProductionWorkspace();
+      if (typeof loaded?.productionMode === "symbol") productionWorkspace = loaded;
+    } catch {
+      /* incomplete reviewed asset pack stays unavailable */
+    }
+  }
+  // An enabled config without actual canonical capture must never fall
+  // through to the old founder-token generator or local project mutations.
+  // The staging graph is deliberately test-only; production asset delivery
+  // remains a separate reviewed gate.
+  if (
+    !(stagedWorkspace && localWorkspacePolicy) &&
+    !productionWorkspace &&
+    typeof captureClient !== "function" &&
+    !canonicalClient
+  ) {
+    if (typeof appSeam?.setWorkspaceUnavailable === "function") appSeam.setWorkspaceUnavailable();
+    else appSeam?.setJoinedMode?.(true);
+    for (const id of ["generate", "refine", "newProjectButton"]) {
+      const element = doc?.getElementById?.(id);
+      element?.addEventListener?.(
+        "click",
+        (event) => {
+          event.preventDefault?.();
+          event.stopImmediatePropagation?.();
+        },
+        true,
+      );
+      if (element) element.disabled = true;
+    }
+    const signin = doc?.getElementById?.("signinState");
+    if (signin)
+      signin.textContent = "Private workspace is temporarily unavailable. Please try again later.";
+    if (doc?.documentElement) doc.documentElement.dataset.workspaceMount = "off";
+    return freeze({ enabled: false, reason: "canonical_workspace_unavailable" });
+  }
   const live = createLiveRegion(doc);
-  const identityHolder = createIdentityHolder(await fetchIdentity(fetchFn));
+  let mount = null;
+  let quotaAdapter = null;
+  let ports = null;
+  if ((stagedWorkspace && localWorkspacePolicy) || productionWorkspace) {
+    ports = createVerifiedWorkspacePorts({
+      mode: productionWorkspace?.productionMode ?? "test",
+      generated: productionWorkspace ?? stagedWorkspace,
+      fetchFn,
+      hide: () => {
+        mount?.invalidateCanonicalIdentity?.();
+        quotaAdapter?.identitySwitch();
+      },
+      readIndexedDB: productionWorkspace ? () => win.indexedDB : localWorkspacePolicy.readIndexedDB,
+      allowTransfer: productionWorkspace
+        ? (html) => mount?.authorizeCloudDraftTransfer?.(html) === true
+        : localWorkspacePolicy.allowTransfer,
+      allowBriefTransfer: productionWorkspace
+        ? (input) => mount?.authorizeCloudBriefTransfer?.(input) === true
+        : localWorkspacePolicy.allowBriefTransfer,
+    });
+    captureClient = ports.captureClient;
+  }
+  const identityHolder = ports
+    ? {
+        get: ports.getIdentity,
+        refresh: ports.refresh,
+      }
+    : createIdentityHolder(await fetchIdentity(fetchFn));
   const identity = identityHolder.get(); // null: blocks closed
   // Dot blocker 2: capture actual Save factory via canonical adapter
   // over captureBoundWorkspaceClient lease when composition supplies it.
@@ -1667,7 +1849,10 @@ async function bootstrapStudioJoinInner({
       flags: { WORKSPACE_MOUNT_ENABLED: true, CANONICAL_CLIENT_ENABLED: true },
       captureClient,
       getDraftHtml: () => appSeam?.getHtml?.() ?? "",
-      setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
+      setDraftHtml: (html, project) => {
+        if (appSeam?.replaceCanonicalProject?.(html, project) !== true)
+          throw Error("Canonical editor seam unavailable");
+      },
     });
     sharedAdapter = adapter;
     saveClient = {
@@ -1686,15 +1871,25 @@ async function bootstrapStudioJoinInner({
     canonicalClient: saveClient,
     createCanonicalSaveClient,
   });
-  const mount = createStudioMount({
+  mount = createStudioMount({
     document: doc,
     fetchFn,
     flags: config.flags,
     events: win,
     captureClient,
     canonicalAdapter: sharedAdapter,
+    verifiedWorkspacePorts: ports,
+    joinedLifecycleOwnsNavigation: !!ports,
+    setCanonicalBrief: (brief, projectId) => appSeam?.setCanonicalBrief?.(brief, projectId),
     getDraftHtml: () => appSeam?.getHtml?.() ?? "",
-    setDraftHtml: (html) => appSeam?.applyGenerated?.(html, "reopen"),
+    setDraftHtml: (html, project) => {
+      if (appSeam?.replaceCanonicalProject?.(html, project) !== true)
+        throw Error("Canonical editor seam unavailable");
+    },
+    downloadCurrentDraft: () => {
+      const button = doc.getElementById?.("download");
+      if (button && !button.disabled && typeof button.click === "function") button.click();
+    },
     externalSave: async ({ projectId, baseRevisionId, draftVersion, html }) => {
       const head = seamHead(appSeam);
       // Seam head for a different project never redirects this save;
@@ -1734,7 +1929,6 @@ async function bootstrapStudioJoinInner({
   const quotaRoot = doc.createElement("div");
   quotaRoot.id = "joinQuota";
   (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
-  let quotaAdapter = null;
   const generationRef = { current: null };
   const presentation = createAccountQuotaPresentation({
     root: quotaRoot,
@@ -1752,28 +1946,27 @@ async function bootstrapStudioJoinInner({
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.
-  const generation = createCanonicalGeneration({
+  const generation = createMountedBoundGeneration({
     fetchFn,
-    identity,
     getIdentity: identityHolder.get,
-    createAccountGenerationClient,
-    generationClient,
+    getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
-    onApply: (html, meta) => {
-      appSeam?.applyGenerated?.(html, meta.kind);
-      live.announce(
-        meta.kind === "refine" ? "Refinement ready to review" : "Your site is ready to review",
-      );
-      quotaAdapter.refresh().catch(() => {});
+    onBegin: () => quotaAdapter.beginOperation(),
+    onEnd: (_result, token) => {
+      if (quotaAdapter.endOperation(token)) quotaAdapter.refresh().catch(() => {});
     },
   });
   generationRef.current = generation;
-  const submit = async (kind, payload) => {
+  const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    const r = await generation.submit(kind, payload, leaseFence(appSeam));
+    const r = await generation.submit(kind);
+    if (r.status === "ok")
+      live.announce(
+        kind === "refine" ? "Refinement ready to review" : "Your site is ready to review",
+      );
     if (r.status !== "ok" && r.copy) live.announce(r.copy);
     if (r.status === "limit")
       quotaAdapter.renderOutcome({
@@ -1789,37 +1982,34 @@ async function bootstrapStudioJoinInner({
   };
   // Intercept the actual page buttons in capture phase so the legacy
   // founder-token path can never run in joined mode.
-  const intercept = (id, kind, payloadOf) => {
+  const intercept = (id, kind) => {
     const btn = doc.getElementById?.(id);
     btn?.addEventListener?.(
       "click",
       (e) => {
         e.preventDefault?.();
         e.stopImmediatePropagation?.();
-        submit(kind, payloadOf()).catch(() => {});
+        submit(kind).catch(() => {});
       },
       true,
     );
   };
-  intercept("generate", "generate", () => ({
-    brief: doc.getElementById("prompt")?.value ?? "",
-  }));
-  intercept("refine", "refine", () => ({
-    instruction: doc.getElementById("refineInput")?.value ?? "",
-    html: appSeam?.getHtml?.() ?? "",
-  }));
+  intercept("generate", "generate");
+  intercept("refine", "refine");
   // Joined mode UI: token panel hidden + unused, stale session-only
   // copy replaced, publishing stays off, one live region only.
   appSeam?.setJoinedMode?.(true);
-  for (const id of ["token", "profileButton"]) {
-    const el = doc.getElementById?.(id);
-    if (el) el.hidden = true;
+  const retiredToken = doc.getElementById?.("token");
+  if (retiredToken) {
+    retiredToken.hidden = true;
+    retiredToken.disabled = true;
+    retiredToken.value = "";
   }
   const signin = doc.getElementById?.("signinState");
   if (signin)
     signin.textContent = identity?.verified
-      ? `Signed in. ${FROZEN_QUOTA_COPY}`
-      : `Sign in with a verified account to generate. ${FROZEN_QUOTA_COPY}`;
+      ? "Signed in. Check your generation availability."
+      : "Sign in with a verified account to generate.";
   demoteLiveRegions(doc);
   // Mount save-status text feeds the single live region.
   const statusEl = doc.getElementById?.("workspaceSaveStatus");
@@ -1831,7 +2021,28 @@ async function bootstrapStudioJoinInner({
     });
   }
   let lastIdentityRef = identity?.accountRef ?? null;
-  const refreshIdentity = async () => {
+  const refreshIdentity = async (lifecycleCurrent = () => true) => {
+    if (!lifecycleCurrent()) return null;
+    quotaAdapter.identitySwitch();
+    if (ports) {
+      await mount.refreshIdentity();
+      if (!lifecycleCurrent()) return null;
+      const next = ports.getIdentity();
+      saver.identitySwitch();
+      // The mount refresh has already recaptured the single verified lease.
+      if (next) {
+        await mount.refreshProjects();
+        if (
+          !lifecycleCurrent() ||
+          ports.getIdentity()?.accountRef !== next.accountRef ||
+          ports.getIdentity()?.epoch !== next.epoch
+        )
+          return null;
+        await quotaAdapter.refresh();
+        if (!lifecycleCurrent()) return null;
+      }
+      return next;
+    }
     const next = await identityHolder.refresh(fetchFn);
     // Compare against the last displayed ref, not holder.get(): after
     // expiry get() is already null, and loss must still clear latches.
@@ -1842,15 +2053,28 @@ async function bootstrapStudioJoinInner({
       await saveClient?.refresh?.({ identityChanged: true }).catch(() => {});
       await mount.refreshIdentity?.().catch(() => {});
     }
+    if (next) await quotaAdapter.refresh().catch(() => {});
     return next;
   };
-  win?.addEventListener?.("focus", () => {
-    refreshIdentity().catch(() => {});
-  });
-  await mount.refreshIdentity?.().catch(() => {});
-  await mount.refreshProjects?.().catch(() => {});
-  await quotaAdapter.refresh().catch(() => {});
-  live.announce(FROZEN_QUOTA_COPY);
+  if (ports) {
+    const lifecycle = connectVerifiedWorkspaceLifecycle({
+      ports,
+      doc,
+      win,
+      logout: doc.getElementById?.("publicAccountLogout"),
+      refresh: refreshIdentity,
+      start: true,
+    });
+    await lifecycle.initial?.catch(() => {});
+  } else {
+    win?.addEventListener?.("focus", () => {
+      refreshIdentity().catch(() => {});
+    });
+    await mount.refreshIdentity?.().catch(() => {});
+    await mount.refreshProjects?.().catch(() => {});
+    await quotaAdapter.refresh().catch(() => {});
+  }
+  // Quota adapter announces only its verified or unknown state.
   return freeze({
     enabled: true,
     reason: "joined",
@@ -1882,12 +2106,15 @@ export async function bootstrapStudioJoin(opts = {}) {
     const result = await bootstrapStudioJoinInner(opts);
     if (trackable) {
       if (result.enabled) bootstrappedDocs.set(doc, "joined");
+      else if (result.reason === "canonical_workspace_unavailable")
+        bootstrappedDocs.set(doc, "failed");
       else bootstrappedDocs.delete(doc); // flag-off: retry allowed
     }
     return result;
   } catch {
     if (trackable) bootstrappedDocs.set(doc, "failed");
     try {
+      (opts.seam ?? opts.window?.__LW_JOIN_SEAM__)?.setWorkspaceUnavailable?.();
       if (opts.document?.documentElement)
         opts.document.documentElement.dataset.workspaceMount = "off";
     } catch {
@@ -1895,39 +2122,4 @@ export async function bootstrapStudioJoin(opts = {}) {
     }
     return freeze({ enabled: false, reason: "bootstrap_failed" });
   }
-}
-
-// Browser entry (no-op under Node tests). Dot blocker 2: capture the
-// actual canonical Save/generation/quota factories, not just mount.
-if (
-  typeof globalThis.document !== "undefined" &&
-  typeof globalThis.fetch === "function" &&
-  typeof globalThis.window !== "undefined"
-) {
-  Promise.all([
-    import("../workspace-mount.mjs"),
-    import("../account-generation-client.mjs"),
-    import("../account-quota-client.mjs"),
-    import("../generated/workspace/entry.mjs").catch(() => null),
-  ])
-    .then(([mountMod, genMod, quotaMod, generated]) =>
-      bootstrapStudioJoin({
-        document: globalThis.document,
-        window: globalThis.window,
-        fetchFn: globalThis.fetch.bind(globalThis),
-        createStudioMount: mountMod.createStudioMount,
-        createAccountGenerationClient: genMod.createAccountGenerationClient,
-        createAccountQuotaClient: quotaMod.createAccountQuotaClient,
-        captureClient:
-          typeof generated?.captureBoundWorkspaceClient === "function"
-            ? () =>
-                generated.captureBoundWorkspaceClient({
-                  fetchFn: globalThis.fetch.bind(globalThis),
-                })
-            : null,
-      }),
-    )
-    .catch(() => {
-      globalThis.document.documentElement.dataset.workspaceMount = "off";
-    });
 }

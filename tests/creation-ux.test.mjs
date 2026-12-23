@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { historicalStudioSource } from "./fixtures/historical-studio-source.mjs";
 import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 import {
@@ -18,7 +19,11 @@ const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"
 );
 const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 
-function studio(origin = "https://example.liveward.test") {
+function studio(
+  origin = "https://example.liveward.test",
+  publicBuild = false,
+  healthConfigured = true,
+) {
   const elements = new Map();
   function element() {
     return {
@@ -135,7 +140,7 @@ function studio(origin = "https://example.liveward.test") {
     MAX_LIBRARY_FEATURES,
     tooClose,
     fetch: async (url, options) => {
-      if (url === "/api/health") return Response.json({ configured: true });
+      if (url === "/api/health") return Response.json({ configured: healthConfigured });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
@@ -373,8 +378,9 @@ function studio(origin = "https://example.liveward.test") {
   get("token").value = "test-token";
   get("model").selectedOptions = [{ textContent: "Mock" }];
   get("model").options = [{ textContent: "Default" }];
-  vm.runInNewContext(source, context);
+  vm.runInNewContext(publicBuild ? source : historicalStudioSource(source), context);
   return {
+    seam: context.__LW_JOIN_SEAM__,
     get,
     requests,
     setPublishFail: (mode) => {
@@ -1565,11 +1571,11 @@ test.skip(
   },
 );
 
-test("v0.5.2 slice: session-only honesty, publish disabled, no false sign-in", () => {
+test("v0.5.9 public shell is token-free, publish disabled, no false sign-in", () => {
   const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(index, /Temporary workspace — this session only/);
-  assert.match(index, /Session drafts/);
+  assert.doesNotMatch(index, /Founder pilot|Founder dashboard|Session drafts/);
+  assert.match(index, /id="token"[^>]*hidden[^>]*disabled/);
   assert.match(index, /id="reviewButton"[^>]*disabled/);
   assert.match(index, /Publishing isn't available yet/);
   assert.match(index, /id="curatedStatus"/);
@@ -1644,4 +1650,65 @@ test("v0.5.2 publish boundary holds across every state transition", async () => 
   // Pilot capability + session honesty preserved.
   assert.equal(s.get("token").value, "test-token");
   assert.ok(s.get("curatedStatus"));
+});
+
+test("v0.5.9 joined-mode account copy must visibly retire founder token", () => {
+  const s = studio(undefined, true);
+  s.seam.setJoinedMode(true);
+  assert.doesNotMatch(s.get("signinState").textContent, /founder|pilot token/i);
+});
+test("v0.5.9 joined-mode readiness cannot assert an unverified quota", () => {
+  const s = studio(undefined, true);
+  s.typeBrief("A bakery website with menus and hours.");
+  s.seam.setJoinedMode(true);
+  assert.doesNotMatch(s.get("creationHint").textContent, /2 generations.*3 refinements/i);
+});
+test("v0.5.9 pending public bootstrap must not dispatch the legacy bearer path", async () => {
+  const s = studio(undefined, true);
+  s.typeBrief("A bakery website with menus and hours.");
+  await s.generate();
+  assert.equal(s.requests.filter((r) => r.url === "/api/generate").length, 0);
+});
+
+test("v0.5.9 public startup never re-enables legacy controls on config failure or injected token", async () => {
+  const s = studio(undefined, true);
+  assert.equal(s.get("token").value, "");
+  assert.equal(s.get("token").disabled, true);
+  s.typeBrief("A local bakery site with menu and hours.");
+  assert.equal(s.get("generate").disabled, true);
+  s.get("token").value = "synthetic";
+  s.get("token").listeners.input();
+  assert.equal(s.get("token").value, "");
+  s.seam.setJoinedMode(true);
+  assert.equal(s.get("generate").disabled, false);
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(s.get("generate").disabled, true);
+  await s.generate();
+  await s.refine();
+  assert.equal(s.requests.filter((r) => r.url === "/api/generate").length, 0);
+  assert.equal(s.get("projectsButton").disabled, true);
+});
+
+test("public startup shows visible maintenance outside the account panel and preserves the typed brief", async () => {
+  const s = studio(undefined, true, false);
+  const banner = s.get("workspaceAvailability");
+  assert.match(markup, /<main>\s*<p id="workspaceAvailability"[^>]*role="status"/);
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /Checking private workspace/);
+  s.typeBrief("A new bakery website");
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /temporarily unavailable/);
+  assert.equal(s.get("prompt").value, "A new bakery website");
+  assert.equal(s.get("generate").disabled, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(s.get("health").textContent, "Studio service status unavailable");
+  assert.match(banner.textContent, /temporarily unavailable/);
+  s.seam.setJoinedMode(true);
+  assert.equal(banner.hidden, true);
+  assert.equal(banner.textContent, "");
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.getAttribute("role"), "status");
+  assert.match(banner.textContent, /temporarily unavailable/);
 });

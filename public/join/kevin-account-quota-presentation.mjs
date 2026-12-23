@@ -1,8 +1,9 @@
 // Account quota and recovery presentation (LW-KEVIN-02, Kevin, Muse).
 // JOINED COPY (Job, Dec 21 21:28 ET): consumed, not rebuilt. Two
 // copy/a11y patches only, interface unchanged, for Kevin to adopt
-// upstream: (1) reset copy is frozen "Resets daily" (no midnight-UTC
-// claim), (2) message carries no role/aria-live — joined mode has a
+// upstream: (1) visible reset copy is frozen "Resets daily." with a
+// human-readable accessible UTC explanation only for a known view;
+// (2) message carries no role/aria-live — joined mode has a
 // single live region (#joinLiveRegion) that announces instead.
 // Renders canonical createAccountQuotaClient.readView() snapshots plus typed
 // account-generation outcomes into accessible UI. Explicit root and callback
@@ -52,7 +53,11 @@ export function isCanonicalQuotaView(view) {
       typeof view.inFlight === "boolean" &&
       view.guestGenerationEnabled === false &&
       typeof view.resetAtUtc === "string" &&
-      Number.isFinite(Date.parse(view.resetAtUtc)),
+      // The accessible claim is "midnight UTC", so only an exact
+      // UTC-midnight instant is canonical; any other reset time
+      // renders as unknown rather than asserting a false reset.
+      Number.isFinite(Date.parse(view.resetAtUtc)) &&
+      Date.parse(view.resetAtUtc) % 86_400_000 === 0,
   );
 }
 
@@ -82,6 +87,8 @@ const STYLE = [
   ".lw-quota button{min-height:44px;padding:.5rem 1rem;cursor:pointer}",
   ".lw-quota button:focus-visible{outline:3px solid currentColor;",
   "outline-offset:2px}",
+  ".lw-quota .lw-visually-hidden{position:absolute;width:1px;height:1px;",
+  "overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
   "@media (max-width:480px){.lw-quota{flex-direction:column;",
   "align-items:stretch}.lw-quota button{width:100%}}",
 ].join("");
@@ -106,6 +113,9 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   style.textContent = STYLE;
   const message = doc.createElement("p");
   message.setAttribute("tabindex", "-1");
+  const resetDetail = doc.createElement("p");
+  resetDetail.className = "lw-visually-hidden";
+  resetDetail.hidden = true;
   const checkButton = doc.createElement("button");
   checkButton.type = "button";
   checkButton.textContent = "Check again";
@@ -114,6 +124,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   stopButton.textContent = "Stop waiting";
   section.appendChild(style);
   section.appendChild(message);
+  section.appendChild(resetDetail);
   section.appendChild(checkButton);
   section.appendChild(stopButton);
   root.appendChild(section);
@@ -123,13 +134,25 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   let wasActive = false;
   let activeEpoch = 0;
   let stoppedEpoch = 0;
+  let activeToken = null;
+  let stopPending = false;
 
-  function render(view, outcome = null, { stoppedWaiting = false } = {}) {
+  function render(
+    view,
+    outcome = null,
+    { stoppedWaiting = false, localActive = false, operationToken = null } = {},
+  ) {
     if (destroyed) return;
     const identityInvalid =
       outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
     // Identity invalidation suppresses any previously known account numbers.
     const known = isCanonicalQuotaView(view) && !identityInvalid;
+    // Visible copy is only "Resets daily." (COPY.policy). Accessible
+    // detail is the human explanation; raw server resetAtUtc is
+    // validated upstream/in the canonical view, never rendered.
+    // Unknown/stale/identity-invalid presents no reset claim.
+    resetDetail.hidden = !known;
+    resetDetail.textContent = known ? "Daily limits reset at midnight UTC." : "";
     const parts = [];
     if (known) {
       parts.push(
@@ -139,8 +162,10 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
       parts.push(COPY.policy);
       if (view.generateRemaining === 0) parts.push(COPY.generationExhausted);
       if (view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
+      // sharedAttempts and sharedCompute are the same sentence;
+      // announce it once when both shared limits are exhausted.
       if (view.sharedAttemptsRemaining === 0) parts.push(COPY.sharedAttempts);
-      if (view.sharedComputeExhausted) parts.push(COPY.sharedCompute);
+      else if (view.sharedComputeExhausted) parts.push(COPY.sharedCompute);
       if (view.inFlight) parts.push(COPY.active);
     }
     const fromOutcome = outcomeMessage(outcome, stoppedWaiting);
@@ -148,19 +173,19 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     if (!known && !fromOutcome) parts.push(COPY.unknown);
     message.textContent = parts.join(" ");
 
-    const active =
-      !identityInvalid &&
-      ((known && view.inFlight) ||
-        outcome?.status === "active" ||
-        outcome?.status === "local_busy");
-    if (active && !wasActive) activeEpoch += 1;
+    const active = !identityInvalid && localActive === true && operationToken !== null;
+    if (operationToken !== activeToken || active !== wasActive) {
+      activeEpoch += 1;
+      stopPending = false;
+    }
+    activeToken = operationToken;
     wasActive = active;
     const alreadyStopped = active && stoppedEpoch === activeEpoch;
     if (alreadyStopped && !parts.includes(COPY.stopWaiting)) {
       message.textContent = `${message.textContent} ${COPY.stopWaiting}`.trim();
     }
     stopButton.hidden = !active || alreadyStopped;
-    stopButton.disabled = alreadyStopped;
+    stopButton.disabled = alreadyStopped || stopPending;
     checkButton.hidden = known && !fromOutcome && !active;
     checkButton.disabled = checkPending;
     // Never strand focus on a control that just hid; move it to the status.
@@ -196,7 +221,8 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   });
 
   stopButton.addEventListener("click", () => {
-    if (destroyed || !wasActive || stoppedEpoch === activeEpoch) return;
+    if (destroyed || !wasActive || stoppedEpoch === activeEpoch || stopPending) return;
+    stopPending = true;
     const epochAtClick = activeEpoch;
     stopButton.disabled = true;
     // Only a confirmed canonical stopWaiting() === true may claim success,
@@ -204,7 +230,9 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     Promise.resolve()
       .then(() => onStopWaiting())
       .then((stopped) => {
-        if (destroyed || stopped !== true || epochAtClick !== activeEpoch) {
+        if (destroyed || epochAtClick !== activeEpoch) return;
+        stopPending = false;
+        if (stopped !== true || !wasActive) {
           if (!destroyed) stopButton.disabled = false;
           return;
         }
@@ -216,7 +244,10 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
         message.textContent = COPY.stopWaiting;
       })
       .catch(() => {
-        if (!destroyed) stopButton.disabled = false;
+        if (!destroyed && epochAtClick === activeEpoch) {
+          stopPending = false;
+          stopButton.disabled = false;
+        }
       });
   });
 

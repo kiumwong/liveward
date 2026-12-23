@@ -10,10 +10,14 @@ import {
   createCanonicalAdapter,
 } from "../public/canonical-adapter.mjs";
 
+const sha = async (html) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html)))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 const P = "11111111-1111-4111-8111-111111111111";
 const R1 = "22222222-2222-4222-8222-222222222222";
 const R2 = "33333333-3333-4333-8333-333333333333";
-const ON = { WORKSPACE_MOUNT_ENABLED: "true", CANONICAL_CLIENT_ENABLED: "true" };
+const ON = { workspaceMountEnabled: true, canonicalClientEnabled: true };
 
 function fakeLease(client, { current = () => true } = {}) {
   let closed = false;
@@ -62,10 +66,14 @@ const okClient = (over = {}) => ({
 const adapter = (client, over = {}) =>
   createCanonicalAdapter({ flags: ON, captureClient: async () => fakeLease(client), ...over });
 
-test("flags default-off: both exact 'true' required, publish/FE-1 off", async () => {
+test("flags default-off: both exact Boolean true required, publish/FE-1 off", async () => {
   assert.equal(adapterEnabled({}), false);
-  assert.equal(adapterEnabled({ WORKSPACE_MOUNT_ENABLED: "true" }), false);
+  assert.equal(adapterEnabled({ workspaceMountEnabled: true }), false);
   assert.equal(adapterEnabled(ON), true);
+  assert.equal(
+    adapterEnabled({ WORKSPACE_MOUNT_ENABLED: "true", CANONICAL_CLIENT_ENABLED: "true" }),
+    false,
+  );
   let captures = 0;
   const a = createCanonicalAdapter({
     flags: {},
@@ -116,9 +124,10 @@ test("adaptReopen ok/empty/unsupported/malformed", () => {
         status: "ok",
         project: {
           id: P,
+          title: "Cafe",
           draftVersion: 1,
           revisionId: R1,
-          revision: { id: "rev-" + R1, html: "<p>a</p>" },
+          revision: { id: "rev-" + R1, documentContractVersion: 1, html: "<p>a</p>" },
         },
       },
       P,
@@ -127,7 +136,10 @@ test("adaptReopen ok/empty/unsupported/malformed", () => {
   );
   assert.equal(
     adaptReopen(
-      { status: "empty", project: { id: P, draftVersion: 0, revisionId: null, revision: null } },
+      {
+        status: "empty",
+        project: { id: P, title: "Cafe", draftVersion: 0, revisionId: null, revision: null },
+      },
       P,
     ).project.html,
     "",
@@ -135,7 +147,13 @@ test("adaptReopen ok/empty/unsupported/malformed", () => {
   const u = adaptReopen(
     {
       status: "unsupported_revision",
-      project: { id: P, draftVersion: 3, revisionId: R1, revision: { id: "rev-" + R1 } },
+      project: {
+        id: P,
+        title: "Cafe",
+        draftVersion: 3,
+        revisionId: R1,
+        revision: { id: "rev-" + R1 },
+      },
     },
     P,
   );
@@ -147,6 +165,7 @@ test("adaptReopen ok/empty/unsupported/malformed", () => {
         status: "ok",
         project: {
           id: P,
+          title: "Cafe",
           draftVersion: 1,
           revisionId: R1,
           revision: { id: "rev-" + R2, html: "x" },
@@ -160,7 +179,13 @@ test("adaptReopen ok/empty/unsupported/malformed", () => {
 
 test("adaptHistoryResult passes UUID payload through; stale paints nothing", () => {
   const ok = adaptHistoryResult(
-    { status: "ok", projectId: P, revisionId: R1, draftVersion: 1, revisions: [] },
+    {
+      status: "ok",
+      projectId: P,
+      revisionId: R1,
+      draftVersion: 1,
+      revisions: [{ revisionId: R1, createdAt: 1766300000000 }],
+    },
     P,
   );
   assert.equal(ok.stale, false);
@@ -237,7 +262,12 @@ test("unknown receipt blocks all further save until check confirms", async () =>
         saves++;
         return { status: "outcome_unconfirmed" };
       },
-      check: async () => ({ status: "confirmed", revisionId: R2, draftVersion: 2 }),
+      check: async () => ({
+        status: "confirmed",
+        revisionId: R2,
+        draftVersion: 2,
+        contentHash: await sha("<p>x</p>"),
+      }),
     }),
   );
   await a.open(P);
@@ -295,7 +325,7 @@ test("history sends displayed draftVersion as minimum; stale_history discards", 
   assert.equal(r.payload, null);
 });
 
-test("session_changed closes lease, clears heads, next call recaptures", async () => {
+test("session_changed fences lease until explicit verified refresh", async () => {
   let captures = 0;
   const leases = [];
   const client = okClient({ list: async () => ({ status: "session_changed" }) });
@@ -314,6 +344,8 @@ test("session_changed closes lease, clears heads, next call recaptures", async (
   assert.equal(a.head(P), null);
   assert.equal(leases[0].closed, true);
   await a.list();
+  assert.equal(captures, 1, "no implicit recapture after session change");
+  await a.refresh({ identityChanged: true });
   assert.equal(captures, 2);
 });
 
@@ -344,7 +376,11 @@ test("unsupported create/brief/rename/delete/restore send nothing", async () => 
     ["deleteProject", "unsupported_delete"],
     ["restoreRevision", "unsupported_restore"],
   ])
-    assert.equal((await a[fn](P)).reason, reason);
+    assert.equal(
+      (await a[fn](fn === "create" ? { operationId: P, title: "Example", brief: "Site" } : P))
+        .reason,
+      reason,
+    );
 });
 
 test("storage_unavailable/local_only/conflict/capacity map to blocked/conflict, not unknown", async () => {
@@ -375,4 +411,122 @@ test("invalid project id never reaches client", async () => {
   );
   assert.equal((await a.open("not-a-uuid")).reason, "invalid");
   assert.equal(calls, 0);
+});
+
+test("unrelated durable receipt cannot rebase an opened editor", async () => {
+  let sends = 0;
+  const a = adapter(
+    okClient({
+      check: async () => ({
+        status: "confirmed",
+        revisionId: R2,
+        draftVersion: 2,
+        contentHash: "a".repeat(64),
+      }),
+      save: async () => {
+        sends++;
+        return { status: "conflict" };
+      },
+    }),
+  );
+  await a.open(P);
+  assert.equal((await a.check(P)).kind, "newer_revision");
+  assert.equal((await a.save(P, "<p>stale</p>")).reason, "reopen_first");
+  assert.equal(sends, 0);
+});
+test("pending operation with no same-editor digest cannot rebase", async () => {
+  let sends = 0;
+  const a = adapter(
+    okClient({
+      check: async () => ({
+        status: "confirmed",
+        revisionId: R2,
+        draftVersion: 2,
+        contentHash: await sha("<p>x</p>"),
+      }),
+      save: async () => {
+        sends++;
+        return { status: "pending_operation" };
+      },
+    }),
+  );
+  await a.open(P);
+  await a.save(P, "<p>x</p>");
+  assert.equal((await a.check(P)).kind, "newer_revision");
+  assert.equal((await a.save(P, "<p>stale</p>")).reason, "reopen_first");
+  assert.equal(sends, 1);
+});
+test("late open not_found is discarded after selecting another project", async () => {
+  const Q = "55555555-5555-4555-8555-555555555555";
+  let release, started;
+  const began = new Promise((r) => {
+      started = r;
+    }),
+    held = new Promise((r) => {
+      release = r;
+    });
+  const a = adapter(
+    okClient({
+      reopen: async (id) => {
+        if (id === P) {
+          started();
+          return held;
+        }
+        const other = await okClient().reopen();
+        return { ...other, project: { ...other.project, id: Q } };
+      },
+    }),
+  );
+  const old = a.open(P);
+  await began;
+  assert.equal((await a.open(Q)).action, "accept");
+  release({ status: "not_found" });
+  assert.equal((await old).reason, "stale_selection");
+});
+test("History observing newer revision cannot grant an old editor a new write base", async () => {
+  let sends = 0;
+  const a = adapter(
+    okClient({
+      history: async () => ({
+        status: "ok",
+        projectId: P,
+        revisionId: R2,
+        draftVersion: 2,
+        revisions: [{ revisionId: R2, createdAt: 1766300000000 }],
+      }),
+      save: async () => {
+        sends++;
+        return { status: "conflict" };
+      },
+    }),
+  );
+  await a.open(P);
+  assert.equal((await a.history(P)).stale, false);
+  assert.equal((await a.save(P, "<p>stale</p>")).reason, "reopen_first");
+  assert.equal(sends, 0);
+});
+
+test("canonical list accepts created-but-unsaved projects and rejects zero input version", () => {
+  const summary = { id: P, title: "New site", inputVersion: 1, revisionId: null };
+  assert.equal(adaptList({ status: "ok", projects: [summary] }).projects[0].revisionId, null);
+  assert.equal(
+    adaptList({ status: "ok", projects: [{ ...summary, inputVersion: 0 }] }).projects,
+    null,
+  );
+});
+test("canonical History accepts numeric server timestamp only and requires actual head row", () => {
+  const payload = {
+    status: "ok",
+    projectId: P,
+    revisionId: R1,
+    draftVersion: 1,
+    revisions: [{ revisionId: R1, createdAt: 1766300000000 }],
+  };
+  assert.equal(adaptHistoryResult(payload, P).stale, false);
+  for (const createdAt of ["2026-12-21", NaN, -1, 8.65e15])
+    assert.equal(
+      adaptHistoryResult({ ...payload, revisions: [{ revisionId: R1, createdAt }] }, P).stale,
+      true,
+    );
+  assert.equal(adaptHistoryResult({ ...payload, revisions: [] }, P).stale, true);
 });

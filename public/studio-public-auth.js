@@ -195,7 +195,7 @@ export function mountPublicAccount({
       showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
         result.status === "authenticated"
-          ? "Signed in with Google. Account saving and publishing are not available yet."
+          ? "Signed in with Google. Private saving requires an available workspace. Publishing is not available yet."
           : result.status === "anonymous"
             ? "Sign in or create an account in a separate tab. Your current draft stays here."
             : "Account status unavailable. Refresh to check again.";

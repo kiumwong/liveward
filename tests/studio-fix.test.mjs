@@ -161,7 +161,7 @@ function mount(srv, extra = {}) {
   const m = createStudioMount({
     document: doc,
     fetchFn: srv.fetch,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true },
     now: () => NOW,
     getDraftHtml: () => html,
     events,

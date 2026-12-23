@@ -57,17 +57,25 @@
 export const MAX_REMOTE_MARKERS = 64;
 const UNREADABLE = Symbol("unreadable");
 const read = (obj, prop) => {
-  try { return obj?.[prop]; } catch { return UNREADABLE; }
+  try {
+    return obj?.[prop];
+  } catch {
+    return UNREADABLE;
+  }
 };
-const isArr = (v) => { try { return Array.isArray(v); } catch { return false; } };
+const isArr = (v) => {
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
+};
 const openIdOf = (session, openProjectId) =>
-  openProjectId !== undefined ? openProjectId
-    : read(read(session, "autosave"), "projectId");
+  openProjectId !== undefined ? openProjectId : read(read(session, "autosave"), "projectId");
 const int = (v) => Number.isInteger(v) && v >= 0;
 // Canonical project id, as elsewhere: no whitespace anywhere, and
 // bounded length so one marker cannot carry an unbounded key.
-const key = (v) => typeof v === "string" && v.length > 0 &&
-  v.length <= 256 && !/\s/.test(v);
+const key = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/\s/.test(v);
 
 // Raw entries in recorded order, merging the canonical map with any
 // legacy slot (max wins, so a divergent pair can never downgrade a
@@ -83,13 +91,18 @@ function readEntries(session) {
     if (typeof map !== "object" || isArr(map)) malformed = true;
     else {
       let pids;
-      try { pids = Object.keys(map); } catch { pids = null; }
-      if (pids === null) malformed = true;
-      else for (const pid of pids) {
-        const rev = read(map, pid);
-        if (rev !== UNREADABLE && key(pid) && int(rev)) found.set(pid, rev);
-        else malformed = true;
+      try {
+        pids = Object.keys(map);
+      } catch {
+        pids = null;
       }
+      if (pids === null) malformed = true;
+      else
+        for (const pid of pids) {
+          const rev = read(map, pid);
+          if (rev !== UNREADABLE && key(pid) && int(rev)) found.set(pid, rev);
+          else malformed = true;
+        }
     }
   }
   const legacy = read(session, "remoteRevision");
@@ -109,24 +122,32 @@ function readEntries(session) {
     if (isArr(order)) {
       list = [];
       const len = read(order, "length");
-      if (!int(len)) { malformed = true; list = null; }
-      else for (let i = 0; i < len; i++) {
-        const pid = read(order, i);
-        if (pid === UNREADABLE) { malformed = true; list = null; break; }
-        list.push(pid);
-      }
+      if (!int(len)) {
+        malformed = true;
+        list = null;
+      } else
+        for (let i = 0; i < len; i++) {
+          const pid = read(order, i);
+          if (pid === UNREADABLE) {
+            malformed = true;
+            list = null;
+            break;
+          }
+          list.push(pid);
+        }
     }
-    if (list === null || list.length !== found.size ||
-        list.some((pid) => !key(pid) || !found.has(pid)) ||
-        new Set(list).size !== list.length)
+    if (
+      list === null ||
+      list.length !== found.size ||
+      list.some((pid) => !key(pid) || !found.has(pid)) ||
+      new Set(list).size !== list.length
+    )
       malformed = true;
     if (list !== null)
       for (const pid of list)
-        if (key(pid) && found.has(pid) && !entries.has(pid))
-          entries.set(pid, found.get(pid));
+        if (key(pid) && found.has(pid) && !entries.has(pid)) entries.set(pid, found.get(pid));
   }
-  for (const [pid, rev] of found)
-    if (!entries.has(pid)) entries.set(pid, rev);
+  for (const [pid, rev] of found) if (!entries.has(pid)) entries.set(pid, rev);
   return { entries, malformed };
 }
 
@@ -135,8 +156,7 @@ function readEntries(session) {
 // the buffer's project is also the conflicted/quarantined one).
 function protectedIds(session, openProjectId, extra) {
   const ids = new Set();
-  for (const pid of [openProjectId, openIdOf(session), extra])
-    if (key(pid)) ids.add(pid);
+  for (const pid of [openProjectId, openIdOf(session), extra]) if (key(pid)) ids.add(pid);
   return ids;
 }
 
@@ -146,10 +166,12 @@ function trim(entries, protect) {
   if (entries.size <= MAX_REMOTE_MARKERS) return { entries, evicted: false };
   const others = [...entries.keys()].filter((pid) => !protect.has(pid));
   const keepOthers = new Set(
-    others.slice(others.length - Math.max(0,
-      MAX_REMOTE_MARKERS - [...protect].filter((pid) => entries.has(pid)).length)));
-  const kept = new Map([...entries].filter(
-    ([pid]) => protect.has(pid) || keepOthers.has(pid)));
+    others.slice(
+      others.length -
+        Math.max(0, MAX_REMOTE_MARKERS - [...protect].filter((pid) => entries.has(pid)).length),
+    ),
+  );
+  const kept = new Map([...entries].filter(([pid]) => protect.has(pid) || keepOthers.has(pid)));
   return { entries: kept, evicted: kept.size < entries.size };
 }
 
@@ -160,24 +182,24 @@ function storedGeneration(session) {
   const g = read(session, "remoteMarkersOverflowGeneration");
   if (g === UNREADABLE) return { value: 0, malformed: true };
   if (g === undefined || g === null) return { value: 0, malformed: false };
-  return int(g) ? { value: g, malformed: false }
-                : { value: 0, malformed: true };
+  return int(g) ? { value: g, malformed: false } : { value: 0, malformed: true };
 }
 
 function normalize(session, openProjectId, extra) {
   const { entries, malformed } = readEntries(session);
   const stored = storedGeneration(session);
-  const lost = malformed || stored.malformed ||
-    entries.size > MAX_REMOTE_MARKERS;
+  const lost = malformed || stored.malformed || entries.size > MAX_REMOTE_MARKERS;
   const flag = read(session, "remoteMarkersOverflow");
   const overflow = flag === true || flag === UNREADABLE || lost;
   const trimmed = trim(entries, protectedIds(session, openProjectId, extra));
-  return { entries: trimmed.entries,
-           overflow: overflow || trimmed.evicted,
-           // Unaccounted loss in the raw input advances the
-           // generation once, when first normalized; the stored
-           // value then carries it without re-advancing.
-           generation: stored.value + (lost || trimmed.evicted ? 1 : 0) };
+  return {
+    entries: trimmed.entries,
+    overflow: overflow || trimmed.evicted,
+    // Unaccounted loss in the raw input advances the
+    // generation once, when first normalized; the stored
+    // value then carries it without re-advancing.
+    generation: stored.value + (lost || trimmed.evicted ? 1 : 0),
+  };
 }
 
 // Current overflow generation, including loss still unaccounted
@@ -186,8 +208,7 @@ function normalize(session, openProjectId, extra) {
 export function markerOverflowGeneration(session) {
   const { entries, malformed } = readEntries(session);
   const stored = storedGeneration(session);
-  const lost = malformed || stored.malformed ||
-    entries.size > MAX_REMOTE_MARKERS;
+  const lost = malformed || stored.malformed || entries.size > MAX_REMOTE_MARKERS;
   return stored.value + (lost ? 1 : 0);
 }
 
@@ -209,8 +230,7 @@ export function markerOverflow(session) {
   const flag = read(session, "remoteMarkersOverflow");
   if (flag === true || flag === UNREADABLE) return true;
   const { entries, malformed } = readEntries(session);
-  return malformed || storedGeneration(session).malformed ||
-    entries.size > MAX_REMOTE_MARKERS;
+  return malformed || storedGeneration(session).malformed || entries.size > MAX_REMOTE_MARKERS;
 }
 
 // Session copy carrying `entries`, with the derived compat view
@@ -219,43 +239,59 @@ export function markerOverflow(session) {
 // no markers) so it stays monotonic and never repeats (no ABA
 // match for a stale refetch clear).
 function applyMarkers(session, entries, openProjectId, overflow, generation) {
-  const markerKeys = new Set(["remoteRevision", "remoteRevisions",
-    "remoteMarkerOrder", "remoteMarkersOverflow",
-    "remoteMarkersOverflowGeneration"]);
+  const markerKeys = new Set([
+    "remoteRevision",
+    "remoteRevisions",
+    "remoteMarkerOrder",
+    "remoteMarkersOverflow",
+    "remoteMarkersOverflowGeneration",
+  ]);
   let rest = {};
   let restUnreadable = false;
   if (session !== null && session !== undefined) {
     let keys;
-    try { keys = Reflect.ownKeys(session); } catch { keys = null; }
-    if (keys === null) restUnreadable = true;
-    else for (const k of keys) {
-      if (markerKeys.has(k)) continue;
-      let desc;
-      try { desc = Object.getOwnPropertyDescriptor(session, k); }
-      catch { desc = null; }
-      if (!desc?.enumerable) continue;
-      const v = read(session, k);
-      if (v === UNREADABLE) { restUnreadable = true; break; }
-      rest[k] = v;
+    try {
+      keys = Reflect.ownKeys(session);
+    } catch {
+      keys = null;
     }
+    if (keys === null) restUnreadable = true;
+    else
+      for (const k of keys) {
+        if (markerKeys.has(k)) continue;
+        let desc;
+        try {
+          desc = Object.getOwnPropertyDescriptor(session, k);
+        } catch {
+          desc = null;
+        }
+        if (!desc?.enumerable) continue;
+        const v = read(session, k);
+        if (v === UNREADABLE) {
+          restUnreadable = true;
+          break;
+        }
+        rest[k] = v;
+      }
     if (restUnreadable) rest = {};
   }
   // An unreadable session copy cannot prove identity/autosave:
   // overflow stands so non-CAS guards fail closed after re-login.
   if (restUnreadable) overflow = true;
-  const gen = int(generation) && generation > 0
-    ? { remoteMarkersOverflowGeneration: generation } : {};
+  const gen =
+    int(generation) && generation > 0 ? { remoteMarkersOverflowGeneration: generation } : {};
   if (!entries.size)
-    return { ...rest, ...gen,
-             ...(overflow ? { remoteMarkersOverflow: true } : {}) };
+    return { ...rest, ...gen, ...(overflow ? { remoteMarkersOverflow: true } : {}) };
   const pids = [...entries.keys()];
   const shown = entries.has(openProjectId) ? openProjectId : pids[0];
-  return { ...rest, ...gen,
-           remoteRevisions: Object.freeze(Object.fromEntries(entries)),
-           remoteRevision: Object.freeze(
-             { projectId: shown, revision: entries.get(shown) }),
-           remoteMarkerOrder: Object.freeze(pids),
-           ...(overflow ? { remoteMarkersOverflow: true } : {}) };
+  return {
+    ...rest,
+    ...gen,
+    remoteRevisions: Object.freeze(Object.fromEntries(entries)),
+    remoteRevision: Object.freeze({ projectId: shown, revision: entries.get(shown) }),
+    remoteMarkerOrder: Object.freeze(pids),
+    ...(overflow ? { remoteMarkersOverflow: true } : {}),
+  };
 }
 
 // Record/raise one project's marker; every other project's stands
@@ -263,11 +299,9 @@ function applyMarkers(session, entries, openProjectId, overflow, generation) {
 // non-protected marker (overflow set). If nothing may be evicted,
 // the new marker is refused and overflow set — fail closed, never
 // evict the open/conflicted project to make room.
-export function withRemoteMarker(session, projectId, revision,
-                                 openProjectId) {
+export function withRemoteMarker(session, projectId, revision, openProjectId) {
   openProjectId = openIdOf(session, openProjectId);
-  const { entries, overflow, generation } =
-    normalize(session, openProjectId, projectId);
+  const { entries, overflow, generation } = normalize(session, openProjectId, projectId);
   // Each fresh loss (unrecordable head, eviction, refusal)
   // advances the generation past any refetch already in flight.
   if (!key(projectId) || !int(revision))
@@ -297,8 +331,7 @@ export function withRemoteMarker(session, projectId, revision,
 
 // Clear only one project's marker; the rest keep blocking. Overflow
 // is NOT cleared: an evicted marker is still unaccounted for.
-export function withoutRemoteMarker(session, projectId,
-                                    openProjectId) {
+export function withoutRemoteMarker(session, projectId, openProjectId) {
   openProjectId = openIdOf(session, openProjectId);
   const { entries, overflow, generation } = normalize(session, openProjectId);
   entries.delete(projectId);
@@ -307,8 +340,7 @@ export function withoutRemoteMarker(session, projectId,
 
 // Normalize legacy/derived fields without changing any marker
 // (sign-out, buffer drop): all pending markers survive, bounded.
-export function syncRemoteMarkers(session,
-                                  openProjectId) {
+export function syncRemoteMarkers(session, openProjectId) {
   openProjectId = openIdOf(session, openProjectId);
   const { entries, overflow, generation } = normalize(session, openProjectId);
   return applyMarkers(session, entries, openProjectId, overflow, generation);
@@ -326,26 +358,19 @@ export function syncRemoteMarkers(session,
 // caller refetches again. Omitting the options keeps the old
 // unconditional clear for an already-live session only; the
 // identity must still be active.
-export function clearMarkerOverflow(session,
-                                    openProjectId,
-                                    options = {}) {
+export function clearMarkerOverflow(session, openProjectId, options = {}) {
   openProjectId = openIdOf(session, openProjectId);
   const { entries, overflow, generation } = normalize(session, openProjectId);
-  const refuse = () =>
-    applyMarkers(session, entries, openProjectId, overflow, generation);
-  if (!options || typeof options !== "object" || isArr(options))
-    return refuse();
+  const refuse = () => applyMarkers(session, entries, openProjectId, overflow, generation);
+  if (!options || typeof options !== "object" || isArr(options)) return refuse();
   const identity = read(session, "identity");
   if (read(identity, "status") !== "active") return refuse();
   const now = read(options, "now");
   const gen = read(options, "generation");
   if (now === UNREADABLE || gen === UNREADABLE) return refuse();
   const expiresAt = read(identity, "expiresAt");
-  if (now !== undefined &&
-      !(Number.isFinite(now) && Number.isFinite(expiresAt) &&
-        expiresAt > now))
+  if (now !== undefined && !(Number.isFinite(now) && Number.isFinite(expiresAt) && expiresAt > now))
     return refuse();
-  if (gen !== undefined && gen !== generation)
-    return refuse();
+  if (gen !== undefined && gen !== generation) return refuse();
   return applyMarkers(session, entries, openProjectId, false, generation);
 }

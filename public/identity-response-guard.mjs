@@ -16,16 +16,24 @@ export function identityResponseCacheable(headers = {}) {
       const key = String(k).toLowerCase();
       h[key] = [...(h[key] ?? []), ...(Array.isArray(v) ? v : [v])];
     }
-    const directives = (h["cache-control"] ?? []).map(String).join(",")
-      .split(",").map((d) => d.trim().toLowerCase().split("=")[0].trim());
-    if (!directives.includes("no-store")) return { ok:false, reason:"cacheable_identity" };
-    if (directives.includes("public")) return { ok:false, reason:"public_identity" };
+    const directives = (h["cache-control"] ?? [])
+      .map(String)
+      .join(",")
+      .split(",")
+      .map((d) => d.trim().toLowerCase().split("=")[0].trim());
+    if (!directives.includes("no-store")) return { ok: false, reason: "cacheable_identity" };
+    if (directives.includes("public")) return { ok: false, reason: "public_identity" };
     for (const cookie of (h["set-cookie"] ?? []).map(String)) {
-      const attrs = cookie.split(";").slice(1).map((a) => a.trim().toLowerCase());
-      if (!attrs.includes("httponly")) return { ok:false, reason:"cookie_not_httponly" };
+      const attrs = cookie
+        .split(";")
+        .slice(1)
+        .map((a) => a.trim().toLowerCase());
+      if (!attrs.includes("httponly")) return { ok: false, reason: "cookie_not_httponly" };
     }
-  } catch { return { ok:false, reason:"bad_headers" }; }
-  return { ok:true };
+  } catch {
+    return { ok: false, reason: "bad_headers" };
+  }
+  return { ok: true };
 }
 // Save may proceed only with active identity comfortably before expiry;
 // inside warn window caller warns + offers export; expired = block+hide.
@@ -33,11 +41,16 @@ export function expiryDecision(input = {}) {
   let status, expiresAt, now, warnMs;
   try {
     ({ status, expiresAt, now } = input ?? {});
-    warnMs = input?.warnMs ?? 5*60_000;
-  } catch { return { save:false, hideDraft:true, warn:false, reason:"unreadable_identity" }; }
-  if (status !== "active") return { save:false, hideDraft:true, warn:false, reason:status ?? "inactive" };
-  if (!Number.isFinite(expiresAt) || !Number.isFinite(now)) return { save:false, hideDraft:true, warn:false, reason:"unknown_expiry" };
-  if (expiresAt <= now) return { save:false, hideDraft:true, warn:false, reason:"expired" };
-  if (expiresAt - now <= warnMs) return { save:true, hideDraft:false, warn:true, offerExport:true, reason:"expiring_soon" };
-  return { save:true, hideDraft:false, warn:false, reason:"ok" };
+    warnMs = input?.warnMs ?? 5 * 60_000;
+  } catch {
+    return { save: false, hideDraft: true, warn: false, reason: "unreadable_identity" };
+  }
+  if (status !== "active")
+    return { save: false, hideDraft: true, warn: false, reason: status ?? "inactive" };
+  if (!Number.isFinite(expiresAt) || !Number.isFinite(now))
+    return { save: false, hideDraft: true, warn: false, reason: "unknown_expiry" };
+  if (expiresAt <= now) return { save: false, hideDraft: true, warn: false, reason: "expired" };
+  if (expiresAt - now <= warnMs)
+    return { save: true, hideDraft: false, warn: true, offerExport: true, reason: "expiring_soon" };
+  return { save: true, hideDraft: false, warn: false, reason: "ok" };
 }

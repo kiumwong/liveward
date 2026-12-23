@@ -1,0 +1,484 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import worker from "../src/worker.mjs";
+import {
+  productionWorkspaceRoute,
+  RELEASE_WORKSPACE_ASSETS,
+} from "../src/workspace-production-router.mjs";
+import {
+  WORKSPACE_MODULES,
+  WORKSPACE_MANIFEST_PATH,
+  verifyProductionWorkspace,
+  workspaceModeAllowed,
+} from "../src/workspace-production-policy.mjs";
+const origin = "https://studio.example.invalid";
+const manifest = JSON.stringify({
+  version: 1,
+  mode: "production",
+  files: Object.fromEntries(
+    WORKSPACE_MODULES.map((name) => [name, { sha256: "a".repeat(64), bytes: 100 }]),
+  ),
+});
+const schemaProof = JSON.parse(
+  await readFile(new URL("./fixtures/workspace-production-schema.json", import.meta.url)),
+);
+const sourceId = "a1234567-1234-4234-8234-a123456789ab";
+const incarnation = "b1234567-1234-4234-8234-a123456789ab";
+const protectedId = "c1234567-1234-4234-8234-a123456789ab";
+const release = {
+  schemaSha256: schemaProof.schemaSha256,
+  receiptSchemaSha256: schemaProof.receiptSchemaSha256,
+  sourceId,
+  incarnation,
+  assetPath: WORKSPACE_MANIFEST_PATH,
+  manifestSha256: createHash("sha256").update(manifest).digest("hex"),
+};
+const req = (path, init = {}) => new Request(origin + path, init);
+const envFixture = () => {
+  const calls = [];
+  const env = {
+    WORKSPACE_MOUNT_ENABLED: "true",
+    WORKSPACE_RELEASE_READY: "true",
+    GOOGLE_AUTH_MODE: "public",
+    PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+    STUDIO_ORIGIN: origin,
+    WORKSPACE_ACCOUNT_REF_KEY: "0123456789abcdef".repeat(4),
+    AI: {
+      run() {
+        calls.push("inference");
+        throw Error("must not infer");
+      },
+    },
+    ASSETS: {
+      fetch(r) {
+        calls.push("manifest");
+        assert.equal(new URL(r.url).pathname, WORKSPACE_MANIFEST_PATH);
+        return Response.json(JSON.parse(manifest));
+      },
+    },
+    WORKSPACE_CLOSURE_LEDGER: {
+      withSession(primary) {
+        assert.equal(primary, "first-primary");
+        return {
+          prepare(sql) {
+            if (sql.includes("ORDER BY type,name")) {
+              calls.push("receipt_schema");
+              return {
+                all: async () => ({
+                  success: true,
+                  results: env.fixtureReceiptSchema ?? schemaProof.receiptRows,
+                }),
+              };
+            }
+            assert.match(sql, /workspace_lifecycle_control/);
+            calls.push("receipt_ledger");
+            return {
+              first: async () => ({
+                source_id: sourceId,
+                incarnation,
+                role: "workspace_receipt_ledger",
+                protected_account_id: protectedId,
+                frozen: env.fixtureLedgerFrozen ?? 0,
+                ...env.fixtureLedger,
+              }),
+            };
+          },
+        };
+      },
+    },
+    DB: {
+      withSession(primary) {
+        assert.equal(primary, "first-primary");
+        return {
+          prepare(sql) {
+            if (sql.includes("FROM auth_account_sessions s")) {
+              calls.push("session_preflight");
+              return {
+                bind: () => ({
+                  first: async () => (env.fixtureAnonymous ? null : { authorized: 1 }),
+                }),
+              };
+            }
+            if (sql.includes("FROM deployment_identity")) {
+              calls.push("restore_ready");
+              return {
+                first: async () => ({
+                  id: env.fixtureSourceId ?? sourceId,
+                  incarnation,
+                  protected_account_id: protectedId,
+                  restore_ready: env.fixtureRestoreReady ?? 1,
+                }),
+              };
+            }
+            calls.push("schema");
+            assert.match(sql, /sqlite_schema/);
+            return {
+              all: async () => ({ success: true, results: env.fixtureSchema ?? schemaProof.rows }),
+            };
+          },
+        };
+      },
+    },
+  };
+  return { env, calls };
+};
+test("default actual Worker cannot activate even with all runtime flags and synthetic key because no reviewed build descriptor", async () => {
+  assert.equal(RELEASE_WORKSPACE_ASSETS, null);
+  const { env, calls } = envFixture();
+  const config = await worker.fetch(req("/api/studio/config"), env);
+  assert.deepEqual(await config.json(), { workspaceMountEnabled: false });
+  for (const path of [
+    "/api/projects",
+    "/api/workspace/quota",
+    "/api/generate",
+    "/api/publish",
+    "/api/references",
+  ]) {
+    const r = await worker.fetch(
+      req(path, {
+        method: path === "/api/projects" ? "GET" : "POST",
+        headers: { Authorization: "Bearer test-pilot" },
+      }),
+      env,
+    );
+    assert.equal(r.status, 503, path);
+    assert.equal(r.headers.get("Cache-Control"), "private, no-store");
+  }
+  assert.deepEqual(calls, []);
+});
+test("reviewed synthetic descriptor and exact runtime preconditions mint only internal capability", async () => {
+  const { env, calls } = envFixture();
+  const state = await verifyProductionWorkspace({
+    env,
+    release,
+    request: req("/api/studio/config"),
+  });
+  assert.ok(state);
+  assert.equal(workspaceModeAllowed(state.mode), true);
+  assert.equal(workspaceModeAllowed("production"), false);
+  assert.equal(workspaceModeAllowed({}), false);
+  assert.deepEqual(calls, [
+    "manifest",
+    "schema",
+    "receipt_schema",
+    "restore_ready",
+    "receipt_ledger",
+  ]);
+  const response = await productionWorkspaceRoute(req("/api/studio/config"), env, { release });
+  assert.deepEqual(await response.json(), { workspaceMountEnabled: true });
+  assert.ok(!calls.includes("inference"));
+});
+test("production proof fails closed on wrong flags/origin/key, stale manifest, missing schema, and no legacy bypass", async () => {
+  for (const [name, value] of [
+    ["WORKSPACE_MOUNT_ENABLED", true],
+    ["WORKSPACE_RELEASE_READY", "false"],
+    ["GOOGLE_AUTH_MODE", "test"],
+    ["PUBLIC_GOOGLE_AUTH_ENABLED", true],
+    ["STUDIO_ORIGIN", "https://evil.invalid"],
+    ["WORKSPACE_ACCOUNT_REF_KEY", "0".repeat(64)],
+    ["WORKSPACE_ACCOUNT_REF_KEY", "not-a-key"],
+  ]) {
+    const { env, calls } = envFixture();
+    env[name] = value;
+    assert.equal(
+      await verifyProductionWorkspace({ env, release, request: req("/api/studio/config") }),
+      null,
+      name,
+    );
+    assert.ok(!calls.includes("inference"));
+  }
+  const f = envFixture();
+  assert.equal(
+    await verifyProductionWorkspace({
+      env: f.env,
+      release: { ...release, manifestSha256: "0".repeat(64) },
+      request: req("/api/studio/config"),
+    }),
+    null,
+  );
+  const g = envFixture();
+  g.env.DB.withSession = () => ({
+    prepare: () => ({
+      bind: () => ({ all: async () => ({ success: true, results: [{ name: "auth_accounts" }] }) }),
+    }),
+  });
+  assert.equal(
+    await verifyProductionWorkspace({ env: g.env, release, request: req("/api/studio/config") }),
+    null,
+  );
+  const refused = await productionWorkspaceRoute(
+    req("/api/generate", { method: "POST", headers: { Authorization: "Bearer test-pilot" } }),
+    g.env,
+    { release },
+  );
+  assert.equal(refused.status, 403);
+});
+
+import { stageWorkspaceBrowserAssets } from "../scripts/stage-workspace-browser.mjs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+test("production route serves only exact reviewed asset bytes; rejects tamper, wrong MIME, and unreviewed URLs", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lw-prod-asset-route-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const m = await stageWorkspaceBrowserAssets({ mode: "production", outputDir: root });
+  const bytes = await readFile(join(root, "manifest.json"));
+  const pinned = {
+    ...release,
+    assetPath: WORKSPACE_MANIFEST_PATH,
+    manifestSha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  const { env } = envFixture();
+  let tamper = false,
+    wrongMime = false;
+  env.ASSETS.fetch = async (request) => {
+    const name = new URL(request.url).pathname.split("/").at(-1);
+    const b = await readFile(join(root, name));
+    return new Response(tamper && name === "entry.mjs" ? Buffer.from("tampered") : b, {
+      headers: {
+        "Content-Type":
+          name === "manifest.json"
+            ? "application/json"
+            : wrongMime
+              ? "text/html"
+              : "text/javascript",
+      },
+    });
+  };
+  const manifestRes = await productionWorkspaceRoute(req(WORKSPACE_MANIFEST_PATH), env, {
+    release: pinned,
+  });
+  assert.equal(manifestRes.status, 200);
+  assert.deepEqual(Buffer.from(await manifestRes.arrayBuffer()), bytes);
+  for (const [name, d] of Object.entries(m.files)) {
+    const response = await productionWorkspaceRoute(req("/workspace-runtime/" + name), env, {
+      release: pinned,
+    });
+    assert.equal(response.status, 200, name);
+    assert.equal(
+      createHash("sha256")
+        .update(Buffer.from(await response.arrayBuffer()))
+        .digest("hex"),
+      d.sha256,
+    );
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  }
+  tamper = true;
+  assert.equal(
+    (await productionWorkspaceRoute(req("/workspace-runtime/entry.mjs"), env, { release: pinned }))
+      .status,
+    404,
+  );
+  tamper = false;
+  wrongMime = true;
+  assert.equal(
+    (await productionWorkspaceRoute(req("/workspace-runtime/entry.mjs"), env, { release: pinned }))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await productionWorkspaceRoute(req("/workspace-runtime/extra.mjs"), env, { release: pinned }))
+      .status,
+    404,
+  );
+  assert.equal(
+    (
+      await productionWorkspaceRoute(req("/workspace-runtime/entry.mjs?old=1"), env, {
+        release: pinned,
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await worker.fetch(req("/workspace-runtime/entry.mjs"), {
+        ...env,
+        WORKSPACE_MOUNT_ENABLED: "false",
+      })
+    ).status,
+    404,
+  );
+});
+
+test("public config stays presentation only; frozen source refuses authenticated private work", async () => {
+  const { env, calls } = envFixture();
+  env.fixtureRestoreReady = 0;
+  assert.equal(
+    await verifyProductionWorkspace({ env, release, request: req("/api/studio/config") }),
+    null,
+  );
+  calls.length = 0;
+  assert.deepEqual(
+    await (await productionWorkspaceRoute(req("/api/studio/config"), env, { release })).json(),
+    { workspaceMountEnabled: true },
+  );
+  assert.deepEqual(calls, ["manifest"]);
+  const cookie = "__Host-liveward_session=" + "a".repeat(42) + "A";
+  assert.equal(
+    (
+      await productionWorkspaceRoute(
+        req("/api/generate", { method: "POST", headers: { Cookie: cookie } }),
+        env,
+        { release },
+      )
+    ).status,
+    503,
+  );
+  assert.ok(calls.includes("session_preflight"));
+  assert.ok(!calls.includes("inference"));
+});
+test("anonymous and forged-cookie private traffic never enters expensive schema or receipt scans", async () => {
+  const { env, calls } = envFixture();
+  const anonymous = await productionWorkspaceRoute(req("/api/workspace/account-binding"), env, {
+    release,
+  });
+  assert.equal(anonymous.status, 401);
+  assert.deepEqual(await anonymous.json(), { status: "anonymous" });
+  assert.deepEqual(calls, ["manifest"]);
+  calls.length = 0;
+  env.fixtureAnonymous = true;
+  const cookie = "__Host-liveward_session=" + "a".repeat(42) + "A";
+  const forged = await productionWorkspaceRoute(
+    req("/api/workspace/quota", { headers: { Cookie: cookie } }),
+    env,
+    { release },
+  );
+  assert.equal(forged.status, 401);
+  assert.deepEqual(calls, ["manifest", "session_preflight"]);
+});
+test("changed DDL, unpinned source and wrong or frozen receipt ledger fail closed", async () => {
+  for (const patch of [
+    { fixtureSchema: schemaProof.rows.filter((row) => row.name !== "workspace_erasure_commit") },
+    {
+      fixtureSchema: schemaProof.rows.map((row) =>
+        row.name === "account_operations_kept" ? { ...row, sql: row.sql + " " } : row,
+      ),
+    },
+    {
+      fixtureSchema: [
+        ...schemaProof.rows,
+        {
+          type: "table",
+          name: "unexpected",
+          tbl_name: "unexpected",
+          sql: "CREATE TABLE unexpected(owner TEXT)",
+        },
+      ],
+    },
+    { fixtureSourceId: "d1234567-1234-4234-8234-a123456789ab" },
+    { fixtureLedgerFrozen: 1 },
+    {
+      fixtureReceiptSchema: schemaProof.receiptRows.filter(
+        (row) => row.name !== "workspace_closure_receipt_preserve",
+      ),
+    },
+    { fixtureLedger: { incarnation: "d1234567-1234-4234-8234-a123456789ab" } },
+    { fixtureLedger: { protected_account_id: "d1234567-1234-4234-8234-a123456789ab" } },
+    { fixtureLedger: { role: "legacy_receipt_ledger" } },
+  ]) {
+    const { env, calls } = envFixture();
+    Object.assign(env, patch);
+    assert.equal(
+      await verifyProductionWorkspace({ env, release, request: req("/api/studio/config") }),
+      null,
+    );
+    assert.ok(!calls.includes("inference"));
+  }
+  const { env } = envFixture();
+  env.WORKSPACE_CLOSURE_LEDGER = env.DB;
+  assert.equal(
+    await verifyProductionWorkspace({ env, release, request: req("/api/studio/config") }),
+    null,
+  );
+});
+
+test("supplemental activation matrix: exact flags only; disabled post-migration routes never fall back to legacy", async () => {
+  const mounts = ["true", "false", true],
+    readiness = ["true", "false", true],
+    modes = ["public", "test", undefined],
+    publicFlags = ["true", "false", true];
+  let cases = 0;
+  for (const mount of mounts)
+    for (const ready of readiness)
+      for (const authMode of modes)
+        for (const publicFlag of publicFlags) {
+          const { env, calls } = envFixture();
+          Object.assign(env, {
+            WORKSPACE_MOUNT_ENABLED: mount,
+            WORKSPACE_RELEASE_READY: ready,
+            GOOGLE_AUTH_MODE: authMode,
+            PUBLIC_GOOGLE_AUTH_ENABLED: publicFlag,
+            WORKSPACE_LEGACY_INGRESS_DISABLED: "true",
+          });
+          const shouldEnable =
+            mount === "true" && ready === "true" && authMode === "public" && publicFlag === "true";
+          const config = await productionWorkspaceRoute(req("/api/studio/config"), env, {
+            release,
+          });
+          const actual = config ?? (await worker.fetch(req("/api/studio/config"), env));
+          assert.deepEqual(await actual.json(), { workspaceMountEnabled: shouldEnable });
+          const privateRes = await productionWorkspaceRoute(req("/api/projects"), env, { release });
+          assert.equal(privateRes?.status, shouldEnable ? 401 : 503);
+          assert.equal(
+            calls.some((c) => c !== "manifest"),
+            false,
+          );
+          cases++;
+        }
+  assert.equal(cases, 81);
+});
+
+test("supplemental asset matrix: every reviewed module refuses same-size corruption, wrong MIME, oversize and missing files", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lw-module-boundary-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const m = await stageWorkspaceBrowserAssets({ mode: "production", outputDir: root });
+  const manifestBytes = await readFile(join(root, "manifest.json"));
+  const pinned = {
+    ...release,
+    manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"),
+  };
+  const { env, calls } = envFixture();
+  let fault = "none";
+  env.ASSETS.fetch = async (request) => {
+    const name = new URL(request.url).pathname.split("/").at(-1);
+    const b = await readFile(join(root, name));
+    if (name === "manifest.json")
+      return new Response(b, { headers: { "Content-Type": "application/json" } });
+    if (fault === "missing") return new Response(null, { status: 404 });
+    if (fault === "same-size") {
+      b[0] ^= 1;
+      return new Response(b, { headers: { "Content-Type": "text/javascript" } });
+    }
+    if (fault === "oversize")
+      return new Response(Buffer.concat([b, Buffer.from("x")]), {
+        headers: { "Content-Type": "text/javascript" },
+      });
+    return new Response(b, {
+      headers: { "Content-Type": fault === "type" ? "text/html" : "text/javascript" },
+    });
+  };
+  let cases = 0;
+  for (const name of Object.keys(m.files)) {
+    fault = "none";
+    const good = await productionWorkspaceRoute(req("/workspace-runtime/" + name), env, {
+      release: pinned,
+    });
+    assert.equal(good.status, 200, name);
+    assert.equal(
+      createHash("sha256")
+        .update(Buffer.from(await good.arrayBuffer()))
+        .digest("hex"),
+      m.files[name].sha256,
+    );
+    for (fault of ["same-size", "oversize", "type", "missing"]) {
+      const denied = await productionWorkspaceRoute(req("/workspace-runtime/" + name), env, {
+        release: pinned,
+      });
+      assert.equal(denied.status, 404, `${name} ${fault}`);
+      cases++;
+    }
+  }
+  assert.equal(cases, 44);
+  assert.deepEqual(calls, []);
+});

@@ -190,10 +190,9 @@ export function adaptList(result) {
         typeof title !== "string" ||
         !isTitle(title) ||
         !(revisionId === null || isId(revisionId)) ||
-        !(inputVersion === undefined || inputVersion === null || isVersion(inputVersion)) ||
-        title.trim() === "" ||
-        (revisionId !== null && inputVersion === 0) ||
-        (revisionId === null && isVersion(inputVersion) && inputVersion > 0)
+        !isVersion(inputVersion) ||
+        inputVersion === 0 ||
+        title.trim() === ""
       )
         return blocked({ projects: null });
       seen.add(pid);
@@ -327,7 +326,7 @@ export function adaptHistoryResult(result, projectId) {
           draftVersion === undefined ||
           (isVersion(draftVersion) && draftVersion >= 1 && draftVersion <= rDraftVersion)
         ) ||
-        !(createdAt === undefined || typeof createdAt === "string") ||
+        !(Number.isSafeInteger(createdAt) && createdAt >= 0 && createdAt <= 8.64e15) ||
         !(
           html === undefined ||
           (typeof html === "string" && html.trim().length > 0 && html.length <= ADAPTER_HTML_MAX)
@@ -455,6 +454,7 @@ export function createCanonicalAdapter({
   // settlements captured under an older generation never paint.
   let capturePromise = null;
   const heads = new Map(); // projectId -> {revisionId, draftVersion} last canonical observation
+  const writeBases = new Map(); // established only by successful reopen or own confirmed save
   const unknown = new Set(); // projectIds with unresolved original receipt
   const conflict = new Set(); // projectIds latched newer_revision (reopen first)
   const pending = new Map(); // projectId -> {baseRevisionId, draftVersion} dispatched base
@@ -462,6 +462,20 @@ export function createCanonicalAdapter({
   let closed = false;
   let fenced = false; // session_changed/ended: explicit refresh only
   let identityGen = 0; // bumped on identity-change refresh
+  let selection = 0;
+  let selectedProject = null;
+  const attempted = new Map(); // digest only, never stores editor HTML
+  const digest = async (html) => {
+    try {
+      const bytes = await globalThis.crypto.subtle.digest(
+        "SHA-256",
+        new globalThis.TextEncoder().encode(html),
+      );
+      return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null;
+    }
+  };
 
   const off = () => ({ action: "blocked", reason: enabled ? "no_client" : "flag_off" });
   const current = () => {
@@ -474,6 +488,10 @@ export function createCanonicalAdapter({
   async function ensureLease() {
     if (closed || fenced || !enabled || typeof captureClient !== "function") return null;
     if (lease && current()) return lease;
+    if (lease) {
+      await settleIdentity(lease, leaseGen, { status: "session_changed" });
+      return null; // do not implicitly switch account/editor
+    }
     if (capturePromise) return capturePromise;
     const gen = leaseGen;
     capturePromise = (async () => {
@@ -516,7 +534,8 @@ export function createCanonicalAdapter({
   const leaseStill = (l, gen) => lease === l && gen === leaseGen && current();
   // Identity loss closes the lease; recapture only on explicit refresh()
   // after the binding controller re-verifies (never auto under new account).
-  async function settleIdentity(result) {
+  async function settleIdentity(captured, gen, result) {
+    if (lease !== captured || gen !== leaseGen) return { status: "stale_lease" };
     let status;
     try {
       status = result?.status;
@@ -529,6 +548,10 @@ export function createCanonicalAdapter({
       leaseGen += 1;
       fenced = true;
       heads.clear();
+      writeBases.clear();
+      attempted.clear();
+      selectedProject = null;
+      selection += 1;
       // Receipt/conflict latches belong to the old session: they must
       // never dispatch a check under a recaptured (new-account) lease.
       unknown.clear();
@@ -552,13 +575,17 @@ export function createCanonicalAdapter({
     enabled,
     fe1: false,
     publishGate: () => ({ allowed: false, reason: "publishing_off" }),
-    async refresh(opts = {}) {
+    async refresh() {
       if (closed) return { action: "blocked", reason: "closed" };
       fenced = false;
-      if (opts?.identityChanged) {
+      {
         identityGen += 1;
         // Old account latches must never dispatch under the new lease.
         heads.clear();
+        writeBases.clear();
+        attempted.clear();
+        selectedProject = null;
+        selection += 1;
         unknown.clear();
         conflict.clear();
         pending.clear();
@@ -582,6 +609,10 @@ export function createCanonicalAdapter({
       leaseGen += 1;
       capturePromise = null;
       heads.clear();
+      writeBases.clear();
+      attempted.clear();
+      selectedProject = null;
+      selection += 1;
       unknown.clear();
       conflict.clear();
       pending.clear();
@@ -600,7 +631,7 @@ export function createCanonicalAdapter({
       const gen = leaseGen;
       let result;
       try {
-        result = await settleIdentity(await l.client.list());
+        result = await settleIdentity(l, gen, await l.client.list());
       } catch {
         result = null;
       }
@@ -624,20 +655,24 @@ export function createCanonicalAdapter({
         return { ...mapStatus("stale_history"), projects: null };
       return adapted;
     },
-    async open(projectId) {
+    async open(projectId, { paint = true } = {}) {
       if (!isId(projectId)) return { action: "blocked", reason: "invalid", project: null };
       if (inFlight.has(projectId))
         return { action: "blocked", reason: "save_in_flight", project: null };
+      const opening = ++selection;
+      selectedProject = null;
       const l = await ensureLease();
       if (!l) return { ...off(), project: null };
       const gen = leaseGen;
       let result;
       try {
-        result = await settleIdentity(await l.client.reopen(projectId));
+        result = await settleIdentity(l, gen, await l.client.reopen(projectId));
       } catch {
         result = null;
       }
       const adapted = adaptReopen(result, projectId);
+      if (opening !== selection)
+        return { action: "discard", reason: "stale_selection", project: null };
       if (adapted.action !== "accept") {
         if (
           !leaseStill(l, gen) &&
@@ -658,7 +693,7 @@ export function createCanonicalAdapter({
         return { ...mapStatus("stale_history"), project: null };
       // Paint first: a throwing render seam must not clear conflict
       // or advance the head for content the user never saw.
-      if (typeof setDraftHtml === "function") {
+      if (paint && typeof setDraftHtml === "function") {
         try {
           setDraftHtml(adapted.project.html, adapted.project);
         } catch {
@@ -668,9 +703,13 @@ export function createCanonicalAdapter({
       // Paint-seam reentrancy (close/refresh/session move during
       // setDraftHtml) must not accept or observe a head afterwards.
       if (closed || !leaseStill(l, gen)) return { ...mapStatus("session_changed"), project: null };
+      if (opening !== selection)
+        return { action: "discard", reason: "stale_selection", project: null };
+      selectedProject = projectId;
       observe(projectId, adapted.project.revisionId, adapted.project.draftVersion);
+      writeBases.set(projectId, heads.get(projectId));
       conflict.delete(projectId); // reopen is the conflict remedy; unknown stays latched
-      return { ...adapted, rendered: typeof setDraftHtml === "function" };
+      return { ...adapted, rendered: paint && typeof setDraftHtml === "function" };
     },
     async history(projectId) {
       if (!isId(projectId))
@@ -685,7 +724,7 @@ export function createCanonicalAdapter({
       const gen = leaseGen;
       let result;
       try {
-        result = await settleIdentity(await l.client.history(projectId, minimum));
+        result = await settleIdentity(l, gen, await l.client.history(projectId, minimum));
       } catch {
         result = null;
       }
@@ -706,13 +745,20 @@ export function createCanonicalAdapter({
       if (adapted.action === "accept") {
         if (!leaseStill(l, gen))
           return { ...mapStatus("session_changed"), stale: true, payload: null };
+        const latestHead = heads.get(projectId);
         if (
-          knownHead &&
-          (adapted.payload.draftVersion < knownHead.draftVersion ||
-            (adapted.payload.draftVersion === knownHead.draftVersion &&
-              adapted.payload.revisionId !== knownHead.revisionId))
+          latestHead &&
+          (adapted.payload.draftVersion < latestHead.draftVersion ||
+            (adapted.payload.draftVersion === latestHead.draftVersion &&
+              adapted.payload.revisionId !== latestHead.revisionId))
         )
           return { ...mapStatus("stale_history"), stale: true, payload: null };
+        if (
+          selectedProject === projectId &&
+          latestHead &&
+          adapted.payload.draftVersion > latestHead.draftVersion
+        )
+          conflict.add(projectId);
         observe(projectId, adapted.payload.revisionId, adapted.payload.draftVersion);
       }
       return adapted;
@@ -725,7 +771,11 @@ export function createCanonicalAdapter({
         return { action: "blocked", reason: "unknown_receipt_pending", unknown: true };
       if (conflict.has(projectId))
         return { action: "blocked", reason: "reopen_first", unknown: false };
-      let head = heads.get(projectId);
+      const head = writeBases.get(projectId);
+      if (!head) return { action: "blocked", reason: "no_head" };
+      if (selectedProject !== projectId) return { action: "blocked", reason: "wrong_editor" };
+      if (head !== heads.get(projectId)) return { action: "blocked", reason: "reopen_first" };
+      const capturedSelection = selection;
       if (ctxHead) {
         // Mount-supplied selected head seeds the adapter (join never
         // calls adapter.open); a mismatch with a known head is stale.
@@ -739,9 +789,7 @@ export function createCanonicalAdapter({
         if (!ctxOk) return { action: "blocked", reason: "invalid_head" };
         if (head && (head.revisionId !== baseRevisionId || head.draftVersion !== draftVersion))
           return { action: "blocked", reason: "stale_head", unknown: unknown.has(projectId) };
-        if (!head) head = { revisionId: baseRevisionId, draftVersion }; // seeded only after lease+draft validate
       }
-      if (!head) return { action: "blocked", reason: "no_head" }; // must open/history first
       let draft;
       try {
         draft =
@@ -760,6 +808,12 @@ export function createCanonicalAdapter({
       try {
         const l = await ensureLease();
         if (!l) return off();
+        if (
+          selectedProject !== projectId ||
+          selection !== capturedSelection ||
+          writeBases.get(projectId) !== head
+        )
+          return { action: "blocked", reason: "wrong_editor" };
         // Head may have moved while capturing the lease: never
         // dispatch from a stale base.
         const headNow = heads.get(projectId);
@@ -770,14 +824,21 @@ export function createCanonicalAdapter({
           return { action: "blocked", reason: "stale_head", unknown: unknown.has(projectId) };
         if (typeof l.client.save !== "function")
           return { action: "blocked", reason: "no_client", unknown: unknown.has(projectId) };
-        if (!headNow) heads.set(projectId, head);
+        if (!headNow || headNow !== head) return { action: "blocked", reason: "reopen_first" };
         const gen = leaseGen;
         const idGen = identityGen;
         const ctx = { baseRevisionId: head.revisionId, draftVersion: head.draftVersion };
         pending.set(projectId, ctx);
+        const attemptSelection = selection;
+        const contentHash = digest(draft);
+        attempted.delete(projectId);
         let result;
         try {
-          result = await settleIdentity(await l.client.save({ projectId, ...ctx, html: draft }));
+          result = await settleIdentity(
+            l,
+            gen,
+            await l.client.save({ projectId, ...ctx, html: draft }),
+          );
         } catch {
           result = null;
         }
@@ -811,9 +872,21 @@ export function createCanonicalAdapter({
         const adapted = adaptReceiptResult(result, ctx);
         if (adapted.kind === "saved") {
           observe(projectId, adapted.revisionId, adapted.draftVersion);
+          if (
+            capturedSelection === selection &&
+            selectedProject === projectId &&
+            writeBases.get(projectId) === head
+          )
+            writeBases.set(projectId, heads.get(projectId));
           pending.delete(projectId);
         } else if (adapted.unknown) {
           unknown.add(projectId); // incl. malformed newer / bare ok
+          if (
+            rStatus === "outcome_unconfirmed" &&
+            attemptSelection === selection &&
+            selectedProject === projectId
+          )
+            attempted.set(projectId, { ctx, selection: attemptSelection, contentHash });
         } else if (adapted.kind === "newer_revision") {
           conflict.add(projectId);
           observe(projectId, adapted.revisionId, adapted.draftVersion);
@@ -860,7 +933,7 @@ export function createCanonicalAdapter({
           (head ? { baseRevisionId: head.revisionId, draftVersion: head.draftVersion } : null);
         let result;
         try {
-          result = await settleIdentity(await l.client.check(projectId));
+          result = await settleIdentity(l, gen, await l.client.check(projectId));
         } catch {
           result = null;
         }
@@ -883,7 +956,33 @@ export function createCanonicalAdapter({
             unknown: unknown.has(projectId),
             kind: "still_unknown",
           };
-        const adapted = adaptReceiptResult(result, ctx);
+        let adapted = adaptReceiptResult(result, ctx);
+        if (adapted.kind === "saved") {
+          const attempt = attempted.get(projectId);
+          const hash = attempt ? await attempt.contentHash : null;
+          if (!leaseStill(l, gen))
+            return {
+              action: "unknown",
+              reason: "unknown_receipt_pending",
+              unknown: unknown.has(projectId),
+              kind: "still_unknown",
+            };
+          const own =
+            attempt &&
+            attempt.ctx === ctx &&
+            attempt.selection === selection &&
+            selectedProject === projectId &&
+            hash !== null &&
+            hash === result.contentHash;
+          attempted.delete(projectId);
+          if (!own)
+            adapted = {
+              ...adapted,
+              action: "conflict",
+              reason: "newer_revision",
+              kind: "newer_revision",
+            };
+        }
         const headNow = heads.get(projectId);
         if (
           (adapted.kind === "saved" || adapted.kind === "newer_revision") &&
@@ -912,6 +1011,7 @@ export function createCanonicalAdapter({
           unknown.delete(projectId);
           pending.delete(projectId);
           observe(projectId, adapted.revisionId, adapted.draftVersion);
+          if (selectedProject === projectId) writeBases.set(projectId, heads.get(projectId));
         } else if (adapted.kind === "newer_revision") {
           unknown.delete(projectId);
           pending.delete(projectId);
@@ -947,8 +1047,46 @@ export function createCanonicalAdapter({
     },
     // No canonical client method + transport allowlist rejects these
     // routes: fail closed, send nothing, never fall back to mock fetch.
-    async create() {
-      return { action: "blocked", reason: "unsupported_create" };
+    async create(input = {}) {
+      const { operationId, title, brief } = input;
+      if (
+        !isId(operationId) ||
+        typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > 120 ||
+        !isTitle(title) ||
+        typeof brief !== "string" ||
+        brief.length > 4000
+      )
+        return { action: "blocked", reason: "invalid" };
+      const l = await ensureLease();
+      if (!l) return off();
+      if (typeof l.client.createProject !== "function")
+        return { action: "blocked", reason: "unsupported_create" };
+      const gen = leaseGen;
+      let result;
+      try {
+        result = await settleIdentity(
+          l,
+          gen,
+          await l.client.createProject({ operationId, title: title.trim(), brief }),
+        );
+      } catch {
+        result = null;
+      }
+      if (!leaseStill(l, gen)) return { action: "discard", reason: "session_changed" };
+      if (
+        result?.status === "accepted" &&
+        result.operationId === operationId &&
+        isId(result.projectId) &&
+        result.inputVersion === 1 &&
+        result.title === title.trim()
+      ) {
+        return { action: "accept", reason: "created", projectId: result.projectId, operationId };
+      }
+      if (["invalid", "local_only", "capacity", "conflict", "busy"].includes(result?.status))
+        return mapStatus(result.status);
+      return { action: "unknown", reason: "creation_unconfirmed", operationId };
     },
     async brief() {
       return { action: "blocked", reason: "unsupported_brief" };

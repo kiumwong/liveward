@@ -23,7 +23,11 @@ const int = (v) => Number.isInteger(v) && v >= 0;
 const UNREADABLE = Symbol("unreadable");
 function get(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
 function snapState(state) {
   const pending = get(state, "pending");
@@ -38,10 +42,13 @@ function snapState(state) {
   };
 }
 const valid = (snap) =>
-  typeof snap.projectId === "string" && snap.projectId.length > 0 &&
-  int(snap.baseRevision) && int(snap.epoch) &&
+  typeof snap.projectId === "string" &&
+  snap.projectId.length > 0 &&
+  int(snap.baseRevision) &&
+  int(snap.epoch) &&
   typeof snap.status === "string" &&
-  snap.pending !== UNREADABLE && snap.pendingSnapshot !== UNREADABLE &&
+  snap.pending !== UNREADABLE &&
+  snap.pendingSnapshot !== UNREADABLE &&
   snap.inFlight !== UNREADABLE;
 
 // beforeunload decision. Warn = browser shows its generic prompt;
@@ -52,8 +59,12 @@ const valid = (snap) =>
 export function leaveGuard(state) {
   if (!state) return Object.freeze({ warn: false, reason: "no_project", message: null });
   const snap = snapState(state);
-  if (!valid(snap)) return Object.freeze({ warn: true, reason: "unknown_state",
-    message: "Your changes may not be saved yet." });
+  if (!valid(snap))
+    return Object.freeze({
+      warn: true,
+      reason: "unknown_state",
+      message: "Your changes may not be saved yet.",
+    });
   const messages = {
     dirty: "You have unsaved changes.",
     saving: "Your changes are still saving.",
@@ -64,9 +75,11 @@ export function leaveGuard(state) {
   };
   if (snap.status === "clean" && !snap.pending && !snap.inFlight)
     return Object.freeze({ warn: false, reason: "saved", message: null });
-  return Object.freeze({ warn: true,
+  return Object.freeze({
+    warn: true,
     reason: messages[snap.status] ? snap.status : "unknown_state",
-    message: messages[snap.status] ?? "Your changes may not be saved yet." });
+    message: messages[snap.status] ?? "Your changes may not be saved yet.",
+  });
 }
 
 const flushKey = (snap) =>
@@ -85,8 +98,13 @@ export function hideFlushPlan(state, opts = {}) {
   const alreadyFlushedKey = get(opts, "alreadyFlushedKey") ?? null;
   const none = (reason) => Object.freeze({ state, action: "none", reason, flushKey: null });
   const snap = snapState(state);
-  if (!valid(snap) || typeof online !== "boolean" || !int(epoch) ||
-      alreadyFlushedKey === UNREADABLE) return none("malformed");
+  if (
+    !valid(snap) ||
+    typeof online !== "boolean" ||
+    !int(epoch) ||
+    alreadyFlushedKey === UNREADABLE
+  )
+    return none("malformed");
   if (snap.status === "clean") return none("saved");
   if (snap.status === "saving") return none("in_flight");
   if (snap.status === "conflict") return none("conflict_needs_choice");
@@ -109,18 +127,23 @@ export function pageshowPlan(state, opts = {}) {
   const persisted = get(opts, "persisted");
   if (persisted === UNREADABLE)
     return Object.freeze({ action: "revalidate", reason: "unknown_state" });
-  if (persisted !== true)
-    return Object.freeze({ action: "normal_load", reason: "not_persisted" });
+  if (persisted !== true) return Object.freeze({ action: "normal_load", reason: "not_persisted" });
   const snap = snapState(state);
-  if (!valid(snap))
-    return Object.freeze({ action: "revalidate", reason: "unknown_state" });
+  if (!valid(snap)) return Object.freeze({ action: "revalidate", reason: "unknown_state" });
   switch (snap.status) {
-    case "clean": return Object.freeze({ action: "revalidate", reason: "check_identity_and_head" });
-    case "dirty": case "offline": case "error":
+    case "clean":
+      return Object.freeze({ action: "revalidate", reason: "check_identity_and_head" });
+    case "dirty":
+    case "offline":
+    case "error":
       return Object.freeze({ action: "revalidate_then_schedule", reason: snap.status });
-    case "saving": return Object.freeze({ action: "revalidate_in_flight", reason: "outcome_unknown" });
-    case "conflict": return Object.freeze({ action: "prompt_resolve", reason: "conflict" });
-    case "quarantined": return Object.freeze({ action: "sign_in", reason: "quarantined_no_resend" });
-    default: return Object.freeze({ action: "revalidate", reason: "unknown_state" });
+    case "saving":
+      return Object.freeze({ action: "revalidate_in_flight", reason: "outcome_unknown" });
+    case "conflict":
+      return Object.freeze({ action: "prompt_resolve", reason: "conflict" });
+    case "quarantined":
+      return Object.freeze({ action: "sign_in", reason: "quarantined_no_resend" });
+    default:
+      return Object.freeze({ action: "revalidate", reason: "unknown_state" });
   }
 }

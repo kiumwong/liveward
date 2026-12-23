@@ -142,6 +142,17 @@ try {
     "wire/quota-wire.mjs",
     "workspace-mount.mjs",
     "workspace-session.mjs",
+    "account-generation-client.mjs",
+    "account-quota-client.mjs",
+    "cloud-draft-consent.mjs",
+    "join/creation-recovery.mjs",
+    "join/kevin-account-quota-presentation.mjs",
+    "join/quota-presenter.mjs",
+    "join/save-reopen-wire.mjs",
+    "join/studio-entry.mjs",
+    "join/studio-join.mjs",
+    "join/verified-workspace-ports.mjs",
+    "studio-config-client.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));

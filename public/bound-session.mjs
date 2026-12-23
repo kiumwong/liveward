@@ -10,11 +10,7 @@
 // session_changed/401/late-response-after-switch quarantine the
 // buffer and end the identity with no replay; a plain version
 // conflict keeps the binding and the local work.
-import {
-  captureBinding,
-  boundRequestHeaders,
-  settleBoundResponse,
-} from "./bound-request.mjs";
+import { captureBinding, boundRequestHeaders, settleBoundResponse } from "./bound-request.mjs";
 import { dispatchSave, settleSave } from "./workspace-session.mjs";
 import { endSession } from "./identity-epoch.mjs";
 import { quarantine as quarantineSave } from "./autosave-controller.mjs";
@@ -32,14 +28,26 @@ const freeze = (o) => Object.freeze(o);
 const UNREADABLE = Symbol("unreadable");
 function read(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
 function has(obj, key) {
   if (!obj || typeof obj !== "object") return false;
-  try { return key in obj; } catch { return true; }
+  try {
+    return key in obj;
+  } catch {
+    return true;
+  }
 }
 function isArray(v) {
-  try { return Array.isArray(v); } catch { return false; }
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
 }
 const identityOf = (session) => {
   const id = read(session, "identity");
@@ -55,11 +63,23 @@ const autosaveOf = (session) => {
 // under a previous account/epoch is never reused.
 export function planBoundRead(session, action, now) {
   if (action !== "list" && action !== "read")
-    return freeze({ allowed: false, reason: "unknown_action", headers: null, binding: null, autoResend: false });
+    return freeze({
+      allowed: false,
+      reason: "unknown_action",
+      headers: null,
+      binding: null,
+      autoResend: false,
+    });
   const identity = identityOf(session);
   const binding = captureBinding(identity, now);
   if (!binding)
-    return freeze({ allowed: false, reason: "no_binding", headers: null, binding: null, autoResend: false });
+    return freeze({
+      allowed: false,
+      reason: "no_binding",
+      headers: null,
+      binding: null,
+      autoResend: false,
+    });
   const r = boundRequestHeaders(binding, identity, action, now);
   return freeze({ ...r, binding: r.allowed ? binding : null });
 }
@@ -70,29 +90,69 @@ export function planBoundRead(session, action, now) {
 // identity-gate failures quarantine through dispatchSave itself).
 export function planBoundSave(session, now) {
   if (!autosaveOf(session))
-    return freeze({ session, action: "none", reason: "no_project", binding: null, headers: null, request: null, autoResend: false });
+    return freeze({
+      session,
+      action: "none",
+      reason: "no_project",
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
+    });
   const identity = identityOf(session);
   const binding = captureBinding(identity, now);
   if (!binding) {
     const expiresAt = read(identity, "expiresAt");
-    const live = read(identity, "status") === "active" &&
-      Number.isFinite(now) && Number.isFinite(expiresAt) &&
+    const live =
+      read(identity, "status") === "active" &&
+      Number.isFinite(now) &&
+      Number.isFinite(expiresAt) &&
       expiresAt > now;
     return freeze({
-      session, action: "blocked",
+      session,
+      action: "blocked",
       reason: live ? "account_ref_malformed" : "identity_not_active",
-      binding: null, headers: null, request: null, autoResend: false,
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
     });
   }
   const headers = boundRequestHeaders(binding, identity, "draft", now);
   if (!headers.allowed)
-    return freeze({ session, action: "blocked", reason: headers.reason, binding: null, headers: null, request: null, autoResend: false });
+    return freeze({
+      session,
+      action: "blocked",
+      reason: headers.reason,
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
+    });
   let sent;
-  try { sent = dispatchSave(session, now); } catch {
-    return freeze({ session, action: "blocked", reason: "session_unreadable", binding: null, headers: null, request: null, autoResend: false });
+  try {
+    sent = dispatchSave(session, now);
+  } catch {
+    return freeze({
+      session,
+      action: "blocked",
+      reason: "session_unreadable",
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
+    });
   }
   if (sent.action !== "send")
-    return freeze({ session: sent.session, action: sent.action, reason: sent.reason, binding: null, headers: null, request: null, autoResend: false });
+    return freeze({
+      session: sent.session,
+      action: sent.action,
+      reason: sent.reason,
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
+    });
   // Round 64: stamp the binding with the exact dispatch it fences.
   // The identity triple alone cannot tell two saves apart: seq
   // resets when a project buffer is discarded/reopened, so a late
@@ -108,13 +168,15 @@ export function planBoundSave(session, now) {
     saveSnapshot: sent.request.snapshot,
   });
   return freeze({
-    session: sent.session, action: "send", reason: "ok", binding: saveBinding,
+    session: sent.session,
+    action: "send",
+    reason: "ok",
+    binding: saveBinding,
     headers: headers.headers,
     request: freeze({ ...sent.request, accountRef: binding.accountRef, epoch: binding.epoch }),
     autoResend: false,
   });
 }
-
 
 // Shared identity-invalidation settle: end identity, quarantine any
 // buffer, hide draft, never replay. Used by save and read settles.
@@ -134,8 +196,13 @@ function quarantineSession(session, reason) {
     next = session; // unreadable session: caller still hides/quarantines
   }
   return freeze({
-    session: next, action: "quarantine", reason,
-    hideDraft: true, autoResend: false, replay: false, payload: null,
+    session: next,
+    action: "quarantine",
+    reason,
+    hideDraft: true,
+    autoResend: false,
+    replay: false,
+    payload: null,
   });
 }
 
@@ -158,20 +225,35 @@ export function settleBoundSave(session, binding, response, ack, now) {
     const identity = identityOf(session);
     const autosave = autosaveOf(session);
     const inFlight = read(autosave, "inFlight");
-    const stampMatches = str(read(binding, "saveProjectId")) &&
+    const stampMatches =
+      str(read(binding, "saveProjectId")) &&
       read(binding, "saveProjectId") === read(autosave, "projectId") &&
-      inFlight && typeof inFlight === "object" &&
+      inFlight &&
+      typeof inFlight === "object" &&
       read(binding, "saveSeq") === read(inFlight, "seq") &&
       read(binding, "saveBaseRevision") === read(inFlight, "baseRevision") &&
       str(read(binding, "saveSnapshot")) &&
       read(binding, "saveSnapshot") === read(inFlight, "snapshot");
-    const liveDifferentIdentity = read(identity, "status") === "active" &&
+    const liveDifferentIdentity =
+      read(identity, "status") === "active" &&
       str(read(identity, "accountRef")) &&
       (read(identity, "accountRef") !== read(binding, "accountRef") ||
-       read(identity, "epoch") !== read(binding, "epoch"));
-    if (liveDifferentIdentity && autosave && inFlight &&
-        typeof inFlight === "object" && !stampMatches)
-      return freeze({ session, action: "none", reason: "stale_ack", hideDraft: false, autoResend: false, replay: false });
+        read(identity, "epoch") !== read(binding, "epoch"));
+    if (
+      liveDifferentIdentity &&
+      autosave &&
+      inFlight &&
+      typeof inFlight === "object" &&
+      !stampMatches
+    )
+      return freeze({
+        session,
+        action: "none",
+        reason: "stale_ack",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+      });
     return quarantineSession(session, bound.reason);
   }
   // Round 44: snapshot the ack once; a throwing ack getter is
@@ -179,8 +261,17 @@ export function settleBoundSave(session, binding, response, ack, now) {
   // the snapshot (never a re-read that could change kind/project).
   let ackSnap = ack;
   if (ack && typeof ack === "object") {
-    try { ackSnap = { ...ack }; } catch {
-      return freeze({ session, action: "none", reason: "malformed_ack", hideDraft: false, autoResend: false, replay: false });
+    try {
+      ackSnap = { ...ack };
+    } catch {
+      return freeze({
+        session,
+        action: "none",
+        reason: "malformed_ack",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+      });
     }
   }
   ack = ackSnap;
@@ -193,57 +284,159 @@ export function settleBoundSave(session, binding, response, ack, now) {
   // Identity invalidation above still quarantines first.
   const autosave = autosaveOf(session);
   const inFlight = read(autosave, "inFlight");
-  if (!str(read(binding, "saveProjectId")) ||
-      read(binding, "saveProjectId") !== read(autosave, "projectId") ||
-      !inFlight || typeof inFlight !== "object" ||
-      read(binding, "saveSeq") !== read(inFlight, "seq") ||
-      read(binding, "saveBaseRevision") !== read(inFlight, "baseRevision") ||
-      !str(read(binding, "saveSnapshot")) ||
-      read(binding, "saveSnapshot") !== read(inFlight, "snapshot"))
-    return freeze({ session, action: "none", reason: "stale_ack", hideDraft: false, autoResend: false, replay: false });
+  if (
+    !str(read(binding, "saveProjectId")) ||
+    read(binding, "saveProjectId") !== read(autosave, "projectId") ||
+    !inFlight ||
+    typeof inFlight !== "object" ||
+    read(binding, "saveSeq") !== read(inFlight, "seq") ||
+    read(binding, "saveBaseRevision") !== read(inFlight, "baseRevision") ||
+    !str(read(binding, "saveSnapshot")) ||
+    read(binding, "saveSnapshot") !== read(inFlight, "snapshot")
+  )
+    return freeze({
+      session,
+      action: "none",
+      reason: "stale_ack",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   // Round 34: save-ack project fence (round 31 analog for draft).
   // An ack naming a different project than the displayed buffer —
   // or a non-string projectId — is malformed and settles nothing:
   // a late ack must never mark another project's work saved, put
   // it in conflict, or flip it to error/offline.
-  if (ack && typeof ack === "object" && "projectId" in ack &&
-      (typeof ack.projectId !== "string" || ack.projectId.length === 0 ||
-       ack.projectId !== read(autosaveOf(session), "projectId")))
-    return freeze({ session, action: "none", reason: "malformed_ack", hideDraft: false, autoResend: false, replay: false });
+  if (
+    ack &&
+    typeof ack === "object" &&
+    "projectId" in ack &&
+    (typeof ack.projectId !== "string" ||
+      ack.projectId.length === 0 ||
+      ack.projectId !== read(autosaveOf(session), "projectId"))
+  )
+    return freeze({
+      session,
+      action: "none",
+      reason: "malformed_ack",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   // Round 35: save-ack account fence. An ack naming a different
   // account than the binding the save was dispatched under — or a
   // corrupt accountRef — is malformed and settles nothing: a late
   // ack from another account must never mark this buffer saved,
   // conflicted, or errored. Acks without accountRef still settle.
-  if (ack && typeof ack === "object" && "accountRef" in ack &&
-      ack.accountRef !== read(binding, "accountRef"))
-    return freeze({ session, action: "none", reason: "malformed_ack", hideDraft: false, autoResend: false, replay: false });
+  if (
+    ack &&
+    typeof ack === "object" &&
+    "accountRef" in ack &&
+    ack.accountRef !== read(binding, "accountRef")
+  )
+    return freeze({
+      session,
+      action: "none",
+      reason: "malformed_ack",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   if (bound.reason === "version_conflict") {
     if (ack?.kind !== "conflict")
-      return freeze({ session, action: "none", reason: "malformed_ack", hideDraft: false, autoResend: false, replay: false });
+      return freeze({
+        session,
+        action: "none",
+        reason: "malformed_ack",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+      });
     let r;
-    try { r = settleSave(session, ack); } catch {
-      return freeze({ session, action: "none", reason: "session_unreadable", hideDraft: false, autoResend: false, replay: false });
+    try {
+      r = settleSave(session, ack);
+    } catch {
+      return freeze({
+        session,
+        action: "none",
+        reason: "session_unreadable",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+      });
     }
-    return freeze({ session: r.session, action: r.action, reason: r.reason, hideDraft: false, autoResend: false, replay: false });
+    return freeze({
+      session: r.session,
+      action: r.action,
+      reason: r.reason,
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   }
   if (!bound.accept) {
     if ((ack?.kind === "error" || ack?.kind === "offline") && bound.reason === "request_failed") {
       let r;
-    try { r = settleSave(session, ack); } catch {
-      return freeze({ session, action: "none", reason: "session_unreadable", hideDraft: false, autoResend: false, replay: false });
+      try {
+        r = settleSave(session, ack);
+      } catch {
+        return freeze({
+          session,
+          action: "none",
+          reason: "session_unreadable",
+          hideDraft: false,
+          autoResend: false,
+          replay: false,
+        });
+      }
+      return freeze({
+        session: r.session,
+        action: r.action,
+        reason: r.reason,
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+      });
     }
-      return freeze({ session: r.session, action: r.action, reason: r.reason, hideDraft: false, autoResend: false, replay: false });
-    }
-    return freeze({ session, action: "none", reason: bound.reason, hideDraft: false, autoResend: false, replay: false });
+    return freeze({
+      session,
+      action: "none",
+      reason: bound.reason,
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   }
   if (ack?.kind !== "saved")
-    return freeze({ session, action: "none", reason: "malformed_ack", hideDraft: false, autoResend: false, replay: false });
+    return freeze({
+      session,
+      action: "none",
+      reason: "malformed_ack",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
   let r;
-    try { r = settleSave(session, ack); } catch {
-      return freeze({ session, action: "none", reason: "session_unreadable", hideDraft: false, autoResend: false, replay: false });
-    }
-  return freeze({ session: r.session, action: r.action, reason: r.reason, hideDraft: false, autoResend: false, replay: false });
+  try {
+    r = settleSave(session, ack);
+  } catch {
+    return freeze({
+      session,
+      action: "none",
+      reason: "session_unreadable",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+    });
+  }
+  return freeze({
+    session: r.session,
+    action: r.action,
+    reason: r.reason,
+    hideDraft: false,
+    autoResend: false,
+    replay: false,
+  });
 }
 
 // Settle a bound read (list/read planned by planBoundRead). The
@@ -279,34 +472,93 @@ function validReadPayload(action, payload, expectedProjectId, accountRef, epoch)
     if (!isArray(payload)) return false;
     const seen = new Set();
     let items;
-    try { items = [...payload]; } catch { return false; }
+    try {
+      items = [...payload];
+    } catch {
+      return false;
+    }
     for (const p of items) {
       if (!p || typeof p !== "object" || isArray(p) || !str(read(p, "projectId"))) return false;
       const projectId = read(p, "projectId");
       if (seen.has(projectId)) return false;
       seen.add(projectId);
-      if (!saneRevision(read(p, "revision")) || !saneRevision(read(p, "baseRevision"))) return false;
+      if (!saneRevision(read(p, "revision")) || !saneRevision(read(p, "baseRevision")))
+        return false;
       if (!fenced(p)) return false;
     }
     return true;
   }
   if (action === "read")
-    return !!payload && typeof payload === "object" && !isArray(payload) &&
-      str(read(payload, "projectId")) && fenced(payload) &&
-      saneRevision(read(payload, "revision")) && saneRevision(read(payload, "baseRevision")) &&
-      (!str(expectedProjectId) || read(payload, "projectId") === expectedProjectId);
+    return (
+      !!payload &&
+      typeof payload === "object" &&
+      !isArray(payload) &&
+      str(read(payload, "projectId")) &&
+      fenced(payload) &&
+      saneRevision(read(payload, "revision")) &&
+      saneRevision(read(payload, "baseRevision")) &&
+      (!str(expectedProjectId) || read(payload, "projectId") === expectedProjectId)
+    );
   return false;
 }
-export function settleBoundRead(session, binding, action, response, payload, now, expectedProjectId) {
+export function settleBoundRead(
+  session,
+  binding,
+  action,
+  response,
+  payload,
+  now,
+  expectedProjectId,
+) {
   if (action !== "list" && action !== "read")
-    return freeze({ session, action: "none", reason: "unknown_action", hideDraft: false, autoResend: false, replay: false, payload: null });
+    return freeze({
+      session,
+      action: "none",
+      reason: "unknown_action",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
   const bound = settleBoundResponse(binding, identityOf(session), response, now);
   if (bound.invalidateBinding) return quarantineSession(session, bound.reason);
   if (!bound.accept)
-    return freeze({ session, action: "none", reason: bound.reason, hideDraft: false, autoResend: false, replay: false, payload: null });
-  if (!validReadPayload(action, payload, expectedProjectId, read(binding, "accountRef"), read(binding, "epoch")))
-    return freeze({ session, action: "none", reason: "malformed_payload", hideDraft: false, autoResend: false, replay: false, payload: null });
-  return freeze({ session, action: "accept", reason: "ok", hideDraft: false, autoResend: false, replay: false, payload });
+    return freeze({
+      session,
+      action: "none",
+      reason: bound.reason,
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
+  if (
+    !validReadPayload(
+      action,
+      payload,
+      expectedProjectId,
+      read(binding, "accountRef"),
+      read(binding, "epoch"),
+    )
+  )
+    return freeze({
+      session,
+      action: "none",
+      reason: "malformed_payload",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
+  return freeze({
+    session,
+    action: "accept",
+    reason: "ok",
+    hideDraft: false,
+    autoResend: false,
+    replay: false,
+    payload,
+  });
 }
 
 // Round 29: asynchronous preview/presentation recheck (the mount
@@ -327,27 +579,40 @@ export function capturePresentation(session, now) {
   // "active" epoch <= 0 is corrupt; a corrupt baseRevision would
   // start async work only to hide the draft at settle. Refuse at
   // capture instead — no work starts, nothing is hidden.
-  const status = read(id, "status"), accountRef = read(id, "accountRef");
-  const epoch = read(id, "epoch"), expiresAt = read(id, "expiresAt");
+  const status = read(id, "status"),
+    accountRef = read(id, "accountRef");
+  const epoch = read(id, "epoch"),
+    expiresAt = read(id, "expiresAt");
   const projectId = read(autosave, "projectId");
   const baseRevision = read(autosave, "baseRevision");
-  if (!id || status !== "active" || !str(accountRef) ||
-      !Number.isInteger(epoch) || epoch < 1 ||
-      !Number.isFinite(now) ||
-      !Number.isFinite(expiresAt) || expiresAt <= now ||
-      !str(projectId) ||
-      !Number.isInteger(baseRevision) ||
-      baseRevision < 0 ||
-      read(autosave, "status") === "quarantined" ||
-      read(autosave, "status") === UNREADABLE)
+  if (
+    !id ||
+    status !== "active" ||
+    !str(accountRef) ||
+    !Number.isInteger(epoch) ||
+    epoch < 1 ||
+    !Number.isFinite(now) ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= now ||
+    !str(projectId) ||
+    !Number.isInteger(baseRevision) ||
+    baseRevision < 0 ||
+    read(autosave, "status") === "quarantined" ||
+    read(autosave, "status") === UNREADABLE
+  )
     return null;
   return freeze({ epoch, accountRef, projectId, baseRevision });
 }
 export function settlePresentation(session, token, now) {
-  const discard = (reason, hideDraft) => freeze({
-    session, action: "discard", reason, hideDraft,
-    autoResend: false, replay: false,
-  });
+  const discard = (reason, hideDraft) =>
+    freeze({
+      session,
+      action: "discard",
+      reason,
+      hideDraft,
+      autoResend: false,
+      replay: false,
+    });
   // Round 38: revision fence. capturePresentation records the
   // baseRevision the async preview was rendered from, but settle
   // never compared it: a save/conflict/undo advancing the revision
@@ -357,12 +622,20 @@ export function settlePresentation(session, token, now) {
   // new revision stays visible; only the stale preview is dropped).
   // Editing alone does not move baseRevision, so round 29's
   // edit-during-async-work still presents.
-  const tRef = read(token, "accountRef"), tProject = read(token, "projectId");
-  const tEpoch = read(token, "epoch"), tBase = read(token, "baseRevision");
-  if (!token || typeof token !== "object" || !str(tRef) ||
-      !str(tProject) || !Number.isInteger(tEpoch) ||
-      tEpoch < 1 ||
-      !Number.isInteger(tBase) || tBase < 0)
+  const tRef = read(token, "accountRef"),
+    tProject = read(token, "projectId");
+  const tEpoch = read(token, "epoch"),
+    tBase = read(token, "baseRevision");
+  if (
+    !token ||
+    typeof token !== "object" ||
+    !str(tRef) ||
+    !str(tProject) ||
+    !Number.isInteger(tEpoch) ||
+    tEpoch < 1 ||
+    !Number.isInteger(tBase) ||
+    tBase < 0
+  )
     return discard("malformed_token", true);
   const id = identityOf(session);
   const autosave = autosaveOf(session);
@@ -372,16 +645,21 @@ export function settlePresentation(session, token, now) {
   const expiresAt = read(id, "expiresAt");
   if (!Number.isFinite(now) || !Number.isFinite(expiresAt) || expiresAt <= now)
     return discard("identity_expired", true);
-  if (read(autosave, "status") === "quarantined" ||
-      read(autosave, "status") === UNREADABLE || !autosave)
+  if (
+    read(autosave, "status") === "quarantined" ||
+    read(autosave, "status") === UNREADABLE ||
+    !autosave
+  )
     return discard("quarantined", true);
-  if (read(autosave, "projectId") !== tProject)
-    return discard("project_changed", false);
-  if (read(autosave, "baseRevision") !== tBase)
-    return discard("revision_changed", false);
+  if (read(autosave, "projectId") !== tProject) return discard("project_changed", false);
+  if (read(autosave, "baseRevision") !== tBase) return discard("revision_changed", false);
   return freeze({
-    session, action: "present", reason: "ok", hideDraft: false,
-    autoResend: false, replay: false,
+    session,
+    action: "present",
+    reason: "ok",
+    hideDraft: false,
+    autoResend: false,
+    replay: false,
   });
 }
 
@@ -394,17 +672,22 @@ export function settlePresentation(session, token, now) {
 // buffer for the user to resolve, plain failure changes nothing.
 const BOUND_MUTATIONS = new Set(["create", "brief", "receipt"]);
 export function planBoundMutation(session, action, now) {
-  const refuse = (reason) => freeze({
-    session, action: "blocked", reason, binding: null,
-    headers: null, request: null, autoResend: false, replay: false,
-  });
+  const refuse = (reason) =>
+    freeze({
+      session,
+      action: "blocked",
+      reason,
+      binding: null,
+      headers: null,
+      request: null,
+      autoResend: false,
+      replay: false,
+    });
   if (!BOUND_MUTATIONS.has(action)) return refuse("unknown_action");
   const autosave = autosaveOf(session);
   const projectId = read(autosave, "projectId");
-  if (action !== "create" && !str(projectId))
-    return refuse("no_project");
-  if (read(autosave, "status") === "quarantined" ||
-      read(autosave, "status") === UNREADABLE)
+  if (action !== "create" && !str(projectId)) return refuse("no_project");
+  if (read(autosave, "status") === "quarantined" || read(autosave, "status") === UNREADABLE)
     return refuse("quarantined");
   const identity = identityOf(session);
   const binding = captureBinding(identity, now);
@@ -412,22 +695,52 @@ export function planBoundMutation(session, action, now) {
   const r = boundRequestHeaders(binding, identity, action, now);
   if (!r.allowed) return refuse(r.reason);
   return freeze({
-    session, action: "send", reason: "ok", binding,
+    session,
+    action: "send",
+    reason: "ok",
+    binding,
     headers: r.headers,
     request: freeze({
-      action, accountRef: binding.accountRef, epoch: binding.epoch,
+      action,
+      accountRef: binding.accountRef,
+      epoch: binding.epoch,
       projectId: action === "create" ? null : projectId,
     }),
-    autoResend: false, replay: false,
+    autoResend: false,
+    replay: false,
   });
 }
-export function settleBoundMutation(session, binding, action, response, payload, now, expectedProjectId) {
+export function settleBoundMutation(
+  session,
+  binding,
+  action,
+  response,
+  payload,
+  now,
+  expectedProjectId,
+) {
   if (!BOUND_MUTATIONS.has(action))
-    return freeze({ session, action: "none", reason: "unknown_action", hideDraft: false, autoResend: false, replay: false, payload: null });
+    return freeze({
+      session,
+      action: "none",
+      reason: "unknown_action",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
   const bound = settleBoundResponse(binding, identityOf(session), response, now);
   if (bound.invalidateBinding) return quarantineSession(session, bound.reason);
   if (!bound.accept)
-    return freeze({ session, action: "none", reason: bound.reason, hideDraft: false, autoResend: false, replay: false, payload: null });
+    return freeze({
+      session,
+      action: "none",
+      reason: bound.reason,
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
   // Round 31: project fence for brief/receipt. A late ack for a
   // project the user has since left (same account) must not settle
   // against the newly displayed project, and an ack naming a
@@ -435,10 +748,30 @@ export function settleBoundMutation(session, binding, action, response, payload,
   // from planBoundMutation's request. Create is projectless.
   if (action !== "create" && str(expectedProjectId)) {
     if (read(autosaveOf(session), "projectId") !== expectedProjectId)
-      return freeze({ session, action: "none", reason: "project_changed", hideDraft: false, autoResend: false, replay: false, payload: null });
-    if (payload && typeof payload === "object" &&
-        has(payload, "projectId") && read(payload, "projectId") !== expectedProjectId)
-      return freeze({ session, action: "none", reason: "malformed_payload", hideDraft: false, autoResend: false, replay: false, payload: null });
+      return freeze({
+        session,
+        action: "none",
+        reason: "project_changed",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+        payload: null,
+      });
+    if (
+      payload &&
+      typeof payload === "object" &&
+      has(payload, "projectId") &&
+      read(payload, "projectId") !== expectedProjectId
+    )
+      return freeze({
+        session,
+        action: "none",
+        reason: "malformed_payload",
+        hideDraft: false,
+        autoResend: false,
+        replay: false,
+        payload: null,
+      });
   }
   // Round 33: mutation ack payload integrity, mirroring round 32
   // for reads. A success ack must be a plain object (never an
@@ -451,12 +784,31 @@ export function settleBoundMutation(session, binding, action, response, payload,
   // settles nothing; acks without accountRef still accept.
   // Round 37: epoch fence likewise — an ack echoing a previous
   // sign-in epoch (same account) settles nothing.
-  if (!plain ||
-      (has(payload, "accountRef") && read(payload, "accountRef") !== read(binding, "accountRef")) ||
-      (has(payload, "epoch") && read(payload, "epoch") !== read(binding, "epoch")) ||
-      (has(payload, "projectId") && !str(read(payload, "projectId"))) ||
-      !saneRevision(read(payload, "revision")) || !saneRevision(read(payload, "baseRevision")) ||
-      (action === "create" && !str(read(payload, "projectId"))))
-    return freeze({ session, action: "none", reason: "malformed_payload", hideDraft: false, autoResend: false, replay: false, payload: null });
-  return freeze({ session, action: "accept", reason: "ok", hideDraft: false, autoResend: false, replay: false, payload });
+  if (
+    !plain ||
+    (has(payload, "accountRef") && read(payload, "accountRef") !== read(binding, "accountRef")) ||
+    (has(payload, "epoch") && read(payload, "epoch") !== read(binding, "epoch")) ||
+    (has(payload, "projectId") && !str(read(payload, "projectId"))) ||
+    !saneRevision(read(payload, "revision")) ||
+    !saneRevision(read(payload, "baseRevision")) ||
+    (action === "create" && !str(read(payload, "projectId")))
+  )
+    return freeze({
+      session,
+      action: "none",
+      reason: "malformed_payload",
+      hideDraft: false,
+      autoResend: false,
+      replay: false,
+      payload: null,
+    });
+  return freeze({
+    session,
+    action: "accept",
+    reason: "ok",
+    hideDraft: false,
+    autoResend: false,
+    replay: false,
+    payload,
+  });
 }

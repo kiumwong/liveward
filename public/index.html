@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
     <script type="module" src="/workspace-mount.mjs"></script>
-    <script type="module" src="/join/studio-join.mjs"></script>
+    <script type="module" src="/join/studio-entry.mjs"></script>
   </head>
   <body>
     <header>
@@ -25,16 +25,15 @@
         </svg>
         <span class="wordmark">liveward.</span>
       </button>
-      <span class="muted">Studio / Founder pilot</span>
-      <a class="muted" href="/ops.html">Founder dashboard</a>
+      <span class="muted">Studio</span>
       <div id="health" role="status">Checking service…</div>
-      <button id="projectsButton" type="button">Session drafts</button>
+      <button id="projectsButton" type="button" disabled>Your websites</button>
       <button
         id="profileButton"
         type="button"
-        aria-label="Open pilot access"
+        aria-label="Open account"
         aria-expanded="false"
-        title="Pilot access"
+        title="Account"
         class="profile-button"
       >
         <svg
@@ -54,20 +53,12 @@
       </button>
     </header>
     <section id="profilePanel" class="profile-panel" hidden aria-labelledby="profileHeading">
-      <h2 id="profileHeading">Pilot access</h2>
+      <h2 id="profileHeading">Account</h2>
       <p id="signinState" role="status">
-        Founder pilot token not entered — enter it to generate or refine.
+        Private workspace is temporarily unavailable. Sign-in is available separately.
       </p>
-      <label for="token">Founder pilot token (legacy access gate)</label>
-      <input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
-      <p class="hint">
-        Enter the founder pilot token locally. This is the legacy founder-only gate, not customer
-        sign-in. Never share it. Stored only for this tab session in memory.
-      </p>
-      <p class="hint">
-        Temporary workspace — this session only. Account saving isn't available yet, and drafts are
-        not saved across devices.
-      </p>
+      <!-- Kept inert for old editor code compatibility; never shown or used by this build. -->
+      <input id="token" type="password" autocomplete="off" hidden disabled />
       <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
         <h3 id="publicAccountHeading">Your account</h3>
         <p id="publicAccountState" role="status"></p>
@@ -104,6 +95,9 @@
       <button id="profileClose" type="button">Close</button>
     </section>
     <main>
+      <p id="workspaceAvailability" class="workspace-availability" role="status">
+        Checking private workspace…
+      </p>
       <nav id="flow" hidden aria-label="Creation stages">
         <button id="flowBrief" type="button">1 Brief</button>
         <button id="flowCustomize" type="button">2 Customize</button>
@@ -138,8 +132,8 @@
             >Create an account or sign in with Google (opens a new tab)</a
           >
           <p class="hint">
-            Temporary workspace — this session only. Account saving and publishing aren't available
-            yet.
+            Private website saving requires a verified account and an available workspace.
+            Publishing isn't available yet.
           </p>
         </div>
         <div class="card chat-shell">
@@ -300,8 +294,8 @@
         </div>
         <p id="reviewBlocked" class="error" role="alert" hidden></p>
         <p class="hint">
-          Temporary workspace — this session only. Account saving and publishing aren't available
-          yet.
+          Private website saving requires a verified account and an available workspace. Publishing
+          isn't available yet.
         </p>
         <div class="split">
           <div class="card editor-panel">
@@ -356,7 +350,7 @@
                 placeholder="Describe a change to the whole website…"
               ></textarea>
               <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
-              <button id="refine" type="button">Preview refinement</button>
+              <button id="refine" type="button" disabled>Preview refinement</button>
               <p id="refineError" class="error" role="alert"></p>
               <p class="hint">
                 Refinement creates a candidate you preview first. Nothing changes until you apply
@@ -453,7 +447,7 @@
               <button id="discardCode" type="button" hidden>Discard uncommitted edits</button>
             </div>
             <footer>
-              Static website pilot · Embedded images and inline CSS supported · Scripts and external
+              Static website · Embedded images and inline CSS supported · Scripts and external
               resources disabled.
             </footer>
           </div>
@@ -475,7 +469,7 @@
               class="primary"
               type="button"
               disabled
-              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+              title="Publishing isn't available yet."
             >
               Publishing isn't available yet
             </button>
@@ -486,7 +480,7 @@
       </section>
 
       <section id="projectsView" hidden aria-labelledby="projectsHeading">
-        <h2 id="projectsHeading">Session drafts</h2>
+        <h2 id="projectsHeading">Your websites</h2>
         <button id="newProjectButton" class="primary" type="button">+ New website</button>
         <div id="projectsList"></div>
         <p class="hint">
@@ -506,7 +500,7 @@
               class="primary"
               type="button"
               disabled
-              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+              title="Publishing isn't available yet."
             >
               Publishing isn't available yet
             </button>

@@ -10,8 +10,12 @@
 // stale/duplicate revisions, and foreign/malformed messages are ignored.
 import { quarantine as quarantineSave } from "./autosave-controller.mjs";
 import { endSession } from "./identity-epoch.mjs";
-import { markerRevision, markerOverflow, withRemoteMarker,
-         withoutRemoteMarker } from "./remote-markers.mjs";
+import {
+  markerRevision,
+  markerOverflow,
+  withRemoteMarker,
+  withoutRemoteMarker,
+} from "./remote-markers.mjs";
 
 const str = (v) => typeof v === "string" && v.length > 0;
 const int = (v) => Number.isInteger(v) && v >= 0;
@@ -29,13 +33,18 @@ const freeze = (s) => Object.freeze(s);
 const UNREADABLE = Symbol("unreadable");
 function get(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
 function snapSession(session) {
   const identity = get(session, "identity");
   const autosave = get(session, "autosave");
   return {
-    identity, autosave,
+    identity,
+    autosave,
     identityStatus: get(identity, "status"),
     accountRef: get(identity, "accountRef"),
     autosaveStatus: get(autosave, "status"),
@@ -46,11 +55,18 @@ function snapSession(session) {
 }
 const unreadableSnap = (snap) => Object.values(snap).includes(UNREADABLE);
 function safeMarker(session, projectId) {
-  try { return markerRevision(session, projectId); }
-  catch { return UNREADABLE; }
+  try {
+    return markerRevision(session, projectId);
+  } catch {
+    return UNREADABLE;
+  }
 }
 function safeOverflow(session) {
-  try { return markerOverflow(session); } catch { return true; }
+  try {
+    return markerOverflow(session);
+  } catch {
+    return true;
+  }
 }
 
 // Message this tab may broadcast after a server-confirmed save. Only a
@@ -58,16 +74,29 @@ function safeOverflow(session) {
 // in-flight, or conflicted state as saved.
 export function announceSaved(session, tabId) {
   const s = snapSession(session);
-  if (!str(tabId) || unreadableSnap(s) || s.identityStatus !== "active" ||
-      !s.autosave || s.autosaveStatus !== "clean" || !int(s.baseRevision) ||
-      !str(s.projectId) || !str(s.accountRef)) return null;
+  if (
+    !str(tabId) ||
+    unreadableSnap(s) ||
+    s.identityStatus !== "active" ||
+    !s.autosave ||
+    s.autosaveStatus !== "clean" ||
+    !int(s.baseRevision) ||
+    !str(s.projectId) ||
+    !str(s.accountRef)
+  )
+    return null;
   // A known newer remote revision (or unreadable marker state, or
   // overflow that may have evicted it) means this clean buffer's head
   // is unproven: never announce its older revision as the saved head.
   if (safeMarker(session, s.projectId) !== null) return null;
   if (safeOverflow(session)) return null;
-  return freeze({ type: "saved", tabId, accountRef: s.accountRef,
-                  projectId: s.projectId, revision: s.baseRevision });
+  return freeze({
+    type: "saved",
+    tabId,
+    accountRef: s.accountRef,
+    projectId: s.projectId,
+    revision: s.baseRevision,
+  });
 }
 
 export function announceSignedOut(session, tabId) {
@@ -81,78 +110,119 @@ export function announceSignedOut(session, tabId) {
 // reload/conflict resolution.
 export function mayEdit(session) {
   const s = snapSession(session);
-  return Boolean(s.autosave) && !unreadableSnap(s) &&
+  return (
+    Boolean(s.autosave) &&
+    !unreadableSnap(s) &&
     safeMarker(session, s.projectId) === null &&
     s.autosaveStatus !== "conflict" &&
-    s.autosaveStatus !== "quarantined";
+    s.autosaveStatus !== "quarantined"
+  );
 }
 
-const overflowField = (session) =>
-  safeOverflow(session) ? { markersOverflow: true } : {};
+const overflowField = (session) => (safeOverflow(session) ? { markersOverflow: true } : {});
 
 export function onRemoteMessage(session, msg, ownTabId) {
   const none = (reason) => ({ session, action: "none", reason });
   const m = {
-    tabId: get(msg, "tabId"), accountRef: get(msg, "accountRef"),
-    type: get(msg, "type"), projectId: get(msg, "projectId"),
+    tabId: get(msg, "tabId"),
+    accountRef: get(msg, "accountRef"),
+    type: get(msg, "type"),
+    projectId: get(msg, "projectId"),
     revision: get(msg, "revision"),
   };
   const s = snapSession(session);
-  if (!session || typeof session !== "object" || !msg ||
-      typeof msg !== "object" || unreadableSnap(m)) return none("malformed");
+  if (
+    !session ||
+    typeof session !== "object" ||
+    !msg ||
+    typeof msg !== "object" ||
+    unreadableSnap(m)
+  )
+    return none("malformed");
   if (!str(m.tabId) || m.tabId === ownTabId) return none("own_tab");
-  if (!str(m.accountRef) || s.accountRef === UNREADABLE ||
-      m.accountRef !== s.accountRef)
+  if (!str(m.accountRef) || s.accountRef === UNREADABLE || m.accountRef !== s.accountRef)
     return none("foreign_account");
   if (m.type === "signed_out") {
     try {
-      return { session: freeze({ ...session,
-                                  identity: endSession(s.identity, "signed_out"),
-                                  autosave: s.autosave ? quarantineSave(s.autosave).state : null }),
-               action: "quarantine", reason: "remote_sign_out",
-               hideDraft: true, autoResend: false };
+      return {
+        session: freeze({
+          ...session,
+          identity: endSession(s.identity, "signed_out"),
+          autosave: s.autosave ? quarantineSave(s.autosave).state : null,
+        }),
+        action: "quarantine",
+        reason: "remote_sign_out",
+        hideDraft: true,
+        autoResend: false,
+      };
     } catch {
       // Local state unreadable beyond the snapshot: still hide the
       // draft and never resend; claim no rebuilt session.
-      return { session, action: "quarantine", reason: "unreadable",
-               hideDraft: true, autoResend: false };
+      return {
+        session,
+        action: "quarantine",
+        reason: "unreadable",
+        hideDraft: true,
+        autoResend: false,
+      };
     }
   }
   if (m.type !== "saved") return none("unknown_type");
-  if (!str(m.projectId) || !int(m.revision) || unreadableSnap(s))
-    return none("malformed");
+  if (!str(m.projectId) || !int(m.revision) || unreadableSnap(s)) return none("malformed");
   try {
     if (!s.autosave || m.projectId !== s.projectId) {
       const marker = safeMarker(session, m.projectId);
       if (marker === UNREADABLE) return none("unreadable");
       if (marker !== null && m.revision <= marker) return none("stale_revision");
       const next = freeze(withRemoteMarker(session, m.projectId, m.revision));
-      return { session: next, action: "none", reason: "remote_saved_other",
-               revision: m.revision, ...overflowField(next) };
+      return {
+        session: next,
+        action: "none",
+        reason: "remote_saved_other",
+        revision: m.revision,
+        ...overflowField(next),
+      };
     }
     const remote = safeMarker(session, s.projectId);
     if (remote === UNREADABLE) return none("unreadable");
     const known = Math.max(
-      int(s.baseRevision) ? s.baseRevision : 0, remote ?? 0,
-      int(s.conflictRevision) ? s.conflictRevision : 0);
+      int(s.baseRevision) ? s.baseRevision : 0,
+      remote ?? 0,
+      int(s.conflictRevision) ? s.conflictRevision : 0,
+    );
     if (m.revision <= known) return none("stale_revision");
     if (s.autosaveStatus === "saving" || s.autosaveStatus === "quarantined") {
       const next = freeze(withRemoteMarker(session, s.projectId, m.revision));
-      return { session: next, action: "none",
-               reason: s.autosaveStatus === "saving" ? "save_in_flight" : "quarantined",
-               revision: m.revision, ...overflowField(next) };
+      return {
+        session: next,
+        action: "none",
+        reason: s.autosaveStatus === "saving" ? "save_in_flight" : "quarantined",
+        revision: m.revision,
+        ...overflowField(next),
+      };
     }
     if (s.autosaveStatus === "clean") {
       const next = freeze(withRemoteMarker(session, s.projectId, m.revision));
-      return { session: next, action: "reload", reason: "remote_saved",
-               revision: m.revision, ...overflowField(next),
-               copy: "This website was updated in another tab. Reloading the newer version." };
+      return {
+        session: next,
+        action: "reload",
+        reason: "remote_saved",
+        revision: m.revision,
+        ...overflowField(next),
+        copy: "This website was updated in another tab. Reloading the newer version.",
+      };
     }
-    const next = freeze({ ...withRemoteMarker(session, s.projectId, m.revision),
-               autosave: freeze({ ...s.autosave, status: "conflict",
-                                  conflictRevision: m.revision }) });
-    return { session: next, action: "prompt_resolve", reason: "remote_saved",
-             revision: m.revision, ...overflowField(next) };
+    const next = freeze({
+      ...withRemoteMarker(session, s.projectId, m.revision),
+      autosave: freeze({ ...s.autosave, status: "conflict", conflictRevision: m.revision }),
+    });
+    return {
+      session: next,
+      action: "prompt_resolve",
+      reason: "remote_saved",
+      revision: m.revision,
+      ...overflowField(next),
+    };
   } catch {
     return none("unreadable");
   }
@@ -163,19 +233,25 @@ export function onRemoteMessage(session, msg, ownTabId) {
 export function acceptReload(session, revision) {
   const s = snapSession(session);
   const remote = unreadableSnap(s) ? UNREADABLE : safeMarker(session, s.projectId);
-  if (remote === UNREADABLE)
-    return { session, action: "none", reason: "unreadable" };
-  if (remote === null || !int(revision))
-    return { session, action: "none", reason: "no_remote" };
+  if (remote === UNREADABLE) return { session, action: "none", reason: "unreadable" };
+  if (remote === null || !int(revision)) return { session, action: "none", reason: "no_remote" };
   if (revision < remote)
     return { session, action: "reload", reason: "short_reload", revision: remote };
   if (s.autosaveStatus !== "clean")
-    return { session, action: "prompt_resolve", reason: "reload_blocked_unsaved", revision: remote };
+    return {
+      session,
+      action: "prompt_resolve",
+      reason: "reload_blocked_unsaved",
+      revision: remote,
+    };
   try {
     const rest = withoutRemoteMarker(session, s.projectId);
-    return { session: freeze({ ...rest,
-               autosave: freeze({ ...s.autosave, baseRevision: revision }) }),
-             action: "reloaded", reason: "ok", revision };
+    return {
+      session: freeze({ ...rest, autosave: freeze({ ...s.autosave, baseRevision: revision }) }),
+      action: "reloaded",
+      reason: "ok",
+      revision,
+    };
   } catch {
     return { session, action: "none", reason: "unreadable" };
   }

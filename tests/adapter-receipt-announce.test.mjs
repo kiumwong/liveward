@@ -174,7 +174,7 @@ test("announce loop guard: duplicate hints cause no identity reads; announce onc
     events,
     storage,
     channel: chan,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true },
     now: () => NOW,
     autosaveMs: 60000,
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
@@ -205,7 +205,7 @@ test("canonical adapter exposed, default-off; enabled rename fails closed sendin
     fetchFn,
     storage: null,
     channel: null,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true },
     now: () => NOW,
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
   });
@@ -215,7 +215,7 @@ test("canonical adapter exposed, default-off; enabled rename fails closed sendin
     fetchFn,
     storage: null,
     channel: null,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true", CANONICAL_CLIENT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
     now: () => NOW,
     timers: { setTimeout: () => 0, clearTimeout: () => {} },
   });
@@ -230,13 +230,14 @@ test("canonical adapter exposed, default-off; enabled rename fails closed sendin
   assert.equal(fetches, before);
 });
 
-import { localizedResetCopy } from "../public/wire/quota-wire.mjs";
+import { buildQuotaView } from "../public/wire/quota-wire.mjs";
 
-test("quota reset copy: midnight-UTC label only when true, date included", () => {
-  assert.match(localizedResetCopy("2026-12-22T00:00:00Z", "America/New_York"), /\(midnight UTC\)/);
-  const nonMidnight = localizedResetCopy("2026-12-22T16:04:00Z", "America/New_York");
-  assert.doesNotMatch(nonMidnight, /midnight UTC/);
-  assert.match(nonMidnight, /Dec 22/);
+test("quota policy copy: daily reset, unknown never invents usage or exact reset", () => {
+  const result = buildQuotaView({ env: { workspaceMountEnabled: true }, state: { known: false } });
+  assert.equal(result.resetCopy, "Resets daily.");
+  assert.equal(result.known, false);
+  assert.equal(result.canGenerate, null);
+  assert.doesNotMatch(result.copy, /midnight UTC/);
 });
 
 test("expiry loop guard: expired identity does not queue unbounded re-reads", async () => {
@@ -256,7 +257,7 @@ test("expiry loop guard: expired identity does not queue unbounded re-reads", as
     fetchFn,
     storage: null,
     channel: null,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true },
     now: () => NOW,
     timers: {
       setTimeout: (fn, ms) => {

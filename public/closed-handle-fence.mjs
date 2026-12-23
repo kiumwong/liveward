@@ -31,7 +31,8 @@ export function registerHandle(rawState, rawHandle) {
   const h = snap(rawHandle, ["handleId", "accountRef", "epoch"]);
   if (!rawState || !h || !str(h.handleId) || !str(h.accountRef) || !int(h.epoch))
     return { state: rawState, accepted: false, reason: "malformed" };
-  if (rawState.handles[h.handleId]) return { state: rawState, accepted: false, reason: "duplicate_handle" };
+  if (rawState.handles[h.handleId])
+    return { state: rawState, accepted: false, reason: "duplicate_handle" };
   const handles = Object.freeze({
     ...rawState.handles,
     [h.handleId]: Object.freeze({ accountRef: h.accountRef, epoch: h.epoch, closed: false }),
@@ -47,12 +48,18 @@ export function openEditor(rawState, rawOpen) {
   if (!rawState || !o || !str(o.handleId) || !int(o.epoch) || !int(o.revision))
     return { state: rawState, accepted: false, reason: "malformed" };
   const handle = rawState.handles[o.handleId];
-  if (!handle || handle.closed) return { state: rawState, accepted: false, reason: "session_changed" };
+  if (!handle || handle.closed)
+    return { state: rawState, accepted: false, reason: "session_changed" };
   if (handle.epoch !== o.epoch) return { state: rawState, accepted: false, reason: "stale_epoch" };
   const cur = rawState.editor;
   if (cur && cur.dirty && cur.handleId !== o.handleId && o.discardDirty !== true)
     return { state: rawState, accepted: false, reason: "dirty_editor_preserved" };
-  const editor = Object.freeze({ handleId: o.handleId, epoch: o.epoch, dirty: false, revision: o.revision });
+  const editor = Object.freeze({
+    handleId: o.handleId,
+    epoch: o.epoch,
+    dirty: false,
+    revision: o.revision,
+  });
   return { state: Object.freeze({ ...rawState, editor }), accepted: true };
 }
 
@@ -61,11 +68,15 @@ export function markDirty(rawState, rawMark) {
   if (!rawState || !m || !str(m.handleId) || !int(m.epoch))
     return { state: rawState, accepted: false, reason: "malformed" };
   const handle = rawState.handles[m.handleId];
-  if (!handle || handle.closed) return { state: rawState, accepted: false, reason: "session_changed" };
+  if (!handle || handle.closed)
+    return { state: rawState, accepted: false, reason: "session_changed" };
   const cur = rawState.editor;
   if (!cur || cur.handleId !== m.handleId || cur.epoch !== m.epoch)
     return { state: rawState, accepted: false, reason: "not_editor_owner" };
-  return { state: Object.freeze({ ...rawState, editor: Object.freeze({ ...cur, dirty: true }) }), accepted: true };
+  return {
+    state: Object.freeze({ ...rawState, editor: Object.freeze({ ...cur, dirty: true }) }),
+    accepted: true,
+  };
 }
 
 // Closing one captured client: session_changed for that handle only.
@@ -77,8 +88,22 @@ export function closeHandle(rawState, rawClose) {
   if (!rawState || !c || !str(c.handleId))
     return { state: rawState, accepted: false, reason: "malformed", signOut: false, replay: false };
   const handle = rawState.handles[c.handleId];
-  if (!handle) return { state: rawState, accepted: false, reason: "unknown_handle", signOut: false, replay: false };
-  if (handle.closed) return { state: rawState, accepted: false, reason: "already_closed", signOut: false, replay: false };
+  if (!handle)
+    return {
+      state: rawState,
+      accepted: false,
+      reason: "unknown_handle",
+      signOut: false,
+      replay: false,
+    };
+  if (handle.closed)
+    return {
+      state: rawState,
+      accepted: false,
+      reason: "already_closed",
+      signOut: false,
+      replay: false,
+    };
   const handles = Object.freeze({
     ...rawState.handles,
     [c.handleId]: Object.freeze({ ...handle, closed: true }),

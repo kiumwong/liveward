@@ -158,7 +158,7 @@ function mount(srv, extra = {}) {
   const m = createStudioMount({
     document: doc,
     fetchFn: srv.fetch,
-    flags: { WORKSPACE_MOUNT_ENABLED: "true" },
+    flags: { workspaceMountEnabled: true },
     now: () => NOW,
     getDraftHtml: () => html,
     events,
@@ -377,4 +377,890 @@ test("dashboard retains unsaved buffer with badge; opening another project block
   const blocked = m.open({ projectId: "p-a2", revision: 0 });
   assert.equal(blocked.action, "blocked");
   assert.match($(doc, "workspaceSaveStatus").textContent, /Save your current website/);
+});
+
+const CP = "11111111-1111-4111-8111-111111111111";
+const CR1 = "22222222-2222-4222-8222-222222222222";
+const CR2 = "33333333-3333-4333-8333-333333333333";
+function canonicalFixture(over = {}, mountOptions = {}) {
+  const srv = mockServer();
+  const calls = [];
+  let currentRevision = CR1;
+  let currentVersion = 1;
+  let html = "";
+  const client = {
+    list: async () => {
+      calls.push("list");
+      return {
+        status: "ok",
+        projects: [
+          { id: CP, title: "Canonical site", inputVersion: 1, revisionId: currentRevision },
+        ],
+      };
+    },
+    reopen: async () => {
+      calls.push("open");
+      return {
+        status: "ok",
+        project: {
+          id: CP,
+          title: "Canonical site",
+          revisionId: currentRevision,
+          draftVersion: currentVersion,
+          revision: {
+            id: "rev-" + currentRevision,
+            documentContractVersion: 1,
+            html: "<h1>Exact R1</h1>",
+          },
+        },
+      };
+    },
+    history: async () => {
+      calls.push("history");
+      return {
+        status: "ok",
+        projectId: CP,
+        revisionId: currentRevision,
+        draftVersion: currentVersion,
+        revisions: [{ revisionId: currentRevision, createdAt: NOW }],
+      };
+    },
+    save: async (input) => {
+      calls.push(["save", input]);
+      currentRevision = CR2;
+      currentVersion = 2;
+      return { status: "confirmed", revisionId: CR2, draftVersion: 2 };
+    },
+    check: async () => {
+      calls.push("check");
+      return { status: "no_pending_operation" };
+    },
+    ...over,
+  };
+  const ctx = mount(srv, {
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+    captureClient: async () => {
+      const ref = srv.identity.accountRef;
+      return {
+        client,
+        contextIsCurrent: () => srv.identity.accountRef === ref,
+        close: async () => {},
+      };
+    },
+    getDraftHtml: () => html,
+    setDraftHtml: (value) => {
+      html = value;
+    },
+    ...mountOptions,
+  });
+  return {
+    ...ctx,
+    srv,
+    calls,
+    getHtml: () => html,
+    setHtml: (value) => {
+      html = value;
+    },
+  };
+}
+test("canonical mount list/open/save/history/check use shared client and real UUID base, never legacy routes", async () => {
+  const c = canonicalFixture();
+  await c.m.refreshIdentity();
+  assert.equal((await c.m.refreshProjects()).action, "accept");
+  assert.match($(c.doc, "workspaceProjectList").textContent, /Canonical site/);
+  assert.equal((await c.m.open({ projectId: CP })).action, "opened");
+  assert.equal(c.getHtml(), "<h1>Exact R1</h1>");
+  assert.equal($(c.doc, "workspaceCheckSave").hidden, false);
+  assert.equal((await c.m.checkSaveStatus()).kind, "no_pending_operation");
+  c.setHtml("<h1>New draft</h1>");
+  c.m.edit();
+  assert.equal((await c.m.save()).kind, "saved");
+  assert.deepEqual(c.calls.find((x) => Array.isArray(x))[1], {
+    projectId: CP,
+    baseRevisionId: CR1,
+    draftVersion: 1,
+    html: "<h1>New draft</h1>",
+  });
+  assert.equal((await c.m.history()).stale, false);
+  assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Saved");
+  assert.deepEqual(c.srv.calls, ["GET /api/workspace/account-binding"]);
+});
+test("canonical mount refuses Save until exact reopen and preserves dirty edits instead of reopening", async () => {
+  const c = canonicalFixture();
+  await c.m.refreshIdentity();
+  assert.equal((await c.m.save()).reason, "no_verified_editor");
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>Unsaved</h1>");
+  c.m.edit();
+  assert.equal((await c.m.open({ projectId: CP })).reason, "unsaved_changes");
+  assert.equal(c.getHtml(), "<h1>Unsaved</h1>");
+  assert.equal(c.calls.filter((x) => x === "open").length, 1);
+});
+test("canonical mount never paints delayed reopen after verified account switch", async () => {
+  let release, started;
+  const began = new Promise((r) => {
+      started = r;
+    }),
+    held = new Promise((r) => {
+      release = r;
+    });
+  const c = canonicalFixture({
+    reopen: async () => {
+      started();
+      return held;
+    },
+  });
+  await c.m.refreshIdentity();
+  const pending = c.m.open({ projectId: CP });
+  await began;
+  c.srv.switchAccount();
+  await c.m.refreshIdentity();
+  release({
+    status: "ok",
+    project: {
+      id: CP,
+      title: "Old A",
+      revisionId: CR1,
+      draftVersion: 1,
+      revision: { id: "rev-" + CR1, documentContractVersion: 1, html: "<h1>Private A</h1>" },
+    },
+  });
+  assert.equal((await pending).action, "discard");
+  assert.equal(c.getHtml(), "");
+  assert.equal((await c.m.save()).reason, "no_verified_editor");
+});
+
+import { stageWorkspaceBrowserAssets } from "../scripts/stage-workspace-browser.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { after } from "node:test";
+const stageRoot = await mkdtemp(join(tmpdir(), "lw-studio-fixture-"));
+await stageWorkspaceBrowserAssets({ mode: "test", outputDir: stageRoot });
+const staged = await import(pathToFileURL(join(stageRoot, "entry.mjs")).href);
+after(() => rm(stageRoot, { recursive: true, force: true }));
+import { createVerifiedWorkspacePorts } from "../public/join/verified-workspace-ports.mjs";
+test("canonical mounted DOM uses staged controller + exact client and quarantines A on B, recovers only after A returns", async () => {
+  let account = REF_A;
+  const P = CP,
+    Q = "55555555-5555-4555-8555-555555555555";
+  const original = "<html><body>A saved</body></html>";
+  const bHtml = "<html><body>B saved</body></html>";
+  const dirty = "<html><body>A unsaved</body></html>";
+  const calls = [];
+  let m;
+  let displayed = "";
+  const fetchFn = async (url, init = {}) => {
+    calls.push([
+      url,
+      init.method ?? "GET",
+      new Headers(init.headers).get("X-Liveward-Account-Ref"),
+    ]);
+    if (url === "/api/workspace/account-binding")
+      return Response.json(
+        {
+          status: "authenticated",
+          accountRef: account,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+    const projectId = account === REF_A ? P : Q;
+    const html = account === REF_A ? original : bHtml;
+    assert.equal(new Headers(init.headers).get("X-Liveward-Account-Ref"), account);
+    if (url === "/api/projects")
+      return Response.json({
+        projects: [
+          {
+            id: projectId,
+            title: account === REF_A ? "A site" : "B site",
+            inputVersion: 1,
+            revisionId: CR1,
+          },
+        ],
+      });
+    if (url === "/api/projects/" + projectId)
+      return Response.json({
+        project: {
+          id: projectId,
+          title: account === REF_A ? "A site" : "B site",
+          draftVersion: 1,
+          revisionId: CR1,
+          revision: { id: "rev-" + CR1, documentContractVersion: 1, html },
+        },
+      });
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+  const ports = createVerifiedWorkspacePorts({
+    mode: "test",
+    generated: staged,
+    fetchFn,
+    hide: () => m?.invalidateCanonicalIdentity(),
+    readIndexedDB: () => {
+      throw Error("denied");
+    },
+    allowTransfer: () => false,
+    allowBriefTransfer: () => false,
+  });
+  try {
+    const c = mount(
+      { fetch: fetchFn },
+      {
+        now: Date.now,
+        flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+        captureClient: ports.captureClient,
+        verifiedWorkspacePorts: ports,
+        getDraftHtml: () => displayed,
+        setDraftHtml: (h) => {
+          displayed = h;
+        },
+      },
+    );
+    m = c.m;
+    assert.equal((await m.refreshIdentity()).accepted, true);
+    assert.equal((await m.refreshProjects()).action, "accept");
+    assert.equal((await m.open({ projectId: P })).action, "opened");
+    assert.equal(displayed, original);
+    assert.equal(m.readCanonicalEditorOwner().epoch, ports.getIdentity().epoch);
+    displayed = dirty;
+    m.edit();
+    account = REF_B;
+    const switching = m.refreshIdentity();
+    assert.equal(displayed, "");
+    assert.equal(m.readCanonicalEditorOwner(), null);
+    assert.equal((await switching).accepted, true);
+    assert.equal((await m.refreshProjects()).action, "accept");
+    assert.equal((await m.open({ projectId: Q })).action, "opened");
+    assert.equal(displayed, bHtml);
+    assert.equal($(c.doc, "workspaceRecoverLocal").hidden, true);
+    assert.equal(m.recoverCanonicalLocalDraft().reason, "no_local_draft");
+    account = REF_A;
+    await m.refreshIdentity();
+    await m.refreshProjects();
+    assert.equal((await m.open({ projectId: P })).action, "opened");
+    assert.equal(displayed, original);
+    assert.equal($(c.doc, "workspaceRecoverLocal").hidden, false);
+    $(c.doc, "workspaceRecoverLocal").dispatch("click");
+    assert.equal(displayed, dirty);
+    assert.equal($(c.doc, "workspaceRecoverLocal").hidden, true);
+    assert.ok(calls.every(([, method]) => method === "GET"));
+    assert.equal(calls.filter(([url]) => url === "/api/workspace/account-binding").length, 3);
+  } finally {
+    ports.dispose();
+  }
+});
+
+test("canonical conflict keeps local edits until explicit newer-version reopen, never retries Save", async () => {
+  let newer = false,
+    writes = 0,
+    reads = 0;
+  const c = canonicalFixture({
+    reopen: async () => {
+      reads++;
+      const revisionId = newer ? CR2 : CR1;
+      return {
+        status: "ok",
+        project: {
+          id: CP,
+          title: "Canonical site",
+          revisionId,
+          draftVersion: newer ? 2 : 1,
+          revision: {
+            id: "rev-" + revisionId,
+            documentContractVersion: 1,
+            html: newer ? "<h1>Exact R2</h1>" : "<h1>Exact R1</h1>",
+          },
+        },
+      };
+    },
+    save: async () => {
+      writes++;
+      newer = true;
+      return { status: "newer_revision", revisionId: CR2, draftVersion: 2 };
+    },
+  });
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>Unsaved R1 edit</h1>");
+  c.m.edit();
+  assert.equal((await c.m.save()).kind, "newer_revision");
+  assert.equal(c.getHtml(), "<h1>Unsaved R1 edit</h1>");
+  assert.equal($(c.doc, "workspaceConflictTake").hidden, false);
+  assert.equal((await c.m.resolveConflictChoice("keep_mine")).action, "held");
+  assert.equal(c.getHtml(), "<h1>Unsaved R1 edit</h1>");
+  assert.equal(writes, 1);
+  const r = await c.m.resolveConflictChoice("take_server_discard_local");
+  assert.ok(["opened", "reloaded", "already_open"].includes(r.action), JSON.stringify(r));
+  assert.equal(c.getHtml(), "<h1>Exact R2</h1>");
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+  assert.equal($(c.doc, "workspaceConflictTake").hidden, true);
+});
+
+test("new website: explicit creation sends one bound operation, then exact empty reopen, no generation", async () => {
+  let account = REF_A,
+    created = false,
+    m,
+    displayed = "",
+    briefShown = null;
+  const P = CP,
+    title = "New private website",
+    brief = "A synthetic café";
+  const calls = [];
+  const indexedDB = fakeCreationIndexedDB();
+  const fetchFn = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    calls.push([url, method, init.body]);
+    if (url === "/api/workspace/account-binding")
+      return Response.json(
+        {
+          status: "authenticated",
+          accountRef: account,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+    assert.equal(new Headers(init.headers).get("X-Liveward-Account-Ref"), account);
+    if (url === "/api/projects" && method === "POST") {
+      assert.equal(new Headers(init.headers).get("X-Liveward-Mutation"), "1");
+      const request = JSON.parse(init.body);
+      assert.equal(request.title, title);
+      assert.equal(request.brief, brief);
+      assert.match(request.operationId, /^[0-9a-f-]{36}$/);
+      created = true;
+      return Response.json(
+        { project: { id: P, title, inputVersion: 1, revisionId: null } },
+        { status: 201 },
+      );
+    }
+    if (url === "/api/projects" && method === "GET")
+      return Response.json({
+        projects: created ? [{ id: P, title, inputVersion: 1, revisionId: null }] : [],
+      });
+    if (url === "/api/projects/" + P && created)
+      return Response.json({
+        project: { id: P, title, draftVersion: 0, revisionId: null, revision: null },
+      });
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+  const ports = createVerifiedWorkspacePorts({
+    mode: "test",
+    generated: staged,
+    fetchFn,
+    hide: () => m?.invalidateCanonicalIdentity(),
+    readIndexedDB: () => indexedDB,
+    allowTransfer: () => false,
+    allowBriefTransfer: () => true,
+  });
+  try {
+    const c = mount(
+      { fetch: fetchFn },
+      {
+        now: Date.now,
+        flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+        captureClient: ports.captureClient,
+        verifiedWorkspacePorts: ports,
+        getDraftHtml: () => displayed,
+        setDraftHtml: (h) => {
+          displayed = h;
+        },
+        setCanonicalBrief: (b, p) => {
+          briefShown = [b, p];
+        },
+      },
+    );
+    m = c.m;
+    assert.equal((await m.refreshIdentity()).accepted, true);
+    const result = await m.createWebsite({ title, brief });
+    assert.equal(result.action, "created");
+    assert.equal(result.opened, "opened");
+    assert.equal(displayed, "");
+    assert.deepEqual(briefShown, [brief, P]);
+    assert.equal(m.readCanonicalEditorOwner().accountRef, account);
+    assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Not saved yet");
+    assert.equal(calls.filter(([, method]) => method === "POST").length, 1);
+    assert.ok(calls.every(([url]) => url !== "/api/generate"));
+  } finally {
+    ports.dispose();
+  }
+});
+
+test("lost creation receipt stays pending; explicit identical retry reuses original operation, no duplicate auto-send", async () => {
+  const calls = [];
+  const c = canonicalFixture({
+    createProject: async (input) => {
+      calls.push(input);
+      if (calls.length === 1) return { status: "outcome_unconfirmed" };
+      return {
+        status: "accepted",
+        operationId: input.operationId,
+        projectId: CP,
+        inputVersion: 1,
+        title: input.title,
+      };
+    },
+  });
+  await c.m.refreshIdentity();
+  const input = { title: "Cafe", brief: "Make a cafe" };
+  assert.equal((await c.m.createWebsite(input)).action, "unknown");
+  assert.equal(calls.length, 1);
+  assert.equal($(c.doc, "workspaceCreate").textContent, "Retry same creation");
+  assert.equal(
+    (await c.m.createWebsite({ ...input, brief: "Changed brief" })).reason,
+    "creation_unconfirmed",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal((await c.m.createWebsite(input)).action, "created");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].operationId, calls[1].operationId);
+});
+
+test("held creation acknowledgment under A never selects project after B signs in", async () => {
+  let release, begin;
+  const reached = new Promise((r) => (begin = r)),
+    held = new Promise((r) => (release = r));
+  let sent = 0;
+  const c = canonicalFixture({
+    createProject: async (input) => {
+      sent++;
+      begin();
+      await held;
+      return {
+        status: "accepted",
+        operationId: input.operationId,
+        projectId: CP,
+        inputVersion: 1,
+        title: input.title,
+      };
+    },
+  });
+  await c.m.refreshIdentity();
+  const creation = c.m.createWebsite({ title: "A private", brief: "A private brief" });
+  await reached;
+  c.srv.switchAccount();
+  await c.m.refreshIdentity();
+  release();
+  const result = await creation;
+  assert.equal(result.action, "discard");
+  assert.equal(c.getHtml(), "");
+  assert.equal(c.m.readCanonicalEditorOwner(), null);
+  assert.equal(sent, 1);
+});
+
+import { fakeCreationIndexedDB } from "./fake-creation-indexeddb.mjs";
+
+test("canonical Save capacity warning preserves the local draft and offers explicit export without retry", async () => {
+  let saves = 0,
+    exported = "";
+  const c = canonicalFixture(
+    {
+      save: async () => {
+        saves++;
+        return { status: "capacity" };
+      },
+    },
+    {
+      downloadCurrentDraft: () => {
+        exported = c.getHtml();
+      },
+    },
+  );
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>Unsaved ninth version</h1>");
+  c.m.edit();
+  const rejected = await c.m.save();
+  assert.equal(rejected.reason, "capacity");
+  const note = $(c.doc, "workspaceCapacityNote");
+  const action = $(c.doc, "workspaceCapacityExport");
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /storage or version-history limit/);
+  assert.match(note.textContent, /aren't saved online/);
+  assert.equal(action.hidden, false);
+  assert.equal(c.m.saveUnknown, false);
+  assert.equal(c.m.editorBuffer.view().dirty, true);
+  assert.equal(exported, "");
+  c.events.dispatch("online");
+  await tick(2);
+  assert.equal(saves, 1);
+  assert.equal(c.getHtml(), "<h1>Unsaved ninth version</h1>");
+  action.dispatch("click");
+  assert.equal(exported, "<h1>Unsaved ninth version</h1>");
+  assert.equal(saves, 1);
+  c.m.invalidateCanonicalIdentity();
+  assert.equal(action.hidden, true);
+  exported = "";
+  action.dispatch("click");
+  assert.equal(exported, "");
+});
+
+import { connectVerifiedWorkspaceLifecycle } from "../public/join/verified-workspace-ports.mjs";
+async function joinedNavigationFixture({ initialHints = false } = {}) {
+  let account = REF_A;
+  const calls = [];
+  let m;
+  let gate = null;
+  let bindingGate = null;
+  let title = "A website";
+  let resolved = 0;
+  const completions = [];
+  const fetchFn = async (url, init = {}) => {
+    const binding = new Headers(init.headers).get("X-Liveward-Account-Ref");
+    calls.push([url, init.method ?? "GET", binding]);
+    if (url === "/api/workspace/account-binding") {
+      const response = Response.json(
+        {
+          status: "authenticated",
+          accountRef: account,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+      if (bindingGate) await bindingGate;
+      return response;
+    }
+    assert.equal(url, "/api/projects");
+    assert.equal(init.method ?? "GET", "GET");
+    if (binding !== account) return Response.json({ error: "session_changed" }, { status: 409 });
+    const payload = {
+      projects: [{ id: CP, title, inputVersion: 1, revisionId: CR1 }],
+    };
+    if (gate) await gate;
+    return Response.json(payload);
+  };
+  const ports = createVerifiedWorkspacePorts({
+    mode: "test",
+    generated: staged,
+    fetchFn,
+    hide: () => m?.invalidateCanonicalIdentity(),
+    readIndexedDB: () => undefined,
+    allowTransfer: () => false,
+    allowBriefTransfer: () => false,
+  });
+  const c = mount(
+    { fetch: fetchFn },
+    {
+      now: Date.now,
+      flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+      captureClient: ports.captureClient,
+      verifiedWorkspacePorts: ports,
+      joinedLifecycleOwnsNavigation: true,
+    },
+  );
+  m = c.m;
+  c.doc.visibilityState = "visible";
+  const refresh = async (current) => {
+    try {
+      await m.refreshIdentity();
+      if (!current()) return;
+      const next = ports.getIdentity();
+      if (next) {
+        await m.refreshProjects();
+        if (!current() || ports.getIdentity()?.epoch !== next.epoch) return;
+      }
+    } finally {
+      resolved++;
+      completions.shift()?.();
+    }
+  };
+  const disconnect = connectVerifiedWorkspaceLifecycle({
+    ports,
+    doc: c.doc,
+    win: c.events,
+    refresh,
+    start: true,
+  });
+  if (initialHints) {
+    for (let i = 0; i < 10; i++) {
+      c.events.dispatch("pageshow");
+      c.events.dispatch("focus");
+    }
+  }
+  await disconnect.initial;
+  return {
+    c,
+    m,
+    ports,
+    calls,
+    nextRefresh: () => new Promise((r) => completions.push(r)),
+    completed: () => resolved,
+    setTitle: (v) => {
+      title = v;
+    },
+    setAccount: (v) => {
+      account = v;
+    },
+    hold: () => {
+      let release;
+      gate = new Promise((r) => {
+        release = r;
+      });
+      return () => {
+        gate = null;
+        release();
+      };
+    },
+    holdBinding: () => {
+      let release;
+      bindingGate = new Promise((r) => {
+        release = r;
+      });
+      return () => {
+        bindingGate = null;
+        release();
+      };
+    },
+    close: () => {
+      disconnect();
+      ports.dispose();
+    },
+  };
+}
+test(
+  "joined pageshow avoids duplicate verified project-list reads",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    try {
+      f.calls.length = 0;
+      const done = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      await done;
+      assert.equal(f.calls.filter(([url]) => url === "/api/workspace/account-binding").length, 1);
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 1);
+    } finally {
+      f.close();
+    }
+  },
+);
+test(
+  "joined pagehide/pageshow resumes after pause with fresh verified list",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    try {
+      f.calls.length = 0;
+      f.c.events.dispatch("pagehide");
+      assert.equal(f.ports.getIdentity(), null);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), []);
+      const done = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      await done;
+      assert.equal(f.calls.filter(([url]) => url === "/api/workspace/account-binding").length, 1);
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 1);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["A websiteRenameDelete"]);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test(
+  "joined navigation read is not an explicit post-change list cache",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    try {
+      f.calls.length = 0;
+      const done = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      await done;
+      f.setTitle("New title");
+      assert.equal((await f.m.refreshProjects()).action, "accept");
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 2);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["New titleRenameDelete"]);
+    } finally {
+      f.close();
+    }
+  },
+);
+test(
+  "joined popstate fences held old-account list before trailing verification",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    const release = f.hold();
+    try {
+      f.calls.length = 0;
+      const doneA = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      while (!f.calls.some(([url]) => url === "/api/projects")) await tick();
+      assert.equal(f.ports.getIdentity().accountRef, REF_A);
+      f.setAccount(REF_B);
+      f.setTitle("B website");
+      const doneB = f.nextRefresh();
+      f.c.events.dispatch("popstate");
+      assert.equal(f.ports.getIdentity(), null);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), []);
+      release();
+      await doneA;
+      await doneB;
+      assert.equal(f.ports.getIdentity().accountRef, REF_B);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["B websiteRenameDelete"]);
+      assert.deepEqual(
+        f.calls.filter(([url]) => url === "/api/projects").map(([, , ref]) => ref),
+        [REF_A, REF_B],
+      );
+    } finally {
+      release();
+      f.close();
+    }
+  },
+);
+test(
+  "joined same-account navigation revokes old lease and re-verifies before list paint",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    const release = f.hold();
+    try {
+      f.calls.length = 0;
+      const doneA = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      while (!f.calls.some(([url]) => url === "/api/projects")) await tick();
+      const prior = f.ports.getIdentity();
+      const lease = await f.ports.captureClient();
+      f.setTitle("Same owner newer title");
+      const doneB = f.nextRefresh();
+      f.c.events.dispatch("popstate");
+      assert.equal(f.ports.getIdentity(), null);
+      assert.equal(lease.contextIsCurrent(), false);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), []);
+      release();
+      await doneA;
+      await doneB;
+      assert.equal(f.ports.getIdentity().accountRef, REF_A);
+      assert.notEqual(f.ports.getIdentity().epoch, prior.epoch);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), [
+        "Same owner newer titleRenameDelete",
+      ]);
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 2);
+      await lease.close();
+    } finally {
+      release();
+      f.close();
+    }
+  },
+);
+test(
+  "joined popstate/focus cannot resume a pagehide fence; pageshow is required",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    try {
+      f.calls.length = 0;
+      f.c.events.dispatch("pagehide");
+      f.c.events.dispatch("popstate");
+      f.c.events.dispatch("focus");
+      await tick();
+      assert.equal(f.ports.getIdentity(), null);
+      assert.equal(f.calls.length, 0);
+      const done = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      await done;
+      assert.equal(f.ports.getIdentity().accountRef, REF_A);
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 1);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test(
+  "initial join and initial pageshow/focus burst share the lifecycle latch",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture({ initialHints: true });
+    try {
+      assert.equal(f.completed(), 1);
+      assert.equal(f.calls.filter(([url]) => url === "/api/workspace/account-binding").length, 1);
+      assert.equal(f.calls.filter(([url]) => url === "/api/projects").length, 1);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["A websiteRenameDelete"]);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test(
+  "independent navigation while prior binding pending must freshly verify after account switch",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    const release = f.holdBinding();
+    try {
+      f.calls.length = 0;
+      const doneA = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      while (!f.calls.some(([url]) => url === "/api/workspace/account-binding")) await tick();
+      assert.equal(f.ports.getIdentity(), null);
+      f.setAccount(REF_B);
+      f.setTitle("B website");
+      const doneB = f.nextRefresh();
+      f.c.events.dispatch("popstate");
+      release();
+      await doneA;
+      await doneB;
+      assert.equal(
+        f.calls.filter(([url]) => url === "/api/workspace/account-binding").length,
+        2,
+        "cached pre-navigation binding must not be shared across account transition",
+      );
+      assert.equal(f.ports.getIdentity()?.accountRef, REF_B);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["B websiteRenameDelete"]);
+    } finally {
+      release();
+      f.close();
+    }
+  },
+);
+
+test(
+  "independent pagehide storage hint then pageshow must not reuse paused refresh",
+  { timeout: 3000 },
+  async () => {
+    const f = await joinedNavigationFixture();
+    try {
+      f.calls.length = 0;
+      f.c.events.dispatch("pagehide");
+      f.c.events.dispatch("storage", { key: null });
+      const done = f.nextRefresh();
+      f.c.events.dispatch("pageshow");
+      await done;
+      await tick(3);
+      assert.equal(
+        f.calls.filter(([url]) => url === "/api/workspace/account-binding").length,
+        1,
+        "pageshow should issue fresh binding even if paused mount hint raced",
+      );
+      assert.equal(f.ports.getIdentity()?.accountRef, REF_A);
+      assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["A websiteRenameDelete"]);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+test("independent popstate fences held non-lifecycle binding read", { timeout: 3000 }, async () => {
+  const f = await joinedNavigationFixture();
+  const release = f.holdBinding();
+  try {
+    f.calls.length = 0;
+    const before = f.m.refreshIdentity();
+    while (!f.calls.some(([url]) => url === "/api/workspace/account-binding")) await tick();
+    f.setAccount(REF_B);
+    f.setTitle("B website");
+    const done = f.nextRefresh();
+    f.c.events.dispatch("popstate");
+    release();
+    await before;
+    await done;
+    assert.equal(f.calls.filter(([url]) => url === "/api/workspace/account-binding").length, 2);
+    assert.equal(f.ports.getIdentity()?.accountRef, REF_B);
+    assert.deepEqual(listTexts(f.c.doc, "workspaceProjectList"), ["B websiteRenameDelete"]);
+  } finally {
+    release();
+    f.close();
+  }
 });

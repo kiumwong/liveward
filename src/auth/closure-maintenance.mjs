@@ -2,7 +2,11 @@
 // Never emit account identifiers or cursor values to logs or public responses.
 import { closureLifecycleEnabled, createClosureRestoreLedger } from "./closure-restore-ledger.mjs";
 import { reconcilePendingReceipts } from "./closure-restore-reconcile.mjs";
-import { eraseClosedPublicAccounts, readErasureBacklog } from "./public-account-closure.mjs";
+import {
+  dependencyFence,
+  eraseClosedPublicAccounts,
+  readErasureBacklog,
+} from "./public-account-closure.mjs";
 import { sourceIdValid } from "./closure-source-identity.mjs";
 
 export const maintenanceQueryBudget = Object.freeze({
@@ -18,9 +22,12 @@ export async function runClosureMaintenance(env, operation) {
     return { status: "invalid_configuration" };
   try {
     if (!(await closureLifecycleEnabled(ledger, expectedSourceId))) return { status: "frozen" };
+    // Legacy receipt maintenance is not authoritative after Workspace or any
+    // new owner-linked schema appears. In particular, no legacy receipt
+    // reconciliation or pruning may proceed on that source.
     const ready = await source
       .prepare(
-        "SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1",
+        `SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1 ${dependencyFence}`,
       )
       .bind(expectedSourceId)
       .first();
@@ -81,7 +88,7 @@ export async function runClosureMaintenance(env, operation) {
     if (result.next === null && !sweepFailed) {
       const ready = await source
         .prepare(
-          "SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1",
+          `SELECT 1 AS ready FROM deployment_identity WHERE singleton=1 AND id=?1 AND restore_ready=1 ${dependencyFence}`,
         )
         .bind(expectedSourceId)
         .first();

@@ -114,7 +114,7 @@ async function signedIn(extra = {}) {
     document: doc,
     fetchFn: srv.fetch,
     flags: {
-      WORKSPACE_MOUNT_ENABLED: "true",
+      workspaceMountEnabled: true,
       R92_FE1_ENABLED: "true",
       R92_FE2_ENABLED: "true",
       R92_FE4_ENABLED: "true",
@@ -207,27 +207,30 @@ test("T7 FE-3 autosave/revisions wire + mount history current marker", async () 
     }),
   );
 });
-test("T8 FE-4 quota in dashboard: copy, clamp, unknown never exhausted, flag-off hidden", async () => {
+test("T8 account quota: canonical 2/3 counts, malformed counts unknown, flag-off hidden", async () => {
   const quotaState = {
     known: true,
-    observedAtMs: NOW,
-    personalRemaining: 99,
-    sharedRemaining: 20,
+    generateRemaining: 1,
+    refineRemaining: 2,
+    sharedAttemptsRemaining: 20,
     resetAtUtc: new Date(NOW + 3600000).toISOString(),
   };
   const { doc, m } = await signedIn({ quotaState, timeZone: "America/New_York" });
   const note = $(doc, "workspaceQuotaNote");
   assert.equal(note.hidden, false);
-  assert.ok(note.textContent.includes("5 of 5 generations left today"), note.textContent);
-  assert.ok(note.textContent.includes("shared pool of 25"));
-  assert.equal(m.quotaView().clamped, true);
+  assert.match(note.textContent, /2 generations \+ 3 refinements per day/);
+  assert.match(note.textContent, /Generations: 1 of 2 used today, 1 left/);
+  assert.match(note.textContent, /Refinements: 1 of 3 used today, 2 left/);
+  assert.equal(m.quotaView().known, true);
   const unknown = buildQuotaView({
-    env: { R92_FE1_ENABLED: "true", R92_FE4_ENABLED: "true" },
-    state: { known: false },
+    env: { workspaceMountEnabled: true },
+    state: { ...quotaState, generateRemaining: 99 },
     nowMs: NOW,
   });
+  assert.equal(unknown.known, false);
   assert.equal(unknown.canGenerate, null);
-  assert.ok(!unknown.copy.includes("used today's"));
+  assert.match(unknown.allowanceCopy, /usage unavailable/);
+  assert.equal(buildQuotaView({ env: {}, state: quotaState }).mounted, false);
 });
 test("T9 editor buffer + unknown gate: edits preserved, no dispatch, receipt Check recovers", async () => {
   let receiptOutcome = { kind: "still_unknown" };

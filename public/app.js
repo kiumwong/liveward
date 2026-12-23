@@ -249,9 +249,14 @@ const CLARIFY_MIN_LENGTH = 40;
 // it disabled — generation, refine, sample/import, candidate Apply/Discard,
 // undo/reopen and busy reset included. The legacy publish code below stays
 // dormant for V0.6 (#78); nothing here may dispatch publish/unpublish.
+// This build never calls the historical founder-token API. Public workspace
+// availability is verified separately by canonical bootstrap. A disabled or
+// absent config is unavailable, not permission to fall back to legacy.
+const PUBLIC_WORKSPACE_BOOT = true;
 const PUBLISHING_AVAILABLE = false;
-const PUBLISHING_UNAVAILABLE_COPY =
-  "Publishing isn't available yet — this is a temporary workspace for this session only.";
+const PUBLISHING_UNAVAILABLE_COPY = PUBLIC_WORKSPACE_BOOT
+  ? "Publishing isn't available yet."
+  : "Publishing isn't available yet — this is a temporary workspace for this session only.";
 function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
@@ -308,6 +313,7 @@ let livePublishedAt = "";
 // list is the session's record of them.
 let publishedReleases = [];
 let candidate = null;
+let joinedCandidateGuard = null;
 let lastGoodHtml = html;
 let committedHtml = html;
 // Raw uncommitted code-editor text (null = no pending edit). Typing never
@@ -320,6 +326,7 @@ let pendingStarter = -1;
 // instead of being committed into the wrong project.
 let operationSeq = 0;
 let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
+let workspaceBootState = "checking";
 // Two-step destructive confirmation for project deletion (project id or null).
 let deleteArmedId = null;
 // Two-step destructive confirmation for release removal (release id or null).
@@ -524,7 +531,7 @@ function businessName() {
   return $("title").value.trim();
 }
 function pilotTokenPresent() {
-  return Boolean($("token").value.trim());
+  return !PUBLIC_WORKSPACE_BOOT && Boolean($("token").value.trim());
 }
 // Normalized identity for a submitted or evidence URL: the same
 // normalization the server applies in websiteSource (origin + pathname,
@@ -842,6 +849,8 @@ function setBusy(v) {
   enforcePublishBoundary();
 }
 async function api(path, body, onProgress) {
+  if (PUBLIC_WORKSPACE_BOOT)
+    throw new Error("This action is not available in the private workspace.");
   if (!PUBLISHING_AVAILABLE && (path === "publish" || path === "unpublish"))
     throw new Error(PUBLISHING_UNAVAILABLE_COPY);
   const token = $("token").value.trim();
@@ -984,7 +993,7 @@ function showMetrics(data) {
     else parts.push("Neuron usage not reported");
     if (m.elapsedMs != null) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
   }
-  if (data?.attemptsRemaining != null)
+  if (!PUBLIC_WORKSPACE_BOOT && data?.attemptsRemaining != null)
     parts.push(data.attemptsRemaining + " pilot attempts left today (UTC)");
   $("metrics").textContent = parts.join(" · ");
 }
@@ -994,7 +1003,9 @@ function updateLabels() {
   $("editorTitle").textContent = name;
   $("draftState").textContent =
     draftRevision > 0
-      ? "Draft revision " + draftRevision + " (this session)"
+      ? PUBLIC_WORKSPACE_BOOT
+        ? "Current draft preview"
+        : "Draft revision " + draftRevision + " (this session)"
       : "Sample preview — no draft yet";
   $("liveState").textContent =
     liveRevision === null
@@ -1012,7 +1023,10 @@ function updateLabels() {
   $("redoButton").disabled = busy || !draftFuture.length;
   $("savedBriefBox").hidden = !savedBrief;
   if (savedBrief) {
-    $("savedBriefText").textContent = "Brief used for this draft (this session): " + savedBrief;
+    $("savedBriefText").textContent =
+      (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief;
     $("savedBriefRefs").textContent =
       references.length === 0
         ? "No inspiration websites in this session."
@@ -1382,7 +1396,7 @@ function hideCandidate() {
 }
 // --- Creation ---------------------------------------------------------------
 async function createWebsite() {
-  if (joinedMode) return; // join wire owns generation (capture intercept)
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns generation
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
@@ -1441,7 +1455,7 @@ async function createWebsite() {
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
 async function refineWebsite() {
-  if (joinedMode) return; // join wire owns refinement (capture intercept)
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns refinement
   if (busy) return;
   const instruction = $("refineInput").value.trim();
   if (!instruction) {
@@ -1520,6 +1534,11 @@ async function refineWebsite() {
 }
 function applyCandidate() {
   if (!candidate) return;
+  if (joinedMode && joinedCandidateGuard?.() !== true) {
+    $("candidateError").textContent =
+      "Your account or editor changed. Discard this candidate and reopen.";
+    return;
+  }
   if (candidate.baseRevision !== draftRevision) {
     $("candidateError").textContent =
       "The draft changed since this candidate was created (now revision " +
@@ -1528,6 +1547,7 @@ function applyCandidate() {
     return;
   }
   const next = candidate.html;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   commitDraft(next, "Applied refinement");
@@ -1536,6 +1556,7 @@ function applyCandidate() {
 }
 function discardCandidate() {
   if (!candidate) return;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   render();
@@ -1595,7 +1616,9 @@ function populateReview() {
     draftRevision +
     " only. A candidate is never published until you apply it.";
   $("reviewSavedBrief").textContent = savedBrief
-    ? "Brief used for this draft (this session): " + savedBrief
+    ? (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief
     : "No draft brief yet in this session.";
 }
 function openPublishDialog() {
@@ -2114,6 +2137,7 @@ function renderReferences() {
   updateCreationReady();
 }
 async function addInspiration() {
+  if (PUBLIC_WORKSPACE_BOOT) return referenceStatus("Website analysis is temporarily unavailable.");
   if (busy) return;
   if (references.length >= 3) return referenceStatus("You can add up to three websites.");
   if (!$("referenceConsent").checked) {
@@ -2196,26 +2220,56 @@ function updateCreationReady() {
   const auth = joinedMode || pilotTokenPresent();
   // Without the token, Create stays clickable and opens the Pilot access
   // panel, so the gate is discoverable (V0.5.2 hid the token field).
-  $("generate").disabled = busy || !hasSummary;
-  $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
-  $("creationHint").textContent = !hasSummary
-    ? "Describe your project first."
-    : joinedMode
-      ? "2 generations + 3 refinements per day. Resets daily."
-      : !auth
-        ? "Enter the founder pilot token (person icon, top right) to generate or refine."
-        : !references.length
-          ? "Ready to generate. Add inspiration to influence the design and outcome."
-          : "Ready to generate with your selected website inspiration.";
+  $("generate").disabled = busy || !hasSummary || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("refine").disabled =
+    busy || !hasSummary || !auth || draftRevision === 0 || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("creationHint").textContent = PUBLIC_WORKSPACE_BOOT
+    ? !joinedMode
+      ? "Private workspace is temporarily unavailable. Please try again later."
+      : !hasSummary
+        ? "Describe your project first."
+        : "Sign in to generate. Check your account for generation availability."
+    : !hasSummary
+      ? "Describe your project first."
+      : joinedMode
+        ? "2 generations + 3 refinements per day. Resets daily."
+        : !auth
+          ? "Enter the founder pilot token (person icon, top right) to generate or refine."
+          : !references.length
+            ? "Ready to generate. Add inspiration to influence the design and outcome."
+            : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
-  $("addReference").disabled = busy || references.length >= 3;
+  $("addReference").disabled = PUBLIC_WORKSPACE_BOOT || busy || references.length >= 3;
   $("referenceUrl").disabled = busy || references.length >= 3;
   $("insertArtwork").disabled = busy || !$("artwork").value;
   $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 function updateAuthState() {
+  const availability = $("workspaceAvailability");
+  availability.hidden = !PUBLIC_WORKSPACE_BOOT || workspaceBootState === "available";
+  const availabilityText =
+    workspaceBootState === "checking"
+      ? "Checking private workspace…"
+      : workspaceBootState === "unavailable"
+        ? "Private workspace is temporarily unavailable. Please try again later."
+        : "";
+  if (availability.textContent.trim() !== availabilityText)
+    availability.textContent = availabilityText;
+  if (!availability.hidden) availability.setAttribute("role", "status");
+  if (PUBLIC_WORKSPACE_BOOT) {
+    const token = $("token");
+    token.value = "";
+    token.hidden = true;
+    token.disabled = true;
+    $("signinState").textContent = joinedMode
+      ? "Sign in with Google to access your private websites."
+      : "Private workspace is temporarily unavailable. Sign-in is available separately.";
+    $("projectsButton").disabled = !joinedMode;
+    updateCreationReady();
+    return;
+  }
   $("signinState").textContent = pilotTokenPresent()
     ? "Founder pilot token entered — generation and refinement are enabled. This is not account sign-in."
     : "Founder pilot token not entered — enter it to generate or refine.";
@@ -2298,6 +2352,7 @@ function snapshotProject() {
   };
 }
 function saveCurrentProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return; // never create a second session-only saved project list
   // Save whenever there is anything to keep — including a typed-only brief
   // (no saved brief, no draft, no project id yet).
   if (
@@ -2399,6 +2454,7 @@ function resetWorkspace() {
   showStage("landing");
 }
 function newProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return status("Create a website from Your websites.");
   if (busy) {
     status("Wait for the current operation to finish before starting a new website.");
     return;
@@ -2497,6 +2553,13 @@ $("corruptSample").onclick = () => recoverSample();
 $("corruptFresh").onclick = () => recoverFresh();
 $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
+  if (PUBLIC_WORKSPACE_BOOT) {
+    if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    const title = document.getElementById("workspaceMountTitle");
+    title?.scrollIntoView?.({ block: "start" });
+    title?.focus?.();
+    return;
+  }
   if (busy) {
     status("Wait for the current operation to finish before switching projects.");
     return;
@@ -2515,7 +2578,7 @@ $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) $("token").focus();
+  if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
 };
 $("profileClose").onclick = () => {
   $("profilePanel").hidden = true;
@@ -2733,11 +2796,19 @@ fetch("/api/model-default")
     $("model").options[0].textContent = "Default · Unavailable";
   });
 fetch("/api/health")
-  .then((r) => r.json())
   .then((r) => {
-    $("health").textContent = r.configured
-      ? "Pilot ready · v" + (r.version ?? "unknown")
-      : "Cloud setup required";
+    if (!r.ok) throw Error("Service unavailable");
+    return r.json();
+  })
+  .then((r) => {
+    $("health").textContent =
+      r.configured === true
+        ? PUBLIC_WORKSPACE_BOOT
+          ? "Studio service available"
+          : "Pilot ready · v" + (r.version ?? "unknown")
+        : PUBLIC_WORKSPACE_BOOT
+          ? "Studio service status unavailable"
+          : "Cloud setup required";
   })
   .catch(() => {
     $("health").textContent = "Cloud service unavailable";
@@ -2770,13 +2841,99 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
       operationSeq,
       html,
     }),
+  // Exact account-owned reopen/clear; never run legacy project save or
+  // preserve previous-account undo/candidate/reference buffers.
+  replaceCanonicalProject: (newHtml, project = null) => {
+    if (typeof newHtml !== "string" || (project && typeof project.projectId !== "string"))
+      return false;
+    if (!project && newHtml !== "") return false;
+    operationSeq += 1;
+    joinedCandidateGuard = null;
+    projects = [];
+    resetWorkspace();
+    currentProjectId = project?.projectId ?? null;
+    html = newHtml;
+    committedHtml = newHtml;
+    lastGoodHtml = newHtml;
+    pendingCode = null;
+    draftRevision = project?.draftVersion > 0 ? project.draftVersion : 0;
+    revisionSeq = draftRevision;
+    if (project?.title) $("title").value = project.title;
+    $("code").value = newHtml;
+    render();
+    showStage(project && newHtml ? "editor" : "landing");
+    return true;
+  },
+  setCanonicalBrief: (brief, projectId) => {
+    if (!joinedMode || currentProjectId !== projectId || typeof brief !== "string") return false;
+    $("prompt").value = brief;
+    return true;
+  },
+  captureCanonicalGeneration: (kind) => {
+    if (!joinedMode || !currentProjectId || candidate || pendingCode !== null) return null;
+    const fingerprint = () =>
+      JSON.stringify({
+        kind,
+        projectId: currentProjectId,
+        revision: draftRevision,
+        operation: operationSeq,
+        html,
+        pendingCode,
+        prompt: kind === "refine" ? $("refineInput").value : $("prompt").value,
+        model: $("model").value,
+        references,
+        libraryPicks,
+      });
+    const original = fingerprint();
+    const outbound = kind === "refine" ? holdLocalImages(stripCuratedPhotos(html).html) : null;
+    const input = {
+      kind,
+      prompt: (kind === "refine" ? $("refineInput").value : $("prompt").value).trim(),
+      model: $("model").value,
+      references,
+      libraryFeatures: libraryPicks,
+      ...(outbound ? { html: outbound.html } : {}),
+    };
+    return {
+      input,
+      isCurrent: () => fingerprint() === original,
+      receive: (generated, canApply) => {
+        if (canApply() !== true || fingerprint() !== original) return false;
+        const restored = outbound ? restoreLocalImages(generated, outbound.held) : generated;
+        if (!validateDraft(restored).ok || canApply() !== true) return false;
+        if (kind === "refine") {
+          candidate = { html: restored, baseRevision: draftRevision, instruction: input.prompt };
+          joinedCandidateGuard = canApply;
+          $("candidateDetail").textContent =
+            "Based on draft revision " +
+            draftRevision +
+            ". The draft is unchanged until you apply it.";
+          $("candidatePanel").hidden = false;
+          $("candidateError").textContent = "";
+          render();
+          $("candidateApply").focus();
+        } else {
+          commitDraft(restored, "Generated website");
+          showStage("editor");
+        }
+        return true;
+      },
+    };
+  },
   applyGenerated: (newHtml, kind) => {
     if (typeof newHtml !== "string" || !newHtml) return false;
     commitDraft(newHtml, kind === "refine" ? "Applied refinement" : "Generated website");
     showStage("editor");
     return true;
   },
+  setWorkspaceUnavailable: () => {
+    workspaceBootState = "unavailable";
+    joinedMode = false;
+    updateAuthState();
+    enforcePublishBoundary();
+  },
   setJoinedMode: (on) => {
+    workspaceBootState = on === true ? "available" : "unavailable";
     joinedMode = on === true;
     updateAuthState();
     enforcePublishBoundary();

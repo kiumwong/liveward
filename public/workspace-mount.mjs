@@ -29,6 +29,7 @@
 // - edit() marks dirty and debounces autosave; focus is restored
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
+import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
 import {
   createSession,
   acceptIdentityRead,
@@ -147,6 +148,10 @@ export function createStudioMount({
   externalSave = null,
   externalCheckSave = null,
   canonicalAdapter: suppliedCanonicalAdapter = null,
+  verifiedWorkspacePorts = null,
+  joinedLifecycleOwnsNavigation = false,
+  setCanonicalBrief = null,
+  downloadCurrentDraft = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -172,6 +177,17 @@ export function createStudioMount({
   const canonicalAdapter =
     suppliedCanonicalAdapter ??
     createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml });
+  let canonicalHead = null;
+  let canonicalOwner = null;
+  let canonicalSelection = 0;
+  let canonicalBusy = false;
+  let canonicalEditVersion = 0;
+  let canonicalSavedVersion = 0;
+  let canonicalAttempt = null;
+  let canonicalConflict = false;
+  let canonicalCapacity = false;
+  let creating = false;
+  let pendingCreation = null;
   let checking = false;
   let externalSaveLabel = null;
   let autosaveTimer = null;
@@ -213,6 +229,7 @@ export function createStudioMount({
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
     '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
     '<button id="workspaceSave" type="button">Save</button>' +
+    '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
     '<button id="workspaceHistory" type="button">History</button>' +
     '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
     '<p id="workspaceExpiryNote" role="note" hidden></p>' +
@@ -223,6 +240,8 @@ export function createStudioMount({
     '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
     '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
     '<p id="workspaceActionNote" role="note" hidden></p>' +
+    '<p id="workspaceCapacityNote" role="note" hidden></p>' +
+    '<button id="workspaceCapacityExport" type="button" hidden>Export HTML</button>' +
     '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
     '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspaceQuotaNote" role="note" hidden></p>' +
@@ -231,6 +250,36 @@ export function createStudioMount({
   const titleEl = section.querySelector("#workspaceMountTitle");
   const statusEl = section.querySelector("#workspaceSaveStatus");
   const checkBtn = section.querySelector("#workspaceCheckSave");
+  const recoverBtn = section.querySelector("#workspaceRecoverLocal");
+  const imageConsent = doc.createElement("input");
+  imageConsent.type = "checkbox";
+  imageConsent.id = "workspaceImageConsent";
+  imageConsent.setAttribute("aria-label", "Include embedded images in private cloud save");
+  const consentLabel = doc.createElement("label");
+  consentLabel.setAttribute("for", "workspaceImageConsent");
+  consentLabel.textContent = "Include embedded images in my private saved website";
+  consentLabel.appendChild(imageConsent);
+  if (canonicalAdapter.enabled) section.appendChild(consentLabel);
+  const createBox = doc.createElement("div");
+  createBox.id = "workspaceCreateBox";
+  const createTitle = doc.createElement("input");
+  createTitle.id = "workspaceCreateTitle";
+  createTitle.maxLength = 120;
+  createTitle.setAttribute("aria-label", "Website name");
+  createTitle.placeholder = "Website name";
+  const createBrief = doc.createElement("textarea");
+  createBrief.id = "workspaceCreateBrief";
+  createBrief.maxLength = 4000;
+  createBrief.setAttribute("aria-label", "Website idea");
+  createBrief.placeholder = "Describe your website";
+  const createBtn = doc.createElement("button");
+  createBtn.type = "button";
+  createBtn.id = "workspaceCreate";
+  createBtn.textContent = "Create website";
+  createBox.appendChild(createTitle);
+  createBox.appendChild(createBrief);
+  createBox.appendChild(createBtn);
+  if (canonicalAdapter.enabled) section.appendChild(createBox);
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
   const historyEl = section.querySelector("#workspaceHistoryList");
@@ -242,6 +291,8 @@ export function createStudioMount({
   const conflictTakeBtn = section.querySelector("#workspaceConflictTake");
   const conflictLaterBtn = section.querySelector("#workspaceConflictLater");
   const actionNoteEl = section.querySelector("#workspaceActionNote");
+  const capacityNoteEl = section.querySelector("#workspaceCapacityNote");
+  const capacityExportBtn = section.querySelector("#workspaceCapacityExport");
   const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
   const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
@@ -347,8 +398,36 @@ export function createStudioMount({
       : signedOutNotice && session.identity?.status !== "active"
         ? "Signed out — sign in to see your websites"
         : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
+    const atCapacity =
+      canonicalCapacity &&
+      !!canonicalHead &&
+      !checking &&
+      session.identity?.status === "active" &&
+      editorBuffer.view().dirty &&
+      !saveUnknown;
+    showNote(
+      capacityNoteEl,
+      atCapacity
+        ? "The storage or version-history limit has been reached. Your latest changes aren't saved online. Any previously saved version is unchanged. Export HTML to keep a copy."
+        : "",
+    );
+    capacityExportBtn.hidden = !atCapacity || typeof downloadCurrentDraft !== "function";
+    capacityExportBtn.disabled = canonicalBusy;
     announcer.announceSaveState(statusEl.textContent);
-    checkBtn.hidden = !saveUnknown;
+    checkBtn.hidden = canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown;
+    createBox.hidden = !canonicalAdapter.enabled || session.identity?.status !== "active";
+    consentLabel.hidden = !canonicalHead || session.identity?.status !== "active";
+    createBtn.disabled = creating || canonicalBusy || saveUnknown;
+    createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
+    createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
+    const recovery =
+      verifiedWorkspacePorts && canonicalHead && !canonicalBusy && !editorBuffer.view().dirty
+        ? verifiedWorkspacePorts.currentBuffer()?.read(canonicalHead.projectId)
+        : null;
+    recoverBtn.hidden =
+      recovery?.status !== "ok" ||
+      recovery.draft.baseRevisionId !== canonicalHead?.revisionId ||
+      recovery.draft.draftVersion !== canonicalHead?.draftVersion;
     // Expiring-soon warning from the identity guard model (5-min warn).
     const exp = expiryDecision({
       status: session.identity?.status,
@@ -383,10 +462,19 @@ export function createStudioMount({
     // explicit choices, no default; dismissal hides for this revision.
     currentPrompt = conflictPrompt(session, now());
     const showConflict = !!currentPrompt && conflictDismissedFor !== currentPrompt.shownRevision;
-    showNote(conflictNoteEl, showConflict ? currentPrompt.copy : "");
-    conflictKeepBtn.hidden = !showConflict;
-    conflictTakeBtn.hidden = !showConflict;
-    conflictLaterBtn.hidden = !showConflict;
+    const showCanonicalConflict =
+      canonicalAdapter.enabled && canonicalConflict && !!canonicalHead && !canonicalBusy;
+    showNote(
+      conflictNoteEl,
+      showCanonicalConflict
+        ? "A newer saved version exists. Your edits are kept until you explicitly discard them."
+        : showConflict
+          ? currentPrompt.copy
+          : "",
+    );
+    conflictKeepBtn.hidden = !showConflict || showCanonicalConflict;
+    conflictTakeBtn.hidden = !showConflict && !showCanonicalConflict;
+    conflictLaterBtn.hidden = !showConflict || showCanonicalConflict;
     remoteReloadBtn.hidden = !(remoteRevision !== null && session.autosave?.status === "clean");
     restoreConfirmBtn.hidden = !pendingRestore;
     restoreCancelBtn.hidden = !pendingRestore;
@@ -424,6 +512,26 @@ export function createStudioMount({
       }, delay) ?? null;
   };
   const hideAccountUi = () => {
+    if (canonicalAdapter.enabled) {
+      canonicalSelection += 1;
+      canonicalHead = null;
+      canonicalOwner = null;
+      canonicalBusy = false;
+      canonicalAttempt = null;
+      canonicalConflict = false;
+      canonicalCapacity = false;
+      imageConsent.checked = false;
+      creating = false;
+      pendingCreation = null;
+      createTitle.value = createBrief.value = "";
+      canonicalEditVersion = canonicalSavedVersion = 0;
+      editorBuffer.quarantine();
+      try {
+        setDraftHtml?.("");
+      } catch {
+        /* editor seam unavailable, dispatch stays fenced */
+      }
+    }
     listEl.innerHTML = "";
     historyEl.innerHTML = "";
   };
@@ -439,33 +547,65 @@ export function createStudioMount({
     session.identity.epoch === binding?.epoch;
 
   let identityRefreshInFlight = null;
+  let identityRefreshEpoch = null;
   function refreshIdentity() {
     // Coalesce concurrent refreshes (hint storms, pageshow+storage):
     // one identity read at a time, shared by all callers.
-    if (identityRefreshInFlight) return identityRefreshInFlight;
-    identityRefreshInFlight = refreshIdentityOnce().finally(() => {
+    const state = verifiedWorkspacePorts?.refreshState?.();
+    // Paused verified ports are not a sign-out response. Do not latch a
+    // null read while hidden that a subsequent pageshow could inherit.
+    if (state?.paused) return Promise.resolve({ accepted: false, reason: "session_changed" });
+    if (identityRefreshInFlight) {
+      // A direct storage/expiry hint may precede a lifecycle fence.
+      // Drain its stale mount presentation, then verify the resumed epoch.
+      if (state && identityRefreshEpoch !== state.epoch)
+        return identityRefreshInFlight.then(refreshIdentity, refreshIdentity);
+      return identityRefreshInFlight;
+    }
+    identityRefreshEpoch = state?.epoch ?? null;
+    identityRefreshInFlight = refreshIdentityOnce(state?.epoch).finally(() => {
       identityRefreshInFlight = null;
     });
     return identityRefreshInFlight;
   }
-  async function refreshIdentityOnce() {
+  async function refreshIdentityOnce(refreshEpoch) {
+    const current = () => {
+      const state = verifiedWorkspacePorts?.refreshState?.();
+      return !state || (!state.paused && state.epoch === refreshEpoch);
+    };
     let read = null,
       unauthorized = false;
     try {
-      const res = await fetchFn(ep.identity, {
-        credentials: "same-origin",
-        cache: "no-store",
-        redirect: "manual",
-      });
-      // An explicit 401 is a signed-out read, NOT a malformed one
-      // (task-16 bug): end the identity, clear painted account UI,
-      // and fence held saves so they can never settle "Saved".
-      // Transport/5xx/malformed reads keep the old behavior below.
-      unauthorized = res?.status === 401;
-      read = res?.ok ? await res.json().catch(() => null) : null;
+      if (verifiedWorkspacePorts) {
+        const verified = await verifiedWorkspacePorts.refresh();
+        read = verified
+          ? {
+              // Local presentation epoch/key label only. Server authorization
+              // and all actual request ports remain owned by the controller.
+              epoch: Math.max(session.identity?.epoch ?? 0, verified.epoch) + 1,
+              keyId: "verified-controller",
+              accountRef: verified.accountRef,
+              expiresAt: verified.expiresAt,
+            }
+          : null;
+        unauthorized = !verified;
+      } else {
+        const res = await fetchFn(ep.identity, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "manual",
+        });
+        // An explicit 401 is a signed-out read, NOT a malformed one
+        // (task-16 bug): end the identity, clear painted account UI,
+        // and fence held saves so they can never settle "Saved".
+        // Transport/5xx/malformed reads keep the old behavior below.
+        unauthorized = res?.status === 401;
+        read = res?.ok ? await res.json().catch(() => null) : null;
+      }
     } catch {
       read = null;
     }
+    if (!current()) return { accepted: false, reason: "session_changed" };
     if (unauthorized) {
       const wasActive = session.identity?.status === "active";
       const outMsg = announceSignedOut(session, ownTabId);
@@ -528,6 +668,39 @@ export function createStudioMount({
       pendingRestore = null;
       historyModel = null;
     }
+    if (verifiedWorkspacePorts && r.accepted) {
+      const captured = verifiedWorkspacePorts.getIdentity();
+      const lease = await canonicalAdapter.refresh();
+      if (!current()) return { accepted: false, reason: "session_changed" };
+      const currentIdentity = verifiedWorkspacePorts.getIdentity();
+      if (
+        lease.action !== "accept" ||
+        !captured ||
+        !currentIdentity ||
+        captured.epoch !== currentIdentity.epoch ||
+        captured.accountRef !== currentIdentity.accountRef
+      ) {
+        hideAccountUi();
+        session = confirmSignOut(session, "sign_out_discard_local").session;
+        render();
+        return { accepted: false, reason: "session_changed", hideDraft: true };
+      }
+    }
+    if (verifiedWorkspacePorts && r.accepted) {
+      const captured = verifiedWorkspacePorts.getIdentity();
+      const pending = await verifiedWorkspacePorts.readCreationPending();
+      if (!current()) return { accepted: false, reason: "session_changed" };
+      if (
+        captured &&
+        verifiedWorkspacePorts.getIdentity()?.epoch === captured.epoch &&
+        pending.status === "pending"
+      ) {
+        showNote(
+          actionNoteEl,
+          "A prior creation is unconfirmed. Re-enter exactly the original website name and idea, then choose Create to retry the same request.",
+        );
+      }
+    }
     scheduleExpiry();
     render();
     return r;
@@ -541,19 +714,29 @@ export function createStudioMount({
     }
     const focusedId = focusProjectId ?? doc.activeElement?.dataset?.projectId ?? null;
     let res, payload;
-    try {
-      res = await fetchFn(ep.projects, {
-        credentials: "same-origin",
-        cache: "no-store",
-        redirect: "manual",
-        headers: plan.headers,
-      });
-      payload = await res.json().catch(() => null);
-    } catch {
-      listEl.innerHTML = "";
-      statusEl.textContent = "Couldn't load your websites — try again";
-      return { action: "none", reason: "transport_failed" };
-    }
+    if (canonicalAdapter.enabled) {
+      const result = await canonicalAdapter.list();
+      if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
+      if (result.action !== "accept" || !Array.isArray(result.projects)) {
+        listEl.innerHTML = "";
+        showNote(actionNoteEl, "Couldn't load your websites — check your account and try again.");
+        return result;
+      }
+      payload = result.projects;
+    } else
+      try {
+        res = await fetchFn(ep.projects, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "manual",
+          headers: plan.headers,
+        });
+        payload = await res.json().catch(() => null);
+      } catch {
+        listEl.innerHTML = "";
+        statusEl.textContent = "Couldn't load your websites — try again";
+        return { action: "none", reason: "transport_failed" };
+      }
     // Held across an account switch: discard whole, never paint or
     // let the bound settle end the new identity.
     if (!identityMatches(plan.binding)) {
@@ -561,7 +744,10 @@ export function createStudioMount({
       render();
       return { action: "discard", reason: "identity_changed" };
     }
-    if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
+    if (
+      !canonicalAdapter.enabled &&
+      (res.status === 401 || (res.status === 409 && payload?.error === "session_changed"))
+    ) {
       const r = await refreshIdentity();
       if (r.accepted || r.signedOut) {
         render();
@@ -581,14 +767,16 @@ export function createStudioMount({
         return { action: "discard", reason: vis.reason };
       }
     }
-    const settled = settleBoundRead(
-      session,
-      plan.binding,
-      "list",
-      { status: res.status, error: payload?.error },
-      items,
-      now(),
-    );
+    const settled = canonicalAdapter.enabled
+      ? { action: "accept", reason: "ok", payload: items }
+      : settleBoundRead(
+          session,
+          plan.binding,
+          "list",
+          { status: res.status, error: payload?.error },
+          items,
+          now(),
+        );
     session = settled.session ?? session;
     if (settled.action !== "accept") {
       if (settled.hideDraft) hideAccountUi();
@@ -719,7 +907,198 @@ export function createStudioMount({
     return settled;
   }
 
+  async function createWebsite({ title, brief } = {}) {
+    if (!canonicalAdapter.enabled || creating || canonicalBusy || saveUnknown || canonicalConflict)
+      return { action: "blocked", reason: "check_or_wait" };
+    if (
+      canonicalHead &&
+      (canonicalEditVersion !== canonicalSavedVersion ||
+        getDraftHtml() !== editorBuffer.view().html)
+    )
+      return { action: "blocked", reason: "unsaved_changes" };
+    const binding = session.identity;
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (!identityMatches(binding) || (verifiedWorkspacePorts && !owner))
+      return { action: "blocked", reason: "not_signed_in" };
+    let attempt = pendingCreation;
+    if (
+      attempt &&
+      (attempt.binding !== binding ||
+        attempt.owner?.epoch !== owner?.epoch ||
+        attempt.title !== title?.trim() ||
+        attempt.brief !== brief)
+    ) {
+      return { action: "blocked", reason: "creation_unconfirmed" };
+    }
+    if (!attempt) {
+      if (
+        typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > 120 ||
+        typeof brief !== "string" ||
+        brief.length > 4000
+      )
+        return { action: "blocked", reason: "invalid" };
+      attempt = {
+        binding,
+        owner,
+        title: title.trim(),
+        brief,
+        operationId: globalThis.crypto.randomUUID(),
+      };
+    }
+    pendingCreation = attempt;
+    creating = true;
+    render();
+    let result;
+    try {
+      const create = verifiedWorkspacePorts?.createDurably ?? canonicalAdapter.create;
+      result = await create({
+        operationId: attempt.operationId,
+        title: attempt.title,
+        brief: attempt.brief,
+      });
+    } catch {
+      result = { action: "unknown", reason: "creation_unconfirmed" };
+    }
+    if (
+      pendingCreation !== attempt ||
+      !identityMatches(binding) ||
+      (verifiedWorkspacePorts && verifiedWorkspacePorts.getIdentity()?.epoch !== owner.epoch)
+    )
+      return { action: "discard", reason: "session_changed" };
+    creating = false;
+    if (result.action === "unknown") {
+      showNote(
+        actionNoteEl,
+        "Creation not confirmed. Retry the same request explicitly or check your websites. No automatic retry.",
+      );
+      render();
+      return result;
+    }
+    pendingCreation = null;
+    if (result.action !== "accept") {
+      showNote(
+        actionNoteEl,
+        result.reason === "creation_unconfirmed"
+          ? "A prior creation is unconfirmed. Re-enter exactly the original website name and idea."
+          : result.reason === "storage_unavailable"
+            ? "Creation unavailable because recovery storage is blocked. No new website request was sent."
+            : "Website not created. Check your account and try again.",
+      );
+      render();
+      return result;
+    }
+    createTitle.value = createBrief.value = "";
+    // The acknowledgement is not a current revision. Exact reopen is required.
+    const opened = await openCanonical({ projectId: result.projectId });
+    if (
+      ["opened", "reloaded", "already_open"].includes(opened.action) &&
+      identityMatches(binding)
+    ) {
+      setCanonicalBrief?.(attempt.brief, result.projectId);
+      showNote(actionNoteEl, "Website created. Generate when ready.");
+    } else {
+      showNote(actionNoteEl, "Website created. Open it from your websites.");
+    }
+    await refreshProjects();
+    render();
+    return { action: "created", projectId: result.projectId, opened: opened.action };
+  }
+
+  async function openCanonical(project, { discard = false } = {}) {
+    if (creating || canonicalBusy || saveUnknown)
+      return { action: "blocked", reason: "check_or_wait" };
+    if (
+      canonicalHead &&
+      !discard &&
+      (canonicalEditVersion !== canonicalSavedVersion ||
+        getDraftHtml() !== editorBuffer.view().html)
+    ) {
+      showNote(
+        actionNoteEl,
+        "Your unsaved edits are kept. Save or explicitly discard them before opening.",
+      );
+      return { action: "blocked", reason: "unsaved_changes" };
+    }
+    const binding = session.identity;
+    if (!identityMatches(binding) || (binding.expiresAt ?? 0) <= now())
+      return { action: "blocked", reason: "not_signed_in" };
+    const verifiedOwner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!verifiedOwner || verifiedOwner.accountRef !== binding.accountRef)
+    )
+      return { action: "blocked", reason: "not_signed_in" };
+    const current = ++canonicalSelection;
+    canonicalCapacity = false;
+    canonicalHead = null; // no Save while the new exact reopen is pending
+    canonicalOwner = null;
+    const beforeEdit = canonicalEditVersion;
+    const result = await canonicalAdapter.open(project?.projectId, { paint: false });
+    if (
+      !identityMatches(binding) ||
+      current !== canonicalSelection ||
+      beforeEdit !== canonicalEditVersion
+    )
+      return { action: "discard", reason: "stale_selection" };
+    if (result.action !== "accept") return result;
+    const opened = result.project;
+    const next = openProject(
+      session,
+      { projectId: opened.projectId, baseRevision: opened.draftVersion },
+      now(),
+    );
+    if (!["opened", "reloaded", "already_open"].includes(next.action)) return next;
+    try {
+      if (typeof setDraftHtml !== "function") throw Error("missing editor port");
+      setDraftHtml(opened.html, opened);
+    } catch {
+      canonicalHead = null;
+      return { action: "blocked", reason: "paint_failed" };
+    }
+    if (!identityMatches(binding) || current !== canonicalSelection)
+      return { action: "discard", reason: "stale_selection" };
+    session = next.session;
+    const currentOwner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!currentOwner ||
+        currentOwner.epoch !== verifiedOwner.epoch ||
+        currentOwner.accountRef !== verifiedOwner.accountRef ||
+        currentOwner.expiresAt !== verifiedOwner.expiresAt)
+    ) {
+      hideAccountUi();
+      return { action: "discard", reason: "session_changed" };
+    }
+    canonicalOwner =
+      verifiedOwner ??
+      Object.freeze({
+        status: "active",
+        epoch: binding.epoch,
+        accountRef: binding.accountRef,
+        expiresAt: binding.expiresAt,
+      });
+    imageConsent.checked = false;
+    canonicalHead = {
+      projectId: opened.projectId,
+      revisionId: opened.revisionId,
+      draftVersion: opened.draftVersion,
+    };
+    canonicalEditVersion = canonicalSavedVersion = 0;
+    canonicalAttempt = null;
+    canonicalConflict = false;
+    canonicalCapacity = false;
+    editorBuffer.loadSaved({ html: opened.html });
+    externalSaveLabel = opened.draftVersion === 0 ? "Not saved yet" : "Saved";
+    saveUnknown = false;
+    historyEl.innerHTML = "";
+    showNote(actionNoteEl, "");
+    render();
+    return next;
+  }
   function open(project) {
+    if (canonicalAdapter.enabled) return openCanonical(project);
     if (flags?.R92_FE2_ENABLED === "true") {
       const guard = planReopen({
         env: flags,
@@ -769,7 +1148,62 @@ export function createStudioMount({
     return s.length ? `draft:${s.length}:${s}` : "draft:empty";
   };
 
+  function recoverCanonicalLocalDraft() {
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      !owner ||
+      !canonicalOwner ||
+      owner.accountRef !== canonicalOwner.accountRef ||
+      owner.epoch !== canonicalOwner.epoch ||
+      !canonicalHead ||
+      canonicalBusy ||
+      editorBuffer.view().dirty
+    )
+      return { action: "blocked", reason: "no_verified_editor" };
+    const result = verifiedWorkspacePorts.currentBuffer()?.read(canonicalHead.projectId);
+    const draft = result?.draft;
+    if (result?.status !== "ok" || !draft) return { action: "none", reason: "no_local_draft" };
+    if (
+      draft.baseRevisionId !== canonicalHead.revisionId ||
+      draft.draftVersion !== canonicalHead.draftVersion
+    )
+      return { action: "blocked", reason: "newer_revision" };
+    try {
+      setDraftHtml(draft.html, {
+        projectId: canonicalHead.projectId,
+        draftVersion: canonicalHead.draftVersion,
+      });
+      return edit(draft.html);
+    } catch {
+      return { action: "blocked", reason: "paint_failed" };
+    }
+  }
+
   function edit(html) {
+    if (canonicalAdapter.enabled) {
+      if (!canonicalHead || !identityMatches(session.identity))
+        return { action: "blocked", reason: "no_verified_editor" };
+      canonicalEditVersion += 1;
+      const draft = typeof html === "string" ? html : getDraftHtml();
+      editorBuffer.edit({ html: draft });
+      if (verifiedWorkspacePorts && editorBuffer.view().dirty) {
+        const kept = verifiedWorkspacePorts.currentBuffer()?.retain({
+          projectId: canonicalHead.projectId,
+          baseRevisionId: canonicalHead.revisionId,
+          draftVersion: canonicalHead.draftVersion,
+          html: draft,
+        });
+        if (kept?.status !== "retained")
+          showNote(actionNoteEl, "Local recovery unavailable. Save or download before leaving.");
+      }
+      externalSaveLabel = saveUnknown
+        ? "Check save status"
+        : canonicalCapacity
+          ? "Save limit reached — unsaved changes"
+          : "Unsaved changes";
+      render();
+      return { action: saveUnknown ? "held_unknown_receipt" : "dirty" };
+    }
     const token = tokenFor(html ?? getDraftHtml());
     if (token === lastToken && session.autosave?.status === "clean") {
       render();
@@ -805,7 +1239,92 @@ export function createStudioMount({
     return r;
   }
 
+  async function saveCanonical() {
+    if (
+      !canonicalHead ||
+      !identityMatches(session.identity) ||
+      (session.identity.expiresAt ?? 0) <= now()
+    )
+      return { action: "blocked", reason: "no_verified_editor" };
+    if (canonicalBusy || saveUnknown || canonicalConflict)
+      return {
+        action: "blocked",
+        reason: canonicalBusy
+          ? "save_in_flight"
+          : saveUnknown
+            ? "unknown_receipt_pending"
+            : "reopen_first",
+      };
+    const head = canonicalHead;
+    const binding = session.identity;
+    const selection = canonicalSelection;
+    const version = canonicalEditVersion;
+    const html = getDraftHtml();
+    editorBuffer.edit({ html });
+    if (!editorBuffer.view().dirty) return { action: "none", reason: "clean" };
+    const plan = editorBuffer.planSave();
+    if (!plan.allowed) return { action: "blocked", reason: plan.reason };
+    canonicalBusy = true;
+    canonicalAttempt = {
+      version,
+      seq: plan.seq,
+      html,
+      includeImages: imageConsent.checked === true,
+    };
+    externalSaveLabel = "Saving…";
+    render();
+    let result;
+    try {
+      result = await canonicalAdapter.save(head.projectId, html);
+    } finally {
+      if (selection === canonicalSelection) canonicalBusy = false;
+    }
+    if (selection !== canonicalSelection || !identityMatches(binding) || canonicalHead !== head)
+      return { action: "discard", reason: "identity_or_selection_changed" };
+    if (result.kind === "saved") {
+      canonicalCapacity = false;
+      canonicalHead = {
+        projectId: head.projectId,
+        revisionId: result.revisionId,
+        draftVersion: result.draftVersion,
+      };
+      canonicalSavedVersion = version;
+      verifiedWorkspacePorts?.currentBuffer()?.discard({
+        projectId: head.projectId,
+        baseRevisionId: head.revisionId,
+        draftVersion: head.draftVersion,
+        html,
+      });
+      editorBuffer.edit({ html: getDraftHtml() });
+      const state = editorBuffer.settleSave({ kind: "saved", confirmed: true, seq: plan.seq });
+      externalSaveLabel = state.dirty ? "Unsaved changes" : state.saveState;
+      canonicalAttempt = null;
+    } else if (result.unknown) {
+      canonicalCapacity = false;
+      saveUnknown = true;
+      editorBuffer.settleSave({ kind: "unknown" });
+      externalSaveLabel = "Check save status";
+    } else {
+      canonicalAttempt = null;
+      canonicalConflict = result.kind === "newer_revision" || result.kind === "conflict";
+      canonicalCapacity = result.reason === "capacity" && !canonicalConflict;
+      if (canonicalCapacity) editorBuffer.resolveUnknown({ outcome: "not_saved" });
+      externalSaveLabel = canonicalConflict
+        ? "A newer version exists — reopen before saving"
+        : canonicalCapacity
+          ? "Save limit reached — unsaved changes"
+          : "Unsaved changes";
+      if (result.reason === "local_only")
+        showNote(
+          actionNoteEl,
+          "This draft remains on your device. To save embedded images privately, explicitly select the image consent checkbox; remove device-only file/blob links.",
+        );
+    }
+    render();
+    return result;
+  }
   async function save() {
+    if (canonicalAdapter.enabled) return saveCanonical();
     if (typeof externalSave === "function") {
       const identityKey = (i) =>
         i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
@@ -1023,6 +1542,25 @@ export function createStudioMount({
   // take-server discards local explicitly; decide-later keeps the
   // conflict (editing stays blocked) and hides the prompt for now.
   async function resolveConflictChoice(choice) {
+    if (canonicalAdapter.enabled) {
+      if (!canonicalConflict || !canonicalHead || canonicalBusy || saveUnknown)
+        return { action: "blocked", reason: "check_or_wait" };
+      if (choice !== "take_server_discard_local")
+        return { action: "held", reason: "local_edits_kept" };
+      const oldHead = canonicalHead;
+      const oldDraft = verifiedWorkspacePorts?.currentBuffer()?.read(oldHead.projectId)?.draft;
+      const opened = await openCanonical({ projectId: oldHead.projectId }, { discard: true });
+      if (["opened", "reloaded", "already_open"].includes(opened.action)) {
+        if (oldDraft) verifiedWorkspacePorts?.currentBuffer()?.discard(oldDraft);
+        showNote(
+          actionNoteEl,
+          "Reopened the newer saved version. Your previous local edits were discarded.",
+        );
+        recoverBtn.hidden = true;
+      }
+      render();
+      return opened;
+    }
     const prompt = currentPrompt ?? conflictPrompt(session, now());
     if (!prompt) {
       render();
@@ -1397,6 +1935,43 @@ export function createStudioMount({
   // Save must not move the editor off the newer saved revision; held
   // across an account switch it must not paint at all.
   async function history() {
+    if (canonicalAdapter.enabled) {
+      const head = canonicalHead;
+      const binding = session.identity;
+      const selection = canonicalSelection;
+      if (!head || canonicalBusy) return { stale: true, reason: "no_project_or_busy" };
+      const result = await canonicalAdapter.history(head.projectId);
+      if (
+        selection !== canonicalSelection ||
+        canonicalHead !== head ||
+        !identityMatches(binding) ||
+        result.stale
+      )
+        return { stale: true, reason: result.reason ?? "stale_selection" };
+      const adapted = adaptHistory(result.payload, head.projectId);
+      if (!adapted) return { stale: true, reason: "malformed_payload" };
+      if (result.payload.draftVersion > head.draftVersion) {
+        canonicalConflict = true;
+        externalSaveLabel = "A newer version exists — reopen before saving";
+      }
+      historyEl.innerHTML = "";
+      for (const row of adapted.rows) {
+        const li = doc.createElement("li");
+        li.textContent =
+          "Saved version" +
+          (row.current ? " (current)" : "") +
+          " — " +
+          new Date(row.createdAt).toISOString();
+        historyEl.appendChild(li);
+      }
+      if (!adapted.rows.length) {
+        const li = doc.createElement("li");
+        li.textContent = "No earlier revisions";
+        historyEl.appendChild(li);
+      }
+      render();
+      return { stale: false, revisions: adapted.rows };
+    }
     if (!session.autosave?.projectId) {
       render();
       return { stale: true, reason: "no_project" };
@@ -1495,6 +2070,46 @@ export function createStudioMount({
   }
 
   async function checkSaveStatus() {
+    if (canonicalAdapter.enabled) {
+      const head = canonicalHead;
+      const binding = session.identity;
+      const selection = canonicalSelection;
+      if (!head || canonicalBusy || !identityMatches(binding))
+        return { action: "blocked", reason: "no_project_or_busy", unknown: saveUnknown };
+      canonicalBusy = true;
+      let result;
+      try {
+        result = await canonicalAdapter.check(head.projectId);
+      } finally {
+        if (selection === canonicalSelection) canonicalBusy = false;
+      }
+      if (selection !== canonicalSelection || canonicalHead !== head || !identityMatches(binding))
+        return { action: "discard", reason: "stale_selection", unknown: saveUnknown };
+      saveUnknown = result.unknown === true;
+      if (result.kind === "saved" && canonicalAttempt) {
+        canonicalHead = {
+          projectId: head.projectId,
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+        };
+        canonicalSavedVersion = canonicalAttempt.version;
+        editorBuffer.edit({ html: getDraftHtml() });
+        externalSaveLabel = editorBuffer.resolveUnknown({ outcome: "saved" }).saveState;
+        canonicalAttempt = null;
+      } else if (result.kind === "newer_revision" || result.kind === "conflict") {
+        canonicalAttempt = null;
+        canonicalConflict = true;
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
+        externalSaveLabel = "A newer version exists — reopen before saving";
+      } else if (saveUnknown) externalSaveLabel = "Check save status";
+      else if (result.kind === "not_saved") {
+        canonicalAttempt = null;
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
+        externalSaveLabel = "Unsaved changes";
+      }
+      render();
+      return result;
+    }
     if (typeof externalCheckSave === "function") {
       const identityKey = (i) =>
         i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
@@ -1614,6 +2229,35 @@ export function createStudioMount({
   section.querySelector("#workspaceSave").addEventListener("click", () => save());
   section.querySelector("#workspaceHistory").addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
+  recoverBtn.addEventListener("click", () => recoverCanonicalLocalDraft());
+  capacityExportBtn.addEventListener("click", () => {
+    const binding = session.identity;
+    if (
+      !canonicalCapacity ||
+      !canonicalHead ||
+      checking ||
+      canonicalBusy ||
+      saveUnknown ||
+      !editorBuffer.view().dirty ||
+      !identityMatches(binding) ||
+      (binding.expiresAt ?? 0) <= now() ||
+      typeof downloadCurrentDraft !== "function"
+    )
+      return;
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!owner ||
+        !canonicalOwner ||
+        owner.accountRef !== canonicalOwner.accountRef ||
+        owner.epoch !== canonicalOwner.epoch)
+    )
+      return;
+    downloadCurrentDraft();
+  });
+  createBtn.addEventListener("click", () => {
+    createWebsite({ title: createTitle.value, brief: createBrief.value }).catch(() => {});
+  });
   conflictKeepBtn.addEventListener("click", () => resolveConflictChoice("keep_mine"));
   conflictTakeBtn.addEventListener("click", () =>
     resolveConflictChoice("take_server_discard_local"),
@@ -1653,8 +2297,14 @@ export function createStudioMount({
       });
   };
   const ev = events ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
-  ev?.addEventListener?.("pageshow", onNavShow);
-  ev?.addEventListener?.("popstate", onNavShow);
+  // The joined verified controller owns both navigation events, including
+  // synchronous fencing and exactly one resumed identity/list/quota chain.
+  // Running another chain here can sample a paused controller before resume
+  // or issue a redundant list under the same verification.
+  if (!verifiedWorkspacePorts || joinedLifecycleOwnsNavigation !== true) {
+    ev?.addEventListener?.("pageshow", onNavShow);
+    ev?.addEventListener?.("popstate", onNavShow);
+  }
   // Connectivity: offline holds (never claims saved, never
   // dispatches); online dispatches pending work once via the
   // connectivity model, with bounded auto-retry after failures.
@@ -1666,6 +2316,10 @@ export function createStudioMount({
   });
   ev?.addEventListener?.("online", () => {
     isOnline = true;
+    if (canonicalCapacity) {
+      render();
+      return;
+    }
     if (saveUnknown) {
       // Reconnect after an uncertain submission: refresh identity/
       // availability only. Never issue another Save; the original
@@ -1764,6 +2418,62 @@ export function createStudioMount({
     announcer,
     editorBuffer,
     canonicalAdapter,
+    invalidateCanonicalIdentity() {
+      hideAccountUi();
+      externalSaveLabel = null;
+      saveUnknown = false;
+      session = confirmSignOut(session, "sign_out_discard_local").session;
+      render();
+    },
+    recoverCanonicalLocalDraft,
+    authorizeCloudDraftTransfer(html) {
+      if (
+        !canonicalHead ||
+        !canonicalOwner ||
+        !canonicalBusy ||
+        !canonicalAttempt ||
+        canonicalAttempt.html !== html ||
+        typeof html !== "string"
+      )
+        return false;
+      const owner = verifiedWorkspacePorts?.getIdentity();
+      if (
+        !owner ||
+        owner.accountRef !== canonicalOwner.accountRef ||
+        owner.epoch !== canonicalOwner.epoch
+      )
+        return false;
+      return cloudDraftConsent(html, { includeImages: canonicalAttempt.includeImages });
+    },
+    authorizeCloudBriefTransfer(input) {
+      const owner = verifiedWorkspacePorts?.getIdentity();
+      return (
+        !!owner &&
+        creating &&
+        !!pendingCreation &&
+        !!input &&
+        owner.epoch === pendingCreation.owner?.epoch &&
+        owner.accountRef === pendingCreation.owner?.accountRef &&
+        input.kind === "create" &&
+        input.title === pendingCreation.title &&
+        input.brief === pendingCreation.brief
+      );
+    },
+    createWebsite,
+    focusCreateWebsite() {
+      if (!createBox.hidden) createTitle.focus?.();
+    },
+    readCanonicalEditorOwner: () => {
+      if (!canonicalHead || !canonicalOwner) return null;
+      if (!verifiedWorkspacePorts) return identityMatches(canonicalOwner) ? canonicalOwner : null;
+      const active = verifiedWorkspacePorts.getIdentity();
+      return active &&
+        active.accountRef === canonicalOwner.accountRef &&
+        active.epoch === canonicalOwner.epoch &&
+        active.expiresAt === canonicalOwner.expiresAt
+        ? canonicalOwner
+        : null;
+    },
     dashboardView: (projects) =>
       buildDashboardView({
         env: flags,

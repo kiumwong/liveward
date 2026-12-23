@@ -176,11 +176,28 @@ for (const name of [
   "wire/quota-wire.mjs",
   "workspace-mount.mjs",
   "workspace-session.mjs",
+  "account-generation-client.mjs",
+  "account-quota-client.mjs",
+  "cloud-draft-consent.mjs",
+  "join/creation-recovery.mjs",
+  "join/kevin-account-quota-presentation.mjs",
+  "join/quota-presenter.mjs",
+  "join/save-reopen-wire.mjs",
+  "join/studio-entry.mjs",
+  "join/studio-join.mjs",
+  "join/verified-workspace-ports.mjs",
+  "studio-config-client.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
 const studioUnexpected = [];
 const studioServer = http.createServer((req, res) => {
+  if (req.url === "/api/studio/config") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("cache-control", "private, no-store");
+    res.end(JSON.stringify({ workspaceMountEnabled: false }));
+    return;
+  }
   if (req.url === "/api/model-default") {
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ label: "Gemma 4 26B" }));
@@ -265,7 +282,8 @@ try {
     assert.equal((output.match(/data:image\/webp;base64,/g) ?? []).length, 12);
     assert.doesNotMatch(output, /class="starter"[^>]*aria-pressed/);
     assert.match(output, /id="search"/);
-    assert.match(output, /id="token"/);
+    assert.match(output, /id="token"[^>]*hidden[^>]*disabled/);
+    assert.doesNotMatch(output, /Studio \/ Founder pilot|Founder dashboard/);
     assert.match(output, /id="flow"[^>]*hidden/);
     assert.match(output, /id="editor"[^>]*hidden/);
     assert.match(output, /id="reviewStage"[^>]*hidden/);

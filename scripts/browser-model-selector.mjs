@@ -11,6 +11,10 @@ import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 
 const gemma = "@cf/google/gemma-4-26b-a4b-it";
 const qwen = "@cf/qwen/qwen2.5-coder-32b-instruct";
+import {
+  historicalStudioSource,
+  historicalStudioMarkup,
+} from "../tests/fixtures/historical-studio-source.mjs";
 const assets = new Map();
 for (const name of [
   "index.html",
@@ -27,7 +31,15 @@ for (const name of [
   "content-csp.js",
   "studio-public-auth.js",
 ]) {
-  assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
+  const bytes = await readFile(new URL("../public/" + name, import.meta.url));
+  assets.set(
+    "/" + name,
+    name === "app.js"
+      ? Buffer.from(historicalStudioSource(bytes.toString("utf8")))
+      : name === "index.html"
+        ? Buffer.from(historicalStudioMarkup(bytes.toString("utf8")))
+        : bytes,
+  );
 }
 // Publish mock: each publish mints a NEW public URL (like the real worker),
 // so a second publish is a second release, not an update of the first.
@@ -181,17 +193,21 @@ function send(method, params = {}) {
 }
 async function evaluate(expression) {
   const data = await send("Runtime.evaluate", { expression, returnByValue: true });
-  if (data.exceptionDetails) throw Error(data.exceptionDetails.text);
+  if (data.exceptionDetails) {
+    throw Error(data.exceptionDetails.exception?.description ?? data.exceptionDetails.text);
+  }
   return data.result.value;
 }
 async function open(mode, label) {
+  // Navigation can expose a partially parsed select before its first option.
+  // Poll readiness without accepting a missing, stale or incorrect label.
   await send("Page.navigate", { url: origin + "/?mode=" + mode });
   await waitFor(
     () =>
       evaluate(
         "location.search === " +
           JSON.stringify("?mode=" + mode) +
-          ' && document.querySelector("#model")?.options[0].textContent === ' +
+          ' && document.readyState !== "loading" && document.querySelector("#model")?.options?.[0]?.textContent === ' +
           JSON.stringify(label),
       ),
     "Studio did not render the expected label: " + label,

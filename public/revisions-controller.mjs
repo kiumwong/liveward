@@ -20,9 +20,19 @@ const str = (v) => typeof v === "string" && v.length > 0;
 const UNREADABLE = Symbol("unreadable");
 function get(obj, key) {
   if (!obj || typeof obj !== "object") return undefined;
-  try { return obj[key]; } catch { return UNREADABLE; }
+  try {
+    return obj[key];
+  } catch {
+    return UNREADABLE;
+  }
 }
-function isArr(v) { try { return Array.isArray(v); } catch { return false; } }
+function isArr(v) {
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
 
 // revisions: [{revision, createdAt}] as returned by server for THIS project.
 // Returns null (fail closed) on any malformed/duplicate/non-monotonic input.
@@ -31,24 +41,38 @@ export function listModel(input) {
   const headRevision = get(input, "headRevision");
   const revisions = get(input, "revisions");
   if (!str(projectId) || !int(headRevision) || !isArr(revisions)) return null;
-  const seen = new Set(); const revs = [];
+  const seen = new Set();
+  const revs = [];
   try {
     for (const r of revisions) {
       const revision = get(r, "revision");
-      if (!r || typeof r !== "object" || !int(revision) || revision > headRevision || seen.has(revision)) return null;
-      seen.add(revision); revs.push(revision);
+      if (
+        !r ||
+        typeof r !== "object" ||
+        !int(revision) ||
+        revision > headRevision ||
+        seen.has(revision)
+      )
+        return null;
+      seen.add(revision);
+      revs.push(revision);
     }
-  } catch { return null; }
+  } catch {
+    return null;
+  }
   if (headRevision > 0 && !seen.has(headRevision)) return null; // head must be listed
   const rows = revs
     .sort((a, b) => b - a)
-    .map((revision) => Object.freeze({
-      revision,
-      isCurrent: revision === headRevision,
-      // Current revision is not restorable (no-op would mint a duplicate).
-      canRestore: revision !== headRevision,
-      label: revision === headRevision ? `Revision ${revision} (current)` : `Revision ${revision}`,
-    }));
+    .map((revision) =>
+      Object.freeze({
+        revision,
+        isCurrent: revision === headRevision,
+        // Current revision is not restorable (no-op would mint a duplicate).
+        canRestore: revision !== headRevision,
+        label:
+          revision === headRevision ? `Revision ${revision} (current)` : `Revision ${revision}`,
+      }),
+    );
   return Object.freeze({ projectId, headRevision, rows: Object.freeze(rows) });
 }
 
@@ -66,9 +90,16 @@ export function restorePlan(model, opts) {
   const rowsIn = get(model, "rows");
   // A malformed/forged model (missing rows, junk row entries, non-token
   // project/head) fails closed — never throws into the mount.
-  if (!model || typeof model !== "object" || !str(projectId) ||
-      !int(headRevision) || !isArr(rowsIn) ||
-      !int(sourceRevision) || !int(liveHead)) return block("malformed");
+  if (
+    !model ||
+    typeof model !== "object" ||
+    !str(projectId) ||
+    !int(headRevision) ||
+    !isArr(rowsIn) ||
+    !int(sourceRevision) ||
+    !int(liveHead)
+  )
+    return block("malformed");
   const rows = [];
   try {
     for (const r of rowsIn) {
@@ -76,18 +107,25 @@ export function restorePlan(model, opts) {
       if (!r || typeof r !== "object" || !int(revision)) return block("malformed");
       rows.push(revision);
     }
-  } catch { return block("malformed"); }
+  } catch {
+    return block("malformed");
+  }
   if (liveHead !== headRevision) return block("stale_list_refetch");
   if (autosaveStatus === "quarantined") return block("quarantined");
   if (autosaveStatus === "conflict") return block("conflict_unresolved");
-  if (autosaveStatus === "dirty" || autosaveStatus === "saving" ||
-      autosaveStatus === "offline" || autosaveStatus === "error")
+  if (
+    autosaveStatus === "dirty" ||
+    autosaveStatus === "saving" ||
+    autosaveStatus === "offline" ||
+    autosaveStatus === "error"
+  )
     return block("unsaved_changes"); // save or discard first, explicitly
   if (autosaveStatus !== "clean") return block("malformed");
   if (!rows.includes(sourceRevision)) return block("not_found"); // foreign/missing indistinguishable
   if (sourceRevision === headRevision) return block("already_current");
   return {
-    action: "send", reason: "ok",
+    action: "send",
+    reason: "ok",
     // CAS: server must reject if head moved past baseRevision (409 ->
     // autosave conflict flow), and mint head+1 with source recorded.
     request: Object.freeze({
@@ -108,19 +146,33 @@ export function settleRestore(plan, result) {
   const request = get(plan, "request");
   const baseRevision = get(request, "baseRevision");
   const sourceRevision = get(request, "sourceRevision");
-  if (!plan || typeof plan !== "object" || get(plan, "action") !== "send" ||
-      !result || typeof result !== "object" ||
-      !request || typeof request !== "object" ||
-      !int(baseRevision) || !int(sourceRevision))
+  if (
+    !plan ||
+    typeof plan !== "object" ||
+    get(plan, "action") !== "send" ||
+    !result ||
+    typeof result !== "object" ||
+    !request ||
+    typeof request !== "object" ||
+    !int(baseRevision) ||
+    !int(sourceRevision)
+  )
     return { action: "refetch", reason: "malformed" };
   const kind = get(result, "kind");
   if (kind === "restored") {
     const revision = get(result, "revision");
-    if (!int(revision) || revision <= baseRevision ||
-        get(result, "sourceRevision") !== sourceRevision)
+    if (
+      !int(revision) ||
+      revision <= baseRevision ||
+      get(result, "sourceRevision") !== sourceRevision
+    )
       return { action: "refetch", reason: "bad_ack" };
-    return { action: "reload", reason: "restored", newHeadRevision: revision,
-             undo: Object.freeze({ sourceRevision: baseRevision }) }; // restore-back = undo
+    return {
+      action: "reload",
+      reason: "restored",
+      newHeadRevision: revision,
+      undo: Object.freeze({ sourceRevision: baseRevision }),
+    }; // restore-back = undo
   }
   if (kind === "conflict") return { action: "refetch", reason: "head_moved" };
   if (kind === "unauthorized") return { action: "quarantine", reason: "unauthorized" };
