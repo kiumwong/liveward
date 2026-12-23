@@ -201,8 +201,15 @@ h3 {
 .editor-head {
   align-items: baseline;
 }
-.editor-head h2 {
-  margin-right: auto;
+/* Keep the historical editor heading's exact typography and spacing even
+   when it supplies the joined editor's level-one heading. */
+#editorHeading {
+  font-family: inherit;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: inherit;
+  letter-spacing: normal;
+  margin: 0.83em auto 0.83em 0;
 }
 .editor-panel {
   display: flex;
@@ -840,28 +847,69 @@ footer {
   font-size: 16px;
 }
 
+/* Keyboard-only skip navigation; no layout changes while unfocused. */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  transform: translateY(-150%);
+  padding: 10px 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 8px;
+}
+.skip-link:focus {
+  transform: none;
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
 /* Joined Studio accessibility: preserve the inactive/legacy layout. */
+/* Saved status and quota are both visible in their own controls. Keep the
+   combined return announcement in the accessibility tree, not a second row. */
+html[data-workspace-mount="on"] #joinLiveRegion.lw-restored-save-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 html[data-workspace-mount="on"] {
   /* Contrast >= 4.2:1 on each of the existing light panel backgrounds. */
   --focus: #4f785e;
+}
+html[data-workspace-mount="on"] .skip-link {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+html[data-workspace-mount="on"] #workspaceCreateBrief {
+  font-size: 16px;
 }
 html[data-workspace-mount="on"] .chat-shell textarea:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+html[data-workspace-mount="on"] button {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+html[data-workspace-mount="on"] input:not([type="checkbox"]):not([type="radio"]),
+html[data-workspace-mount="on"] select,
+html[data-workspace-mount="on"] #referenceList input:not([type="checkbox"]):not([type="radio"]) {
+  font-size: 16px;
+  min-height: 44px;
+}
 @media (max-width: 700px), (any-pointer: coarse) {
-  html[data-workspace-mount="on"] button {
-    min-width: 44px;
-    min-height: 44px;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-  html[data-workspace-mount="on"] input:not([type="checkbox"]):not([type="radio"]),
-  html[data-workspace-mount="on"] select,
-  html[data-workspace-mount="on"] #referenceList input:not([type="checkbox"]):not([type="radio"]) {
-    font-size: 16px;
-    min-height: 44px;
-  }
   html[data-workspace-mount="on"] textarea:not(#prompt),
   html[data-workspace-mount="on"] #code {
     font-size: 16px;

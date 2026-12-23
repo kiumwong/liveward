@@ -63,6 +63,28 @@ function studio(
     };
   }
   for (const match of markup.matchAll(/\bid="([^"]+)"/g)) elements.set(match[1], element());
+  // The sandboxed preview frame: like a browser, a frame that already loaded a
+  // srcdoc must be replaced rather than navigated again (a second srcdoc
+  // navigation adds a session-history entry and drops the Forward entries).
+  function previewFrame() {
+    const frame = element();
+    frame.srcdoc = "";
+    frame.navigations = 0;
+    frame.hasAttribute = (name) => name === "srcdoc" && frame.srcdoc !== "";
+    frame.removeAttribute = (name) => {
+      if (name === "srcdoc") frame.srcdoc = "";
+    };
+    frame.cloneNode = () => {
+      const copy = previewFrame();
+      copy.srcdoc = frame.srcdoc;
+      return copy;
+    };
+    frame.replaceWith = (next) => {
+      elements.set("preview", next);
+    };
+    return frame;
+  }
+  elements.set("preview", previewFrame());
   const get = (id) => {
     assert.ok(elements.has(id), "Missing Studio element: " + id);
     return elements.get(id);
@@ -1727,10 +1749,69 @@ test("v0.5.9 public startup never re-enables legacy controls on config failure o
   assert.equal(s.get("projectsButton").disabled, true);
 });
 
+test("skip navigation focuses main without changing the brief or dispatching requests", () => {
+  const s = studio(undefined, true, false);
+  s.typeBrief("A local bakery website");
+  const before = s.requests.length;
+  let prevented = false;
+  s.get("studioSkip").onclick({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(s.get("studioMain").focused, true);
+  assert.equal(s.get("prompt").value, "A local bakery website");
+  assert.equal(s.requests.length, before);
+});
+
+test("skip navigation leaves modified and previously handled clicks alone", () => {
+  for (const props of [
+    { defaultPrevented: true },
+    { button: 1 },
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+  ]) {
+    const s = studio(undefined, true, false);
+    let prevented = false;
+    s.get("studioSkip").onclick({
+      ...props,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, false);
+    assert.notEqual(s.get("studioMain").focused, true);
+  }
+});
+
+test("historical Studio markup retains the skip target and ordinary click behavior", () => {
+  const s = studio();
+  assert.match(historicalStudioMarkup(markup), /id="studioSkip"[^>]*href="#studioMain"/);
+  assert.match(historicalStudioMarkup(markup), /<main id="studioMain" tabindex="-1">/);
+  let prevented = false;
+  s.get("studioSkip").onclick({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(s.get("studioMain").focused, true);
+});
+
 test("public startup shows visible maintenance outside the account panel and preserves the typed brief", async () => {
   const s = studio(undefined, true, false);
   const banner = s.get("workspaceAvailability");
-  assert.match(markup, /<main>\s*<p id="workspaceAvailability"[^>]*role="status"/);
+  assert.match(
+    markup,
+    /<main id="studioMain" tabindex="-1">\s*<p id="workspaceAvailability"[^>]*role="status"/,
+  );
+  assert.match(
+    markup,
+    /<body>\s*<a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content<\/a>\s*<header>/,
+  );
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /Checking private workspace/);
   s.typeBrief("A new bakery website");
@@ -1811,4 +1892,53 @@ test("image preparation completion belongs to the initiating editor operation", 
   assert.match(s.seam.getHtml(), /data:image\/webp;base64,AAAA/);
   assert.equal(s.seam.lease().draftRevision, 2);
   assert.equal(s.get("imageUpload").disabled, false);
+});
+
+test("joined editor exposes its existing title at heading level one; inactive semantics stay level two", () => {
+  const s = studio(undefined, true, false);
+  assert.match(markup, /<h1 id="editorHeading" aria-level="2" tabindex="-1">/);
+  assert.match(markup, /<h1 id="landingHeading">/);
+  const heading = s.get("editorHeading");
+  s.seam.setJoinedMode(true);
+  assert.equal(heading.getAttribute("aria-level"), "1");
+  s.seam.replaceCanonicalProject("<!doctype html><html><body>Saved</body></html>", {
+    projectId: "synthetic",
+    draftVersion: 1,
+  });
+  assert.equal(s.get("landing").hidden, true);
+  assert.equal(s.get("editor").hidden, false);
+  assert.equal(s.get("editorHeading"), heading, "retain the existing focus target");
+  s.seam.setJoinedMode(false);
+  assert.equal(heading.getAttribute("aria-level"), "2");
+  s.seam.setJoinedMode(true);
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(heading.getAttribute("aria-level"), "2");
+});
+
+test("joined geometry supplies a 44px skip target and 16px desktop brief without changing legacy selectors", () => {
+  const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /html\[data-workspace-mount="on"\] \.skip-link \{[^}]*min-width: 44px;[^}]*min-height: 44px;/,
+  );
+  assert.match(
+    css,
+    /html\[data-workspace-mount="on"\] #workspaceCreateBrief \{[^}]*font-size: 16px;/,
+  );
+  assert.match(css, /#editorHeading \{[^}]*font-size: 21px;[^}]*letter-spacing: normal;/);
+  assert.match(css, /\.skip-link:focus \{[^}]*transform: none;[^}]*outline:/);
+});
+
+test("each preview update is a fresh frame, so no second srcdoc navigation touches session history", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  const first = s.get("preview");
+  assert.match(first.srcdoc, /Generated site/);
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  const second = s.get("preview");
+  assert.notEqual(second, first, "the loaded frame is replaced, not navigated again");
+  assert.match(second.srcdoc, /Refined site/);
+  assert.match(first.srcdoc, /Generated site/, "the old frame is never navigated");
 });

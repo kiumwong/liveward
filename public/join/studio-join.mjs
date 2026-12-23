@@ -718,6 +718,7 @@ export function createQuotaFetchAdapter({
   fetchFn,
   presentation,
   announce,
+  clearAnnouncement = null,
   quotaClient = null,
   createAccountQuotaClient = null,
   getIdentity = null,
@@ -744,25 +745,84 @@ export function createQuotaFetchAdapter({
       return null;
     }
   };
-  const render = (outcome = null) => {
+  let lastAnnouncement = null;
+  let lastAnnouncementRestated = false;
+  let quotaCopyVisible = false;
+  let checkingPresentation = false;
+  const clearAnnouncedQuota = (reset = false) => {
+    let cleared = false;
+    try {
+      cleared = clearAnnouncement?.() === true;
+    } catch {
+      /* presentation only */
+    }
+    if (reset || cleared) {
+      lastAnnouncement = null;
+      lastAnnouncementRestated = false;
+    }
+  };
+  const render = (outcome = null, { checking = false, presentFinal = null } = {}) => {
+    checkingPresentation = checking;
+    if (checking) clearAnnouncedQuota();
     const snapshot = readCurrent();
     const presented = presentQuota(presenterInputFromView(snapshot));
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
       throw Error("stale quota copy rejected");
+    quotaCopyVisible = false;
     try {
-      presentation
-        ?.render(snapshot, outcome, {
-          localActive: localOperation !== null,
-          operationToken: localOperation,
-        })
-        ?.catch?.(() => {});
+      const painted = presentation?.render(snapshot, outcome, {
+        localActive: localOperation !== null,
+        operationToken: localOperation,
+        checking,
+      });
+      painted?.catch?.(() => {});
+      const element = presentation?.element;
+      const style = element?.ownerDocument?.defaultView?.getComputedStyle?.(element);
+      // Do not hide the announcement if its separate visible source is absent,
+      // hidden, or failed to paint. The production presenter is synchronous.
+      quotaCopyVisible = Boolean(
+        typeof presentation?.render === "function" &&
+          !painted?.then &&
+          element?.isConnected &&
+          !element.hidden &&
+          !element.closest?.("[hidden]") &&
+          element.getClientRects?.().length &&
+          (!style || !["hidden", "collapse"].includes(style.visibility)),
+      );
     } catch {
-      /* contained */
+      /* contained; announcement remains visible */
     }
-    try {
-      announce?.(presented.announcement)?.catch?.(() => {});
-    } catch {
-      /* contained */
+    // A paired saved-view return owns its final announcement. Do not publish
+    // bare quota first: the callback may combine with Saved or preserve a
+    // newer unrelated message. Only a delivered result consumes the dedupe.
+    if (!checking && typeof presentFinal === "function") {
+      let delivered = false;
+      try {
+        delivered = presentFinal(freeze({ stale: false, presented, quotaCopyVisible })) === true;
+      } catch {
+        /* presentation only */
+      }
+      if (delivered) {
+        lastAnnouncement = presented.announcement;
+        lastAnnouncementRestated = quotaCopyVisible;
+      }
+    } else if (
+      !checking &&
+      presented.announcement &&
+      (presented.announcement !== lastAnnouncement || quotaCopyVisible !== lastAnnouncementRestated)
+    ) {
+      // Neutral revalidation is visible but never announced; ordinary final
+      // states dedupe. A visibility change is not a duplicate.
+      lastAnnouncement = presented.announcement;
+      lastAnnouncementRestated = quotaCopyVisible;
+      try {
+        announce?.(presented.announcement, {
+          restated: quotaCopyVisible,
+          quotaOrigin: true,
+        })?.catch?.(() => {});
+      } catch {
+        /* contained */
+      }
     }
     return presented;
   };
@@ -770,11 +830,11 @@ export function createQuotaFetchAdapter({
     get snapshot() {
       return readCurrent();
     },
-    async refresh() {
+    async refresh({ presentFinal = null } = {}) {
       const myEpoch = epoch,
         mySeq = ++refreshSeq;
       suspended = true;
-      render(); // hide counts and reset synchronously before transport
+      render(null, { checking: true }); // neutral: hide counts/reset before transport
       let outcome = null;
       try {
         outcome = await canonicalQuota?.refresh?.();
@@ -783,9 +843,12 @@ export function createQuotaFetchAdapter({
       }
       if (myEpoch !== epoch || mySeq !== refreshSeq) return freeze({ stale: true });
       suspended = outcome?.status !== "updated";
-      return freeze({ stale: false, known: readCurrent() !== null, presented: render(outcome) });
+      const known = readCurrent() !== null;
+      const presented = render(outcome, { presentFinal });
+      return freeze({ stale: false, known, presented, quotaCopyVisible });
     },
-    identitySwitch() {
+    identitySwitch({ checking = false } = {}) {
+      clearAnnouncedQuota(true);
       suspended = true;
       localOperation = null;
       epoch += 1;
@@ -795,7 +858,7 @@ export function createQuotaFetchAdapter({
       } catch {
         /* still suspended */
       }
-      return render({ status: "session_changed" });
+      return checking ? render(null, { checking: true }) : render({ status: "session_changed" });
     },
     clearForOperation() {
       suspended = true;
@@ -823,6 +886,13 @@ export function createQuotaFetchAdapter({
       if (token !== localOperation) return false;
       localOperation = null;
       render();
+      return true;
+    },
+    // Presentation settlement only. A later real outcome or local operation
+    // already replaced checking; it must not be overwritten by cleanup.
+    settleChecking() {
+      if (!checkingPresentation) return false;
+      render({ status: "unknown" });
       return true;
     },
     renderOutcome: (outcome) => render(outcome),
@@ -1720,15 +1790,51 @@ export function createLiveRegion(doc) {
     el.className = "hint";
     (doc.querySelector("main") || doc.body).appendChild(el);
   }
+  let quotaOrigin = false;
+  const announce = (message, { restated = false, quotaOrigin: fromQuota = false } = {}) => {
+    if (typeof message !== "string" || !message.trim()) return false;
+    quotaOrigin = fromQuota === true;
+    // Only messages with another visible presentation are clipped.
+    // Ordinary status/error announcements retain their visible treatment.
+    el.classList?.toggle("lw-restored-save-announcement", restated);
+    // Clear-then-set so a repeat ("Saved" after a second save) is
+    // a fresh mutation screen readers announce again.
+    el.textContent = "";
+    el.textContent = message;
+    return true;
+  };
   return freeze({
     element: el,
-    announce(message) {
-      if (typeof message !== "string" || !message.trim()) return false;
-      // Clear-then-set so a repeat ("Saved" after a second save) is
-      // a fresh mutation screen readers announce again.
+    announce,
+    clearQuotaAnnouncement() {
+      // Clear only quota-origin copy, including combined Saved + quota.
+      // Newer non-quota status/error announcements remain visible.
+      if (!quotaOrigin) return false;
+      quotaOrigin = false;
+      el.classList?.toggle("lw-restored-save-announcement", false);
       el.textContent = "";
-      el.textContent = message;
       return true;
+    },
+    announceRestoredSave({ restored, saveLabel, quotaResult } = {}) {
+      const quotaAnnouncement = quotaResult?.presented?.announcement;
+      // The paired quota refresh can supersede the independent Saved mutation
+      // before assistive technology reads it. Publish both in one atomic update,
+      // but never overwrite an unrelated message or invent a saved/usage result.
+      // Identical quota announcements may be suppressed; the current Saved
+      // mutation or its exact return-checking predecessor can remain instead.
+      if (
+        restored !== true ||
+        saveLabel !== SAVE_LABELS.saved ||
+        quotaResult?.stale !== false ||
+        typeof quotaAnnouncement !== "string" ||
+        !quotaAnnouncement.trim() ||
+        ![quotaAnnouncement, SAVE_LABELS.saved, "Checking saved website…"].includes(el.textContent)
+      )
+        return false;
+      return announce(`${SAVE_LABELS.saved}. ${quotaAnnouncement}`, {
+        restated: quotaResult.quotaCopyVisible === true,
+        quotaOrigin: true,
+      });
     },
   });
 }
@@ -1749,6 +1855,47 @@ function seamHead(seam) {
 }
 
 // --- 6. Bootstrap: config -> mount + wires, or legacy untouched -----
+// Terminal presentation cleanup for a refresh that still belongs to the
+// caller. It cannot write to a newer lifecycle or change any identity fence.
+// Marks that the current hide/fence belongs to an ordinary navigation, so it may
+// keep the return view. The marker covers the whole event dispatch, not one
+// listener: for a real browser event the microtask checkpoint runs after each
+// listener returns, so a microtask clear would drop the marker before the
+// lifecycle listener (registered after the capture listener that set it) fences
+// the view, and that fence would discard the return intent. It clears in a later
+// task, once every listener of the dispatch has run, so an ignored pageshow or
+// popstate cannot leave a future unrelated hide in the checking state.
+export function createNavigationMarker(win) {
+  let marked = false;
+  let version = 0;
+  return {
+    mark() {
+      marked = true;
+      const mine = ++version;
+      const clear = () => {
+        if (mine === version) marked = false;
+      };
+      if (typeof win?.setTimeout === "function") win.setTimeout(clear, 0);
+      else void Promise.resolve().then(clear);
+    },
+    active: () => marked,
+    reset() {
+      marked = false;
+      version++;
+    },
+  };
+}
+
+export async function runCurrentQuotaRevalidation({ current, begin, work, settle }) {
+  if (!current()) return null;
+  try {
+    begin();
+    return await work();
+  } finally {
+    if (current()) settle();
+  }
+}
+
 async function bootstrapStudioJoinInner({
   document: doc,
   window: win,
@@ -1814,14 +1961,30 @@ async function bootstrapStudioJoinInner({
   let mount = null;
   let quotaAdapter = null;
   let ports = null;
+  let pendingReturnView = null;
+  let returnSequence = 0;
+  let neutralReturnPresentation = false;
+  const navigationMarker = createNavigationMarker(win);
+  let presentationRefresh = 0;
+  const clearReturnView = () => {
+    neutralReturnPresentation = false;
+    navigationMarker.reset();
+    pendingReturnView = null;
+    returnSequence++;
+    mount?.cancelReturnView?.();
+  };
   if ((stagedWorkspace && localWorkspacePolicy) || productionWorkspace) {
     ports = createVerifiedWorkspacePorts({
       mode: productionWorkspace?.productionMode ?? "test",
       generated: productionWorkspace ?? stagedWorkspace,
       fetchFn,
       hide: () => {
+        // The transient navigation/revalidation marker selects copy only,
+        // never the validity of an account, lease, or restored website.
+        const checking = navigationMarker.active() || neutralReturnPresentation;
         mount?.invalidateCanonicalIdentity?.();
-        quotaAdapter?.identitySwitch();
+        if (!checking) clearReturnView();
+        quotaAdapter?.identitySwitch({ checking });
       },
       readIndexedDB: productionWorkspace ? () => win.indexedDB : localWorkspacePolicy.readIndexedDB,
       allowTransfer: productionWorkspace
@@ -1935,13 +2098,15 @@ async function bootstrapStudioJoinInner({
     onCheckAgain: () => quotaAdapter?.refresh(),
     onStopWaiting: () => generationRef.current?.stopWaiting?.() === true,
   });
+  mount.setCanonicalQuotaPresentation?.(presentation.element);
   quotaAdapter = createQuotaFetchAdapter({
     fetchFn,
     createAccountQuotaClient,
     quotaClient,
     getIdentity: identityHolder.get,
     presentation,
-    announce: (m) => live.announce(m),
+    announce: (m, options) => live.announce(m, options),
+    clearAnnouncement: () => live.clearQuotaAnnouncement(),
   });
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
@@ -2020,43 +2185,124 @@ async function bootstrapStudioJoinInner({
       subtree: true,
     });
   }
+  const markReturnPresentation = () => {
+    neutralReturnPresentation = true;
+  };
+  const markNavigationPresentation = () => navigationMarker.mark();
+  const rememberReturnView = () => {
+    // Capture-phase navigation/visibility events precede the existing fence.
+    markNavigationPresentation();
+    const intent = mount.captureReturnView?.();
+    if (intent) {
+      pendingReturnView = intent;
+      returnSequence++;
+    }
+  };
   let lastIdentityRef = identity?.accountRef ?? null;
   const refreshIdentity = async (lifecycleCurrent = () => true) => {
     if (!lifecycleCurrent()) return null;
-    quotaAdapter.identitySwitch();
-    if (ports) {
-      await mount.refreshIdentity();
-      if (!lifecycleCurrent()) return null;
-      const next = ports.getIdentity();
-      saver.identitySwitch();
-      // The mount refresh has already recaptured the single verified lease.
-      if (next) {
-        await mount.refreshProjects();
-        if (
-          !lifecycleCurrent() ||
-          ports.getIdentity()?.accountRef !== next.accountRef ||
-          ports.getIdentity()?.epoch !== next.epoch
-        )
-          return null;
-        await quotaAdapter.refresh();
-        if (!lifecycleCurrent()) return null;
-      }
-      return next;
-    }
-    const next = await identityHolder.refresh(fetchFn);
-    // Compare against the last displayed ref, not holder.get(): after
-    // expiry get() is already null, and loss must still clear latches.
-    if ((next?.accountRef ?? null) !== lastIdentityRef) {
-      lastIdentityRef = next?.accountRef ?? null;
-      saver.identitySwitch();
-      quotaAdapter.identitySwitch();
-      await saveClient?.refresh?.({ identityChanged: true }).catch(() => {});
-      await mount.refreshIdentity?.().catch(() => {});
-    }
-    if (next) await quotaAdapter.refresh().catch(() => {});
-    return next;
+    const presentationToken = ++presentationRefresh;
+    const sequenceAtStart = returnSequence;
+    return runCurrentQuotaRevalidation({
+      current: () => lifecycleCurrent() && presentationToken === presentationRefresh,
+      begin() {
+        markReturnPresentation();
+        quotaAdapter.identitySwitch({ checking: true });
+      },
+      settle() {
+        neutralReturnPresentation = false;
+        // A current unsuccessful return must also end the temporary Saved
+        // check; successful restoration has already consumed the intent.
+        if (pendingReturnView && sequenceAtStart === returnSequence) clearReturnView();
+        quotaAdapter.settleChecking();
+      },
+      async work() {
+        if (ports) {
+          const sequence = returnSequence;
+          const intent = pendingReturnView;
+          await mount.refreshIdentity();
+          if (!lifecycleCurrent()) return null;
+          const next = ports.getIdentity();
+          saver.identitySwitch();
+          // The mount refresh has already recaptured the single verified lease.
+          if (next) {
+            // A verified different account is not an ordinary return to the
+            // previously selected website. Discard only the ephemeral display
+            // intent before proceeding with the existing guarded list refresh.
+            if (intent && sequence === returnSequence && next.accountRef !== intent.accountRef) {
+              clearReturnView();
+              quotaAdapter.renderOutcome({ status: "session_changed" });
+            }
+            await mount.refreshProjects();
+            if (
+              !lifecycleCurrent() ||
+              ports.getIdentity()?.accountRef !== next.accountRef ||
+              ports.getIdentity()?.epoch !== next.epoch
+            )
+              return null;
+            let restored = false;
+            if (intent && sequence === returnSequence) {
+              restored = await mount.restoreReturnView?.(
+                intent,
+                () => lifecycleCurrent() && sequence === returnSequence,
+              );
+              if (!lifecycleCurrent()) return null;
+              if (sequence === returnSequence) pendingReturnView = null;
+            }
+            await quotaAdapter.refresh({
+              presentFinal:
+                restored === true && sequence === returnSequence
+                  ? (quotaResult) =>
+                      lifecycleCurrent() &&
+                      presentationToken === presentationRefresh &&
+                      sequence === returnSequence &&
+                      live.announceRestoredSave({
+                        restored,
+                        saveLabel: statusEl?.textContent,
+                        quotaResult,
+                      })
+                  : undefined,
+            });
+            if (!lifecycleCurrent()) return null;
+          } else {
+            if (intent && sequence === returnSequence) clearReturnView();
+            // No verified view returned. End the neutral presentation truthfully
+            // without requesting usage, retaining counts or granting permission.
+            quotaAdapter.renderOutcome({ status: "unknown" });
+          }
+          return next;
+        }
+        const next = await identityHolder.refresh(fetchFn);
+        // Compare against the last displayed ref, not holder.get(): after
+        // expiry get() is already null, and loss must still clear latches.
+        if ((next?.accountRef ?? null) !== lastIdentityRef) {
+          lastIdentityRef = next?.accountRef ?? null;
+          saver.identitySwitch();
+          quotaAdapter.identitySwitch();
+          await saveClient?.refresh?.({ identityChanged: true }).catch(() => {});
+          await mount.refreshIdentity?.().catch(() => {});
+        }
+        if (next) await quotaAdapter.refresh().catch(() => {});
+        else quotaAdapter.renderOutcome({ status: "unknown" });
+        return next;
+      },
+    });
   };
   if (ports) {
+    // Visibility may change before pagehide. Mark the neutral display
+    // before the normal controller's listener invalidates the displayed view.
+    doc?.addEventListener?.(
+      "visibilitychange",
+      () => {
+        if (doc.visibilityState === "hidden") markNavigationPresentation();
+      },
+      true,
+    );
+    // Capture an ordinary navigation intention before the existing lifecycle fence.
+    win?.addEventListener?.("pagehide", rememberReturnView, true);
+    win?.addEventListener?.("popstate", rememberReturnView, true);
+    win?.addEventListener?.("pageshow", rememberReturnView, true);
+    doc.getElementById?.("publicAccountLogout")?.addEventListener?.("click", clearReturnView, true);
     const lifecycle = connectVerifiedWorkspaceLifecycle({
       ports,
       doc,

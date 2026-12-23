@@ -136,3 +136,92 @@ test("quota presentation rejects non-midnight reset and announces shared exhaust
   assert.equal(reset.hidden, true);
   assert.doesNotMatch(allText(), /midnight UTC|1 of 2 generations/);
 });
+
+test("checking state is neutral: no stale counts/reset/error, aria-busy, no check button", () => {
+  const { p, known, allText, reset } = fixture();
+  p.render(known);
+  p.render(known, null, { checking: true });
+  assert.match(allText(), /Checking your remaining usage/);
+  assert.doesNotMatch(allText(), /1 of 2 generations|midnight UTC|couldn't verify|Resets daily/);
+  assert.equal(reset.hidden, true);
+  assert.equal(p.element.attrs["aria-busy"], "true");
+  const check = p.element.children.find((e) => e.textContent === "Check again");
+  assert.equal(check.hidden, true);
+  p.render(known);
+  assert.equal(p.element.attrs["aria-busy"], "false");
+});
+
+test("exhausted copy never repeats a sentence", () => {
+  const { p, known, allText } = fixture();
+  p.render({ ...known, generateRemaining: 0, refineRemaining: 0, sharedAttemptsRemaining: 0 });
+  assert.equal(allText().split("Resets daily.").length - 1, 1);
+});
+
+test("adapter revalidation paints checking, announces final state once only", async () => {
+  const { p, known, allText } = fixture();
+  const announcements = [];
+  let resolveRefresh;
+  const client = {
+    readView: () => known,
+    refresh: () =>
+      new Promise((r) => {
+        resolveRefresh = r;
+      }),
+    clear: () => {},
+  };
+  const adapter = createQuotaFetchAdapter({
+    quotaClient: client,
+    presentation: p,
+    announce: (m) => announcements.push(m),
+  });
+  const pending = adapter.refresh();
+  assert.match(allText(), /Checking your remaining usage/);
+  assert.doesNotMatch(allText(), /1 of 2 generations|couldn't verify/);
+  assert.equal(announcements.length, 0, "checking is not announced");
+  resolveRefresh({ status: "updated" });
+  await pending;
+  assert.match(allText(), /1 of 2 generations/);
+  assert.equal(announcements.length, 1, "final state announced once");
+  client.refresh = async () => ({ status: "updated" });
+  await adapter.refresh();
+  assert.equal(announcements.length, 1, "identical repeat suppressed");
+  client.refresh = async () => ({ status: "unknown" });
+  await adapter.refresh();
+  assert.match(allText(), /couldn't verify/, "genuine error stays visible");
+});
+
+test("unknown usage remains on the visible canonical component; only its live-region restatement is clipped", async () => {
+  const { p, allText } = fixture();
+  p.element.isConnected = true;
+  p.element.getClientRects = () => [1];
+  const announcements = [];
+  const adapter = createQuotaFetchAdapter({
+    quotaClient: { readView: () => null, refresh: async () => ({ status: "unknown" }) },
+    presentation: p,
+    announce: (message, options) => announcements.push({ message, ...options }),
+  });
+  const result = await adapter.refresh();
+  assert.equal(result.quotaCopyVisible, true);
+  assert.match(allText(), /couldn't verify your remaining usage/);
+  assert.equal(p.element.hidden, false);
+  assert.equal(announcements.at(-1).restated, true);
+  p.element.hidden = true;
+  const fallback = await adapter.refresh();
+  assert.equal(fallback.quotaCopyVisible, false);
+  assert.equal(announcements.at(-1).restated, false, "hidden duplicate restores visible fallback");
+});
+
+test("neutral checking settles to visible truthful unknown when no verified view returns", () => {
+  const { p, known, allText } = fixture();
+  const adapter = createQuotaFetchAdapter({
+    quotaClient: { readView: () => known, clear: () => {} },
+    presentation: p,
+  });
+  adapter.identitySwitch({ checking: true });
+  assert.match(allText(), /Checking your remaining usage/);
+  assert.equal(p.element.attrs["aria-busy"], "true");
+  adapter.renderOutcome({ status: "unknown" });
+  assert.equal(p.element.attrs["aria-busy"], "false");
+  assert.match(allText(), /couldn't verify/);
+  assert.doesNotMatch(allText(), /Checking your remaining usage|1 of 2 generations|midnight UTC/);
+});

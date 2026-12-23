@@ -10,6 +10,7 @@
     <script type="module" src="/join/studio-entry.mjs"></script>
   </head>
   <body>
+    <a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content</a>
     <header>
       <button id="homeButton" class="brand-home" type="button" aria-label="Liveward home">
         <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
@@ -94,7 +95,7 @@
       </section>
       <button id="profileClose" type="button">Close</button>
     </section>
-    <main>
+    <main id="studioMain" tabindex="-1">
       <p id="workspaceAvailability" class="workspace-availability" role="status">
         Checking private workspace…
       </p>
@@ -275,10 +276,10 @@
 
       <section id="editor" hidden aria-labelledby="editorHeading">
         <div class="row editor-head">
-          <h2 id="editorHeading">
+          <h1 id="editorHeading" aria-level="2" tabindex="-1">
             <span id="editorTitle">Untitled website</span> ·
             <span id="draftState">No draft yet</span>
-          </h2>
+          </h1>
           <span id="liveState" class="hint">Not live</span>
           <button id="undoButton" type="button">Undo</button>
           <button id="redoButton" type="button">Redo</button>

@@ -124,6 +124,79 @@ export function saveStatusCopy(session, { unknown = false } = {}) {
   return saveLabel(a); // clean->Saved, dirty, saving, conflict, offline, error
 }
 
+// Presentation-only allowlist of stable, native Studio buttons. No draft data,
+// editor text, selection ranges, arbitrary selectors, or dynamic card IDs are kept.
+const RETURN_FOCUS_BUTTON_IDS = new Set([
+  "tabDesign",
+  "tabSections",
+  "tabRefine",
+  "showPreview",
+  "showCode",
+  "desktop",
+  "mobile",
+  "undoButton",
+  "redoButton",
+  "download",
+  "workspaceSave",
+  "workspaceHistory",
+]);
+
+function returnFocusVisible(doc, target) {
+  if (
+    !target ||
+    target.isConnected !== true ||
+    target.hidden ||
+    target.closest?.("[hidden], [inert], [aria-hidden='true']") ||
+    !target.getClientRects?.().length ||
+    typeof target.focus !== "function"
+  )
+    return false;
+  const visibility = doc.defaultView?.getComputedStyle?.(target)?.visibility;
+  return visibility !== "hidden" && visibility !== "collapse";
+}
+
+function returnFocusButton(doc, id) {
+  if (!RETURN_FOCUS_BUTTON_IDS.has(id)) return null;
+  const button = doc.getElementById?.(id);
+  return button?.tagName === "BUTTON" &&
+    button.disabled !== true &&
+    !button.matches?.(":disabled") &&
+    button.getAttribute?.("aria-disabled") !== "true" &&
+    returnFocusVisible(doc, button)
+    ? button
+    : null;
+}
+
+export function captureReturnFocus(doc) {
+  const active = doc?.activeElement;
+  return active && returnFocusButton(doc, active.id) === active ? active.id : null;
+}
+
+export function restoreReturnFocus(doc, id) {
+  const noFocus = () => {
+    const active = doc.activeElement;
+    return (
+      !active ||
+      active === doc.body ||
+      active === doc.documentElement ||
+      active.isConnected === false
+    );
+  };
+  // Never override focus already placed by the user while revalidation ran.
+  if (!noFocus()) return false;
+  const button = returnFocusButton(doc, id);
+  if (button) {
+    button.focus({ preventScroll: true });
+    if (doc.activeElement === button) return true;
+  }
+  const heading = doc.getElementById?.("editorHeading");
+  if (noFocus() && returnFocusVisible(doc, heading)) {
+    heading.focus({ preventScroll: true });
+    return doc.activeElement === heading;
+  }
+  return false;
+}
+
 const IDENTITY_STORAGE_KEY = "liveward:identity-epoch";
 
 export function createStudioMount({
@@ -190,6 +263,9 @@ export function createStudioMount({
   let pendingCreation = null;
   let checking = false;
   let externalSaveLabel = null;
+  let returnChecking = false;
+  let quotaPresentationOwner = null;
+  let returnViewVersion = 0;
   let autosaveTimer = null;
   let lastToken = null;
   // Studio-fix round (Dec 21): signed-out notice only after a live
@@ -389,15 +465,25 @@ export function createStudioMount({
     const quota = quotaState
       ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone })
       : null;
+    const joinedQuotaVisible =
+      quotaPresentationOwner &&
+      quotaPresentationOwner.isConnected !== false &&
+      !quotaPresentationOwner.hidden &&
+      !quotaPresentationOwner.closest?.("[hidden]");
     showNote(
       quotaNoteEl,
-      quota?.mounted ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ") : "",
+      quota?.mounted && !joinedQuotaVisible
+        ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
+        : "",
     );
-    statusEl.textContent = checking
-      ? "Checking your account…"
-      : signedOutNotice && session.identity?.status !== "active"
-        ? "Signed out — sign in to see your websites"
-        : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
+    const saveLabel = returnChecking
+      ? "Checking saved website…"
+      : checking
+        ? "Checking your account…"
+        : signedOutNotice && session.identity?.status !== "active"
+          ? "Signed out — sign in to see your websites"
+          : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
+    if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
@@ -908,6 +994,7 @@ export function createStudioMount({
   }
 
   async function createWebsite({ title, brief } = {}) {
+    cancelReturnView();
     if (!canonicalAdapter.enabled || creating || canonicalBusy || saveUnknown || canonicalConflict)
       return { action: "blocked", reason: "check_or_wait" };
     if (
@@ -1006,7 +1093,11 @@ export function createStudioMount({
     return { action: "created", projectId: result.projectId, opened: opened.action };
   }
 
-  async function openCanonical(project, { discard = false } = {}) {
+  async function openCanonical(
+    project,
+    { discard = false, expectedRevision = null, currentView = () => true } = {},
+  ) {
+    if (!expectedRevision) cancelReturnView();
     if (creating || canonicalBusy || saveUnknown)
       return { action: "blocked", reason: "check_or_wait" };
     if (
@@ -1044,12 +1135,37 @@ export function createStudioMount({
       return { action: "discard", reason: "stale_selection" };
     if (result.action !== "accept") return result;
     const opened = result.project;
+    // A returning view must not silently replace the selected revision.
+    if (!currentView()) return { action: "discard", reason: "stale_selection" };
+    if (
+      expectedRevision &&
+      (opened.projectId !== expectedRevision.projectId ||
+        opened.revisionId !== expectedRevision.revisionId ||
+        opened.draftVersion !== expectedRevision.draftVersion)
+    ) {
+      return { action: "blocked", reason: "revision_changed" };
+    }
     const next = openProject(
       session,
       { projectId: opened.projectId, baseRevision: opened.draftVersion },
       now(),
     );
     if (!["opened", "reloaded", "already_open"].includes(next.action)) return next;
+    if (expectedRevision) {
+      const freshOwner = verifiedWorkspacePorts?.getIdentity();
+      if (
+        !freshOwner ||
+        !verifiedOwner ||
+        !identityMatches(binding) ||
+        !currentView() ||
+        binding.expiresAt <= now() ||
+        freshOwner.expiresAt <= now() ||
+        freshOwner.accountRef !== verifiedOwner.accountRef ||
+        freshOwner.epoch !== verifiedOwner.epoch ||
+        freshOwner.expiresAt !== verifiedOwner.expiresAt
+      )
+        return { action: "discard", reason: "stale_selection" };
+    }
     try {
       if (typeof setDraftHtml !== "function") throw Error("missing editor port");
       setDraftHtml(opened.html, opened);
@@ -1057,8 +1173,10 @@ export function createStudioMount({
       canonicalHead = null;
       return { action: "blocked", reason: "paint_failed" };
     }
-    if (!identityMatches(binding) || current !== canonicalSelection)
+    if (!identityMatches(binding) || current !== canonicalSelection || !currentView()) {
+      if (expectedRevision && current === canonicalSelection) hideAccountUi();
       return { action: "discard", reason: "stale_selection" };
+    }
     session = next.session;
     const currentOwner = verifiedWorkspacePorts?.getIdentity();
     if (
@@ -1096,6 +1214,87 @@ export function createStudioMount({
     showNote(actionNoteEl, "");
     render();
     return next;
+  }
+  // This is an ephemeral view preference, never an authorization or cached draft.
+  function captureReturnView() {
+    const current = verifiedWorkspacePorts?.getIdentity();
+    const presentation = session.identity;
+    // The presentation and verified controller have independent epoch domains.
+    // Validate each within its own domain, and require the same current account.
+    if (
+      !canonicalHead ||
+      !canonicalOwner ||
+      !current ||
+      !identityMatches(presentation) ||
+      presentation.accountRef !== current.accountRef ||
+      presentation.expiresAt <= now() ||
+      canonicalOwner.accountRef !== current.accountRef ||
+      canonicalOwner.epoch !== current.epoch ||
+      canonicalOwner.expiresAt !== current.expiresAt ||
+      current.expiresAt <= now() ||
+      canonicalBusy ||
+      creating ||
+      saveUnknown ||
+      canonicalConflict ||
+      canonicalEditVersion !== canonicalSavedVersion ||
+      externalSaveLabel !== "Saved" ||
+      !canonicalHead.revisionId ||
+      getDraftHtml() !== editorBuffer.view().html
+    )
+      return null;
+    returnChecking = true;
+    return Object.freeze({
+      viewVersion: ++returnViewVersion,
+      accountRef: current.accountRef,
+      projectId: canonicalHead.projectId,
+      revisionId: canonicalHead.revisionId,
+      draftVersion: canonicalHead.draftVersion,
+      expiresAt: current.expiresAt,
+      focusId: captureReturnFocus(doc),
+    });
+  }
+  function cancelReturnView() {
+    returnViewVersion++;
+    if (!returnChecking) return;
+    returnChecking = false;
+    if (!canonicalHead) externalSaveLabel = null;
+    render();
+  }
+  async function restoreReturnView(intent, currentView) {
+    const stillCurrent = () => currentView() && intent?.viewVersion === returnViewVersion;
+    if (!stillCurrent()) return false;
+    const fresh = verifiedWorkspacePorts?.getIdentity();
+    if (
+      canonicalHead ||
+      !fresh ||
+      fresh.accountRef !== intent.accountRef ||
+      intent.expiresAt <= now() ||
+      fresh.expiresAt <= now()
+    ) {
+      cancelReturnView();
+      return false;
+    }
+    // Reuse the ordinary authoritative open flow; no automatic Save.
+    const result = await openCanonical(
+      { projectId: intent.projectId },
+      { expectedRevision: intent, currentView: stillCurrent },
+    );
+    if (!stillCurrent()) return false;
+    returnChecking = false;
+    if (!["opened", "reloaded", "already_open"].includes(result.action)) {
+      showNote(
+        actionNoteEl,
+        "This website could not be reopened automatically. Choose it from Your websites.",
+      );
+      if (!canonicalHead) externalSaveLabel = "Choose a website to reopen";
+      render();
+      return false;
+    }
+    render();
+    // Presentation only: restore a still-usable stable control, otherwise the
+    // heading. The existing successful/current return guard still dominates.
+    if (stillCurrent()) restoreReturnFocus(doc, intent.focusId);
+    return true;
   }
   function open(project) {
     if (canonicalAdapter.enabled) return openCanonical(project);
@@ -1180,6 +1379,7 @@ export function createStudioMount({
   }
 
   function edit(html) {
+    cancelReturnView();
     if (canonicalAdapter.enabled) {
       if (!canonicalHead || !identityMatches(session.identity))
         return { action: "blocked", reason: "no_verified_editor" };
@@ -2382,6 +2582,9 @@ export function createStudioMount({
       fe1PublishGate({ saved: saveStatusCopy(session, { unknown: saveUnknown }) === "Saved" }),
     refreshIdentity,
     refreshProjects,
+    captureReturnView,
+    restoreReturnView,
+    cancelReturnView,
     open,
     edit,
     save,
@@ -2399,6 +2602,7 @@ export function createStudioMount({
       return MAX_AUTO_RETRIES;
     },
     dashboard: () => {
+      cancelReturnView();
       const r = goToDashboard(session, now());
       session = r.session ?? session;
       if (r.hideDraft) hideAccountUi();
@@ -2480,6 +2684,10 @@ export function createStudioMount({
         projects,
         mountBadge: (p) => cardBadge(session, p.projectId ?? p.id),
       }),
+    setCanonicalQuotaPresentation(element) {
+      quotaPresentationOwner = element ?? null;
+      render();
+    },
     quotaView: () =>
       quotaState ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone }) : null,
   });

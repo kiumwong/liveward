@@ -328,6 +328,231 @@ export async function runJoinedStudioBridge({
         assert.equal(snapshot.visibleToken, false, width);
         assert.doesNotMatch(snapshot.quota, /enter the founder pilot token/i);
         assert.equal(counts.generation, 0);
+        // Actual same-document Back on the already-open, saved synthetic website.
+        // A successful initial open alone is not sufficient evidence of this flow.
+        await p.waitForFunction(
+          () =>
+            globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+            "Saved",
+        );
+        let writesDuringReturn = 0;
+        const countReturnWrites = (request) => {
+          const url = new URL(request.url());
+          if (
+            url.origin === listenerOrigin &&
+            url.pathname.startsWith("/api/") &&
+            !["GET", "HEAD", "OPTIONS"].includes(request.method())
+          )
+            writesDuringReturn++;
+        };
+        p.on("request", countReturnWrites);
+        // Accessibility geometry is measured from the mounted editor, not
+        // inferred from CSS declarations or from the landing stage.
+        assert.equal(
+          await p.getByRole("heading", { level: 1 }).filter({ visible: true }).count(),
+          1,
+        );
+        assert.equal(await p.locator("h1#editorHeading").isVisible(), true);
+        assert.equal(
+          await p
+            .locator("#workspaceCreateBrief")
+            .evaluate((el) => globalThis.getComputedStyle(el).fontSize),
+          "16px",
+        );
+        const skip = p.locator("#studioSkip");
+        await skip.focus();
+        const skipRect = await skip.boundingBox();
+        assert.ok(skipRect && skipRect.width >= 44 && skipRect.height >= 44, "44px skip target");
+        for (const direction of ["back", "forward", "synthetic-pageshow"]) {
+          const editorTab = p.locator("#tabDesign");
+          await editorTab.waitFor({ state: "visible" });
+          await editorTab.focus();
+          assert.equal(
+            await editorTab.evaluate((el) => el.ownerDocument.activeElement === el),
+            true,
+          );
+          await p.evaluate((direction) => {
+            const doc = globalThis.document;
+            const region = doc.getElementById("joinLiveRegion");
+            const quotaMessage = doc.querySelector("#joinQuota .lw-quota > p:first-of-type");
+            if (!region || !quotaMessage) throw new Error("Joined status controls missing");
+            const observed = { announcements: [], quota: [] };
+            // Mutation records retain same-task intermediate text that a read
+            // of final textContent alone can miss. Record added and prior text.
+            const observe = (element, log) => {
+              const record = (text) => {
+                const message = String(text ?? "").trim();
+                if (message && log.at(-1) !== message) log.push(message);
+              };
+              const watch = new globalThis.MutationObserver((records) => {
+                for (const mutation of records) {
+                  if (mutation.type === "characterData") record(mutation.oldValue);
+                  else if (mutation.type === "childList") {
+                    // Added nodes represent each new render, not the
+                    // pre-navigation retained value removed by first paint.
+                    record(Array.from(mutation.addedNodes, (node) => node.textContent).join(""));
+                  }
+                }
+                record(element.textContent);
+              });
+              watch.observe(element, {
+                childList: true,
+                characterData: true,
+                characterDataOldValue: true,
+                subtree: true,
+              });
+              return watch;
+            };
+            const watches = [
+              observe(region, observed.announcements),
+              observe(quotaMessage, observed.quota),
+            ];
+            globalThis.__fixtureReturnUi = { observed, watches };
+            if (direction === "back") globalThis.history.pushState(null, "", "#fixture-return");
+            globalThis.__fixtureBackObserved = false;
+            globalThis.addEventListener(
+              "popstate",
+              () => {
+                globalThis.__fixtureBackObserved = true;
+              },
+              { once: true },
+            );
+          }, direction);
+          if (direction === "back") await p.goBack();
+          else if (direction === "forward") await p.goForward();
+          else
+            await p.evaluate(() => {
+              globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+              globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+              globalThis.__fixtureBackObserved = true;
+            });
+          await p.waitForFunction(
+            (expected) =>
+              globalThis.__fixtureBackObserved === true &&
+              globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected &&
+              globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                "Saved",
+            exact,
+            { timeout: 15000 },
+          );
+          await p.waitForFunction(
+            () => {
+              const doc = globalThis.document;
+              const quota = doc.querySelector("#joinQuota .lw-quota > p:first-of-type");
+              const observed = globalThis.__fixtureReturnUi.observed;
+              return (
+                doc.activeElement?.id === "tabDesign" &&
+                /of 2 generations/.test(quota?.textContent ?? "") &&
+                observed.announcements.some((message) => /^Saved\. Generations:/i.test(message))
+              );
+            },
+            {},
+            { timeout: 15000 },
+          );
+          const returnUi = await p.evaluate(() => {
+            const doc = globalThis.document;
+            const { observed, watches } = globalThis.__fixtureReturnUi;
+            for (const watch of watches) watch.disconnect();
+            delete globalThis.__fixtureReturnUi;
+            const live = doc.getElementById("joinLiveRegion");
+            const rect = live.getBoundingClientRect();
+            const style = globalThis.getComputedStyle(live);
+            return {
+              ...observed,
+              liveVisible:
+                rect.width > 1 &&
+                rect.height > 1 &&
+                style.visibility !== "hidden" &&
+                style.display !== "none",
+              liveText: live.textContent.trim(),
+            };
+          });
+          assert.equal(
+            returnUi.quota[0],
+            "Checking your remaining usage…",
+            "first return presentation is neutral",
+          );
+          assert.ok(
+            returnUi.quota
+              .slice(0, -1)
+              .every((message) => message === "Checking your remaining usage…"),
+            "no old counts before final return quota",
+          );
+          assert.equal(
+            returnUi.quota.some((message) =>
+              /session changed|couldn.t verify|usage unavailable/i.test(message),
+            ),
+            false,
+            "neutral return revalidation, not a false error",
+          );
+          assert.equal(
+            returnUi.liveVisible && /generations?.*(used|left|remaining)/i.test(returnUi.liveText),
+            false,
+            "one visible quota surface",
+          );
+          // DOM mutation evidence, not a human screen-reader result.
+          assert.equal(
+            returnUi.announcements.filter((message) => /^Saved\. Generations:/i.test(message))
+              .length,
+            1,
+            "exactly one complete Saved/usage announcement",
+          );
+          assert.equal(
+            returnUi.announcements.some((message) => /^Generations:/i.test(message)),
+            false,
+            "no intermediate bare quota announcement",
+          );
+        }
+        // A full document reload is manual reopen, not a BFCache claim.
+        // Same account, same saved content, no automatic Save/generation.
+        await p.reload();
+        await p.waitForFunction(
+          () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+          {},
+          { timeout: 15000 },
+        );
+        await projectButton.waitFor({ state: "visible", timeout: 15000 });
+        await projectButton.click();
+        await p.waitForFunction(
+          (expected) =>
+            globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected &&
+            globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+              "Saved",
+          exact,
+          { timeout: 15000 },
+        );
+        await p.waitForFunction(
+          () =>
+            /of 2 generations/.test(
+              globalThis.document.querySelector("#joinQuota .lw-quota > p:first-of-type")
+                ?.textContent ?? "",
+            ),
+          {},
+          { timeout: 15000 },
+        );
+        assert.equal(
+          await p.evaluate(() => {
+            const live = globalThis.document.getElementById("joinLiveRegion");
+            const rect = live.getBoundingClientRect();
+            return rect.width > 1 && rect.height > 1 && /Generations:/.test(live.textContent);
+          }),
+          false,
+          "one visible quota source after full reload/manual reopen",
+        );
+        assert.equal(
+          await p.locator("#workspaceQuotaNote").isVisible(),
+          false,
+          "legacy quota remains hidden after full reload",
+        );
+
+        p.off("request", countReturnWrites);
+        assert.equal(writesDuringReturn, 0, "return must not replay any API write");
+        assert.equal(counts.generation, 0);
+        console.log(
+          "PASS native Back/Forward and full reload/manual reopen restore saved synthetic editor without API writes at " +
+            width +
+            "px",
+        );
         console.log(
           "PASS native actual Studio boot " +
             width +

@@ -1125,8 +1125,25 @@ function watchPreviewLoad(frame) {
     if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
   };
 }
+// Changing srcdoc on a frame that already loaded a document is a navigation
+// that adds a session-history entry for the whole tab. Chromium then drops the
+// Forward entries after a same-document Back, so a restored view could never be
+// followed by Forward. A fresh frame's first load replaces its initial
+// about:blank instead and adds no entry, so every later preview is a new frame.
 function setPreview(doc) {
-  const frame = $("preview");
+  let frame = $("preview");
+  // The preview is sandboxed without allow-same-origin, so its document is not
+  // readable; a previously set srcdoc means it has already loaded one.
+  if (
+    typeof frame.hasAttribute === "function" &&
+    frame.hasAttribute("srcdoc") &&
+    typeof frame.replaceWith === "function"
+  ) {
+    const fresh = frame.cloneNode(false);
+    fresh.removeAttribute("srcdoc");
+    frame.replaceWith(fresh);
+    frame = fresh;
+  }
   watchPreviewLoad(frame);
   frame.srcdoc = doc;
   previewLoadedHidden = !shown(frame);
@@ -2632,6 +2649,20 @@ $("redoButton").onclick = () => redo();
 $("corruptRestore").onclick = () => recoverLastGood();
 $("corruptSample").onclick = () => recoverSample();
 $("corruptFresh").onclick = () => recoverFresh();
+// A skip link is a focus shortcut, not Studio history navigation.
+$("studioSkip").onclick = (event) => {
+  if (
+    event.defaultPrevented ||
+    event.button > 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  $("studioMain").focus();
+};
 $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
   if (PUBLIC_WORKSPACE_BOOT) {
@@ -3016,6 +3047,8 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     invalidateEditorFileTask();
     workspaceBootState = "unavailable";
     joinedMode = false;
+    // Preserve the inactive editor's historical heading level.
+    $("editorHeading").setAttribute("aria-level", "2");
     updateAuthState();
     enforcePublishBoundary();
   },
@@ -3023,6 +3056,9 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     if (joinedMode !== (on === true)) invalidateEditorFileTask();
     workspaceBootState = on === true ? "available" : "unavailable";
     joinedMode = on === true;
+    // The landing H1 is hidden in the editor stage; promote its existing title
+    // in joined mode without replacing the node, its focus, or its contents.
+    $("editorHeading").setAttribute("aria-level", joinedMode ? "1" : "2");
     updateAuthState();
     enforcePublishBoundary();
   },

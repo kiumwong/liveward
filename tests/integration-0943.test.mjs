@@ -221,6 +221,18 @@ test("T8 account quota: canonical 2/3 counts, malformed counts unknown, flag-off
   assert.match(note.textContent, /2 generations \+ 3 refinements per day/);
   assert.match(note.textContent, /Generations: 1 of 2 used today, 1 left/);
   assert.match(note.textContent, /Refinements: 1 of 3 used today, 2 left/);
+  const canonicalSummary = { isConnected: true, hidden: false };
+  m.setCanonicalQuotaPresentation(canonicalSummary);
+  assert.equal(note.hidden, true);
+  canonicalSummary.hidden = true;
+  m.setCanonicalQuotaPresentation(canonicalSummary);
+  assert.equal(note.hidden, false);
+  canonicalSummary.hidden = false;
+  canonicalSummary.isConnected = false;
+  m.setCanonicalQuotaPresentation(canonicalSummary);
+  assert.equal(note.hidden, false);
+  m.setCanonicalQuotaPresentation(null);
+  assert.equal(note.hidden, false);
   assert.equal(m.quotaView().known, true);
   const unknown = buildQuotaView({
     env: { workspaceMountEnabled: true },

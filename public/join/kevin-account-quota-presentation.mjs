@@ -23,6 +23,7 @@ const COPY = Object.freeze({
     "The request may still count toward your limit.",
   signIn: "Sign in to see your remaining usage.",
   sessionChanged: "Your session changed. Check again to see your remaining usage.",
+  checking: "Checking your remaining usage…",
 });
 
 const LIMIT_REASONS = new Set([
@@ -93,6 +94,18 @@ const STYLE = [
   "align-items:stretch}.lw-quota button{width:100%}}",
 ].join("");
 
+function dedupeSentences(text) {
+  const seen = new Set();
+  return text
+    .split(/(?<=\.)\s+/)
+    .filter((sentence) => {
+      if (!sentence || seen.has(sentence)) return false;
+      seen.add(sentence);
+      return true;
+    })
+    .join(" ");
+}
+
 export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiting } = {}) {
   const doc = root?.ownerDocument;
   if (
@@ -140,13 +153,13 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   function render(
     view,
     outcome = null,
-    { stoppedWaiting = false, localActive = false, operationToken = null } = {},
+    { stoppedWaiting = false, localActive = false, operationToken = null, checking = false } = {},
   ) {
     if (destroyed) return;
     const identityInvalid =
       outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
     // Identity invalidation suppresses any previously known account numbers.
-    const known = isCanonicalQuotaView(view) && !identityInvalid;
+    const known = !checking && isCanonicalQuotaView(view) && !identityInvalid;
     // Visible copy is only "Resets daily." (COPY.policy). Accessible
     // detail is the human explanation; raw server resetAtUtc is
     // validated upstream/in the canonical view, never rendered.
@@ -168,10 +181,12 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
       else if (view.sharedComputeExhausted) parts.push(COPY.sharedCompute);
       if (view.inFlight) parts.push(COPY.active);
     }
-    const fromOutcome = outcomeMessage(outcome, stoppedWaiting);
+    const fromOutcome = checking ? null : outcomeMessage(outcome, stoppedWaiting);
     if (fromOutcome && !parts.includes(fromOutcome)) parts.push(fromOutcome);
-    if (!known && !fromOutcome) parts.push(COPY.unknown);
-    message.textContent = parts.join(" ");
+    if (checking) parts.push(COPY.checking);
+    else if (!known && !fromOutcome) parts.push(COPY.unknown);
+    message.textContent = dedupeSentences(parts.join(" "));
+    section.setAttribute("aria-busy", checking ? "true" : "false");
 
     const active = !identityInvalid && localActive === true && operationToken !== null;
     if (operationToken !== activeToken || active !== wasActive) {
@@ -186,7 +201,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     }
     stopButton.hidden = !active || alreadyStopped;
     stopButton.disabled = alreadyStopped || stopPending;
-    checkButton.hidden = known && !fromOutcome && !active;
+    checkButton.hidden = checking || (known && !fromOutcome && !active);
     checkButton.disabled = checkPending;
     // Never strand focus on a control that just hid; move it to the status.
     const focused = doc.activeElement;
