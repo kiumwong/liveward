@@ -1,5 +1,7 @@
 # Liveward agent instructions
 
+Current release gate: [V0.5.9](docs/V0.5.9.md). Do not treat an exact-tree local pass as hosted readiness, or reuse a one-time approval for a different tree. Keep documentation integration inside the final reviewed identity; no paid CI, remote migration, automatic deployment or activation without the corresponding founder approval.
+
 Mission: bring any vision to life through creation and managed deployment. Read docs/BRD-PRD.md, MVP.md, ARCHITECTURE.md, ROADMAP.md, DECISIONS.md and DEPLOYMENT.md before changes. Keep scope founder-only static pilot until release gates are met.
 
 - Use feature branches and PRs; do not push directly to main or deploy unreviewed changes. Founder explicitly approves production releases, paid services and all remote database migrations (including additive migrations).

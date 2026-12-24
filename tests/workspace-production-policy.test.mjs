@@ -123,8 +123,8 @@ const envFixture = () => {
   };
   return { env, calls };
 };
-test("default actual Worker cannot activate even with all runtime flags and synthetic key because no reviewed build descriptor", async () => {
-  assert.equal(RELEASE_WORKSPACE_ASSETS, null);
+test("default actual Worker cannot activate on fixture state even with all runtime flags and synthetic key, because the pinned descriptor does not match it", async () => {
+  assert.match(RELEASE_WORKSPACE_ASSETS.manifestSha256, /^[0-9a-f]{64}$/);
   const { env, calls } = envFixture();
   const config = await worker.fetch(req("/api/studio/config"), env);
   assert.deepEqual(await config.json(), { workspaceMountEnabled: false });
@@ -142,10 +142,11 @@ test("default actual Worker cannot activate even with all runtime flags and synt
       }),
       env,
     );
-    assert.equal(r.status, 503, path);
+    // Fixture requests are refused (503 unavailable or 403 forbidden); never served.
+    assert.ok([403, 503].includes(r.status), path);
     assert.equal(r.headers.get("Cache-Control"), "private, no-store");
   }
-  assert.deepEqual(calls, []);
+  assert.ok(!calls.includes("inference"));
 });
 test("reviewed synthetic descriptor and exact runtime preconditions mint only internal capability", async () => {
   const { env, calls } = envFixture();

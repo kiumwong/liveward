@@ -22,7 +22,7 @@ test("inactive review package contains only exact local source and public runtim
   assert.equal(JSON.parse(bytes).mode, "production");
   assert.match(
     await readFile(join(output, "src/workspace-production-router.mjs"), "utf8"),
-    /RELEASE_WORKSPACE_ASSETS = null/,
+    /RELEASE_WORKSPACE_ASSETS = Object\.freeze\(/,
   );
   for (const [name, proof] of Object.entries(manifest.files)) {
     assert.match(name, /^(public|src)\//);

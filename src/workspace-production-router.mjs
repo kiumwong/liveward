@@ -8,9 +8,19 @@ import {
 } from "./workspace-production-policy.mjs";
 import { legacyWorkspaceIngressDisabled } from "./workspace-ingress-fence.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
-// Null until a separately reviewed production asset build pins its manifest.
-// No environment value, query parameter or test fixture can replace this.
-export const RELEASE_WORKSPACE_ASSETS = null;
+// Pinned by the reviewed V0.5.9 production asset build. No environment value,
+// query parameter or test fixture can replace this. The source and incarnation
+// IDs are generated offline and are written to production only by the
+// separately approved cutover; the Worker verifies them against live state
+// before any workspace route is served. Workspace stays disabled by default.
+export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
+  assetPath: "/workspace-runtime/manifest.json",
+  manifestSha256: "d7745a0bac308280cfeee9e1e64de0274f9138e6339ddca8fb78981a6c8d0204",
+  schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
+  receiptSchemaSha256: "aa80c9d5ba0b2e5748b61a9dedc886c7cb6fec74feb86bcd2313392d3d1a3afc",
+  sourceId: "ef4a8eb7-fec6-4846-a189-a1c307f9f2c7",
+  incarnation: "8b058b4d-f6a3-452b-a29e-c217ed2cde9d",
+});
 const protectedPath = (path) =>
   path === "/api/projects" ||
   path.startsWith("/api/projects/") ||

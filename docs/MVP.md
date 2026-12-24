@@ -1,5 +1,7 @@
 # Liveward — MVP implementation brief
 
+Release scope update (December 23, 2026): this is the original pilot brief. The next inactive private Workspace release does not include public publishing or guest generation. See [V0.5.9 scope and acceptance](V0.5.9.md) for current gates.
+
 Working brand: Liveward. Tagline: Bring your vision to life.
 This is a concise implementation derivative of the combined BRD/PRD v0.1, not the full document.
 

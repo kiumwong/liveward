@@ -6,6 +6,7 @@
   "scripts": {
     "prepare": "node scripts/install-git-hooks.mjs",
     "dev": "wrangler dev",
+    "build:workspace-release": "node scripts/build-workspace-release.mjs",
     "stage:workspace": "node scripts/stage-workspace-browser.mjs --test-only",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",

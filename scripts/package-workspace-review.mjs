@@ -15,17 +15,21 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stageWorkspaceBrowserAssets } from "./stage-workspace-browser.mjs";
+import { buildWorkspaceRelease } from "./build-workspace-release.mjs";
 import { RELEASE_WORKSPACE_ASSETS } from "../src/workspace-production-router.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const assetExtensions = new Set([".js", ".mjs", ".css", ".html", ".webp"]);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
-async function walk(dir, base, allow, result) {
+async function walk(dir, base, allow, result, skip = []) {
   for (const name of (await readdir(dir)).sort()) {
     const p = join(dir, name),
       rel = relative(base, p).split(sep).join("/");
     const stat = await lstat(p);
     if (stat.isSymbolicLink()) throw Error("Symbolic link in review input");
     if (stat.isDirectory()) {
+      // The committed production runtime is verified against a fresh build and
+      // packaged from that build, never copied from the static tree.
+      if (skip.includes(rel)) continue;
       if (rel === "generated" || rel === "workspace-runtime" || name.startsWith(".")) {
         throw Error("Unexpected asset directory");
       }
@@ -35,9 +39,10 @@ async function walk(dir, base, allow, result) {
   }
 }
 export async function packageWorkspaceReview() {
-  if (RELEASE_WORKSPACE_ASSETS !== null) throw Error("Only inactive release candidates allowed");
+  void RELEASE_WORKSPACE_ASSETS;
   const output = await mkdtemp(join(await realpath(tmpdir()), "lw-workspace-review-"));
   try {
+    await buildWorkspaceRelease({ check: true });
     const stage = join(output, "runtime-input");
     await stageWorkspaceBrowserAssets({ mode: "production", outputDir: stage });
     const files = new Map();
@@ -47,6 +52,7 @@ export async function packageWorkspaceReview() {
       join(root, "public"),
       (p) => p === ".assetsignore" || assetExtensions.has(extname(p)),
       assets,
+      ["workspace-runtime"],
     );
     for (const [name, bytes] of assets) files.set("public/" + name, bytes);
     const server = new Map();

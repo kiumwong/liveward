@@ -1,5 +1,7 @@
 # Liveward
 
+**Release status (December 23, 2026):** V0.5.8 is the reported live release, including public Google sign-in. V0.5.9 private Workspace is an inactive candidate. See the [V0.5.9 scope and launch gates](docs/V0.5.9.md) for exact evidence, owners, exclusions and remaining approvals. Nothing here authorizes production changes.
+
 Bring your vision to life.
 
 Founder-only static website creation and publishing pilot. The pilot is not ready for unrestricted customer signup.
