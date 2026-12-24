@@ -1157,6 +1157,22 @@ function revealPreview() {
   fresh.srcdoc = frame.srcdoc;
   frame.replaceWith(fresh);
 }
+let rescuedFocus = null;
+const rescueHeadingIds = [
+  "lw-landing-heading",
+  "landingHeading",
+  "editorHeading",
+  "workspaceMountTitle",
+  "projectsHeading",
+  "reviewHeading",
+];
+function stageOfElement(el) {
+  if (el.closest?.("#lw-landing-root, #landing")) return "landing";
+  if (el.closest?.("#editor")) return "editor";
+  if (el.closest?.("#projectsView")) return "projects";
+  if (el.closest?.("#reviewStage")) return "review";
+  return null;
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
@@ -1178,7 +1194,28 @@ function showStage(name) {
   // Move it to the incoming stage heading only in that case; callers
   // that set focus after showStage (editor handoff) still win.
   const active = document.activeElement;
+  // Temporary fence/restore (pageshow/popstate canonical reopen) hides
+  // then re-shows a stage in one sequence. If focus was rescued from an
+  // element in the stage now returning and the user has not moved focus
+  // elsewhere, restore that exact element (e.g. Design tab) instead of
+  // stranding focus on a heading. Hosted validate regression, Slice R.
+  if (
+    rescuedFocus?.el?.isConnected &&
+    rescuedFocus.stage === name &&
+    active &&
+    rescueHeadingIds.includes(active.id) &&
+    !rescuedFocus.el.closest?.("[hidden]")
+  ) {
+    const el = rescuedFocus.el;
+    rescuedFocus = null;
+    el.focus?.();
+    updateFlow();
+    revealPreview();
+    return;
+  }
   if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const fromStage = stageOfElement(active);
+    if (fromStage && fromStage !== name) rescuedFocus = { el: active, stage: fromStage };
     const target =
       name === "landing"
         ? $(r92On ? "lw-landing-heading" : "landingHeading")
