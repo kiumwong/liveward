@@ -1157,16 +1157,78 @@ function revealPreview() {
   fresh.srcdoc = frame.srcdoc;
   frame.replaceWith(fresh);
 }
+let rescuedFocus = null;
+const rescueHeadingIds = [
+  "lw-landing-heading",
+  "landingHeading",
+  "editorHeading",
+  "workspaceMountTitle",
+  "projectsHeading",
+  "reviewHeading",
+];
+function stageOfElement(el) {
+  if (el.closest?.("#lw-landing-root, #landing")) return "landing";
+  if (el.closest?.("#editor")) return "editor";
+  if (el.closest?.("#projectsView")) return "projects";
+  if (el.closest?.("#reviewStage")) return "review";
+  return null;
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
     name = draftRevision > 0 ? "editor" : "landing";
   }
   currentStage = name;
-  $("landing").hidden = name !== "landing";
+  // One screen-state owner: when R9.2 landing is mounted it replaces the
+  // legacy composer; other stages hide it. Flag-off root stays hidden.
+  const r92Root = $("lw-landing-root");
+  const r92On = r92Root?.dataset?.lwLandingMounted === "true";
+  if (r92Root) r92Root.hidden = !(r92On && name === "landing");
+  $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
+  // Focus rescue: if the focused element was inside a stage this
+  // transition just hid (editor/dashboard heading on Home return),
+  // focus would drop to <body> and keyboard/SR users lose place.
+  // Move it to the incoming stage heading only in that case; callers
+  // that set focus after showStage (editor handoff) still win.
+  const active = document.activeElement;
+  // Temporary fence/restore (pageshow/popstate canonical reopen) hides
+  // then re-shows a stage in one sequence. If focus was rescued from an
+  // element in the stage now returning and the user has not moved focus
+  // elsewhere, restore that exact element (e.g. Design tab) instead of
+  // stranding focus on a heading. Hosted validate regression, Slice R.
+  if (
+    rescuedFocus?.el?.isConnected &&
+    rescuedFocus.stage === name &&
+    active &&
+    rescueHeadingIds.includes(active.id) &&
+    !rescuedFocus.el.closest?.("[hidden]")
+  ) {
+    const el = rescuedFocus.el;
+    rescuedFocus = null;
+    el.focus?.();
+    updateFlow();
+    revealPreview();
+    return;
+  }
+  if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const fromStage = stageOfElement(active);
+    if (fromStage && fromStage !== name) rescuedFocus = { el: active, stage: fromStage };
+    const target =
+      name === "landing"
+        ? $(r92On ? "lw-landing-heading" : "landingHeading")
+        : name === "editor"
+          ? $("editorHeading")
+          : name === "projects"
+            ? (document.getElementById("workspaceMountTitle") ?? $("projectsHeading"))
+            : $("reviewHeading");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus?.();
+    }
+  }
   updateFlow();
   revealPreview();
 }
@@ -2667,6 +2729,7 @@ $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
   if (PUBLIC_WORKSPACE_BOOT) {
     if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    showStage("projects");
     const title = document.getElementById("workspaceMountTitle");
     title?.scrollIntoView?.({ block: "start" });
     title?.focus?.();
@@ -2950,6 +3013,13 @@ enforcePublishBoundary();
 // through this seam. lease() snapshots the canApply fence; applyGenerated
 // commits through the normal commitDraft history path. No token access.
 globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  // Single screen-state owner (ChatGPT #234): composed pieces route
+  // stage changes through showStage, never hide/show stages directly.
+  showStage: (name) => {
+    if (!["landing", "editor", "review", "projects"].includes(name)) return false;
+    showStage(name);
+    return true;
+  },
   getHtml: () => html,
   lease: () =>
     Object.freeze({
