@@ -21,11 +21,13 @@ export function mountLanding({
   navigate = null,
   onMyWebsites: dashIn = null,
   onProfile: profIn = null,
+  onEditorFocus: editorIn = null,
 } = {}) {
   let auth = authIn,
     createController = controllerIn;
   let onMyWebsites = dashIn,
-    onProfile = profIn;
+    onProfile = profIn,
+    onEditorFocus = editorIn;
   if (!fe1Enabled(env)) return Object.freeze({ mounted: false, reason: "flag_off" });
   const $ = (id) => doc.getElementById(id);
   const root = $("lw-landing-root");
@@ -39,6 +41,7 @@ export function mountLanding({
       createController: controllerIn,
       onMyWebsites: dashIn,
       onProfile: profIn,
+      onEditorFocus: editorIn,
     });
     return root.__lwLandingHandle;
   }
@@ -75,6 +78,7 @@ export function mountLanding({
   let consentQuotaState = "checking";
   let consentQuotaRequest = 0;
   let creating = false;
+  let landedInEditor = false;
   // Fresh vs existing draft (#228): fingerprint of the brief that
   // already produced a draft, so the fresh composer cannot silently
   // re-dispatch the same brief as a second generation.
@@ -629,7 +633,13 @@ export function mountLanding({
         const { landingCreateMessage } = await import("/lw-landing-create.mjs");
         const r = await createController.create({ consent });
         announce(landingCreateMessage(r));
-        if (r?.status === "completed") createdFingerprint = briefFingerprint();
+        if (r?.status === "completed") {
+          createdFingerprint = briefFingerprint();
+          // Create success lands/focuses the editor (ChatGPT gate);
+          // finally must not steal focus back to Create.
+          landedInEditor = true;
+          try { await onEditorFocus?.(r); } catch { landedInEditor = false; }
+        }
         if (r?.status === "references_unresolved") {
           const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
           for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
@@ -645,7 +655,8 @@ export function mountLanding({
         creating = false;
         start.removeAttribute("aria-busy");
         sync();
-        start.focus();
+        if (!landedInEditor) start.focus();
+        landedInEditor = false;
       }
       return;
     }
@@ -731,6 +742,7 @@ export function mountLanding({
       if (next.createController) createController = next.createController;
       if (next.onMyWebsites) onMyWebsites = next.onMyWebsites;
       if (next.onProfile) onProfile = next.onProfile;
+      if (next.onEditorFocus) onEditorFocus = next.onEditorFocus;
       if (auth?.signedIn) setSignedIn(true);
     },
   });
