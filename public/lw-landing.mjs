@@ -1,0 +1,484 @@
+// Slice A — R9.2 landing/creation port (Job lane, flag-off).
+// Default-off: mounts only when R92_FE1_ENABLED === "true" is supplied
+// by the server-owned flag boundary (future wiring) or injected by a
+// local synthetic test. Absent/unknown = legacy Studio untouched.
+// Reuses existing modules: starter-previews.js (exact previews),
+// sign-in.html entry, account-generation-client boundary via injected
+// generation client. No live inference from this module itself.
+import { STARTER_PREVIEWS } from "/starter-previews.js";
+import { LW_STARTERS } from "/lw-landing-data.mjs";
+import { fe1Enabled } from "/r92-fe1.mjs";
+
+const STATE_KEY = "lw-landing-state-v1";
+
+export function mountLanding({
+  env = {},
+  document: doc = globalThis.document,
+  storage = null,
+  auth = null,
+  generation = null,
+  createController = null,
+  navigate = null,
+} = {}) {
+  if (!fe1Enabled(env)) return Object.freeze({ mounted: false, reason: "flag_off" });
+  const $ = (id) => doc.getElementById(id);
+  const root = $("lw-landing-root");
+  if (!root) return Object.freeze({ mounted: false, reason: "no_root" });
+
+  // Flag on: show landing, hide legacy landing only (Kevin workspace
+  // regions untouched).
+  root.hidden = false;
+  const legacy = $("landing");
+  if (legacy) legacy.hidden = true;
+  // Flag-on header parity: hide legacy chrome (flag-off untouched).
+  for (const id of ["health", "projectsButton", "profileButton", "workspaceAvailability"]) {
+    const el = $(id);
+    if (el) el.hidden = true;
+  }
+  doc.querySelector("header .muted")?.setAttribute("hidden", "");
+  for (const id of ["lw-landing-login", "lw-landing-get-started"]) {
+    const el = $(id);
+    if (el) el.hidden = false;
+  }
+
+  const brief = $("lw-landing-brief");
+  const start = $("lw-landing-create");
+  const status = $("lw-landing-status");
+  const createStatus = $("lw-landing-create-status");
+  const announce = (msg) => {
+    status.textContent = msg;
+    if (createStatus) createStatus.textContent = msg;
+  };
+  let selectedTemplate = -1;
+  let pendingTemplate = -1;
+  let autoName = false;
+  let signedIn = false;
+  let lastFocus = null;
+  const inspireRefs = [];
+
+  const store = storage ?? safeStorage();
+  function safeStorage() {
+    try {
+      return globalThis.sessionStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function persist() {
+    try {
+      store?.setItem(
+        STATE_KEY,
+        JSON.stringify({
+          brief: brief.value,
+          siteName: $("lw-landing-site-name").value,
+          selectedTemplate,
+          inspireRefs,
+        }),
+      );
+    } catch {
+      void 0;
+    }
+  }
+  function restore() {
+    try {
+      const raw = store?.getItem(STATE_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      if (typeof s.brief === "string") brief.value = s.brief.slice(0, 4000);
+      if (typeof s.siteName === "string")
+        $("lw-landing-site-name").value = s.siteName.slice(0, 120);
+      if (Number.isInteger(s.selectedTemplate)) selectedTemplate = s.selectedTemplate;
+      if (Array.isArray(s.inspireRefs))
+        for (const r of s.inspireRefs.slice(0, 3))
+          if (r && typeof r.url === "string")
+            inspireRefs.push({ url: r.url, trait: r.trait || "" });
+    } catch {
+      void 0;
+    }
+  }
+
+  function sync() {
+    start.disabled = !brief.value.trim();
+    const n = brief.value.length;
+    $("lw-landing-brief-count").textContent =
+      n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
+    persist();
+  }
+  function openDlg(d) {
+    lastFocus = doc.activeElement;
+    d.showModal();
+    const f = d.querySelector("input,button");
+    if (f) f.focus();
+  }
+  function closeDlg(d) {
+    d.close();
+    if (lastFocus) lastFocus.focus();
+  }
+
+  function renderGallery(q = "") {
+    const items = LW_STARTERS.map((t, i) => ({ t, i })).filter(({ t }) =>
+      (t.type + " " + t.example + " " + t.note).toLowerCase().includes(q.trim().toLowerCase()),
+    );
+    const gallery = $("lw-landing-gallery");
+    gallery.innerHTML = "";
+    for (const { t, i } of items) {
+      const li = doc.createElement("li");
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = "lw-landing-template";
+      b.setAttribute("aria-label", "Use " + t.type + " template");
+      b.setAttribute("aria-pressed", String(selectedTemplate === i));
+      b.innerHTML =
+        '<span class="lw-landing-preview" aria-hidden="true"><img alt=""></span>' +
+        '<span class="lw-landing-tname"></span><span class="lw-landing-tdesc"></span>' +
+        '<span class="lw-landing-tuse">' +
+        (selectedTemplate === i ? "Selected · edit prompt" : "Use template") +
+        "</span>";
+      b.querySelector("img").src = STARTER_PREVIEWS[i];
+      b.querySelector(".lw-landing-tname").textContent = t.type;
+      b.querySelector(".lw-landing-tdesc").textContent = t.note;
+      b.onclick = () => {
+        if (brief.value.trim()) {
+          pendingTemplate = i;
+          openDlg($("lw-landing-replace-dialog"));
+          return;
+        }
+        applyTemplate(i);
+      };
+      li.appendChild(b);
+      gallery.appendChild(li);
+    }
+    if (!items.length) {
+      const li = doc.createElement("li");
+      li.innerHTML =
+        'No matching templates. <button type="button" id="lw-landing-clear-search">Clear search</button>';
+      li.querySelector("button").onclick = () => {
+        $("lw-landing-search").value = "";
+        renderGallery();
+        $("lw-landing-search").focus();
+      };
+      gallery.appendChild(li);
+    }
+    $("lw-landing-gallery-count").textContent =
+      items.length + (items.length === 1 ? " template" : " templates");
+  }
+
+  function applyTemplate(i) {
+    selectedTemplate = i;
+    const t = LW_STARTERS[i];
+    const sn = $("lw-landing-site-name");
+    if (!sn.value || autoName) {
+      sn.value = t.example;
+      autoName = true;
+    }
+    $("lw-landing-project-details").open = true;
+    $("lw-landing-project-hint").textContent = sn.value || "Optional";
+    brief.value = t.prompt.replace("{name}", sn.value || t.example);
+    sync();
+    renderGallery($("lw-landing-search").value);
+    status.textContent = t.type + " template selected. Edit the ready-to-edit prompt.";
+    brief.focus();
+    brief.setSelectionRange(0, 0);
+  }
+
+  let clarifyType = -1;
+  function renderClarifyChips() {
+    const c = $("lw-landing-clarify-chips");
+    c.innerHTML = "";
+    LW_STARTERS.forEach((t, i) => {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.textContent = t.type;
+      b.setAttribute("aria-pressed", String(clarifyType === i));
+      b.onclick = () => {
+        clarifyType = clarifyType === i ? -1 : i;
+        renderClarifyChips();
+        const nb = c.children[i];
+        if (nb) nb.focus();
+      };
+      c.appendChild(b);
+    });
+  }
+
+  function renderInspire() {
+    const t = $("lw-landing-inspiration-toggle");
+    t.textContent = "＋ Add inspiration · " + inspireRefs.length;
+    const box = $("lw-landing-inspire-summary");
+    box.innerHTML = "";
+    inspireRefs.forEach((r, i) => {
+      const chip = doc.createElement("div");
+      chip.className = "lw-landing-inspire-chip";
+      const sp = doc.createElement("span");
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "");
+      chip.appendChild(sp);
+      const x = doc.createElement("button");
+      x.type = "button";
+      x.textContent = "×";
+      x.setAttribute("aria-label", "Remove inspiration website " + r.url);
+      x.onclick = () => {
+        inspireRefs.splice(i, 1);
+        renderInspire();
+        persist();
+        status.textContent = "Inspiration removed.";
+        t.focus();
+      };
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  }
+
+  function setSignedIn(v) {
+    signedIn = v;
+    $("lw-landing-login").hidden = v;
+    $("lw-landing-get-started").hidden = v;
+    $("lw-landing-my-websites").hidden = !v;
+    $("lw-landing-profile").hidden = !v;
+    $("lw-landing-minor-note").textContent = v
+      ? "Signed in — your idea is kept right here. Nothing is created until you choose Create website."
+      : "Sign in to create — your idea stays right here.";
+  }
+
+  // Wiring
+  brief.addEventListener("input", sync);
+  $("lw-landing-search").addEventListener("input", (e) => {
+    renderGallery(e.target.value);
+    status.textContent = $("lw-landing-gallery-count").textContent + " shown.";
+  });
+  $("lw-landing-replace-cancel").onclick = () => {
+    pendingTemplate = -1;
+    closeDlg($("lw-landing-replace-dialog"));
+    status.textContent = "Your idea is kept.";
+  };
+  $("lw-landing-replace-confirm").onclick = () => {
+    const i = pendingTemplate;
+    pendingTemplate = -1;
+    $("lw-landing-replace-dialog").close();
+    if (i >= 0) applyTemplate(i);
+  };
+  $("lw-landing-clarify-open").onclick = () => {
+    clarifyType = selectedTemplate;
+    $("lw-landing-clarify-goal").value = "";
+    $("lw-landing-clarify-error").textContent = "";
+    renderClarifyChips();
+    openDlg($("lw-landing-clarify-dialog"));
+  };
+  $("lw-landing-clarify-dismiss").onclick = () => {
+    $("lw-landing-clarify-goal").value = "";
+    clarifyType = -1;
+    closeDlg($("lw-landing-clarify-dialog"));
+  };
+  $("lw-landing-clarify-apply").onclick = () => {
+    const g = $("lw-landing-clarify-goal").value.trim();
+    const addition = [
+      clarifyType >= 0 ? "Business type: " + LW_STARTERS[clarifyType].type : "",
+      g ? "Website goal: " + g : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (addition) {
+      const next = (brief.value.trim() + "\n\n" + addition).trim();
+      if (next.length > 4000) {
+        $("lw-landing-clarify-error").textContent = "Your brief is too long. Shorten it first.";
+        return;
+      }
+      brief.value = next;
+      if (clarifyType >= 0) selectedTemplate = clarifyType;
+      renderGallery($("lw-landing-search").value);
+    }
+    $("lw-landing-clarify-goal").value = "";
+    clarifyType = -1;
+    sync();
+    closeDlg($("lw-landing-clarify-dialog"));
+    status.textContent = "Clarification added to your editable brief.";
+  };
+  $("lw-landing-inspiration-toggle").onclick = () => {
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
+    $("lw-landing-inspire-error").textContent = "";
+    openDlg($("lw-landing-inspire-dialog"));
+  };
+  $("lw-landing-inspire-close").onclick = () => {
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+    closeDlg($("lw-landing-inspire-dialog"));
+  };
+  $("lw-landing-inspire-add").onclick = () => {
+    const err = $("lw-landing-inspire-error");
+    if (inspireRefs.length >= 3) {
+      err.textContent = "You can add up to three inspiration websites.";
+      return;
+    }
+    if (!$("lw-landing-rights").checked) {
+      err.textContent = "Confirm permission to use the reference as inspiration.";
+      return;
+    }
+    let u;
+    try {
+      u = new globalThis.URL($("lw-landing-ref").value.trim());
+      if (u.protocol !== "https:" || u.username || u.password || !u.hostname.includes("."))
+        throw Error();
+    } catch {
+      err.textContent = "Enter a public HTTPS URL.";
+      return;
+    }
+    if (inspireRefs.some((r) => r.url === u.href)) {
+      err.textContent = "This website is already added.";
+      return;
+    }
+    inspireRefs.push({ url: u.href, trait: $("lw-landing-trait").value.trim() });
+    $("lw-landing-ref").value = "";
+    $("lw-landing-trait").value = "";
+    $("lw-landing-rights").checked = false;
+    err.textContent = "";
+    renderInspire();
+    persist();
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+    closeDlg($("lw-landing-inspire-dialog"));
+    status.textContent = "Inspiration added to your brief.";
+  };
+  $("lw-landing-site-name").addEventListener("input", (e) => {
+    autoName = false;
+    $("lw-landing-project-hint").textContent = e.target.value || "Optional";
+    persist();
+  });
+
+  for (const id of ["lw-landing-login", "lw-landing-get-started"])
+    $(id).onclick = () => openDlg($("lw-landing-auth-dialog"));
+  $("lw-landing-auth-dismiss").onclick = () => closeDlg($("lw-landing-auth-dialog"));
+  $("lw-landing-google-continue").onclick = async () => {
+    persist();
+    $("lw-landing-auth-dialog").close();
+    if (auth?.signIn) {
+      const r = await auth.signIn();
+      if (r?.signedIn) {
+        setSignedIn(true);
+        status.textContent = "Signed in. Your idea is kept — nothing was created.";
+        (brief.value.trim() ? start : brief).focus();
+        return;
+      }
+    }
+    // Real entry: existing sign-in page; state persisted for return.
+    if (navigate) navigate("/sign-in.html");
+    else globalThis.location?.assign("/sign-in.html");
+  };
+  $("lw-landing-profile").onclick = async () => {
+    if (auth?.signOut) await auth.signOut();
+    setSignedIn(false);
+    status.textContent = "Signed out. Your idea is kept.";
+    $("lw-landing-login").focus();
+  };
+  $("lw-landing-my-websites").onclick = () => {
+    status.textContent = "Your websites open in the workspace. Your idea is kept.";
+    $("projectsButton")?.click();
+  };
+
+  start.onclick = async () => {
+    if (!signedIn) {
+      // Guest generation is off in v0.5.9; sign-in entry only.
+      announce("Sign in to create — guest creation is off. Your idea is kept.");
+      openDlg($("lw-landing-auth-dialog"));
+      return;
+    }
+    $("lw-landing-consent-check").checked = false;
+    $("lw-landing-consent-continue").disabled = true;
+    const quotaCopy = "Free allowance: 2 generations and 3 refinements a day. Resets daily.";
+    $("lw-landing-consent-quota").textContent = quotaCopy;
+    $("lw-landing-quota-announcement").textContent = quotaCopy;
+    openDlg($("lw-landing-consent-dialog"));
+    if (createController?.quota) {
+      const { view } = await createController.quota();
+      if ($("lw-landing-consent-dialog").open) {
+        $("lw-landing-consent-quota").textContent = view.copy;
+        $("lw-landing-quota-announcement").textContent = view.copy;
+        if (view.known && view.canGenerate === false) announce(view.copy + " Your idea is kept.");
+      }
+    }
+  };
+  $("lw-landing-consent-check").addEventListener("change", (e) => {
+    $("lw-landing-consent-continue").disabled = !e.target.checked;
+  });
+  $("lw-landing-consent-cancel").onclick = () => closeDlg($("lw-landing-consent-dialog"));
+  $("lw-landing-consent-continue").onclick = async () => {
+    const consent = $("lw-landing-consent-check").checked;
+    closeDlg($("lw-landing-consent-dialog"));
+    if (createController?.create) {
+      start.disabled = true;
+      start.setAttribute("aria-busy", "true");
+      announce("Creating your website…");
+      try {
+        const { landingCreateMessage } = await import("/lw-landing-create.mjs");
+        const r = await createController.create({ consent });
+        announce(landingCreateMessage(r));
+        if (r?.status === "sign_in_required") setSignedIn(false);
+      } catch {
+        announce(
+          "We couldn't confirm whether that generated. Your idea is kept; check My websites before trying again.",
+        );
+      } finally {
+        start.removeAttribute("aria-busy");
+        sync();
+        start.focus();
+      }
+      return;
+    }
+    if (!generation?.create) {
+      announce("Generation is not wired in this local slice. Your idea is kept.");
+      return;
+    }
+    announce("Creating your website…");
+    try {
+      const r = await generation.create({
+        brief: brief.value,
+        siteName: $("lw-landing-site-name").value,
+        references: [...inspireRefs],
+        selectedTemplate,
+      });
+      announce(
+        r?.ok
+          ? "Your website draft is ready in the editor."
+          : "That didn't generate. Your idea is kept.",
+      );
+    } catch {
+      announce("That didn't generate. Your idea is kept.");
+    }
+  };
+
+  for (const id of [
+    "lw-landing-clarify-dialog",
+    "lw-landing-inspire-dialog",
+    "lw-landing-auth-dialog",
+    "lw-landing-consent-dialog",
+    "lw-landing-replace-dialog",
+  ]) {
+    $(id).addEventListener("close", () => {
+      if (id === "lw-landing-inspire-dialog")
+        $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+      if (lastFocus) lastFocus.focus();
+    });
+  }
+  $("lw-landing-clarify-dialog").addEventListener("cancel", () => {
+    $("lw-landing-clarify-goal").value = "";
+  });
+
+  restore();
+  renderGallery();
+  renderInspire();
+  sync();
+  if (auth?.signedIn) setSignedIn(true);
+  return Object.freeze({
+    mounted: true,
+    getState: () => ({
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value,
+      selectedTemplate,
+      references: [...inspireRefs],
+      inspireRefs: [...inspireRefs],
+      signedIn,
+    }),
+    setSignedIn,
+  });
+}
+
+// Auto-mount only from a server-injected flag; absent = off. No query
+// or storage override (matches studio-config-client contract).
+if (globalThis.__LW_R92_FE1_ENABLED__ === "true") {
+  mountLanding({ env: { R92_FE1_ENABLED: "true" } });
+}
