@@ -192,6 +192,7 @@ for (const name of [
   "lw-landing-create.mjs",
   "lw-landing-inspiration.mjs",
   "lw-joined-bootstrap.mjs",
+  "lw-landing-entry.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }

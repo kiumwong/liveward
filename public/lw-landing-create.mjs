@@ -164,30 +164,59 @@ export function createLandingCreateController({
   getLandingState,
   onHandoff = null,
   inspirationAdapter = null,
+  creationContract = null,
   clock = Date.now,
 } = {}) {
-  if (![fetchFn, getIdentity, getLandingState].every((fn) => typeof fn === "function"))
+  // Slice K: when Claude's canonical creation contract is supplied it
+  // is the ONLY dispatch — no own generation/quota client is created.
+  const contract =
+    creationContract && typeof creationContract.submit === "function" ? creationContract : null;
+  if (
+    typeof getLandingState !== "function" ||
+    (!contract && ![fetchFn, getIdentity].every((fn) => typeof fn === "function"))
+  )
     throw Error("Explicit transport, identity and landing-state ports required");
   let lease = null;
-  const generation = createAccountGenerationClient({
-    fetchFn,
-    getIdentity,
-    captureEditor: () => lease,
-    isEditorCurrent: (capture) => {
-      try {
-        return !!capture && capture.fingerprint === fingerprint(getLandingState());
-      } catch {
-        return false;
-      }
-    },
-    clock,
-  });
-  const quota = createAccountQuotaClient({ fetchFn, getIdentity, clock });
+  const generation = contract
+    ? null
+    : createAccountGenerationClient({
+        fetchFn,
+        getIdentity,
+        captureEditor: () => lease,
+        isEditorCurrent: (capture) => {
+          try {
+            return !!capture && capture.fingerprint === fingerprint(getLandingState());
+          } catch {
+            return false;
+          }
+        },
+        clock,
+      });
+  const quota = contract ? null : createAccountQuotaClient({ fetchFn, getIdentity, clock });
   let busy = false;
   return Object.freeze({
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {
+      if (contract) {
+        if (typeof contract.quota !== "function")
+          return Object.freeze({
+            outcome: "unavailable",
+            view: quotaViewModel(null, { now: clock(), state: "unavailable" }),
+          });
+        const raw = await contract.quota();
+        const view = raw?.view ?? raw;
+        return Object.freeze({
+          outcome: view?.known ? "updated" : "unavailable",
+          view:
+            typeof view?.copy === "string"
+              ? view
+              : quotaViewModel(view, {
+                  now: clock(),
+                  state: view?.known ? "known" : "unavailable",
+                }),
+        });
+      }
       const outcome = await quota.refresh();
       return Object.freeze({
         outcome: outcome.status,
@@ -197,25 +226,34 @@ export function createLandingCreateController({
         }),
       });
     },
-    clearQuota: () => quota.clear(),
+    clearQuota: () => (contract ? contract.clearQuota?.() : quota.clear()),
     // Composer pre-consent inspiration check (#229): resolve through
     // the same fail-closed adapter create() uses, so pending/ready/
     // failed states are known before generation consent. Zero
     // generation dispatch; evidence itself is re-resolved at create.
     async resolveInspiration(refs) {
+      if (contract?.resolveInspiration) {
+        const r = await contract.resolveInspiration(refs ?? []);
+        return Object.freeze({
+          status: r?.status ?? "unresolved",
+          failedUrls: r?.failedUrls ?? [],
+        });
+      }
       const resolution = await resolveInspiration(refs ?? [], inspirationAdapter);
       return Object.freeze({
         status: resolution.status,
         failedUrls: resolution.failedUrls ?? [],
       });
     },
-    stopWaiting: () => generation.stopWaiting(),
+    stopWaiting: () => (contract ? contract.stopWaiting?.() : generation.stopWaiting()),
     async create({ consent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
       const refs = state.references ?? [];
-      const resolution = await resolveInspiration(refs, inspirationAdapter);
+      const resolution = contract?.resolveInspiration
+        ? await contract.resolveInspiration(refs)
+        : await resolveInspiration(refs, inspirationAdapter);
       if (resolution.status !== "resolved")
         return Object.freeze({
           status: "references_unresolved",
@@ -226,12 +264,21 @@ export function createLandingCreateController({
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
       try {
-        quota.clear();
-        const result = await generation.submit({
-          kind: "generate",
-          prompt: state.brief,
-          ...(resolved.length ? { references: resolved } : {}),
-        });
+        if (contract) contract.clearQuota?.();
+        else quota.clear();
+        const result = contract
+          ? await contract.submit({
+              kind: "generate",
+              prompt: state.brief,
+              siteName: state.siteName ?? "",
+              selectedTemplate: state.selectedTemplate ?? -1,
+              ...(resolved.length ? { references: resolved } : {}),
+            })
+          : await generation.submit({
+              kind: "generate",
+              prompt: state.brief,
+              ...(resolved.length ? { references: resolved } : {}),
+            });
         if (result.status !== "completed")
           return result.status === "limit"
             ? Object.freeze({ ...result, resetAtUtc: nextQuotaResetAt(clock()).toISOString() })

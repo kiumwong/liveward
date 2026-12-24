@@ -159,6 +159,7 @@ try {
     "lw-landing-create.mjs",
     "lw-landing-inspiration.mjs",
     "lw-joined-bootstrap.mjs",
+    "lw-landing-entry.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
