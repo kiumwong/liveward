@@ -948,3 +948,288 @@ html[data-workspace-mount="on"] #referenceList input:not([type="checkbox"]):not(
     transition: none;
   }
 }
+
+/* Slice A R9.2 landing (Job lane, flag-off; scoped to workspace-mount on) */
+html[data-workspace-mount="on"] .lw-landing {
+  --lw-focus: #397c5c;
+  --lw-ink: #17201b;
+  --lw-muted: #5b6a61;
+  --lw-line: #d8e0da;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 48px 24px 64px;
+  color: var(--lw-ink);
+}
+html[data-workspace-mount="on"] .lw-landing :focus-visible {
+  outline: 3px solid var(--lw-focus);
+  outline-offset: 2px;
+}
+html[data-workspace-mount="on"] .lw-landing-hero {
+  text-align: center;
+  margin-bottom: 28px;
+}
+html[data-workspace-mount="on"] .lw-landing-eyebrow {
+  letter-spacing: 0.18em;
+  font-size: 12px;
+  color: var(--lw-muted);
+  text-transform: uppercase;
+}
+html[data-workspace-mount="on"] .lw-landing-hero h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 500;
+  font-size: clamp(32px, 5vw, 52px);
+  margin: 12px 0 8px;
+}
+html[data-workspace-mount="on"] .lw-landing-hero p {
+  color: var(--lw-muted);
+  margin: 0;
+}
+html[data-workspace-mount="on"] .lw-landing-card {
+  background: #fff;
+  border: 1px solid var(--lw-line);
+  border-radius: 20px;
+  padding: 24px;
+  max-width: 760px;
+  margin: 0 auto;
+  box-shadow: 0 8px 30px rgba(23, 32, 27, 0.06);
+}
+html[data-workspace-mount="on"] .lw-landing-card textarea {
+  width: 100%;
+  font: inherit;
+  padding: 12px 0;
+  border: none;
+  border-bottom: 1px solid var(--lw-line);
+  border-radius: 0;
+  resize: vertical;
+  box-sizing: border-box;
+}
+html[data-workspace-mount="on"] .lw-landing-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  align-items: center;
+}
+html[data-workspace-mount="on"] #lw-landing-create {
+  margin-left: auto;
+}
+html[data-workspace-mount="on"] .lw-landing-minor {
+  margin: 10px 0;
+  font-size: 12px;
+  color: #62716a;
+}
+html[data-workspace-mount="on"] .lw-landing details {
+  border-top: 1px solid var(--lw-line);
+  padding: 12px 0;
+}
+html[data-workspace-mount="on"] .lw-landing summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+html[data-workspace-mount="on"] .lw-landing summary span {
+  color: var(--lw-muted);
+  font-weight: 400;
+  margin-left: 8px;
+}
+html[data-workspace-mount="on"] .lw-landing input[type="text"],
+html[data-workspace-mount="on"] .lw-landing input[type="search"],
+html[data-workspace-mount="on"] .lw-landing input[type="url"] {
+  width: 100%;
+  font: inherit;
+  padding: 12px;
+  border: 1px solid var(--lw-line);
+  border-radius: 12px;
+  box-sizing: border-box;
+  background: #fff;
+}
+html[data-workspace-mount="on"] .lw-landing-templates {
+  max-width: 760px;
+  margin: 48px auto 0;
+}
+html[data-workspace-mount="on"] .lw-landing-templates-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+html[data-workspace-mount="on"] .lw-landing-templates-head h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.35px;
+}
+html[data-workspace-mount="on"] .lw-landing-gallery-hint {
+  font-size: 13px;
+  margin: 6px 0 14px;
+  line-height: 1.5;
+  color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] #lw-landing-search {
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+html[data-workspace-mount="on"] .lw-landing-gallery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  padding: 0;
+  list-style: none;
+}
+html[data-workspace-mount="on"] .lw-landing-gallery li {
+  min-width: 0;
+}
+html[data-workspace-mount="on"] .lw-landing-template {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--lw-line);
+  border-radius: 13px;
+  text-align: left;
+  height: 100%;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+}
+html[data-workspace-mount="on"] .lw-landing-template[aria-pressed="true"] {
+  border: 2px solid #214d41;
+}
+html[data-workspace-mount="on"] .lw-landing-preview {
+  aspect-ratio: 2/1;
+  min-height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f6f0e4;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #22352e12;
+}
+html[data-workspace-mount="on"] .lw-landing-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 7px;
+}
+html[data-workspace-mount="on"] .lw-landing-tname {
+  font-size: 15px;
+  font-weight: 700;
+  min-height: 1.3em;
+}
+html[data-workspace-mount="on"] .lw-landing-tdesc {
+  font-size: 13px;
+  color: var(--lw-muted);
+  min-height: 2.6em;
+}
+html[data-workspace-mount="on"] .lw-landing-tuse {
+  font-size: 13px;
+  font-weight: 600;
+  color: #214d41;
+}
+html[data-workspace-mount="on"] .lw-landing-template-note {
+  font-size: 12px;
+  margin-top: 10px;
+  color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] #lw-landing-login {
+  border: 0;
+  background: transparent;
+  font-weight: 600;
+}
+html[data-workspace-mount="on"] .lw-landing-clarify-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+html[data-workspace-mount="on"] .lw-landing-clarify-chips button {
+  min-height: 40px;
+}
+html[data-workspace-mount="on"] .lw-landing-clarify-chips button[aria-pressed="true"] {
+  background: #214d41;
+  color: #fff;
+}
+html[data-workspace-mount="on"] .lw-landing-inspire-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+html[data-workspace-mount="on"] .lw-landing-inspire-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  border: 1px solid var(--lw-line);
+  border-radius: 999px;
+  padding: 4px 6px 4px 12px;
+  max-width: 100%;
+}
+html[data-workspace-mount="on"] .lw-landing-inspire-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-workspace-mount="on"] .lw-landing-field {
+  margin: 10px 0;
+}
+html[data-workspace-mount="on"] .lw-landing-field label {
+  display: block;
+  margin-bottom: 4px;
+}
+html[data-workspace-mount="on"] .lw-landing dialog {
+  border: 1px solid var(--lw-line);
+  border-radius: 16px;
+  max-width: 520px;
+  width: 92vw;
+}
+html[data-workspace-mount="on"] .lw-landing-sr {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+@media (max-width: 700px) {
+  html[data-workspace-mount="on"] .lw-landing-gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  html[data-workspace-mount="on"] .lw-landing-preview {
+    min-height: 0;
+  }
+  html[data-workspace-mount="on"] .lw-landing-templates-head h2 {
+    font-size: 18px;
+  }
+  html[data-workspace-mount="on"] .lw-landing-tdesc {
+    min-height: 0;
+    font-size: 12px;
+  }
+  html[data-workspace-mount="on"] .lw-landing-tuse {
+    font-size: 12px;
+  }
+  html[data-workspace-mount="on"] .lw-landing {
+    padding: 32px 14px 48px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-workspace-mount="on"] .lw-landing * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+html[data-workspace-mount="on"] .lw-landing button,
+html[data-workspace-mount="on"] #lw-landing-login,
+html[data-workspace-mount="on"] #lw-landing-get-started,
+html[data-workspace-mount="on"] #lw-landing-my-websites,
+html[data-workspace-mount="on"] #lw-landing-profile {
+  border-radius: 999px;
+}
+
+html[data-workspace-mount="on"] /* Acceptance fix Dec 24: template cards are rectangular,
+html[data-workspace-mount="on"] not pills. */
+.lw-landing button.lw-landing-template {
+  border-radius: 13px;
+}
