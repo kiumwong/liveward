@@ -2692,6 +2692,7 @@ $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
   if (PUBLIC_WORKSPACE_BOOT) {
     if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    showStage("projects");
     const title = document.getElementById("workspaceMountTitle");
     title?.scrollIntoView?.({ block: "start" });
     title?.focus?.();
@@ -2975,6 +2976,13 @@ enforcePublishBoundary();
 // through this seam. lease() snapshots the canApply fence; applyGenerated
 // commits through the normal commitDraft history path. No token access.
 globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  // Single screen-state owner (ChatGPT #234): composed pieces route
+  // stage changes through showStage, never hide/show stages directly.
+  showStage: (name) => {
+    if (!["landing", "editor", "review", "projects"].includes(name)) return false;
+    showStage(name);
+    return true;
+  },
   getHtml: () => html,
   lease: () =>
     Object.freeze({

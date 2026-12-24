@@ -197,6 +197,7 @@ export function mountLanding({
       const b = doc.createElement("button");
       b.type = "button";
       b.className = "lw-landing-template";
+      b.dataset.templateIndex = String(i);
       b.setAttribute("aria-label", "Use " + t.type + " template");
       b.setAttribute("aria-pressed", String(selectedTemplate === i));
       b.innerHTML =
@@ -219,9 +220,10 @@ export function mountLanding({
           selectedTemplate = -1;
           sync();
           renderGallery($("lw-landing-search").value);
-          status.textContent =
-            "Template selection cleared. Your edited prompt is kept and will be used as written.";
-          doc.querySelectorAll(".lw-landing-template")[i]?.focus();
+          announce(
+            "Template selection cleared. Your edited prompt is kept and will be used as written.",
+          );
+          doc.querySelector(`[data-template-index="${i}"]`)?.focus();
           return;
         }
         if (brief.value.trim()) {
@@ -265,11 +267,12 @@ export function mountLanding({
     brief.value = t.prompt.replace("{name}", sn.value.trim() || "my business");
     sync();
     renderGallery($("lw-landing-search").value);
-    status.textContent =
+    announce(
       createController?.templateSupported === false
         ? t.type +
-          " starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt."
-        : t.type + " template selected. Edit the ready-to-edit prompt.";
+            " starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt."
+        : t.type + " template selected. Edit the ready-to-edit prompt.",
+    );
     brief.focus();
     brief.setSelectionRange(0, 0);
   }
@@ -335,7 +338,7 @@ export function mountLanding({
         inspireRefs.splice(i, 1);
         renderInspire();
         persist();
-        status.textContent = "Inspiration removed.";
+        announce("Inspiration removed.");
         t.focus();
       };
       chip.appendChild(x);
@@ -370,12 +373,12 @@ export function mountLanding({
   brief.addEventListener("input", sync);
   $("lw-landing-search").addEventListener("input", (e) => {
     renderGallery(e.target.value);
-    status.textContent = $("lw-landing-gallery-count").textContent + " shown.";
+    announce($("lw-landing-gallery-count").textContent + " shown.");
   });
   $("lw-landing-replace-cancel").onclick = () => {
     pendingTemplate = -1;
     closeDlg($("lw-landing-replace-dialog"));
-    status.textContent = "Your idea is kept.";
+    announce("Your idea is kept.");
   };
   $("lw-landing-replace-confirm").onclick = () => {
     const i = pendingTemplate;
@@ -417,7 +420,7 @@ export function mountLanding({
     clarifyType = -1;
     sync();
     closeDlg($("lw-landing-clarify-dialog"));
-    status.textContent = "Clarification added to your editable brief.";
+    announce("Clarification added to your editable brief.");
   };
   $("lw-landing-inspiration-toggle").onclick = () => {
     if (createController?.inspirationSupported === false) {
@@ -475,7 +478,7 @@ export function mountLanding({
     persist();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
     closeDlg($("lw-landing-inspire-dialog"));
-    status.textContent = "Inspiration added to your brief.";
+    announce("Inspiration added to your brief.");
   };
   $("lw-landing-site-name").addEventListener("input", (e) => {
     autoName = false;
@@ -498,7 +501,7 @@ export function mountLanding({
       }
       if (r?.signedIn) {
         setSignedIn(true);
-        status.textContent = "Signed in. Your idea is kept — nothing was created.";
+        announce("Signed in. Your idea is kept — nothing was created.");
         (brief.value.trim() ? start : brief).focus();
         return;
       }
@@ -514,28 +517,28 @@ export function mountLanding({
     if (onProfile || auth?.openProfile) {
       try {
         await (onProfile ?? auth.openProfile)();
-        status.textContent = "Account settings. Your idea is kept.";
+        announce("Account settings. Your idea is kept.");
       } catch {
-        status.textContent = "Account settings couldn't open. Your idea is kept.";
+        announce("Account settings couldn't open. Your idea is kept.");
       }
       return;
     }
     // No receiver wired: say so honestly instead of clicking a hidden
     // legacy button (composition gap, Kevin dashboard/profile lane).
-    status.textContent = "Account settings aren't available here yet. Your idea is kept.";
+    announce("Account settings aren't available here yet. Your idea is kept.");
   };
   $("lw-landing-my-websites").onclick = async () => {
     if (onMyWebsites) {
       persist();
       try {
         await onMyWebsites({ brief: brief.value, selectedTemplate });
-        status.textContent = "Your websites. Your idea is kept here.";
+        announce("Your websites. Your idea is kept here.");
       } catch {
-        status.textContent = "Your websites couldn't open. Your idea is kept here.";
+        announce("Your websites couldn't open. Your idea is kept here.");
       }
       return;
     }
-    status.textContent = "Your websites aren't available here yet. Your idea is kept.";
+    announce("Your websites aren't available here yet. Your idea is kept.");
   };
 
   // Inspiration states before consent (#229): when the controller
@@ -561,7 +564,7 @@ export function mountLanding({
     renderInspire();
     persist();
     if (result?.status === "resolved") {
-      status.textContent = "Inspiration checked and ready.";
+      announce("Inspiration checked and ready.");
       return true;
     }
     announce(
@@ -583,7 +586,7 @@ export function mountLanding({
       announce(
         "That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.",
       );
-      doc.querySelectorAll(".lw-landing-template")[selectedTemplate]?.focus();
+      doc.querySelector(`[data-template-index="${selectedTemplate}"]`)?.focus();
       return;
     }
     if (inspireRefs.length && createController?.resolveInspiration) {

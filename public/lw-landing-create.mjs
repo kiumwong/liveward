@@ -161,12 +161,11 @@ export function landingIdentityKey(identity) {
   if (!identity || typeof identity !== "object") return null;
   const ref = identity.accountRef ?? identity.accountId ?? identity.id;
   if (typeof ref !== "string" || !ref) return null;
+  // Narrow to accountRef+epoch (Kevin #234): a same-account token
+  // refresh changing expiresAt/status must not false-fence Create.
   return JSON.stringify({
     ref,
     epoch: Number.isInteger(identity.epoch) ? identity.epoch : null,
-    expiresAt: typeof identity.expiresAt === "string" ? identity.expiresAt : null,
-    verified: identity.verified === true,
-    status: typeof identity.status === "string" ? identity.status : null,
   });
 }
 

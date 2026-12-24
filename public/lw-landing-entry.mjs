@@ -85,22 +85,14 @@ export function composeLandingPiece({
       controller,
       dashboard: async () => {
         if (!joined?.mount?.refreshProjects) throw Error("dashboard_unavailable");
+        // Refresh first: on failure stay on the current stage and let
+        // the caller announce honestly — never switch to a stale or
+        // empty dashboard. Stage change itself routes through the
+        // app.js showStage single owner via the seam (ChatGPT #234);
+        // this port never hides/shows stages directly.
         await joined.mount.refreshProjects();
         const title = doc.getElementById("workspaceMountTitle");
-        if (!title) throw Error("dashboard_unavailable");
-        // Screen-state owner: dashboard replaces both composers and
-        // any editor/review stage, and shows the projects stage
-        // itself instead of relying on refreshProjects side effects.
-        const root = doc.getElementById("lw-landing-root");
-        if (root) root.hidden = true;
-        const legacy = doc.getElementById("landing");
-        if (legacy) legacy.hidden = true;
-        const editor = doc.getElementById("editor");
-        if (editor) editor.hidden = true;
-        const review = doc.getElementById("reviewStage");
-        if (review) review.hidden = true;
-        const projects = doc.getElementById("projectsView");
-        if (projects) projects.hidden = false;
+        if (!title || seam?.showStage?.("projects") !== true) throw Error("dashboard_unavailable");
         title.scrollIntoView?.({ block: "start" });
         title.focus?.();
       },
