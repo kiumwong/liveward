@@ -75,6 +75,17 @@ export function mountLanding({
   let consentQuotaState = "checking";
   let consentQuotaRequest = 0;
   let creating = false;
+  // Fresh vs existing draft (#228): fingerprint of the brief that
+  // already produced a draft, so the fresh composer cannot silently
+  // re-dispatch the same brief as a second generation.
+  let createdFingerprint = null;
+  const briefFingerprint = () =>
+    JSON.stringify({
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value,
+      selectedTemplate,
+      refs: inspireRefs.map((r) => r.url),
+    });
   let lastFocus = null;
   const inspireRefs = [];
 
@@ -109,6 +120,9 @@ export function mountLanding({
       if (typeof s.brief === "string") brief.value = s.brief.slice(0, 4000);
       if (typeof s.siteName === "string")
         $("lw-landing-site-name").value = s.siteName.slice(0, 120);
+      // Restored manual name stays visible in the collapsed summary,
+      // not hidden behind "Optional" after sign-in return (#228).
+      $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
       selectedTemplate =
         Number.isInteger(s.selectedTemplate) &&
         s.selectedTemplate >= 0 &&
@@ -129,6 +143,9 @@ export function mountLanding({
             inspireRefs.push({
               url: r.url,
               trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+              // Evidence is never persisted; a restored reference is
+              // pending again until checked before Create (#229).
+              state: "pending",
             });
     } catch {
       void 0;
@@ -136,7 +153,10 @@ export function mountLanding({
   }
 
   function sync() {
-    start.disabled = creating || !brief.value.trim();
+    const unchangedCreated =
+      createdFingerprint !== null && briefFingerprint() === createdFingerprint;
+    start.disabled = creating || !brief.value.trim() || unchangedCreated;
+    start.textContent = unchangedCreated ? "Draft created" : "Create website ↑";
     const n = brief.value.length;
     $("lw-landing-brief-count").textContent =
       n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
@@ -256,8 +276,24 @@ export function mountLanding({
       const chip = doc.createElement("div");
       chip.className = "lw-landing-inspire-chip";
       const sp = doc.createElement("span");
-      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + " · checked before Create";
+      const stateCopy =
+        r.state === "ready"
+          ? " · ready"
+          : r.state === "failed"
+            ? " · couldn't check — retry or remove"
+            : r.state === "checking"
+              ? " · checking…"
+              : " · will be checked before Create";
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + stateCopy;
       chip.appendChild(sp);
+      if (r.state === "failed") {
+        const retry = doc.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry";
+        retry.setAttribute("aria-label", "Retry checking inspiration website " + r.url);
+        retry.onclick = () => checkInspiration();
+        chip.appendChild(retry);
+      }
       const x = doc.createElement("button");
       x.type = "button";
       x.textContent = "×";
@@ -275,6 +311,17 @@ export function mountLanding({
   }
 
   function setSignedIn(v) {
+    // Changed account (#230): never keep the previous account's
+    // quota copy/state on screen; consent re-checks from scratch.
+    if (v !== signedIn) {
+      consentQuotaRequest++;
+      consentQuotaState = "checking";
+      createController?.clearQuota?.();
+      const dlg = $("lw-landing-consent-dialog");
+      if (dlg?.open) dlg.close();
+      $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
+      $("lw-landing-quota-announcement").textContent = "";
+    }
     signedIn = v;
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
@@ -375,7 +422,11 @@ export function mountLanding({
       return;
     }
     // Same caps restore() applies, so add/restore cannot disagree.
-    inspireRefs.push({ url: u.href, trait: $("lw-landing-trait").value.trim().slice(0, 200) });
+    inspireRefs.push({
+      url: u.href,
+      trait: $("lw-landing-trait").value.trim().slice(0, 200),
+      state: "pending",
+    });
     $("lw-landing-ref").value = "";
     $("lw-landing-trait").value = "";
     $("lw-landing-rights").checked = false;
@@ -447,6 +498,39 @@ export function mountLanding({
     status.textContent = "Your websites aren't available here yet. Your idea is kept.";
   };
 
+  // Inspiration states before consent (#229): when the controller
+  // exposes the resolver port, check now so pending/ready/failed is
+  // known before generation consent; failure focuses retry/remove
+  // and dispatches nothing. Without the port, create() still fails
+  // closed and the result handler marks the failed references.
+  async function checkInspiration() {
+    if (!inspireRefs.length || !createController?.resolveInspiration) return true;
+    for (const r of inspireRefs) if (r.state !== "ready") r.state = "checking";
+    renderInspire();
+    let result;
+    try {
+      result = await createController.resolveInspiration(
+        inspireRefs.map((r) => ({ url: r.url, trait: r.trait })),
+      );
+    } catch {
+      result = { status: "references_unresolved", failedUrls: inspireRefs.map((r) => r.url) };
+    }
+    const failed = new Set(result?.failedUrls ?? []);
+    for (const r of inspireRefs)
+      r.state = result?.status === "resolved" ? "ready" : failed.has(r.url) ? "failed" : "pending";
+    renderInspire();
+    persist();
+    if (result?.status === "resolved") {
+      status.textContent = "Inspiration checked and ready.";
+      return true;
+    }
+    announce(
+      "We couldn't check an inspiration website. Retry it or remove it below, then create. Your idea is kept.",
+    );
+    doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+    return false;
+  }
+
   start.onclick = async () => {
     if (creating) return;
     if (!signedIn) {
@@ -454,6 +538,9 @@ export function mountLanding({
       announce("Sign in to create — guest creation is off. Your idea is kept.");
       openDlg($("lw-landing-auth-dialog"));
       return;
+    }
+    if (inspireRefs.length && createController?.resolveInspiration) {
+      if (!(await checkInspiration())) return;
     }
     if (inspireRefs.length && !createController?.create) {
       // No creation controller wired: references cannot be resolved,
@@ -482,8 +569,7 @@ export function mountLanding({
       consentQuotaState = "unavailable";
       $("lw-landing-consent-quota").textContent =
         "We couldn't check your remaining allowance. Creating will confirm it first.";
-      $("lw-landing-quota-announcement").textContent =
-        $("lw-landing-consent-quota").textContent;
+      $("lw-landing-quota-announcement").textContent = $("lw-landing-consent-quota").textContent;
     }
     if (createController?.quota) {
       // A close/reopen starts a newer request; a stale quota reply
@@ -543,6 +629,13 @@ export function mountLanding({
         const { landingCreateMessage } = await import("/lw-landing-create.mjs");
         const r = await createController.create({ consent });
         announce(landingCreateMessage(r));
+        if (r?.status === "completed") createdFingerprint = briefFingerprint();
+        if (r?.status === "references_unresolved") {
+          const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
+          for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
+          renderInspire();
+          doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+        }
         if (r?.status === "sign_in_required") setSignedIn(false);
       } catch {
         announce(
@@ -615,6 +708,9 @@ export function mountLanding({
   globalThis.addEventListener?.("popstate", onPageShow);
 
   restore();
+  // Restored manual name must be visible in the collapsed summary,
+  // not hidden behind "Optional" after sign-in return (#228).
+  $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
   renderGallery();
   renderInspire();
   sync();

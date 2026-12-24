@@ -105,10 +105,9 @@ export function landingCreateMessage(result, options = {}) {
 
 // Quota view model for the consent modal (#230). Checking/unavailable
 // never shows counts or a reset claim — only a known server view may
-// state allowance/reset. Known-state reset wording: exact local time
-// per founder chat Dec 24 10:25 ET; a later teammate record (#58
-// 8038155835, 10:37 ET) claims "Resets daily." — wording flip awaits
-// founder confirmation, the no-stale-claim rule applies either way.
+// state allowance/reset. Known-state reset wording: exact local
+// time, founder ruling final Dec 24 14:35 ET (supersedes the
+// daily-reset record); no-stale-claim applies while checking.
 export function quotaViewModel(view, options = {}) {
   const resetCopy = formatQuotaReset(view?.resetAtUtc, options);
   if (!view || view.known !== true) {
@@ -127,6 +126,11 @@ export function quotaViewModel(view, options = {}) {
   }
   const g = view.generateRemaining;
   const r = view.refineRemaining;
+  // Truthful quota (#230): a malformed known view (non-integer or
+  // out-of-range counts) is unavailable, never rendered as counts.
+  const validCount = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;
+  if (!validCount(g, 2) || !validCount(r, 3))
+    return quotaViewModel(null, { ...options, state: "unavailable" });
   const sharedOut = view.sharedAttemptsRemaining === 0 || view.sharedComputeExhausted;
   return Object.freeze({
     known: true,
@@ -136,7 +140,11 @@ export function quotaViewModel(view, options = {}) {
     resetCopy,
     copy:
       `Free allowance: ${g} of 2 generations and ${r} of 3 refinements left today. ${resetCopy}` +
-      (sharedOut ? " Today's shared allowance is used up." : ""),
+      (sharedOut
+        ? " Today's shared allowance is used up. You can create again after the reset; your idea is kept."
+        : g === 0
+          ? " You can create again after the reset; your idea is kept."
+          : ""),
     canGenerate: g > 0 && !sharedOut,
     guestGenerationEnabled: view.guestGenerationEnabled === true,
   });
@@ -190,6 +198,17 @@ export function createLandingCreateController({
       });
     },
     clearQuota: () => quota.clear(),
+    // Composer pre-consent inspiration check (#229): resolve through
+    // the same fail-closed adapter create() uses, so pending/ready/
+    // failed states are known before generation consent. Zero
+    // generation dispatch; evidence itself is re-resolved at create.
+    async resolveInspiration(refs) {
+      const resolution = await resolveInspiration(refs ?? [], inspirationAdapter);
+      return Object.freeze({
+        status: resolution.status,
+        failedUrls: resolution.failedUrls ?? [],
+      });
+    },
     stopWaiting: () => generation.stopWaiting(),
     async create({ consent = false } = {}) {
       const state = getLandingState();
@@ -198,7 +217,10 @@ export function createLandingCreateController({
       const refs = state.references ?? [];
       const resolution = await resolveInspiration(refs, inspirationAdapter);
       if (resolution.status !== "resolved")
-        return Object.freeze({ status: "references_unresolved" });
+        return Object.freeze({
+          status: "references_unresolved",
+          failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
+        });
       const resolved = resolution.references;
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
