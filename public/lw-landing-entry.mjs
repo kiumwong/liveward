@@ -88,11 +88,19 @@ export function composeLandingPiece({
         await joined.mount.refreshProjects();
         const title = doc.getElementById("workspaceMountTitle");
         if (!title) throw Error("dashboard_unavailable");
-        // Screen-state owner: dashboard replaces both composers.
+        // Screen-state owner: dashboard replaces both composers and
+        // any editor/review stage, and shows the projects stage
+        // itself instead of relying on refreshProjects side effects.
         const root = doc.getElementById("lw-landing-root");
         if (root) root.hidden = true;
         const legacy = doc.getElementById("landing");
         if (legacy) legacy.hidden = true;
+        const editor = doc.getElementById("editor");
+        if (editor) editor.hidden = true;
+        const review = doc.getElementById("reviewStage");
+        if (review) review.hidden = true;
+        const projects = doc.getElementById("projectsView");
+        if (projects) projects.hidden = false;
         title.scrollIntoView?.({ block: "start" });
         title.focus?.();
       },

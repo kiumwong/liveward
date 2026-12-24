@@ -1172,6 +1172,26 @@ function showStage(name) {
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
+  // Focus rescue: if the focused element was inside a stage this
+  // transition just hid (editor/dashboard heading on Home return),
+  // focus would drop to <body> and keyboard/SR users lose place.
+  // Move it to the incoming stage heading only in that case; callers
+  // that set focus after showStage (editor handoff) still win.
+  const active = document.activeElement;
+  if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const target =
+      name === "landing"
+        ? $(r92On ? "lw-landing-heading" : "landingHeading")
+        : name === "editor"
+          ? $("editorHeading")
+          : name === "projects"
+            ? (document.getElementById("workspaceMountTitle") ?? $("projectsHeading"))
+            : $("reviewHeading");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus?.();
+    }
+  }
   updateFlow();
   revealPreview();
 }
