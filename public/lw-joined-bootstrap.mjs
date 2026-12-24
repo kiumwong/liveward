@@ -6,7 +6,11 @@
 // or a second in-flight create, so no parallel pipeline can form.
 // Ports are injected by the real bootstrap; absent ports stay honest
 // unavailable states in the landing, never fake success.
-export function createJoinedBootstrap({ mount, ports = {}, document: doc = globalThis.document } = {}) {
+export function createJoinedBootstrap({
+  mount,
+  ports = {},
+  document: doc = globalThis.document,
+} = {}) {
   if (typeof mount !== "function") throw new TypeError("mount required");
   const { auth = null, controller = null, dashboard = null, profile = null, editor = null } = ports;
   let installed = null;

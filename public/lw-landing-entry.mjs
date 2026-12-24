@@ -34,9 +34,19 @@ export function composeLandingPiece({
               selectedTemplate: -1,
               references: [],
             },
-          // Editor receiver: existing app seam applies the draft and
-          // shows the editor stage; false = handoff_declined upstream.
-          onHandoff: (handoff) => seam?.applyGenerated?.(handoff.html, "generate") === true,
+          // Editor receiver (Claude #233): canonical flow already
+          // applied the page to the open website — never apply again
+          // (that would commit a duplicate revision). Verify the open
+          // project is the created one, then focus the editor only.
+          onHandoff: (handoff) => {
+            const lease = seam?.lease?.();
+            if (!lease || (handoff.projectId && lease.projectId !== handoff.projectId))
+              return false;
+            const editor = doc.getElementById("editorHeading") ?? doc.getElementById("code");
+            editor?.scrollIntoView?.({ block: "start" });
+            editor?.focus?.();
+            return true;
+          },
         })
       : null;
   const identity = () => {

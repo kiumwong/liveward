@@ -245,7 +245,10 @@ export function createLandingCreateController({
         failedUrls: resolution.failedUrls ?? [],
       });
     },
-    stopWaiting: () => (contract ? contract.stopWaiting?.() : generation.stopWaiting()),
+    // Claude contract #233 has no stopWaiting: never show/claim a stop
+    // control on that path. Legacy own-client path keeps its real one.
+    stopWaiting: () => (contract ? false : generation.stopWaiting()),
+    inspirationSupported: !contract,
     async create({ consent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
@@ -259,7 +262,7 @@ export function createLandingCreateController({
           status: "references_unresolved",
           failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
         });
-      const resolved = resolution.references;
+      const resolved = resolution.references ?? [];
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
@@ -287,6 +290,8 @@ export function createLandingCreateController({
         if (result.canApply?.() !== true) return Object.freeze({ status: "editor_changed" });
         const handoff = Object.freeze({
           html: result.html,
+          projectId: result.projectId ?? null,
+          alreadyApplied: !!contract,
           brief: state.brief,
           siteName: state.siteName ?? "",
           selectedTemplate: state.selectedTemplate ?? -1,

@@ -273,7 +273,14 @@ export function mountLanding({
 
   function renderInspire() {
     const t = $("lw-landing-inspiration-toggle");
-    t.textContent = "＋ Add inspiration · " + inspireRefs.length;
+    // v0.5.9 canonical contract: inspiration is off (#229/#233).
+    // Say so up front; restored refs stay removable, never usable.
+    const unsupported = createController?.inspirationSupported === false;
+    t.disabled = unsupported && inspireRefs.length === 0;
+    t.textContent = unsupported
+      ? "Inspiration isn't available yet" +
+        (inspireRefs.length ? " · remove " + inspireRefs.length + " saved" : "")
+      : "＋ Add inspiration · " + inspireRefs.length;
     const box = $("lw-landing-inspire-summary");
     box.innerHTML = "";
     inspireRefs.forEach((r, i) => {
@@ -390,6 +397,12 @@ export function mountLanding({
     status.textContent = "Clarification added to your editable brief.";
   };
   $("lw-landing-inspiration-toggle").onclick = () => {
+    if (createController?.inspirationSupported === false) {
+      announce(
+        "Inspiration websites aren't available yet. Remove any saved ones below, then create. Your idea is kept.",
+      );
+      return;
+    }
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
     $("lw-landing-inspire-error").textContent = "";
     openDlg($("lw-landing-inspire-dialog"));
@@ -638,7 +651,11 @@ export function mountLanding({
           // Create success lands/focuses the editor (ChatGPT gate);
           // finally must not steal focus back to Create.
           landedInEditor = true;
-          try { await onEditorFocus?.(r); } catch { landedInEditor = false; }
+          try {
+            await onEditorFocus?.(r);
+          } catch {
+            landedInEditor = false;
+          }
         }
         if (r?.status === "references_unresolved") {
           const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
@@ -739,7 +756,10 @@ export function mountLanding({
     setSignedIn,
     setComposition(next = {}) {
       if (next.auth) auth = next.auth;
-      if (next.createController) createController = next.createController;
+      if (next.createController) {
+        createController = next.createController;
+        renderInspire();
+      }
       if (next.onMyWebsites) onMyWebsites = next.onMyWebsites;
       if (next.onProfile) onProfile = next.onProfile;
       if (next.onEditorFocus) onEditorFocus = next.onEditorFocus;
