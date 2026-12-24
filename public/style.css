@@ -948,3 +948,27 @@ html[data-workspace-mount="on"] #referenceList input:not([type="checkbox"]):not(
     transition: none;
   }
 }
+
+/* LW58 slice 1 (Kevin): dashboard cards + search, workspace ranges only. */
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-card {
+  border: 1px solid var(--border, currentColor);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-content: start;
+}
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-card[hidden] {
+  display: none;
+}
+html[data-workspace-mount="on"] #workspaceMount #lw-workspace-project-search {
+  display: block;
+  width: min(420px, 100%);
+  margin: 4px 0 8px;
+}
