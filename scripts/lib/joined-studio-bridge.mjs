@@ -308,6 +308,21 @@ export async function runJoinedStudioBridge({
           {},
           { timeout: 15000 },
         );
+        // Create with no website open must say what to do, not stay silent.
+        await p.fill("#prompt", "A bakery in Austin called Rise & Crumb");
+        await p.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
+        const requestsBefore = counts.generation;
+        await p.click("#generate");
+        await p.waitForFunction(
+          () =>
+            /Create or open a website in your workspace first/.test(
+              globalThis.document.getElementById("creationHint")?.textContent ?? "",
+            ),
+          {},
+          { timeout: 5000 },
+        );
+        assert.equal(counts.generation, requestsBefore, "blocked Create must not send a request");
+        await p.fill("#prompt", "");
         const projectButton = p
           .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
           .first();

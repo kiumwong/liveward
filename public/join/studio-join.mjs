@@ -2128,6 +2128,20 @@ async function bootstrapStudioJoinInner({
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
     const r = await generation.submit(kind);
+    // A blocked outcome with no copy used to be silent: Create looked dead when no
+    // website was open. Say what to do, visibly, and move focus to the create box.
+    if (
+      r.status === "blocked" &&
+      !r.copy &&
+      (r.reason === "editor_owner_unverified" || r.reason === "editor_changed")
+    ) {
+      const note = "Create or open a website in your workspace first, then press Create again.";
+      live.announce(note);
+      const hint = doc.getElementById?.("creationHint");
+      if (hint) hint.textContent = note;
+      mount.focusCreateWebsite?.();
+      return r;
+    }
     if (r.status === "ok")
       live.announce(
         kind === "refine" ? "Refinement ready to review" : "Your site is ready to review",
