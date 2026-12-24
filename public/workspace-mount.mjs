@@ -130,6 +130,7 @@ const RETURN_FOCUS_BUTTON_IDS = new Set([
   "tabDesign",
   "tabSections",
   "tabRefine",
+  "tabPhotos",
   "showPreview",
   "showCode",
   "desktop",
@@ -303,7 +304,10 @@ export function createStudioMount({
     '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
-    '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
+    '<label for="lw-workspace-project-search">Search your websites</label>' +
+    '<input id="lw-workspace-project-search" type="search" autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
+    '<p id="lw-workspace-project-search-status"></p>' +
+    '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites"></ul>' +
     '<button id="workspaceSave" type="button">Save</button>' +
     '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
     '<button id="workspaceHistory" type="button">History</button>' +
@@ -322,7 +326,11 @@ export function createStudioMount({
     '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspaceQuotaNote" role="note" hidden></p>' +
     '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
-  (doc.querySelector("main") || doc.body).appendChild(section);
+  // LW58 slice 1: integrated workspace header region — mount before the
+  // editor shell, never as a trailing section appended after it.
+  const editorEl = doc.querySelector("#editor");
+  if (editorEl?.parentNode) editorEl.parentNode.insertBefore(section, editorEl);
+  else (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
   const statusEl = section.querySelector("#workspaceSaveStatus");
   const checkBtn = section.querySelector("#workspaceCheckSave");
@@ -358,6 +366,30 @@ export function createStudioMount({
   if (canonicalAdapter.enabled) section.appendChild(createBox);
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
+  const projectSearchEl = section.querySelector("#lw-workspace-project-search");
+  const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
+  // Client-side filter over already-fetched cards only: no refetch, no
+  // mutation of project data. Repaints re-apply the current query.
+  const applyProjectFilter = () => {
+    const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
+    let shown = 0;
+    let total = 0;
+    for (const li of listEl.children ?? []) {
+      if (!li.dataset?.lwTitle) continue;
+      total += 1;
+      const match = !query || li.dataset.lwTitle.includes(query);
+      li.hidden = !match;
+      if (match) shown += 1;
+    }
+    if (projectSearchStatusEl)
+      projectSearchStatusEl.textContent =
+        query && total
+          ? shown
+            ? `${shown} of ${total} websites shown`
+            : "No websites match your search"
+          : "";
+  };
+  projectSearchEl?.addEventListener?.("input", applyProjectFilter);
   const historyEl = section.querySelector("#workspaceHistoryList");
   const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
   const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
@@ -878,6 +910,8 @@ export function createStudioMount({
     }
     for (const p of items) {
       const li = doc.createElement("li");
+      li.className = "lw-workspace-card";
+      if (li.dataset) li.dataset.lwTitle = (p.title || "Untitled website").toLowerCase();
       const btn = doc.createElement("button");
       btn.type = "button";
       if (btn.dataset) btn.dataset.projectId = p.projectId;
@@ -989,6 +1023,7 @@ export function createStudioMount({
       listEl.appendChild(li);
       if (focusedId && p.projectId === focusedId) btn.focus?.();
     }
+    applyProjectFilter();
     render();
     return settled;
   }
