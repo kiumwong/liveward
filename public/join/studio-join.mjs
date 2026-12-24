@@ -2404,9 +2404,17 @@ async function bootstrapStudioJoinInner({
     await quotaAdapter.refresh().catch(() => {});
   }
   // Quota adapter announces only its verified or unknown state.
+  const creationContract = createCreationContract({
+    submit,
+    quotaAdapter,
+    appSeam,
+    doc,
+    identityHolder,
+  });
   return freeze({
     enabled: true,
     reason: "joined",
+    creationContract,
     mount,
     generation,
     saver,
@@ -2415,6 +2423,84 @@ async function bootstrapStudioJoinInner({
     refreshIdentity,
     liveRegion: live,
     submit,
+  });
+}
+
+// The one canonical create path, offered to other pieces (the landing composer)
+// so they never run their own generation or quota client. submit() fills the
+// page's own brief and name boxes, then runs exactly the same Create flow the
+// Create button runs (auto-create when no website is open, one generation,
+// verified session, quota, limit copy). The generated page is already applied
+// to the open website by that flow; the returned canApply() only says whether
+// that website is still the open one. References and inspiration are not
+// supported in v0.5.9, so any reference refuses before anything is sent.
+export function createCreationContract({ submit, quotaAdapter, appSeam, doc, identityHolder }) {
+  const setBox = (id, value) => {
+    const el = doc?.getElementById?.(id);
+    if (!el) return false;
+    el.value = value;
+    el.dispatchEvent?.(
+      new (doc.defaultView?.Event ?? globalThis.Event)("input", { bubbles: true }),
+    );
+    return true;
+  };
+  let busy = false;
+  return freeze({
+    async submit(input = {}) {
+      if (input.kind !== undefined && input.kind !== "generate")
+        return freeze({ status: "blocked", reason: "invalid_kind" });
+      if ((input.references ?? []).length > 0)
+        return freeze({ status: "blocked", reason: "references_unsupported" });
+      const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+      if (!prompt) return freeze({ status: "blocked", reason: "invalid_input" });
+      if (busy) return freeze({ status: "local_busy" });
+      busy = true;
+      try {
+        if (!setBox("prompt", prompt)) return freeze({ status: "blocked", reason: "no_composer" });
+        const name = typeof input.siteName === "string" ? input.siteName.trim() : "";
+        // A fresh creation never inherits an old or template name: blank clears the box,
+        // so the canonical flow applies its neutral default name.
+        setBox("title", name);
+        const r = await submit("generate");
+        if (r.status !== "ok") return r;
+        const projectId = appSeam?.getCurrentProjectId?.() ?? null;
+        const html = appSeam?.getHtml?.();
+        if (!projectId || typeof html !== "string" || !html)
+          return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
+        const before = identityHolder?.get?.();
+        return freeze({
+          status: "completed",
+          html,
+          projectId,
+          canApply: () => {
+            const now = identityHolder?.get?.();
+            return (
+              appSeam?.getCurrentProjectId?.() === projectId &&
+              (!before ||
+                (!!now && now.accountRef === before.accountRef && now.epoch === before.epoch))
+            );
+          },
+        });
+      } finally {
+        busy = false;
+      }
+    },
+    async quota() {
+      const out = await quotaAdapter.refresh().catch(() => null);
+      const view = quotaAdapter.snapshot;
+      return freeze({ view: view ?? null, known: !!view, stale: out?.stale === true });
+    },
+    clearQuota: () => quotaAdapter.clearForOperation?.(),
+    // Inspiration is off in v0.5.9: no references resolve, none are sent.
+    async resolveInspiration(refs = []) {
+      return refs.length === 0
+        ? freeze({ status: "resolved", references: [], failedUrls: [] })
+        : freeze({
+            status: "unresolved",
+            references: [],
+            failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
+          });
+    },
   });
 }
 
