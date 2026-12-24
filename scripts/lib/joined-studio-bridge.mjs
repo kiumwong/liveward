@@ -308,21 +308,31 @@ export async function runJoinedStudioBridge({
           {},
           { timeout: 15000 },
         );
-        // Create with no website open must say what to do, not stay silent.
-        await p.fill("#prompt", "A bakery in Austin called Rise & Crumb");
-        await p.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
-        const requestsBefore = counts.generation;
-        await p.click("#generate");
-        await p.waitForFunction(
-          () =>
-            /Create or open a website in your workspace first/.test(
-              globalThis.document.getElementById("creationHint")?.textContent ?? "",
-            ),
-          {},
-          { timeout: 5000 },
-        );
-        assert.equal(counts.generation, requestsBefore, "blocked Create must not send a request");
-        await p.fill("#prompt", "");
+        if (width === 1440) {
+          // Create with no website open makes one from the prompt, then generates once.
+          const q = await context.newPage();
+          await q.goto(listenerOrigin + "/");
+          await q.waitForFunction(
+            () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+            {},
+            { timeout: 15000 },
+          );
+          await q.fill("#prompt", "A bakery in Austin called Rise & Crumb");
+          await q.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
+          const requestsBefore = counts.generation;
+          await q.click("#generate");
+          await q.waitForFunction(
+            () => globalThis.__LW_JOIN_SEAM__?.getHtml?.()?.length > 0,
+            {},
+            {
+              timeout: 15000,
+            },
+          );
+          assert.equal(counts.generation, requestsBefore + 1, "exactly one generation request");
+          assert.equal((await q.locator("#workspaceProjectList button").count()) >= 1, true);
+          await q.close();
+          counts.generation = 0; // the later no-generation checks cover the saved-site flow
+        }
         const projectButton = p
           .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
           .first();

@@ -2127,14 +2127,31 @@ async function bootstrapStudioJoinInner({
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    const r = await generation.submit(kind);
-    // A blocked outcome with no copy used to be silent: Create looked dead when no
-    // website was open. Say what to do, visibly, and move focus to the create box.
-    if (
-      r.status === "blocked" &&
-      !r.copy &&
-      (r.reason === "editor_owner_unverified" || r.reason === "editor_changed")
-    ) {
+    let r = await generation.submit(kind);
+    const noWebsiteOpen = (x) =>
+      x.status === "blocked" &&
+      !x.copy &&
+      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
+    // Create with no website open: make one from the prompt through the same
+    // verified, durable creation path as the workspace panel, then generate once.
+    // Never creates twice and never retries a refused or unconfirmed creation.
+    if (noWebsiteOpen(r) && kind === "generate" && typeof mount.createWebsite === "function") {
+      const prompt = String(doc.getElementById?.("prompt")?.value ?? "").trim();
+      if (prompt) {
+        const title =
+          prompt.split(/\r?\n/, 1)[0].replace(/\s+/g, " ").slice(0, 80).trim() || "My website";
+        live.announce("Creating your website");
+        const created = await mount.createWebsite({ title, brief: prompt.slice(0, 4000) });
+        if (
+          created?.action === "created" &&
+          ["opened", "reloaded", "already_open"].includes(created.opened)
+        )
+          r = await generation.submit(kind);
+      }
+    }
+    // Anything still blocked with no copy used to be silent: say what to do,
+    // visibly, and move focus to the create box.
+    if (noWebsiteOpen(r)) {
       const note = "Create or open a website in your workspace first, then press Create again.";
       live.announce(note);
       const hint = doc.getElementById?.("creationHint");
