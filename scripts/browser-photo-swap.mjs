@@ -8,17 +8,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveCuratedPhotos } from "../public/curated-photos.js";
+import {
+  historicalStudioSource,
+  historicalStudioMarkup,
+} from "../tests/fixtures/historical-studio-source.mjs";
 
 const assets = new Map();
 const publicDir = new URL("../public/", import.meta.url);
-// Top-level files only: the Studio page loads nothing from subdirectories
-// such as public/photos (inert until the #165 ASSETS switch).
-for (const entry of await readdir(publicDir, { withFileTypes: true }))
-  if (entry.isFile()) assets.set("/" + entry.name, await readFile(new URL(entry.name, publicDir)));
+// This is the historical bearer/API fixture, not the public joined workspace.
+// Keep the production bootstrap fail-closed; only this loopback harness uses
+// the same historical transformation as the model/feature-picker tests.
+for (const entry of await readdir(publicDir, { withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  const bytes = await readFile(new URL(entry.name, publicDir));
+  assets.set(
+    "/" + entry.name,
+    entry.name === "app.js"
+      ? Buffer.from(historicalStudioSource(bytes.toString("utf8")))
+      : entry.name === "index.html"
+        ? Buffer.from(historicalStudioMarkup(bytes.toString("utf8")))
+        : bytes,
+  );
+}
 const cafe = resolveCuratedPhotos(
   '<!doctype html><html><head><title>Ember</title></head><body><h1>Ember bakery cafe</h1><img data-slot="hero" class="hero"><img data-slot="product-1"></body></html>',
 ).html;
 const refineBodies = [];
+let generationCount = 0;
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -30,6 +46,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/model-default") {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ id: "m", label: "Gemma 4 26B" }));
+      return;
+    }
+    if (url.pathname === "/api/auth/google/public/status") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end("{}");
       return;
     }
     if (url.pathname === "/api/generate") {
@@ -44,6 +65,7 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ html, model: "mock", quality: { total: 0 } }));
         return;
       }
+      generationCount++;
       res.end(JSON.stringify({ html: cafe, model: "mock", quality: { total: 0 } }));
       return;
     }
@@ -164,8 +186,19 @@ try {
       "Studio did not load",
     );
     assert.equal(await evaluate('document.querySelector("#photoSwap").hidden'), true);
+    const previousGenerationCount = generationCount;
     await evaluate(
-      '(()=>{document.querySelector("#token").value="x".repeat(40);const p=document.querySelector("#prompt");p.value="A bakery cafe";p.dispatchEvent(new Event("input"));document.querySelector("#generate").click();})()',
+      '(()=>{document.querySelector("#token").value="x".repeat(40);const p=document.querySelector("#prompt");p.value="A bakery cafe";p.dispatchEvent(new Event("input"));})()',
+    );
+    assert.equal(
+      await evaluate('document.querySelector("#generate").disabled'),
+      false,
+      "Historical fixture did not enable mocked Generate",
+    );
+    await evaluate('document.querySelector("#generate").click()');
+    await waitFor(
+      () => generationCount > previousGenerationCount,
+      "Historical fixture did not send its mock generation request",
     );
     await waitFor(
       () => evaluate('!document.querySelector("#photoSwap").hidden'),

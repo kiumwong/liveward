@@ -1,0 +1,6 @@
+{
+  "format": "liveward-workspace-fixture-ddl-v1",
+  "scope": "synthetic-workerd-only",
+  "closeOnly": "387d1be90d53c62c3f8837c8beab37885dca2d9b09f08dd6413bc1e04a08f0ef",
+  "erasureAndRestore": "9238ae0e7bb089c7c524aaa315d3673bd347951b918614b38c9e5c53bd0c5f66"
+}

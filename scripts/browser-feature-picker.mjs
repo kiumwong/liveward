@@ -16,6 +16,10 @@ import { previewDocument } from "../public/design.js";
 import { resolveCuratedPhotos } from "../public/curated-photos.js";
 import { injectFonts } from "../src/fonts/inject.mjs";
 
+import {
+  historicalStudioSource,
+  historicalStudioMarkup,
+} from "../tests/fixtures/historical-studio-source.mjs";
 const assets = new Map();
 for (const name of [
   "index.html",
@@ -32,7 +36,15 @@ for (const name of [
   "content-csp.js",
   "studio-public-auth.js",
 ]) {
-  assets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
+  const bytes = await readFile(new URL("../public/" + name, import.meta.url));
+  assets.set(
+    "/" + name,
+    name === "app.js"
+      ? Buffer.from(historicalStudioSource(bytes.toString("utf8")))
+      : name === "index.html"
+        ? Buffer.from(historicalStudioMarkup(bytes.toString("utf8")))
+        : bytes,
+  );
 }
 // A small-business page analysed by the real snapshot inspector, so the
 // Studio receives genuine detected features.

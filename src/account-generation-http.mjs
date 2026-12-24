@@ -1,0 +1,258 @@
+// Test-only unmounted route. The production Worker does not import this file.
+// No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
+import {
+  completeDocument,
+  inspectAccountGenerationRequest,
+  runAccountGeneration,
+} from "./account-generation-admission.mjs";
+import {
+  chooseModel,
+  dispatchBound,
+  generationMessages,
+  generateText,
+  GenerationError,
+} from "./generation.mjs";
+import {
+  validateEvidence,
+  validateLibraryFeatures,
+  evidenceContext,
+  ReferenceError,
+} from "./references.mjs";
+import { stripInjectedFonts } from "../public/design.js";
+import { workspaceSourceFence } from "./workspace-production-policy.mjs";
+import { createAccountGenerationDelivery } from "./account-generation-delivery.mjs";
+
+const MAX_BODY_BYTES = 240000;
+const STREAM = "application/x-ndjson";
+const headers = {
+  "Cache-Control": "no-store, private",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+};
+
+async function readBody(request) {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let raw = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    raw += decoder.decode();
+    return JSON.parse(raw);
+  } catch {
+    try {
+      await reader.cancel();
+    } catch {
+      // Malformed/disconnected input is not admissible.
+    }
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+// Server-owned preparation uses the same model registry, message constructor,
+// reference validation and conservative bound as the pilot. No expanded photo
+// catalog here: test mode uses its existing legacy/null option consistently.
+function prepare(body, configuredModel) {
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).some(
+      (key) =>
+        ![
+          "prompt",
+          "html",
+          "model",
+          "references",
+          "libraryFeatures",
+          "allowExternalFallback",
+        ].includes(key),
+    ) ||
+    (body.allowExternalFallback !== undefined && body.allowExternalFallback !== false) ||
+    typeof body.prompt !== "string" ||
+    !body.prompt.trim() ||
+    body.prompt.length > 4000 ||
+    (body.html != null && !completeDocument(body.html))
+  )
+    return { status: "invalid_input" };
+  const model = chooseModel(body.model, configuredModel);
+  if (!model)
+    return {
+      status: body.model === undefined || body.model === "auto" ? "unavailable" : "invalid_input",
+    };
+  try {
+    const references = validateEvidence(body.references ?? []);
+    if (references.some((reference) => reference.kind !== "website"))
+      return { status: "invalid_input" };
+    const library = validateLibraryFeatures(body.libraryFeatures);
+    const html = body.html == null ? null : stripInjectedFonts(body.html);
+    if (html !== null && (!completeDocument(html) || html.length > 48000))
+      return { status: "invalid_input" };
+    const messages = generationMessages(
+      body.prompt,
+      html,
+      model,
+      evidenceContext(references),
+      library,
+      null,
+    );
+    return {
+      status: "prepared",
+      input: {
+        html,
+        modelId: model.id,
+        messages,
+        completionParam: model.completionParam ?? "max_tokens",
+        maxTokens: model.max,
+        neurons: dispatchBound(model, messages),
+      },
+    };
+  } catch (error) {
+    if (error instanceof ReferenceError || error instanceof GenerationError)
+      return { status: "invalid_input" };
+    return { status: "unavailable" };
+  }
+}
+
+const codes = Object.freeze({
+  completed: 200,
+  disabled: 404,
+  forbidden: 403,
+  invalid_operation: 400,
+  invalid_input: 400,
+  sign_in_required: 401,
+  session_changed: 401,
+  limit: 429,
+  active: 409,
+  conflict: 409,
+  replay: 409,
+  failed_counted: 502,
+  unknown: 503,
+  unavailable: 503,
+});
+
+function response(result) {
+  const status = codes[result.status] ?? 503;
+  return Response.json(result, { status, headers });
+}
+
+// Only a provider response actually received before output validation fails
+// can be classified as failed_counted. A thrown provider call remains unknown.
+function dispatchOnce(provider) {
+  return async (input) => {
+    const model = chooseModel(undefined, input.modelId);
+    if (
+      !model ||
+      model.max !== input.maxTokens ||
+      (model.completionParam ?? "max_tokens") !== input.completionParam
+    )
+      return { status: "unknown" };
+    let received = false;
+    let invoked = false;
+    const single = {
+      async run(id, options) {
+        if (invoked) throw Error("Duplicate provider invocation refused");
+        invoked = true;
+        const result = await provider.run(id, options);
+        received = true;
+        return result;
+      },
+    };
+    try {
+      const result = await generateText(single, model, input.messages, undefined, null);
+      return { status: "completed", html: result.html };
+    } catch {
+      return { status: received ? "failed_counted" : "unknown" };
+    }
+  };
+}
+
+export function createAccountGenerationHttp({
+  mode,
+  studioOrigin,
+  configuredModel,
+  ledger,
+  accountBinding,
+  provider,
+  deliveryDb,
+}) {
+  const verifyDelivery = createAccountGenerationDelivery({
+    db: deliveryDb,
+    sourceFence: workspaceSourceFence(mode),
+  });
+  return async function handle(request) {
+    const ingress = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
+    if (ingress.status !== "valid") return response({ status: ingress.status });
+    if (
+      typeof provider?.run !== "function" ||
+      typeof deliveryDb?.withSession !== "function" ||
+      typeof accountBinding?.authorize !== "function"
+    )
+      return response({ status: "unavailable" });
+    const body = await readBody(request);
+    const prepared = prepare(body, configuredModel);
+    if (prepared.status !== "prepared") return response({ status: prepared.status });
+    const execute = () =>
+      runAccountGeneration({
+        mode,
+        request,
+        studioOrigin,
+        ledger,
+        accountBinding,
+        prepared: prepared.input,
+        expectedIngress: ingress,
+        dispatch: dispatchOnce(provider),
+        verifyDelivery,
+      });
+    if (request.headers.get("Accept") !== STREAM) return response(await execute());
+
+    // Transport emits the ordinary terminal result envelope. It never
+    // retries, switches provider or refunds if the reader disconnects.
+    let cancelled = false;
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        void execute().then((result) => {
+          if (cancelled) return;
+          try {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: "result",
+                  status: codes[result.status] ?? 503,
+                  data: result,
+                }) + "\n",
+              ),
+            );
+            controller.close();
+          } catch {
+            // The admission has already settled; a disconnected reader
+            // does not authorize another dispatch.
+          }
+        });
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        ...headers,
+        "Content-Type": STREAM + "; charset=utf-8",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  };
+}
