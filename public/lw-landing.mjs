@@ -8,6 +8,7 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
+import { formatQuotaReset } from "/lw-landing-create.mjs";
 
 const STATE_KEY = "lw-landing-state-v1";
 
@@ -379,7 +380,7 @@ export function mountLanding({
     }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
-    const quotaCopy = "Free allowance: 2 generations and 3 refinements a day. Resets daily.";
+    const quotaCopy = `Free allowance: 2 generations and 3 refinements a day. ${formatQuotaReset()}`;
     $("lw-landing-consent-quota").textContent = quotaCopy;
     $("lw-landing-quota-announcement").textContent = quotaCopy;
     openDlg($("lw-landing-consent-dialog"));

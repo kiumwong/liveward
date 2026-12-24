@@ -28,10 +28,47 @@ export const LW_PROMPT_SOURCE = Object.freeze({
   claudeMatch: "pending",
 });
 
+const DAY_MS = 86_400_000;
+
+// Founder decision Dec 24 10:25 ET: show the exact reset time.
+// Verified boundary: account-quota-client.mjs + src/free-quota-
+// projection.mjs + src/account-quota-http.mjs all require
+// resetAtUtc to be the exact next UTC midnight. Render that instant
+// in the user's local timezone (Intl handles DST), always with the
+// local date and "(midnight UTC)" so visible and screen-reader copy
+// are identical and unambiguous across date rollover.
+export function nextQuotaResetAt(now = Date.now()) {
+  const ms = Number.isFinite(now) ? now : Date.now();
+  return new Date((Math.floor(ms / DAY_MS) + 1) * DAY_MS);
+}
+
+export function formatQuotaReset(
+  resetAtUtc,
+  { now = Date.now(), timeZone, locale = "en-US" } = {},
+) {
+  const parsed = resetAtUtc ? Date.parse(resetAtUtc) : NaN;
+  const reset =
+    Number.isFinite(parsed) && parsed % DAY_MS === 0 ? new Date(parsed) : nextQuotaResetAt(now);
+  try {
+    const when = new Intl.DateTimeFormat(locale, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+      ...(timeZone ? { timeZone } : {}),
+    }).format(reset);
+    return `Resets ${when} (midnight UTC).`;
+  } catch {
+    return `Resets ${reset.toISOString().replace("T", " ").replace(".000Z", " UTC")} (midnight UTC).`;
+  }
+}
+
 const MESSAGES = Object.freeze({
   completed: "Your website draft is ready in the editor.",
-  limit_personal: "You've used today's free generations. Your idea is kept — Resets daily.",
-  limit_shared: "Today's shared free allowance is used up. Your idea is kept — Resets daily.",
+  limit_personal: "You've used today's free generations. Your idea is kept.",
+  limit_shared: "Today's shared free allowance is used up. Your idea is kept.",
   sign_in_required: "Sign in to create. Your idea is kept right here.",
   session_changed: "Your sign-in changed, so nothing was created. Your idea is kept.",
   editor_changed: "Your idea changed while creating, so the result wasn't applied.",
@@ -51,23 +88,30 @@ const MESSAGES = Object.freeze({
   guest_off: "Sign in to create — guest creation is off. Your idea is kept.",
 });
 
-export function landingCreateMessage(result) {
+export function landingCreateMessage(result, options = {}) {
   if (!result) return MESSAGES.unknown;
-  if (result.status === "limit")
-    return result.reason === "personal_generate" || result.reason === "personal_refine"
-      ? MESSAGES.limit_personal
-      : MESSAGES.limit_shared;
+  if (result.status === "limit") {
+    const base =
+      result.reason === "personal_generate" || result.reason === "personal_refine"
+        ? MESSAGES.limit_personal
+        : MESSAGES.limit_shared;
+    return `${base} ${formatQuotaReset(result.resetAtUtc, options)}`;
+  }
   return MESSAGES[result.status] ?? MESSAGES.unknown;
 }
 
-// Quota view model for the consent modal. Reset copy is provisional:
-// "Resets daily" is Job's recommendation, still Kiu's ruling; the
-// server reset instant (UTC midnight) is never shown as local time.
-export function quotaViewModel(view) {
+// Quota view model for the consent modal. Exact reset time per
+// founder decision Dec 24 10:25 ET; known views use the server
+// resetAtUtc, checking/unknown uses the verified next-UTC-midnight
+// policy boundary. Same copy is used visibly and in the live region.
+export function quotaViewModel(view, options = {}) {
+  const resetCopy = formatQuotaReset(view?.resetAtUtc, options);
   if (!view || view.known !== true)
     return Object.freeze({
       known: false,
-      copy: "Free allowance: 2 generations and 3 refinements a day. Resets daily. (Checking your remaining allowance…)",
+      resetAtUtc: nextQuotaResetAt(options.now).toISOString(),
+      resetCopy,
+      copy: `Free allowance: 2 generations and 3 refinements a day. ${resetCopy} (Checking your remaining allowance…)`,
       canGenerate: null,
       guestGenerationEnabled: false,
     });
@@ -78,8 +122,10 @@ export function quotaViewModel(view) {
     known: true,
     generateRemaining: g,
     refineRemaining: r,
+    resetAtUtc: view.resetAtUtc,
+    resetCopy,
     copy:
-      `Free allowance: ${g} of 2 generations and ${r} of 3 refinements left today. Resets daily.` +
+      `Free allowance: ${g} of 2 generations and ${r} of 3 refinements left today. ${resetCopy}` +
       (sharedOut ? " Today's shared allowance is used up." : ""),
     canGenerate: g > 0 && !sharedOut,
     guestGenerationEnabled: view.guestGenerationEnabled === true,
@@ -124,7 +170,10 @@ export function createLandingCreateController({
     // server admission at dispatch remains authoritative).
     async quota() {
       const outcome = await quota.refresh();
-      return Object.freeze({ outcome: outcome.status, view: quotaViewModel(quota.readView()) });
+      return Object.freeze({
+        outcome: outcome.status,
+        view: quotaViewModel(quota.readView(), { now: clock() }),
+      });
     },
     clearQuota: () => quota.clear(),
     stopWaiting: () => generation.stopWaiting(),
@@ -146,7 +195,10 @@ export function createLandingCreateController({
           prompt: state.brief,
           ...(resolved.length ? { references: resolved.map((r) => r.evidence) } : {}),
         });
-        if (result.status !== "completed") return result;
+        if (result.status !== "completed")
+          return result.status === "limit"
+            ? Object.freeze({ ...result, resetAtUtc: nextQuotaResetAt(clock()).toISOString() })
+            : result;
         // canApply must be checked synchronously before handoff.
         if (result.canApply?.() !== true) return Object.freeze({ status: "editor_changed" });
         const handoff = Object.freeze({
