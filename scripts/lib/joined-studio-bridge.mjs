@@ -30,6 +30,7 @@ export async function runJoinedStudioBridge({
   mf,
   fixtureOrigin,
   account,
+  createAccounts,
   accountRef,
   projectId,
   manifestSha256,
@@ -308,31 +309,130 @@ export async function runJoinedStudioBridge({
           {},
           { timeout: 15000 },
         );
-        if (width === 1440) {
-          // Create with no website open makes one from the prompt, then generates once.
-          const q = await context.newPage();
-          await q.goto(listenerOrigin + "/");
-          await q.waitForFunction(
-            () => globalThis.document.documentElement.dataset.workspaceMount === "on",
-            {},
-            { timeout: 15000 },
-          );
-          await q.fill("#prompt", "A bakery in Austin called Rise & Crumb");
-          await q.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
-          const requestsBefore = counts.generation;
-          await q.click("#generate");
-          await q.waitForFunction(
-            () => globalThis.__LW_JOIN_SEAM__?.getHtml?.()?.length > 0,
-            {},
-            {
-              timeout: 15000,
-            },
-          );
-          assert.equal(counts.generation, requestsBefore + 1, "exactly one generation request");
-          assert.equal((await q.locator("#workspaceProjectList button").count()) >= 1, true);
-          await q.close();
-          counts.generation = 0; // the later no-generation checks cover the saved-site flow
+        // Create with no website open: one action, one new website, one generation.
+        const scenarios = [
+          {
+            label: "fresh account",
+            account: createAccounts[width === 1440 ? "desktop" : "mobile"].ok,
+            repeat: true,
+          },
+          {
+            label: "refused creation",
+            account: createAccounts[width === 1440 ? "desktop" : "mobile"].fail,
+            fail: true,
+          },
+          ...(width === 1440
+            ? [{ label: "existing-project account", account, existing: true }]
+            : []),
+        ];
+        for (const sc of scenarios) {
+          const sctx = await browser.newContext({
+            viewport: { width, height: 900 },
+            ignoreHTTPSErrors: true,
+          });
+          try {
+            await sctx.route("**/*", (r) =>
+              new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+            );
+            await sctx.addCookies([
+              {
+                name: "__Host-liveward_session",
+                value: sc.account.token,
+                domain: "127.0.0.1",
+                path: "/",
+                secure: true,
+                httpOnly: true,
+                sameSite: "Strict",
+              },
+            ]);
+            const ck = { Cookie: "__Host-liveward_session=" + sc.account.token };
+            const ref = (await (await get("/api/workspace/account-binding", ck)).json()).accountRef;
+            const list = async () => {
+              const res = await get("/api/projects", { ...ck, "X-Liveward-Account-Ref": ref });
+              assert.equal(res.status, 200, sc.label + " list");
+              const body = await res.json();
+              return body.projects ?? body.items ?? [];
+            };
+            const before = (await list()).length;
+            const q = await sctx.newPage();
+            const qerrors = [];
+            q.on("pageerror", (e) => qerrors.push(e.message));
+            let creates = 0;
+            await q.route("**/api/projects", async (route) => {
+              if (route.request().method() === "POST") {
+                creates++;
+                if (sc.fail) return route.fulfill({ status: 503, body: "{}" });
+              }
+              return route.continue();
+            });
+            await q.goto(listenerOrigin + "/");
+            await q.waitForFunction(
+              () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+              {},
+              { timeout: 15000 },
+            );
+            await q.fill("#prompt", "A bakery in Austin called Rise & Crumb");
+            await q.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
+            const requestsBefore = counts.generation;
+            if (sc.repeat) {
+              await q.evaluate(() => {
+                const b = globalThis.document.getElementById("generate");
+                b.click();
+                b.click();
+                b.click();
+              });
+            } else await q.click("#generate");
+            if (sc.fail) {
+              await q.waitForFunction(
+                () =>
+                  /couldn't confirm|wasn't created|Creation not confirmed|Website not created/i.test(
+                    globalThis.document.body.innerText,
+                  ),
+                {},
+                { timeout: 15000 },
+              );
+              await q.waitForTimeout(1000);
+              assert.equal(counts.generation, requestsBefore, sc.label + ": no generation");
+              assert.equal((await list()).length, before, sc.label + ": no website created");
+              assert.equal(creates, 1, sc.label + ": no implicit retry");
+            } else {
+              if (sc.existing || width !== 1440) {
+                // The shared fixture pool is spent by earlier cases (limit reply): the request is still
+                // sent exactly once and the account keeps its other websites.
+                for (let n = 0; n < 60 && counts.generation === requestsBefore; n++)
+                  await q.waitForTimeout(250);
+              } else
+                await q.waitForFunction(
+                  () => globalThis.__LW_JOIN_SEAM__?.getHtml?.()?.length > 0,
+                  {},
+                  { timeout: 20000 },
+                );
+              await q.waitForTimeout(1000);
+              assert.equal(counts.generation, requestsBefore + 1, sc.label + ": one generation");
+              assert.equal(creates, 1, sc.label + ": one creation");
+              const after = await list();
+              assert.equal(after.length, before + 1, sc.label + ": exactly one new website");
+              const newest = after.find(
+                (x) => !(sc.existing && (x.id ?? x.projectId) === projectId),
+              );
+              assert.ok(newest, sc.label + ": new website present");
+              const pid =
+                after.map((x) => x.id ?? x.projectId).find((id) => id !== projectId) ??
+                newest.id ??
+                newest.projectId;
+              const stored = await get("/api/projects/" + pid, {
+                ...ck,
+                "X-Liveward-Account-Ref": ref,
+              });
+              assert.equal(stored.status, 200, sc.label + ": reopen");
+            }
+            assert.equal(qerrors.length, 0, qerrors.join("; ").slice(0, 300));
+            await q.close();
+          } finally {
+            await sctx.close();
+          }
         }
+        counts.generation = 0; // the later no-generation checks cover the saved-site flow
         const projectButton = p
           .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
           .first();

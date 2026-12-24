@@ -2122,40 +2122,86 @@ async function bootstrapStudioJoinInner({
     },
   });
   generationRef.current = generation;
+  let creatingFromPrompt = false;
   const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
+    if (creatingFromPrompt) return freeze({ status: "local_busy" });
     let r = await generation.submit(kind);
     const noWebsiteOpen = (x) =>
       x.status === "blocked" &&
       !x.copy &&
       (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
-    // Create with no website open: make one from the prompt through the same
-    // verified, durable creation path as the workspace panel, then generate once.
-    // Never creates twice and never retries a refused or unconfirmed creation.
-    if (noWebsiteOpen(r) && kind === "generate" && typeof mount.createWebsite === "function") {
+    const say = (note) => {
+      live.announce(note);
+      const hint = doc.getElementById?.("creationHint");
+      if (hint) hint.textContent = note;
+    };
+    // Create with no website open is one user action: confirm there is no open
+    // website, create one through the verified durable path with the user's name
+    // and prompt, confirm the new website is the open one for the same verified
+    // session, then generate once. No implicit retry of a refused or uncertain
+    // creation; every stop says what to do next.
+    if (
+      noWebsiteOpen(r) &&
+      kind === "generate" &&
+      typeof mount.createWebsite === "function" &&
+      appSeam?.getCurrentProjectId?.() === null
+    ) {
       const prompt = String(doc.getElementById?.("prompt")?.value ?? "").trim();
-      if (prompt) {
-        const title =
-          prompt.split(/\r?\n/, 1)[0].replace(/\s+/g, " ").slice(0, 80).trim() || "My website";
-        live.announce("Creating your website");
-        const created = await mount.createWebsite({ title, brief: prompt.slice(0, 4000) });
+      const options = appSeam.captureCreationOptions?.();
+      const typed = String(options?.title ?? "").trim();
+      const title = typed && typed !== "Sunday Studio" ? typed : "My website";
+      if (!prompt || title.length > 120 || prompt.length > 4000 || options?.referenceCount > 0) {
+        say(
+          !prompt
+            ? "Describe your project first."
+            : "Shorten the website name (120 characters) or description (4,000 characters) and press Create again.",
+        );
+        return freeze({ status: "blocked", reason: "creation_input_invalid" });
+      }
+      const before = identityHolder.get();
+      creatingFromPrompt = true;
+      say("Creating your website…");
+      try {
+        const created = await mount.createWebsite({ title, brief: prompt });
+        if (created?.action !== "created") {
+          say(
+            created?.action === "unknown" || created?.reason === "creation_unconfirmed"
+              ? "We couldn't confirm your website was created. Check your websites before trying again."
+              : "Your website wasn't created. Check your account, then press Create again.",
+          );
+          return freeze({ status: "blocked", reason: "creation_not_confirmed" });
+        }
+        const now = identityHolder.get();
+        const sameSession =
+          !!before &&
+          !!now &&
+          before.accountRef === now.accountRef &&
+          before.epoch === now.epoch &&
+          before.expiresAt === now.expiresAt;
         if (
-          created?.action === "created" &&
-          ["opened", "reloaded", "already_open"].includes(created.opened)
-        )
-          r = await generation.submit(kind);
+          !sameSession ||
+          !["opened", "reloaded", "already_open"].includes(created.opened) ||
+          appSeam.getCurrentProjectId?.() !== created.projectId ||
+          appSeam.restoreCreationOptions?.(options, created.projectId) !== true
+        ) {
+          say(
+            "Your website was created, but generation did not start. Open it from your websites, then press Create.",
+          );
+          return freeze({ status: "blocked", reason: "creation_context_changed" });
+        }
+        r = await generation.submit(kind);
+      } finally {
+        creatingFromPrompt = false;
       }
     }
     // Anything still blocked with no copy used to be silent: say what to do,
     // visibly, and move focus to the create box.
     if (noWebsiteOpen(r)) {
-      const note = "Create or open a website in your workspace first, then press Create again.";
-      live.announce(note);
-      const hint = doc.getElementById?.("creationHint");
-      if (hint) hint.textContent = note;
+      say("Create or open a website in your workspace first, then press Create again.");
       mount.focusCreateWebsite?.();
       return r;
     }
