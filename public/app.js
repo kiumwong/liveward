@@ -1163,10 +1163,35 @@ function showStage(name) {
     name = draftRevision > 0 ? "editor" : "landing";
   }
   currentStage = name;
-  $("landing").hidden = name !== "landing";
+  // One screen-state owner: when R9.2 landing is mounted it replaces the
+  // legacy composer; other stages hide it. Flag-off root stays hidden.
+  const r92Root = $("lw-landing-root");
+  const r92On = r92Root?.dataset?.lwLandingMounted === "true";
+  if (r92Root) r92Root.hidden = !(r92On && name === "landing");
+  $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
+  // Focus rescue: if the focused element was inside a stage this
+  // transition just hid (editor/dashboard heading on Home return),
+  // focus would drop to <body> and keyboard/SR users lose place.
+  // Move it to the incoming stage heading only in that case; callers
+  // that set focus after showStage (editor handoff) still win.
+  const active = document.activeElement;
+  if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const target =
+      name === "landing"
+        ? $(r92On ? "lw-landing-heading" : "landingHeading")
+        : name === "editor"
+          ? $("editorHeading")
+          : name === "projects"
+            ? (document.getElementById("workspaceMountTitle") ?? $("projectsHeading"))
+            : $("reviewHeading");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus?.();
+    }
+  }
   updateFlow();
   revealPreview();
 }
@@ -2667,6 +2692,7 @@ $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
   if (PUBLIC_WORKSPACE_BOOT) {
     if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    showStage("projects");
     const title = document.getElementById("workspaceMountTitle");
     title?.scrollIntoView?.({ block: "start" });
     title?.focus?.();
@@ -2951,6 +2977,13 @@ enforcePublishBoundary();
 // through this seam. lease() snapshots the canApply fence; applyGenerated
 // commits through the normal commitDraft history path. No token access.
 globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  // Single screen-state owner (ChatGPT #234): composed pieces route
+  // stage changes through showStage, never hide/show stages directly.
+  showStage: (name) => {
+    if (!["landing", "editor", "review", "projects"].includes(name)) return false;
+    showStage(name);
+    return true;
+  },
   getHtml: () => html,
   lease: () =>
     Object.freeze({

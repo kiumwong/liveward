@@ -11,9 +11,10 @@ import { createCreationContract } from "../public/join/studio-join.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
-test("studio entry composes landing when joined workspace is server-enabled", () => {
+test("studio entry composes landing only on explicit R9.2 flag, not Workspace", () => {
   const entry = read("public/join/studio-entry.mjs");
-  assert.match(entry, /joined\?\.enabled === true/);
+  assert.match(entry, /__LW_R92_FE1_ENABLED__ === "true"/);
+  assert.doesNotMatch(entry, /joined\?\.enabled === true \|\|/);
   assert.match(entry, /composeLandingPiece\(/);
   assert.match(entry, /joined,/);
 });

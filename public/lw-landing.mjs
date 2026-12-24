@@ -67,9 +67,11 @@ export function mountLanding({
   const start = $("lw-landing-create");
   const status = $("lw-landing-status");
   const createStatus = $("lw-landing-create-status");
+  // One live region only: visible create status announces; the sr-only
+  // status node is not live, so screen readers hear each message once.
   const announce = (msg) => {
-    status.textContent = msg;
     if (createStatus) createStatus.textContent = msg;
+    else if (status) status.textContent = msg;
   };
   let selectedTemplate = -1;
   let pendingTemplate = -1;
@@ -77,6 +79,7 @@ export function mountLanding({
   let signedIn = false;
   let consentQuotaState = "checking";
   let consentQuotaRequest = 0;
+  let consentIdentityKey = null;
   let creating = false;
   let landedInEditor = false;
   // Fresh vs existing draft (#228): fingerprint of the brief that
@@ -194,18 +197,35 @@ export function mountLanding({
       const b = doc.createElement("button");
       b.type = "button";
       b.className = "lw-landing-template";
+      b.dataset.templateIndex = String(i);
       b.setAttribute("aria-label", "Use " + t.type + " template");
       b.setAttribute("aria-pressed", String(selectedTemplate === i));
       b.innerHTML =
         '<span class="lw-landing-preview" aria-hidden="true"><img alt=""></span>' +
         '<span class="lw-landing-tname"></span><span class="lw-landing-tdesc"></span>' +
         '<span class="lw-landing-tuse">' +
-        (selectedTemplate === i ? "Selected · edit prompt" : "Use template") +
+        (selectedTemplate === i
+          ? createController?.templateSupported === false
+            ? "Selected prompt · template not applied yet — tap to clear"
+            : "Selected · edit prompt"
+          : "Use template") +
         "</span>";
       b.querySelector("img").src = STARTER_PREVIEWS[i];
       b.querySelector(".lw-landing-tname").textContent = t.type;
       b.querySelector(".lw-landing-tdesc").textContent = t.note;
       b.onclick = () => {
+        if (selectedTemplate === i) {
+          // Explicit clear path: keep the edited prompt, drop only
+          // the template selection Create cannot apply yet.
+          selectedTemplate = -1;
+          sync();
+          renderGallery($("lw-landing-search").value);
+          announce(
+            "Template selection cleared. Your edited prompt is kept and will be used as written.",
+          );
+          doc.querySelector(`[data-template-index="${i}"]`)?.focus();
+          return;
+        }
         if (brief.value.trim()) {
           pendingTemplate = i;
           openDlg($("lw-landing-replace-dialog"));
@@ -247,7 +267,12 @@ export function mountLanding({
     brief.value = t.prompt.replace("{name}", sn.value.trim() || "my business");
     sync();
     renderGallery($("lw-landing-search").value);
-    status.textContent = t.type + " template selected. Edit the ready-to-edit prompt.";
+    announce(
+      createController?.templateSupported === false
+        ? t.type +
+            " starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt."
+        : t.type + " template selected. Edit the ready-to-edit prompt.",
+    );
     brief.focus();
     brief.setSelectionRange(0, 0);
   }
@@ -313,7 +338,7 @@ export function mountLanding({
         inspireRefs.splice(i, 1);
         renderInspire();
         persist();
-        status.textContent = "Inspiration removed.";
+        announce("Inspiration removed.");
         t.focus();
       };
       chip.appendChild(x);
@@ -327,6 +352,7 @@ export function mountLanding({
     if (v !== signedIn) {
       consentQuotaRequest++;
       consentQuotaState = "checking";
+      consentIdentityKey = null;
       createController?.clearQuota?.();
       const dlg = $("lw-landing-consent-dialog");
       if (dlg?.open) dlg.close();
@@ -347,12 +373,12 @@ export function mountLanding({
   brief.addEventListener("input", sync);
   $("lw-landing-search").addEventListener("input", (e) => {
     renderGallery(e.target.value);
-    status.textContent = $("lw-landing-gallery-count").textContent + " shown.";
+    announce($("lw-landing-gallery-count").textContent + " shown.");
   });
   $("lw-landing-replace-cancel").onclick = () => {
     pendingTemplate = -1;
     closeDlg($("lw-landing-replace-dialog"));
-    status.textContent = "Your idea is kept.";
+    announce("Your idea is kept.");
   };
   $("lw-landing-replace-confirm").onclick = () => {
     const i = pendingTemplate;
@@ -394,7 +420,7 @@ export function mountLanding({
     clarifyType = -1;
     sync();
     closeDlg($("lw-landing-clarify-dialog"));
-    status.textContent = "Clarification added to your editable brief.";
+    announce("Clarification added to your editable brief.");
   };
   $("lw-landing-inspiration-toggle").onclick = () => {
     if (createController?.inspirationSupported === false) {
@@ -452,7 +478,7 @@ export function mountLanding({
     persist();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
     closeDlg($("lw-landing-inspire-dialog"));
-    status.textContent = "Inspiration added to your brief.";
+    announce("Inspiration added to your brief.");
   };
   $("lw-landing-site-name").addEventListener("input", (e) => {
     autoName = false;
@@ -475,7 +501,7 @@ export function mountLanding({
       }
       if (r?.signedIn) {
         setSignedIn(true);
-        status.textContent = "Signed in. Your idea is kept — nothing was created.";
+        announce("Signed in. Your idea is kept — nothing was created.");
         (brief.value.trim() ? start : brief).focus();
         return;
       }
@@ -491,28 +517,28 @@ export function mountLanding({
     if (onProfile || auth?.openProfile) {
       try {
         await (onProfile ?? auth.openProfile)();
-        status.textContent = "Account settings. Your idea is kept.";
+        announce("Account settings. Your idea is kept.");
       } catch {
-        status.textContent = "Account settings couldn't open. Your idea is kept.";
+        announce("Account settings couldn't open. Your idea is kept.");
       }
       return;
     }
     // No receiver wired: say so honestly instead of clicking a hidden
     // legacy button (composition gap, Kevin dashboard/profile lane).
-    status.textContent = "Account settings aren't available here yet. Your idea is kept.";
+    announce("Account settings aren't available here yet. Your idea is kept.");
   };
   $("lw-landing-my-websites").onclick = async () => {
     if (onMyWebsites) {
       persist();
       try {
         await onMyWebsites({ brief: brief.value, selectedTemplate });
-        status.textContent = "Your websites. Your idea is kept here.";
+        announce("Your websites. Your idea is kept here.");
       } catch {
-        status.textContent = "Your websites couldn't open. Your idea is kept here.";
+        announce("Your websites couldn't open. Your idea is kept here.");
       }
       return;
     }
-    status.textContent = "Your websites aren't available here yet. Your idea is kept.";
+    announce("Your websites aren't available here yet. Your idea is kept.");
   };
 
   // Inspiration states before consent (#229): when the controller
@@ -538,7 +564,7 @@ export function mountLanding({
     renderInspire();
     persist();
     if (result?.status === "resolved") {
-      status.textContent = "Inspiration checked and ready.";
+      announce("Inspiration checked and ready.");
       return true;
     }
     announce(
@@ -554,6 +580,13 @@ export function mountLanding({
       // Guest generation is off in v0.5.9; sign-in entry only.
       announce("Sign in to create — guest creation is off. Your idea is kept.");
       openDlg($("lw-landing-auth-dialog"));
+      return;
+    }
+    if (selectedTemplate >= 0 && createController?.templateSupported === false) {
+      announce(
+        "That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.",
+      );
+      doc.querySelector(`[data-template-index="${selectedTemplate}"]`)?.focus();
       return;
     }
     if (inspireRefs.length && createController?.resolveInspiration) {
@@ -573,6 +606,7 @@ export function mountLanding({
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
+    consentIdentityKey = createController?.identityKey?.() ?? null;
     // #230: checking shows no counts/reset claim; visible text only,
     // announcement set once when the known view arrives (no duplicate).
     $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
@@ -608,7 +642,11 @@ export function mountLanding({
           state: "unavailable",
           copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
         };
-      if (request === consentQuotaRequest && $("lw-landing-consent-dialog").open) {
+      if (
+        request === consentQuotaRequest &&
+        $("lw-landing-consent-dialog").open &&
+        (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
+      ) {
         $("lw-landing-consent-quota").textContent = view.copy;
         $("lw-landing-quota-announcement").textContent = view.copy;
         consentQuotaState = view.known
@@ -618,6 +656,21 @@ export function mountLanding({
           : (view.state ?? "unavailable");
         syncConsentContinue();
         if (consentQuotaState === "exhausted") announce(view.copy + " Your idea is kept.");
+      } else if (
+        request === consentQuotaRequest &&
+        $("lw-landing-consent-dialog").open &&
+        consentIdentityKey !== null &&
+        createController?.identityKey?.() !== consentIdentityKey
+      ) {
+        // Account changed during quota check: discard counts, show
+        // unavailable (never stale known), Continue stays fenced by
+        // the identity guard until consent is reopened.
+        consentQuotaState = "unavailable";
+        createController?.clearQuota?.();
+        $("lw-landing-consent-quota").textContent =
+          "We couldn't check your remaining allowance. Creating will confirm it first.";
+        $("lw-landing-quota-announcement").textContent = $("lw-landing-consent-quota").textContent;
+        syncConsentContinue();
       }
     }
   };
@@ -635,6 +688,14 @@ export function mountLanding({
     if (creating) return;
     // Defense in depth: disabled state is not the only gate.
     if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
+      consentIdentityKey = null;
+      consentQuotaState = "checking";
+      createController?.clearQuota?.();
+      closeDlg($("lw-landing-consent-dialog"));
+      announce("Your account changed, so nothing was created. Your idea is kept.");
+      return;
+    }
     const consent = $("lw-landing-consent-check").checked;
     closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
@@ -664,6 +725,11 @@ export function mountLanding({
           doc.querySelector(".lw-landing-inspire-chip button")?.focus();
         }
         if (r?.status === "sign_in_required") setSignedIn(false);
+        if (r?.status === "account_changed") {
+          consentIdentityKey = null;
+          consentQuotaState = "checking";
+          createController?.clearQuota?.();
+        }
       } catch {
         announce(
           "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
@@ -759,6 +825,7 @@ export function mountLanding({
       if (next.createController) {
         createController = next.createController;
         renderInspire();
+        renderGallery($("lw-landing-search").value);
       }
       if (next.onMyWebsites) onMyWebsites = next.onMyWebsites;
       if (next.onProfile) onProfile = next.onProfile;
