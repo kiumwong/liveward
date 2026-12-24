@@ -1227,3 +1227,8 @@ html[data-workspace-mount="on"] #referenceList input:not([type="checkbox"]):not(
 #lw-landing-profile {
   border-radius: 999px;
 }
+
+/* Acceptance fix Dec 24: template cards are rectangular, not pills. */
+.lw-landing button.lw-landing-template {
+  border-radius: 13px;
+}
