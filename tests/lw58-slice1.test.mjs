@@ -41,3 +41,52 @@ test("dashboard cards with client-side search, no refetch in filter", () => {
   assert.match(filter, /No websites match your search/);
   assert.match(css, /\.lw-workspace-card\[hidden\]/);
 });
+
+test("signed-out gating: private controls hidden, no save-state paint", async () => {
+  const { createStudioMount } = await import("../public/workspace-mount.mjs");
+  const els = {};
+  const mk = (tag) => ({
+    tag,
+    children: [],
+    dataset: {},
+    textContent: "",
+    innerHTML: "",
+    hidden: false,
+    setAttribute() {},
+    addEventListener() {},
+    appendChild(c) {
+      this.children.push(c);
+      return c;
+    },
+    querySelector(sel) {
+      return (els[sel] ??= mk("div"));
+    },
+  });
+  const body = mk("body");
+  const doc = { documentElement: mk("html"), body, createElement: mk, querySelector: () => body };
+  const m = createStudioMount({
+    document: doc,
+    fetchFn: async () => ({ ok: false, status: 401, json: async () => null }),
+    flags: { workspaceMountEnabled: true },
+    quotaState: {
+      known: true,
+      generateRemaining: 2,
+      refineRemaining: 3,
+      sharedAttemptsRemaining: 25,
+    },
+  });
+  assert.equal(m.enabled, true);
+  await new Promise((r) => setTimeout(r, 20));
+  for (const sel of [
+    "#workspaceSave",
+    "#workspaceHistory",
+    "#workspaceHistoryList",
+    "#workspaceProjectList",
+    "#lw-workspace-project-search",
+    "#workspacePublishNote",
+    "#workspaceQuotaNote",
+  ])
+    assert.equal(els[sel].hidden, true, `${sel} hidden while signed out`);
+  assert.match(els["#workspaceSaveStatus"].textContent, /Signed out|Checking your account/);
+  assert.doesNotMatch(els["#workspaceSaveStatus"].textContent, /Not saved yet|Saved/);
+});

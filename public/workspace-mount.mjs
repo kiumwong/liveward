@@ -301,17 +301,17 @@ export function createStudioMount({
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
     '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
-    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
+    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
-    '<label for="lw-workspace-project-search">Search your websites</label>' +
-    '<input id="lw-workspace-project-search" type="search" autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
+    '<label id="lw-workspace-project-search-label" for="lw-workspace-project-search" hidden>Search your websites</label>' +
+    '<input id="lw-workspace-project-search" type="search" hidden autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
     '<p id="lw-workspace-project-search-status"></p>' +
-    '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites"></ul>' +
-    '<button id="workspaceSave" type="button">Save</button>' +
+    '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites" hidden></ul>' +
+    '<button id="workspaceSave" type="button" hidden>Save</button>' +
     '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
-    '<button id="workspaceHistory" type="button">History</button>' +
-    '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
+    '<button id="workspaceHistory" type="button" hidden>History</button>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history" hidden></ul>' +
     '<p id="workspaceExpiryNote" role="note" hidden></p>' +
     '<p id="workspaceRemoteNote" role="note" hidden></p>' +
     '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
@@ -325,7 +325,7 @@ export function createStudioMount({
     '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
     '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspaceQuotaNote" role="note" hidden></p>' +
-    '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
+    '<p id="workspacePublishNote" hidden>Publishing isn\'t available yet</p>';
   // LW58 slice 1: integrated workspace header region — mount before the
   // editor shell, never as a trailing section appended after it.
   const editorEl = doc.querySelector("#editor");
@@ -404,6 +404,10 @@ export function createStudioMount({
   const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
   const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
+  const saveBtn = section.querySelector("#workspaceSave");
+  const historyBtn = section.querySelector("#workspaceHistory");
+  const publishNoteEl = section.querySelector("#workspacePublishNote");
+  const projectSearchLabelEl = section.querySelector("#lw-workspace-project-search-label");
   const showNote = (el, text) => {
     el.hidden = !text;
     el.textContent = text ?? "";
@@ -494,6 +498,7 @@ export function createStudioMount({
   }
 
   const render = () => {
+    const identityActive = session.identity?.status === "active";
     const quota = quotaState
       ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone })
       : null;
@@ -504,15 +509,28 @@ export function createStudioMount({
       !quotaPresentationOwner.closest?.("[hidden]");
     showNote(
       quotaNoteEl,
-      quota?.mounted && !joinedQuotaVisible
+      identityActive && quota?.mounted && !joinedQuotaVisible
         ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
         : "",
     );
+    // LW58 signed-out gating (ChatGPT/Dot Dec 24): private dashboard
+    // and editor controls stay out of view/keyboard/AT until identity
+    // is verified active; Save/History additionally need an active
+    // eligible project. Signed-out/checking never paints a save state.
+    const hasActiveProject = !!canonicalHead || !!session.autosave?.projectId;
+    if (projectSearchLabelEl) projectSearchLabelEl.hidden = !identityActive;
+    if (projectSearchEl) projectSearchEl.hidden = !identityActive;
+    if (projectSearchStatusEl) projectSearchStatusEl.hidden = !identityActive;
+    listEl.hidden = !identityActive;
+    saveBtn.hidden = !identityActive || !hasActiveProject;
+    historyBtn.hidden = !identityActive || !hasActiveProject;
+    historyEl.hidden = !identityActive || !hasActiveProject;
+    if (publishNoteEl) publishNoteEl.hidden = !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
-      : checking
+      : checking || !session.identity
         ? "Checking your account…"
-        : signedOutNotice && session.identity?.status !== "active"
+        : !identityActive
           ? "Signed out — sign in to see your websites"
           : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
     if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
