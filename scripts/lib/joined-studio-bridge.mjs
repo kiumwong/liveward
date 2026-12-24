@@ -391,6 +391,13 @@ export async function runJoinedStudioBridge({
                 {},
                 { timeout: 15000 },
               );
+              const shown = q.locator("#status");
+              assert.equal(await shown.isVisible(), true, sc.label + ": message is visible");
+              assert.match(
+                (await shown.textContent()) ?? "",
+                /couldn't confirm|wasn't created/i,
+                sc.label + ": visible message says why",
+              );
               await q.waitForTimeout(1000);
               assert.equal(counts.generation, requestsBefore, sc.label + ": no generation");
               assert.equal((await list()).length, before, sc.label + ": no website created");

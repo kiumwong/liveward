@@ -2136,8 +2136,12 @@ async function bootstrapStudioJoinInner({
       (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
     const say = (note) => {
       live.announce(note);
-      const hint = doc.getElementById?.("creationHint");
-      if (hint) hint.textContent = note;
+      // #creationHint lives inside the collapsed options panel, so it is never seen.
+      // #status is the visible line under the create box: say it there.
+      for (const id of ["creationHint", "status"]) {
+        const el = doc.getElementById?.(id);
+        if (el) el.textContent = note;
+      }
     };
     // Create with no website open is one user action: confirm there is no open
     // website, create one through the verified durable path with the user's name
@@ -2171,7 +2175,9 @@ async function bootstrapStudioJoinInner({
           say(
             created?.action === "unknown" || created?.reason === "creation_unconfirmed"
               ? "We couldn't confirm your website was created. Check your websites before trying again."
-              : "Your website wasn't created. Check your account, then press Create again.",
+              : created?.reason === "not_signed_in"
+                ? "Your website wasn't created because you're not signed in. Sign in with Google, then press Create again."
+                : "Your website wasn't created. Check your account, then press Create again.",
           );
           return freeze({ status: "blocked", reason: "creation_not_confirmed" });
         }
