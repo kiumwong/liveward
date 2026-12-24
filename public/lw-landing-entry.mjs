@@ -27,6 +27,13 @@ export function composeLandingPiece({
     contract && typeof contract.submit === "function"
       ? createLandingCreateController({
           creationContract: contract,
+          getIdentity: () => {
+            try {
+              return joined?.identityHolder?.get?.() ?? null;
+            } catch {
+              return null;
+            }
+          },
           getLandingState: () =>
             handle?.getState?.() ?? {
               brief: "",

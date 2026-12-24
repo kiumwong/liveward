@@ -89,6 +89,10 @@ const MESSAGES = Object.freeze({
   handoff_declined:
     "Your draft generated, but the editor didn't accept it yet. Your idea is kept — please don't create again; check My websites first.",
   guest_off: "Sign in to create — guest creation is off. Your idea is kept.",
+  template_unsupported:
+    "That starter template isn't applied by Create yet, so nothing was sent. Clear the template selection to create from your edited prompt, or keep editing. Your idea is kept.",
+  account_changed:
+    "Your account changed while creating, so the result wasn't applied. Your idea is kept — check My websites before creating again.",
 });
 
 export function landingCreateMessage(result, options = {}) {
@@ -150,6 +154,22 @@ export function quotaViewModel(view, options = {}) {
   });
 }
 
+// Identity fence (Kevin #226): capture the displayed account before
+// any await; a switch/sign-out during quota or Create must never let
+// the new account inherit the old account's counts or result.
+export function landingIdentityKey(identity) {
+  if (!identity || typeof identity !== "object") return null;
+  const ref = identity.accountRef ?? identity.accountId ?? identity.id;
+  if (typeof ref !== "string" || !ref) return null;
+  return JSON.stringify({
+    ref,
+    epoch: Number.isInteger(identity.epoch) ? identity.epoch : null,
+    expiresAt: typeof identity.expiresAt === "string" ? identity.expiresAt : null,
+    verified: identity.verified === true,
+    status: typeof identity.status === "string" ? identity.status : null,
+  });
+}
+
 const fingerprint = (s) =>
   JSON.stringify({
     brief: s.brief,
@@ -194,7 +214,18 @@ export function createLandingCreateController({
       });
   const quota = contract ? null : createAccountQuotaClient({ fetchFn, getIdentity, clock });
   let busy = false;
+  const identityKey = () => {
+    try {
+      return typeof getIdentity === "function" ? landingIdentityKey(getIdentity()) : null;
+    } catch {
+      return null;
+    }
+  };
+  const templateSupported =
+    !contract || contract.supportsSelectedTemplate === true || contract.templateSupported === true;
   return Object.freeze({
+    templateSupported,
+    identityKey,
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {
@@ -204,17 +235,21 @@ export function createLandingCreateController({
             outcome: "unavailable",
             view: quotaViewModel(null, { now: clock(), state: "unavailable" }),
           });
+        const identityBefore = identityKey();
         const raw = await contract.quota();
         const view = raw?.view ?? raw;
+        // Stale/unknown quota (Kevin #226/#230): never trust supplied
+        // copy or counts when the refresh is stale, known is not
+        // explicitly true, or the account changed during the check.
+        const stale = raw?.stale === true || view?.stale === true || raw?.known === false;
+        const identityChanged = identityBefore !== null && identityKey() !== identityBefore;
+        const known = !stale && !identityChanged && view?.known === true;
         return Object.freeze({
-          outcome: view?.known ? "updated" : "unavailable",
-          view:
-            typeof view?.copy === "string"
-              ? view
-              : quotaViewModel(view, {
-                  now: clock(),
-                  state: view?.known ? "known" : "unavailable",
-                }),
+          outcome: known ? "updated" : "unavailable",
+          view: quotaViewModel(known ? view : null, {
+            now: clock(),
+            state: known ? "known" : "unavailable",
+          }),
         });
       }
       const outcome = await quota.refresh();
@@ -253,6 +288,16 @@ export function createLandingCreateController({
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
+      // Template honesty (Kevin #226): until Claude's contract
+      // declares it applies selectedTemplate, refuse before consent
+      // dispatch rather than silently dropping the choice. The
+      // edited starter prompt stays in the brief; clearing the
+      // selection is the explicit path to create from that prompt.
+      if (contract && (state.selectedTemplate ?? -1) >= 0 && !templateSupported)
+        return Object.freeze({ status: "template_unsupported" });
+      const identityBefore = identityKey();
+      if (contract && typeof getIdentity === "function" && identityBefore === null)
+        return Object.freeze({ status: "sign_in_required" });
       const refs = state.references ?? [];
       const resolution = contract?.resolveInspiration
         ? await contract.resolveInspiration(refs)
@@ -263,6 +308,8 @@ export function createLandingCreateController({
           failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
         });
       const resolved = resolution.references ?? [];
+      if (identityBefore !== null && identityKey() !== identityBefore)
+        return Object.freeze({ status: "account_changed" });
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
@@ -286,6 +333,12 @@ export function createLandingCreateController({
           return result.status === "limit"
             ? Object.freeze({ ...result, resetAtUtc: nextQuotaResetAt(clock()).toISOString() })
             : result;
+        // Identity fence before handoff, independent of canApply:
+        // Claude's fence may capture late (Kevin #226), so Job's
+        // pre-submit capture governs whether this account may
+        // receive the result.
+        if (identityBefore !== null && identityKey() !== identityBefore)
+          return Object.freeze({ status: "account_changed" });
         // canApply must be checked synchronously before handoff.
         if (result.canApply?.() !== true) return Object.freeze({ status: "editor_changed" });
         const handoff = Object.freeze({
