@@ -62,6 +62,12 @@ test("signed-out gating: private controls hidden, no save-state paint", async ()
       return (els[sel] ??= mk("div"));
     },
   });
+  // Pre-seed a stale search from a previous account/session.
+  els["#lw-workspace-project-search"] = { ...mk("input"), value: "cafe" };
+  els["#lw-workspace-project-search-status"] = {
+    ...mk("p"),
+    textContent: "No websites match your search",
+  };
   const body = mk("body");
   const doc = { documentElement: mk("html"), body, createElement: mk, querySelector: () => body };
   const m = createStudioMount({
@@ -89,4 +95,10 @@ test("signed-out gating: private controls hidden, no save-state paint", async ()
     assert.equal(els[sel].hidden, true, `${sel} hidden while signed out`);
   assert.match(els["#workspaceSaveStatus"].textContent, /Signed out|Checking your account/);
   assert.doesNotMatch(els["#workspaceSaveStatus"].textContent, /Not saved yet|Saved/);
+  assert.equal(els["#lw-workspace-project-search"].value, "", "stale search cleared");
+  assert.equal(
+    els["#lw-workspace-project-search-status"].textContent,
+    "",
+    "stale search messaging cleared",
+  );
 });

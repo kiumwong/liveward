@@ -521,6 +521,13 @@ export function createStudioMount({
     if (projectSearchLabelEl) projectSearchLabelEl.hidden = !identityActive;
     if (projectSearchEl) projectSearchEl.hidden = !identityActive;
     if (projectSearchStatusEl) projectSearchStatusEl.hidden = !identityActive;
+    // Stale search must not survive sign-out/account change (#227): a
+    // retained query would silently filter the next account's fresh
+    // dashboard and repaint its "no match" messaging.
+    if (!identityActive) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+    }
     listEl.hidden = !identityActive;
     saveBtn.hidden = !identityActive || !hasActiveProject;
     historyBtn.hidden = !identityActive || !hasActiveProject;

@@ -2122,12 +2122,95 @@ async function bootstrapStudioJoinInner({
     },
   });
   generationRef.current = generation;
+  let creatingFromPrompt = false;
   const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    const r = await generation.submit(kind);
+    if (creatingFromPrompt) return freeze({ status: "local_busy" });
+    let r = await generation.submit(kind);
+    const noWebsiteOpen = (x) =>
+      x.status === "blocked" &&
+      !x.copy &&
+      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
+    const say = (note) => {
+      live.announce(note);
+      // #creationHint lives inside the collapsed options panel, so it is never seen.
+      // #status is the visible line under the create box: say it there.
+      for (const id of ["creationHint", "status"]) {
+        const el = doc.getElementById?.(id);
+        if (el) el.textContent = note;
+      }
+    };
+    // Create with no website open is one user action: confirm there is no open
+    // website, create one through the verified durable path with the user's name
+    // and prompt, confirm the new website is the open one for the same verified
+    // session, then generate once. No implicit retry of a refused or uncertain
+    // creation; every stop says what to do next.
+    if (
+      noWebsiteOpen(r) &&
+      kind === "generate" &&
+      typeof mount.createWebsite === "function" &&
+      appSeam?.getCurrentProjectId?.() === null
+    ) {
+      const prompt = String(doc.getElementById?.("prompt")?.value ?? "").trim();
+      const options = appSeam.captureCreationOptions?.();
+      const typed = String(options?.title ?? "").trim();
+      const title = typed && typed !== "Sunday Studio" ? typed : "My website";
+      if (!prompt || title.length > 120 || prompt.length > 4000 || options?.referenceCount > 0) {
+        say(
+          !prompt
+            ? "Describe your project first."
+            : "Shorten the website name (120 characters) or description (4,000 characters) and press Create again.",
+        );
+        return freeze({ status: "blocked", reason: "creation_input_invalid" });
+      }
+      const before = identityHolder.get();
+      creatingFromPrompt = true;
+      say("Creating your website…");
+      try {
+        const created = await mount.createWebsite({ title, brief: prompt });
+        if (created?.action !== "created") {
+          say(
+            created?.action === "unknown" || created?.reason === "creation_unconfirmed"
+              ? "We couldn't confirm your website was created. Check your websites before trying again."
+              : created?.reason === "not_signed_in"
+                ? "Your website wasn't created because you're not signed in. Sign in with Google, then press Create again."
+                : "Your website wasn't created. Check your account, then press Create again.",
+          );
+          return freeze({ status: "blocked", reason: "creation_not_confirmed" });
+        }
+        const now = identityHolder.get();
+        const sameSession =
+          !!before &&
+          !!now &&
+          before.accountRef === now.accountRef &&
+          before.epoch === now.epoch &&
+          before.expiresAt === now.expiresAt;
+        if (
+          !sameSession ||
+          !["opened", "reloaded", "already_open"].includes(created.opened) ||
+          appSeam.getCurrentProjectId?.() !== created.projectId ||
+          appSeam.restoreCreationOptions?.(options, created.projectId) !== true
+        ) {
+          say(
+            "Your website was created, but generation did not start. Open it from your websites, then press Create.",
+          );
+          return freeze({ status: "blocked", reason: "creation_context_changed" });
+        }
+        r = await generation.submit(kind);
+      } finally {
+        creatingFromPrompt = false;
+      }
+    }
+    // Anything still blocked with no copy used to be silent: say what to do,
+    // visibly, and move focus to the create box.
+    if (noWebsiteOpen(r)) {
+      say("Create or open a website in your workspace first, then press Create again.");
+      mount.focusCreateWebsite?.();
+      return r;
+    }
     if (r.status === "ok")
       live.announce(
         kind === "refine" ? "Refinement ready to review" : "Your site is ready to review",
@@ -2321,9 +2404,17 @@ async function bootstrapStudioJoinInner({
     await quotaAdapter.refresh().catch(() => {});
   }
   // Quota adapter announces only its verified or unknown state.
+  const creationContract = createCreationContract({
+    submit,
+    quotaAdapter,
+    appSeam,
+    doc,
+    identityHolder,
+  });
   return freeze({
     enabled: true,
     reason: "joined",
+    creationContract,
     mount,
     generation,
     saver,
@@ -2332,6 +2423,84 @@ async function bootstrapStudioJoinInner({
     refreshIdentity,
     liveRegion: live,
     submit,
+  });
+}
+
+// The one canonical create path, offered to other pieces (the landing composer)
+// so they never run their own generation or quota client. submit() fills the
+// page's own brief and name boxes, then runs exactly the same Create flow the
+// Create button runs (auto-create when no website is open, one generation,
+// verified session, quota, limit copy). The generated page is already applied
+// to the open website by that flow; the returned canApply() only says whether
+// that website is still the open one. References and inspiration are not
+// supported in v0.5.9, so any reference refuses before anything is sent.
+export function createCreationContract({ submit, quotaAdapter, appSeam, doc, identityHolder }) {
+  const setBox = (id, value) => {
+    const el = doc?.getElementById?.(id);
+    if (!el) return false;
+    el.value = value;
+    el.dispatchEvent?.(
+      new (doc.defaultView?.Event ?? globalThis.Event)("input", { bubbles: true }),
+    );
+    return true;
+  };
+  let busy = false;
+  return freeze({
+    async submit(input = {}) {
+      if (input.kind !== undefined && input.kind !== "generate")
+        return freeze({ status: "blocked", reason: "invalid_kind" });
+      if ((input.references ?? []).length > 0)
+        return freeze({ status: "blocked", reason: "references_unsupported" });
+      const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+      if (!prompt) return freeze({ status: "blocked", reason: "invalid_input" });
+      if (busy) return freeze({ status: "local_busy" });
+      busy = true;
+      try {
+        if (!setBox("prompt", prompt)) return freeze({ status: "blocked", reason: "no_composer" });
+        const name = typeof input.siteName === "string" ? input.siteName.trim() : "";
+        // A fresh creation never inherits an old or template name: blank clears the box,
+        // so the canonical flow applies its neutral default name.
+        setBox("title", name);
+        const r = await submit("generate");
+        if (r.status !== "ok") return r;
+        const projectId = appSeam?.getCurrentProjectId?.() ?? null;
+        const html = appSeam?.getHtml?.();
+        if (!projectId || typeof html !== "string" || !html)
+          return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
+        const before = identityHolder?.get?.();
+        return freeze({
+          status: "completed",
+          html,
+          projectId,
+          canApply: () => {
+            const now = identityHolder?.get?.();
+            return (
+              appSeam?.getCurrentProjectId?.() === projectId &&
+              (!before ||
+                (!!now && now.accountRef === before.accountRef && now.epoch === before.epoch))
+            );
+          },
+        });
+      } finally {
+        busy = false;
+      }
+    },
+    async quota() {
+      const out = await quotaAdapter.refresh().catch(() => null);
+      const view = quotaAdapter.snapshot;
+      return freeze({ view: view ?? null, known: !!view, stale: out?.stale === true });
+    },
+    clearQuota: () => quotaAdapter.clearForOperation?.(),
+    // Inspiration is off in v0.5.9: no references resolve, none are sent.
+    async resolveInspiration(refs = []) {
+      return refs.length === 0
+        ? freeze({ status: "resolved", references: [], failedUrls: [] })
+        : freeze({
+            status: "unresolved",
+            references: [],
+            failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
+          });
+    },
   });
 }
 

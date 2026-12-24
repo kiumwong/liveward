@@ -1,8 +1,9 @@
 // Account quota and recovery presentation (LW-KEVIN-02, Kevin, Muse).
 // JOINED COPY (Job, Dec 21 21:28 ET): consumed, not rebuilt. Two
 // copy/a11y patches only, interface unchanged, for Kevin to adopt
-// upstream: (1) visible reset copy is frozen "Resets daily." with a
-// human-readable accessible UTC explanation only for a known view;
+// upstream: (1) visible reset copy is the exact local reset time
+// (founder ruling 2026-12-24, superseding "Resets daily.") only
+// for a known view;
 // (2) message carries no role/aria-live — joined mode has a
 // single live region (#joinLiveRegion) that announces instead.
 // Renders canonical createAccountQuotaClient.readView() snapshots plus typed
@@ -11,11 +12,11 @@
 // Nothing here grants or infers permission to Generate or Refine.
 
 const COPY = Object.freeze({
-  policy: "2 generations + 3 refinements per day. Resets daily.",
-  generationExhausted: "You've used today's 2 generations. Resets daily.",
-  refinementExhausted: "You've used today's 3 refinements. Resets daily.",
-  sharedAttempts: "Liveward's shared daily capacity has been reached. Resets daily.",
-  sharedCompute: "Liveward's shared daily capacity has been reached. Resets daily.",
+  policy: "2 generations + 3 refinements per day.",
+  generationExhausted: "You've used today's 2 generations.",
+  refinementExhausted: "You've used today's 3 refinements.",
+  sharedAttempts: "Liveward's shared daily capacity has been reached.",
+  sharedCompute: "Liveward's shared daily capacity has been reached.",
   unknown: "We couldn't verify your remaining usage. Check again.",
   active: "A generation or refinement is already in progress.",
   stopWaiting:
@@ -54,12 +55,30 @@ export function isCanonicalQuotaView(view) {
       typeof view.inFlight === "boolean" &&
       view.guestGenerationEnabled === false &&
       typeof view.resetAtUtc === "string" &&
-      // The accessible claim is "midnight UTC", so only an exact
-      // UTC-midnight instant is canonical; any other reset time
-      // renders as unknown rather than asserting a false reset.
+      // Only an exact UTC-midnight instant is canonical; any other
+      // reset time renders as unknown rather than asserting a
+      // false reset. The known instant is shown in local time.
       Number.isFinite(Date.parse(view.resetAtUtc)) &&
       Date.parse(view.resetAtUtc) % 86_400_000 === 0,
   );
+}
+
+function formatLocalReset(resetAtUtc) {
+  const parsed = Date.parse(resetAtUtc);
+  if (!Number.isFinite(parsed)) return "";
+  try {
+    const when = new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date(parsed));
+    return `Resets ${when} (midnight UTC).`;
+  } catch {
+    return "";
+  }
 }
 
 function outcomeMessage(outcome, stoppedWaiting) {
@@ -160,12 +179,13 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
       outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
     // Identity invalidation suppresses any previously known account numbers.
     const known = !checking && isCanonicalQuotaView(view) && !identityInvalid;
-    // Visible copy is only "Resets daily." (COPY.policy). Accessible
-    // detail is the human explanation; raw server resetAtUtc is
-    // validated upstream/in the canonical view, never rendered.
-    // Unknown/stale/identity-invalid presents no reset claim.
+    // Known view shows the exact local reset time (founder ruling
+    // 2026-12-24); raw server resetAtUtc is validated upstream/in
+    // the canonical view, never rendered. Unknown/stale/identity-
+    // invalid presents no reset claim.
+    const resetCopy = known ? formatLocalReset(view.resetAtUtc) : "";
     resetDetail.hidden = !known;
-    resetDetail.textContent = known ? "Daily limits reset at midnight UTC." : "";
+    resetDetail.textContent = resetCopy;
     const parts = [];
     if (known) {
       parts.push(
@@ -173,6 +193,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
           `${view.refineRemaining} of 3 refinements remaining today.`,
       );
       parts.push(COPY.policy);
+      if (resetCopy) parts.push(resetCopy);
       if (view.generateRemaining === 0) parts.push(COPY.generationExhausted);
       if (view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
       // sharedAttempts and sharedCompute are the same sentence;

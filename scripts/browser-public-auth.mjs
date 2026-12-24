@@ -154,6 +154,12 @@ try {
     "join/studio-join.mjs",
     "join/verified-workspace-ports.mjs",
     "studio-config-client.mjs",
+    "lw-landing.mjs",
+    "lw-landing-data.mjs",
+    "lw-landing-create.mjs",
+    "lw-landing-inspiration.mjs",
+    "lw-joined-bootstrap.mjs",
+    "lw-landing-entry.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
