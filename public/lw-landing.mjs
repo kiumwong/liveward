@@ -8,7 +8,6 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
-import { formatQuotaReset } from "/lw-landing-create.mjs";
 
 const STATE_KEY = "lw-landing-state-v1";
 
@@ -23,8 +22,10 @@ export function mountLanding({
   onMyWebsites: dashIn = null,
   onProfile: profIn = null,
 } = {}) {
-  let auth = authIn, createController = controllerIn;
-  let onMyWebsites = dashIn, onProfile = profIn;
+  let auth = authIn,
+    createController = controllerIn;
+  let onMyWebsites = dashIn,
+    onProfile = profIn;
   if (!fe1Enabled(env)) return Object.freeze({ mounted: false, reason: "flag_off" });
   const $ = (id) => doc.getElementById(id);
   const root = $("lw-landing-root");
@@ -34,8 +35,10 @@ export function mountLanding({
   if (root.dataset.lwLandingMounted === "true" && root.__lwLandingHandle) {
     // Late composition wiring updates callbacks on the one mount.
     root.__lwLandingHandle.setComposition?.({
-      auth: authIn, createController: controllerIn,
-      onMyWebsites: dashIn, onProfile: profIn,
+      auth: authIn,
+      createController: controllerIn,
+      onMyWebsites: dashIn,
+      onProfile: profIn,
     });
     return root.__lwLandingHandle;
   }
@@ -70,6 +73,8 @@ export function mountLanding({
   let autoName = false;
   let signedIn = false;
   let consentQuotaState = "checking";
+  let consentQuotaRequest = 0;
+  let creating = false;
   let lastFocus = null;
   const inspireRefs = [];
 
@@ -104,32 +109,54 @@ export function mountLanding({
       if (typeof s.brief === "string") brief.value = s.brief.slice(0, 4000);
       if (typeof s.siteName === "string")
         $("lw-landing-site-name").value = s.siteName.slice(0, 120);
-      if (Number.isInteger(s.selectedTemplate)) selectedTemplate = s.selectedTemplate;
+      selectedTemplate =
+        Number.isInteger(s.selectedTemplate) &&
+        s.selectedTemplate >= 0 &&
+        s.selectedTemplate < LW_STARTERS.length
+          ? s.selectedTemplate
+          : -1;
+      // pageshow/popstate re-restore must be idempotent: replace,
+      // never append duplicates; cap and dedupe stored references.
+      inspireRefs.length = 0;
       if (Array.isArray(s.inspireRefs))
-        for (const r of s.inspireRefs.slice(0, 3))
-          if (r && typeof r.url === "string")
-            inspireRefs.push({ url: r.url, trait: r.trait || "" });
+        for (const r of s.inspireRefs)
+          if (
+            r &&
+            typeof r.url === "string" &&
+            inspireRefs.length < 3 &&
+            !inspireRefs.some((x) => x.url === r.url)
+          )
+            inspireRefs.push({
+              url: r.url,
+              trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+            });
     } catch {
       void 0;
     }
   }
 
   function sync() {
-    start.disabled = !brief.value.trim();
+    start.disabled = creating || !brief.value.trim();
     const n = brief.value.length;
     $("lw-landing-brief-count").textContent =
       n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
     persist();
   }
   function openDlg(d) {
+    // Double-click / reopen while open: showModal() throws
+    // InvalidStateError on an already-open dialog.
+    if (d.open) return;
     lastFocus = doc.activeElement;
     d.showModal();
-    const f = d.querySelector("input,button");
+    const f = d.querySelector("[data-safe-focus]") || d.querySelector("input,button");
     if (f) f.focus();
   }
   function closeDlg(d) {
     d.close();
-    if (lastFocus) lastFocus.focus();
+    // Gallery re-render can detach the opener; focusing a detached
+    // node silently drops focus to <body> for keyboard/SR users.
+    if (lastFocus?.isConnected) lastFocus.focus();
+    else brief.focus();
   }
 
   function renderGallery(q = "") {
@@ -229,7 +256,7 @@ export function mountLanding({
       const chip = doc.createElement("div");
       chip.className = "lw-landing-inspire-chip";
       const sp = doc.createElement("span");
-      sp.textContent = r.url + (r.trait ? " — " + r.trait : "");
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + " · checked before Create";
       chip.appendChild(sp);
       const x = doc.createElement("button");
       x.type = "button";
@@ -343,7 +370,12 @@ export function mountLanding({
       err.textContent = "This website is already added.";
       return;
     }
-    inspireRefs.push({ url: u.href, trait: $("lw-landing-trait").value.trim() });
+    if (u.href.length > 2048) {
+      err.textContent = "That URL is too long.";
+      return;
+    }
+    // Same caps restore() applies, so add/restore cannot disagree.
+    inspireRefs.push({ url: u.href, trait: $("lw-landing-trait").value.trim().slice(0, 200) });
     $("lw-landing-ref").value = "";
     $("lw-landing-trait").value = "";
     $("lw-landing-rights").checked = false;
@@ -367,7 +399,12 @@ export function mountLanding({
     persist();
     $("lw-landing-auth-dialog").close();
     if (auth?.signIn) {
-      const r = await auth.signIn();
+      let r = null;
+      try {
+        r = await auth.signIn();
+      } catch {
+        r = null; // fall through to the real sign-in page
+      }
       if (r?.signedIn) {
         setSignedIn(true);
         status.textContent = "Signed in. Your idea is kept — nothing was created.";
@@ -384,8 +421,12 @@ export function mountLanding({
     // combined candidate); it never signs out immediately. Confirmed
     // sign-out lives inside Account settings only.
     if (onProfile || auth?.openProfile) {
-      await (onProfile ?? auth.openProfile)();
-      status.textContent = "Account settings. Your idea is kept.";
+      try {
+        await (onProfile ?? auth.openProfile)();
+        status.textContent = "Account settings. Your idea is kept.";
+      } catch {
+        status.textContent = "Account settings couldn't open. Your idea is kept.";
+      }
       return;
     }
     // No receiver wired: say so honestly instead of clicking a hidden
@@ -395,37 +436,76 @@ export function mountLanding({
   $("lw-landing-my-websites").onclick = async () => {
     if (onMyWebsites) {
       persist();
-      await onMyWebsites({ brief: brief.value, selectedTemplate });
-      status.textContent = "Your websites. Your idea is kept here.";
+      try {
+        await onMyWebsites({ brief: brief.value, selectedTemplate });
+        status.textContent = "Your websites. Your idea is kept here.";
+      } catch {
+        status.textContent = "Your websites couldn't open. Your idea is kept here.";
+      }
       return;
     }
     status.textContent = "Your websites aren't available here yet. Your idea is kept.";
   };
 
   start.onclick = async () => {
+    if (creating) return;
     if (!signedIn) {
       // Guest generation is off in v0.5.9; sign-in entry only.
       announce("Sign in to create — guest creation is off. Your idea is kept.");
       openDlg($("lw-landing-auth-dialog"));
       return;
     }
-    if (inspireRefs.length) {
+    if (inspireRefs.length && !createController?.create) {
+      // No creation controller wired: references cannot be resolved,
+      // so stop before consent with a remove path (#229). With a
+      // controller, resolution runs inside create() and fails closed
+      // (references_unresolved, zero dispatch) instead of pre-blocking.
       announce(
         "Finish adding your inspiration websites first, or remove them below, then create. Your idea is kept.",
       );
-      document.querySelector(".lw-landing-inspire-chip button")?.focus();
+      doc.querySelector(".lw-landing-inspire-chip button")?.focus();
       return;
     }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
-    const quotaCopy = `Checking your remaining allowance… ${formatQuotaReset()}`;
-    $("lw-landing-consent-quota").textContent = quotaCopy;
-    $("lw-landing-quota-announcement").textContent = quotaCopy;
+    // #230: checking shows no counts/reset claim; visible text only,
+    // announcement set once when the known view arrives (no duplicate).
+    $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
+    $("lw-landing-quota-announcement").textContent = "";
     openDlg($("lw-landing-consent-dialog"));
+    if (!createController?.quota) {
+      // No quota checker wired (generation-only composition): never
+      // leave consent stuck on "checking" with Continue dead.
+      // Unavailable copy, no counts/reset claim; server admission
+      // stays authoritative at Create.
+      consentQuotaState = "unavailable";
+      $("lw-landing-consent-quota").textContent =
+        "We couldn't check your remaining allowance. Creating will confirm it first.";
+      $("lw-landing-quota-announcement").textContent =
+        $("lw-landing-consent-quota").textContent;
+    }
     if (createController?.quota) {
-      const { view } = await createController.quota();
-      if ($("lw-landing-consent-dialog").open) {
+      // A close/reopen starts a newer request; a stale quota reply
+      // must never overwrite the reopened dialog's checking state.
+      const request = ++consentQuotaRequest;
+      let view;
+      try {
+        ({ view } = await createController.quota());
+      } catch {
+        view = {
+          known: false,
+          state: "unavailable",
+          copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
+        };
+      }
+      if (!view || typeof view.copy !== "string" || !view.copy)
+        view = {
+          known: false,
+          state: "unavailable",
+          copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
+        };
+      if (request === consentQuotaRequest && $("lw-landing-consent-dialog").open) {
         $("lw-landing-consent-quota").textContent = view.copy;
         $("lw-landing-quota-announcement").textContent = view.copy;
         consentQuotaState = view.known
@@ -449,9 +529,13 @@ export function mountLanding({
   $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
   $("lw-landing-consent-cancel").onclick = () => closeDlg($("lw-landing-consent-dialog"));
   $("lw-landing-consent-continue").onclick = async () => {
+    if (creating) return;
+    // Defense in depth: disabled state is not the only gate.
+    if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
     const consent = $("lw-landing-consent-check").checked;
     closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
+      creating = true;
       start.disabled = true;
       start.setAttribute("aria-busy", "true");
       announce("Creating your website…");
@@ -465,6 +549,7 @@ export function mountLanding({
           "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
         );
       } finally {
+        creating = false;
         start.removeAttribute("aria-busy");
         sync();
         start.focus();
@@ -475,6 +560,9 @@ export function mountLanding({
       announce("Generation is not wired in this local slice. Your idea is kept.");
       return;
     }
+    creating = true;
+    start.disabled = true;
+    start.setAttribute("aria-busy", "true");
     announce("Creating your website…");
     try {
       const r = await generation.create({
@@ -490,6 +578,11 @@ export function mountLanding({
       );
     } catch {
       announce("That didn't generate. Your idea is kept.");
+    } finally {
+      creating = false;
+      start.removeAttribute("aria-busy");
+      sync();
+      start.focus();
     }
   };
 
@@ -503,7 +596,7 @@ export function mountLanding({
     $(id).addEventListener("close", () => {
       if (id === "lw-landing-inspire-dialog")
         $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
-      if (lastFocus) lastFocus.focus();
+      if (lastFocus?.isConnected) lastFocus.focus();
     });
   }
   $("lw-landing-clarify-dialog").addEventListener("cancel", () => {
@@ -512,7 +605,12 @@ export function mountLanding({
 
   // Back/Forward + BFCache/reload: re-read persisted landing state,
   // never re-mount or duplicate listeners.
-  const onPageShow = () => { restore(); renderGallery($("lw-landing-search").value); renderInspire(); sync(); };
+  const onPageShow = () => {
+    restore();
+    renderGallery($("lw-landing-search").value);
+    renderInspire();
+    sync();
+  };
   globalThis.addEventListener?.("pageshow", onPageShow);
   globalThis.addEventListener?.("popstate", onPageShow);
 

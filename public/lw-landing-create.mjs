@@ -103,10 +103,12 @@ export function landingCreateMessage(result, options = {}) {
   return MESSAGES[result.status] ?? MESSAGES.unknown;
 }
 
-// Quota view model for the consent modal. Exact reset time per
-// founder decision Dec 24 10:25 ET; known views use the server
-// resetAtUtc, checking/unknown uses the verified next-UTC-midnight
-// policy boundary. Same copy is used visibly and in the live region.
+// Quota view model for the consent modal (#230). Checking/unavailable
+// never shows counts or a reset claim — only a known server view may
+// state allowance/reset. Known-state reset wording: exact local time
+// per founder chat Dec 24 10:25 ET; a later teammate record (#58
+// 8038155835, 10:37 ET) claims "Resets daily." — wording flip awaits
+// founder confirmation, the no-stale-claim rule applies either way.
 export function quotaViewModel(view, options = {}) {
   const resetCopy = formatQuotaReset(view?.resetAtUtc, options);
   if (!view || view.known !== true) {
@@ -114,11 +116,11 @@ export function quotaViewModel(view, options = {}) {
     return Object.freeze({
       known: false,
       state: unavailable ? "unavailable" : "checking",
-      resetAtUtc: nextQuotaResetAt(options.now).toISOString(),
-      resetCopy,
+      resetAtUtc: null,
+      resetCopy: "",
       copy: unavailable
-        ? `We couldn't check your remaining allowance. Creating will confirm it first. ${resetCopy}`
-        : `Checking your remaining allowance… ${resetCopy}`,
+        ? "We couldn't check your remaining allowance. Creating will confirm it first."
+        : "Checking your remaining allowance…",
       canGenerate: null,
       guestGenerationEnabled: false,
     });

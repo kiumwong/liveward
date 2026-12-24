@@ -187,6 +187,10 @@ for (const name of [
   "join/studio-join.mjs",
   "join/verified-workspace-ports.mjs",
   "studio-config-client.mjs",
+  "lw-landing.mjs",
+  "lw-landing-data.mjs",
+  "lw-landing-create.mjs",
+  "lw-landing-inspiration.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
