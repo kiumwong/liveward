@@ -2392,7 +2392,7 @@ function mobile(on) {
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
 function selectTab(name) {
-  for (const tabName of ["Design", "Sections", "Refine"]) {
+  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
@@ -2742,6 +2742,7 @@ $("clarificationDismiss").onclick = () => {
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
 $("tabRefine").onclick = () => selectTab("Refine");
+$("tabPhotos").onclick = () => selectTab("Photos");
 $("showCode").onclick = () => tab(true);
 $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);

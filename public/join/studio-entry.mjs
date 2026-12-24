@@ -24,10 +24,13 @@ if (
         // production entry marker. Test staging is never a fallback.
         loadProductionWorkspace: () => import("/workspace-runtime/entry.mjs"),
       });
-      // Slice K: landing piece composes here, flag-off by default.
-      // Only a server-injected "true" imports the landing entry;
-      // absent = legacy Studio untouched, no landing module loaded.
-      if (globalThis.__LW_R92_FE1_ENABLED__ === "true") {
+      // Slice K: landing piece composes here. It mounts when the
+      // server enabled the joined workspace (joined.enabled, from the
+      // strict workspaceMountEnabled config) or an explicit server-
+      // injected R92 "true" is present; otherwise legacy Studio is
+      // untouched and no landing module is loaded. Create dispatch is
+      // joined.creationContract only — no second pipeline.
+      if (joined?.enabled === true || globalThis.__LW_R92_FE1_ENABLED__ === "true") {
         const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
         composeLandingPiece({
           document: globalThis.document,
