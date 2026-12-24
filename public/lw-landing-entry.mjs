@@ -80,8 +80,14 @@ export function composeLandingPiece({
         if (!joined?.mount?.refreshProjects) throw Error("dashboard_unavailable");
         await joined.mount.refreshProjects();
         const title = doc.getElementById("workspaceMountTitle");
-        title?.scrollIntoView?.({ block: "start" });
-        title?.focus?.();
+        if (!title) throw Error("dashboard_unavailable");
+        // Screen-state owner: dashboard replaces both composers.
+        const root = doc.getElementById("lw-landing-root");
+        if (root) root.hidden = true;
+        const legacy = doc.getElementById("landing");
+        if (legacy) legacy.hidden = true;
+        title.scrollIntoView?.({ block: "start" });
+        title.focus?.();
       },
       profile: async () => {
         const panel = doc.getElementById("profilePanel");

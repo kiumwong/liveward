@@ -67,9 +67,11 @@ export function mountLanding({
   const start = $("lw-landing-create");
   const status = $("lw-landing-status");
   const createStatus = $("lw-landing-create-status");
+  // One live region only: visible create status announces; the sr-only
+  // status node is not live, so screen readers hear each message once.
   const announce = (msg) => {
-    status.textContent = msg;
     if (createStatus) createStatus.textContent = msg;
+    else if (status) status.textContent = msg;
   };
   let selectedTemplate = -1;
   let pendingTemplate = -1;

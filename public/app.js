@@ -1163,7 +1163,12 @@ function showStage(name) {
     name = draftRevision > 0 ? "editor" : "landing";
   }
   currentStage = name;
-  $("landing").hidden = name !== "landing";
+  // One screen-state owner: when R9.2 landing is mounted it replaces the
+  // legacy composer; other stages hide it. Flag-off root stays hidden.
+  const r92Root = $("lw-landing-root");
+  const r92On = r92Root?.dataset?.lwLandingMounted === "true";
+  if (r92Root) r92Root.hidden = !(r92On && name === "landing");
+  $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
   $("projectsView").hidden = name !== "projects";
