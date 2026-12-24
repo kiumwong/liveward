@@ -168,13 +168,16 @@ export function mountLanding({
     selectedTemplate = i;
     const t = LW_STARTERS[i];
     const sn = $("lw-landing-site-name");
-    if (!sn.value || autoName) {
-      sn.value = t.example;
-      autoName = true;
+    // Dot P1 (#58 8037442749): never auto-fill a fictional example
+    // name. A manually entered name is preserved; blank stays blank
+    // (placeholder only) and the prompt uses a neutral phrase.
+    if (autoName) {
+      sn.value = "";
+      autoName = false;
     }
     $("lw-landing-project-details").open = true;
     $("lw-landing-project-hint").textContent = sn.value || "Optional";
-    brief.value = t.prompt.replace("{name}", sn.value || t.example);
+    brief.value = t.prompt.replace("{name}", sn.value.trim() || "my business");
     sync();
     renderGallery($("lw-landing-search").value);
     status.textContent = t.type + " template selected. Edit the ready-to-edit prompt.";
@@ -378,9 +381,16 @@ export function mountLanding({
       openDlg($("lw-landing-auth-dialog"));
       return;
     }
+    if (inspireRefs.length) {
+      announce(
+        "Finish adding your inspiration websites first, or remove them below, then create. Your idea is kept.",
+      );
+      document.querySelector(".lw-landing-inspire-chip button")?.focus();
+      return;
+    }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
-    const quotaCopy = `Free allowance: 2 generations and 3 refinements a day. ${formatQuotaReset()}`;
+    const quotaCopy = `Checking your remaining allowance… ${formatQuotaReset()}`;
     $("lw-landing-consent-quota").textContent = quotaCopy;
     $("lw-landing-quota-announcement").textContent = quotaCopy;
     openDlg($("lw-landing-consent-dialog"));
@@ -411,7 +421,7 @@ export function mountLanding({
         if (r?.status === "sign_in_required") setSignedIn(false);
       } catch {
         announce(
-          "We couldn't confirm whether that generated. Your idea is kept; check My websites before trying again.",
+          "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
         );
       } finally {
         start.removeAttribute("aria-busy");

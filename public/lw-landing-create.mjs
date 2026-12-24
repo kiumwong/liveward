@@ -81,7 +81,7 @@ const MESSAGES = Object.freeze({
   replay: "That creation was already submitted. Your idea is kept.",
   failed_counted: "That didn't generate. Your idea is kept — you can try again.",
   unknown:
-    "We couldn't confirm whether that generated. Your idea is kept; check My websites before trying again so you don't use another generation.",
+    "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
   references_unresolved:
     "Finish adding your inspiration websites first, or remove them, then create. Your idea is kept.",
   consent_required: "Confirm you understand your idea will be sent, then continue.",
@@ -111,7 +111,7 @@ export function quotaViewModel(view, options = {}) {
       known: false,
       resetAtUtc: nextQuotaResetAt(options.now).toISOString(),
       resetCopy,
-      copy: `Free allowance: 2 generations and 3 refinements a day. ${resetCopy} (Checking your remaining allowance…)`,
+      copy: `Checking your remaining allowance… ${resetCopy}`,
       canGenerate: null,
       guestGenerationEnabled: false,
     });
