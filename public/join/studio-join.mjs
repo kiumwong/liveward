@@ -2452,7 +2452,9 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
       try {
         if (!setBox("prompt", prompt)) return freeze({ status: "blocked", reason: "no_composer" });
         const name = typeof input.siteName === "string" ? input.siteName.trim() : "";
-        if (name) setBox("title", name);
+        // A fresh creation never inherits an old or template name: blank clears the box,
+        // so the canonical flow applies its neutral default name.
+        setBox("title", name);
         const r = await submit("generate");
         if (r.status !== "ok") return r;
         const projectId = appSeam?.getCurrentProjectId?.() ?? null;
@@ -2493,7 +2495,6 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
             failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
           });
     },
-    stopWaiting() {},
   });
 }
 

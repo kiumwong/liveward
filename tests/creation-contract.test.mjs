@@ -44,10 +44,11 @@ test("canApply is false after the signed-in session changes", async () => {
   assert.equal(r.canApply(), false);
 });
 
-test("a blank name leaves the name box alone; references and refine refuse before any send", async () => {
+test("a blank name clears the name box so a fresh creation gets the default; references and refine refuse before any send", async () => {
   const t = setup();
   await t.contract.submit({ prompt: "x", siteName: "  " });
-  assert.equal(t.calls[0].title, "Sunday Studio");
+  assert.equal(t.calls[0].title, "");
+  assert.equal("stopWaiting" in t.contract, false);
   const refs = await t.contract.submit({ prompt: "x", references: [{ url: "https://a.test" }] });
   assert.deepEqual([refs.status, refs.reason], ["blocked", "references_unsupported"]);
   const refine = await t.contract.submit({ kind: "refine", prompt: "x" });
