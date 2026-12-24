@@ -16,15 +16,30 @@ export function mountLanding({
   env = {},
   document: doc = globalThis.document,
   storage = null,
-  auth = null,
+  auth: authIn = null,
   generation = null,
-  createController = null,
+  createController: controllerIn = null,
   navigate = null,
+  onMyWebsites: dashIn = null,
+  onProfile: profIn = null,
 } = {}) {
+  let auth = authIn, createController = controllerIn;
+  let onMyWebsites = dashIn, onProfile = profIn;
   if (!fe1Enabled(env)) return Object.freeze({ mounted: false, reason: "flag_off" });
   const $ = (id) => doc.getElementById(id);
   const root = $("lw-landing-root");
   if (!root) return Object.freeze({ mounted: false, reason: "no_root" });
+  // Idempotent composition: auto-mount + explicit mount (or a second
+  // bootstrap) must never duplicate listeners, gallery, or dialogs.
+  if (root.dataset.lwLandingMounted === "true" && root.__lwLandingHandle) {
+    // Late composition wiring updates callbacks on the one mount.
+    root.__lwLandingHandle.setComposition?.({
+      auth: authIn, createController: controllerIn,
+      onMyWebsites: dashIn, onProfile: profIn,
+    });
+    return root.__lwLandingHandle;
+  }
+  root.dataset.lwLandingMounted = "true";
 
   // Flag on: show landing, hide legacy landing only (Kevin workspace
   // regions untouched).
@@ -368,17 +383,23 @@ export function mountLanding({
     // Profile opens Account settings (Kevin dashboard/profile in the
     // combined candidate); it never signs out immediately. Confirmed
     // sign-out lives inside Account settings only.
-    if (auth?.openProfile) {
-      await auth.openProfile();
+    if (onProfile || auth?.openProfile) {
+      await (onProfile ?? auth.openProfile)();
       status.textContent = "Account settings. Your idea is kept.";
       return;
     }
-    status.textContent = "Account settings open in the workspace. Your idea is kept.";
-    $("profileButton")?.click();
+    // No receiver wired: say so honestly instead of clicking a hidden
+    // legacy button (composition gap, Kevin dashboard/profile lane).
+    status.textContent = "Account settings aren't available here yet. Your idea is kept.";
   };
-  $("lw-landing-my-websites").onclick = () => {
-    status.textContent = "Your websites open in the workspace. Your idea is kept.";
-    $("projectsButton")?.click();
+  $("lw-landing-my-websites").onclick = async () => {
+    if (onMyWebsites) {
+      persist();
+      await onMyWebsites({ brief: brief.value, selectedTemplate });
+      status.textContent = "Your websites. Your idea is kept here.";
+      return;
+    }
+    status.textContent = "Your websites aren't available here yet. Your idea is kept.";
   };
 
   start.onclick = async () => {
@@ -489,12 +510,18 @@ export function mountLanding({
     $("lw-landing-clarify-goal").value = "";
   });
 
+  // Back/Forward + BFCache/reload: re-read persisted landing state,
+  // never re-mount or duplicate listeners.
+  const onPageShow = () => { restore(); renderGallery($("lw-landing-search").value); renderInspire(); sync(); };
+  globalThis.addEventListener?.("pageshow", onPageShow);
+  globalThis.addEventListener?.("popstate", onPageShow);
+
   restore();
   renderGallery();
   renderInspire();
   sync();
   if (auth?.signedIn) setSignedIn(true);
-  return Object.freeze({
+  const handle = Object.freeze({
     mounted: true,
     getState: () => ({
       brief: brief.value,
@@ -505,7 +532,16 @@ export function mountLanding({
       signedIn,
     }),
     setSignedIn,
+    setComposition(next = {}) {
+      if (next.auth) auth = next.auth;
+      if (next.createController) createController = next.createController;
+      if (next.onMyWebsites) onMyWebsites = next.onMyWebsites;
+      if (next.onProfile) onProfile = next.onProfile;
+      if (auth?.signedIn) setSignedIn(true);
+    },
   });
+  root.__lwLandingHandle = handle;
+  return handle;
 }
 
 // Auto-mount only from a server-injected flag; absent = off. No query
