@@ -19,6 +19,7 @@
 // the existing references handler (Claude/Dot fetch safety).
 import { createAccountGenerationClient } from "./account-generation-client.mjs";
 import { createAccountQuotaClient } from "./account-quota-client.mjs";
+import { resolveInspiration } from "./lw-landing-inspiration.mjs";
 
 // Template prompt boundary: prompts come from lw-landing-data.mjs
 // (frozen starter set). Claude prompt-match gate (#58 8036980645)
@@ -85,6 +86,8 @@ const MESSAGES = Object.freeze({
   references_unresolved:
     "Finish adding your inspiration websites first, or remove them, then create. Your idea is kept.",
   consent_required: "Confirm you understand your idea will be sent, then continue.",
+  handoff_declined:
+    "Your draft generated, but the editor didn't accept it yet. Your idea is kept — please don't create again; check My websites first.",
   guest_off: "Sign in to create — guest creation is off. Your idea is kept.",
 });
 
@@ -106,15 +109,20 @@ export function landingCreateMessage(result, options = {}) {
 // policy boundary. Same copy is used visibly and in the live region.
 export function quotaViewModel(view, options = {}) {
   const resetCopy = formatQuotaReset(view?.resetAtUtc, options);
-  if (!view || view.known !== true)
+  if (!view || view.known !== true) {
+    const unavailable = options.state === "unavailable";
     return Object.freeze({
       known: false,
+      state: unavailable ? "unavailable" : "checking",
       resetAtUtc: nextQuotaResetAt(options.now).toISOString(),
       resetCopy,
-      copy: `Checking your remaining allowance… ${resetCopy}`,
+      copy: unavailable
+        ? `We couldn't check your remaining allowance. Creating will confirm it first. ${resetCopy}`
+        : `Checking your remaining allowance… ${resetCopy}`,
       canGenerate: null,
       guestGenerationEnabled: false,
     });
+  }
   const g = view.generateRemaining;
   const r = view.refineRemaining;
   const sharedOut = view.sharedAttemptsRemaining === 0 || view.sharedComputeExhausted;
@@ -145,6 +153,7 @@ export function createLandingCreateController({
   getIdentity,
   getLandingState,
   onHandoff = null,
+  inspirationAdapter = null,
   clock = Date.now,
 } = {}) {
   if (![fetchFn, getIdentity, getLandingState].every((fn) => typeof fn === "function"))
@@ -172,7 +181,10 @@ export function createLandingCreateController({
       const outcome = await quota.refresh();
       return Object.freeze({
         outcome: outcome.status,
-        view: quotaViewModel(quota.readView(), { now: clock() }),
+        view: quotaViewModel(quota.readView(), {
+          now: clock(),
+          state: outcome.status === "updated" ? "known" : "unavailable",
+        }),
       });
     },
     clearQuota: () => quota.clear(),
@@ -182,9 +194,10 @@ export function createLandingCreateController({
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
       const refs = state.references ?? [];
-      const resolved = refs.filter((r) => r && typeof r === "object" && "evidence" in r);
-      if (refs.length && resolved.length !== refs.length)
+      const resolution = await resolveInspiration(refs, inspirationAdapter);
+      if (resolution.status !== "resolved")
         return Object.freeze({ status: "references_unresolved" });
+      const resolved = resolution.references;
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
@@ -193,7 +206,7 @@ export function createLandingCreateController({
         const result = await generation.submit({
           kind: "generate",
           prompt: state.brief,
-          ...(resolved.length ? { references: resolved.map((r) => r.evidence) } : {}),
+          ...(resolved.length ? { references: resolved } : {}),
         });
         if (result.status !== "completed")
           return result.status === "limit"
@@ -210,8 +223,18 @@ export function createLandingCreateController({
         });
         // Editor/workspace boundary: Kevin's shell receives the draft;
         // landing never writes workspace ids or claims Saved.
-        const accepted = onHandoff ? onHandoff(handoff) === true : false;
-        return Object.freeze({ status: "completed", handedOff: accepted, handoff });
+        let accepted = false;
+        try {
+          accepted = onHandoff ? onHandoff(handoff) === true : false;
+        } catch {
+          accepted = false;
+        }
+        // False-success guard (Kevin review 8038065708): only announce
+        // ready after the receiver accepts; declined preserves the
+        // generated result for recovery, never resubmits.
+        if (!accepted)
+          return Object.freeze({ status: "handoff_declined", handedOff: false, handoff });
+        return Object.freeze({ status: "completed", handedOff: true, handoff });
       } finally {
         busy = false;
         lease = null;

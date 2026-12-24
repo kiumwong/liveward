@@ -54,6 +54,7 @@ export function mountLanding({
   let pendingTemplate = -1;
   let autoName = false;
   let signedIn = false;
+  let consentQuotaState = "checking";
   let lastFocus = null;
   const inspireRefs = [];
 
@@ -364,10 +365,16 @@ export function mountLanding({
     else globalThis.location?.assign("/sign-in.html");
   };
   $("lw-landing-profile").onclick = async () => {
-    if (auth?.signOut) await auth.signOut();
-    setSignedIn(false);
-    status.textContent = "Signed out. Your idea is kept.";
-    $("lw-landing-login").focus();
+    // Profile opens Account settings (Kevin dashboard/profile in the
+    // combined candidate); it never signs out immediately. Confirmed
+    // sign-out lives inside Account settings only.
+    if (auth?.openProfile) {
+      await auth.openProfile();
+      status.textContent = "Account settings. Your idea is kept.";
+      return;
+    }
+    status.textContent = "Account settings open in the workspace. Your idea is kept.";
+    $("profileButton")?.click();
   };
   $("lw-landing-my-websites").onclick = () => {
     status.textContent = "Your websites open in the workspace. Your idea is kept.";
@@ -390,6 +397,7 @@ export function mountLanding({
     }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
+    consentQuotaState = "checking";
     const quotaCopy = `Checking your remaining allowance… ${formatQuotaReset()}`;
     $("lw-landing-consent-quota").textContent = quotaCopy;
     $("lw-landing-quota-announcement").textContent = quotaCopy;
@@ -399,13 +407,25 @@ export function mountLanding({
       if ($("lw-landing-consent-dialog").open) {
         $("lw-landing-consent-quota").textContent = view.copy;
         $("lw-landing-quota-announcement").textContent = view.copy;
-        if (view.known && view.canGenerate === false) announce(view.copy + " Your idea is kept.");
+        consentQuotaState = view.known
+          ? view.canGenerate === false
+            ? "exhausted"
+            : "known"
+          : (view.state ?? "unavailable");
+        syncConsentContinue();
+        if (consentQuotaState === "exhausted") announce(view.copy + " Your idea is kept.");
       }
     }
   };
-  $("lw-landing-consent-check").addEventListener("change", (e) => {
-    $("lw-landing-consent-continue").disabled = !e.target.checked;
-  });
+  // Continue holds while quota is checking or known-exhausted;
+  // unavailable is differentiated and server admission stays
+  // authoritative, so consent alone can proceed then.
+  function syncConsentContinue() {
+    const checked = $("lw-landing-consent-check").checked;
+    $("lw-landing-consent-continue").disabled =
+      !checked || consentQuotaState === "checking" || consentQuotaState === "exhausted";
+  }
+  $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
   $("lw-landing-consent-cancel").onclick = () => closeDlg($("lw-landing-consent-dialog"));
   $("lw-landing-consent-continue").onclick = async () => {
     const consent = $("lw-landing-consent-check").checked;
