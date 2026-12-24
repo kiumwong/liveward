@@ -2981,6 +2981,26 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     showStage(project && newHtml ? "editor" : "landing");
     return true;
   },
+  // Create-from-prompt support: the id of the open website (null when none), the
+  // user's chosen name and supported options, and a restore that only applies to
+  // the website just created. Opening a website resets the workspace, so options
+  // chosen before Create must be carried across explicitly. Disabled options
+  // (references, uploads) are never carried.
+  getCurrentProjectId: () => currentProjectId,
+  captureCreationOptions: () => ({
+    title: $("title").value,
+    model: $("model").value,
+    libraryPicks: [...libraryPicks],
+    referenceCount: references.length,
+  }),
+  restoreCreationOptions: (options, projectId) => {
+    if (!joinedMode || !options || currentProjectId !== projectId) return false;
+    libraryPicks = (options.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
+    if ([...$("model").options].some((o) => o.value === options.model))
+      $("model").value = options.model;
+    renderFeatureLibrary();
+    return true;
+  },
   setCanonicalBrief: (brief, projectId) => {
     if (!joinedMode || currentProjectId !== projectId || typeof brief !== "string") return false;
     $("prompt").value = brief;

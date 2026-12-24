@@ -2123,7 +2123,13 @@ try {
     process.argv.includes("--studio-native")
   ) {
     const { runJoinedStudioBridge } = await import("./lib/joined-studio-bridge.mjs");
+    // Accounts with no website, for the Create-from-prompt scenarios.
+    const createAccounts = {
+      desktop: { ok: await seed(14), fail: await seed(15) },
+      mobile: { ok: await seed(16), fail: await seed(17) },
+    };
     await runJoinedStudioBridge({
+      createAccounts,
       mf,
       fixtureOrigin: origin,
       account: G,
