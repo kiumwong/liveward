@@ -1,0 +1,246 @@
+{
+  "head": "687eebea2e201a82d0278a8d5b77f80be1e977b2",
+  "base": "a068dce1ebb7321a486034501f41461493d11fc6",
+  "files": [
+    {
+      "path": "public/app.js",
+      "chars": 129416,
+      "blob_sha1": "c1519db037f9171c282430c6e28248c7ed114fb5",
+      "api_sha": "c1519db037f9171c282430c6e28248c7ed114fb5",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/index.html",
+      "chars": 31627,
+      "blob_sha1": "2dfbec1116dfc826adaeba2bd1bacc7af71560a2",
+      "api_sha": "2dfbec1116dfc826adaeba2bd1bacc7af71560a2",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/join/kevin-account-quota-presentation.mjs",
+      "chars": 11560,
+      "blob_sha1": "f12bd2af7c7445d459835ffb7b7faebf4eeadec5",
+      "api_sha": "f12bd2af7c7445d459835ffb7b7faebf4eeadec5",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/join/studio-entry.mjs",
+      "chars": 2179,
+      "blob_sha1": "3f028927030ce1e5e363419a53fdc2e799f6d07b",
+      "api_sha": "3f028927030ce1e5e363419a53fdc2e799f6d07b",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/join/studio-join.mjs",
+      "chars": 96844,
+      "blob_sha1": "f843d2a101e4a5ab87c3bbcd7bc30fdbc52236b8",
+      "api_sha": "f843d2a101e4a5ab87c3bbcd7bc30fdbc52236b8",
+      "sha_match": true,
+      "changed_vs_slice_x": true
+    },
+    {
+      "path": "public/lw-joined-bootstrap.mjs",
+      "chars": 3374,
+      "blob_sha1": "9c5c58b9aa459a6a5f2fb2c96992abaf04730612",
+      "api_sha": "9c5c58b9aa459a6a5f2fb2c96992abaf04730612",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/lw-landing-create.mjs",
+      "chars": 16678,
+      "blob_sha1": "8c1284c0b8460129eb3b0f211f1078f33b6e6795",
+      "api_sha": "8c1284c0b8460129eb3b0f211f1078f33b6e6795",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/lw-landing-entry.mjs",
+      "chars": 4884,
+      "blob_sha1": "ceba1efcf131f1222b170cb8fc7d04a4abe8fd1b",
+      "api_sha": "ceba1efcf131f1222b170cb8fc7d04a4abe8fd1b",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/lw-landing.mjs",
+      "chars": 32220,
+      "blob_sha1": "69be22cb799cbe7ac4937c8560cc26022205ae7f",
+      "api_sha": "69be22cb799cbe7ac4937c8560cc26022205ae7f",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/studio-landing-config-client.mjs",
+      "chars": 2018,
+      "blob_sha1": "a7cb576bf4ce9d437dbb76f7ac37e9a72234d1a4",
+      "api_sha": "a7cb576bf4ce9d437dbb76f7ac37e9a72234d1a4",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/style.css",
+      "chars": 26113,
+      "blob_sha1": "e4609b1e126f255c48ff2ebf2a7e92c68e88494d",
+      "api_sha": "e4609b1e126f255c48ff2ebf2a7e92c68e88494d",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "public/workspace-mount.mjs",
+      "chars": 108137,
+      "blob_sha1": "ac552b925d8017d300e7bb3c418865695cc879df",
+      "api_sha": "ac552b925d8017d300e7bb3c418865695cc879df",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "scripts/browser-photo-swap.mjs",
+      "chars": 16275,
+      "blob_sha1": "0b8775a5a5443494350624f200117b180172913e",
+      "api_sha": "0b8775a5a5443494350624f200117b180172913e",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "scripts/browser-public-auth.mjs",
+      "chars": 25394,
+      "blob_sha1": "7cb1f862b406a9c1e491134e691fc2b8cdad7405",
+      "api_sha": "7cb1f862b406a9c1e491134e691fc2b8cdad7405",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "scripts/browser-quality.mjs",
+      "chars": 14983,
+      "blob_sha1": "51fe07c9e88489fc5e4e238c4d0dcffc29588384",
+      "api_sha": "51fe07c9e88489fc5e4e238c4d0dcffc29588384",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "scripts/lib/joined-studio-bridge.mjs",
+      "chars": 30266,
+      "blob_sha1": "1cf037ce1cf5f85288e7ac2bc5a71b98a687ffae",
+      "api_sha": "1cf037ce1cf5f85288e7ac2bc5a71b98a687ffae",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "src/studio-landing-config.mjs",
+      "chars": 1692,
+      "blob_sha1": "611426965452f0762286f70193bec3c416ff1c5a",
+      "api_sha": "611426965452f0762286f70193bec3c416ff1c5a",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "src/worker.mjs",
+      "chars": 31421,
+      "blob_sha1": "7fec624e9510cdfed4d65f11134abfb295c3e876",
+      "api_sha": "7fec624e9510cdfed4d65f11134abfb295c3e876",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/creation-contract-templates.test.mjs",
+      "chars": 5089,
+      "blob_sha1": "e3bd620db3cf63bb64d1e6f869131a27c37f24d6",
+      "api_sha": "e3bd620db3cf63bb64d1e6f869131a27c37f24d6",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/creation-contract.test.mjs",
+      "chars": 5402,
+      "blob_sha1": "11b301358bcfa66cf6d140fff724d1d42221c1af",
+      "api_sha": "11b301358bcfa66cf6d140fff724d1d42221c1af",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/evidence2.test.mjs",
+      "chars": 15880,
+      "blob_sha1": "8a468ab987905525bafb56c55ec7189c3439794d",
+      "api_sha": "8a468ab987905525bafb56c55ec7189c3439794d",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/evidence3.test.mjs",
+      "chars": 23646,
+      "blob_sha1": "b44266a09bf7793cc84b2100b5674643fbd12639",
+      "api_sha": "b44266a09bf7793cc84b2100b5674643fbd12639",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/integration-0943.test.mjs",
+      "chars": 11835,
+      "blob_sha1": "e221be1ed5fbead15d8a07903ccf3c929e0bd2da",
+      "api_sha": "e221be1ed5fbead15d8a07903ccf3c929e0bd2da",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/joined-quota-reset-copy.test.mjs",
+      "chars": 8822,
+      "blob_sha1": "9f5997c7bbae0fc80a9dee4cb9548e73a75bde0d",
+      "api_sha": "9f5997c7bbae0fc80a9dee4cb9548e73a75bde0d",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/lw-dashboard-search-live-region.test.mjs",
+      "chars": 997,
+      "blob_sha1": "fcd3e2bdd6445b794e0a62e1def6f91e4222d254",
+      "api_sha": "fcd3e2bdd6445b794e0a62e1def6f91e4222d254",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/lw-landing-slice-q.test.mjs",
+      "chars": 2393,
+      "blob_sha1": "14851c3ba9d18486e3f5d686c5fe3eba6e08921a",
+      "api_sha": "14851c3ba9d18486e3f5d686c5fe3eba6e08921a",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/lw-landing-slice-r.test.mjs",
+      "chars": 2066,
+      "blob_sha1": "d93d980593cc9d0b8911040d99d6008a6d9d37c3",
+      "api_sha": "d93d980593cc9d0b8911040d99d6008a6d9d37c3",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/lw58-integration.test.mjs",
+      "chars": 4378,
+      "blob_sha1": "a38c7ed8ca20614dd59cd7736d289c2639ccab4a",
+      "api_sha": "a38c7ed8ca20614dd59cd7736d289c2639ccab4a",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/lw58-slice1.test.mjs",
+      "chars": 3965,
+      "blob_sha1": "243a726d612ac5cabcf756e8f10691aa18f51617",
+      "api_sha": "243a726d612ac5cabcf756e8f10691aa18f51617",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    },
+    {
+      "path": "tests/starter-prompt-parity.test.mjs",
+      "chars": 1820,
+      "blob_sha1": "33eeb33f5f3ae8c9e69c308bfd8e8cab1ab5e431",
+      "api_sha": "33eeb33f5f3ae8c9e69c308bfd8e8cab1ab5e431",
+      "sha_match": true,
+      "changed_vs_slice_x": false
+    }
+  ]
+}
