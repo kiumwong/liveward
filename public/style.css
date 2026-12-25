@@ -827,6 +827,23 @@ footer {
   outline: 3px solid var(--accent, currentColor);
   outline-offset: 2px;
 }
+@media (max-width: 700px) {
+  html[data-workspace-mount="on"] header {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  html[data-workspace-mount="on"] header .wordmark {
+    font-size: 20px;
+  }
+  html[data-workspace-mount="on"] #lw-landing-my-websites,
+  html[data-workspace-mount="on"] #lw-landing-profile,
+  html[data-workspace-mount="on"] #lw-landing-login,
+  html[data-workspace-mount="on"] #lw-landing-get-started {
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #workspaceMount,
   #workspaceMount *,
@@ -863,32 +880,6 @@ footer {
   transform: none;
   outline: 3px solid var(--text);
   outline-offset: 2px;
-}
-
-/* Slice S/T (Job): signed-in phone header stays on one row — brand,
-   My websites and Profile must not wrap at 390px. Scoped to the
-   landing header entries being visible, so the legacy header keeps
-   its wrapping behavior. */
-@media (max-width: 700px) {
-  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) {
-    flex-wrap: nowrap;
-    gap: 8px;
-    padding-inline: 12px;
-  }
-  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) .brand-home {
-    gap: 6px;
-    padding-inline: 0;
-    min-width: 0;
-  }
-  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) .wordmark {
-    font-size: 20px;
-  }
-  #lw-landing-my-websites,
-  #lw-landing-profile {
-    white-space: nowrap;
-    padding: 8px 10px;
-    flex-shrink: 0;
-  }
 }
 
 /* Joined Studio accessibility: preserve the inactive/legacy layout. */

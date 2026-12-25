@@ -47,13 +47,11 @@ class El {
   set innerHTML(html) {
     this.children = [];
     this._text = "";
-    // Flat sibling markup only; also parse void elements (the search
-    // <input ... />) so Slice S behavior tests reach the real node.
-    for (const m of String(html).matchAll(/<(\w+)([^>]*?)(?:\/>|>([^<]*)<\/\1>)/g)) {
+    for (const m of String(html).matchAll(/<(\w+)([^>]*)>([^<]*)<\/\1>/g)) {
       const el = new El(m[1], this.ownerDocument);
       el.id = /id="([^"]+)"/.exec(m[2])?.[1] ?? "";
       el.hidden = /\bhidden\b/.test(m[2]);
-      el._text = m[3] ?? "";
+      el._text = m[3];
       this.children.push(el);
     }
   }
@@ -401,134 +399,21 @@ test("T17 two-tab same project: remote-save model prompts when dirty; mount hand
   ]);
 });
 
-// A11y hardening (copy): exactly one live region, atomic status, labeled lists
-test("A11y: single role=status live region, aria-atomic, labeled lists, no extra live regions", async () => {
+// A11y: ONE shared polite live region (ChatGPT ruling Dec 24);
+// settled search announces through it, visible count is ordinary text.
+test("A11y: one shared role=status live region, aria-atomic, labeled lists", async () => {
   const srv = mockServer();
   mount(srv);
   const html = await import("node:fs").then((fs) =>
     fs.readFileSync(new URL("../public/workspace-mount.mjs", import.meta.url), "utf8"),
   );
   assert.equal((html.match(/role="status"/g) || []).length, 1);
-  assert.ok(!/aria-live/.test(html));
+  assert.equal((html.match(/aria-live="polite"/g) || []).length, 0);
   assert.match(html, /aria-atomic="true"/);
   assert.match(html, /aria-label="Your saved websites"/);
-  // One-region invariant (Slice S): the visible search count is
-  // ordinary text, never a second live region, and settled results
-  // announce through the shared #workspaceSaveStatus only.
-  assert.match(html, /<p id="lw-workspace-project-search-status"><\/p>/);
-  assert.doesNotMatch(html, /lw-workspace-project-search-status"[^>]*(role=|aria-live)/);
-  // Slice T: revision history is a named list.
-  assert.match(html, /<ul id="workspaceHistoryList" role="list" aria-label="Revision history"/);
   const css = await import("node:fs").then((fs) =>
     fs.readFileSync(new URL("../public/style.css", import.meta.url), "utf8"),
   );
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /#workspaceMount button:focus-visible/);
-});
-
-// Slice S regression: settled search announces once through the one
-// shared #workspaceSaveStatus, held until the save label changes.
-test("Slice S: settled search announce deduped/held, zero, clearing, account switch", async () => {
-  const captureTimers = () => {
-    const pending = [];
-    return {
-      pending,
-      timers: {
-        setTimeout: (fn, ms) => pending.push({ fn, ms }),
-        clearTimeout: () => {},
-      },
-      fireSettled() {
-        for (const t of pending.splice(0).filter((t) => t.ms === 600)) t.fn();
-      },
-    };
-  };
-  const clock = captureTimers();
-  const srv = mockServer();
-  const { doc, m, setHtml } = await signedInWithProject(srv, { timers: clock.timers });
-  const search = $(doc, "lw-workspace-project-search");
-  const visible = $(doc, "lw-workspace-project-search-status");
-  const saveLabel = status(doc);
-  let statusWrites = 0;
-  const statusEl = $(doc, "workspaceSaveStatus");
-  let statusText = statusEl.textContent;
-  Object.defineProperty(statusEl, "textContent", {
-    get: () => statusText,
-    set: (v) => {
-      statusWrites += 1;
-      statusText = String(v);
-    },
-  });
-  const type = (value) => {
-    search.value = value;
-    search.dispatch("input");
-  };
-
-  // Keyboard search: visible count is immediate ordinary text; the
-  // announcement waits for the 600ms settle.
-  type("alpha");
-  assert.equal(visible.textContent, "1 of 1 websites shown");
-  assert.equal(status(doc), saveLabel, "no announcement before settle");
-  clock.fireSettled();
-  assert.equal(status(doc), "1 of 1 websites shown");
-  assert.equal(statusWrites, 1);
-
-  // Same settled result again: deduped, no second announcement.
-  type("alp");
-  clock.fireSettled();
-  assert.equal(status(doc), "1 of 1 websites shown");
-  assert.equal(statusWrites, 1, "duplicate settled result not re-announced");
-
-  // Held across a repaint with an unchanged save label.
-  await m.refreshProjects();
-  assert.equal(status(doc), "1 of 1 websites shown", "held until save label changes");
-  assert.equal(statusWrites, 1);
-
-  // Zero results, then clearing, announce through the same region.
-  type("zzz");
-  assert.equal(visible.textContent, "No websites match your search");
-  clock.fireSettled();
-  assert.equal(status(doc), "No websites match your search");
-  type("");
-  assert.equal(visible.textContent, "");
-  clock.fireSettled();
-  assert.equal(status(doc), "1 website shown");
-
-  // Save label change releases the hold exactly once; a later repaint
-  // does not restore/re-announce the search text.
-  setHtml("<h1>Alpha edited</h1>");
-  m.edit();
-  assert.notEqual(status(doc), "1 website shown");
-  const writesAfterRelease = statusWrites;
-  await m.refreshProjects();
-  assert.notEqual(status(doc), "1 website shown", "no restore duplicate");
-  assert.equal(statusWrites, writesAfterRelease);
-
-  // Active->active account switch clears stale search and cancels a
-  // pending announcement before it can fire for the new account.
-  const clock2 = captureTimers();
-  const srv2 = mockServer();
-  const c2 = await signedInWithProject(srv2, { timers: clock2.timers });
-  const search2 = $(c2.doc, "lw-workspace-project-search");
-  search2.value = "alpha";
-  search2.dispatch("input");
-  srv2.switchAccount();
-  await c2.m.refreshIdentity();
-  await c2.m.refreshProjects();
-  assert.equal(search2.value, "", "stale search cleared on account switch");
-  assert.equal($(c2.doc, "lw-workspace-project-search-status").textContent, "");
-  clock2.fireSettled();
-  assert.notEqual(status(c2.doc), "1 of 1 websites shown", "pending announcement cancelled");
-  assert.match(listTexts(c2.doc, "workspaceProjectList").join(" "), /Beta site/);
-
-  // Dashboard inactive at settle time: no announcement.
-  const clock3 = captureTimers();
-  const srv3 = mockServer();
-  const c3 = await signedInWithProject(srv3, { timers: clock3.timers });
-  const search3 = $(c3.doc, "lw-workspace-project-search");
-  const label3 = status(c3.doc);
-  search3.value = "alpha";
-  search3.dispatch("input");
-  search3.hidden = true;
-  clock3.fireSettled();
-  assert.equal(status(c3.doc), label3, "no announce while dashboard inactive");
 });

@@ -495,7 +495,6 @@
                 id="tabDesign"
                 type="button"
                 role="tab"
-                tabindex="0"
                 aria-selected="true"
                 aria-controls="designPanel"
               >
@@ -505,7 +504,6 @@
                 id="tabSections"
                 type="button"
                 role="tab"
-                tabindex="-1"
                 aria-selected="false"
                 aria-controls="sectionsPanel"
               >
@@ -515,7 +513,6 @@
                 id="tabRefine"
                 type="button"
                 role="tab"
-                tabindex="-1"
                 aria-selected="false"
                 aria-controls="refinePanel"
               >
@@ -525,7 +522,6 @@
                 id="tabPhotos"
                 type="button"
                 role="tab"
-                tabindex="-1"
                 aria-selected="false"
                 aria-controls="photosPanel"
               >
@@ -572,7 +568,7 @@
                 <p id="candidateError" class="error" role="alert"></p>
               </div>
               <h3>Revision history</h3>
-              <div id="historyList"></div>
+              <div id="historyList" role="list" aria-label="Revision history"></div>
             </div>
             <hr />
             <label class="upload" for="import">Import HTML</label>

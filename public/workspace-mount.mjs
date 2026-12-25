@@ -311,7 +311,7 @@ export function createStudioMount({
     '<button id="workspaceSave" type="button" hidden>Save</button>' +
     '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
     '<button id="workspaceHistory" type="button" hidden>History</button>' +
-    '<ul id="workspaceHistoryList" role="list" aria-label="Revision history" hidden></ul>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history" hidden></ul>' +
     '<p id="workspaceExpiryNote" role="note" hidden></p>' +
     '<p id="workspaceRemoteNote" role="note" hidden></p>' +
     '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
@@ -368,68 +368,30 @@ export function createStudioMount({
   const listEl = section.querySelector("#workspaceProjectList");
   const projectSearchEl = section.querySelector("#lw-workspace-project-search");
   const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
-  // Slice S (ChatGPT one-region ruling): the visible search count is
-  // ordinary text (never a live region). Settled results announce
-  // through the one shared #workspaceSaveStatus region, deduped, only
-  // while the dashboard is active. The announcement is held in that
-  // region until the save label itself changes; releasing it paints
-  // the new save label once and never re-announces the search text.
-  let searchAnnounceTimer = null;
-  let searchAnnounceSeq = 0;
-  let heldSearchAnnouncement = null;
-  let lastAnnouncedSearchText = null;
-  let currentSaveLabel = null;
-  let searchAccountRef = null;
-  const cancelSearchAnnouncement = () => {
-    searchAnnounceSeq += 1;
-    if (searchAnnounceTimer !== null) {
-      clearT?.(searchAnnounceTimer);
-      searchAnnounceTimer = null;
-    }
-  };
-  const clearProjectSearch = () => {
-    cancelSearchAnnouncement();
-    heldSearchAnnouncement = null;
-    lastAnnouncedSearchText = null;
-    if (projectSearchEl) projectSearchEl.value = "";
-    if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
-  };
-  const dashboardActive = () => {
-    if (session.identity?.status !== "active" || checking || returnChecking) return false;
-    if (!projectSearchEl || projectSearchEl.hidden || section.hidden) return false;
-    if (section.closest?.("[hidden]") || projectSearchEl.closest?.("[hidden]")) return false;
-    // In the composed page the dashboard is the projects stage; a
-    // standalone mount has no projects stage and the visible search
-    // field itself is the dashboard surface.
-    let projectsView = null;
-    try {
-      projectsView = doc.querySelector?.("#projectsView") ?? null;
-    } catch {
-      projectsView = null;
-    }
-    if (projectsView && projectsView.hidden) return false;
-    return true;
-  };
-  const scheduleSearchAnnouncement = (text) => {
-    cancelSearchAnnouncement();
-    if (!text || text === lastAnnouncedSearchText) return;
-    const seq = searchAnnounceSeq;
-    searchAnnounceTimer =
-      setT?.(() => {
-        if (seq !== searchAnnounceSeq) return;
-        searchAnnounceTimer = null;
-        if (!dashboardActive() || text === lastAnnouncedSearchText) return;
-        lastAnnouncedSearchText = text;
-        heldSearchAnnouncement = { text, saveLabel: currentSaveLabel };
-        announcer.announce(text);
-        if (statusEl.textContent !== text) statusEl.textContent = text;
-      }, 600) ?? null;
-  };
   // Client-side filter over already-fetched cards only: no refetch, no
-  // mutation of project data. Repaints re-apply the current query and
-  // refresh the visible count, but only user input schedules an
-  // announcement, so a list repaint never re-announces settled search.
-  const applyProjectFilter = (fromUserInput = false) => {
+  // mutation of project data. Repaints re-apply the current query.
+  // ChatGPT ruling Dec 24: ONE shared polite live region. The visible
+  // search count stays ordinary text (no aria-live); settled results
+  // announce through the existing shared status region
+  // (#workspaceSaveStatus) only while the dashboard is active.
+  let searchAnnounceTimer = null;
+  let lastSearchAnnouncement = "";
+  let searchAnnouncementShown = "";
+  let lastSaveLabel = "";
+  let searchAccountRef = null;
+  const dashboardActive = () =>
+    session.identity?.status === "active" &&
+    projectSearchEl &&
+    !projectSearchEl.hidden &&
+    !section.hidden &&
+    !section.closest?.("[hidden]");
+  const cancelSearchAnnouncement = () => {
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = null;
+    lastSearchAnnouncement = "";
+    searchAnnouncementShown = "";
+  };
+  const applyProjectFilter = (announceSettled = false) => {
     const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
     let shown = 0;
     let total = 0;
@@ -440,21 +402,26 @@ export function createStudioMount({
       li.hidden = !match;
       if (match) shown += 1;
     }
-    const visibleText = query
-      ? shown
-        ? `${shown} of ${total} websites shown`
-        : "No websites match your search"
-      : "";
-    if (projectSearchStatusEl) projectSearchStatusEl.textContent = visibleText;
-    if (!fromUserInput) return;
-    // Clearing announces the restored list through the same region;
-    // with no websites at all there is nothing settled to announce.
-    const announceText = query
-      ? visibleText
-      : total
-        ? `${total} ${total === 1 ? "website" : "websites"} shown`
-        : "";
-    scheduleSearchAnnouncement(announceText);
+    const message =
+      query && total
+        ? shown
+          ? `${shown} of ${total} websites shown`
+          : "No websites match your search"
+        : query
+          ? "No websites match your search"
+          : total
+            ? `Search cleared. ${total} of ${total} websites shown`
+            : "";
+    if (projectSearchStatusEl) projectSearchStatusEl.textContent = query ? message : "";
+    if (!announceSettled || !message) return;
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = setT(() => {
+      searchAnnounceTimer = null;
+      if (!dashboardActive() || message === lastSearchAnnouncement) return;
+      lastSearchAnnouncement = message;
+      searchAnnouncementShown = message;
+      if (statusEl.textContent !== message) statusEl.textContent = message;
+    }, 600);
   };
   projectSearchEl?.addEventListener?.("input", () => applyProjectFilter(true));
   const historyEl = section.querySelector("#workspaceHistoryList");
@@ -590,16 +557,22 @@ export function createStudioMount({
     if (projectSearchStatusEl) projectSearchStatusEl.hidden = !identityActive;
     // Stale search must not survive sign-out/account change (#227): a
     // retained query would silently filter the next account's fresh
-    // dashboard and repaint its "no match" messaging. This includes
-    // an active->active account switch, where identity stays active
-    // and only the account reference changes: clear the query and
-    // cancel any pending settled-search announcement.
-    const searchAccount = identityActive ? (session.identity.accountRef ?? null) : null;
-    if (searchAccount !== searchAccountRef) {
-      searchAccountRef = searchAccount;
-      clearProjectSearch();
+    // dashboard and repaint its "no match" messaging.
+    // Account switch (active -> active) also clears stale search:
+    // the previous account's query must not filter or announce over
+    // the new account's dashboard (ChatGPT ruling Dec 24).
+    const currentAccountRef = identityActive ? (session.identity?.accountRef ?? null) : null;
+    if (searchAccountRef !== null && currentAccountRef !== searchAccountRef) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
     }
-    if (!identityActive) clearProjectSearch();
+    if (currentAccountRef) searchAccountRef = currentAccountRef;
+    if (!identityActive) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
     listEl.hidden = !identityActive;
     saveBtn.hidden = !identityActive || !hasActiveProject;
     historyBtn.hidden = !identityActive || !hasActiveProject;
@@ -612,22 +585,17 @@ export function createStudioMount({
         : !identityActive
           ? "Signed out — sign in to see your websites"
           : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
-    currentSaveLabel = saveLabel;
-    if (
-      heldSearchAnnouncement &&
-      identityActive &&
-      heldSearchAnnouncement.saveLabel === saveLabel
-    ) {
-      // Held settled-search announcement: repaints with an unchanged
-      // save label must not overwrite (or duplicate) it.
-      if (statusEl.textContent !== heldSearchAnnouncement.text)
-        statusEl.textContent = heldSearchAnnouncement.text;
+    // A settled search announcement stays in the shared region until
+    // the save state itself changes; then the save label wins. This
+    // avoids a second (restore) announcement for the same search.
+    if (searchAnnouncementShown && saveLabel === lastSaveLabel) {
+      if (statusEl.textContent !== searchAnnouncementShown)
+        statusEl.textContent = searchAnnouncementShown;
     } else {
-      // Save label changed (or identity ended): release the hold and
-      // paint the save label once, with no search-text restore.
-      heldSearchAnnouncement = null;
+      searchAnnouncementShown = "";
       if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
     }
+    lastSaveLabel = saveLabel;
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
