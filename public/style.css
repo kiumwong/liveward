@@ -865,6 +865,32 @@ footer {
   outline-offset: 2px;
 }
 
+/* Slice S/T (Job): signed-in phone header stays on one row — brand,
+   My websites and Profile must not wrap at 390px. Scoped to the
+   landing header entries being visible, so the legacy header keeps
+   its wrapping behavior. */
+@media (max-width: 700px) {
+  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) .brand-home {
+    gap: 6px;
+    padding-inline: 0;
+    min-width: 0;
+  }
+  header:has(#lw-landing-my-websites:not([hidden]), #lw-landing-profile:not([hidden])) .wordmark {
+    font-size: 20px;
+  }
+  #lw-landing-my-websites,
+  #lw-landing-profile {
+    white-space: nowrap;
+    padding: 8px 10px;
+    flex-shrink: 0;
+  }
+}
+
 /* Joined Studio accessibility: preserve the inactive/legacy layout. */
 /* Saved status and quota are both visible in their own controls. Keep the
    combined return announcement in the accessibility tree, not a second row. */

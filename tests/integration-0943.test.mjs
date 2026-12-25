@@ -136,6 +136,15 @@ async function signedIn(extra = {}) {
 test("T4/T5 SR static: mount one live region; legacy regions counted; no fake Saved paths", () => {
   assert.equal((src.match(/role="status"/g) || []).length, 1);
   assert.equal((src.match(/aria-live/g) || []).length, 0);
+  // One-region invariant (Slice S): search count is ordinary text and
+  // settled results use the shared #workspaceSaveStatus, held until
+  // the save label changes; no second search live region.
+  assert.match(src, /<p id="lw-workspace-project-search-status"><\/p>/);
+  assert.doesNotMatch(src, /lw-workspace-project-search-status"[^>]*(role=|aria-live)/);
+  assert.match(src, /heldSearchAnnouncement/);
+  assert.match(src, /\}, 600\)/);
+  // Slice T: revision history is a named list.
+  assert.match(src, /<ul id="workspaceHistoryList" role="list" aria-label="Revision history"/);
   assert.ok(
     (html.match(/aria-live|role="status"|role="alert"|role="log"/g) || []).length >= 15,
     "legacy collision surface documented",

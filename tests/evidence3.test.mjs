@@ -584,6 +584,16 @@ test("19 keyboard structure: every control reachable-labelled, confirm focus, si
   const live = walkAll(doc).filter((e) => e.getAttribute("role") === "status");
   assert.equal(live.length, 1);
   assert.ok(!walkAll(doc).some((e) => e.getAttribute("aria-live")));
+  // One-region invariant (Slice S): visible search count is ordinary
+  // text; the shared save-status region is the only announcer.
+  assert.equal(live[0].id, "workspaceSaveStatus");
+  const searchStatus = $(doc, "lw-workspace-project-search-status");
+  assert.equal(searchStatus.getAttribute("role"), null);
+  assert.equal(searchStatus.getAttribute("aria-live"), null);
+  // Slice T: revision history is a named list.
+  const historyList = $(doc, "workspaceHistoryList");
+  assert.equal(historyList.getAttribute("role"), "list");
+  assert.equal(historyList.getAttribute("aria-label"), "Revision history");
 });
 
 // 20 CSS structure (Chrome measures in chrome-evidence3)

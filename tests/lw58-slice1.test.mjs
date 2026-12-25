@@ -102,3 +102,33 @@ test("signed-out gating: private controls hidden, no save-state paint", async ()
     "stale search messaging cleared",
   );
 });
+
+test("Slice S/T: one shared announcer, roving editor tabs, profile Escape, phone header", () => {
+  // Slice S one-region invariant: visible search count is ordinary
+  // text; exactly one role=status region in the mount announces it.
+  assert.equal((mount.match(/role="status"/g) || []).length, 1);
+  assert.match(mount, /<p id="lw-workspace-project-search-status"><\/p>/);
+  assert.doesNotMatch(mount, /lw-workspace-project-search-status"[^>]*(role=|aria-live)/);
+  assert.match(mount, /id="workspaceHistoryList" role="list" aria-label="Revision history"/);
+
+  // Slice T editor tabs: initial roving tabindex in markup, selection
+  // moves it, and Arrow/Home/End are wired with focus following.
+  assert.match(index, /id="tabDesign"[^>]*tabindex="0"/s);
+  for (const name of ["Sections", "Refine", "Photos"])
+    assert.match(index, new RegExp(`id="tab${name}"[^>]*tabindex="-1"`, "s"));
+  assert.match(app, /tabEl\.tabIndex = tabName === name \? 0 : -1/);
+  for (const key of ["ArrowRight", "ArrowLeft", "Home", "End"])
+    assert.match(app, new RegExp(`event\\.key === "${key}"`));
+  assert.match(app, /selectTab\(next\);\s*\$\("tab" \+ next\)\.focus\(\)/);
+
+  // Slice T profile: Escape inside the panel closes it and focus
+  // returns to the visible landing Profile entry.
+  assert.match(app, /\$\("profilePanel"\)\.addEventListener\("keydown"/);
+  assert.match(app, /event\.key !== "Escape"/);
+  assert.match(app, /landingProfile && !landingProfile\.hidden \? landingProfile/);
+
+  // Phone header single row when the landing entries are visible.
+  assert.match(css, /@media \(max-width: 700px\) \{[^}]*header:has\(#lw-landing-my-websites/s);
+  assert.match(css, /flex-wrap: nowrap/);
+  assert.match(css, /#lw-landing-my-websites,\s*#lw-landing-profile \{[^}]*white-space: nowrap/s);
+});

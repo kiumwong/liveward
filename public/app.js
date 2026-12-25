@@ -2455,7 +2455,12 @@ function mobile(on) {
 }
 function selectTab(name) {
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
-    $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
+    const tabEl = $("tab" + tabName);
+    tabEl.setAttribute("aria-selected", String(tabName === name));
+    // Roving tabindex (Slice T): only the selected editor tab is in
+    // the tab order; Arrow/Home/End move between tabs (wired below).
+    tabEl.tabIndex = tabName === name ? 0 : -1;
+    tabEl.setAttribute("tabindex", tabName === name ? "0" : "-1");
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
   if (name === "Sections") renderSectionsOutline();
@@ -2755,11 +2760,22 @@ $("profileButton").onclick = () => {
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
 };
-$("profileClose").onclick = () => {
+function closeProfilePanel() {
   $("profilePanel").hidden = true;
   $("profileButton").setAttribute("aria-expanded", "false");
-  $("profileButton").focus();
-};
+  // Focus returns to the control that opened the panel: the landing
+  // Profile button when it is the visible entry (Slice T), otherwise
+  // the legacy account button.
+  const landingProfile = $("lw-landing-profile");
+  (landingProfile && !landingProfile.hidden ? landingProfile : $("profileButton")).focus();
+}
+$("profileClose").onclick = () => closeProfilePanel();
+// Escape anywhere inside the open profile panel closes it (Slice T).
+$("profilePanel").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || $("profilePanel").hidden) return;
+  event.preventDefault();
+  closeProfilePanel();
+});
 $("token").addEventListener("input", updateAuthState);
 $("flowBrief").onclick = () => showStage("landing");
 $("flowCustomize").onclick = () => {
@@ -2806,6 +2822,23 @@ $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
 $("tabRefine").onclick = () => selectTab("Refine");
 $("tabPhotos").onclick = () => selectTab("Photos");
+// Editor tab keyboard pattern (Slice T): Arrow keys move and select
+// with wraparound, Home/End jump to the first/last tab.
+for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  $("tab" + tabName).addEventListener("keydown", (event) => {
+    const names = ["Design", "Sections", "Refine", "Photos"];
+    const index = names.indexOf(tabName);
+    let next = null;
+    if (event.key === "ArrowRight") next = names[(index + 1) % names.length];
+    else if (event.key === "ArrowLeft") next = names[(index + names.length - 1) % names.length];
+    else if (event.key === "Home") next = names[0];
+    else if (event.key === "End") next = names[names.length - 1];
+    if (!next) return;
+    event.preventDefault();
+    selectTab(next);
+    $("tab" + next).focus();
+  });
+}
 $("showCode").onclick = () => tab(true);
 $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);
