@@ -15,7 +15,7 @@ function setup({ result = { status: "ok" }, html = "<p>site</p>" } = {}) {
       return result;
     },
     quotaAdapter: {
-      refresh: async () => ({ stale: false }),
+      refresh: async () => ({ stale: false, known: true }),
       snapshot: { generateRemaining: 2 },
       clearForOperation: () => calls.push("clear"),
     },
@@ -89,4 +89,44 @@ test("quota reads the canonical view; inspiration resolves only when empty", asy
   const bad = await t.contract.resolveInspiration([{ url: "https://a.test" }]);
   assert.equal(bad.status, "unresolved");
   assert.deepEqual(bad.failedUrls, ["https://a.test"]);
+});
+
+test("unverified session refuses before anything is sent; template is validated and echoed", async () => {
+  const t = setup();
+  t.setIdentity(null);
+  const none = await t.contract.submit({ prompt: "x" });
+  assert.deepEqual([none.status, none.reason], ["blocked", "unverified"]);
+  assert.equal(t.calls.length, 0);
+  t.setIdentity({ accountRef: "a", epoch: 1 });
+  const bad = await t.contract.submit({ prompt: "x", selectedTemplate: 1.5 });
+  assert.equal(bad.reason, "invalid_input");
+  const ok = await t.contract.submit({ prompt: "x", selectedTemplate: 3 });
+  assert.equal(ok.selectedTemplate, 3);
+});
+
+test("canApply is false when the session is gone, not only when it changed", async () => {
+  const t = setup();
+  const r = await t.contract.submit({ prompt: "x" });
+  t.setIdentity(null);
+  assert.equal(r.canApply(), false);
+});
+
+test("a failed or stale quota refresh never returns an older snapshot as known", async () => {
+  for (const out of [{ stale: false, known: false }, { stale: true }, null]) {
+    const c = createCreationContract({
+      submit: async () => ({ status: "ok" }),
+      quotaAdapter: {
+        refresh: async () => {
+          if (out === null) throw new Error("offline");
+          return out;
+        },
+        snapshot: { generateRemaining: 2 },
+      },
+      appSeam: {},
+      doc: {},
+      identityHolder: { get: () => ({ accountRef: "a", epoch: 1 }) },
+    });
+    const q = await c.quota();
+    assert.deepEqual([q.known, q.view], [false, null]);
+  }
 });

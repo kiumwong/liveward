@@ -2453,6 +2453,14 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
         return freeze({ status: "blocked", reason: "references_unsupported" });
       const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
       if (!prompt) return freeze({ status: "blocked", reason: "invalid_input" });
+      // selectedTemplate is metadata only (the template text must already be in the prompt).
+      // It is validated and echoed back, never silently dropped or invented.
+      const tpl = input.selectedTemplate ?? -1;
+      if (!Number.isInteger(tpl) || tpl < -1)
+        return freeze({ status: "blocked", reason: "invalid_input" });
+      // The signed-in session is captured BEFORE anything is sent; no verified session, no create.
+      const before = identityHolder?.get?.();
+      if (!before?.accountRef) return freeze({ status: "blocked", reason: "unverified" });
       if (busy) return freeze({ status: "local_busy" });
       busy = true;
       try {
@@ -2467,17 +2475,18 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
         const html = appSeam?.getHtml?.();
         if (!projectId || typeof html !== "string" || !html)
           return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
-        const before = identityHolder?.get?.();
         return freeze({
           status: "completed",
           html,
           projectId,
+          selectedTemplate: tpl,
           canApply: () => {
             const now = identityHolder?.get?.();
             return (
               appSeam?.getCurrentProjectId?.() === projectId &&
-              (!before ||
-                (!!now && now.accountRef === before.accountRef && now.epoch === before.epoch))
+              !!now &&
+              now.accountRef === before.accountRef &&
+              now.epoch === before.epoch
             );
           },
         });
@@ -2487,8 +2496,11 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
     },
     async quota() {
       const out = await quotaAdapter.refresh().catch(() => null);
-      const view = quotaAdapter.snapshot;
-      return freeze({ view: view ?? null, known: !!view, stale: out?.stale === true });
+      // Known only when this refresh itself succeeded and is current; a failed or
+      // superseded refresh never returns an older snapshot as if it were fresh.
+      const fresh = !!out && out.stale === false && out.known === true;
+      const view = fresh ? quotaAdapter.snapshot : null;
+      return freeze({ view: view ?? null, known: !!view, stale: !fresh });
     },
     clearQuota: () => quotaAdapter.clearForOperation?.(),
     // Inspiration is off in v0.5.9: no references resolve, none are sent.
