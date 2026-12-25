@@ -827,6 +827,23 @@ footer {
   outline: 3px solid var(--accent, currentColor);
   outline-offset: 2px;
 }
+@media (max-width: 700px) {
+  html[data-workspace-mount="on"] header {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  html[data-workspace-mount="on"] header .wordmark {
+    font-size: 20px;
+  }
+  html[data-workspace-mount="on"] #lw-landing-my-websites,
+  html[data-workspace-mount="on"] #lw-landing-profile,
+  html[data-workspace-mount="on"] #lw-landing-login,
+  html[data-workspace-mount="on"] #lw-landing-get-started {
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #workspaceMount,
   #workspaceMount *,

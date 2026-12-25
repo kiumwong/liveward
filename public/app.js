@@ -2456,6 +2456,7 @@ function mobile(on) {
 function selectTab(name) {
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
+    $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
   if (name === "Sections") renderSectionsOutline();
@@ -2802,6 +2803,33 @@ $("clarificationDismiss").onclick = () => {
   $("clarification").hidden = true;
   $("prompt").focus();
 };
+for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  $("tab" + tabName).addEventListener("keydown", (event) => {
+    const names = ["Design", "Sections", "Refine", "Photos"];
+    const i = names.indexOf(tabName);
+    let next = null;
+    if (event.key === "ArrowRight") next = names[(i + 1) % names.length];
+    else if (event.key === "ArrowLeft") next = names[(i + names.length - 1) % names.length];
+    else if (event.key === "Home") next = names[0];
+    else if (event.key === "End") next = names[names.length - 1];
+    if (next) {
+      event.preventDefault();
+      selectTab(next);
+      $("tab" + next).focus();
+    }
+  });
+}
+$("profilePanel").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  $("profilePanel").hidden = true;
+  $("profileButton").setAttribute("aria-expanded", "false");
+  const landingProfile = $("lw-landing-profile");
+  (landingProfile && !landingProfile.hidden && landingProfile.offsetParent !== null
+    ? landingProfile
+    : $("profileButton")
+  ).focus();
+});
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
 $("tabRefine").onclick = () => selectTab("Refine");

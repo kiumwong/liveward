@@ -370,7 +370,28 @@ export function createStudioMount({
   const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
   // Client-side filter over already-fetched cards only: no refetch, no
   // mutation of project data. Repaints re-apply the current query.
-  const applyProjectFilter = () => {
+  // ChatGPT ruling Dec 24: ONE shared polite live region. The visible
+  // search count stays ordinary text (no aria-live); settled results
+  // announce through the existing shared status region
+  // (#workspaceSaveStatus) only while the dashboard is active.
+  let searchAnnounceTimer = null;
+  let lastSearchAnnouncement = "";
+  let searchAnnouncementShown = "";
+  let lastSaveLabel = "";
+  let searchAccountRef = null;
+  const dashboardActive = () =>
+    session.identity?.status === "active" &&
+    projectSearchEl &&
+    !projectSearchEl.hidden &&
+    !section.hidden &&
+    !section.closest?.("[hidden]");
+  const cancelSearchAnnouncement = () => {
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = null;
+    lastSearchAnnouncement = "";
+    searchAnnouncementShown = "";
+  };
+  const applyProjectFilter = (announceSettled = false) => {
     const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
     let shown = 0;
     let total = 0;
@@ -381,15 +402,28 @@ export function createStudioMount({
       li.hidden = !match;
       if (match) shown += 1;
     }
-    if (projectSearchStatusEl)
-      projectSearchStatusEl.textContent =
-        query && total
-          ? shown
-            ? `${shown} of ${total} websites shown`
-            : "No websites match your search"
-          : "";
+    const message =
+      query && total
+        ? shown
+          ? `${shown} of ${total} websites shown`
+          : "No websites match your search"
+        : query
+          ? "No websites match your search"
+          : total
+            ? `Search cleared. ${total} of ${total} websites shown`
+            : "";
+    if (projectSearchStatusEl) projectSearchStatusEl.textContent = query ? message : "";
+    if (!announceSettled || !message) return;
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = setT(() => {
+      searchAnnounceTimer = null;
+      if (!dashboardActive() || message === lastSearchAnnouncement) return;
+      lastSearchAnnouncement = message;
+      searchAnnouncementShown = message;
+      if (statusEl.textContent !== message) statusEl.textContent = message;
+    }, 600);
   };
-  projectSearchEl?.addEventListener?.("input", applyProjectFilter);
+  projectSearchEl?.addEventListener?.("input", () => applyProjectFilter(true));
   const historyEl = section.querySelector("#workspaceHistoryList");
   const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
   const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
@@ -524,9 +558,20 @@ export function createStudioMount({
     // Stale search must not survive sign-out/account change (#227): a
     // retained query would silently filter the next account's fresh
     // dashboard and repaint its "no match" messaging.
+    // Account switch (active -> active) also clears stale search:
+    // the previous account's query must not filter or announce over
+    // the new account's dashboard (ChatGPT ruling Dec 24).
+    const currentAccountRef = identityActive ? (session.identity?.accountRef ?? null) : null;
+    if (searchAccountRef !== null && currentAccountRef !== searchAccountRef) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
+    if (currentAccountRef) searchAccountRef = currentAccountRef;
     if (!identityActive) {
       if (projectSearchEl) projectSearchEl.value = "";
       if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
     }
     listEl.hidden = !identityActive;
     saveBtn.hidden = !identityActive || !hasActiveProject;
@@ -540,7 +585,17 @@ export function createStudioMount({
         : !identityActive
           ? "Signed out — sign in to see your websites"
           : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
-    if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    // A settled search announcement stays in the shared region until
+    // the save state itself changes; then the save label wins. This
+    // avoids a second (restore) announcement for the same search.
+    if (searchAnnouncementShown && saveLabel === lastSaveLabel) {
+      if (statusEl.textContent !== searchAnnouncementShown)
+        statusEl.textContent = searchAnnouncementShown;
+    } else {
+      searchAnnouncementShown = "";
+      if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    }
+    lastSaveLabel = saveLabel;
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
