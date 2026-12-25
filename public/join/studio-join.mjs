@@ -2446,6 +2446,11 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
   };
   let busy = false;
   return freeze({
+    // Declared only because tests/creation-contract-templates.test.mjs proves, for every
+    // starter, that the exact starter brief handed to submit() is what the canonical
+    // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
+    // changes and drops no prompt text; any caller that does not do the same must not rely on it.
+    supportsSelectedTemplate: true,
     async submit(input = {}) {
       if (input.kind !== undefined && input.kind !== "generate")
         return freeze({ status: "blocked", reason: "invalid_kind" });
