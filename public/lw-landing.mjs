@@ -837,8 +837,6 @@ export function mountLanding({
   return handle;
 }
 
-// Auto-mount only from a server-injected flag; absent = off. No query
-// or storage override (matches studio-config-client contract).
-if (globalThis.__LW_R92_FE1_ENABLED__ === "true") {
-  mountLanding({ env: { R92_FE1_ENABLED: "true" } });
-}
+// No auto-mount and no global/query/storage override: composition only
+// through lw-landing-entry after the server landing-config gate says
+// true (Slice R prototype; Claude owns the gate decision).
