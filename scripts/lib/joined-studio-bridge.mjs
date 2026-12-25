@@ -403,12 +403,13 @@ export async function runJoinedStudioBridge({
               assert.equal((await list()).length, before, sc.label + ": no website created");
               assert.equal(creates, 1, sc.label + ": no implicit retry");
             } else {
-              if (sc.existing || width !== 1440) {
-                // The shared fixture pool is spent by earlier cases (limit reply): the request is still
-                // sent exactly once and the account keeps its other websites.
-                for (let n = 0; n < 60 && counts.generation === requestsBefore; n++)
-                  await q.waitForTimeout(250);
-              } else
+              // The one generation request must arrive first. Page content alone proves nothing
+              // (a new website can already hold HTML before any provider reply).
+              for (let n = 0; n < 80 && counts.generation === requestsBefore; n++)
+                await q.waitForTimeout(250);
+              // The shared fixture pool is spent by earlier cases (limit reply) for the
+              // existing-account and mobile cases, so only the first desktop case waits for HTML.
+              if (!sc.existing && width === 1440)
                 await q.waitForFunction(
                   () => globalThis.__LW_JOIN_SEAM__?.getHtml?.()?.length > 0,
                   {},
