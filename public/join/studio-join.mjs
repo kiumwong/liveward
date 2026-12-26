@@ -972,7 +972,9 @@ export function createMountedBoundGeneration({
       const captured = displayed,
         receiver = port;
       active = true;
-      let result, operationToken;
+      let result,
+        operationToken,
+        applied = false;
       try {
         // Confirm the session immediately before anything is sent. Unconfirmed, nothing is
         // dispatched and nothing is charged.
@@ -1005,12 +1007,13 @@ export function createMountedBoundGeneration({
         const canApply = () => getSnapshot() === captured && result.canApply?.() === true;
         if (!canApply() || receiver.receive(result.html, canApply) !== true)
           return freeze({ status: "stale", reason: "editor_changed" });
+        applied = true;
         return freeze({ status: "ok" });
       } catch {
         return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
       } finally {
         active = false;
-        onEnd(result, operationToken);
+        onEnd(result, operationToken, applied);
       }
     },
   });
@@ -2221,10 +2224,12 @@ async function bootstrapStudioJoinInner({
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
-    onEnd: (result, token) => {
+    onEnd: (result, token, applied) => {
       releaseGenerationHold?.();
       releaseGenerationHold = null;
-      if (result?.status === "completed") {
+      // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
+      // but unapplied result is neither opened nor saved.
+      if (result?.status === "completed" && applied === true) {
         try {
           unsavedDraftProject = appSeam?.getCurrentProjectId?.() ?? null;
         } catch {
