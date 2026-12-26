@@ -204,6 +204,8 @@ try {
       () => evaluate('!document.querySelector("#photoSwap").hidden'),
       "Photo swap panel did not appear",
     );
+    // LW58: photo controls live in the Photos tab; open it before layout/focus checks.
+    await evaluate('document.querySelector("#tabPhotos").click()');
     const before = await evaluate(
       '[...document.querySelectorAll("#photoList select")].map(s=>({value:s.value,label:s.labels[0].textContent,options:[...s.options].map(o=>o.value)}))',
     );

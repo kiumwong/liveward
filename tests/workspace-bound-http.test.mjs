@@ -474,3 +474,93 @@ for (const [name, nextCookie] of [
     },
   );
 }
+
+test("ordinary list carries the stored draft pointer: empty, save, list, save again, stale list discarded", async (t) => {
+  const { createCanonicalAdapter } = await import("../public/canonical-adapter.mjs");
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A private brief",
+  });
+  assert.equal(created.status, 201);
+  const projectId = (await created.json()).project.id;
+  const listed = async () => (await (await f.request(1, f.refA, "/api/projects")).json()).projects;
+  // An empty draft lists null, as before.
+  assert.deepEqual(await listed(), [
+    { id: projectId, title: "Cafe", inputVersion: 1, revisionId: null },
+  ]);
+
+  let pending = null;
+  let staleList = null;
+  const client = createStudioSaveClient({
+    mode: "test",
+    allowTransfer: () => true,
+    journal: {
+      read: async () => pending,
+      reserve: async (value) => {
+        if (pending) return false;
+        pending = value;
+        return true;
+      },
+      clear: async () => {
+        pending = null;
+        return true;
+      },
+    },
+    transport: async (path, init) => {
+      const headers = new Headers(init.headers);
+      headers.set("Cookie", "__Host-liveward_session=" + token(1));
+      headers.set("Origin", origin);
+      headers.set("X-Liveward-Account-Ref", f.refA);
+      return f.handle(new Request(origin + path, { ...init, headers }));
+    },
+  });
+  // A test seam that replays an earlier list body, as a slow response would.
+  const lease = {
+    client: {
+      ...client,
+      list: async () => staleList ?? client.list(),
+    },
+    contextIsCurrent: () => true,
+    close: async () => {},
+  };
+  const adapter = createCanonicalAdapter({
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+    captureClient: async () => lease,
+  });
+  const first = await adapter.list();
+  assert.equal(first.action, "accept");
+  assert.equal(first.projects[0].revisionId, null);
+  assert.equal((await adapter.open(projectId, { paint: false })).action, "accept");
+
+  const saved1 = await adapter.save(projectId, "<html><body>First</body></html>");
+  assert.equal(saved1.kind, "saved");
+  const afterFirst = await listed();
+  assert.equal(afterFirst[0].revisionId, saved1.revisionId);
+  const fresh1 = await adapter.list();
+  assert.equal(fresh1.action, "accept", "a fresh list after a known save is not a false error");
+  assert.equal(fresh1.projects[0].revisionId, saved1.revisionId);
+  const snapshotAfterFirst = await client.list();
+
+  const saved2 = await adapter.save(projectId, "<html><body>Second</body></html>");
+  assert.equal(saved2.kind, "saved");
+  assert.notEqual(saved2.revisionId, saved1.revisionId);
+  assert.equal((await listed())[0].revisionId, saved2.revisionId);
+  const fresh2 = await adapter.list();
+  assert.equal(fresh2.action, "accept");
+  assert.equal(fresh2.projects[0].revisionId, saved2.revisionId);
+
+  // A genuinely stale list (older pointer than the known head) still paints nothing.
+  staleList = snapshotAfterFirst;
+  const stale = await adapter.list();
+  assert.notEqual(stale.action, "accept");
+  assert.equal(stale.projects, null);
+  staleList = null;
+  assert.equal((await adapter.list()).action, "accept");
+
+  // Other projections are unchanged: detail and create still report their own shapes.
+  const detail = await (await f.request(1, f.refA, "/api/projects/" + projectId)).json();
+  assert.equal(detail.project.revisionId, saved2.revisionId);
+  assert.equal(detail.project.revision.html, "<html><body>Second</body></html>");
+});

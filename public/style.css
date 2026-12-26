@@ -827,6 +827,23 @@ footer {
   outline: 3px solid var(--accent, currentColor);
   outline-offset: 2px;
 }
+@media (max-width: 700px) {
+  html[data-workspace-mount="on"] header {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  html[data-workspace-mount="on"] header .wordmark {
+    font-size: 20px;
+  }
+  html[data-workspace-mount="on"] #lw-landing-my-websites,
+  html[data-workspace-mount="on"] #lw-landing-profile,
+  html[data-workspace-mount="on"] #lw-landing-login,
+  html[data-workspace-mount="on"] #lw-landing-get-started {
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #workspaceMount,
   #workspaceMount *,
@@ -1232,4 +1249,27 @@ html[data-workspace-mount="on"] /* Acceptance fix Dec 24: template cards are rec
 html[data-workspace-mount="on"] not pills. */
 .lw-landing button.lw-landing-template {
   border-radius: 13px;
+}
+/* LW58 slice 1 (Kevin): dashboard cards + search, workspace ranges only. */
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-card {
+  border: 1px solid var(--border, currentColor);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-content: start;
+}
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-card[hidden] {
+  display: none;
+}
+html[data-workspace-mount="on"] #workspaceMount #lw-workspace-project-search {
+  display: block;
+  width: min(420px, 100%);
+  margin: 4px 0 8px;
 }

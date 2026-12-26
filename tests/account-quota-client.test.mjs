@@ -389,3 +389,17 @@ test("quota deadline cancels a stalled body without awaiting cancel acknowledgme
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.client.readView(), UNKNOWN);
 });
+
+test("a JSON escape in a key is decoded, so an escaped spelling is neither refused nor a way to hide a duplicate", async () => {
+  const escaped = JSON.stringify(known).replace('"status"', '"\\u0073tatus"');
+  const ok = fixture(
+    () => new Response(escaped, { status: 200, headers: { "Content-Type": "application/json" } }),
+  );
+  assert.deepEqual(await ok.client.refresh(), { status: "updated" });
+  assert.deepEqual(ok.client.readView(), known);
+  const dup = JSON.stringify(known).replace("{", '{"\\u0073tatus":"known",');
+  const refused = fixture(
+    () => new Response(dup, { status: 200, headers: { "Content-Type": "application/json" } }),
+  );
+  assert.deepEqual(await refused.client.refresh(), { status: "unknown" });
+});

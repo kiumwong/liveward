@@ -193,6 +193,7 @@ for (const name of [
   "lw-landing-inspiration.mjs",
   "lw-joined-bootstrap.mjs",
   "lw-landing-entry.mjs",
+  "studio-landing-config-client.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
@@ -202,6 +203,12 @@ const studioServer = http.createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     res.setHeader("cache-control", "private, no-store");
     res.end(JSON.stringify({ workspaceMountEnabled: false }));
+    return;
+  }
+  if (req.url === "/api/studio/landing-config") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("cache-control", "private, no-store");
+    res.end(JSON.stringify({ r92LandingEnabled: false }));
     return;
   }
   if (req.url === "/api/model-default") {

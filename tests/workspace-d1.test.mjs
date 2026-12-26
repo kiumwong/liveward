@@ -7,6 +7,7 @@ import { Miniflare } from "miniflare";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
+import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
 const now = 1_800_000_000_000;
 const uid = () => crypto.randomUUID();
@@ -42,7 +43,12 @@ test("private workspace storage with synthetic accounts and local D1", async (t)
     await rm(root, { recursive: true, force: true });
   });
   const db = await mf.getD1Database("DB");
-  await db.batch([...googleAccountSchema, ...workspaceSchema].map((sql) => db.prepare(sql)));
+  // The list reads the draft pointer, so the store runs on the full candidate schema.
+  await db.batch(
+    [...googleAccountSchema, ...workspaceSchema, ...sectionRevisionSchema].map((sql) =>
+      db.prepare(sql),
+    ),
+  );
   const a = ctx("a");
   const b = ctx("b");
   const next = ctx("c");
@@ -193,7 +199,9 @@ test("private workspace storage with synthetic accounts and local D1", async (t)
   await t.test("project capacity refuses an extra project without overwriting", async () => {
     const fillers = Array.from({ length: 49 }, () =>
       db
-        .prepare("INSERT INTO workspace_projects VALUES (?,'account-A','Fixture','',1,?)")
+        .prepare(
+          "INSERT INTO workspace_projects(id,owner,title,brief,input_version,updated_at) VALUES (?,'account-A','Fixture','',1,?)",
+        )
         .bind(uid(), now),
     );
     await db.batch(fillers);
