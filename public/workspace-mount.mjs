@@ -1629,11 +1629,21 @@ export function createStudioMount({
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
-      if (result.reason === "local_only")
+      if (result.reason === "local_only") {
+        // Consent is the only blocker when the same page would be accepted with images included.
+        const needsImageConsent =
+          imageConsent.checked !== true &&
+          cloudDraftConsent(html, { includeImages: true }) === true &&
+          cloudDraftConsent(html, { includeImages: false }) === false;
+        if (needsImageConsent) imageConsent.setAttribute("aria-describedby", "workspaceActionNote");
+        else imageConsent.removeAttribute("aria-describedby");
         showNote(
           actionNoteEl,
-          "This draft remains on your device. To save embedded images privately, explicitly select the image consent checkbox; remove device-only file/blob links.",
+          needsImageConsent
+            ? "To save this draft with embedded images, select \u201cInclude embedded images in private cloud save\u201d."
+            : "This draft remains on your device. Remove device-only file or blob links, then save again.",
         );
+      }
     }
     render();
     return result;

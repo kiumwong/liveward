@@ -31,10 +31,13 @@ export async function runJoinedStudioBridge({
   fixtureOrigin,
   account,
   createAccounts,
+  escapedHtml,
+  marker,
   accountRef,
   projectId,
   manifestSha256,
   native = false,
+  landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -155,7 +158,9 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default)$/.test(path)
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/landing-config)$/.test(
+                path,
+              )
             ) {
               res.statusCode = 404;
               res.end();
@@ -309,6 +314,260 @@ export async function runJoinedStudioBridge({
           {},
           { timeout: 15000 },
         );
+        // The actual landing route: consent -> Create -> editor -> edit -> Save -> exact reopen.
+        // Runs only with --landing-only (the activation flag is on only there), at both widths and
+        // before anything else spends the shared fixture pool. The mock reply is held
+        // (LW_LANDING_HOLD_MS, default 6 s; the review run uses 140 s) with ordinary focus events
+        // meanwhile, and the page it returns carries JSON escapes, like a real generated page.
+        if (landingOnly) {
+          const hold = Number(process.env.LW_LANDING_HOLD_MS ?? 6000);
+          const generate = true;
+          const landingAccount = createAccounts.landing[width === 1440 ? "desktop" : "mobile"];
+          const lctx = await browser.newContext({
+            viewport: { width, height: 900 },
+            ignoreHTTPSErrors: true,
+          });
+          try {
+            await lctx.route("**/*", (r) =>
+              new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+            );
+            await lctx.addCookies([
+              {
+                name: "__Host-liveward_session",
+                value: landingAccount.token,
+                domain: "127.0.0.1",
+                path: "/",
+                secure: true,
+                httpOnly: true,
+                sameSite: "Strict",
+              },
+            ]);
+            const lck = { Cookie: "__Host-liveward_session=" + landingAccount.token };
+            const lref = (await (await get("/api/workspace/account-binding", lck)).json())
+              .accountRef;
+            const lp = await lctx.newPage();
+            const lerrors = [];
+            lp.on("pageerror", (e) => lerrors.push(e.message));
+            await lp.route("**/api/generate", async (route) => {
+              await new Promise((resolve) => setTimeout(resolve, hold));
+              return route.continue();
+            });
+            const generationsBefore = counts.generation;
+            await lp.goto(listenerOrigin + "/");
+            await lp.waitForFunction(
+              () => !!globalThis.document.getElementById("lw-landing-brief")?.offsetParent,
+              {},
+              { timeout: 20000 },
+            );
+            await lp.fill("#lw-landing-brief", "A bakery called Rise & Crumb " + marker);
+            // The landing has no model control. Use the cheaper fixture model so the shared
+            // daily pool still has room for the Studio cases that follow (the default model
+            // reserves about 1,100 units a call here, this one about 310).
+            await lp.evaluate(() => {
+              const model = globalThis.document.getElementById("model");
+              model.value = "gemma";
+              model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+            });
+            await lp.waitForFunction(
+              () => !globalThis.document.getElementById("lw-landing-create").disabled,
+              {},
+              { timeout: 10000 },
+            );
+            await lp.click("#lw-landing-create");
+            await lp.waitForSelector("#lw-landing-consent-check", {
+              state: "visible",
+              timeout: 10000,
+            });
+            // The allowance shown at consent must be the known one, never a guess.
+            await lp.waitForFunction(
+              () =>
+                !/Checking your remaining/i.test(
+                  globalThis.document.getElementById("lw-landing-consent-quota")?.textContent ?? "",
+                ),
+              {},
+              { timeout: 10000 },
+            );
+            const consentQuota =
+              (await lp.locator("#lw-landing-consent-quota").textContent())?.trim() ?? "";
+            assert.match(
+              consentQuota,
+              /^Free allowance: [0-2] of 2 generations and [0-3] of 3 refinements left today\./,
+              "landing consent shows the known allowance at " + width,
+            );
+            assert.equal(
+              await lp.evaluate(
+                () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+              ),
+              false,
+              "landing consent: no horizontal overflow at " + width,
+            );
+            if (!generate) {
+              await lp.click("#lw-landing-consent-cancel").catch(() => lp.keyboard.press("Escape"));
+              assert.equal(
+                counts.generation,
+                generationsBefore,
+                "landing consent only: no generation",
+              );
+              console.log(
+                "PASS native landing consent at " +
+                  width +
+                  "px: known allowance, no overflow, no generation",
+              );
+            } else {
+              await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              await lp.check("#lw-landing-consent-check");
+              await lp.click("#lw-landing-consent-continue");
+              const startedAt = Date.now();
+              for (const at of [800, 3000, 30000, 60000, 100000, 130000]) {
+                if (at >= hold) break;
+                await lp.waitForTimeout(Math.max(0, at - (Date.now() - startedAt)));
+                await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              }
+              await lp.waitForFunction(
+                () =>
+                  /ready in the editor|couldn.t|wasn.t|used up/i.test(
+                    globalThis.document.getElementById("lw-landing-create-status")?.textContent ??
+                      "",
+                  ),
+                {},
+                { timeout: hold + 30000 },
+              );
+              const landed = await lp.evaluate(() => ({
+                status: globalThis.document.getElementById("lw-landing-create-status")?.textContent,
+                id: globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.() ?? null,
+                html: globalThis.__LW_JOIN_SEAM__?.getHtml?.() ?? "",
+              }));
+              assert.match(landed.status ?? "", /ready in the editor/i, "landing draft is ready");
+              assert.ok(landed.id, "landing: a website is open");
+              assert.equal(
+                landed.html,
+                escapedHtml,
+                "landing: the editor holds the exact generated page",
+              );
+              assert.equal(
+                counts.generation,
+                generationsBefore + 1,
+                "landing: exactly one generation",
+              );
+              // A later ordinary focus leaves the unsaved draft alone.
+              await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              await lp.waitForTimeout(1200);
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                escapedHtml,
+                "landing: draft survives a later focus",
+              );
+              // Edit, Save, and reopen the exact saved bytes.
+              const edited = escapedHtml.replace("</body>", "<!-- edited in review -->\n</body>");
+              await lp.click("#showCode");
+              await lp.fill("#code", edited);
+              await lp.click("#workspaceSave");
+              await lp.waitForFunction(
+                () =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  "Saved",
+                {},
+                { timeout: 15000 },
+              );
+              const saved = await get("/api/projects/" + landed.id, {
+                ...lck,
+                "X-Liveward-Account-Ref": lref,
+              });
+              assert.equal(saved.status, 200, "landing: saved project reads back");
+              assert.equal(
+                (await saved.json()).project?.revision?.html,
+                edited,
+                "landing: the saved revision is the exact edited page",
+              );
+              await lp.reload();
+              await lp.waitForFunction(
+                () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+                {},
+                { timeout: 15000 },
+              );
+              const reopen = lp
+                .locator("#workspaceProjectList button[data-project-id='" + landed.id + "']")
+                .first();
+              await reopen.waitFor({ state: "attached", timeout: 15000 });
+              await reopen.evaluate((el) => el.click());
+              await lp.waitForFunction(
+                (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
+                edited,
+                { timeout: 15000 },
+              );
+              // An embedded image needs explicit consent: Save explains what blocks it, writes
+              // nothing, and says Saved only after the exact receipt once consent is given.
+              const withImage = edited.replace(
+                "</body>",
+                '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">\n</body>',
+              );
+              await lp.click("#showCode");
+              await lp.fill("#code", withImage);
+              await lp.click("#workspaceSave");
+              const note = lp.locator("#workspaceActionNote");
+              await note.waitFor({ state: "visible", timeout: 15000 });
+              assert.equal(
+                (await note.textContent()).trim(),
+                "To save this draft with embedded images, select \u201cInclude embedded images in private cloud save\u201d.",
+                "landing: the Save block names the consent control",
+              );
+              assert.equal(
+                await lp.locator("#workspaceImageConsent").getAttribute("aria-describedby"),
+                "workspaceActionNote",
+                "landing: the unchecked consent control is described by the explanation",
+              );
+              assert.equal(
+                (await lp.locator("#workspaceSaveStatus").textContent()).trim(),
+                "Unsaved changes",
+              );
+              const blocked = await get("/api/projects/" + landed.id, {
+                ...lck,
+                "X-Liveward-Account-Ref": lref,
+              });
+              assert.equal(
+                (await blocked.json()).project?.revision?.html,
+                edited,
+                "landing: nothing is written before consent",
+              );
+              await lp.check("#workspaceImageConsent");
+              await lp.click("#workspaceSave");
+              await lp.waitForFunction(
+                () =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  "Saved",
+                {},
+                { timeout: 15000 },
+              );
+              const consented = await get("/api/projects/" + landed.id, {
+                ...lck,
+                "X-Liveward-Account-Ref": lref,
+              });
+              assert.equal(
+                (await consented.json()).project?.revision?.html,
+                withImage,
+                "landing: the consented save is the exact page with its image",
+              );
+              assert.equal(
+                await lp.evaluate(
+                  () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+                ),
+                false,
+                "landing: no horizontal overflow after reopen at " + width,
+              );
+              console.log(
+                "PASS native landing consent → Create → editor → edit → Save → exact reopen at " +
+                  width +
+                  "px, " +
+                  hold +
+                  " ms held reply with focus, escaped page applied exactly",
+              );
+            }
+            assert.equal(lerrors.length, 0, lerrors.join("; ").slice(0, 300));
+          } finally {
+            await lctx.close();
+          }
+        }
+        if (landingOnly) continue;
         // Create with no website open: one action, one new website, one generation.
         const scenarios = [
           {
