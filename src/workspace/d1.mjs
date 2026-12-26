@@ -141,7 +141,7 @@ export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = 
           await db
             .prepare(
               `WITH ${scope.actor(4)}
-          SELECT p.id AS project_id,p.title,p.input_version
+          SELECT p.id AS project_id,p.title,p.input_version,p.revision_id
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id
           ORDER BY p.updated_at DESC,p.id LIMIT ?3`,
             )
@@ -149,9 +149,14 @@ export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = 
             .all(),
         );
         if (!found.length) return ended();
+        const saved = found.filter((row) => row.project_id !== null);
+        // The list carries the stored draft pointer so a client that knows a
+        // newer save can tell a fresh list from a stale one. Empty drafts are null.
+        if (saved.some((row) => row.revision_id !== null && !isRevisionUuid(row.revision_id)))
+          return unknown();
         return {
           status: "ok",
-          projects: found.filter((row) => row.project_id !== null).map((row) => project(row)),
+          projects: saved.map((row) => ({ ...project(row), revisionId: row.revision_id })),
         };
       } catch {
         return unknown();

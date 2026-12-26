@@ -2375,10 +2375,11 @@ async function bootstrapStudioJoinInner({
     retiredToken.value = "";
   }
   const signin = doc.getElementById?.("signinState");
-  if (signin)
-    signin.textContent = identity?.verified
-      ? "Signed in. Check your generation availability."
-      : "Sign in with a verified account to generate.";
+  const paintSignin = (verified) => {
+    if (signin)
+      signin.textContent = verified ? "Signed in" : "Sign in with a verified account to generate.";
+  };
+  paintSignin(identity?.verified);
   demoteLiveRegions(doc);
   // Mount save-status text feeds the single live region.
   const statusEl = doc.getElementById?.("workspaceSaveStatus");
@@ -2458,6 +2459,7 @@ async function bootstrapStudioJoinInner({
           const next = ports.getIdentity();
           saver.identitySwitch();
           // The mount refresh has already recaptured the single verified lease.
+          paintSignin(!!next);
           if (next) {
             // A verified different account is not an ordinary return to the
             // previously selected website. Discard only the ephemeral display

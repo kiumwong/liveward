@@ -508,7 +508,7 @@ export async function runJoinedStudioBridge({
               await note.waitFor({ state: "visible", timeout: 15000 });
               assert.equal(
                 (await note.textContent()).trim(),
-                "To save this draft with embedded images, select \u201cInclude embedded images in private cloud save\u201d.",
+                "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d.",
                 "landing: the Save block names the consent control",
               );
               assert.equal(

@@ -263,6 +263,9 @@ export function createStudioMount({
   let creating = false;
   let pendingCreation = null;
   let checking = false;
+  // #227 return path: stage that owns the mount (app.js showStage).
+  // null = standalone/legacy mount, keep prior behaviour.
+  let mountStage = null;
   let externalSaveLabel = null;
   let returnChecking = false;
   let quotaPresentationOwner = null;
@@ -320,6 +323,9 @@ export function createStudioMount({
     '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
     '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
     '<p id="workspaceActionNote" role="note" hidden></p>' +
+    '<p id="workspaceListNote" role="note" hidden></p>' +
+    '<button id="workspaceListRetry" type="button" hidden>Retry loading your websites</button>' +
+    '<button id="workspaceListReopen" type="button" hidden>Reopen newer saved version</button>' +
     '<p id="workspaceCapacityNote" role="note" hidden></p>' +
     '<button id="workspaceCapacityExport" type="button" hidden>Export HTML</button>' +
     '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
@@ -329,6 +335,9 @@ export function createStudioMount({
   // LW58 slice 1: integrated workspace header region — mount before the
   // editor shell, never as a trailing section appended after it.
   const editorEl = doc.querySelector("#editor");
+  // #227: dashboard is its own stage — do not trail below the
+  // landing on first paint. showStage (app.js) owns later changes.
+  section.hidden = !!editorEl?.hidden;
   if (editorEl?.parentNode) editorEl.parentNode.insertBefore(section, editorEl);
   else (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
@@ -338,7 +347,7 @@ export function createStudioMount({
   const imageConsent = doc.createElement("input");
   imageConsent.type = "checkbox";
   imageConsent.id = "workspaceImageConsent";
-  imageConsent.setAttribute("aria-label", "Include embedded images in private cloud save");
+  imageConsent.setAttribute("aria-label", "Include embedded images in my private saved website");
   const consentLabel = doc.createElement("label");
   consentLabel.setAttribute("for", "workspaceImageConsent");
   consentLabel.textContent = "Include embedded images in my private saved website";
@@ -379,6 +388,14 @@ export function createStudioMount({
   let searchAnnouncementShown = "";
   let lastSaveLabel = "";
   let searchAccountRef = null;
+  // #227 (Dot 8100859285): a failed list refresh keeps the loaded
+  // list only as last-known/unconfirmed, with a dedicated retry.
+  let listRefreshFailed = false;
+  let listFailedAccountRef = null;
+  // #227 two-tab (ChatGPT 8102440715): list discarded as stale_history
+  // because another tab saved a newer revision. Retry repeats the
+  // mismatch; the clear action is reopen (dirty edits preserved).
+  let listRevisionMismatch = false;
   const dashboardActive = () =>
     session.identity?.status === "active" &&
     projectSearchEl &&
@@ -433,6 +450,9 @@ export function createStudioMount({
   const conflictTakeBtn = section.querySelector("#workspaceConflictTake");
   const conflictLaterBtn = section.querySelector("#workspaceConflictLater");
   const actionNoteEl = section.querySelector("#workspaceActionNote");
+  const listNoteEl = section.querySelector("#workspaceListNote");
+  const listRetryBtn = section.querySelector("#workspaceListRetry");
+  const listReopenBtn = section.querySelector("#workspaceListReopen");
   const capacityNoteEl = section.querySelector("#workspaceCapacityNote");
   const capacityExportBtn = section.querySelector("#workspaceCapacityExport");
   const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
@@ -543,7 +563,9 @@ export function createStudioMount({
       !quotaPresentationOwner.closest?.("[hidden]");
     showNote(
       quotaNoteEl,
-      identityActive && quota?.mounted && !joinedQuotaVisible
+      // #227: unknown usage is not dashboard copy for a saved
+      // signed-in project; only a known allowance paints here.
+      identityActive && quota?.mounted && quota.known && !joinedQuotaVisible
         ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
         : "",
     );
@@ -568,23 +590,54 @@ export function createStudioMount({
       cancelSearchAnnouncement();
     }
     if (currentAccountRef) searchAccountRef = currentAccountRef;
+    if (
+      (listRefreshFailed || listRevisionMismatch) &&
+      (!identityActive || (listFailedAccountRef && currentAccountRef !== listFailedAccountRef))
+    ) {
+      listRefreshFailed = false;
+      listRevisionMismatch = false;
+      listFailedAccountRef = null;
+    }
+    showNote(
+      listNoteEl,
+      listRevisionMismatch
+        ? "A newer saved version exists — this website was updated in another tab. Any list shown is last-known and unconfirmed. Reopen the newer version to continue; unsaved edits here are kept until you explicitly discard them."
+        : listRefreshFailed
+          ? "Couldn't refresh your websites — any list shown is last-known and unconfirmed. Check your account and try again."
+          : "",
+    );
+    listRetryBtn.hidden = !listRefreshFailed || listRevisionMismatch;
+    listReopenBtn.hidden = !listRevisionMismatch || !identityActive || !canonicalHead;
     if (!identityActive) {
       if (projectSearchEl) projectSearchEl.value = "";
       if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
       cancelSearchAnnouncement();
     }
     listEl.hidden = !identityActive;
-    saveBtn.hidden = !identityActive || !hasActiveProject;
-    historyBtn.hidden = !identityActive || !hasActiveProject;
-    historyEl.hidden = !identityActive || !hasActiveProject;
-    if (publishNoteEl) publishNoteEl.hidden = !identityActive || !hasActiveProject;
+    // #227: Save/History/publish are editor controls; they never
+    // bleed into the My-websites dashboard stage (Job 8098593476).
+    const onDashboard = mountStage === "projects";
+    saveBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
+    historyBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
+    historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
       : checking || !session.identity
         ? "Checking your account…"
         : !identityActive
           ? "Signed out — sign in to see your websites"
-          : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
+          : mountStage === "projects"
+            ? // #227 (Dot 8100859285): dashboard status stays
+              // neutral after saving; "Saved"/"Unsaved changes"
+              // belong to the editor stage only.
+              "Choose a website to open, or create a new one."
+            : (externalSaveLabel ??
+              // #227: no active project on the dashboard is not
+              // "Not saved yet" — saved websites may already exist.
+              (mountStage === "projects" || !hasActiveProject
+                ? "Choose a website to open, or create a new one."
+                : saveStatusCopy(session, { unknown: saveUnknown })));
     // A settled search announcement stays in the shared region until
     // the save state itself changes; then the save label wins. This
     // avoids a second (restore) announcement for the same search.
@@ -612,9 +665,12 @@ export function createStudioMount({
     capacityExportBtn.hidden = !atCapacity || typeof downloadCurrentDraft !== "function";
     capacityExportBtn.disabled = canonicalBusy;
     announcer.announceSaveState(statusEl.textContent);
-    checkBtn.hidden = canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown;
+    checkBtn.hidden =
+      mountStage === "projects" ||
+      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
     createBox.hidden = !canonicalAdapter.enabled || session.identity?.status !== "active";
-    consentLabel.hidden = !canonicalHead || session.identity?.status !== "active";
+    consentLabel.hidden =
+      mountStage === "projects" || !canonicalHead || session.identity?.status !== "active";
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
     createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
     createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
@@ -718,6 +774,7 @@ export function createStudioMount({
       canonicalAttempt = null;
       canonicalConflict = false;
       canonicalCapacity = false;
+      listRevisionMismatch = false;
       imageConsent.checked = false;
       creating = false;
       pendingCreation = null;
@@ -904,20 +961,32 @@ export function createStudioMount({
     return r;
   }
 
+  // #227 (ChatGPT 8102440715): overlapping list reads — only the
+  // latest may paint or set failure state; an older empty success or
+  // failure resolving after a newer list must discard whole.
+  let listReadSequence = 0;
   async function refreshProjects(focusProjectId = null) {
     const plan = planBoundRead(session, "list", now());
     if (!plan.allowed) {
       render();
       return plan;
     }
+    const readSequence = ++listReadSequence;
+    const superseded = () => readSequence !== listReadSequence;
     const focusedId = focusProjectId ?? doc.activeElement?.dataset?.projectId ?? null;
     let res, payload;
     if (canonicalAdapter.enabled) {
       const result = await canonicalAdapter.list();
+      if (superseded()) return { action: "discard", reason: "superseded" };
       if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
       if (result.action !== "accept" || !Array.isArray(result.projects)) {
-        listEl.innerHTML = "";
-        showNote(actionNoteEl, "Couldn't load your websites — check your account and try again.");
+        // #227: identity already matched above; a failed refresh
+        // must not wipe the already-loaded list (saved-project
+        // buttons vanished on editor->dashboard return).
+        listRevisionMismatch = result.reason === "stale_history" && !!canonicalHead;
+        listRefreshFailed = !listRevisionMismatch;
+        listFailedAccountRef = session.identity?.accountRef ?? null;
+        render();
         return result;
       }
       payload = result.projects;
@@ -931,10 +1000,15 @@ export function createStudioMount({
         });
         payload = await res.json().catch(() => null);
       } catch {
-        listEl.innerHTML = "";
-        statusEl.textContent = "Couldn't load your websites — try again";
+        if (superseded()) return { action: "discard", reason: "superseded" };
+        if (!identityMatches(plan.binding))
+          return { action: "discard", reason: "identity_changed" };
+        listRefreshFailed = true;
+        listFailedAccountRef = session.identity?.accountRef ?? null;
+        render();
         return { action: "none", reason: "transport_failed" };
       }
+    if (superseded()) return { action: "discard", reason: "superseded" };
     // Held across an account switch: discard whole, never paint or
     // let the bound settle end the new identity.
     if (!identityMatches(plan.binding)) {
@@ -982,6 +1056,9 @@ export function createStudioMount({
       render();
       return settled;
     }
+    listRefreshFailed = false;
+    listRevisionMismatch = false;
+    listFailedAccountRef = null;
     listEl.innerHTML = "";
     if (!items.length) {
       const li = doc.createElement("li");
@@ -1640,7 +1717,7 @@ export function createStudioMount({
         showNote(
           actionNoteEl,
           needsImageConsent
-            ? "To save this draft with embedded images, select \u201cInclude embedded images in private cloud save\u201d."
+            ? "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d."
             : "This draft remains on your device. Remove device-only file or blob links, then save again.",
         );
       }
@@ -2554,6 +2631,32 @@ export function createStudioMount({
   section.querySelector("#workspaceSave").addEventListener("click", () => save());
   section.querySelector("#workspaceHistory").addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
+  listRetryBtn.addEventListener("click", () => {
+    refreshProjects()
+      .then(() => render())
+      .catch(() => {});
+  });
+  // #227 two-tab: reopen the newer saved version. Dirty edits are
+  // never discarded implicitly — they route to the existing explicit
+  // conflict choice (keep editing, or use newer and discard).
+  listReopenBtn.addEventListener("click", async () => {
+    if (!canonicalHead || canonicalBusy || saveUnknown) return;
+    const dirty =
+      canonicalEditVersion !== canonicalSavedVersion || getDraftHtml() !== editorBuffer.view().html;
+    if (dirty) {
+      canonicalConflict = true;
+      externalSaveLabel = "A newer version exists — reopen before saving";
+      render();
+      return;
+    }
+    const opened = await openCanonical({ projectId: canonicalHead.projectId });
+    if (["opened", "reloaded", "already_open"].includes(opened.action)) {
+      listRevisionMismatch = false;
+      listFailedAccountRef = null;
+      await refreshProjects();
+    }
+    render();
+  });
   recoverBtn.addEventListener("click", () => recoverCanonicalLocalDraft());
   capacityExportBtn.addEventListener("click", () => {
     const binding = session.identity;
@@ -2622,6 +2725,17 @@ export function createStudioMount({
       });
   };
   const ev = events ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
+  // #227 return path: app.js showStage announces stage changes.
+  // Entering My websites refreshes the list (first entry was the
+  // only refresh before); editor re-entry restores editor controls.
+  doc?.addEventListener?.("liveward:stage", (e) => {
+    mountStage = typeof e?.detail === "string" ? e.detail : null;
+    render();
+    if (mountStage === "projects")
+      refreshProjects()
+        .then(() => render())
+        .catch(() => {});
+  });
   // The joined verified controller owns both navigation events, including
   // synchronous fencing and exactly one resumed identity/list/quota chain.
   // Running another chain here can sample a paused controller before resume

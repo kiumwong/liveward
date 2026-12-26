@@ -1187,7 +1187,26 @@ function showStage(name) {
   $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
-  $("projectsView").hidden = name !== "projects";
+  // #227: in joined mode the workspace mount IS the dashboard stage.
+  // The legacy session-only projects view (duplicate heading +
+  // temporary-workspace copy) never co-renders, and the mount does
+  // not trail below the landing/review stages. It stays visible in
+  // the editor, where its Save/History/consent controls live.
+  const mountEl = document.querySelector?.("#workspaceMount");
+  const joinedMount = !!mountEl && document.documentElement?.dataset?.workspaceMount === "on";
+  $("projectsView").hidden = joinedMount ? true : name !== "projects";
+  if (joinedMount) {
+    mountEl.hidden = name !== "projects" && name !== "editor";
+    // #227 return path: tell the mount which stage owns it so the
+    // dashboard refreshes its list and editor-only Save/History/
+    // consent controls never bleed into My websites (Job 8098593476).
+    if (mountEl.dataset) mountEl.dataset.stage = name;
+    try {
+      document.dispatchEvent?.(new CustomEvent("liveward:stage", { detail: name }));
+    } catch {
+      /* stage hint only; mount render still fences identity */
+    }
+  }
   // Focus rescue: if the focused element was inside a stage this
   // transition just hid (editor/dashboard heading on Home return),
   // focus would drop to <body> and keyboard/SR users lose place.
@@ -2152,6 +2171,16 @@ function renderFeatureLibrary() {
     (full ? ". Untick one to choose a different feature." : ".");
   if (count && count.textContent !== text) count.textContent = text;
 }
+// Which analysis inputs were sampled. A styles-only sample never claims the
+// page itself was cut.
+function samplingNote(e) {
+  if (e.pageSampled === true)
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
+      : " · Some source details were sampled — only the first part of the page was analyzed";
+  if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
+  return "";
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -2166,10 +2195,13 @@ function renderReferences() {
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
-          ? " · Browser layout measured"
+          ? e.layoutSampled === true
+            ? " · Browser layout measured on sampled styles"
+            : " · Browser layout measured"
           : e.projectionStatus === "signals-only"
             ? " · Source signals only — browser layout not measured"
-            : " · Source signals ready");
+            : " · Source signals ready") +
+      (e.coverage === "partial" ? "" : samplingNote(e));
     const trait = document.createElement("input");
     trait.type = "text";
     trait.className = "reference-trait";
@@ -2341,9 +2373,13 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : references.length === 3
-          ? "All three websites added."
-          : "Website added. Enter another link to add more inspiration.",
+        : data.evidence.pageSampled === true
+          ? "Website added. Only the first part of the page was analyzed."
+          : data.evidence.stylesSampled === true
+            ? "Website added. Some of its styles were sampled, not read in full."
+            : references.length === 3
+              ? "All three websites added."
+              : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
@@ -2405,9 +2441,11 @@ function updateAuthState() {
     token.value = "";
     token.hidden = true;
     token.disabled = true;
-    $("signinState").textContent = joinedMode
-      ? "Sign in with Google to access your private websites."
-      : "Private workspace is temporarily unavailable. Sign-in is available separately.";
+    // Joined mode: studio-join owns this line from verified identity;
+    // never repaint a signed-in account as needing sign-in (#227).
+    if (!joinedMode)
+      $("signinState").textContent =
+        "Private workspace is temporarily unavailable. Sign-in is available separately.";
     $("projectsButton").disabled = !joinedMode;
     updateCreationReady();
     return;
