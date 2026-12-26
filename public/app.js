@@ -2090,6 +2090,16 @@ function renderFeatureLibrary() {
     (full ? ". Untick one to choose a different feature." : ".");
   if (count && count.textContent !== text) count.textContent = text;
 }
+// Which analysis inputs were sampled. A styles-only sample never claims the
+// page itself was cut.
+function samplingNote(e) {
+  if (e.pageSampled === true)
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
+      : " · Some source details were sampled — only the first part of the page was analyzed";
+  if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
+  return "";
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -2104,11 +2114,13 @@ function renderReferences() {
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
-          ? " · Browser layout measured"
+          ? e.layoutSampled === true
+            ? " · Browser layout measured on sampled styles"
+            : " · Browser layout measured"
           : e.projectionStatus === "signals-only"
             ? " · Source signals only — browser layout not measured"
             : " · Source signals ready") +
-      (e.sourceSampled === true ? " · Source sampled — only the first part was analyzed" : "");
+      (e.coverage === "partial" ? "" : samplingNote(e));
     const trait = document.createElement("input");
     trait.type = "text";
     trait.className = "reference-trait";
@@ -2280,11 +2292,13 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : data.evidence.sourceSampled === true
-          ? "Website added. Only the first part of its source was analyzed."
-          : references.length === 3
-            ? "All three websites added."
-            : "Website added. Enter another link to add more inspiration.",
+        : data.evidence.pageSampled === true
+          ? "Website added. Only the first part of the page was analyzed."
+          : data.evidence.stylesSampled === true
+            ? "Website added. Some of its styles were sampled, not read in full."
+            : references.length === 3
+              ? "All three websites added."
+              : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
