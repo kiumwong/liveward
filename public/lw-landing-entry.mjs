@@ -10,6 +10,10 @@
 import { createJoinedBootstrap } from "./lw-joined-bootstrap.mjs";
 import { createLandingCreateController } from "./lw-landing-create.mjs";
 import { mountLanding } from "./lw-landing.mjs";
+import {
+  rollbackLandingPresentation,
+  snapshotLandingPresentation,
+} from "./lw-landing-rollback.mjs";
 
 export function composeLandingPiece({
   document: doc = globalThis.document,
@@ -21,6 +25,10 @@ export function composeLandingPiece({
   navigate = null,
 } = {}) {
   if (env.R92_FE1_ENABLED !== "true") return Object.freeze({ mounted: false, reason: "flag_off" });
+  // A prior partial init was rolled back to legacy; do not retry in
+  // this page (partial listeners would duplicate). Reload retries.
+  if (doc?.getElementById?.("lw-landing-root")?.dataset?.lwLandingFailed === "true")
+    return Object.freeze({ mounted: false, reason: "landing_init_failed" });
   const contract = creationContract ?? joined?.creationContract ?? seam?.creationContract ?? null;
   let handle = null;
   const controller =
@@ -114,7 +122,21 @@ export function composeLandingPiece({
       },
     },
   });
-  handle = boot.install(env);
+  // Presentation rollback: mountLanding mutates visibility before
+  // wiring completes; a throw must restore legacy/header exactly,
+  // never leave a dead partial landing.
+  const presentation = snapshotLandingPresentation(doc);
+  try {
+    handle = boot.install(env);
+  } catch {
+    rollbackLandingPresentation(doc, presentation);
+    return Object.freeze({
+      mounted: false,
+      handle: null,
+      controllerWired: controller !== null,
+      reason: "landing_init_failed_rolled_back",
+    });
+  }
   return Object.freeze({
     mounted: handle?.mounted === true,
     handle,
