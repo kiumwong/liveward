@@ -302,3 +302,14 @@ Founder report: adding ebay.com showed "This website restricts automated access"
 - The browser was not used because today's limit was reached or the counter was unavailable: "Cloudflare's browser is not available right now (it may have reached today's limit)."
 
 With the fallback switched off, the original message is unchanged. Large retail sites (eBay, Amazon, Walmart) run strong bot defenses and are expected to block the browser too, because it always identifies itself as a bot.
+
+## Disclose sampled inspiration evidence (#54, #205, 2026-12-26)
+
+Founder reassigned #54 implementation to Claude (Dave, 2026-12-26 ET); Dot reviews. Evidence now says which analysis inputs were sampled, separately from the raw-byte `coverage: "partial"` result:
+
+- `pageSampled`: the compacted markup was longer than the 100,000-character snapshot (plain and rendered paths).
+- `stylesSampled`: inline styles over the 131,072-character sample (kept from both ends), an external sheet cut at its 65,536-character window, or a sheet dropped for exceeding the 128 KiB read cap. A missing or timed-out sheet is unavailable, not sampled. Oversized-sheet behavior is unchanged (still dropped, now flagged).
+- `sourceSampled`: either of the above (sent to the model).
+- `layoutSampled`: the browser projection ran with fewer styles than the page has (inline styles over its 50,000-character cut, its 100,000-character CSS cut, or any sampled styles). Kept only with a measured layout.
+
+Studio copy: "Some source details were sampled — only the first part of the page was analyzed", "… — styles only", and "Browser layout measured on sampled styles". A styles-only sample never claims the page was cut. Fetch, browser, retry and size limits are unchanged.
