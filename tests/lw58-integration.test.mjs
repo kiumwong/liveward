@@ -113,3 +113,17 @@ test("declined handoff never claims ready and never resubmits", async () => {
   assert.equal(r.status, "handoff_declined");
   assert.equal(submits, 1);
 });
+
+test("landing failure is isolated from joined workspace bootstrap", () => {
+  const entry = read("public/join/studio-entry.mjs");
+  const landing = entry.slice(entry.indexOf("try {", entry.indexOf("bootstrapStudioJoin")));
+  const outerCatch = entry.indexOf(".catch(() => {");
+  assert.ok(landing.indexOf("loadLandingFlag") > -1);
+  assert.ok(landing.indexOf("composeLandingPiece(") > -1);
+  // Inner catch closes before the outer bootstrap catch, and the
+  // workspace teardown lives only in that outer catch.
+  assert.ok(entry.indexOf("} catch {") > -1);
+  assert.ok(entry.indexOf("} catch {") < outerCatch);
+  assert.equal(entry.split("setWorkspaceUnavailable").length - 1, 1);
+  assert.ok(entry.indexOf("setWorkspaceUnavailable") > outerCatch);
+});
