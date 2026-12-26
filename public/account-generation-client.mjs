@@ -135,7 +135,7 @@ function hasDuplicateJsonKeys(text) {
     while (i < text.length && text[i] !== '"') {
       if (text[i] === "\\") {
         const m = text.slice(i, i + 6).match(/^\\u[0-9a-fA-F]{4}|^\\./);
-        out += JSON.parse(m[0].padStart(2, "\\"));
+        out += JSON.parse('"' + m[0] + '"');
         i += text[i + 1] === "u" ? 6 : 2;
       } else out += text[i++];
     }
