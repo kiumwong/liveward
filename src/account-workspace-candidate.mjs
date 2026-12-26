@@ -94,6 +94,8 @@ export function createAccountWorkspaceCandidateRouter({
         studioOrigin,
         db: env.DB,
         key: localKey,
+        // Off unless this exact switch is set (#69); not set anywhere.
+        sectionEditing: env.WORKSPACE_SECTION_EDITING === "on",
       });
       return (await handle(request)) ?? refusal(404, "not_found");
     } catch {

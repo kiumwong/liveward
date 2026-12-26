@@ -396,6 +396,44 @@ export function createRevisionStore(
       }
     },
 
+    // One stored revision of a project the session's account owns, for
+    // preview or as the base of a section edit. Read-only: the draft pointer
+    // and version are not read or moved. A revision outside the owned
+    // project is not_found, like a missing project.
+    async revisionAt(input) {
+      if (!validContext(input)) return ended();
+      if (!isUuid(input.projectId) || !isUuid(input.revisionId)) return { status: "not_found" };
+      try {
+        const found = rows(
+          await db
+            .prepare(
+              `WITH ${scope.actor(5)}
+              SELECT p.id AS project_id, r.id AS revision_id, r.content
+              FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+              LEFT JOIN workspace_revisions r
+                ON r.id=?4 AND r.project_id=p.id AND r.owner=p.owner`,
+            )
+            .bind(...scope.args(input.sessionDigest, input.now, input.projectId, input.revisionId))
+            .all(),
+        );
+        if (!found.length) return ended();
+        if (found.length !== 1) return unconfirmed();
+        const row = found[0];
+        if (row.project_id === null || row.revision_id === null) return { status: "not_found" };
+        if (row.project_id !== input.projectId || row.revision_id !== input.revisionId)
+          return unconfirmed();
+        const parsed = JSON.parse(row.content);
+        const id = contractRevisionId(row.revision_id);
+        const revision = Object.hasOwn(parsed, "documentContractVersion")
+          ? decodePrivateDocument(row.content, id)
+          : { ...parsed, id };
+        if (!Object.hasOwn(revision, "documentContractVersion")) validateManifest(revision);
+        return { status: "ok", revisionId: row.revision_id, revision };
+      } catch {
+        return unconfirmed();
+      }
+    },
+
     // The current draft for a project the session's account owns.
     async current(input) {
       if (!validContext(input)) return ended();
