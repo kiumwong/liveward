@@ -13,13 +13,16 @@ const A = {
 };
 const output = "<html><body>New</body></html>";
 
-function fixture({ revalidate, response } = {}) {
+function fixture({ revalidate, response, confirmBeforeSend } = {}) {
+  let fetches = 0;
   let identity = A;
   let received = 0;
   let revalidateCalls = 0;
   const gen = createMountedBoundGeneration({
-    fetchFn: async () =>
-      response ? response() : Response.json({ status: "completed", html: output }),
+    fetchFn: async () => {
+      fetches++;
+      return response ? response() : Response.json({ status: "completed", html: output });
+    },
     getIdentity: () => identity,
     getOwner: () => identity,
     seam: {
@@ -40,6 +43,7 @@ function fixture({ revalidate, response } = {}) {
         };
       },
     },
+    confirmBeforeSend,
     revalidate: revalidate
       ? async (before) => {
           revalidateCalls++;
@@ -49,6 +53,7 @@ function fixture({ revalidate, response } = {}) {
   });
   return {
     gen,
+    fetches: () => fetches,
     received: () => received,
     revalidateCalls: () => revalidateCalls,
     setIdentity: (v) => (identity = v),
@@ -139,4 +144,24 @@ test("the creation contract hands out a lifecycle hold that releases once", () =
     identityHolder: { get: () => A },
   });
   assert.equal(typeof none.hold(), "function");
+});
+
+test("nothing is sent or charged when the session is not confirmed right before dispatch", async () => {
+  for (const verdict of [false, undefined]) {
+    const f = fixture({ confirmBeforeSend: () => verdict });
+    const r = await f.gen.submit("generate");
+    assert.equal(r.status, "blocked");
+    assert.equal(r.reason, "unverified");
+    assert.equal(f.fetches(), 0);
+  }
+  const thrown = fixture({
+    confirmBeforeSend: () => {
+      throw Error("binding unreadable");
+    },
+  });
+  assert.equal((await thrown.gen.submit("generate")).reason, "unverified");
+  assert.equal(thrown.fetches(), 0);
+  const ok = fixture({ confirmBeforeSend: (before) => before.accountRef === A.accountRef });
+  assert.equal((await ok.gen.submit("generate")).status, "ok");
+  assert.equal(ok.fetches(), 1);
 });

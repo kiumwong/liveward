@@ -91,6 +91,8 @@ const normKey = (k) =>
 const OFF_FEATURE_KEYS = new Set(OFF_FEATURES.map(normKey));
 const isOffFeatureKey = (k) => OFF_FEATURE_KEYS.has(normKey(k));
 const freeze = (o) => Object.freeze(o);
+// Upper bound for a binding read that only confirms the session (focus check, pre-send, pre-apply).
+const BINDING_CHECK_MS = 8000;
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 // Bounds (defence-in-depth placeholders — confirm caps with Dot):
 export const JOIN_HTML_MAX = 1_000_000;
@@ -923,6 +925,7 @@ export function createMountedBoundGeneration({
   onBegin = () => {},
   onEnd = () => {},
   revalidate = null,
+  confirmBeforeSend = null,
 }) {
   let active = false,
     displayed = null,
@@ -971,6 +974,19 @@ export function createMountedBoundGeneration({
       active = true;
       let result, operationToken;
       try {
+        // Confirm the session immediately before anything is sent. Unconfirmed, nothing is
+        // dispatched and nothing is charged.
+        if (typeof confirmBeforeSend === "function") {
+          let confirmed = false;
+          try {
+            confirmed = (await confirmBeforeSend(captured.identity)) === true;
+          } catch {
+            confirmed = false;
+          }
+          if (!confirmed) return freeze({ status: "blocked", reason: "unverified" });
+          if (getSnapshot() !== captured)
+            return freeze({ status: "blocked", reason: "editor_changed" });
+        }
         operationToken = onBegin();
         result = await client.submit(captured);
         if (result.status !== "completed") return result;
@@ -2032,8 +2048,12 @@ async function bootstrapStudioJoinInner({
     });
     sharedAdapter = adapter;
     saveClient = {
-      save: async ({ projectId, baseRevisionId, draftVersion, html }) =>
-        adapter.save(projectId, html, { baseRevisionId, draftVersion }),
+      save: async ({ projectId, baseRevisionId, draftVersion, html }) => {
+        const saved = await adapter.save(projectId, html, { baseRevisionId, draftVersion });
+        if (saved?.kind === "saved" && unsavedDraftProject === projectId)
+          unsavedDraftProject = null;
+        return saved;
+      },
       check: async (projectId) => adapter.check(projectId),
       open: async (projectId) => adapter.open(projectId),
       history: async (projectId) => adapter.history(projectId),
@@ -2129,6 +2149,33 @@ async function bootstrapStudioJoinInner({
   // website and the identity epoch survive an ordinary tab switch.
   let lifecycleHolds = 0;
   let releaseGenerationHold = null;
+  let lifecycleRef = null;
+  // A binding read made only to confirm the session. Bounded so a stalled check cannot hang
+  // Create: a timeout counts as "not confirmed", never as confirmed.
+  const readBindingBounded = () => {
+    let timer = null;
+    const limit = new Promise((_, reject) => {
+      timer = (win ?? globalThis).setTimeout(
+        () => reject(new Error("binding_check_timeout")),
+        BINDING_CHECK_MS,
+      );
+    });
+    return Promise.race([fetchIdentity(fetchFn), limit]).finally(() =>
+      (win ?? globalThis).clearTimeout(timer),
+    );
+  };
+  // The generated draft of the open website stays protected from the full mount refresh until it
+  // is saved, or until another website is open.
+  let unsavedDraftProject = null;
+  const draftNeedsProtection = () => {
+    try {
+      return (
+        unsavedDraftProject !== null && appSeam?.getCurrentProjectId?.() === unsavedDraftProject
+      );
+    } catch {
+      return false;
+    }
+  };
   const holdLifecycle = () => {
     lifecycleHolds += 1;
     let released = false;
@@ -2144,7 +2191,23 @@ async function bootstrapStudioJoinInner({
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
     revalidate: async (before) => {
-      const read = await fetchIdentity(fetchFn);
+      const read = await readBindingBounded();
+      return (
+        !!read &&
+        !!before &&
+        read.accountRef === before.accountRef &&
+        read.expiresAt === before.expiresAt &&
+        read.expiresAt > Date.now()
+      );
+    },
+    // Continue confirms the session right before dispatch, after any focus read has settled.
+    confirmBeforeSend: async (before) => {
+      try {
+        await lifecycleRef?.whenIdle?.();
+      } catch {
+        /* the check below still decides */
+      }
+      const read = await readBindingBounded();
       return (
         !!read &&
         !!before &&
@@ -2158,9 +2221,16 @@ async function bootstrapStudioJoinInner({
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
-    onEnd: (_result, token) => {
+    onEnd: (result, token) => {
       releaseGenerationHold?.();
       releaseGenerationHold = null;
+      if (result?.status === "completed") {
+        try {
+          unsavedDraftProject = appSeam?.getCurrentProjectId?.() ?? null;
+        } catch {
+          unsavedDraftProject = null;
+        }
+      }
       if (quotaAdapter.endOperation(token)) quotaAdapter.refresh().catch(() => {});
     },
   });
@@ -2333,12 +2403,12 @@ async function bootstrapStudioJoinInner({
     // unexpired. Any difference, failure or invalidation falls through to the full refresh below,
     // which fences exactly as before. Pausing (hidden, pagehide, navigation) already cleared the
     // identity, so those paths never take this branch.
-    if (ports && lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0) {
+    if (ports && (lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0 || draftNeedsProtection())) {
       const held = ports.getIdentity();
       if (held) {
         let kept = false;
         try {
-          const read = await fetchIdentity(fetchFn);
+          const read = await readBindingBounded();
           const now = ports.getIdentity();
           kept =
             lifecycleCurrent() &&
@@ -2466,6 +2536,7 @@ async function bootstrapStudioJoinInner({
       refresh: refreshIdentity,
       start: true,
     });
+    lifecycleRef = lifecycle;
     await lifecycle.initial?.catch(() => {});
   } else {
     win?.addEventListener?.("focus", () => {
