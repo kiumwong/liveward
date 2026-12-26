@@ -732,8 +732,14 @@ export async function runJoinedStudioBridge({
         const projectButton = p
           .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
           .first();
-        await projectButton.waitFor({ state: "visible", timeout: 15000 });
-        await projectButton.click();
+        // The saved list lives on the standalone dashboard: enter it the way a person does,
+        // with the visible "Your websites" control, before choosing the saved website.
+        const openSavedSite = async () => {
+          if (!(await projectButton.isVisible())) await p.locator("#projectsButton").click();
+          await projectButton.waitFor({ state: "visible", timeout: 15000 });
+          await projectButton.click();
+        };
+        await openSavedSite();
         await p.waitForFunction(
           (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
           exact,
@@ -932,8 +938,7 @@ export async function runJoinedStudioBridge({
           {},
           { timeout: 15000 },
         );
-        await projectButton.waitFor({ state: "visible", timeout: 15000 });
-        await projectButton.click();
+        await openSavedSite();
         await p.waitForFunction(
           (expected) =>
             globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected &&
