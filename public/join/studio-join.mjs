@@ -843,7 +843,10 @@ export function createQuotaFetchAdapter({
       } catch {
         /* unavailable */
       }
-      if (myEpoch !== epoch || mySeq !== refreshSeq) return freeze({ stale: true });
+      // Say why it went stale: a newer refresh (superseded) may be waited out once by the
+      // caller; a signed-in session change (identity) never is.
+      if (myEpoch !== epoch) return freeze({ stale: true, reason: "identity" });
+      if (mySeq !== refreshSeq) return freeze({ stale: true, reason: "superseded" });
       suspended = outcome?.status !== "updated";
       const known = readCurrent() !== null;
       const presented = render(outcome, { presentFinal });
@@ -2656,10 +2659,20 @@ export function createCreationContract({
       }
     },
     async quota() {
-      const out = await quotaAdapter.refresh().catch(() => null);
-      // Known only when this refresh itself succeeded and is current; a failed or
-      // superseded refresh never returns an older snapshot as if it were fresh.
-      const fresh = !!out && out.stale === false && out.known === true;
+      const idKey = () => {
+        const i = identityHolder?.get?.();
+        return i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}` : "";
+      };
+      const startKey = idKey();
+      let out = await quotaAdapter.refresh().catch(() => null);
+      // An overlapping refresh (focus, identity bootstrap) supersedes this one although the
+      // session is unchanged: read once more instead of calling a known allowance unavailable.
+      // One retry only, and never across a session change.
+      if (out?.stale === true && out.reason === "superseded" && idKey() === startKey)
+        out = await quotaAdapter.refresh().catch(() => null);
+      // Known only when this refresh itself succeeded and is current, in the same session;
+      // a failed or superseded refresh never returns an older snapshot as if it were fresh.
+      const fresh = !!out && out.stale === false && out.known === true && idKey() === startKey;
       const view = fresh ? quotaAdapter.snapshot : null;
       return freeze({ view: view ?? null, known: !!view, stale: !fresh });
     },
