@@ -1,23 +1,25 @@
 {
   "name": "liveward",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "private": true,
   "type": "module",
   "scripts": {
     "prepare": "node scripts/install-git-hooks.mjs",
     "dev": "wrangler dev",
+    "build:workspace-release": "node scripts/build-workspace-release.mjs",
+    "stage:workspace": "node scripts/stage-workspace-browser.mjs --test-only",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",
     "check": "npm run format:check && npm run lint && node --check src/worker.mjs && node --check src/generation.mjs && node --check public/design.js && node --check public/app.js && node --check scripts/smoke.mjs && node --check scripts/benchmark-generation.mjs && node --check scripts/install-git-hooks.mjs && npm test",
     "smoke": "node scripts/smoke.mjs",
     "benchmark": "node scripts/benchmark-generation.mjs",
-    "format": "prettier --write \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
-    "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
+    "format": "prettier --write \"src/**/*.{js,mjs}\" \"public/**/*.{js,mjs,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
+    "format:check": "prettier --check \"src/**/*.{js,mjs}\" \"public/**/*.{js,mjs,html,css}\" \"tests/**/*.mjs\" \"scripts/**/*.mjs\" \"docs/**/*.md\" README.md AGENTS.md package.json wrangler.jsonc eslint.config.js \".github/workflows/*.yml\"",
     "lint": "eslint src public tests scripts eslint.config.js --max-warnings 0",
     "lint:fix": "eslint src public tests scripts eslint.config.js --fix",
     "rea:summary": "node scripts/rea-summary.mjs",
     "prepush": "npm run format && npm run check",
-    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs"
+    "test:browser": "node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-workspace-journal.mjs && node scripts/browser-workspace-roundtrip.mjs && node scripts/d1-workspace-bound.mjs && node scripts/browser-workspace-bound-network.mjs && node scripts/d1-account-workspace-worker.mjs --studio-native && node scripts/d1-canonical-free-ledger.mjs && node scripts/d1-workspace-lifecycle-rehearsal.mjs && node scripts/d1-workspace-closure-candidate.mjs && node scripts/d1-workspace-closure-candidate.mjs --production-baseline && node scripts/d1-workspace-migration-review.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

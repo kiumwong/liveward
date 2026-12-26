@@ -1,0 +1,2698 @@
+// Mounted Studio candidate entry point (local candidate, Dec 21).
+// Wires the #184/#204 bound-session/workspace mount model into a real
+// Studio DOM entry. Default-off: unless WORKSPACE_MOUNT_ENABLED is
+// exactly "true", legacy Studio is untouched. Publishing stays off
+// (FE-1 publish gate); no generation/inference happens here.
+// Transport is same-origin fetch with the bound-request headers;
+// identity/projects endpoints are injected so the exact #184/#204
+// route mount (ChatGPT) can be pointed at without UI changes.
+//
+// Mounted-evidence fixes (Dec 21, local only — not pushed):
+// - save copy reads the real autosave statuses (clean/dirty/saving/
+//   conflict/offline/error/quarantined) via saveLabel; the previous
+//   copy read invented fields, so a clean buffer never showed
+//   "Saved" and the publish gate could never see a saved draft.
+// - a lost/malformed save ack shows "Check save status" (unknown),
+//   never a fake "Saved"; the buffer is unstuck to error+pending so
+//   an explicit retry is CAS-protected.
+// - dashboard list paints only on a bound-settle accept (array or
+//   {projects,epoch,accountRef} payloads), without requiring an open
+//   project; open() normalizes revision->baseRevision.
+// - pageshow/popstate (native Back/Forward, BFCache) hides
+//   account-bound UI synchronously, then re-verifies identity.
+// - account switch in another tab (storage/BroadcastChannel hint)
+//   re-verifies identity here; held Save/History/list responses
+//   from the previous account are discarded, never settled/painted,
+//   and quarantine is acknowledged so explicit re-open works.
+// - storage-denied is probed and surfaced in UI; work continues
+//   in-memory and nothing claims a local save.
+// - edit() marks dirty and debounces autosave; focus is restored
+//   across dashboard re-renders and moved to the heading on
+//   dashboard navigation.
+import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
+import {
+  createSession,
+  acceptIdentityRead,
+  acknowledgeQuarantine,
+  openProject,
+  editProject,
+  confirmSignOut,
+  planRestore,
+  receiptRebase,
+} from "./workspace-session.mjs";
+import {
+  listVisibility,
+  goToDashboard,
+  cardBadge,
+  renamePlan,
+  deleteProjectPlan,
+} from "./dashboard-nav.mjs";
+import { conflictPrompt, resolveFromPrompt } from "./conflict-resolution.mjs";
+import { listModel, settleRestore } from "./revisions-controller.mjs";
+import { adaptHistory } from "./history-adapter.mjs";
+import { onConnectivity, planRetry, retryDue, MAX_AUTO_RETRIES } from "./connectivity-retry.mjs";
+import { expiryDecision } from "./identity-response-guard.mjs";
+import { announceSaved, announceSignedOut, onRemoteMessage } from "./tab-coordination.mjs";
+import {
+  planBoundRead,
+  planBoundSave,
+  settleBoundSave,
+  settleBoundRead,
+  capturePresentation,
+  settlePresentation,
+} from "./bound-session.mjs";
+import { saveLabel } from "./autosave-controller.mjs";
+import { fe1Enabled, fe1PublishGate } from "./r92-fe1.mjs";
+import { buildDashboardView, planReopen } from "./wire/dashboard-wire.mjs";
+import { buildQuotaView } from "./wire/quota-wire.mjs";
+import { createEditorBuffer } from "./wire/editor-buffer-wire.mjs";
+import { createAnnouncer } from "./wire/announce-wire.mjs";
+import { createCanonicalAdapter } from "./canonical-adapter.mjs";
+
+export const mountEnabled = (flags = {}) => {
+  const MOUNT_OFF_FEATURES = [
+    "guest",
+    "guestGeneration",
+    "sectionEditing",
+    "publishing",
+    "publish",
+    "billing",
+    "payments",
+    "aiPhotos",
+    "subscriptions",
+    "checkout",
+    "customDomain",
+    "customDomains",
+  ];
+  const mountNormKey = (k) =>
+    String(k)
+      .toLowerCase()
+      .replace(/[-_\s]/g, "")
+      .replace(/enabled$/, "");
+  try {
+    if (!flags || typeof flags !== "object" || Array.isArray(flags)) return false;
+    // Off-feature claims refuse the mount itself, any spelling/nesting:
+    // config/join checks are not the only gate a direct caller faces.
+    const off = new Set(MOUNT_OFF_FEATURES.map(mountNormKey));
+    const seen = new Set();
+    const stack = [flags];
+    while (stack.length) {
+      const c = stack.pop();
+      if (!c || typeof c !== "object" || seen.has(c)) continue;
+      seen.add(c);
+      for (const [k, v] of Object.entries(c)) {
+        if (off.has(mountNormKey(k)) && v !== false) return false;
+        if (v && typeof v === "object") stack.push(v);
+      }
+    }
+    return (
+      (flags.workspaceMountEnabled === true || flags.WORKSPACE_MOUNT_ENABLED === true) &&
+      (flags.workspaceMountEnabled === undefined || flags.workspaceMountEnabled === true) &&
+      (flags.WORKSPACE_MOUNT_ENABLED === undefined || flags.WORKSPACE_MOUNT_ENABLED === true)
+    );
+  } catch {
+    return false;
+  }
+};
+
+export function saveStatusCopy(session, { unknown = false } = {}) {
+  const a = session?.autosave;
+  if (unknown) return "Check save status";
+  if (!a) return "Not saved yet";
+  if (a.status === "unknown" || a.pendingUnknown) return "Check save status";
+  if (a.status === "quarantined") return "Saved copy unavailable — your edits are kept here";
+  return saveLabel(a); // clean->Saved, dirty, saving, conflict, offline, error
+}
+
+// Presentation-only allowlist of stable, native Studio buttons. No draft data,
+// editor text, selection ranges, arbitrary selectors, or dynamic card IDs are kept.
+const RETURN_FOCUS_BUTTON_IDS = new Set([
+  "tabDesign",
+  "tabSections",
+  "tabRefine",
+  "showPreview",
+  "showCode",
+  "desktop",
+  "mobile",
+  "undoButton",
+  "redoButton",
+  "download",
+  "workspaceSave",
+  "workspaceHistory",
+]);
+
+function returnFocusVisible(doc, target) {
+  if (
+    !target ||
+    target.isConnected !== true ||
+    target.hidden ||
+    target.closest?.("[hidden], [inert], [aria-hidden='true']") ||
+    !target.getClientRects?.().length ||
+    typeof target.focus !== "function"
+  )
+    return false;
+  const visibility = doc.defaultView?.getComputedStyle?.(target)?.visibility;
+  return visibility !== "hidden" && visibility !== "collapse";
+}
+
+function returnFocusButton(doc, id) {
+  if (!RETURN_FOCUS_BUTTON_IDS.has(id)) return null;
+  const button = doc.getElementById?.(id);
+  return button?.tagName === "BUTTON" &&
+    button.disabled !== true &&
+    !button.matches?.(":disabled") &&
+    button.getAttribute?.("aria-disabled") !== "true" &&
+    returnFocusVisible(doc, button)
+    ? button
+    : null;
+}
+
+export function captureReturnFocus(doc) {
+  const active = doc?.activeElement;
+  return active && returnFocusButton(doc, active.id) === active ? active.id : null;
+}
+
+export function restoreReturnFocus(doc, id) {
+  const noFocus = () => {
+    const active = doc.activeElement;
+    return (
+      !active ||
+      active === doc.body ||
+      active === doc.documentElement ||
+      active.isConnected === false
+    );
+  };
+  // Never override focus already placed by the user while revalidation ran.
+  if (!noFocus()) return false;
+  const button = returnFocusButton(doc, id);
+  if (button) {
+    button.focus({ preventScroll: true });
+    if (doc.activeElement === button) return true;
+  }
+  const heading = doc.getElementById?.("editorHeading");
+  if (noFocus() && returnFocusVisible(doc, heading)) {
+    heading.focus({ preventScroll: true });
+    return doc.activeElement === heading;
+  }
+  return false;
+}
+
+const IDENTITY_STORAGE_KEY = "liveward:identity-epoch";
+
+export function createStudioMount({
+  document: doc,
+  fetchFn,
+  flags = {},
+  endpoints = {},
+  now = () => Date.now(),
+  getDraftHtml = () => "",
+  events = null,
+  storage = undefined,
+  channel = undefined,
+  autosaveMs = 1500,
+  timers = null,
+  tabId = null,
+  online = undefined,
+  receiptCheck = null,
+  captureClient = null,
+  setDraftHtml = null,
+  quotaState = null,
+  timeZone = undefined,
+  externalSave = null,
+  externalCheckSave = null,
+  canonicalAdapter: suppliedCanonicalAdapter = null,
+  verifiedWorkspacePorts = null,
+  joinedLifecycleOwnsNavigation = false,
+  setCanonicalBrief = null,
+  downloadCurrentDraft = null,
+} = {}) {
+  const root = doc?.documentElement;
+  if (!mountEnabled(flags)) {
+    if (root) root.dataset.workspaceMount = "off";
+    return Object.freeze({ enabled: false, reason: "flag_off" });
+  }
+  if (root) root.dataset.workspaceMount = "on";
+  const setT = timers?.setTimeout ?? globalThis.setTimeout?.bind(globalThis);
+  const clearT = timers?.clearTimeout ?? globalThis.clearTimeout?.bind(globalThis);
+  let session = createSession();
+  let saveUnknown = false;
+  // Dot 9d5dfec7 follow-up: unresolved original receipt blocks ALL
+  // new Save dispatch (edit autosave, explicit Save, queued retry)
+  // until read-only receipt Check resolves it. Newer edits preserved.
+  let unresolvedReceipt = null;
+  let editedSinceUnknown = false;
+  const announcer = createAnnouncer({ now });
+  const editorBuffer = createEditorBuffer({});
+  // Canonical captured-client adapter (#204): enabled only when both
+  // WORKSPACE_MOUNT_ENABLED and CANONICAL_CLIENT_ENABLED are exact
+  // "true" (default-off). Missing canonical methods (create/brief/
+  // rename/delete/restore) fail closed and send nothing.
+  const canonicalAdapter =
+    suppliedCanonicalAdapter ??
+    createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml });
+  let canonicalHead = null;
+  let canonicalOwner = null;
+  let canonicalSelection = 0;
+  let canonicalBusy = false;
+  let canonicalEditVersion = 0;
+  let canonicalSavedVersion = 0;
+  let canonicalAttempt = null;
+  let canonicalConflict = false;
+  let canonicalCapacity = false;
+  let creating = false;
+  let pendingCreation = null;
+  let checking = false;
+  let externalSaveLabel = null;
+  let returnChecking = false;
+  let quotaPresentationOwner = null;
+  let returnViewVersion = 0;
+  let autosaveTimer = null;
+  let lastToken = null;
+  // Studio-fix round (Dec 21): signed-out notice only after a live
+  // identity ends (initial paint keeps "Not saved yet"); conflict
+  // dismissal is per shown revision; retry attempts are bounded by
+  // the connectivity model; remote/expiry notes are plain notes so
+  // the single status live region stays the only announcer.
+  let signedOutNotice = false;
+  let conflictDismissedFor = null;
+  let currentPrompt = null;
+  let retryAttempt = 0;
+  let retryTimer = null;
+  let isOnline =
+    online ??
+    (typeof globalThis.navigator !== "undefined" ? globalThis.navigator.onLine !== false : true);
+  let remoteRevision = null;
+  let historyModel = null;
+  let pendingRestore = null;
+  let expiryTimer = null;
+  let expiryRefreshQueued = false;
+  let expiryRefreshAttempts = 0;
+  let expiryNextRefreshAt = 0;
+  const ownTabId = tabId || `tab-${now()}-${Math.floor(Math.random() * 1e9)}`;
+  const ep = {
+    identity: "/api/workspace/account-binding",
+    projects: "/api/projects",
+    ...endpoints,
+  };
+
+  const section = doc.createElement("section");
+  section.id = "workspaceMount";
+  section.setAttribute("aria-labelledby", "workspaceMountTitle");
+  section.innerHTML =
+    '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
+    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
+    '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
+    '<p id="workspaceStorageNote" role="note" hidden></p>' +
+    '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
+    '<button id="workspaceSave" type="button">Save</button>' +
+    '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
+    '<button id="workspaceHistory" type="button">History</button>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
+    '<p id="workspaceExpiryNote" role="note" hidden></p>' +
+    '<p id="workspaceRemoteNote" role="note" hidden></p>' +
+    '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
+    '<p id="workspaceConflictNote" role="note" hidden></p>' +
+    '<button id="workspaceConflictKeep" type="button" hidden>Keep my changes</button>' +
+    '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
+    '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
+    '<p id="workspaceActionNote" role="note" hidden></p>' +
+    '<p id="workspaceCapacityNote" role="note" hidden></p>' +
+    '<button id="workspaceCapacityExport" type="button" hidden>Export HTML</button>' +
+    '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
+    '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
+    '<p id="workspaceQuotaNote" role="note" hidden></p>' +
+    '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
+  (doc.querySelector("main") || doc.body).appendChild(section);
+  const titleEl = section.querySelector("#workspaceMountTitle");
+  const statusEl = section.querySelector("#workspaceSaveStatus");
+  const checkBtn = section.querySelector("#workspaceCheckSave");
+  const recoverBtn = section.querySelector("#workspaceRecoverLocal");
+  const imageConsent = doc.createElement("input");
+  imageConsent.type = "checkbox";
+  imageConsent.id = "workspaceImageConsent";
+  imageConsent.setAttribute("aria-label", "Include embedded images in private cloud save");
+  const consentLabel = doc.createElement("label");
+  consentLabel.setAttribute("for", "workspaceImageConsent");
+  consentLabel.textContent = "Include embedded images in my private saved website";
+  consentLabel.appendChild(imageConsent);
+  if (canonicalAdapter.enabled) section.appendChild(consentLabel);
+  const createBox = doc.createElement("div");
+  createBox.id = "workspaceCreateBox";
+  const createTitle = doc.createElement("input");
+  createTitle.id = "workspaceCreateTitle";
+  createTitle.maxLength = 120;
+  createTitle.setAttribute("aria-label", "Website name");
+  createTitle.placeholder = "Website name";
+  const createBrief = doc.createElement("textarea");
+  createBrief.id = "workspaceCreateBrief";
+  createBrief.maxLength = 4000;
+  createBrief.setAttribute("aria-label", "Website idea");
+  createBrief.placeholder = "Describe your website";
+  const createBtn = doc.createElement("button");
+  createBtn.type = "button";
+  createBtn.id = "workspaceCreate";
+  createBtn.textContent = "Create website";
+  createBox.appendChild(createTitle);
+  createBox.appendChild(createBrief);
+  createBox.appendChild(createBtn);
+  if (canonicalAdapter.enabled) section.appendChild(createBox);
+  const storageNoteEl = section.querySelector("#workspaceStorageNote");
+  const listEl = section.querySelector("#workspaceProjectList");
+  const historyEl = section.querySelector("#workspaceHistoryList");
+  const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
+  const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
+  const remoteReloadBtn = section.querySelector("#workspaceRemoteReload");
+  const conflictNoteEl = section.querySelector("#workspaceConflictNote");
+  const conflictKeepBtn = section.querySelector("#workspaceConflictKeep");
+  const conflictTakeBtn = section.querySelector("#workspaceConflictTake");
+  const conflictLaterBtn = section.querySelector("#workspaceConflictLater");
+  const actionNoteEl = section.querySelector("#workspaceActionNote");
+  const capacityNoteEl = section.querySelector("#workspaceCapacityNote");
+  const capacityExportBtn = section.querySelector("#workspaceCapacityExport");
+  const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
+  const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
+  const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
+  const showNote = (el, text) => {
+    el.hidden = !text;
+    el.textContent = text ?? "";
+  };
+
+  // Storage probe: denied storage (private mode, blocked cookies)
+  // must surface in UI, never throw or fake a local save.
+  let store = storage;
+  if (store === undefined) {
+    try {
+      store = globalThis.localStorage ?? null;
+    } catch {
+      store = null;
+    }
+  }
+  let storageDenied = false;
+  if (store) {
+    try {
+      store.setItem("liveward:probe", "1");
+      store.removeItem("liveward:probe");
+    } catch {
+      storageDenied = true;
+    }
+  } else if (storage !== null) {
+    storageDenied = typeof window !== "undefined";
+  }
+  if (storageDenied) {
+    storageNoteEl.hidden = false;
+    storageNoteEl.textContent =
+      "Browser storage is unavailable here, so drafts can't be kept on this device. " +
+      "Saving to your account still works while this tab stays open.";
+  }
+  // Announce-loop guard (Dec 21 acceptance): tabs must not ping-pong
+  // identity hints. Announce each epoch at most once from this tab,
+  // and ignore hints at or below the epoch we already hold — a hint
+  // only matters when another tab saw a NEWER epoch (account switch).
+  let lastAnnouncedEpoch = null;
+  const announceIdentity = () => {
+    const epoch = session.identity?.epoch ?? 0;
+    if (epoch === lastAnnouncedEpoch) return;
+    lastAnnouncedEpoch = epoch;
+    // Hint only (epoch, no account ref): other tabs re-verify.
+    try {
+      store?.setItem(IDENTITY_STORAGE_KEY, String(epoch));
+    } catch {
+      /* denied: note already shown */
+    }
+    try {
+      chan?.postMessage?.({ type: "identity", epoch });
+    } catch {
+      /* hint only */
+    }
+  };
+  const hintIsNewer = (epoch) => Number.isInteger(epoch) && epoch > (session.identity?.epoch ?? 0);
+  // Bound hint-triggered identity reads even if epoch semantics churn:
+  // at most one hint refresh per 250ms, trailing edge preserved so an
+  // account switch still repaints promptly.
+  let lastHintRefreshAt = 0;
+  let hintRefreshTimer = null;
+  const refreshFromHint = () => {
+    const wait = 250 - (now() - lastHintRefreshAt);
+    if (wait <= 0) {
+      lastHintRefreshAt = now();
+      refreshIdentity()
+        .then(() => refreshProjects())
+        .catch(() => {});
+    } else if (hintRefreshTimer === null) {
+      hintRefreshTimer =
+        setT?.(() => {
+          hintRefreshTimer = null;
+          lastHintRefreshAt = now();
+          refreshIdentity()
+            .then(() => refreshProjects())
+            .catch(() => {});
+        }, wait) ?? null;
+    }
+  };
+  let chan = channel;
+  if (chan === undefined) {
+    try {
+      chan =
+        typeof window !== "undefined" && typeof globalThis.BroadcastChannel === "function"
+          ? new globalThis.BroadcastChannel("liveward-identity")
+          : null;
+    } catch {
+      chan = null;
+    }
+  }
+
+  const render = () => {
+    const quota = quotaState
+      ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone })
+      : null;
+    const joinedQuotaVisible =
+      quotaPresentationOwner &&
+      quotaPresentationOwner.isConnected !== false &&
+      !quotaPresentationOwner.hidden &&
+      !quotaPresentationOwner.closest?.("[hidden]");
+    showNote(
+      quotaNoteEl,
+      quota?.mounted && !joinedQuotaVisible
+        ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
+        : "",
+    );
+    const saveLabel = returnChecking
+      ? "Checking saved website…"
+      : checking
+        ? "Checking your account…"
+        : signedOutNotice && session.identity?.status !== "active"
+          ? "Signed out — sign in to see your websites"
+          : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
+    if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    const atCapacity =
+      canonicalCapacity &&
+      !!canonicalHead &&
+      !checking &&
+      session.identity?.status === "active" &&
+      editorBuffer.view().dirty &&
+      !saveUnknown;
+    showNote(
+      capacityNoteEl,
+      atCapacity
+        ? "The storage or version-history limit has been reached. Your latest changes aren't saved online. Any previously saved version is unchanged. Export HTML to keep a copy."
+        : "",
+    );
+    capacityExportBtn.hidden = !atCapacity || typeof downloadCurrentDraft !== "function";
+    capacityExportBtn.disabled = canonicalBusy;
+    announcer.announceSaveState(statusEl.textContent);
+    checkBtn.hidden = canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown;
+    createBox.hidden = !canonicalAdapter.enabled || session.identity?.status !== "active";
+    consentLabel.hidden = !canonicalHead || session.identity?.status !== "active";
+    createBtn.disabled = creating || canonicalBusy || saveUnknown;
+    createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
+    createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
+    const recovery =
+      verifiedWorkspacePorts && canonicalHead && !canonicalBusy && !editorBuffer.view().dirty
+        ? verifiedWorkspacePorts.currentBuffer()?.read(canonicalHead.projectId)
+        : null;
+    recoverBtn.hidden =
+      recovery?.status !== "ok" ||
+      recovery.draft.baseRevisionId !== canonicalHead?.revisionId ||
+      recovery.draft.draftVersion !== canonicalHead?.draftVersion;
+    // Expiring-soon warning from the identity guard model (5-min warn).
+    const exp = expiryDecision({
+      status: session.identity?.status,
+      expiresAt: session.identity?.expiresAt,
+      now: now(),
+    });
+    showNote(
+      expiryNoteEl,
+      exp.warn
+        ? "Your sign-in expires soon — save now so your changes are kept."
+        : exp.reason === "expired"
+          ? "Your sign-in has expired — sign in again to see your websites."
+          : "",
+    );
+    if (exp.reason === "expired" && !expiryRefreshQueued && now() >= expiryNextRefreshAt) {
+      // Tab slept past expiry: re-verify instead of painting a
+      // live-looking account (server may renew or 401 -> signed out).
+      // Backoff cap: a server that keeps returning expired 200 must
+      // not loop identity reads (69-150 in 1.5s in acceptance).
+      expiryRefreshQueued = true;
+      const backoff = Math.min(60_000, 5_000 * 2 ** expiryRefreshAttempts);
+      expiryRefreshAttempts += 1;
+      expiryNextRefreshAt = now() + backoff;
+      setT?.(() => {
+        expiryRefreshQueued = false;
+        refreshIdentity()
+          .then(() => refreshProjects())
+          .catch(() => {});
+      }, 0);
+    }
+    // Conflict choice buttons from the conflict-resolution model:
+    // explicit choices, no default; dismissal hides for this revision.
+    currentPrompt = conflictPrompt(session, now());
+    const showConflict = !!currentPrompt && conflictDismissedFor !== currentPrompt.shownRevision;
+    const showCanonicalConflict =
+      canonicalAdapter.enabled && canonicalConflict && !!canonicalHead && !canonicalBusy;
+    showNote(
+      conflictNoteEl,
+      showCanonicalConflict
+        ? "A newer saved version exists. Your edits are kept until you explicitly discard them."
+        : showConflict
+          ? currentPrompt.copy
+          : "",
+    );
+    conflictKeepBtn.hidden = !showConflict || showCanonicalConflict;
+    conflictTakeBtn.hidden = !showConflict && !showCanonicalConflict;
+    conflictLaterBtn.hidden = !showConflict || showCanonicalConflict;
+    remoteReloadBtn.hidden = !(remoteRevision !== null && session.autosave?.status === "clean");
+    restoreConfirmBtn.hidden = !pendingRestore;
+    restoreCancelBtn.hidden = !pendingRestore;
+    if (pendingRestore)
+      restoreConfirmBtn.textContent = `Confirm restore of revision ${pendingRestore.sourceRevision}`;
+  };
+  // Expiry timers: warn window (5 min, identity guard) and expiry
+  // itself must surface without waiting for the next user action.
+  const scheduleExpiry = () => {
+    if (expiryTimer !== null) {
+      clearT?.(expiryTimer);
+      expiryTimer = null;
+    }
+    const id = session.identity;
+    if (id?.status !== "active" || !Number.isFinite(id.expiresAt)) return;
+    const t = now();
+    const warnAt = id.expiresAt - 5 * 60_000;
+    const target = t < warnAt ? warnAt : id.expiresAt;
+    const rawDelay = Math.max(target - t, 0);
+    const delay = Math.min(
+      rawDelay === 0 ? Math.max(expiryNextRefreshAt - t, 5_000) : rawDelay,
+      2_147_483_647,
+    );
+    expiryTimer =
+      setT?.(() => {
+        expiryTimer = null;
+        if (now() >= (session.identity?.expiresAt ?? Infinity))
+          refreshIdentity()
+            .then(() => refreshProjects())
+            .catch(() => {});
+        else {
+          render();
+          scheduleExpiry();
+        }
+      }, delay) ?? null;
+  };
+  const hideAccountUi = () => {
+    if (canonicalAdapter.enabled) {
+      canonicalSelection += 1;
+      canonicalHead = null;
+      canonicalOwner = null;
+      canonicalBusy = false;
+      canonicalAttempt = null;
+      canonicalConflict = false;
+      canonicalCapacity = false;
+      imageConsent.checked = false;
+      creating = false;
+      pendingCreation = null;
+      createTitle.value = createBrief.value = "";
+      canonicalEditVersion = canonicalSavedVersion = 0;
+      editorBuffer.quarantine();
+      try {
+        setDraftHtml?.("");
+      } catch {
+        /* editor seam unavailable, dispatch stays fenced */
+      }
+    }
+    listEl.innerHTML = "";
+    historyEl.innerHTML = "";
+  };
+  // After a switch/quarantine, acknowledge so an explicit re-open
+  // under the new identity can proceed (never resurrects buffers).
+  const ackQuarantineIfNeeded = () => {
+    if (session.identity?.status === "quarantined" || session.autosave?.status === "quarantined")
+      session = acknowledgeQuarantine(session);
+  };
+  const identityMatches = (binding) =>
+    session.identity?.status === "active" &&
+    session.identity.accountRef === binding?.accountRef &&
+    session.identity.epoch === binding?.epoch;
+
+  let identityRefreshInFlight = null;
+  let identityRefreshEpoch = null;
+  function refreshIdentity() {
+    // Coalesce concurrent refreshes (hint storms, pageshow+storage):
+    // one identity read at a time, shared by all callers.
+    const state = verifiedWorkspacePorts?.refreshState?.();
+    // Paused verified ports are not a sign-out response. Do not latch a
+    // null read while hidden that a subsequent pageshow could inherit.
+    if (state?.paused) return Promise.resolve({ accepted: false, reason: "session_changed" });
+    if (identityRefreshInFlight) {
+      // A direct storage/expiry hint may precede a lifecycle fence.
+      // Drain its stale mount presentation, then verify the resumed epoch.
+      if (state && identityRefreshEpoch !== state.epoch)
+        return identityRefreshInFlight.then(refreshIdentity, refreshIdentity);
+      return identityRefreshInFlight;
+    }
+    identityRefreshEpoch = state?.epoch ?? null;
+    identityRefreshInFlight = refreshIdentityOnce(state?.epoch).finally(() => {
+      identityRefreshInFlight = null;
+    });
+    return identityRefreshInFlight;
+  }
+  async function refreshIdentityOnce(refreshEpoch) {
+    const current = () => {
+      const state = verifiedWorkspacePorts?.refreshState?.();
+      return !state || (!state.paused && state.epoch === refreshEpoch);
+    };
+    let read = null,
+      unauthorized = false;
+    try {
+      if (verifiedWorkspacePorts) {
+        const verified = await verifiedWorkspacePorts.refresh();
+        read = verified
+          ? {
+              // Local presentation epoch/key label only. Server authorization
+              // and all actual request ports remain owned by the controller.
+              epoch: Math.max(session.identity?.epoch ?? 0, verified.epoch) + 1,
+              keyId: "verified-controller",
+              accountRef: verified.accountRef,
+              expiresAt: verified.expiresAt,
+            }
+          : null;
+        unauthorized = !verified;
+      } else {
+        const res = await fetchFn(ep.identity, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "manual",
+        });
+        // An explicit 401 is a signed-out read, NOT a malformed one
+        // (task-16 bug): end the identity, clear painted account UI,
+        // and fence held saves so they can never settle "Saved".
+        // Transport/5xx/malformed reads keep the old behavior below.
+        unauthorized = res?.status === 401;
+        read = res?.ok ? await res.json().catch(() => null) : null;
+      }
+    } catch {
+      read = null;
+    }
+    if (!current()) return { accepted: false, reason: "session_changed" };
+    if (unauthorized) {
+      const wasActive = session.identity?.status === "active";
+      const outMsg = announceSignedOut(session, ownTabId);
+      const r = confirmSignOut(session, "sign_out_discard_local");
+      session = r.session;
+      signedOutNotice = wasActive || signedOutNotice;
+      saveUnknown = false;
+      externalSaveLabel = null; // old account Saved label never paints
+      unresolvedReceipt = null;
+      remoteRevision = null;
+      pendingRestore = null;
+      historyModel = null;
+      if (expiryTimer !== null) {
+        clearT?.(expiryTimer);
+        expiryTimer = null;
+      }
+      conflictDismissedFor = null;
+      if (retryTimer !== null) {
+        clearT?.(retryTimer);
+        retryTimer = null;
+      }
+      hideAccountUi();
+      showNote(actionNoteEl, "");
+      showNote(remoteNoteEl, "");
+      announceIdentity();
+      if (outMsg) {
+        try {
+          chan?.postMessage?.(outMsg);
+        } catch {
+          /* hint only */
+        }
+      }
+      render();
+      return {
+        accepted: false,
+        signedOut: true,
+        reason: "signed_out",
+        hideDraft: true,
+        quarantineBuffers: true,
+      };
+    }
+    const r = acceptIdentityRead(session, read, now());
+    session = r.session;
+    if (r.accepted) signedOutNotice = false;
+    if (r.accepted && (session.identity?.expiresAt ?? 0) > now()) {
+      expiryRefreshAttempts = 0;
+      expiryNextRefreshAt = 0;
+    }
+    if (r.hideDraft) {
+      hideAccountUi();
+      saveUnknown = false;
+      externalSaveLabel = null;
+    }
+    // Quarantine acknowledged here: held responses are fenced by
+    // identityMatches/presentation at settle, so clearing the old
+    // buffer now cannot let a late ack paint or mark anything saved.
+    if (r.quarantineBuffers) ackQuarantineIfNeeded();
+    if (r.accepted) announceIdentity();
+    if (r.hideDraft) {
+      pendingRestore = null;
+      historyModel = null;
+    }
+    if (verifiedWorkspacePorts && r.accepted) {
+      const captured = verifiedWorkspacePorts.getIdentity();
+      const lease = await canonicalAdapter.refresh();
+      if (!current()) return { accepted: false, reason: "session_changed" };
+      const currentIdentity = verifiedWorkspacePorts.getIdentity();
+      if (
+        lease.action !== "accept" ||
+        !captured ||
+        !currentIdentity ||
+        captured.epoch !== currentIdentity.epoch ||
+        captured.accountRef !== currentIdentity.accountRef
+      ) {
+        hideAccountUi();
+        session = confirmSignOut(session, "sign_out_discard_local").session;
+        render();
+        return { accepted: false, reason: "session_changed", hideDraft: true };
+      }
+    }
+    if (verifiedWorkspacePorts && r.accepted) {
+      const captured = verifiedWorkspacePorts.getIdentity();
+      const pending = await verifiedWorkspacePorts.readCreationPending();
+      if (!current()) return { accepted: false, reason: "session_changed" };
+      if (
+        captured &&
+        verifiedWorkspacePorts.getIdentity()?.epoch === captured.epoch &&
+        pending.status === "pending"
+      ) {
+        showNote(
+          actionNoteEl,
+          "A prior creation is unconfirmed. Re-enter exactly the original website name and idea, then choose Create to retry the same request.",
+        );
+      }
+    }
+    scheduleExpiry();
+    render();
+    return r;
+  }
+
+  async function refreshProjects(focusProjectId = null) {
+    const plan = planBoundRead(session, "list", now());
+    if (!plan.allowed) {
+      render();
+      return plan;
+    }
+    const focusedId = focusProjectId ?? doc.activeElement?.dataset?.projectId ?? null;
+    let res, payload;
+    if (canonicalAdapter.enabled) {
+      const result = await canonicalAdapter.list();
+      if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
+      if (result.action !== "accept" || !Array.isArray(result.projects)) {
+        listEl.innerHTML = "";
+        showNote(actionNoteEl, "Couldn't load your websites — check your account and try again.");
+        return result;
+      }
+      payload = result.projects;
+    } else
+      try {
+        res = await fetchFn(ep.projects, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "manual",
+          headers: plan.headers,
+        });
+        payload = await res.json().catch(() => null);
+      } catch {
+        listEl.innerHTML = "";
+        statusEl.textContent = "Couldn't load your websites — try again";
+        return { action: "none", reason: "transport_failed" };
+      }
+    // Held across an account switch: discard whole, never paint or
+    // let the bound settle end the new identity.
+    if (!identityMatches(plan.binding)) {
+      ackQuarantineIfNeeded();
+      render();
+      return { action: "discard", reason: "identity_changed" };
+    }
+    if (
+      !canonicalAdapter.enabled &&
+      (res.status === 401 || (res.status === 409 && payload?.error === "session_changed"))
+    ) {
+      const r = await refreshIdentity();
+      if (r.accepted || r.signedOut) {
+        render();
+        return { action: "discard", reason: r.signedOut ? "signed_out" : "session_changed" };
+      }
+    }
+    const items = Array.isArray(payload) ? payload : payload?.projects;
+    if (
+      !Array.isArray(payload) &&
+      payload &&
+      (payload.epoch !== undefined || payload.accountRef !== undefined)
+    ) {
+      const vis = listVisibility(session, payload, now());
+      if (vis.action !== "show") {
+        hideAccountUi();
+        render();
+        return { action: "discard", reason: vis.reason };
+      }
+    }
+    const settled = canonicalAdapter.enabled
+      ? { action: "accept", reason: "ok", payload: items }
+      : settleBoundRead(
+          session,
+          plan.binding,
+          "list",
+          { status: res.status, error: payload?.error },
+          items,
+          now(),
+        );
+    session = settled.session ?? session;
+    if (settled.action !== "accept") {
+      if (settled.hideDraft) hideAccountUi();
+      ackQuarantineIfNeeded();
+      render();
+      return settled;
+    }
+    listEl.innerHTML = "";
+    if (!items.length) {
+      const li = doc.createElement("li");
+      li.textContent = "No websites yet";
+      listEl.appendChild(li);
+    }
+    for (const p of items) {
+      const li = doc.createElement("li");
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      if (btn.dataset) btn.dataset.projectId = p.projectId;
+      const badge = cardBadge(session, p.projectId);
+      btn.textContent = (p.title || "Untitled website") + (badge ? ` — ${badge}` : "");
+      btn.setAttribute?.("aria-label", btn.textContent);
+      btn.addEventListener("click", () => open(p));
+      li.appendChild(btn);
+      const renameBtn = doc.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.textContent = "Rename";
+      renameBtn.setAttribute?.("aria-label", `Rename ${p.title || "Untitled website"}`);
+      if (renameBtn.dataset) renameBtn.dataset.projectId = p.projectId;
+      const deleteBtn = doc.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.textContent = "Delete";
+      deleteBtn.setAttribute?.("aria-label", `Delete ${p.title || "Untitled website"}`);
+      if (deleteBtn.dataset) deleteBtn.dataset.projectId = p.projectId;
+      // One inline editor/confirm per card: repeat clicks refocus the
+      // existing control instead of stacking duplicates.
+      let inline = null;
+      const clearInline = (refocus) => {
+        for (const el of inline ?? []) el.remove?.();
+        inline = null;
+        refocus?.focus?.();
+      };
+      renameBtn.addEventListener("click", () => {
+        if (inline) {
+          inline[0].focus?.();
+          return;
+        }
+        const input = doc.createElement("input");
+        input.value = p.title || "";
+        input.setAttribute?.("aria-label", `New name for ${p.title || "Untitled website"}`);
+        const saveNameBtn = doc.createElement("button");
+        saveNameBtn.type = "button";
+        saveNameBtn.textContent = "Save name";
+        const submitRename = async () => {
+          const r = await renameProject(p, input.value);
+          if (r.action === "renamed") return; // list repainted, focus restored there
+          input.focus?.(); // guard/server failure: editor stays, fix and retry
+        };
+        saveNameBtn.addEventListener("click", submitRename);
+        const cancelBtn = doc.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          showNote(actionNoteEl, "");
+          clearInline(renameBtn);
+        });
+        input.addEventListener?.("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault?.();
+            submitRename();
+          } else if (e.key === "Escape") {
+            e.preventDefault?.();
+            showNote(actionNoteEl, "");
+            clearInline(renameBtn);
+          }
+        });
+        inline = [input, saveNameBtn, cancelBtn];
+        li.appendChild(input);
+        li.appendChild(saveNameBtn);
+        li.appendChild(cancelBtn);
+        input.focus?.();
+        input.select?.();
+      });
+      deleteBtn.addEventListener("click", async () => {
+        if (inline) {
+          inline[0].focus?.();
+          return;
+        }
+        const plan = await deleteProject(p);
+        if (plan.action !== "prompt") return;
+        showNote(actionNoteEl, plan.copy);
+        const confirmBtn = doc.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.textContent = "Confirm delete";
+        confirmBtn.setAttribute?.("aria-label", `Confirm delete ${p.title || "Untitled website"}`);
+        confirmBtn.addEventListener("click", () => deleteProject(p, "confirm_delete"));
+        const cancelBtn = doc.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          showNote(actionNoteEl, "");
+          clearInline(deleteBtn);
+        });
+        confirmBtn.addEventListener?.("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault?.();
+            showNote(actionNoteEl, "");
+            clearInline(deleteBtn);
+          }
+        });
+        cancelBtn.addEventListener?.("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault?.();
+            showNote(actionNoteEl, "");
+            clearInline(deleteBtn);
+          }
+        });
+        inline = [confirmBtn, cancelBtn];
+        li.appendChild(confirmBtn);
+        li.appendChild(cancelBtn);
+        cancelBtn.focus?.(); // safe choice first, never destructive
+      });
+      li.appendChild(renameBtn);
+      li.appendChild(deleteBtn);
+      listEl.appendChild(li);
+      if (focusedId && p.projectId === focusedId) btn.focus?.();
+    }
+    render();
+    return settled;
+  }
+
+  async function createWebsite({ title, brief } = {}) {
+    cancelReturnView();
+    if (!canonicalAdapter.enabled || creating || canonicalBusy || saveUnknown || canonicalConflict)
+      return { action: "blocked", reason: "check_or_wait" };
+    if (
+      canonicalHead &&
+      (canonicalEditVersion !== canonicalSavedVersion ||
+        getDraftHtml() !== editorBuffer.view().html)
+    )
+      return { action: "blocked", reason: "unsaved_changes" };
+    const binding = session.identity;
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (!identityMatches(binding) || (verifiedWorkspacePorts && !owner))
+      return { action: "blocked", reason: "not_signed_in" };
+    let attempt = pendingCreation;
+    if (
+      attempt &&
+      (attempt.binding !== binding ||
+        attempt.owner?.epoch !== owner?.epoch ||
+        attempt.title !== title?.trim() ||
+        attempt.brief !== brief)
+    ) {
+      return { action: "blocked", reason: "creation_unconfirmed" };
+    }
+    if (!attempt) {
+      if (
+        typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > 120 ||
+        typeof brief !== "string" ||
+        brief.length > 4000
+      )
+        return { action: "blocked", reason: "invalid" };
+      attempt = {
+        binding,
+        owner,
+        title: title.trim(),
+        brief,
+        operationId: globalThis.crypto.randomUUID(),
+      };
+    }
+    pendingCreation = attempt;
+    creating = true;
+    render();
+    let result;
+    try {
+      const create = verifiedWorkspacePorts?.createDurably ?? canonicalAdapter.create;
+      result = await create({
+        operationId: attempt.operationId,
+        title: attempt.title,
+        brief: attempt.brief,
+      });
+    } catch {
+      result = { action: "unknown", reason: "creation_unconfirmed" };
+    }
+    if (
+      pendingCreation !== attempt ||
+      !identityMatches(binding) ||
+      (verifiedWorkspacePorts && verifiedWorkspacePorts.getIdentity()?.epoch !== owner.epoch)
+    )
+      return { action: "discard", reason: "session_changed" };
+    creating = false;
+    if (result.action === "unknown") {
+      showNote(
+        actionNoteEl,
+        "Creation not confirmed. Retry the same request explicitly or check your websites. No automatic retry.",
+      );
+      render();
+      return result;
+    }
+    pendingCreation = null;
+    if (result.action !== "accept") {
+      showNote(
+        actionNoteEl,
+        result.reason === "creation_unconfirmed"
+          ? "A prior creation is unconfirmed. Re-enter exactly the original website name and idea."
+          : result.reason === "storage_unavailable"
+            ? "Creation unavailable because recovery storage is blocked. No new website request was sent."
+            : "Website not created. Check your account and try again.",
+      );
+      render();
+      return result;
+    }
+    createTitle.value = createBrief.value = "";
+    // The acknowledgement is not a current revision. Exact reopen is required.
+    const opened = await openCanonical({ projectId: result.projectId });
+    if (
+      ["opened", "reloaded", "already_open"].includes(opened.action) &&
+      identityMatches(binding)
+    ) {
+      setCanonicalBrief?.(attempt.brief, result.projectId);
+      showNote(actionNoteEl, "Website created. Generate when ready.");
+    } else {
+      showNote(actionNoteEl, "Website created. Open it from your websites.");
+    }
+    await refreshProjects();
+    render();
+    return { action: "created", projectId: result.projectId, opened: opened.action };
+  }
+
+  async function openCanonical(
+    project,
+    { discard = false, expectedRevision = null, currentView = () => true } = {},
+  ) {
+    if (!expectedRevision) cancelReturnView();
+    if (creating || canonicalBusy || saveUnknown)
+      return { action: "blocked", reason: "check_or_wait" };
+    if (
+      canonicalHead &&
+      !discard &&
+      (canonicalEditVersion !== canonicalSavedVersion ||
+        getDraftHtml() !== editorBuffer.view().html)
+    ) {
+      showNote(
+        actionNoteEl,
+        "Your unsaved edits are kept. Save or explicitly discard them before opening.",
+      );
+      return { action: "blocked", reason: "unsaved_changes" };
+    }
+    const binding = session.identity;
+    if (!identityMatches(binding) || (binding.expiresAt ?? 0) <= now())
+      return { action: "blocked", reason: "not_signed_in" };
+    const verifiedOwner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!verifiedOwner || verifiedOwner.accountRef !== binding.accountRef)
+    )
+      return { action: "blocked", reason: "not_signed_in" };
+    const current = ++canonicalSelection;
+    canonicalCapacity = false;
+    canonicalHead = null; // no Save while the new exact reopen is pending
+    canonicalOwner = null;
+    const beforeEdit = canonicalEditVersion;
+    const result = await canonicalAdapter.open(project?.projectId, { paint: false });
+    if (
+      !identityMatches(binding) ||
+      current !== canonicalSelection ||
+      beforeEdit !== canonicalEditVersion
+    )
+      return { action: "discard", reason: "stale_selection" };
+    if (result.action !== "accept") return result;
+    const opened = result.project;
+    // A returning view must not silently replace the selected revision.
+    if (!currentView()) return { action: "discard", reason: "stale_selection" };
+    if (
+      expectedRevision &&
+      (opened.projectId !== expectedRevision.projectId ||
+        opened.revisionId !== expectedRevision.revisionId ||
+        opened.draftVersion !== expectedRevision.draftVersion)
+    ) {
+      return { action: "blocked", reason: "revision_changed" };
+    }
+    const next = openProject(
+      session,
+      { projectId: opened.projectId, baseRevision: opened.draftVersion },
+      now(),
+    );
+    if (!["opened", "reloaded", "already_open"].includes(next.action)) return next;
+    if (expectedRevision) {
+      const freshOwner = verifiedWorkspacePorts?.getIdentity();
+      if (
+        !freshOwner ||
+        !verifiedOwner ||
+        !identityMatches(binding) ||
+        !currentView() ||
+        binding.expiresAt <= now() ||
+        freshOwner.expiresAt <= now() ||
+        freshOwner.accountRef !== verifiedOwner.accountRef ||
+        freshOwner.epoch !== verifiedOwner.epoch ||
+        freshOwner.expiresAt !== verifiedOwner.expiresAt
+      )
+        return { action: "discard", reason: "stale_selection" };
+    }
+    try {
+      if (typeof setDraftHtml !== "function") throw Error("missing editor port");
+      setDraftHtml(opened.html, opened);
+    } catch {
+      canonicalHead = null;
+      return { action: "blocked", reason: "paint_failed" };
+    }
+    if (!identityMatches(binding) || current !== canonicalSelection || !currentView()) {
+      if (expectedRevision && current === canonicalSelection) hideAccountUi();
+      return { action: "discard", reason: "stale_selection" };
+    }
+    session = next.session;
+    const currentOwner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!currentOwner ||
+        currentOwner.epoch !== verifiedOwner.epoch ||
+        currentOwner.accountRef !== verifiedOwner.accountRef ||
+        currentOwner.expiresAt !== verifiedOwner.expiresAt)
+    ) {
+      hideAccountUi();
+      return { action: "discard", reason: "session_changed" };
+    }
+    canonicalOwner =
+      verifiedOwner ??
+      Object.freeze({
+        status: "active",
+        epoch: binding.epoch,
+        accountRef: binding.accountRef,
+        expiresAt: binding.expiresAt,
+      });
+    imageConsent.checked = false;
+    canonicalHead = {
+      projectId: opened.projectId,
+      revisionId: opened.revisionId,
+      draftVersion: opened.draftVersion,
+    };
+    canonicalEditVersion = canonicalSavedVersion = 0;
+    canonicalAttempt = null;
+    canonicalConflict = false;
+    canonicalCapacity = false;
+    editorBuffer.loadSaved({ html: opened.html });
+    externalSaveLabel = opened.draftVersion === 0 ? "Not saved yet" : "Saved";
+    saveUnknown = false;
+    historyEl.innerHTML = "";
+    showNote(actionNoteEl, "");
+    render();
+    return next;
+  }
+  // This is an ephemeral view preference, never an authorization or cached draft.
+  function captureReturnView() {
+    const current = verifiedWorkspacePorts?.getIdentity();
+    const presentation = session.identity;
+    // The presentation and verified controller have independent epoch domains.
+    // Validate each within its own domain, and require the same current account.
+    if (
+      !canonicalHead ||
+      !canonicalOwner ||
+      !current ||
+      !identityMatches(presentation) ||
+      presentation.accountRef !== current.accountRef ||
+      presentation.expiresAt <= now() ||
+      canonicalOwner.accountRef !== current.accountRef ||
+      canonicalOwner.epoch !== current.epoch ||
+      canonicalOwner.expiresAt !== current.expiresAt ||
+      current.expiresAt <= now() ||
+      canonicalBusy ||
+      creating ||
+      saveUnknown ||
+      canonicalConflict ||
+      canonicalEditVersion !== canonicalSavedVersion ||
+      externalSaveLabel !== "Saved" ||
+      !canonicalHead.revisionId ||
+      getDraftHtml() !== editorBuffer.view().html
+    )
+      return null;
+    returnChecking = true;
+    return Object.freeze({
+      viewVersion: ++returnViewVersion,
+      accountRef: current.accountRef,
+      projectId: canonicalHead.projectId,
+      revisionId: canonicalHead.revisionId,
+      draftVersion: canonicalHead.draftVersion,
+      expiresAt: current.expiresAt,
+      focusId: captureReturnFocus(doc),
+    });
+  }
+  function cancelReturnView() {
+    returnViewVersion++;
+    if (!returnChecking) return;
+    returnChecking = false;
+    if (!canonicalHead) externalSaveLabel = null;
+    render();
+  }
+  async function restoreReturnView(intent, currentView) {
+    const stillCurrent = () => currentView() && intent?.viewVersion === returnViewVersion;
+    if (!stillCurrent()) return false;
+    const fresh = verifiedWorkspacePorts?.getIdentity();
+    if (
+      canonicalHead ||
+      !fresh ||
+      fresh.accountRef !== intent.accountRef ||
+      intent.expiresAt <= now() ||
+      fresh.expiresAt <= now()
+    ) {
+      cancelReturnView();
+      return false;
+    }
+    // Reuse the ordinary authoritative open flow; no automatic Save.
+    const result = await openCanonical(
+      { projectId: intent.projectId },
+      { expectedRevision: intent, currentView: stillCurrent },
+    );
+    if (!stillCurrent()) return false;
+    returnChecking = false;
+    if (!["opened", "reloaded", "already_open"].includes(result.action)) {
+      showNote(
+        actionNoteEl,
+        "This website could not be reopened automatically. Choose it from Your websites.",
+      );
+      if (!canonicalHead) externalSaveLabel = "Choose a website to reopen";
+      render();
+      return false;
+    }
+    render();
+    // Presentation only: restore a still-usable stable control, otherwise the
+    // heading. The existing successful/current return guard still dominates.
+    if (stillCurrent()) restoreReturnFocus(doc, intent.focusId);
+    return true;
+  }
+  function open(project) {
+    if (canonicalAdapter.enabled) return openCanonical(project);
+    if (flags?.R92_FE2_ENABLED === "true") {
+      const guard = planReopen({
+        env: flags,
+        project: project ?? {},
+        session: {
+          accountBound: session.identity?.status === "active",
+          saveUnknown,
+          dirty: session.autosave?.status === "dirty",
+          currentProjectId: session.autosave?.projectId,
+          conflict: session.autosave?.status === "conflict",
+        },
+      });
+      if (!guard.allowed) {
+        statusEl.textContent = guard.copy ?? "This website can't be opened right now.";
+        return { action: "blocked", reason: guard.reason };
+      }
+    }
+    const target = {
+      projectId: project?.projectId,
+      baseRevision: Number.isInteger(project?.baseRevision)
+        ? project.baseRevision
+        : Number.isInteger(project?.revision)
+          ? project.revision
+          : undefined,
+    };
+    const r = openProject(session, target, now());
+    session = r.session ?? session;
+    if (r.action === "opened" || r.action === "reloaded") {
+      saveUnknown = false;
+      unresolvedReceipt = null;
+      editedSinceUnknown = false;
+      lastToken = null;
+    } else if (r.action === "already_open") {
+      // Same project re-open must not clear an unresolved receipt:
+      // the original operation is still unconfirmed (Dot recovery).
+      lastToken = null;
+    } else if (r.reason === "unsaved_changes") {
+      statusEl.textContent = "Save your current website before opening another";
+      return r;
+    } else if (r.hideDraft) hideAccountUi();
+    render();
+    return r;
+  }
+
+  const tokenFor = (html) => {
+    const s = typeof html === "string" ? html : "";
+    return s.length ? `draft:${s.length}:${s}` : "draft:empty";
+  };
+
+  function recoverCanonicalLocalDraft() {
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      !owner ||
+      !canonicalOwner ||
+      owner.accountRef !== canonicalOwner.accountRef ||
+      owner.epoch !== canonicalOwner.epoch ||
+      !canonicalHead ||
+      canonicalBusy ||
+      editorBuffer.view().dirty
+    )
+      return { action: "blocked", reason: "no_verified_editor" };
+    const result = verifiedWorkspacePorts.currentBuffer()?.read(canonicalHead.projectId);
+    const draft = result?.draft;
+    if (result?.status !== "ok" || !draft) return { action: "none", reason: "no_local_draft" };
+    if (
+      draft.baseRevisionId !== canonicalHead.revisionId ||
+      draft.draftVersion !== canonicalHead.draftVersion
+    )
+      return { action: "blocked", reason: "newer_revision" };
+    try {
+      setDraftHtml(draft.html, {
+        projectId: canonicalHead.projectId,
+        draftVersion: canonicalHead.draftVersion,
+      });
+      return edit(draft.html);
+    } catch {
+      return { action: "blocked", reason: "paint_failed" };
+    }
+  }
+
+  function edit(html) {
+    cancelReturnView();
+    if (canonicalAdapter.enabled) {
+      if (!canonicalHead || !identityMatches(session.identity))
+        return { action: "blocked", reason: "no_verified_editor" };
+      canonicalEditVersion += 1;
+      const draft = typeof html === "string" ? html : getDraftHtml();
+      editorBuffer.edit({ html: draft });
+      if (verifiedWorkspacePorts && editorBuffer.view().dirty) {
+        const kept = verifiedWorkspacePorts.currentBuffer()?.retain({
+          projectId: canonicalHead.projectId,
+          baseRevisionId: canonicalHead.revisionId,
+          draftVersion: canonicalHead.draftVersion,
+          html: draft,
+        });
+        if (kept?.status !== "retained")
+          showNote(actionNoteEl, "Local recovery unavailable. Save or download before leaving.");
+      }
+      externalSaveLabel = saveUnknown
+        ? "Check save status"
+        : canonicalCapacity
+          ? "Save limit reached — unsaved changes"
+          : "Unsaved changes";
+      render();
+      return { action: saveUnknown ? "held_unknown_receipt" : "dirty" };
+    }
+    const token = tokenFor(html ?? getDraftHtml());
+    if (token === lastToken && session.autosave?.status === "clean") {
+      render();
+      return { action: "none", reason: "unchanged" };
+    }
+    const r = editProject(session, token);
+    session = r.session ?? session;
+    editorBuffer.edit({ html: typeof html === "string" ? html : getDraftHtml() });
+    if (saveUnknown) {
+      editedSinceUnknown = true;
+      // Preserve newer edits; dispatch gate stays closed (Dot).
+      if (autosaveTimer !== null) {
+        clearT?.(autosaveTimer);
+        autosaveTimer = null;
+      }
+      showNote(
+        actionNoteEl,
+        "Check save status before saving again. Your newer edits are kept here.",
+      );
+      render();
+      return { ...r, action: "held_unknown_receipt", reason: "unknown_receipt_pending" };
+    }
+    if (r.action === "schedule" || r.action === "coalesced") {
+      lastToken = token;
+      if (autosaveTimer !== null) clearT?.(autosaveTimer);
+      autosaveTimer =
+        setT?.(() => {
+          autosaveTimer = null;
+          save().catch(() => {});
+        }, autosaveMs) ?? null;
+    }
+    render();
+    return r;
+  }
+
+  async function saveCanonical() {
+    if (
+      !canonicalHead ||
+      !identityMatches(session.identity) ||
+      (session.identity.expiresAt ?? 0) <= now()
+    )
+      return { action: "blocked", reason: "no_verified_editor" };
+    if (canonicalBusy || saveUnknown || canonicalConflict)
+      return {
+        action: "blocked",
+        reason: canonicalBusy
+          ? "save_in_flight"
+          : saveUnknown
+            ? "unknown_receipt_pending"
+            : "reopen_first",
+      };
+    const head = canonicalHead;
+    const binding = session.identity;
+    const selection = canonicalSelection;
+    const version = canonicalEditVersion;
+    const html = getDraftHtml();
+    editorBuffer.edit({ html });
+    if (!editorBuffer.view().dirty) return { action: "none", reason: "clean" };
+    const plan = editorBuffer.planSave();
+    if (!plan.allowed) return { action: "blocked", reason: plan.reason };
+    canonicalBusy = true;
+    canonicalAttempt = {
+      version,
+      seq: plan.seq,
+      html,
+      includeImages: imageConsent.checked === true,
+    };
+    externalSaveLabel = "Saving…";
+    render();
+    let result;
+    try {
+      result = await canonicalAdapter.save(head.projectId, html);
+    } finally {
+      if (selection === canonicalSelection) canonicalBusy = false;
+    }
+    if (selection !== canonicalSelection || !identityMatches(binding) || canonicalHead !== head)
+      return { action: "discard", reason: "identity_or_selection_changed" };
+    if (result.kind === "saved") {
+      canonicalCapacity = false;
+      canonicalHead = {
+        projectId: head.projectId,
+        revisionId: result.revisionId,
+        draftVersion: result.draftVersion,
+      };
+      canonicalSavedVersion = version;
+      verifiedWorkspacePorts?.currentBuffer()?.discard({
+        projectId: head.projectId,
+        baseRevisionId: head.revisionId,
+        draftVersion: head.draftVersion,
+        html,
+      });
+      editorBuffer.edit({ html: getDraftHtml() });
+      const state = editorBuffer.settleSave({ kind: "saved", confirmed: true, seq: plan.seq });
+      externalSaveLabel = state.dirty ? "Unsaved changes" : state.saveState;
+      canonicalAttempt = null;
+    } else if (result.unknown) {
+      canonicalCapacity = false;
+      saveUnknown = true;
+      editorBuffer.settleSave({ kind: "unknown" });
+      externalSaveLabel = "Check save status";
+    } else {
+      canonicalAttempt = null;
+      canonicalConflict = result.kind === "newer_revision" || result.kind === "conflict";
+      canonicalCapacity = result.reason === "capacity" && !canonicalConflict;
+      if (canonicalCapacity) editorBuffer.resolveUnknown({ outcome: "not_saved" });
+      externalSaveLabel = canonicalConflict
+        ? "A newer version exists — reopen before saving"
+        : canonicalCapacity
+          ? "Save limit reached — unsaved changes"
+          : "Unsaved changes";
+      if (result.reason === "local_only")
+        showNote(
+          actionNoteEl,
+          "This draft remains on your device. To save embedded images privately, explicitly select the image consent checkbox; remove device-only file/blob links.",
+        );
+    }
+    render();
+    return result;
+  }
+  async function save() {
+    if (canonicalAdapter.enabled) return saveCanonical();
+    if (typeof externalSave === "function") {
+      const identityKey = (i) =>
+        i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
+      const identityAtStart = identityKey(session.identity);
+      // Joined mode: the save/reopen wire owns dispatch + exact-ack
+      // settle. "Saved" only on its exact ack; unknown shows Check
+      // and this path never resends (wire yields no dispatch).
+      const r = await externalSave({
+        projectId: session.autosave?.projectId ?? null,
+        baseRevision: session.autosave?.baseRevision ?? 0,
+        baseRevisionId: session.autosave?.baseRevisionId ?? null,
+        draftVersion: session.autosave?.draftVersion,
+        html: getDraftHtml(),
+        identity: session.identity,
+      });
+      // Identity moved while held: stale label/unknown never paints
+      // under the new account (discard whole).
+      if (identityKey(session.identity) !== identityAtStart) {
+        render();
+        return { action: "discard", reason: "identity_changed", hideDraft: true };
+      }
+      saveUnknown = r?.saveUnknown === true;
+      externalSaveLabel = r?.label ?? null;
+      render();
+      return r;
+    }
+    if (saveUnknown) {
+      showNote(actionNoteEl, "Check save status before saving again.");
+      render();
+      return { action: "blocked", reason: "unknown_receipt_pending", receipt: unresolvedReceipt };
+    }
+    if (autosaveTimer !== null) {
+      clearT?.(autosaveTimer);
+      autosaveTimer = null;
+    }
+    if (session.autosave?.status === "clean" || !session.autosave) edit(getDraftHtml());
+    else if (
+      session.autosave?.status === "dirty" ||
+      session.autosave?.status === "error" ||
+      session.autosave?.status === "offline"
+    ) {
+      // Re-tokenize only if the draft actually moved since dispatch.
+      const token = tokenFor(getDraftHtml());
+      if (token !== lastToken) edit(getDraftHtml());
+    }
+    if (!isOnline && ["dirty", "error", "offline"].includes(session.autosave?.status)) {
+      // Known-offline dispatch only manufactures a lost-ack unknown
+      // (and dispatch would strand the buffer in "saving"). Hold the
+      // pending buffer; the online event dispatches exactly once.
+      showNote(
+        actionNoteEl,
+        "Offline — changes not saved yet. They'll save when you're back online.",
+      );
+      render();
+      return { action: "hold", reason: "offline_pending" };
+    }
+    const plan = planBoundSave(session, now());
+    session = plan.session ?? session;
+    if (plan.action !== "send" || !plan.request) {
+      render();
+      return plan;
+    }
+    saveUnknown = false;
+    render(); // Saving…
+    let res = null,
+      ack = null,
+      transportFailed = false;
+    try {
+      res = await fetchFn(`${ep.projects}/${encodeURIComponent(plan.request.projectId)}/draft`, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        headers: { ...plan.headers, "content-type": "application/json" },
+        body: JSON.stringify(plan.request),
+      });
+      ack = await res.json().catch(() => null);
+    } catch {
+      transportFailed = true;
+    }
+    // Account switched (other tab) while held: discard the ack,
+    // never mark the old buffer saved under the new account.
+    if (!identityMatches(plan.binding)) {
+      ackQuarantineIfNeeded();
+      saveUnknown = false;
+      render();
+      return { action: "discard", reason: "identity_changed", hideDraft: true };
+    }
+    if (
+      !transportFailed &&
+      (res.status === 401 || (res.status === 409 && ack?.error === "session_changed"))
+    ) {
+      const r = await refreshIdentity();
+      if (r.accepted || r.signedOut) {
+        saveUnknown = false;
+        render();
+        return {
+          action: "discard",
+          reason: r.signedOut ? "signed_out" : "session_changed",
+          hideDraft: true,
+        };
+      }
+      // Identity read unusable: fall through, bound settle ends identity.
+    }
+    // Normalize a plain {revision} ack into the autosave result the
+    // bound layer settles; anything else stays malformed/unknown.
+    let result = ack;
+    if (
+      !transportFailed &&
+      ack &&
+      typeof ack === "object" &&
+      !ack.kind &&
+      Number.isInteger(ack.revision)
+    ) {
+      result = {
+        kind: res.status === 409 ? "conflict" : "saved",
+        seq: plan.binding.saveSeq,
+        epoch: plan.binding.epoch,
+        revision: ack.revision,
+        projectId: plan.request.projectId,
+      };
+    }
+    let settled = transportFailed
+      ? settleBoundSave(
+          session,
+          plan.binding,
+          { status: 503 },
+          { kind: "error", seq: plan.binding.saveSeq, epoch: plan.binding.epoch },
+          now(),
+        )
+      : settleBoundSave(
+          session,
+          plan.binding,
+          { status: res.status, error: ack?.error },
+          result,
+          now(),
+        );
+    session = settled.session ?? session;
+    if (transportFailed || session.autosave?.status === "saving") {
+      // Ack lost or unusable: unknown, never "Saved". Unstick a
+      // still-saving buffer to error+pending for a CAS retry.
+      if (session.autosave?.status === "saving") {
+        const un = settleBoundSave(
+          session,
+          plan.binding,
+          { status: 503 },
+          { kind: "error", seq: plan.binding.saveSeq, epoch: plan.binding.epoch },
+          now(),
+        );
+        session = un.session ?? session;
+        settled = un;
+      }
+      saveUnknown = true;
+      unresolvedReceipt = {
+        projectId: plan.request.projectId,
+        seq: plan.binding.saveSeq,
+        epoch: plan.binding.epoch,
+        baseRevision: plan.request.baseRevision,
+        binding: plan.binding,
+      };
+    }
+    if (settled.hideDraft) hideAccountUi();
+    ackQuarantineIfNeeded();
+    if (session.autosave?.status === "clean" && !saveUnknown) {
+      retryAttempt = 0;
+      // Announce the confirmed save to other tabs (model-gated:
+      // clean buffer at a known revision only).
+      const msg = announceSaved(session, ownTabId);
+      if (msg) {
+        try {
+          chan?.postMessage?.(msg);
+        } catch {
+          /* hint only */
+        }
+        try {
+          store?.setItem(
+            "liveward:remote-save",
+            JSON.stringify({ projectId: msg.projectId, revision: msg.revision, tabId: ownTabId }),
+          );
+        } catch {
+          /* denied: note already shown */
+        }
+      }
+    } else if (!saveUnknown) {
+      // Unknown outcome (lost ack / transport failure): never
+      // auto-resend. Keep the receipt; user runs read-only Check.
+      scheduleRetry();
+    }
+    render();
+    return settled;
+  }
+
+  // Bounded auto-retry (connectivity model: offline/error only,
+  // max MAX_AUTO_RETRIES, capped backoff, token fenced to
+  // project+epoch; conflict/quarantine/401 never auto-retry).
+  function scheduleRetry() {
+    if (saveUnknown || retryTimer !== null) return;
+    const plan = planRetry(session.autosave, { attempt: retryAttempt });
+    if (plan.action === "manual_retry") {
+      showNote(actionNoteEl, "Couldn't save automatically — use Save to retry.");
+      return;
+    }
+    if (plan.action !== "schedule_retry") return;
+    retryAttempt += 1;
+    retryTimer =
+      setT?.(() => {
+        retryTimer = null;
+        if (retryDue(session.autosave, plan.token, isOnline).action === "dispatch")
+          save().catch(() => {});
+      }, plan.delayMs) ?? null;
+  }
+
+  // Conflict choice buttons -> conflict-resolution model. keep_mine
+  // rebases to dirty and this explicit click dispatches the CAS save;
+  // take-server discards local explicitly; decide-later keeps the
+  // conflict (editing stays blocked) and hides the prompt for now.
+  async function resolveConflictChoice(choice) {
+    if (canonicalAdapter.enabled) {
+      if (!canonicalConflict || !canonicalHead || canonicalBusy || saveUnknown)
+        return { action: "blocked", reason: "check_or_wait" };
+      if (choice !== "take_server_discard_local")
+        return { action: "held", reason: "local_edits_kept" };
+      const oldHead = canonicalHead;
+      const oldDraft = verifiedWorkspacePorts?.currentBuffer()?.read(oldHead.projectId)?.draft;
+      const opened = await openCanonical({ projectId: oldHead.projectId }, { discard: true });
+      if (["opened", "reloaded", "already_open"].includes(opened.action)) {
+        if (oldDraft) verifiedWorkspacePorts?.currentBuffer()?.discard(oldDraft);
+        showNote(
+          actionNoteEl,
+          "Reopened the newer saved version. Your previous local edits were discarded.",
+        );
+        recoverBtn.hidden = true;
+      }
+      render();
+      return opened;
+    }
+    const prompt = currentPrompt ?? conflictPrompt(session, now());
+    if (!prompt) {
+      render();
+      return { action: "none", reason: "no_prompt" };
+    }
+    const r = resolveFromPrompt(session, prompt, choice, prompt.shownRevision, now());
+    if (choice === "decide_later" && r.reason === "deferred") {
+      conflictDismissedFor = prompt.shownRevision;
+      render();
+      return r;
+    }
+    if (r.session) session = r.session;
+    if (r.hideDraft) hideAccountUi();
+    conflictDismissedFor = null;
+    showNote(remoteNoteEl, "");
+    remoteRevision = null;
+    render();
+    if (r.action === "schedule") {
+      save().catch(() => {});
+    }
+    if (r.action === "reload") {
+      showNote(actionNoteEl, "Using the newer version. Your changes here were discarded.");
+      refreshProjects().catch(() => {});
+      history().catch(() => {});
+    }
+    return r;
+  }
+
+  // Rename/delete via dashboard-nav guards; server write only on an
+  // explicit plan action, repaint only after a confirmed ack.
+  const guardCopy = (reason) =>
+    ({
+      empty_name: "Enter a name for this website.",
+      name_too_long: "That name is too long (80 characters max).",
+      bad_characters: "That name has characters that can't be used.",
+      unchanged: "That is already the name.",
+      remote_newer: "This website changed somewhere else. Reload it first.",
+      remote_markers_overflow:
+        "This website may have changed somewhere else. Reload the list first.",
+      save_in_flight: "A save is still in flight. Wait for it to finish first.",
+      not_signed_in: "Signed out — sign in to continue.",
+    })[reason] ?? "That change couldn't be made.";
+  async function boundMutation(url, opts, binding) {
+    let res = null,
+      payload = null;
+    try {
+      res = await fetchFn(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        ...opts,
+        headers: { ...(opts.headers ?? {}), ...binding.headers },
+      });
+      payload = await res.json().catch(() => null);
+    } catch {
+      return { ok: false, reason: "transport_failed" };
+    }
+    if (!identityMatches(binding.binding)) return { ok: false, reason: "identity_changed" };
+    if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
+      const r = await refreshIdentity();
+      return { ok: false, reason: r.signedOut ? "signed_out" : "session_changed" };
+    }
+    if (!res.ok)
+      return { ok: false, status: res.status, reason: payload?.error ?? `http_${res.status}` };
+    return { ok: true, payload };
+  }
+  // Two-tab hint for dashboard mutations (no content, no authority):
+  // other tabs repaint the list from the server.
+  const announceProjectsChanged = (action, projectId) => {
+    const msg = {
+      type: "projects_changed",
+      action,
+      projectId,
+      accountRef: session.identity?.accountRef,
+      tabId: ownTabId,
+    };
+    try {
+      chan?.postMessage?.(msg);
+    } catch {
+      /* hint only */
+    }
+    try {
+      store?.setItem(
+        "liveward:projects-changed",
+        JSON.stringify({ action, projectId, tabId: ownTabId }),
+      );
+    } catch {
+      /* denied: note already shown */
+    }
+  };
+  // A mutation that loses to sign-out must not overwrite the signed-out
+  // state with a generic failure (and never claims success).
+  const mutationFailureNote = (r, fallback) =>
+    r.reason === "signed_out" || r.reason === "identity_changed" || r.reason === "session_changed"
+      ? ""
+      : fallback;
+  async function renameProject(project, nextName) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.renameProject();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
+    const plan = renamePlan(
+      session,
+      { projectId: project?.projectId, currentName: project?.title ?? "", nextName },
+      now(),
+    );
+    if (plan.action !== "rename") {
+      showNote(actionNoteEl, guardCopy(plan.reason));
+      render();
+      return plan;
+    }
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) {
+      showNote(actionNoteEl, guardCopy("not_signed_in"));
+      return { action: "blocked", reason: binding.reason };
+    }
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.projectId)}/rename`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: plan.name }),
+      },
+      binding,
+    );
+    if (!r.ok) {
+      if (r.status === 404) {
+        showNote(
+          actionNoteEl,
+          "That website is no longer there — it may have been deleted in another tab.",
+        );
+        await refreshProjects();
+      } else if (r.status === 409) {
+        showNote(actionNoteEl, "This website changed somewhere else. Reload the list first.");
+        await refreshProjects(plan.projectId);
+      } else showNote(actionNoteEl, mutationFailureNote(r, "Couldn't rename — try again."));
+      render();
+      return { action: "blocked", reason: r.reason };
+    }
+    showNote(actionNoteEl, `Renamed to "${plan.name}".`);
+    announceProjectsChanged("renamed", plan.projectId);
+    await refreshProjects(plan.projectId);
+    return { action: "renamed", reason: "ok", projectId: plan.projectId, name: plan.name };
+  }
+  async function deleteProject(project, choice) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.deleteProject();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
+    const plan = deleteProjectPlan(session, project?.projectId, now(), choice);
+    if (plan.action !== "delete") {
+      if (plan.action === "blocked") showNote(actionNoteEl, guardCopy(plan.reason));
+      render();
+      return plan;
+    }
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) return { action: "blocked", reason: binding.reason };
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.projectId)}`,
+      { method: "DELETE" },
+      binding,
+    );
+    if (!r.ok) {
+      if (r.status === 404) {
+        showNote(actionNoteEl, "That website was already deleted — the list is up to date.");
+        await refreshProjects();
+      } else if (r.status === 409) {
+        showNote(actionNoteEl, "This website changed somewhere else. Reload the list first.");
+        await refreshProjects(plan.projectId);
+      } else showNote(actionNoteEl, mutationFailureNote(r, "Couldn't delete — try again."));
+      render();
+      return { action: "blocked", reason: r.reason };
+    }
+    session = plan.session; // local post-delete state, only after ack
+    if (!session.autosave) {
+      historyEl.innerHTML = "";
+      historyModel = null;
+      pendingRestore = null;
+    }
+    showNote(actionNoteEl, "Website deleted.");
+    announceProjectsChanged("deleted", plan.projectId);
+    await refreshProjects();
+    return { action: "deleted", reason: "ok", projectId: plan.projectId };
+  }
+
+  // Restore via revisions model: explicit confirm step, CAS request,
+  // ack must mint head+1 with source echo (settleRestore).
+  async function restoreRevision(sourceRevision, { confirmed = false } = {}) {
+    if (canonicalAdapter.enabled) {
+      // No canonical client method: fail closed, send nothing.
+      const r = await canonicalAdapter.restoreRevision();
+      showNote(actionNoteEl, "That action isn't available yet.");
+      render();
+      return r;
+    }
+    if (!historyModel) return { action: "blocked", reason: "no_history" };
+    const plan = planRestore(
+      session,
+      historyModel,
+      { sourceRevision, liveHead: session.autosave?.baseRevision ?? historyModel.headRevision },
+      now(),
+    );
+    if (plan.action !== "send") {
+      showNote(
+        actionNoteEl,
+        plan.reason === "unsaved_changes"
+          ? "Save your changes before restoring an earlier revision."
+          : plan.reason === "already_current"
+            ? "That is already the current revision."
+            : plan.reason === "stale_list_refetch" || plan.reason === "remote_newer"
+              ? "This website changed since history loaded — reload history first."
+              : "That revision can't be restored right now — reload history first.",
+      );
+      render();
+      return plan;
+    }
+    if (!confirmed) {
+      pendingRestore = { sourceRevision, plan };
+      showNote(actionNoteEl, plan.confirmCopy);
+      render();
+      restoreCancelBtn.focus?.(); // safe choice first, never destructive
+      return { action: "prompt", reason: "confirm_restore", copy: plan.confirmCopy };
+    }
+    pendingRestore = null;
+    const binding = planBoundRead(session, "read", now());
+    if (!binding.allowed) {
+      render();
+      return { action: "blocked", reason: binding.reason };
+    }
+    const r = await boundMutation(
+      `${ep.projects}/${encodeURIComponent(plan.request.projectId)}/restore`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(plan.request),
+      },
+      binding,
+    );
+    if (!r.ok) {
+      const settled = settleRestore(
+        plan,
+        r.reason === "signed_out"
+          ? { kind: "unauthorized" }
+          : r.status === 409
+            ? { kind: "conflict" }
+            : { kind: "error" },
+      );
+      if (
+        r.reason === "signed_out" ||
+        r.reason === "identity_changed" ||
+        r.reason === "session_changed"
+      ) {
+        showNote(actionNoteEl, "");
+        render();
+        return { action: settled.action, reason: r.reason };
+      }
+      // Conflict/unknown outcome: refetch history before any retry,
+      // never assume the restore did or didn't land.
+      showNote(
+        actionNoteEl,
+        r.reason === "transport_failed"
+          ? "Restore outcome unknown — check history before retrying."
+          : "Restore didn't finish — this website changed somewhere else. History is reloaded; check before retrying.",
+      );
+      await history();
+      render();
+      return { action: settled.action, reason: r.reason };
+    }
+    const settled = settleRestore(plan, {
+      kind: "restored",
+      revision: r.payload?.revision,
+      sourceRevision: r.payload?.sourceRevision,
+    });
+    if (settled.action !== "reload") {
+      showNote(actionNoteEl, "Restore outcome unknown — check history.");
+      await history();
+      render();
+      return settled;
+    }
+    open({ projectId: plan.request.projectId, revision: settled.newHeadRevision });
+    showNote(
+      actionNoteEl,
+      `Restored revision ${sourceRevision} as new revision ${settled.newHeadRevision}.`,
+    );
+    await refreshProjects();
+    await history();
+    render();
+    return { action: "restored", reason: "ok", newHeadRevision: settled.newHeadRevision };
+  }
+
+  // Remote save / sign-out from another tab (tab-coordination model):
+  // dirty -> conflict prompt, clean -> reload hint + list repaint,
+  // foreign account -> ignored, signed_out -> hide everything.
+  async function handleRemoteMessage(msg) {
+    if (msg?.type === "projects_changed") {
+      if (!msg.tabId || msg.tabId === ownTabId) return { action: "none", reason: "own_tab" };
+      if (session.identity?.status !== "active" || msg.accountRef !== session.identity.accountRef)
+        return { action: "none", reason: "foreign_account" };
+      const openId = session.autosave?.projectId;
+      if (msg.action === "deleted" && openId && msg.projectId === openId) {
+        if (session.autosave.status === "clean") {
+          // Deleted elsewhere: close the editor rather than paint Saved.
+          session = Object.freeze({ ...session, autosave: null });
+          historyModel = null;
+          pendingRestore = null;
+          historyEl.innerHTML = "";
+          showNote(remoteNoteEl, "This website was deleted in another tab.");
+        } else {
+          showNote(
+            remoteNoteEl,
+            "This website was deleted in another tab. Your unsaved changes here can't be saved to it.",
+          );
+        }
+      } else {
+        showNote(
+          remoteNoteEl,
+          msg.action === "deleted"
+            ? "One of your websites was deleted in another tab."
+            : "One of your websites was renamed in another tab.",
+        );
+      }
+      await refreshProjects();
+      render();
+      return { action: "repaint", reason: msg.action };
+    }
+    const r = onRemoteMessage(session, msg, ownTabId);
+    if (r.session) session = r.session;
+    if (r.action === "quarantine") {
+      signedOutNotice = true;
+      saveUnknown = false;
+      remoteRevision = null;
+      pendingRestore = null;
+      historyModel = null;
+      hideAccountUi();
+      showNote(actionNoteEl, "");
+      showNote(remoteNoteEl, "");
+      render();
+      return r;
+    }
+    if (r.action === "prompt_resolve") {
+      conflictDismissedFor = null;
+      showNote(remoteNoteEl, "This website was updated in another tab while you were editing.");
+      render();
+      return r;
+    }
+    if (r.action === "reload") {
+      remoteRevision = r.revision;
+      showNote(
+        remoteNoteEl,
+        "This website was updated in another tab. Reload to see the newer version.",
+      );
+      render();
+      await refreshProjects();
+      render();
+      return r;
+    }
+    if (r.reason === "remote_saved_other") {
+      showNote(remoteNoteEl, "One of your websites was updated in another tab.");
+      await refreshProjects();
+      render();
+    }
+    return r;
+  }
+
+  // Dot Dec 21 mounted acceptance: a History response held across a
+  // Save must not move the editor off the newer saved revision; held
+  // across an account switch it must not paint at all.
+  async function history() {
+    if (canonicalAdapter.enabled) {
+      const head = canonicalHead;
+      const binding = session.identity;
+      const selection = canonicalSelection;
+      if (!head || canonicalBusy) return { stale: true, reason: "no_project_or_busy" };
+      const result = await canonicalAdapter.history(head.projectId);
+      if (
+        selection !== canonicalSelection ||
+        canonicalHead !== head ||
+        !identityMatches(binding) ||
+        result.stale
+      )
+        return { stale: true, reason: result.reason ?? "stale_selection" };
+      const adapted = adaptHistory(result.payload, head.projectId);
+      if (!adapted) return { stale: true, reason: "malformed_payload" };
+      if (result.payload.draftVersion > head.draftVersion) {
+        canonicalConflict = true;
+        externalSaveLabel = "A newer version exists — reopen before saving";
+      }
+      historyEl.innerHTML = "";
+      for (const row of adapted.rows) {
+        const li = doc.createElement("li");
+        li.textContent =
+          "Saved version" +
+          (row.current ? " (current)" : "") +
+          " — " +
+          new Date(row.createdAt).toISOString();
+        historyEl.appendChild(li);
+      }
+      if (!adapted.rows.length) {
+        const li = doc.createElement("li");
+        li.textContent = "No earlier revisions";
+        historyEl.appendChild(li);
+      }
+      render();
+      return { stale: false, revisions: adapted.rows };
+    }
+    if (!session.autosave?.projectId) {
+      render();
+      return { stale: true, reason: "no_project" };
+    }
+    const before = session.autosave.baseRevision ?? null;
+    const projectId = session.autosave.projectId;
+    const plan = planBoundRead(session, "read", now());
+    if (!plan.allowed) return plan;
+    const token = capturePresentation(session, now());
+    let res, payload;
+    try {
+      res = await fetchFn(`${ep.projects}/${encodeURIComponent(projectId)}/history`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        headers: plan.headers,
+      });
+      payload = await res.json().catch(() => null);
+    } catch {
+      return { stale: true, reason: "transport_failed" };
+    }
+    if (!identityMatches(plan.binding)) {
+      ackQuarantineIfNeeded();
+      render();
+      return { stale: true, reason: "identity_changed" };
+    }
+    if (res.status === 401 || (res.status === 409 && payload?.error === "session_changed")) {
+      const r = await refreshIdentity();
+      if (r.accepted || r.signedOut) {
+        render();
+        return { stale: true, reason: r.signedOut ? "signed_out" : "session_changed" };
+      }
+      const settled = settleBoundRead(
+        session,
+        plan.binding,
+        "read",
+        { status: res.status, error: payload?.error },
+        payload,
+        now(),
+        projectId,
+      );
+      session = settled.session ?? session;
+      hideAccountUi();
+      ackQuarantineIfNeeded();
+      render();
+      return { stale: true, reason: settled.reason };
+    }
+    if ((session.autosave?.baseRevision ?? null) !== before)
+      return { stale: true, reason: "history_held_across_save" };
+    if (!token || settlePresentation(session, token, now())?.action !== "present")
+      return { stale: true, reason: "presentation_fenced" };
+    if (
+      payload &&
+      !Array.isArray(payload) &&
+      payload.accountRef !== undefined &&
+      payload.accountRef !== plan.binding.accountRef
+    )
+      return { stale: true, reason: "malformed_payload" };
+    const adapted = adaptHistory(payload, projectId);
+    if (!adapted) return { stale: true, reason: "malformed_payload" };
+    const revisions = adapted.rows.map((r) => ({
+      revision: r.legacyRevision,
+      revisionId: r.revisionId,
+      createdAt: r.createdAt,
+      current: r.current,
+      draftVersion: r.draftVersion,
+    }));
+    historyEl.innerHTML = "";
+    if (!revisions.length) {
+      const li = doc.createElement("li");
+      li.textContent = "No earlier revisions";
+      historyEl.appendChild(li);
+    }
+    const legacy = revisions.filter((r) => r.revision !== null);
+    const headRevision = legacy.length ? Math.max(...legacy.map((r) => r.revision)) : (before ?? 0);
+    historyModel = listModel({ projectId, headRevision, revisions: legacy });
+    for (const rev of revisions) {
+      const li = doc.createElement("li");
+      li.textContent = rev.revisionId
+        ? `Saved version${rev.draftVersion !== null ? " " + rev.draftVersion : ""}` +
+          (rev.current ? " (current)" : "") +
+          (rev.createdAt ? ` — ${new Date(rev.createdAt).toISOString()}` : "")
+        : `Revision ${rev.revision}` + (rev.revision === before ? " (current)" : "");
+      if (rev.revision !== null && rev.revision !== headRevision) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.textContent = `Restore revision ${rev.revision}`;
+        if (btn.dataset) btn.dataset.revision = rev.revision;
+        btn.addEventListener("click", () => restoreRevision(rev.revision));
+        li.appendChild(btn);
+      }
+      historyEl.appendChild(li);
+    }
+    render();
+    return { stale: false, revisions };
+  }
+
+  async function checkSaveStatus() {
+    if (canonicalAdapter.enabled) {
+      const head = canonicalHead;
+      const binding = session.identity;
+      const selection = canonicalSelection;
+      if (!head || canonicalBusy || !identityMatches(binding))
+        return { action: "blocked", reason: "no_project_or_busy", unknown: saveUnknown };
+      canonicalBusy = true;
+      let result;
+      try {
+        result = await canonicalAdapter.check(head.projectId);
+      } finally {
+        if (selection === canonicalSelection) canonicalBusy = false;
+      }
+      if (selection !== canonicalSelection || canonicalHead !== head || !identityMatches(binding))
+        return { action: "discard", reason: "stale_selection", unknown: saveUnknown };
+      saveUnknown = result.unknown === true;
+      if (result.kind === "saved" && canonicalAttempt) {
+        canonicalHead = {
+          projectId: head.projectId,
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+        };
+        canonicalSavedVersion = canonicalAttempt.version;
+        editorBuffer.edit({ html: getDraftHtml() });
+        externalSaveLabel = editorBuffer.resolveUnknown({ outcome: "saved" }).saveState;
+        canonicalAttempt = null;
+      } else if (result.kind === "newer_revision" || result.kind === "conflict") {
+        canonicalAttempt = null;
+        canonicalConflict = true;
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
+        externalSaveLabel = "A newer version exists — reopen before saving";
+      } else if (saveUnknown) externalSaveLabel = "Check save status";
+      else if (result.kind === "not_saved") {
+        canonicalAttempt = null;
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
+        externalSaveLabel = "Unsaved changes";
+      }
+      render();
+      return result;
+    }
+    if (typeof externalCheckSave === "function") {
+      const identityKey = (i) =>
+        i ? `${i.epoch ?? ""}:${i.accountRef ?? ""}:${i.status ?? ""}` : "";
+      const identityAtStart = identityKey(session.identity);
+      const r = await externalCheckSave(session.autosave?.projectId ?? null);
+      if (identityKey(session.identity) !== identityAtStart) {
+        render();
+        return { action: "discard", reason: "identity_changed", unknown: saveUnknown };
+      }
+      saveUnknown = r?.saveUnknown === true;
+      externalSaveLabel = r?.label ?? externalSaveLabel;
+      render();
+      return r;
+    }
+    // Dot 9d5dfec7: Check resolves the ORIGINAL operation receipt,
+    // read-only. History never clears uncertainty. No receipt seam
+    // injected (ChatGPT canonical client pending) = stays unknown.
+    if (!saveUnknown || !unresolvedReceipt) {
+      render();
+      return { unknown: saveUnknown, reason: "no_unknown" };
+    }
+    const receipt = unresolvedReceipt;
+    let outcome = null;
+    try {
+      if (typeof receiptCheck === "function")
+        outcome = await receiptCheck({ ...receipt, binding: undefined });
+      else if (endpoints.receipt) {
+        const plan = planBoundRead(session, "read", now());
+        if (!plan.allowed) {
+          render();
+          return { unknown: true, reason: plan.reason };
+        }
+        const res = await fetchFn(
+          `${endpoints.receipt}/${encodeURIComponent(receipt.projectId)}?seq=${receipt.seq}&epoch=${receipt.epoch}`,
+          {
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "manual",
+            headers: plan.headers,
+          },
+        );
+        outcome = res?.ok ? await res.json().catch(() => null) : null;
+      }
+    } catch {
+      outcome = null;
+    }
+    if (!identityMatches(receipt.binding)) {
+      render();
+      return { unknown: saveUnknown, reason: "identity_changed" };
+    }
+    const kind = outcome?.kind ?? outcome?.outcome;
+    if (
+      kind === "saved" &&
+      Number.isInteger(outcome.revision) &&
+      outcome.revision > receipt.baseRevision
+    ) {
+      const settled = settleBoundSave(
+        session,
+        receipt.binding,
+        { status: 200 },
+        {
+          kind: "saved",
+          seq: receipt.seq,
+          epoch: receipt.epoch,
+          revision: outcome.revision,
+          projectId: receipt.projectId,
+        },
+        now(),
+      );
+      session = settled.session ?? session;
+      if (session.autosave?.baseRevision !== outcome.revision) {
+        // Buffer was unstuck to error on lost ack, so bound settle
+        // cannot clean it; receipt rebase (model) onto confirmed
+        // revision. Newer edits stay dirty, never fake Saved.
+        const rebased = receiptRebase(
+          session,
+          {
+            projectId: receipt.projectId,
+            seq: receipt.seq,
+            epoch: receipt.epoch,
+            revision: outcome.revision,
+            hasNewerEdits: editedSinceUnknown,
+            accountRef: receipt.binding?.accountRef,
+          },
+          now(),
+        );
+        if (rebased.action === "rebased") session = rebased.session;
+        else {
+          // Settlement failed validation/rebase: keep the exact
+          // still-pending receipt, never clear uncertainty (Dot).
+          showNote(actionNoteEl, "We still can't confirm that save. Check again before saving.");
+          render();
+          return { unknown: true, outcome: "still_unknown", reason: rebased.reason };
+        }
+      }
+      editedSinceUnknown = false;
+      saveUnknown = false;
+      unresolvedReceipt = null;
+      showNote(actionNoteEl, "Your save was confirmed.");
+    } else if (kind === "not_saved" || kind === "newer_revision") {
+      saveUnknown = false;
+      unresolvedReceipt = null;
+      showNote(
+        actionNoteEl,
+        kind === "not_saved"
+          ? "That save didn't reach your account. Use Save to try again."
+          : "A newer version exists. Review it before saving again.",
+      );
+      if (kind === "newer_revision") await history();
+    } else {
+      showNote(actionNoteEl, "We still can't confirm that save. Check again before saving.");
+    }
+    render();
+    return { unknown: saveUnknown, outcome: kind ?? "still_unknown" };
+  }
+
+  section.querySelector("#workspaceSave").addEventListener("click", () => save());
+  section.querySelector("#workspaceHistory").addEventListener("click", () => history());
+  checkBtn.addEventListener("click", () => checkSaveStatus());
+  recoverBtn.addEventListener("click", () => recoverCanonicalLocalDraft());
+  capacityExportBtn.addEventListener("click", () => {
+    const binding = session.identity;
+    if (
+      !canonicalCapacity ||
+      !canonicalHead ||
+      checking ||
+      canonicalBusy ||
+      saveUnknown ||
+      !editorBuffer.view().dirty ||
+      !identityMatches(binding) ||
+      (binding.expiresAt ?? 0) <= now() ||
+      typeof downloadCurrentDraft !== "function"
+    )
+      return;
+    const owner = verifiedWorkspacePorts?.getIdentity();
+    if (
+      verifiedWorkspacePorts &&
+      (!owner ||
+        !canonicalOwner ||
+        owner.accountRef !== canonicalOwner.accountRef ||
+        owner.epoch !== canonicalOwner.epoch)
+    )
+      return;
+    downloadCurrentDraft();
+  });
+  createBtn.addEventListener("click", () => {
+    createWebsite({ title: createTitle.value, brief: createBrief.value }).catch(() => {});
+  });
+  conflictKeepBtn.addEventListener("click", () => resolveConflictChoice("keep_mine"));
+  conflictTakeBtn.addEventListener("click", () =>
+    resolveConflictChoice("take_server_discard_local"),
+  );
+  conflictLaterBtn.addEventListener("click", () => resolveConflictChoice("decide_later"));
+  restoreConfirmBtn.addEventListener("click", () => {
+    if (pendingRestore) restoreRevision(pendingRestore.sourceRevision, { confirmed: true });
+  });
+  restoreCancelBtn.addEventListener("click", () => {
+    pendingRestore = null;
+    showNote(actionNoteEl, "");
+    render();
+  });
+  remoteReloadBtn.addEventListener("click", async () => {
+    if (remoteRevision === null || !session.autosave) return;
+    const projectId = session.autosave.projectId;
+    await refreshProjects();
+    open({ projectId, revision: remoteRevision });
+    remoteRevision = null;
+    showNote(remoteNoteEl, "");
+    await history();
+    render();
+  });
+
+  // Native Back/Forward + BFCache: hide account-bound UI first,
+  // then re-verify identity before repainting anything.
+  const onNavShow = () => {
+    checking = true;
+    hideAccountUi();
+    render();
+    refreshIdentity()
+      .then(() => refreshProjects())
+      .catch(() => {})
+      .finally(() => {
+        checking = false;
+        render();
+      });
+  };
+  const ev = events ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
+  // The joined verified controller owns both navigation events, including
+  // synchronous fencing and exactly one resumed identity/list/quota chain.
+  // Running another chain here can sample a paused controller before resume
+  // or issue a redundant list under the same verification.
+  if (!verifiedWorkspacePorts || joinedLifecycleOwnsNavigation !== true) {
+    ev?.addEventListener?.("pageshow", onNavShow);
+    ev?.addEventListener?.("popstate", onNavShow);
+  }
+  // Connectivity: offline holds (never claims saved, never
+  // dispatches); online dispatches pending work once via the
+  // connectivity model, with bounded auto-retry after failures.
+  ev?.addEventListener?.("offline", () => {
+    isOnline = false;
+    const r = onConnectivity(session.autosave, false, session.identity?.epoch ?? 0);
+    if (r.action === "hold") showNote(actionNoteEl, r.copy);
+    render();
+  });
+  ev?.addEventListener?.("online", () => {
+    isOnline = true;
+    if (canonicalCapacity) {
+      render();
+      return;
+    }
+    if (saveUnknown) {
+      // Reconnect after an uncertain submission: refresh identity/
+      // availability only. Never issue another Save; the original
+      // receipt stays for the user's explicit read-only Check.
+      showNote(actionNoteEl, "Back online — check save status before saving again.");
+      refreshIdentity()
+        .then(() => render())
+        .catch(() => render());
+      render();
+      return;
+    }
+    showNote(actionNoteEl, "");
+    const r = onConnectivity(session.autosave, true, session.identity?.epoch ?? 0);
+    if (r.action === "dispatch") save().catch(() => {});
+    else render();
+  });
+  // Account switch in another tab: hint -> re-verify here. Held
+  // responses are fenced by identityMatches at settle time.
+  ev?.addEventListener?.("storage", (e) => {
+    if (!e || e.key === IDENTITY_STORAGE_KEY || e.key === null) {
+      // Ignore stale/duplicate epoch hints (announce loop guard);
+      // a cleared key (null) still re-verifies.
+      const hintEpoch = Number(e?.newValue);
+      if (e?.key === IDENTITY_STORAGE_KEY && Number.isInteger(hintEpoch) && !hintIsNewer(hintEpoch))
+        return;
+      refreshFromHint();
+    } else if (e.key === "liveward:projects-changed") {
+      showNote(remoteNoteEl, "Your websites changed in another tab.");
+      refreshProjects()
+        .then(() => render())
+        .catch(() => {});
+    } else if (e.key === "liveward:remote-save") {
+      // Hint only (no account ref in storage): repaint the list from
+      // the server; the channel message carries the fenced model.
+      showNote(remoteNoteEl, "One of your websites was updated in another tab.");
+      refreshProjects()
+        .then(() => render())
+        .catch(() => {});
+    }
+  });
+  if (chan) {
+    const onMsg = (e) => {
+      const msg = e?.data ?? e;
+      if (msg?.type === "saved" || msg?.type === "signed_out" || msg?.type === "projects_changed")
+        handleRemoteMessage(msg).catch(() => {});
+      else if (msg?.type === "identity" && !hintIsNewer(msg.epoch)) {
+        // Duplicate/stale identity hint: no read, no re-announce.
+      } else refreshFromHint();
+    };
+    if (typeof chan.addEventListener === "function") chan.addEventListener("message", onMsg);
+    else chan.onmessage = onMsg;
+  }
+
+  render();
+  return Object.freeze({
+    enabled: true,
+    fe1: fe1Enabled(flags),
+    storageDenied,
+    publishGate: () =>
+      fe1PublishGate({ saved: saveStatusCopy(session, { unknown: saveUnknown }) === "Saved" }),
+    refreshIdentity,
+    refreshProjects,
+    captureReturnView,
+    restoreReturnView,
+    cancelReturnView,
+    open,
+    edit,
+    save,
+    history,
+    checkSaveStatus,
+    resolveConflictChoice,
+    renameProject,
+    deleteProject,
+    restoreRevision,
+    handleRemoteMessage,
+    get retryAttempt() {
+      return retryAttempt;
+    },
+    get maxAutoRetries() {
+      return MAX_AUTO_RETRIES;
+    },
+    dashboard: () => {
+      cancelReturnView();
+      const r = goToDashboard(session, now());
+      session = r.session ?? session;
+      if (r.hideDraft) hideAccountUi();
+      render();
+      titleEl.focus?.();
+      return r;
+    },
+    get session() {
+      return session;
+    },
+    get saveUnknown() {
+      return saveUnknown;
+    },
+    get unresolvedReceipt() {
+      return unresolvedReceipt ? { ...unresolvedReceipt, binding: undefined } : null;
+    },
+    announcer,
+    editorBuffer,
+    canonicalAdapter,
+    invalidateCanonicalIdentity() {
+      hideAccountUi();
+      externalSaveLabel = null;
+      saveUnknown = false;
+      session = confirmSignOut(session, "sign_out_discard_local").session;
+      render();
+    },
+    recoverCanonicalLocalDraft,
+    authorizeCloudDraftTransfer(html) {
+      if (
+        !canonicalHead ||
+        !canonicalOwner ||
+        !canonicalBusy ||
+        !canonicalAttempt ||
+        canonicalAttempt.html !== html ||
+        typeof html !== "string"
+      )
+        return false;
+      const owner = verifiedWorkspacePorts?.getIdentity();
+      if (
+        !owner ||
+        owner.accountRef !== canonicalOwner.accountRef ||
+        owner.epoch !== canonicalOwner.epoch
+      )
+        return false;
+      return cloudDraftConsent(html, { includeImages: canonicalAttempt.includeImages });
+    },
+    authorizeCloudBriefTransfer(input) {
+      const owner = verifiedWorkspacePorts?.getIdentity();
+      return (
+        !!owner &&
+        creating &&
+        !!pendingCreation &&
+        !!input &&
+        owner.epoch === pendingCreation.owner?.epoch &&
+        owner.accountRef === pendingCreation.owner?.accountRef &&
+        input.kind === "create" &&
+        input.title === pendingCreation.title &&
+        input.brief === pendingCreation.brief
+      );
+    },
+    createWebsite,
+    focusCreateWebsite() {
+      if (!createBox.hidden) createTitle.focus?.();
+    },
+    readCanonicalEditorOwner: () => {
+      if (!canonicalHead || !canonicalOwner) return null;
+      if (!verifiedWorkspacePorts) return identityMatches(canonicalOwner) ? canonicalOwner : null;
+      const active = verifiedWorkspacePorts.getIdentity();
+      return active &&
+        active.accountRef === canonicalOwner.accountRef &&
+        active.epoch === canonicalOwner.epoch &&
+        active.expiresAt === canonicalOwner.expiresAt
+        ? canonicalOwner
+        : null;
+    },
+    dashboardView: (projects) =>
+      buildDashboardView({
+        env: flags,
+        projects,
+        mountBadge: (p) => cardBadge(session, p.projectId ?? p.id),
+      }),
+    setCanonicalQuotaPresentation(element) {
+      quotaPresentationOwner = element ?? null;
+      render();
+    },
+    quotaView: () =>
+      quotaState ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone }) : null,
+  });
+}
+
+// No auto-bootstrap in the joined copy: join/studio-join.mjs fetches
+// GET /api/studio/config (exact "true" only, default off) and creates
+// this mount only when enabled. Flag off = legacy page untouched.

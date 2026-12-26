@@ -47,6 +47,7 @@ const sockets = [];
 let server, chrome, origin, intent, lastCallback;
 let exchanges = 0;
 let challengeLoads = 0;
+let studioConfigReads = 0;
 let mode = "public";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const ddl = (path) =>
@@ -119,6 +120,46 @@ try {
     "sign-in.html",
     "privacy.html",
     "sign-in.js",
+    // Default-off workspace entry still loads its exact static module graph.
+    "autosave-controller.mjs",
+    "bound-request.mjs",
+    "bound-session.mjs",
+    "canonical-adapter.mjs",
+    "conflict-resolution.mjs",
+    "connectivity-retry.mjs",
+    "dashboard-nav.mjs",
+    "history-adapter.mjs",
+    "identity-epoch.mjs",
+    "identity-response-guard.mjs",
+    "r92-fe1.mjs",
+    "r92-fe2.mjs",
+    "r92-fe4.mjs",
+    "remote-markers.mjs",
+    "revisions-controller.mjs",
+    "tab-coordination.mjs",
+    "wire/announce-wire.mjs",
+    "wire/dashboard-wire.mjs",
+    "wire/editor-buffer-wire.mjs",
+    "wire/quota-wire.mjs",
+    "workspace-mount.mjs",
+    "workspace-session.mjs",
+    "account-generation-client.mjs",
+    "account-quota-client.mjs",
+    "cloud-draft-consent.mjs",
+    "join/creation-recovery.mjs",
+    "join/kevin-account-quota-presentation.mjs",
+    "join/quota-presenter.mjs",
+    "join/save-reopen-wire.mjs",
+    "join/studio-entry.mjs",
+    "join/studio-join.mjs",
+    "join/verified-workspace-ports.mjs",
+    "studio-config-client.mjs",
+    "lw-landing.mjs",
+    "lw-landing-data.mjs",
+    "lw-landing-create.mjs",
+    "lw-landing-inspiration.mjs",
+    "lw-joined-bootstrap.mjs",
+    "lw-landing-entry.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -138,11 +179,12 @@ try {
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (!assets.has(path)) return new Response(null, { status: 404 });
-        const type = path.endsWith(".js")
-          ? "text/javascript"
-          : path.endsWith(".css")
-            ? "text/css"
-            : "text/html";
+        const type =
+          path.endsWith(".js") || path.endsWith(".mjs")
+            ? "text/javascript"
+            : path.endsWith(".css")
+              ? "text/css"
+              : "text/html";
         return new Response(assets.get(path), { headers: { "Content-Type": type } });
       },
     },
@@ -274,13 +316,21 @@ try {
         fetchImpl: provider(clock),
       });
       const authResponse = await auth(request);
-      const allowed = assets.has(path) || ["/api/health", "/api/model-default"].includes(path);
+      // The public Studio bootstrap reads the real default-off Worker config.
+      const allowed =
+        assets.has(path) ||
+        ["/api/health", "/api/model-default", "/api/studio/config"].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
         return;
       }
       const response = authResponse ?? (await worker.fetch(request, config));
+      if (path === "/api/studio/config") {
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.clone().json(), { workspaceMountEnabled: false });
+        studioConfigReads++;
+      }
       if (path.startsWith("/api/auth/")) {
         console.log("Auth fixture response:", req.method, path, response.status);
       }
@@ -587,6 +637,7 @@ try {
     await checkDraft();
   }
   assert.ok(challengeLoads > 0, "synthetic provider must reach the loopback fixture");
+  assert.ok(studioConfigReads > 0, "Studio must read the real default-off config");
   assert.deepEqual(unexpected, []);
   console.log(
     "PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief",

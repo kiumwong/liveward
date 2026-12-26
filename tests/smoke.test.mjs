@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { runSmoke } from "../scripts/smoke.mjs";
 
@@ -175,4 +176,113 @@ test("security headers, switches and a signed-out session are checked (v0.6 smok
   );
   const guestOff = fixture();
   await runSmoke({ expectGuest: false, readOnly: true, fetchImpl: guestOff.fetchImpl });
+});
+
+const workspaceManifest = JSON.stringify({ version: 1, mode: "production", files: {} });
+const workspaceSmokeOptions = {
+  expectWorkspace: true,
+  expectedVersion: "0.5.0",
+  expectedWorkspaceManifestSha256: createHash("sha256").update(workspaceManifest).digest("hex"),
+  readOnly: true,
+};
+function workspaceFixture(overrides = {}) {
+  return fixture({
+    "/app.js": new Response("const PUBLIC_WORKSPACE_BOOT = true;"),
+    "/api/studio/config": Response.json({ workspaceMountEnabled: true }),
+    "/workspace-runtime/manifest.json": new Response(workspaceManifest, {
+      headers: { "Content-Type": "application/json" },
+    }),
+    "/api/workspace/account-binding": Response.json({ status: "anonymous" }, { status: 401 }),
+    ...overrides,
+  });
+}
+test("Workspace smoke proves public configuration and refuses anonymous binding with GET only", async () => {
+  const { calls, fetchImpl } = workspaceFixture();
+  await runSmoke({ ...workspaceSmokeOptions, fetchImpl });
+  assert.ok(calls.every((c) => c.method === "GET"));
+  assert.ok(calls.some((c) => c.path === "/api/workspace/account-binding"));
+  const off = workspaceFixture({
+    "/api/studio/config": Response.json({ workspaceMountEnabled: false }),
+  });
+  await runSmoke({
+    expectWorkspace: false,
+    expectedVersion: "0.5.0",
+    readOnly: true,
+    fetchImpl: off.fetchImpl,
+  });
+  assert.ok(!off.calls.some((c) => c.path === "/api/workspace/account-binding"));
+});
+test("Workspace smoke cannot dispatch after a mismatch or without read-only mode", async () => {
+  const notReadOnly = workspaceFixture();
+  await assert.rejects(
+    runSmoke({ ...workspaceSmokeOptions, readOnly: false, fetchImpl: notReadOnly.fetchImpl }),
+    /read-only/,
+  );
+  assert.deepEqual(notReadOnly.calls, []);
+  for (const [overrides, error] of [
+    [{ "/api/studio/config": Response.json({ workspaceMountEnabled: false }) }, /config mismatch/],
+    [{ "/api/studio/config": Response.json({ workspaceMountEnabled: "true" }) }, /config type/],
+    [{ "/api/studio/config": new Response(null, { status: 503 }) }, /config HTTP/],
+    [
+      { "/api/studio/config": Response.json({ workspaceMountEnabled: true, publishing: true }) },
+      /config shape/,
+    ],
+    [
+      {
+        "/api/workspace/account-binding": Response.json({ status: "unavailable" }, { status: 503 }),
+      },
+      /must be refused/,
+    ],
+    [
+      {
+        "/api/workspace/account-binding": Response.json(
+          { status: "authenticated" },
+          { status: 401 },
+        ),
+      },
+      /anonymous Workspace binding/,
+    ],
+  ]) {
+    const { calls, fetchImpl } = workspaceFixture(overrides);
+    await assert.rejects(runSmoke({ ...workspaceSmokeOptions, fetchImpl }), error);
+    assert.ok(calls.every((c) => c.method === "GET"));
+  }
+});
+
+test("Workspace smoke refuses missing, stale or oversized release identity before private binding checks", async () => {
+  for (const overrides of [
+    { expectedVersion: undefined },
+    { expectedWorkspaceManifestSha256: undefined },
+  ]) {
+    const { calls, fetchImpl } = workspaceFixture();
+    await assert.rejects(runSmoke({ ...workspaceSmokeOptions, ...overrides, fetchImpl }), /exact/);
+    assert.deepEqual(calls, []);
+  }
+  for (const [override, error] of [
+    [
+      { "/api/health": Response.json({ status: "ok", configured: true, version: "0.5.8" }) },
+      /release version mismatch/,
+    ],
+    [
+      { "/workspace-runtime/manifest.json": Response.json({ mode: "different" }) },
+      /manifest hash mismatch/,
+    ],
+    [
+      {
+        "/workspace-runtime/manifest.json": new Response("x".repeat(16385), {
+          headers: { "Content-Type": "application/json" },
+        }),
+      },
+      /manifest too large/,
+    ],
+    [
+      { "/workspace-runtime/manifest.json": new Response(workspaceManifest) },
+      /manifest media type/,
+    ],
+  ]) {
+    const { calls, fetchImpl } = workspaceFixture(override);
+    await assert.rejects(runSmoke({ ...workspaceSmokeOptions, fetchImpl }), error);
+    assert.ok(calls.every((c) => c.method === "GET"));
+    assert.ok(!calls.some((c) => c.path === "/api/workspace/account-binding"));
+  }
 });

@@ -153,11 +153,57 @@ for (const name of [
   "content-csp.js",
   "photo-swap.js",
   "studio-public-auth.js",
+  // Default-off workspace entry still loads its exact static module graph.
+  "autosave-controller.mjs",
+  "bound-request.mjs",
+  "bound-session.mjs",
+  "canonical-adapter.mjs",
+  "conflict-resolution.mjs",
+  "connectivity-retry.mjs",
+  "dashboard-nav.mjs",
+  "history-adapter.mjs",
+  "identity-epoch.mjs",
+  "identity-response-guard.mjs",
+  "r92-fe1.mjs",
+  "r92-fe2.mjs",
+  "r92-fe4.mjs",
+  "remote-markers.mjs",
+  "revisions-controller.mjs",
+  "tab-coordination.mjs",
+  "wire/announce-wire.mjs",
+  "wire/dashboard-wire.mjs",
+  "wire/editor-buffer-wire.mjs",
+  "wire/quota-wire.mjs",
+  "workspace-mount.mjs",
+  "workspace-session.mjs",
+  "account-generation-client.mjs",
+  "account-quota-client.mjs",
+  "cloud-draft-consent.mjs",
+  "join/creation-recovery.mjs",
+  "join/kevin-account-quota-presentation.mjs",
+  "join/quota-presenter.mjs",
+  "join/save-reopen-wire.mjs",
+  "join/studio-entry.mjs",
+  "join/studio-join.mjs",
+  "join/verified-workspace-ports.mjs",
+  "studio-config-client.mjs",
+  "lw-landing.mjs",
+  "lw-landing-data.mjs",
+  "lw-landing-create.mjs",
+  "lw-landing-inspiration.mjs",
+  "lw-joined-bootstrap.mjs",
+  "lw-landing-entry.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));
 }
-let studioUnexpected = 0;
+const studioUnexpected = [];
 const studioServer = http.createServer((req, res) => {
+  if (req.url === "/api/studio/config") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("cache-control", "private, no-store");
+    res.end(JSON.stringify({ workspaceMountEnabled: false }));
+    return;
+  }
   if (req.url === "/api/model-default") {
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ label: "Gemma 4 26B" }));
@@ -176,11 +222,12 @@ const studioServer = http.createServer((req, res) => {
   }
   const path = req.url === "/" ? "/index.html" : req.url;
   if (studioAssets.has(path)) {
-    const type = path.endsWith(".js")
-      ? "text/javascript"
-      : path.endsWith(".css")
-        ? "text/css"
-        : "text/html";
+    const type =
+      path.endsWith(".js") || path.endsWith(".mjs")
+        ? "text/javascript"
+        : path.endsWith(".css")
+          ? "text/css"
+          : "text/html";
     res.setHeader("content-type", type);
     res.end(studioAssets.get(path));
     return;
@@ -190,7 +237,7 @@ const studioServer = http.createServer((req, res) => {
     res.end();
     return;
   }
-  studioUnexpected++;
+  studioUnexpected.push(req.url);
   res.statusCode = 404;
   res.end();
 });
@@ -241,14 +288,15 @@ try {
     assert.equal((output.match(/data:image\/webp;base64,/g) ?? []).length, 12);
     assert.doesNotMatch(output, /class="starter"[^>]*aria-pressed/);
     assert.match(output, /id="search"/);
-    assert.match(output, /id="token"/);
+    assert.match(output, /id="token"[^>]*hidden[^>]*disabled/);
+    assert.doesNotMatch(output, /Studio \/ Founder pilot|Founder dashboard/);
     assert.match(output, /id="flow"[^>]*hidden/);
     assert.match(output, /id="editor"[^>]*hidden/);
     assert.match(output, /id="reviewStage"[^>]*hidden/);
     assert.match(output, /id="publishDialog"[^>]*hidden/);
     assert.match(output, /id="clarification"[^>]*hidden/);
     assert.match(output, /id="galleryReplace"[^>]*hidden/);
-    assert.equal(studioUnexpected, 0);
+    assert.deepEqual(studioUnexpected, [], "Unexpected Studio requests");
   }
   console.log(
     "PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden",

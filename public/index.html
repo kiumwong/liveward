@@ -6,8 +6,12 @@
     <title>Liveward — Bring your vision to life</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
+    <script type="module" src="/workspace-mount.mjs"></script>
+    <script type="module" src="/join/studio-entry.mjs"></script>
+    <script type="module" src="/lw-landing.mjs"></script>
   </head>
   <body>
+    <a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content</a>
     <header>
       <button id="homeButton" class="brand-home" type="button" aria-label="Liveward home">
         <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
@@ -23,16 +27,21 @@
         </svg>
         <span class="wordmark">liveward.</span>
       </button>
-      <span class="muted">Studio / Founder pilot</span>
-      <a class="muted" href="/ops.html">Founder dashboard</a>
+      <span class="muted">Studio</span>
       <div id="health" role="status">Checking service…</div>
-      <button id="projectsButton" type="button">Session drafts</button>
+      <button id="lw-landing-login" type="button" hidden>Log in</button>
+      <button id="lw-landing-get-started" class="primary" type="button" hidden>Get started</button>
+      <button id="lw-landing-my-websites" type="button" hidden>My websites</button>
+      <button id="lw-landing-profile" type="button" aria-label="Open profile" hidden>
+        Profile
+      </button>
+      <button id="projectsButton" type="button" disabled>Your websites</button>
       <button
         id="profileButton"
         type="button"
-        aria-label="Open pilot access"
+        aria-label="Open account"
         aria-expanded="false"
-        title="Pilot access"
+        title="Account"
         class="profile-button"
       >
         <svg
@@ -52,20 +61,12 @@
       </button>
     </header>
     <section id="profilePanel" class="profile-panel" hidden aria-labelledby="profileHeading">
-      <h2 id="profileHeading">Pilot access</h2>
+      <h2 id="profileHeading">Account</h2>
       <p id="signinState" role="status">
-        Founder pilot token not entered — enter it to generate or refine.
+        Private workspace is temporarily unavailable. Sign-in is available separately.
       </p>
-      <label for="token">Founder pilot token (legacy access gate)</label>
-      <input id="token" type="password" autocomplete="off" placeholder="Founder access only" />
-      <p class="hint">
-        Enter the founder pilot token locally. This is the legacy founder-only gate, not customer
-        sign-in. Never share it. Stored only for this tab session in memory.
-      </p>
-      <p class="hint">
-        Temporary workspace — this session only. Account saving isn't available yet, and drafts are
-        not saved across devices.
-      </p>
+      <!-- Kept inert for old editor code compatibility; never shown or used by this build. -->
+      <input id="token" type="password" autocomplete="off" hidden disabled />
       <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
         <h3 id="publicAccountHeading">Your account</h3>
         <p id="publicAccountState" role="status"></p>
@@ -101,7 +102,10 @@
       </section>
       <button id="profileClose" type="button">Close</button>
     </section>
-    <main>
+    <main id="studioMain" tabindex="-1">
+      <p id="workspaceAvailability" class="workspace-availability" role="status">
+        Checking private workspace…
+      </p>
       <nav id="flow" hidden aria-label="Creation stages">
         <button id="flowBrief" type="button">1 Brief</button>
         <button id="flowCustomize" type="button">2 Customize</button>
@@ -122,6 +126,189 @@
         </p>
       </div>
 
+      <!-- Slice A R9.2 landing (Job lane, flag-off, hidden until mount) -->
+      <section id="lw-landing-root" class="lw-landing" hidden aria-labelledby="lw-landing-heading">
+        <div class="lw-landing-hero">
+          <div class="lw-landing-eyebrow">From idea to live</div>
+          <h1 id="lw-landing-heading">What do you want to bring to life?</h1>
+          <p>Describe your idea, and we&rsquo;ll bring it to life.</p>
+        </div>
+        <section class="lw-landing-card" aria-label="Create your website">
+          <label for="lw-landing-brief"><strong>Your idea</strong></label>
+          <textarea
+            id="lw-landing-brief"
+            maxlength="4000"
+            aria-describedby="lw-landing-brief-count"
+            rows="5"
+            placeholder="A website for my bakery with a menu, opening hours, and a warm, modern design…"
+          ></textarea>
+          <p class="lw-landing-minor" id="lw-landing-brief-count">0 / 4000 characters</p>
+          <div class="lw-landing-row">
+            <button id="lw-landing-inspiration-toggle" type="button" aria-expanded="false">
+              ＋ Add inspiration · 0
+            </button>
+            <button id="lw-landing-create" class="primary" type="button" disabled>
+              Create website ↑
+            </button>
+          </div>
+          <div class="lw-landing-row">
+            <button id="lw-landing-clarify-open" type="button">Help me clarify my idea</button>
+          </div>
+          <div
+            id="lw-landing-inspire-summary"
+            class="lw-landing-inspire-summary"
+            aria-live="polite"
+          ></div>
+          <p
+            class="lw-landing-minor"
+            id="lw-landing-create-status"
+            role="status"
+            aria-live="polite"
+          ></p>
+          <p class="lw-landing-minor" id="lw-landing-minor-note">
+            Sign in to create — your idea stays right here.
+          </p>
+          <details id="lw-landing-project-details">
+            <summary>Project details <span id="lw-landing-project-hint">Optional</span></summary>
+            <label for="lw-landing-site-name">Business name <span>(optional)</span></label>
+            <input
+              id="lw-landing-site-name"
+              type="text"
+              maxlength="120"
+              placeholder="Sunday Studio"
+            />
+          </details>
+          <details>
+            <summary>Advanced settings <span>AI model</span></summary>
+            <p>Model choices appear here when generation is switched on.</p>
+          </details>
+        </section>
+        <section class="lw-landing-templates" aria-labelledby="lw-landing-templates-heading">
+          <div class="lw-landing-templates-head">
+            <h2 id="lw-landing-templates-heading">Start with a template</h2>
+            <p id="lw-landing-gallery-count" aria-live="polite">12 templates</p>
+          </div>
+          <p class="lw-landing-gallery-hint">
+            Not sure where to start? Pick a business type, then customize the ready-to-edit prompt.
+          </p>
+          <label class="lw-landing-sr" for="lw-landing-search">Search templates</label>
+          <input
+            id="lw-landing-search"
+            type="search"
+            aria-label="Search templates"
+            placeholder="Search templates…"
+          />
+          <ul id="lw-landing-gallery" class="lw-landing-gallery"></ul>
+          <p class="lw-landing-template-note">
+            All 12 templates are editable prompt starters. Original illustrations are design
+            inspiration, not generated websites. Example businesses are fictional.
+          </p>
+        </section>
+        <div id="lw-landing-status" role="status" aria-live="polite" class="lw-landing-sr"></div>
+        <div
+          id="lw-landing-quota-announcement"
+          role="status"
+          aria-live="polite"
+          class="lw-landing-sr"
+        ></div>
+        <dialog id="lw-landing-clarify-dialog" aria-labelledby="lw-landing-clarify-title">
+          <h2 id="lw-landing-clarify-title">Clarify your idea</h2>
+          <p>
+            Optional: choose a business type and describe what visitors should do. Your brief
+            changes only when you select Add to brief.
+          </p>
+          <div class="lw-landing-clarify-chips" id="lw-landing-clarify-chips"></div>
+          <label for="lw-landing-clarify-goal">What should visitors do?</label>
+          <input
+            id="lw-landing-clarify-goal"
+            type="text"
+            maxlength="200"
+            placeholder="Book an appointment, browse a menu…"
+          />
+          <p class="lw-landing-minor" id="lw-landing-clarify-error" role="alert"></p>
+          <div class="lw-landing-row">
+            <button id="lw-landing-clarify-dismiss" type="button">Dismiss</button>
+            <button id="lw-landing-clarify-apply" class="primary" type="button">
+              Add to brief
+            </button>
+          </div>
+        </dialog>
+        <dialog id="lw-landing-inspire-dialog" aria-labelledby="lw-landing-inspire-title">
+          <h2 id="lw-landing-inspire-title">Add inspiration</h2>
+          <p>
+            Add a public website and describe what you like about it. It is examined only with your
+            permission.
+          </p>
+          <div class="lw-landing-field">
+            <label for="lw-landing-ref">Website URL</label>
+            <input id="lw-landing-ref" type="url" placeholder="https://example.com" />
+          </div>
+          <div class="lw-landing-field">
+            <label for="lw-landing-trait">What would you like to borrow?</label>
+            <input id="lw-landing-trait" type="text" maxlength="200" />
+          </div>
+          <label>
+            <input id="lw-landing-rights" type="checkbox" /> I have permission to use the site as
+            inspiration.
+          </label>
+          <p class="lw-landing-minor" id="lw-landing-inspire-error" role="alert"></p>
+          <div class="lw-landing-row">
+            <button id="lw-landing-inspire-close" type="button">Cancel</button>
+            <button id="lw-landing-inspire-add" class="primary" type="button">Add to brief</button>
+          </div>
+        </dialog>
+        <dialog id="lw-landing-auth-dialog" aria-labelledby="lw-landing-auth-title">
+          <h2 id="lw-landing-auth-title">Save your work</h2>
+          <p>
+            Your idea stays in this browser until you sign in. Signing in lets you save and reopen
+            your website.
+          </p>
+          <div class="lw-landing-row">
+            <button id="lw-landing-google-continue" class="primary" type="button">
+              Continue with Google
+            </button>
+            <button id="lw-landing-auth-dismiss" type="button" data-safe-focus>Not now</button>
+          </div>
+        </dialog>
+        <dialog
+          id="lw-landing-consent-dialog"
+          aria-labelledby="lw-landing-consent-title"
+          aria-describedby="lw-landing-consent-quota"
+        >
+          <h2 id="lw-landing-consent-title">Before we create your website</h2>
+          <p id="lw-landing-consent-quota">
+            Your free allowance is 2 generations and 3 refinements a day. Reset time is shown when
+            you create.
+          </p>
+          <p>
+            Creating sends your idea for generation. Your idea stays on this page if you cancel.
+          </p>
+          <label>
+            <input id="lw-landing-consent-check" type="checkbox" /> I understand my idea will be
+            sent to create my website.
+          </label>
+          <div class="lw-landing-row">
+            <button id="lw-landing-consent-cancel" type="button" data-safe-focus>Cancel</button>
+            <button id="lw-landing-consent-continue" class="primary" type="button" disabled>
+              Continue
+            </button>
+          </div>
+        </dialog>
+        <dialog id="lw-landing-replace-dialog" aria-labelledby="lw-landing-replace-title">
+          <h2 id="lw-landing-replace-title">Replace your current idea?</h2>
+          <p>
+            This replaces the current brief with the selected template prompt. Your business name
+            and inspiration stay.
+          </p>
+          <div class="lw-landing-row">
+            <button id="lw-landing-replace-cancel" type="button" data-safe-focus>Cancel</button>
+            <button id="lw-landing-replace-confirm" class="primary" type="button">
+              Use template
+            </button>
+          </div>
+        </dialog>
+      </section>
+
       <section id="landing" aria-labelledby="landingHeading">
         <div class="intro">
           <div class="eyebrow">FROM IDEA TO LIVE</div>
@@ -136,8 +323,8 @@
             >Create an account or sign in with Google (opens a new tab)</a
           >
           <p class="hint">
-            Temporary workspace — this session only. Account saving and publishing aren't available
-            yet.
+            Private website saving requires a verified account and an available workspace.
+            Publishing isn't available yet.
           </p>
         </div>
         <div class="card chat-shell">
@@ -279,10 +466,10 @@
 
       <section id="editor" hidden aria-labelledby="editorHeading">
         <div class="row editor-head">
-          <h2 id="editorHeading">
+          <h1 id="editorHeading" aria-level="2" tabindex="-1">
             <span id="editorTitle">Untitled website</span> ·
             <span id="draftState">No draft yet</span>
-          </h2>
+          </h1>
           <span id="liveState" class="hint">Not live</span>
           <button id="undoButton" type="button">Undo</button>
           <button id="redoButton" type="button">Redo</button>
@@ -298,8 +485,8 @@
         </div>
         <p id="reviewBlocked" class="error" role="alert" hidden></p>
         <p class="hint">
-          Temporary workspace — this session only. Account saving and publishing aren't available
-          yet.
+          Private website saving requires a verified account and an available workspace. Publishing
+          isn't available yet.
         </p>
         <div class="split">
           <div class="card editor-panel">
@@ -354,7 +541,7 @@
                 placeholder="Describe a change to the whole website…"
               ></textarea>
               <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
-              <button id="refine" type="button">Preview refinement</button>
+              <button id="refine" type="button" disabled>Preview refinement</button>
               <p id="refineError" class="error" role="alert"></p>
               <p class="hint">
                 Refinement creates a candidate you preview first. Nothing changes until you apply
@@ -451,7 +638,7 @@
               <button id="discardCode" type="button" hidden>Discard uncommitted edits</button>
             </div>
             <footer>
-              Static website pilot · Embedded images and inline CSS supported · Scripts and external
+              Static website · Embedded images and inline CSS supported · Scripts and external
               resources disabled.
             </footer>
           </div>
@@ -473,7 +660,7 @@
               class="primary"
               type="button"
               disabled
-              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+              title="Publishing isn't available yet."
             >
               Publishing isn't available yet
             </button>
@@ -484,7 +671,7 @@
       </section>
 
       <section id="projectsView" hidden aria-labelledby="projectsHeading">
-        <h2 id="projectsHeading">Session drafts</h2>
+        <h2 id="projectsHeading">Your websites</h2>
         <button id="newProjectButton" class="primary" type="button">+ New website</button>
         <div id="projectsList"></div>
         <p class="hint">
@@ -504,7 +691,7 @@
               class="primary"
               type="button"
               disabled
-              title="Publishing isn't available yet — this is a temporary workspace for this session only."
+              title="Publishing isn't available yet."
             >
               Publishing isn't available yet
             </button>

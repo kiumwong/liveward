@@ -149,6 +149,42 @@ test("health reports configured bindings", async () => {
   assert.equal(data.configured, true);
   assert.ok(!JSON.stringify(data).includes(secret));
 });
+test("token-free Workspace health reports binding presence without reads, AI or a founder token", async () => {
+  const unavailable = () => assert.fail("health must not invoke runtime bindings");
+  const db = { withSession: unavailable };
+  const ledger = { withSession: unavailable };
+  const env = {
+    WORKSPACE_MOUNT_ENABLED: "true",
+    DB: db,
+    WORKSPACE_CLOSURE_LEDGER: ledger,
+    AI: { run: unavailable },
+    ASSETS: { fetch: unavailable },
+  };
+  const request = () => new Request("https://liveward.example/api/health");
+  const data = await (await worker.fetch(request(), env)).json();
+  assert.equal(data.configured, true);
+  assert.deepEqual(Object.keys(data).sort(), ["configured", "status", "version"]);
+  for (const invalid of [
+    { ...env, DB: null },
+    { ...env, WORKSPACE_CLOSURE_LEDGER: db },
+    { ...env, WORKSPACE_CLOSURE_LEDGER: null },
+    { ...env, AI: {} },
+    { ...env, ASSETS: {} },
+  ]) {
+    assert.equal((await (await worker.fetch(request(), invalid)).json()).configured, false);
+  }
+  const off = { ...env, WORKSPACE_MOUNT_ENABLED: "false" };
+  assert.equal((await (await worker.fetch(request(), off)).json()).configured, false);
+  const fenced = { ...off, WORKSPACE_LEGACY_INGRESS_DISABLED: "true" };
+  assert.equal((await (await worker.fetch(request(), fenced)).json()).configured, true);
+  const config = await worker.fetch(new Request("https://liveward.example/api/studio/config"), env);
+  assert.deepEqual(await config.json(), { workspaceMountEnabled: false });
+  const maintenance = await worker.fetch(request(), {
+    ...env,
+    WORKSPACE_MAINTENANCE_FENCE: "true",
+  });
+  assert.equal(maintenance.status, 503);
+});
 test("studio asset response retains security policy", async () => {
   const r = await worker.fetch(new Request("https://liveward.example/"), {
     ASSETS: {

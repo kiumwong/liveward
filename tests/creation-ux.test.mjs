@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import {
+  historicalStudioSource,
+  historicalStudioMarkup,
+} from "./fixtures/historical-studio-source.mjs";
 import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
 import {
@@ -18,7 +22,11 @@ const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"
 );
 const markup = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 
-function studio(origin = "https://example.liveward.test") {
+function studio(
+  origin = "https://example.liveward.test",
+  publicBuild = false,
+  healthConfigured = true,
+) {
   const elements = new Map();
   function element() {
     return {
@@ -55,6 +63,28 @@ function studio(origin = "https://example.liveward.test") {
     };
   }
   for (const match of markup.matchAll(/\bid="([^"]+)"/g)) elements.set(match[1], element());
+  // The sandboxed preview frame: like a browser, a frame that already loaded a
+  // srcdoc must be replaced rather than navigated again (a second srcdoc
+  // navigation adds a session-history entry and drops the Forward entries).
+  function previewFrame() {
+    const frame = element();
+    frame.srcdoc = "";
+    frame.navigations = 0;
+    frame.hasAttribute = (name) => name === "srcdoc" && frame.srcdoc !== "";
+    frame.removeAttribute = (name) => {
+      if (name === "srcdoc") frame.srcdoc = "";
+    };
+    frame.cloneNode = () => {
+      const copy = previewFrame();
+      copy.srcdoc = frame.srcdoc;
+      return copy;
+    };
+    frame.replaceWith = (next) => {
+      elements.set("preview", next);
+    };
+    return frame;
+  }
+  elements.set("preview", previewFrame());
   const get = (id) => {
     assert.ok(elements.has(id), "Missing Studio element: " + id);
     return elements.get(id);
@@ -115,7 +145,20 @@ function studio(origin = "https://example.liveward.test") {
     },
     URL,
     TextDecoder,
-    document: { getElementById: get, createElement: (tagName) => ({ ...element(), tagName }) },
+    document: {
+      getElementById: get,
+      createElement: (tagName) => ({
+        ...element(),
+        tagName,
+        ...(tagName === "canvas"
+          ? {
+              getContext: () => ({ drawImage() {} }),
+              toDataURL: () => "data:image/webp;base64,AAAA",
+            }
+          : {}),
+      }),
+    },
+    createImageBitmap: (...args) => behavior.prepareImage(...args),
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
@@ -135,7 +178,7 @@ function studio(origin = "https://example.liveward.test") {
     MAX_LIBRARY_FEATURES,
     tooClose,
     fetch: async (url, options) => {
-      if (url === "/api/health") return Response.json({ configured: true });
+      if (url === "/api/health") return Response.json({ configured: healthConfigured });
       if (url === "/api/model-default") return Response.json({ label: "Gemma 4 26B" });
       const body = JSON.parse(options.body);
       requests.push({ url, body });
@@ -373,8 +416,12 @@ function studio(origin = "https://example.liveward.test") {
   get("token").value = "test-token";
   get("model").selectedOptions = [{ textContent: "Mock" }];
   get("model").options = [{ textContent: "Default" }];
-  vm.runInNewContext(source, context);
+  vm.runInNewContext(publicBuild ? source : historicalStudioSource(source), context);
   return {
+    seam: context.__LW_JOIN_SEAM__,
+    prepareImage: (fn) => {
+      behavior.prepareImage = fn;
+    },
     get,
     requests,
     setPublishFail: (mode) => {
@@ -1565,11 +1612,11 @@ test.skip(
   },
 );
 
-test("v0.5.2 slice: session-only honesty, publish disabled, no false sign-in", () => {
+test("v0.5.9 public shell is token-free, publish disabled, no false sign-in", () => {
   const index = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(index, /Temporary workspace — this session only/);
-  assert.match(index, /Session drafts/);
+  assert.doesNotMatch(index, /Founder pilot|Founder dashboard|Session drafts/);
+  assert.match(index, /id="token"[^>]*hidden[^>]*disabled/);
   assert.match(index, /id="reviewButton"[^>]*disabled/);
   assert.match(index, /Publishing isn't available yet/);
   assert.match(index, /id="curatedStatus"/);
@@ -1644,4 +1691,254 @@ test("v0.5.2 publish boundary holds across every state transition", async () => 
   // Pilot capability + session honesty preserved.
   assert.equal(s.get("token").value, "test-token");
   assert.ok(s.get("curatedStatus"));
+});
+
+test("v0.5.9 joined-mode account copy must visibly retire founder token", () => {
+  const s = studio(undefined, true);
+  s.seam.setJoinedMode(true);
+  assert.doesNotMatch(s.get("signinState").textContent, /founder|pilot token/i);
+});
+test("v0.5.9 joined-mode readiness cannot assert an unverified quota", () => {
+  const s = studio(undefined, true);
+  s.typeBrief("A bakery website with menus and hours.");
+  s.seam.setJoinedMode(true);
+  assert.doesNotMatch(s.get("creationHint").textContent, /2 generations.*3 refinements/i);
+});
+test("historical photo-swap fixture can generate with its mock token without enabling the public bearer path", async () => {
+  const publicStudio = studio(undefined, true);
+  const historical = studio();
+  for (const s of [publicStudio, historical]) {
+    s.get("token").value = "x".repeat(40);
+    s.typeBrief("A bakery cafe");
+  }
+  assert.equal(publicStudio.get("generate").disabled, true);
+  await publicStudio.generate();
+  assert.equal(publicStudio.requests.filter((r) => r.url === "/api/generate").length, 0);
+  assert.equal(historical.get("generate").disabled, false);
+  await historical.generate();
+  assert.equal(historical.requests.filter((r) => r.url === "/api/generate").length, 1);
+  assert.match(historical.get("status").textContent, /Website generated with mock/);
+  assert.match(markup, /\/workspace-mount\.mjs/);
+  assert.match(markup, /\/join\/studio-entry\.mjs/);
+  assert.doesNotMatch(historicalStudioMarkup(markup), /workspace-mount\.mjs|studio-entry\.mjs/);
+});
+
+test("v0.5.9 pending public bootstrap must not dispatch the legacy bearer path", async () => {
+  const s = studio(undefined, true);
+  s.typeBrief("A bakery website with menus and hours.");
+  await s.generate();
+  assert.equal(s.requests.filter((r) => r.url === "/api/generate").length, 0);
+});
+
+test("v0.5.9 public startup never re-enables legacy controls on config failure or injected token", async () => {
+  const s = studio(undefined, true);
+  assert.equal(s.get("token").value, "");
+  assert.equal(s.get("token").disabled, true);
+  s.typeBrief("A local bakery site with menu and hours.");
+  assert.equal(s.get("generate").disabled, true);
+  s.get("token").value = "synthetic";
+  s.get("token").listeners.input();
+  assert.equal(s.get("token").value, "");
+  s.seam.setJoinedMode(true);
+  assert.equal(s.get("generate").disabled, false);
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(s.get("generate").disabled, true);
+  await s.generate();
+  await s.refine();
+  assert.equal(s.requests.filter((r) => r.url === "/api/generate").length, 0);
+  assert.equal(s.get("projectsButton").disabled, true);
+});
+
+test("skip navigation focuses main without changing the brief or dispatching requests", () => {
+  const s = studio(undefined, true, false);
+  s.typeBrief("A local bakery website");
+  const before = s.requests.length;
+  let prevented = false;
+  s.get("studioSkip").onclick({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(s.get("studioMain").focused, true);
+  assert.equal(s.get("prompt").value, "A local bakery website");
+  assert.equal(s.requests.length, before);
+});
+
+test("skip navigation leaves modified and previously handled clicks alone", () => {
+  for (const props of [
+    { defaultPrevented: true },
+    { button: 1 },
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+  ]) {
+    const s = studio(undefined, true, false);
+    let prevented = false;
+    s.get("studioSkip").onclick({
+      ...props,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, false);
+    assert.notEqual(s.get("studioMain").focused, true);
+  }
+});
+
+test("historical Studio markup retains the skip target and ordinary click behavior", () => {
+  const s = studio();
+  assert.match(historicalStudioMarkup(markup), /id="studioSkip"[^>]*href="#studioMain"/);
+  assert.match(historicalStudioMarkup(markup), /<main id="studioMain" tabindex="-1">/);
+  let prevented = false;
+  s.get("studioSkip").onclick({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(s.get("studioMain").focused, true);
+});
+
+test("public startup shows visible maintenance outside the account panel and preserves the typed brief", async () => {
+  const s = studio(undefined, true, false);
+  const banner = s.get("workspaceAvailability");
+  assert.match(
+    markup,
+    /<main id="studioMain" tabindex="-1">\s*<p id="workspaceAvailability"[^>]*role="status"/,
+  );
+  assert.match(
+    markup,
+    /<body>\s*<a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content<\/a>\s*<header>/,
+  );
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /Checking private workspace/);
+  s.typeBrief("A new bakery website");
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /temporarily unavailable/);
+  assert.equal(s.get("prompt").value, "A new bakery website");
+  assert.equal(s.get("generate").disabled, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(s.get("health").textContent, "Studio service status unavailable");
+  assert.match(banner.textContent, /temporarily unavailable/);
+  s.seam.setJoinedMode(true);
+  assert.equal(banner.hidden, true);
+  assert.equal(banner.textContent, "");
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.getAttribute("role"), "status");
+  assert.match(banner.textContent, /temporarily unavailable/);
+});
+
+test("pending file preparation is discarded on editor replacement and inputs reset", async () => {
+  const s = studio(undefined, true);
+  const document = (title) =>
+    "<!doctype html><html><head><title>" +
+    title +
+    "</title></head><body>" +
+    title +
+    "</body></html>";
+  s.seam.setJoinedMode(true);
+  s.seam.replaceCanonicalProject(document("Original"), { projectId: "first", draftVersion: 1 });
+  let finish;
+  s.get("import").files = [{ size: 100, text: () => new Promise((resolve) => (finish = resolve)) }];
+  s.get("import").value = "example.html";
+  const pending = s.get("import").onchange();
+  assert.equal(s.get("import").disabled, true);
+  s.get("referenceUrl").value = "https://example.test/";
+  s.get("referenceTrait").value = "Editorial";
+  s.get("referenceConsent").checked = true;
+  s.get("photoRights").checked = true;
+  s.seam.replaceCanonicalProject(document("New project"), { projectId: "second", draftVersion: 1 });
+  finish(document("Imported"));
+  await pending;
+  assert.equal(s.seam.getHtml(), document("New project"));
+  assert.equal(s.seam.lease().draftRevision, 1);
+  assert.equal(s.get("referenceUrl").value, "");
+  assert.equal(s.get("referenceTrait").value, "");
+  assert.equal(s.get("referenceConsent").checked, false);
+  assert.equal(s.get("photoRights").checked, false);
+  assert.equal(s.get("import").value, "");
+  assert.equal(s.get("import").disabled, false);
+  s.get("import").files = [{ size: 100, text: async () => document("Current import") }];
+  await s.get("import").onchange();
+  assert.equal(s.seam.getHtml(), document("Current import"));
+  assert.equal(s.seam.lease().draftRevision, 2);
+});
+
+test("image preparation completion belongs to the initiating editor operation", async () => {
+  const s = studio(undefined, true);
+  const document =
+    "<!doctype html><html><head><title>Example</title></head><body>Example</body></html>";
+  s.seam.setJoinedMode(true);
+  s.seam.replaceCanonicalProject(document, { projectId: "first", draftVersion: 1 });
+  let finishOld, finishNew;
+  const bitmap = { width: 3, height: 3, close() {} };
+  s.prepareImage(() => new Promise((resolve) => (finishOld = resolve)));
+  s.get("imageUpload").files = [{ name: "example.webp", type: "image/webp", size: 100 }];
+  const old = s.get("imageUpload").onchange();
+  s.seam.replaceCanonicalProject(document, { projectId: "second", draftVersion: 1 });
+  s.prepareImage(() => new Promise((resolve) => (finishNew = resolve)));
+  s.get("imageUpload").files = [{ name: "current.webp", type: "image/webp", size: 100 }];
+  const current = s.get("imageUpload").onchange();
+  finishOld(bitmap);
+  await old;
+  assert.equal(s.seam.getHtml(), document);
+  assert.equal(s.get("imageUpload").disabled, true);
+  finishNew(bitmap);
+  await current;
+  assert.match(s.seam.getHtml(), /data:image\/webp;base64,AAAA/);
+  assert.equal(s.seam.lease().draftRevision, 2);
+  assert.equal(s.get("imageUpload").disabled, false);
+});
+
+test("joined editor exposes its existing title at heading level one; inactive semantics stay level two", () => {
+  const s = studio(undefined, true, false);
+  assert.match(markup, /<h1 id="editorHeading" aria-level="2" tabindex="-1">/);
+  assert.match(markup, /<h1 id="landingHeading">/);
+  const heading = s.get("editorHeading");
+  s.seam.setJoinedMode(true);
+  assert.equal(heading.getAttribute("aria-level"), "1");
+  s.seam.replaceCanonicalProject("<!doctype html><html><body>Saved</body></html>", {
+    projectId: "synthetic",
+    draftVersion: 1,
+  });
+  assert.equal(s.get("landing").hidden, true);
+  assert.equal(s.get("editor").hidden, false);
+  assert.equal(s.get("editorHeading"), heading, "retain the existing focus target");
+  s.seam.setJoinedMode(false);
+  assert.equal(heading.getAttribute("aria-level"), "2");
+  s.seam.setJoinedMode(true);
+  s.seam.setWorkspaceUnavailable();
+  assert.equal(heading.getAttribute("aria-level"), "2");
+});
+
+test("joined geometry supplies a 44px skip target and 16px desktop brief without changing legacy selectors", () => {
+  const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /html\[data-workspace-mount="on"\] \.skip-link \{[^}]*min-width: 44px;[^}]*min-height: 44px;/,
+  );
+  assert.match(
+    css,
+    /html\[data-workspace-mount="on"\] #workspaceCreateBrief \{[^}]*font-size: 16px;/,
+  );
+  assert.match(css, /#editorHeading \{[^}]*font-size: 21px;[^}]*letter-spacing: normal;/);
+  assert.match(css, /\.skip-link:focus \{[^}]*transform: none;[^}]*outline:/);
+});
+
+test("each preview update is a fresh frame, so no second srcdoc navigation touches session history", async () => {
+  const s = studio();
+  s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
+  await s.generate();
+  const first = s.get("preview");
+  assert.match(first.srcdoc, /Generated site/);
+  s.get("refineInput").value = "Make the hero warmer.";
+  await s.refine();
+  const second = s.get("preview");
+  assert.notEqual(second, first, "the loaded frame is replaced, not navigated again");
+  assert.match(second.srcdoc, /Refined site/);
+  assert.match(first.srcdoc, /Generated site/, "the old frame is never navigated");
 });
