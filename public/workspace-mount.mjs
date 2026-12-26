@@ -130,6 +130,7 @@ const RETURN_FOCUS_BUTTON_IDS = new Set([
   "tabDesign",
   "tabSections",
   "tabRefine",
+  "tabPhotos",
   "showPreview",
   "showCode",
   "desktop",
@@ -300,14 +301,17 @@ export function createStudioMount({
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
     '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
-    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
+    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
-    '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
-    '<button id="workspaceSave" type="button">Save</button>' +
+    '<label id="lw-workspace-project-search-label" for="lw-workspace-project-search" hidden>Search your websites</label>' +
+    '<input id="lw-workspace-project-search" type="search" hidden autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
+    '<p id="lw-workspace-project-search-status"></p>' +
+    '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites" hidden></ul>' +
+    '<button id="workspaceSave" type="button" hidden>Save</button>' +
     '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
-    '<button id="workspaceHistory" type="button">History</button>' +
-    '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
+    '<button id="workspaceHistory" type="button" hidden>History</button>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history" hidden></ul>' +
     '<p id="workspaceExpiryNote" role="note" hidden></p>' +
     '<p id="workspaceRemoteNote" role="note" hidden></p>' +
     '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
@@ -321,8 +325,12 @@ export function createStudioMount({
     '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
     '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspaceQuotaNote" role="note" hidden></p>' +
-    '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
-  (doc.querySelector("main") || doc.body).appendChild(section);
+    '<p id="workspacePublishNote" hidden>Publishing isn\'t available yet</p>';
+  // LW58 slice 1: integrated workspace header region — mount before the
+  // editor shell, never as a trailing section appended after it.
+  const editorEl = doc.querySelector("#editor");
+  if (editorEl?.parentNode) editorEl.parentNode.insertBefore(section, editorEl);
+  else (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
   const statusEl = section.querySelector("#workspaceSaveStatus");
   const checkBtn = section.querySelector("#workspaceCheckSave");
@@ -358,6 +366,64 @@ export function createStudioMount({
   if (canonicalAdapter.enabled) section.appendChild(createBox);
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
+  const projectSearchEl = section.querySelector("#lw-workspace-project-search");
+  const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
+  // Client-side filter over already-fetched cards only: no refetch, no
+  // mutation of project data. Repaints re-apply the current query.
+  // ChatGPT ruling Dec 24: ONE shared polite live region. The visible
+  // search count stays ordinary text (no aria-live); settled results
+  // announce through the existing shared status region
+  // (#workspaceSaveStatus) only while the dashboard is active.
+  let searchAnnounceTimer = null;
+  let lastSearchAnnouncement = "";
+  let searchAnnouncementShown = "";
+  let lastSaveLabel = "";
+  let searchAccountRef = null;
+  const dashboardActive = () =>
+    session.identity?.status === "active" &&
+    projectSearchEl &&
+    !projectSearchEl.hidden &&
+    !section.hidden &&
+    !section.closest?.("[hidden]");
+  const cancelSearchAnnouncement = () => {
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = null;
+    lastSearchAnnouncement = "";
+    searchAnnouncementShown = "";
+  };
+  const applyProjectFilter = (announceSettled = false) => {
+    const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
+    let shown = 0;
+    let total = 0;
+    for (const li of listEl.children ?? []) {
+      if (!li.dataset?.lwTitle) continue;
+      total += 1;
+      const match = !query || li.dataset.lwTitle.includes(query);
+      li.hidden = !match;
+      if (match) shown += 1;
+    }
+    const message =
+      query && total
+        ? shown
+          ? `${shown} of ${total} websites shown`
+          : "No websites match your search"
+        : query
+          ? "No websites match your search"
+          : total
+            ? `Search cleared. ${total} of ${total} websites shown`
+            : "";
+    if (projectSearchStatusEl) projectSearchStatusEl.textContent = query ? message : "";
+    if (!announceSettled || !message) return;
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = setT(() => {
+      searchAnnounceTimer = null;
+      if (!dashboardActive() || message === lastSearchAnnouncement) return;
+      lastSearchAnnouncement = message;
+      searchAnnouncementShown = message;
+      if (statusEl.textContent !== message) statusEl.textContent = message;
+    }, 600);
+  };
+  projectSearchEl?.addEventListener?.("input", () => applyProjectFilter(true));
   const historyEl = section.querySelector("#workspaceHistoryList");
   const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
   const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
@@ -372,6 +438,10 @@ export function createStudioMount({
   const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
   const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
+  const saveBtn = section.querySelector("#workspaceSave");
+  const historyBtn = section.querySelector("#workspaceHistory");
+  const publishNoteEl = section.querySelector("#workspacePublishNote");
+  const projectSearchLabelEl = section.querySelector("#lw-workspace-project-search-label");
   const showNote = (el, text) => {
     el.hidden = !text;
     el.textContent = text ?? "";
@@ -462,6 +532,7 @@ export function createStudioMount({
   }
 
   const render = () => {
+    const identityActive = session.identity?.status === "active";
     const quota = quotaState
       ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone })
       : null;
@@ -472,18 +543,59 @@ export function createStudioMount({
       !quotaPresentationOwner.closest?.("[hidden]");
     showNote(
       quotaNoteEl,
-      quota?.mounted && !joinedQuotaVisible
+      identityActive && quota?.mounted && !joinedQuotaVisible
         ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
         : "",
     );
+    // LW58 signed-out gating (ChatGPT/Dot Dec 24): private dashboard
+    // and editor controls stay out of view/keyboard/AT until identity
+    // is verified active; Save/History additionally need an active
+    // eligible project. Signed-out/checking never paints a save state.
+    const hasActiveProject = !!canonicalHead || !!session.autosave?.projectId;
+    if (projectSearchLabelEl) projectSearchLabelEl.hidden = !identityActive;
+    if (projectSearchEl) projectSearchEl.hidden = !identityActive;
+    if (projectSearchStatusEl) projectSearchStatusEl.hidden = !identityActive;
+    // Stale search must not survive sign-out/account change (#227): a
+    // retained query would silently filter the next account's fresh
+    // dashboard and repaint its "no match" messaging.
+    // Account switch (active -> active) also clears stale search:
+    // the previous account's query must not filter or announce over
+    // the new account's dashboard (ChatGPT ruling Dec 24).
+    const currentAccountRef = identityActive ? (session.identity?.accountRef ?? null) : null;
+    if (searchAccountRef !== null && currentAccountRef !== searchAccountRef) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
+    if (currentAccountRef) searchAccountRef = currentAccountRef;
+    if (!identityActive) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
+    listEl.hidden = !identityActive;
+    saveBtn.hidden = !identityActive || !hasActiveProject;
+    historyBtn.hidden = !identityActive || !hasActiveProject;
+    historyEl.hidden = !identityActive || !hasActiveProject;
+    if (publishNoteEl) publishNoteEl.hidden = !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
-      : checking
+      : checking || !session.identity
         ? "Checking your account…"
-        : signedOutNotice && session.identity?.status !== "active"
+        : !identityActive
           ? "Signed out — sign in to see your websites"
           : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
-    if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    // A settled search announcement stays in the shared region until
+    // the save state itself changes; then the save label wins. This
+    // avoids a second (restore) announcement for the same search.
+    if (searchAnnouncementShown && saveLabel === lastSaveLabel) {
+      if (statusEl.textContent !== searchAnnouncementShown)
+        statusEl.textContent = searchAnnouncementShown;
+    } else {
+      searchAnnouncementShown = "";
+      if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    }
+    lastSaveLabel = saveLabel;
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
@@ -878,6 +990,8 @@ export function createStudioMount({
     }
     for (const p of items) {
       const li = doc.createElement("li");
+      li.className = "lw-workspace-card";
+      if (li.dataset) li.dataset.lwTitle = (p.title || "Untitled website").toLowerCase();
       const btn = doc.createElement("button");
       btn.type = "button";
       if (btn.dataset) btn.dataset.projectId = p.projectId;
@@ -989,6 +1103,7 @@ export function createStudioMount({
       listEl.appendChild(li);
       if (focusedId && p.projectId === focusedId) btn.focus?.();
     }
+    applyProjectFilter();
     render();
     return settled;
   }
@@ -1514,11 +1629,21 @@ export function createStudioMount({
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
-      if (result.reason === "local_only")
+      if (result.reason === "local_only") {
+        // Consent is the only blocker when the same page would be accepted with images included.
+        const needsImageConsent =
+          imageConsent.checked !== true &&
+          cloudDraftConsent(html, { includeImages: true }) === true &&
+          cloudDraftConsent(html, { includeImages: false }) === false;
+        if (needsImageConsent) imageConsent.setAttribute("aria-describedby", "workspaceActionNote");
+        else imageConsent.removeAttribute("aria-describedby");
         showNote(
           actionNoteEl,
-          "This draft remains on your device. To save embedded images privately, explicitly select the image consent checkbox; remove device-only file/blob links.",
+          needsImageConsent
+            ? "To save this draft with embedded images, select \u201cInclude embedded images in private cloud save\u201d."
+            : "This draft remains on your device. Remove device-only file or blob links, then save again.",
         );
+      }
     }
     render();
     return result;

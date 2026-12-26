@@ -204,7 +204,7 @@
             inspiration, not generated websites. Example businesses are fictional.
           </p>
         </section>
-        <div id="lw-landing-status" role="status" aria-live="polite" class="lw-landing-sr"></div>
+        <div id="lw-landing-status" class="lw-landing-sr"></div>
         <div
           id="lw-landing-quota-announcement"
           role="status"
@@ -518,6 +518,15 @@
               >
                 Refine
               </button>
+              <button
+                id="tabPhotos"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="photosPanel"
+              >
+                Photos
+              </button>
             </div>
             <div id="designPanel" role="tabpanel" aria-labelledby="tabDesign">
               <h3>Design</h3>
@@ -559,40 +568,43 @@
                 <p id="candidateError" class="error" role="alert"></p>
               </div>
               <h3>Revision history</h3>
-              <div id="historyList"></div>
+              <div id="historyList" role="list" aria-label="Revision history"></div>
             </div>
             <hr />
             <label class="upload" for="import">Import HTML</label>
             <input id="import" type="file" accept=".html,.htm,text/html" />
-            <label for="imageUpload">Add your image (embedded)</label>
-            <input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" />
-            <label for="artwork">Free original artwork</label>
-            <select id="artwork">
-              <option value="" selected>Match my brief</option>
-              <option>botanical</option>
-              <option>landscape</option>
-              <option>architecture</option>
-              <option>abstract</option>
-              <option>product</option>
-              <option>culinary</option>
-            </select>
-            <button id="insertArtwork" disabled>Insert illustration</button>
-            <fieldset id="photoSwap" class="photo-swap" hidden>
-              <legend>Photos</legend>
-              <ul id="photoList"></ul>
-              <label
-                ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
-                permission to use photos I upload.</label
-              >
-              <button id="photoUndo" type="button" disabled>Undo last photo change</button>
-            </fieldset>
-            <p class="hint">
-              Photos and images you add here stay in this browser while you edit: AI refinements get
-              a placeholder instead, and the image is put back in the result. The photo's
-              description is sent so the AI knows what belongs there. Images you paste into the HTML
-              yourself (for example in CSS) are sent as written. Everything is included when you
-              export or publish. Document limit: 160,000 characters.
-            </p>
+            <div id="photosPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
+              <h3>Photos</h3>
+              <label for="imageUpload">Add your image (embedded)</label>
+              <input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" />
+              <label for="artwork">Free original artwork</label>
+              <select id="artwork">
+                <option value="" selected>Match my brief</option>
+                <option>botanical</option>
+                <option>landscape</option>
+                <option>architecture</option>
+                <option>abstract</option>
+                <option>product</option>
+                <option>culinary</option>
+              </select>
+              <button id="insertArtwork" disabled>Insert illustration</button>
+              <fieldset id="photoSwap" class="photo-swap" hidden>
+                <legend>Photos</legend>
+                <ul id="photoList"></ul>
+                <label
+                  ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
+                  permission to use photos I upload.</label
+                >
+                <button id="photoUndo" type="button" disabled>Undo last photo change</button>
+              </fieldset>
+              <p class="hint">
+                Photos and images you add here stay in this browser while you edit: AI refinements
+                get a placeholder instead, and the image is put back in the result. The photo's
+                description is sent so the AI knows what belongs there. Images you paste into the
+                HTML yourself (for example in CSS) are sent as written. Everything is included when
+                you export or publish. Document limit: 160,000 characters.
+              </p>
+            </div>
             <button id="sample" type="button">Load sample</button>
             <button id="download" type="button">Export HTML</button>
           </div>

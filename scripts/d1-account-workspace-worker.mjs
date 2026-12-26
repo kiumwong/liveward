@@ -46,6 +46,14 @@ const protectedId = "c1234567-1234-4234-8234-a123456789ab";
 const origin = "https://studio.example.invalid";
 const html =
   "<html><head><title>Private draft</title></head><body><h1>Private draft</h1></body></html>";
+// A real generated page is JSON-escaped on the wire (newlines, quotes, backslashes, unicode).
+// The ordinary fixture page has none of that, which hid a client decode bug. Prompts that
+// carry the marker below get this page back from the mock provider.
+const ESCAPE_FIXTURE_MARKER = "ESCAPE-FIXTURE";
+const escapedHtml =
+  '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Rise &amp; Crumb</title>\n<style>\nbody { font-family: "Inter", sans-serif; }\n.a::after { content: "\\201C"; }\n</style>\n</head>\n<body>\n<h1>Rise &amp; Crumb — café 🍞</h1>\n<p>Path C:\\bakery\\menu, tab\there, "quoted" and \'single\'</p>\n"}</script>\n' +
+  "<p>Fresh bread every morning</p>\n".repeat(120) +
+  "</body>\n</html>";
 const moduleGraph = {};
 async function addModule(path) {
   if (moduleGraph[path]) return;
@@ -106,6 +114,12 @@ const mf = new Miniflare({
           DB: { type: "d1", id: "lw-account-worker" },
           WORKSPACE_CLOSURE_LEDGER: { type: "d1", id: "lw-independent-fixture-ledger" },
           WORKSPACE_MOUNT_ENABLED: { type: "json", value: "true" },
+          // The landing route exists only behind the activation flag, so it is exercised by its own
+          // run (--landing-only); every other run keeps the flag off, as on production.
+          R92_FE1_ENABLED: {
+            type: "json",
+            value: process.argv.includes("--landing-only") ? "true" : "false",
+          },
           GOOGLE_AUTH_MODE: { type: "json", value: "public" },
           PUBLIC_GOOGLE_AUTH_ENABLED: { type: "json", value: "true" },
           STUDIO_ORIGIN: { type: "json", value: origin },
@@ -183,7 +197,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      AI:{run(){mockCalls++;return {choices:[{finish_reason:"stop",message:{content:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
+      AI:{run(_id,options){mockCalls++;return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
       : await productionWorkspaceRoute(req,productionEnv,{release:{manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
@@ -2127,9 +2141,12 @@ try {
     const createAccounts = {
       desktop: { ok: await seed(14), fail: await seed(15) },
       mobile: { ok: await seed(16), fail: await seed(17) },
+      landing: { desktop: await seed(18), mobile: await seed(19) },
     };
     await runJoinedStudioBridge({
       createAccounts,
+      escapedHtml,
+      marker: ESCAPE_FIXTURE_MARKER,
       mf,
       fixtureOrigin: origin,
       account: G,

@@ -71,7 +71,8 @@ const MESSAGES = Object.freeze({
   limit_personal: "You've used today's free generations. Your idea is kept.",
   limit_shared: "Today's shared free allowance is used up. Your idea is kept.",
   sign_in_required: "Sign in to create. Your idea is kept right here.",
-  session_changed: "Your sign-in changed, so nothing was created. Your idea is kept.",
+  session_changed:
+    "Your sign-in changed. We couldn't confirm whether generation finished or used your allowance. Your idea is kept. Check your usage before creating again.",
   editor_changed: "Your idea changed while creating, so the result wasn't applied.",
   local_busy: "Already creating — one moment.",
   invalid_input: "That idea couldn't be sent. Shorten it and try again.",
@@ -80,19 +81,39 @@ const MESSAGES = Object.freeze({
   active: "A creation is already in progress for this account.",
   conflict: "That creation conflicted with another change. Your idea is kept.",
   replay: "That creation was already submitted. Your idea is kept.",
-  failed_counted: "That didn't generate. Your idea is kept — you can try again.",
+  failed_counted:
+    "Generation failed and counted toward today's allowance. Your idea is kept. Trying again will use another generation.",
   unknown:
     "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
   references_unresolved:
     "Finish adding your inspiration websites first, or remove them, then create. Your idea is kept.",
   consent_required: "Confirm you understand your idea will be sent, then continue.",
+  // Charged-but-unsaved refusals (Job/Dot #235): disclose the counted
+  // allowance, keep the idea, and never point to My websites — there
+  // is no saved revision there without a save receipt. Retry is an
+  // explicit choice to use another generation, never implied free.
   handoff_declined:
-    "Your draft generated, but the editor didn't accept it yet. Your idea is kept — please don't create again; check My websites first.",
+    "Your draft generated and counted toward today's allowance, but the editor didn't accept it, so it isn't saved. Your idea is kept — create again only if you choose to use another generation.",
+  editor_changed_after_generation:
+    "That generation counted toward today's allowance, but the result wasn't applied or saved. Your idea is kept — create again only if you choose to use another generation.",
   guest_off: "Sign in to create — guest creation is off. Your idea is kept.",
+  template_unsupported:
+    "That starter template isn't applied by Create yet, so nothing was sent. Clear the template selection to create from your edited prompt, or keep editing. Your idea is kept.",
+  account_changed:
+    "Your account changed while creating, so the result wasn't applied or saved. Your idea is kept.",
+  account_changed_before_send:
+    "Your account changed before anything was sent, so nothing was created or counted. Your idea is kept — check you're signed in as the right account, then create when ready.",
+  account_changed_after_generation:
+    "Your account changed while creating. That generation counted toward today's allowance, but the result wasn't applied or saved. Your idea is kept — create again only if you choose to use another generation.",
 });
 
 export function landingCreateMessage(result, options = {}) {
   if (!result) return MESSAGES.unknown;
+  if (
+    result.status === "stale" &&
+    ["session_not_confirmed", "editor_changed"].includes(result.reason)
+  )
+    return MESSAGES.editor_changed_after_generation;
   if (result.status === "limit") {
     const base =
       result.reason === "personal_generate" || result.reason === "personal_refine"
@@ -150,6 +171,21 @@ export function quotaViewModel(view, options = {}) {
   });
 }
 
+// Identity fence (Kevin #226): capture the displayed account before
+// any await; a switch/sign-out during quota or Create must never let
+// the new account inherit the old account's counts or result.
+export function landingIdentityKey(identity) {
+  if (!identity || typeof identity !== "object") return null;
+  const ref = identity.accountRef ?? identity.accountId ?? identity.id;
+  if (typeof ref !== "string" || !ref) return null;
+  // Narrow to accountRef+epoch (Kevin #234): a same-account token
+  // refresh changing expiresAt/status must not false-fence Create.
+  return JSON.stringify({
+    ref,
+    epoch: Number.isInteger(identity.epoch) ? identity.epoch : null,
+  });
+}
+
 const fingerprint = (s) =>
   JSON.stringify({
     brief: s.brief,
@@ -194,7 +230,20 @@ export function createLandingCreateController({
       });
   const quota = contract ? null : createAccountQuotaClient({ fetchFn, getIdentity, clock });
   let busy = false;
+  const identityKey = () => {
+    try {
+      return typeof getIdentity === "function" ? landingIdentityKey(getIdentity()) : null;
+    } catch {
+      return null;
+    }
+  };
+  const templateSupported =
+    !contract || contract.supportsSelectedTemplate === true || contract.templateSupported === true;
   return Object.freeze({
+    templateSupported,
+    identityKey,
+    // Held while the consent dialog is open (see createCreationContract.hold).
+    hold: () => (contract?.hold ? contract.hold() : () => {}),
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {
@@ -204,17 +253,21 @@ export function createLandingCreateController({
             outcome: "unavailable",
             view: quotaViewModel(null, { now: clock(), state: "unavailable" }),
           });
+        const identityBefore = identityKey();
         const raw = await contract.quota();
         const view = raw?.view ?? raw;
+        // Stale/unknown quota (Kevin #226/#230): never trust supplied
+        // copy or counts when the refresh is stale, known is not
+        // explicitly true, or the account changed during the check.
+        const stale = raw?.stale === true || view?.stale === true || raw?.known === false;
+        const identityChanged = identityBefore !== null && identityKey() !== identityBefore;
+        const known = !stale && !identityChanged && view?.known === true;
         return Object.freeze({
-          outcome: view?.known ? "updated" : "unavailable",
-          view:
-            typeof view?.copy === "string"
-              ? view
-              : quotaViewModel(view, {
-                  now: clock(),
-                  state: view?.known ? "known" : "unavailable",
-                }),
+          outcome: known ? "updated" : "unavailable",
+          view: quotaViewModel(known ? view : null, {
+            now: clock(),
+            state: known ? "known" : "unavailable",
+          }),
         });
       }
       const outcome = await quota.refresh();
@@ -253,6 +306,16 @@ export function createLandingCreateController({
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
+      // Template honesty (Kevin #226): until Claude's contract
+      // declares it applies selectedTemplate, refuse before consent
+      // dispatch rather than silently dropping the choice. The
+      // edited starter prompt stays in the brief; clearing the
+      // selection is the explicit path to create from that prompt.
+      if (contract && (state.selectedTemplate ?? -1) >= 0 && !templateSupported)
+        return Object.freeze({ status: "template_unsupported" });
+      const identityBefore = identityKey();
+      if (contract && typeof getIdentity === "function" && identityBefore === null)
+        return Object.freeze({ status: "sign_in_required" });
       const refs = state.references ?? [];
       const resolution = contract?.resolveInspiration
         ? await contract.resolveInspiration(refs)
@@ -263,6 +326,8 @@ export function createLandingCreateController({
           failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
         });
       const resolved = resolution.references ?? [];
+      if (identityBefore !== null && identityKey() !== identityBefore)
+        return Object.freeze({ status: "account_changed_before_send" });
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
@@ -286,8 +351,15 @@ export function createLandingCreateController({
           return result.status === "limit"
             ? Object.freeze({ ...result, resetAtUtc: nextQuotaResetAt(clock()).toISOString() })
             : result;
+        // Identity fence before handoff, independent of canApply:
+        // Claude's fence may capture late (Kevin #226), so Job's
+        // pre-submit capture governs whether this account may
+        // receive the result.
+        if (identityBefore !== null && identityKey() !== identityBefore)
+          return Object.freeze({ status: "account_changed_after_generation" });
         // canApply must be checked synchronously before handoff.
-        if (result.canApply?.() !== true) return Object.freeze({ status: "editor_changed" });
+        if (result.canApply?.() !== true)
+          return Object.freeze({ status: "editor_changed_after_generation" });
         const handoff = Object.freeze({
           html: result.html,
           projectId: result.projectId ?? null,

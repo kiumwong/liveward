@@ -227,5 +227,10 @@ export function connectVerifiedWorkspaceLifecycle({
   };
   // Bootstrap may request the first read through the same event latch so
   // initial pageshow/focus cannot start a second identity/list/quota chain.
-  return Object.assign(disconnect, { initial: start ? resume() : null });
+  // Lets a caller wait until the lifecycle read that is running (and the one queued behind it)
+  // has settled, so a check made afterwards is not racing a focus refresh.
+  const whenIdle = async () => {
+    for (let i = 0; i < 3 && pending; i++) await pending.catch(() => {});
+  };
+  return Object.assign(disconnect, { initial: start ? resume() : null, whenIdle });
 }

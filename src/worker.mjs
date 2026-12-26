@@ -39,6 +39,7 @@ import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedu
 import { digestToken, issueSession } from "./auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_LANDING_CONFIG_PATH, studioLandingConfig } from "./studio-landing-config.mjs";
 import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
 import {
   fencedWorkspaceRequest,
@@ -758,6 +759,10 @@ async function fetchWorker(req, env, candidate = null) {
   // A real runtime env switch cannot activate the local candidate.
   // An inert public config response also avoids falling through to pilot auth.
   if (path === STUDIO_CONFIG_PATH) return studioWorkspaceConfig(req);
+  // Slice R prototype: independent landing gate, default off. Setting
+  // R92_FE1_ENABLED="true" is the separate activation decision.
+  if (path === STUDIO_LANDING_CONFIG_PATH)
+    return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {
       createGoogleRuntime,

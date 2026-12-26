@@ -62,17 +62,18 @@ function fixture() {
   assert.ok(reset);
   return { p, known, allText, reset };
 }
-test("Kevin quota presentation: compact copy, accessible UTC explanation, stale reset cleared", () => {
+test("Kevin quota presentation: exact local reset time, stale reset cleared, stale reset cleared", () => {
   const { p, known, allText, reset } = fixture();
   p.render(known);
   assert.equal(reset.hidden, false);
 
   assert.ok(!allText().includes("2026-12-23"), "raw ISO must not render");
   assert.ok(!allText().includes("Next verified reset"), "reset detail label must not render");
-  assert.ok(allText().includes("Resets daily."), "frozen visible copy present");
-  assert.ok(
-    allText().includes("Daily limits reset at midnight UTC."),
-    "accessible human detail present",
+  assert.ok(!allText().includes("Resets daily."), "superseded copy absent");
+  assert.match(
+    allText(),
+    /Resets \w{3}, \w{3} \d{1,2}, \d{1,2}:\d{2} [AP]M \w+ \(midnight UTC\)\./,
+    "exact local reset time present",
   );
   assert.ok(allText().includes("1 of 2 generations"), "counts still render");
   p.render(known, { status: "session_changed" });
@@ -102,7 +103,7 @@ test("actual joined adapter never repaints old counts or reset after a failed re
   };
   const adapter = createQuotaFetchAdapter({ quotaClient: client, presentation: p });
   assert.equal((await adapter.refresh()).known, true);
-  assert.match(allText(), /Daily limits reset at midnight UTC/);
+  assert.match(allText(), /Resets .*\(midnight UTC\)\./);
   assert.doesNotMatch(allText(), /2026-12-23|Next verified reset/);
   client.refresh = async () => ({ status: "unknown" });
   assert.equal((await adapter.refresh()).known, false);
@@ -154,7 +155,7 @@ test("checking state is neutral: no stale counts/reset/error, aria-busy, no chec
 test("exhausted copy never repeats a sentence", () => {
   const { p, known, allText } = fixture();
   p.render({ ...known, generateRemaining: 0, refineRemaining: 0, sharedAttemptsRemaining: 0 });
-  assert.equal(allText().split("Resets daily.").length - 1, 1);
+  assert.equal(allText().split("(midnight UTC).").length - 1, 2); // visible + accessible detail, no repeated sentence
 });
 
 test("adapter revalidation paints checking, announces final state once only", async () => {

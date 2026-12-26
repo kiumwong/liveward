@@ -399,15 +399,16 @@ test("T17 two-tab same project: remote-save model prompts when dirty; mount hand
   ]);
 });
 
-// A11y hardening (copy): exactly one live region, atomic status, labeled lists
-test("A11y: single role=status live region, aria-atomic, labeled lists, no extra live regions", async () => {
+// A11y: ONE shared polite live region (ChatGPT ruling Dec 24);
+// settled search announces through it, visible count is ordinary text.
+test("A11y: one shared role=status live region, aria-atomic, labeled lists", async () => {
   const srv = mockServer();
   mount(srv);
   const html = await import("node:fs").then((fs) =>
     fs.readFileSync(new URL("../public/workspace-mount.mjs", import.meta.url), "utf8"),
   );
   assert.equal((html.match(/role="status"/g) || []).length, 1);
-  assert.ok(!/aria-live/.test(html));
+  assert.equal((html.match(/aria-live="polite"/g) || []).length, 0);
   assert.match(html, /aria-atomic="true"/);
   assert.match(html, /aria-label="Your saved websites"/);
   const css = await import("node:fs").then((fs) =>

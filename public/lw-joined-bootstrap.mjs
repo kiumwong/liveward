@@ -18,6 +18,14 @@ export function createJoinedBootstrap({
 
   const createController = controller
     ? Object.freeze({
+        // Capability/identity ports must survive wrapping, or the
+        // composer cannot disclose template support or fence an
+        // account change (Kevin #226).
+        templateSupported: controller.templateSupported,
+        inspirationSupported: controller.inspirationSupported,
+        identityKey: controller.identityKey ? () => controller.identityKey() : undefined,
+        hold: controller.hold ? () => controller.hold() : undefined,
+        stopWaiting: controller.stopWaiting ? () => controller.stopWaiting() : undefined,
         quota: controller.quota ? (...a) => controller.quota(...a) : undefined,
         clearQuota: controller.clearQuota ? () => controller.clearQuota() : undefined,
         resolveInspiration: controller.resolveInspiration
