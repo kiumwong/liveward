@@ -185,3 +185,28 @@ test("account change splits pre-dispatch (uncounted) from post-generation (count
   });
   assert.equal((await post.create({ consent: true })).status, "account_changed_after_generation");
 });
+
+test("ambiguous session change never claims zero usage", () => {
+  const copy = landingCreateMessage({ status: "session_changed" });
+  assert.match(copy, /couldn't confirm/);
+  assert.doesNotMatch(copy, /nothing was created|try again|My websites/);
+});
+
+test("failed_counted discloses the cost of a retry", () => {
+  const copy = landingCreateMessage({ status: "failed_counted" });
+  assert.match(copy, /counted toward today's allowance/);
+  assert.match(copy, /another generation/);
+});
+
+test("completed draft refused before apply is terminal, other stale states stay uncertain", () => {
+  for (const reason of ["session_not_confirmed", "editor_changed"]) {
+    const copy = landingCreateMessage({ status: "stale", reason });
+    assert.match(copy, /counted toward today's allowance/);
+    assert.match(copy, /wasn't applied or saved/);
+    assert.doesNotMatch(copy, /may still complete/);
+  }
+  assert.equal(
+    landingCreateMessage({ status: "stale" }),
+    landingCreateMessage({ status: "unknown" }),
+  );
+});

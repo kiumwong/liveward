@@ -71,7 +71,8 @@ const MESSAGES = Object.freeze({
   limit_personal: "You've used today's free generations. Your idea is kept.",
   limit_shared: "Today's shared free allowance is used up. Your idea is kept.",
   sign_in_required: "Sign in to create. Your idea is kept right here.",
-  session_changed: "Your sign-in changed, so nothing was created. Your idea is kept.",
+  session_changed:
+    "Your sign-in changed. We couldn't confirm whether generation finished or used your allowance. Your idea is kept. Check your usage before creating again.",
   editor_changed: "Your idea changed while creating, so the result wasn't applied.",
   local_busy: "Already creating — one moment.",
   invalid_input: "That idea couldn't be sent. Shorten it and try again.",
@@ -80,7 +81,8 @@ const MESSAGES = Object.freeze({
   active: "A creation is already in progress for this account.",
   conflict: "That creation conflicted with another change. Your idea is kept.",
   replay: "That creation was already submitted. Your idea is kept.",
-  failed_counted: "That didn't generate. Your idea is kept — you can try again.",
+  failed_counted:
+    "Generation failed and counted toward today's allowance. Your idea is kept. Trying again will use another generation.",
   unknown:
     "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
   references_unresolved:
@@ -107,6 +109,11 @@ const MESSAGES = Object.freeze({
 
 export function landingCreateMessage(result, options = {}) {
   if (!result) return MESSAGES.unknown;
+  if (
+    result.status === "stale" &&
+    ["session_not_confirmed", "editor_changed"].includes(result.reason)
+  )
+    return MESSAGES.editor_changed_after_generation;
   if (result.status === "limit") {
     const base =
       result.reason === "personal_generate" || result.reason === "personal_refine"
