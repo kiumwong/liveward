@@ -736,7 +736,7 @@ export function mountLanding({
           doc.querySelector(".lw-landing-inspire-chip button")?.focus();
         }
         if (r?.status === "sign_in_required") setSignedIn(false);
-        if (r?.status === "account_changed") {
+        if (r?.status?.startsWith("account_changed")) {
           consentIdentityKey = null;
           consentQuotaState = "checking";
           createController?.clearQuota?.();

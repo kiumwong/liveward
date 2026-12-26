@@ -86,13 +86,23 @@ const MESSAGES = Object.freeze({
   references_unresolved:
     "Finish adding your inspiration websites first, or remove them, then create. Your idea is kept.",
   consent_required: "Confirm you understand your idea will be sent, then continue.",
+  // Charged-but-unsaved refusals (Job/Dot #235): disclose the counted
+  // allowance, keep the idea, and never point to My websites — there
+  // is no saved revision there without a save receipt. Retry is an
+  // explicit choice to use another generation, never implied free.
   handoff_declined:
-    "Your draft generated, but the editor didn't accept it yet. Your idea is kept — please don't create again; check My websites first.",
+    "Your draft generated and counted toward today's allowance, but the editor didn't accept it, so it isn't saved. Your idea is kept — create again only if you choose to use another generation.",
+  editor_changed_after_generation:
+    "That generation counted toward today's allowance, but the result wasn't applied or saved. Your idea is kept — create again only if you choose to use another generation.",
   guest_off: "Sign in to create — guest creation is off. Your idea is kept.",
   template_unsupported:
     "That starter template isn't applied by Create yet, so nothing was sent. Clear the template selection to create from your edited prompt, or keep editing. Your idea is kept.",
   account_changed:
-    "Your account changed while creating, so the result wasn't applied. Your idea is kept — check My websites before creating again.",
+    "Your account changed while creating, so the result wasn't applied or saved. Your idea is kept.",
+  account_changed_before_send:
+    "Your account changed before anything was sent, so nothing was created or counted. Your idea is kept — check you're signed in as the right account, then create when ready.",
+  account_changed_after_generation:
+    "Your account changed while creating. That generation counted toward today's allowance, but the result wasn't applied or saved. Your idea is kept — create again only if you choose to use another generation.",
 });
 
 export function landingCreateMessage(result, options = {}) {
@@ -310,7 +320,7 @@ export function createLandingCreateController({
         });
       const resolved = resolution.references ?? [];
       if (identityBefore !== null && identityKey() !== identityBefore)
-        return Object.freeze({ status: "account_changed" });
+        return Object.freeze({ status: "account_changed_before_send" });
       if (busy) return Object.freeze({ status: "local_busy" });
       busy = true;
       lease = Object.freeze({ fingerprint: fingerprint(state) });
@@ -339,9 +349,10 @@ export function createLandingCreateController({
         // pre-submit capture governs whether this account may
         // receive the result.
         if (identityBefore !== null && identityKey() !== identityBefore)
-          return Object.freeze({ status: "account_changed" });
+          return Object.freeze({ status: "account_changed_after_generation" });
         // canApply must be checked synchronously before handoff.
-        if (result.canApply?.() !== true) return Object.freeze({ status: "editor_changed" });
+        if (result.canApply?.() !== true)
+          return Object.freeze({ status: "editor_changed_after_generation" });
         const handoff = Object.freeze({
           html: result.html,
           projectId: result.projectId ?? null,

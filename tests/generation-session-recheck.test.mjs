@@ -13,7 +13,8 @@ const A = {
 };
 const output = "<html><body>New</body></html>";
 
-function fixture({ revalidate, response, confirmBeforeSend } = {}) {
+function fixture({ revalidate, response, confirmBeforeSend, receiveOk = true } = {}) {
+  const ends = [];
   let fetches = 0;
   let identity = A;
   let received = 0;
@@ -38,12 +39,13 @@ function fixture({ revalidate, response, confirmBeforeSend } = {}) {
           isCurrent: () => true,
           receive: () => {
             received++;
-            return true;
+            return receiveOk;
           },
         };
       },
     },
     confirmBeforeSend,
+    onEnd: (result, token, applied) => ends.push({ status: result?.status, applied }),
     revalidate: revalidate
       ? async (before) => {
           revalidateCalls++;
@@ -53,6 +55,7 @@ function fixture({ revalidate, response, confirmBeforeSend } = {}) {
   });
   return {
     gen,
+    ends,
     fetches: () => fetches,
     received: () => received,
     revalidateCalls: () => revalidateCalls,
@@ -164,4 +167,16 @@ test("nothing is sent or charged when the session is not confirmed right before 
   const ok = fixture({ confirmBeforeSend: (before) => before.accountRef === A.accountRef });
   assert.equal((await ok.gen.submit("generate")).status, "ok");
   assert.equal(ok.fetches(), 1);
+});
+
+test("only a draft the receiver applied is reported as applied to the end hook", async () => {
+  const ok = fixture({});
+  assert.equal((await ok.gen.submit("generate")).status, "ok");
+  assert.deepEqual(ok.ends, [{ status: "completed", applied: true }]);
+  const refused = fixture({ receiveOk: false });
+  assert.equal((await refused.gen.submit("generate")).status, "stale");
+  assert.deepEqual(refused.ends, [{ status: "completed", applied: false }]);
+  const unconfirmed = fixture({ revalidate: () => false });
+  assert.equal((await unconfirmed.gen.submit("generate")).status, "stale");
+  assert.deepEqual(unconfirmed.ends, [{ status: "completed", applied: false }]);
 });

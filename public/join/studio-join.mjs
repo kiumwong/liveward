@@ -972,12 +972,9 @@ export function createMountedBoundGeneration({
       const captured = displayed,
         receiver = port;
       active = true;
-      let result, operationToken;
-      // Successful receipt is tracked separately from the raw client
-      // result: a completed response rejected by revalidation or by
-      // the receiver was charged but never applied, so it must not
-      // mark the open website as holding an unsaved draft (Kevin).
-      let applied = false;
+      let result,
+        operationToken,
+        applied = false;
       try {
         // Confirm the session immediately before anything is sent. Unconfirmed, nothing is
         // dispatched and nothing is charged.
@@ -2230,9 +2227,9 @@ async function bootstrapStudioJoinInner({
     onEnd: (result, token, applied) => {
       releaseGenerationHold?.();
       releaseGenerationHold = null;
-      // Only a draft the receiver actually accepted is an unsaved
-      // draft to protect; completed-but-unapplied stays distinct.
-      if (applied === true) {
+      // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
+      // but unapplied result is neither opened nor saved.
+      if (result?.status === "completed" && applied === true) {
         try {
           unsavedDraftProject = appSeam?.getCurrentProjectId?.() ?? null;
         } catch {

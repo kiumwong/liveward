@@ -6,7 +6,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createLandingCreateController } from "../public/lw-landing-create.mjs";
+import {
+  createLandingCreateController,
+  landingCreateMessage,
+} from "../public/lw-landing-create.mjs";
 import { createCreationContract } from "../public/join/studio-join.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
@@ -126,4 +129,59 @@ test("landing failure is isolated from joined workspace bootstrap", () => {
   assert.ok(entry.indexOf("} catch {") < outerCatch);
   assert.equal(entry.split("setWorkspaceUnavailable").length - 1, 1);
   assert.ok(entry.indexOf("setWorkspaceUnavailable") > outerCatch);
+});
+
+test("refusal copy: charged-but-unsaved discloses allowance, never My websites", async () => {
+  for (const status of [
+    "handoff_declined",
+    "editor_changed_after_generation",
+    "account_changed_after_generation",
+  ]) {
+    const msg = landingCreateMessage({ status });
+    assert.match(msg, /counted toward today's allowance/);
+    assert.match(msg, /isn't saved|wasn't applied or saved/);
+    assert.match(msg, /Your idea is kept/);
+    assert.doesNotMatch(msg, /My websites/);
+  }
+  const before = landingCreateMessage({ status: "account_changed_before_send" });
+  assert.match(before, /nothing was created or counted/);
+  assert.doesNotMatch(before, /My websites/);
+});
+
+test("account change splits pre-dispatch (uncounted) from post-generation (counted)", async () => {
+  const state = () => ({ brief: "A cafe", siteName: "", selectedTemplate: -1, references: [] });
+  // Pre-dispatch: identity flips during inspiration resolution.
+  let id = { accountRef: "a", epoch: 1 };
+  let submits = 0;
+  const pre = createLandingCreateController({
+    creationContract: {
+      submit: async () => {
+        submits += 1;
+        return { status: "completed", canApply: () => true };
+      },
+      resolveInspiration: async () => {
+        id = { accountRef: "b", epoch: 2 };
+        return { status: "resolved", references: [] };
+      },
+    },
+    getIdentity: () => id,
+    getLandingState: state,
+    onHandoff: () => true,
+  });
+  assert.equal((await pre.create({ consent: true })).status, "account_changed_before_send");
+  assert.equal(submits, 0);
+  // Post-generation: identity flips while submit is in flight.
+  id = { accountRef: "a", epoch: 1 };
+  const post = createLandingCreateController({
+    creationContract: {
+      submit: async () => {
+        id = { accountRef: "b", epoch: 2 };
+        return { status: "completed", html: "<p>x</p>", canApply: () => true };
+      },
+    },
+    getIdentity: () => id,
+    getLandingState: state,
+    onHandoff: () => true,
+  });
+  assert.equal((await post.create({ consent: true })).status, "account_changed_after_generation");
 });
