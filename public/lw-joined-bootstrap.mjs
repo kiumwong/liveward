@@ -18,6 +18,7 @@ export function createJoinedBootstrap({
 
   const createController = controller
     ? Object.freeze({
+        hold: controller.hold ? () => controller.hold() : undefined,
         quota: controller.quota ? (...a) => controller.quota(...a) : undefined,
         clearQuota: controller.clearQuota ? () => controller.clearQuota() : undefined,
         resolveInspiration: controller.resolveInspiration

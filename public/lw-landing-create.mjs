@@ -195,6 +195,8 @@ export function createLandingCreateController({
   const quota = contract ? null : createAccountQuotaClient({ fetchFn, getIdentity, clock });
   let busy = false;
   return Object.freeze({
+    // Held while the consent dialog is open (see createCreationContract.hold).
+    hold: () => (contract?.hold ? contract.hold() : () => {}),
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {

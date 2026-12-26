@@ -91,6 +91,8 @@ const normKey = (k) =>
 const OFF_FEATURE_KEYS = new Set(OFF_FEATURES.map(normKey));
 const isOffFeatureKey = (k) => OFF_FEATURE_KEYS.has(normKey(k));
 const freeze = (o) => Object.freeze(o);
+// Upper bound for a binding read that only confirms the session (focus check, pre-send, pre-apply).
+const BINDING_CHECK_MS = 8000;
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 // Bounds (defence-in-depth placeholders — confirm caps with Dot):
 export const JOIN_HTML_MAX = 1_000_000;
@@ -922,6 +924,8 @@ export function createMountedBoundGeneration({
   seam,
   onBegin = () => {},
   onEnd = () => {},
+  revalidate = null,
+  confirmBeforeSend = null,
 }) {
   let active = false,
     displayed = null,
@@ -968,20 +972,48 @@ export function createMountedBoundGeneration({
       const captured = displayed,
         receiver = port;
       active = true;
-      let result, operationToken;
+      let result,
+        operationToken,
+        applied = false;
       try {
+        // Confirm the session immediately before anything is sent. Unconfirmed, nothing is
+        // dispatched and nothing is charged.
+        if (typeof confirmBeforeSend === "function") {
+          let confirmed = false;
+          try {
+            confirmed = (await confirmBeforeSend(captured.identity)) === true;
+          } catch {
+            confirmed = false;
+          }
+          if (!confirmed) return freeze({ status: "blocked", reason: "unverified" });
+          if (getSnapshot() !== captured)
+            return freeze({ status: "blocked", reason: "editor_changed" });
+        }
         operationToken = onBegin();
         result = await client.submit(captured);
         if (result.status !== "completed") return result;
+        // The wait can be minutes. Before applying, read the account binding again, uncached:
+        // an unreadable, signed-out, different or expired session refuses. This is in addition
+        // to the epoch, lease and canApply checks below, never instead of them.
+        if (typeof revalidate === "function") {
+          let confirmed = false;
+          try {
+            confirmed = (await revalidate(captured.identity)) === true;
+          } catch {
+            confirmed = false;
+          }
+          if (!confirmed) return freeze({ status: "stale", reason: "session_not_confirmed" });
+        }
         const canApply = () => getSnapshot() === captured && result.canApply?.() === true;
         if (!canApply() || receiver.receive(result.html, canApply) !== true)
           return freeze({ status: "stale", reason: "editor_changed" });
+        applied = true;
         return freeze({ status: "ok" });
       } catch {
         return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
       } finally {
         active = false;
-        onEnd(result, operationToken);
+        onEnd(result, operationToken, applied);
       }
     },
   });
@@ -2019,8 +2051,12 @@ async function bootstrapStudioJoinInner({
     });
     sharedAdapter = adapter;
     saveClient = {
-      save: async ({ projectId, baseRevisionId, draftVersion, html }) =>
-        adapter.save(projectId, html, { baseRevisionId, draftVersion }),
+      save: async ({ projectId, baseRevisionId, draftVersion, html }) => {
+        const saved = await adapter.save(projectId, html, { baseRevisionId, draftVersion });
+        if (saved?.kind === "saved" && unsavedDraftProject === projectId)
+          unsavedDraftProject = null;
+        return saved;
+      },
       check: async (projectId) => adapter.check(projectId),
       open: async (projectId) => adapter.open(projectId),
       history: async (projectId) => adapter.history(projectId),
@@ -2111,13 +2147,95 @@ async function bootstrapStudioJoinInner({
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.
+  // Create and its consent dialog take a hold while they are active. While held, a plain visible
+  // focus re-checks the session without the full mount refresh (see refreshIdentity), so the open
+  // website and the identity epoch survive an ordinary tab switch.
+  let lifecycleHolds = 0;
+  let releaseGenerationHold = null;
+  let lifecycleRef = null;
+  // A binding read made only to confirm the session. Bounded so a stalled check cannot hang
+  // Create: a timeout counts as "not confirmed", never as confirmed.
+  const readBindingBounded = () => {
+    let timer = null;
+    const limit = new Promise((_, reject) => {
+      timer = (win ?? globalThis).setTimeout(
+        () => reject(new Error("binding_check_timeout")),
+        BINDING_CHECK_MS,
+      );
+    });
+    return Promise.race([fetchIdentity(fetchFn), limit]).finally(() =>
+      (win ?? globalThis).clearTimeout(timer),
+    );
+  };
+  // The generated draft of the open website stays protected from the full mount refresh until it
+  // is saved, or until another website is open.
+  let unsavedDraftProject = null;
+  const draftNeedsProtection = () => {
+    try {
+      return (
+        unsavedDraftProject !== null && appSeam?.getCurrentProjectId?.() === unsavedDraftProject
+      );
+    } catch {
+      return false;
+    }
+  };
+  const holdLifecycle = () => {
+    lifecycleHolds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      lifecycleHolds = Math.max(0, lifecycleHolds - 1);
+    };
+  };
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
-    onBegin: () => quotaAdapter.beginOperation(),
-    onEnd: (_result, token) => {
+    revalidate: async (before) => {
+      const read = await readBindingBounded();
+      return (
+        !!read &&
+        !!before &&
+        read.accountRef === before.accountRef &&
+        read.expiresAt === before.expiresAt &&
+        read.expiresAt > Date.now()
+      );
+    },
+    // Continue confirms the session right before dispatch, after any focus read has settled.
+    confirmBeforeSend: async (before) => {
+      try {
+        await lifecycleRef?.whenIdle?.();
+      } catch {
+        /* the check below still decides */
+      }
+      const read = await readBindingBounded();
+      return (
+        !!read &&
+        !!before &&
+        read.accountRef === before.accountRef &&
+        read.expiresAt === before.expiresAt &&
+        read.expiresAt > Date.now()
+      );
+    },
+    onBegin: () => {
+      releaseGenerationHold?.();
+      releaseGenerationHold = holdLifecycle();
+      return quotaAdapter.beginOperation();
+    },
+    onEnd: (result, token, applied) => {
+      releaseGenerationHold?.();
+      releaseGenerationHold = null;
+      // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
+      // but unapplied result is neither opened nor saved.
+      if (result?.status === "completed" && applied === true) {
+        try {
+          unsavedDraftProject = appSeam?.getCurrentProjectId?.() ?? null;
+        } catch {
+          unsavedDraftProject = null;
+        }
+      }
       if (quotaAdapter.endOperation(token)) quotaAdapter.refresh().catch(() => {});
     },
   });
@@ -2284,6 +2402,35 @@ async function bootstrapStudioJoinInner({
   let lastIdentityRef = identity?.accountRef ?? null;
   const refreshIdentity = async (lifecycleCurrent = () => true) => {
     if (!lifecycleCurrent()) return null;
+    // Ordinary visible focus while Create or its consent dialog is active: check the session
+    // with one uncached read and change nothing else. Kept only when the controller still holds
+    // the same identity (no invalidation, no pause) and the read matches it exactly and is
+    // unexpired. Any difference, failure or invalidation falls through to the full refresh below,
+    // which fences exactly as before. Pausing (hidden, pagehide, navigation) already cleared the
+    // identity, so those paths never take this branch.
+    if (ports && (lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0 || draftNeedsProtection())) {
+      const held = ports.getIdentity();
+      if (held) {
+        let kept = false;
+        try {
+          const read = await readBindingBounded();
+          const now = ports.getIdentity();
+          kept =
+            lifecycleCurrent() &&
+            !!read &&
+            !!now &&
+            now.epoch === held.epoch &&
+            now.accountRef === held.accountRef &&
+            now.expiresAt === held.expiresAt &&
+            read.accountRef === held.accountRef &&
+            read.expiresAt === held.expiresAt &&
+            read.expiresAt > Date.now();
+        } catch {
+          kept = false;
+        }
+        if (kept) return ports.getIdentity();
+      }
+    }
     const presentationToken = ++presentationRefresh;
     const sequenceAtStart = returnSequence;
     return runCurrentQuotaRevalidation({
@@ -2394,6 +2541,7 @@ async function bootstrapStudioJoinInner({
       refresh: refreshIdentity,
       start: true,
     });
+    lifecycleRef = lifecycle;
     await lifecycle.initial?.catch(() => {});
   } else {
     win?.addEventListener?.("focus", () => {
@@ -2410,6 +2558,7 @@ async function bootstrapStudioJoinInner({
     appSeam,
     doc,
     identityHolder,
+    holdLifecycle,
   });
   return freeze({
     enabled: true,
@@ -2434,7 +2583,14 @@ async function bootstrapStudioJoinInner({
 // to the open website by that flow; the returned canApply() only says whether
 // that website is still the open one. References and inspiration are not
 // supported in v0.5.9, so any reference refuses before anything is sent.
-export function createCreationContract({ submit, quotaAdapter, appSeam, doc, identityHolder }) {
+export function createCreationContract({
+  submit,
+  quotaAdapter,
+  appSeam,
+  doc,
+  identityHolder,
+  holdLifecycle = null,
+}) {
   const setBox = (id, value) => {
     const el = doc?.getElementById?.(id);
     if (!el) return false;
@@ -2451,6 +2607,16 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
     // changes and drops no prompt text; any caller that does not do the same must not rely on it.
     supportsSelectedTemplate: true,
+    // Held while the consent dialog is open: a plain focus re-checks the session instead of
+    // running the full mount refresh. Returns the release function; releasing twice is safe.
+    hold() {
+      try {
+        const release = typeof holdLifecycle === "function" ? holdLifecycle() : null;
+        return typeof release === "function" ? release : () => {};
+      } catch {
+        return () => {};
+      }
+    },
     async submit(input = {}) {
       if (input.kind !== undefined && input.kind !== "generate")
         return freeze({ status: "blocked", reason: "invalid_kind" });
