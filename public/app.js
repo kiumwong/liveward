@@ -2095,8 +2095,8 @@ function renderFeatureLibrary() {
 function samplingNote(e) {
   if (e.pageSampled === true)
     return e.stylesSampled === true
-      ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
-      : " · Some source details were sampled — only the first part of the page was analyzed";
+      ? " · Some source details were sampled — long page, part of the middle and some styles were skipped"
+      : " · Some source details were sampled — long page, part of the middle was skipped";
   if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
   return "";
 }
@@ -2293,7 +2293,7 @@ async function addInspiration() {
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
         : data.evidence.pageSampled === true
-          ? "Website added. Only the first part of the page was analyzed."
+          ? "Website added. It's a long page, so the top and bottom were analyzed and part of the middle was skipped."
           : data.evidence.stylesSampled === true
             ? "Website added. Some of its styles were sampled, not read in full."
             : references.length === 3

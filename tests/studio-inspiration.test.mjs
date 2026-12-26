@@ -436,13 +436,16 @@ test("sampled source is visible without claiming partial fetch or measured layou
   await s.add("https://example.com/sampled");
   assert.match(
     s.get("referenceList").children[0].textContent,
-    /Some source details were sampled — only the first part of the page was analyzed/,
+    /Some source details were sampled — long page, part of the middle was skipped/,
   );
   assert.doesNotMatch(
     s.get("referenceList").children[0].textContent,
     /Partial source|Browser layout measured/,
   );
-  assert.match(s.get("referenceStatus").textContent, /Only the first part of the page/);
+  assert.match(
+    s.get("referenceStatus").textContent,
+    /top and bottom were analyzed and part of the middle was skipped/,
+  );
   await s.get("generate").onclick();
   assert.equal(s.requests.at(-1).body.references[0].sourceSampled, true);
 });
@@ -453,7 +456,7 @@ test("a styles-only sample never claims the page was cut", async () => {
   await s.add("https://example.com/stylesampled");
   const text = s.get("referenceList").children[0].textContent;
   assert.match(text, /Some source details were sampled — styles only/);
-  assert.doesNotMatch(text, /first part of the page|Partial source|Browser layout measured/);
+  assert.doesNotMatch(text, /long page|middle|Partial source|Browser layout measured/);
   assert.match(s.get("referenceStatus").textContent, /Some of its styles were sampled/);
   await s.get("generate").onclick();
   assert.equal(s.requests.at(-1).body.references[0].stylesSampled, true);

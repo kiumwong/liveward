@@ -1,5 +1,5 @@
 import { partialStructure } from "./partial-reference.mjs";
-import { compactHtml } from "./html-compact.mjs";
+import { compactHtml, pageWindow } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
 import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
@@ -1143,7 +1143,7 @@ async function renderedEvidence(url, fetcher, browser) {
   if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
   const compact = compactHtml(html, styles);
-  const markup = compact.slice(0, MAX_SNAPSHOT);
+  const markup = pageWindow(compact, MAX_SNAPSHOT);
   if (!markup.trim()) return { reason: "failed" };
   const css = styles.join("\n");
   let evidence;
@@ -1217,7 +1217,7 @@ export async function inspectInspirationLink(
     onProjectionError?.("partial-source");
     return { ...evidence, coverage: "partial" };
   }
-  const html = page.text.slice(0, MAX_SNAPSHOT);
+  const html = pageWindow(page.text, MAX_SNAPSHOT);
   const styles = [];
   // Whether any stylesheet text that analysis would have read was left out:
   // a sheet cut at its analysis window, or one dropped for exceeding the read
