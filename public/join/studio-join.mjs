@@ -973,6 +973,11 @@ export function createMountedBoundGeneration({
         receiver = port;
       active = true;
       let result, operationToken;
+      // Successful receipt is tracked separately from the raw client
+      // result: a completed response rejected by revalidation or by
+      // the receiver was charged but never applied, so it must not
+      // mark the open website as holding an unsaved draft (Kevin).
+      let applied = false;
       try {
         // Confirm the session immediately before anything is sent. Unconfirmed, nothing is
         // dispatched and nothing is charged.
@@ -1005,12 +1010,13 @@ export function createMountedBoundGeneration({
         const canApply = () => getSnapshot() === captured && result.canApply?.() === true;
         if (!canApply() || receiver.receive(result.html, canApply) !== true)
           return freeze({ status: "stale", reason: "editor_changed" });
+        applied = true;
         return freeze({ status: "ok" });
       } catch {
         return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
       } finally {
         active = false;
-        onEnd(result, operationToken);
+        onEnd(result, operationToken, applied);
       }
     },
   });
@@ -2221,10 +2227,12 @@ async function bootstrapStudioJoinInner({
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
-    onEnd: (result, token) => {
+    onEnd: (result, token, applied) => {
       releaseGenerationHold?.();
       releaseGenerationHold = null;
-      if (result?.status === "completed") {
+      // Only a draft the receiver actually accepted is an unsaved
+      // draft to protect; completed-but-unapplied stays distinct.
+      if (applied === true) {
         try {
           unsavedDraftProject = appSeam?.getCurrentProjectId?.() ?? null;
         } catch {
@@ -2602,16 +2610,6 @@ export function createCreationContract({
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
     // changes and drops no prompt text; any caller that does not do the same must not rely on it.
     supportsSelectedTemplate: true,
-    // Held while the consent dialog is open: a plain focus re-checks the session instead of
-    // running the full mount refresh. Returns the release function; releasing twice is safe.
-    hold() {
-      try {
-        const release = typeof holdLifecycle === "function" ? holdLifecycle() : null;
-        return typeof release === "function" ? release : () => {};
-      } catch {
-        return () => {};
-      }
-    },
     async submit(input = {}) {
       if (input.kind !== undefined && input.kind !== "generate")
         return freeze({ status: "blocked", reason: "invalid_kind" });
@@ -2678,6 +2676,16 @@ export function createCreationContract({
             references: [],
             failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
           });
+    },
+    // Held while the consent dialog is open: a plain focus re-checks the session instead of
+    // running the full mount refresh. Returns the release function; releasing twice is safe.
+    hold() {
+      try {
+        const release = typeof holdLifecycle === "function" ? holdLifecycle() : null;
+        return typeof release === "function" ? release : () => {};
+      } catch {
+        return () => {};
+      }
     },
   });
 }
