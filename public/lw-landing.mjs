@@ -172,6 +172,17 @@ export function mountLanding({
     if (d.open) return;
     lastFocus = doc.activeElement;
     d.showModal();
+    // While the consent dialog is open, an ordinary focus re-checks the session without the
+    // full refresh, so it cannot fence Continue as "account changed". Released on any close.
+    if (d.id === "lw-landing-consent-dialog" && typeof createController?.hold === "function") {
+      let release = null;
+      try {
+        release = createController.hold();
+      } catch {
+        release = null;
+      }
+      if (typeof release === "function") d.addEventListener("close", release, { once: true });
+    }
     const f = d.querySelector("[data-safe-focus]") || d.querySelector("input,button");
     if (f) f.focus();
   }

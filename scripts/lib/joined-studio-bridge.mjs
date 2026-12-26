@@ -365,6 +365,15 @@ export async function runJoinedStudioBridge({
               }
               return route.continue();
             });
+            // A real generation takes a minute or more. Hold the first desktop reply and re-check
+            // the session meanwhile with a plain focus (a tab switch): the finished draft must
+            // still land in the open website, because the account did not change.
+            const holdReply = !sc.existing && !sc.fail && width === 1440 && sc.repeat === true;
+            if (holdReply)
+              await q.route("**/api/generate", async (route) => {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+                return route.continue();
+              });
             await q.goto(listenerOrigin + "/");
             await q.waitForFunction(
               () => globalThis.document.documentElement.dataset.workspaceMount === "on",
@@ -382,6 +391,10 @@ export async function runJoinedStudioBridge({
                 b.click();
               });
             } else await q.click("#generate");
+            if (holdReply) {
+              await q.waitForTimeout(800);
+              await q.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+            }
             if (sc.fail) {
               await q.waitForFunction(
                 () =>

@@ -922,6 +922,7 @@ export function createMountedBoundGeneration({
   seam,
   onBegin = () => {},
   onEnd = () => {},
+  revalidate = null,
 }) {
   let active = false,
     displayed = null,
@@ -973,6 +974,18 @@ export function createMountedBoundGeneration({
         operationToken = onBegin();
         result = await client.submit(captured);
         if (result.status !== "completed") return result;
+        // The wait can be minutes. Before applying, read the account binding again, uncached:
+        // an unreadable, signed-out, different or expired session refuses. This is in addition
+        // to the epoch, lease and canApply checks below, never instead of them.
+        if (typeof revalidate === "function") {
+          let confirmed = false;
+          try {
+            confirmed = (await revalidate(captured.identity)) === true;
+          } catch {
+            confirmed = false;
+          }
+          if (!confirmed) return freeze({ status: "stale", reason: "session_not_confirmed" });
+        }
         const canApply = () => getSnapshot() === captured && result.canApply?.() === true;
         if (!canApply() || receiver.receive(result.html, canApply) !== true)
           return freeze({ status: "stale", reason: "editor_changed" });
@@ -2111,13 +2124,43 @@ async function bootstrapStudioJoinInner({
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.
+  // Create and its consent dialog take a hold while they are active. While held, a plain visible
+  // focus re-checks the session without the full mount refresh (see refreshIdentity), so the open
+  // website and the identity epoch survive an ordinary tab switch.
+  let lifecycleHolds = 0;
+  let releaseGenerationHold = null;
+  const holdLifecycle = () => {
+    lifecycleHolds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      lifecycleHolds = Math.max(0, lifecycleHolds - 1);
+    };
+  };
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
-    onBegin: () => quotaAdapter.beginOperation(),
+    revalidate: async (before) => {
+      const read = await fetchIdentity(fetchFn);
+      return (
+        !!read &&
+        !!before &&
+        read.accountRef === before.accountRef &&
+        read.expiresAt === before.expiresAt &&
+        read.expiresAt > Date.now()
+      );
+    },
+    onBegin: () => {
+      releaseGenerationHold?.();
+      releaseGenerationHold = holdLifecycle();
+      return quotaAdapter.beginOperation();
+    },
     onEnd: (_result, token) => {
+      releaseGenerationHold?.();
+      releaseGenerationHold = null;
       if (quotaAdapter.endOperation(token)) quotaAdapter.refresh().catch(() => {});
     },
   });
@@ -2284,6 +2327,35 @@ async function bootstrapStudioJoinInner({
   let lastIdentityRef = identity?.accountRef ?? null;
   const refreshIdentity = async (lifecycleCurrent = () => true) => {
     if (!lifecycleCurrent()) return null;
+    // Ordinary visible focus while Create or its consent dialog is active: check the session
+    // with one uncached read and change nothing else. Kept only when the controller still holds
+    // the same identity (no invalidation, no pause) and the read matches it exactly and is
+    // unexpired. Any difference, failure or invalidation falls through to the full refresh below,
+    // which fences exactly as before. Pausing (hidden, pagehide, navigation) already cleared the
+    // identity, so those paths never take this branch.
+    if (ports && lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0) {
+      const held = ports.getIdentity();
+      if (held) {
+        let kept = false;
+        try {
+          const read = await fetchIdentity(fetchFn);
+          const now = ports.getIdentity();
+          kept =
+            lifecycleCurrent() &&
+            !!read &&
+            !!now &&
+            now.epoch === held.epoch &&
+            now.accountRef === held.accountRef &&
+            now.expiresAt === held.expiresAt &&
+            read.accountRef === held.accountRef &&
+            read.expiresAt === held.expiresAt &&
+            read.expiresAt > Date.now();
+        } catch {
+          kept = false;
+        }
+        if (kept) return ports.getIdentity();
+      }
+    }
     const presentationToken = ++presentationRefresh;
     const sequenceAtStart = returnSequence;
     return runCurrentQuotaRevalidation({
@@ -2410,6 +2482,7 @@ async function bootstrapStudioJoinInner({
     appSeam,
     doc,
     identityHolder,
+    holdLifecycle,
   });
   return freeze({
     enabled: true,
@@ -2434,7 +2507,14 @@ async function bootstrapStudioJoinInner({
 // to the open website by that flow; the returned canApply() only says whether
 // that website is still the open one. References and inspiration are not
 // supported in v0.5.9, so any reference refuses before anything is sent.
-export function createCreationContract({ submit, quotaAdapter, appSeam, doc, identityHolder }) {
+export function createCreationContract({
+  submit,
+  quotaAdapter,
+  appSeam,
+  doc,
+  identityHolder,
+  holdLifecycle = null,
+}) {
   const setBox = (id, value) => {
     const el = doc?.getElementById?.(id);
     if (!el) return false;
@@ -2451,6 +2531,16 @@ export function createCreationContract({ submit, quotaAdapter, appSeam, doc, ide
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
     // changes and drops no prompt text; any caller that does not do the same must not rely on it.
     supportsSelectedTemplate: true,
+    // Held while the consent dialog is open: a plain focus re-checks the session instead of
+    // running the full mount refresh. Returns the release function; releasing twice is safe.
+    hold() {
+      try {
+        const release = typeof holdLifecycle === "function" ? holdLifecycle() : null;
+        return typeof release === "function" ? release : () => {};
+      } catch {
+        return () => {};
+      }
+    },
     async submit(input = {}) {
       if (input.kind !== undefined && input.kind !== "generate")
         return freeze({ status: "blocked", reason: "invalid_kind" });
