@@ -225,6 +225,8 @@ export function createLandingCreateController({
   return Object.freeze({
     templateSupported,
     identityKey,
+    // Held while the consent dialog is open (see createCreationContract.hold).
+    hold: () => (contract?.hold ? contract.hold() : () => {}),
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {
