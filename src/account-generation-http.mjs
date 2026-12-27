@@ -219,7 +219,7 @@ export function createAccountGenerationHttp({
       });
       // A disconnected browser may cancel this request's work. This buys an
       // almost finished generation a short grace period to settle its own row;
-      // a longer one is closed by the next reservation instead.
+      // a longer one may stay dispatched, which keeps blocking a new Create.
       waitUntil?.(work);
       return work;
     };

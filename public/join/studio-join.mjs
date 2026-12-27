@@ -2219,12 +2219,17 @@ async function bootstrapStudioJoinInner({
     getIdentity: identityHolder.get,
     storage: tabStorage,
   });
+  // The operation the current submit actually sent, if it got that far.
+  let sentOperationId = null;
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
-    onDispatch: attemptRecovery.sent,
+    onDispatch: (sent) => {
+      sentOperationId = sent.operationId;
+      attemptRecovery.sent(sent);
+    },
     revalidate: async (before) => {
       const read = await readBindingBounded();
       return (
@@ -2252,12 +2257,14 @@ async function bootstrapStudioJoinInner({
       );
     },
     onBegin: () => {
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
     onEnd: (result, token, applied) => {
-      attemptRecovery.settled(result?.status);
+      attemptRecovery.settled(sentOperationId, result?.status);
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = null;
       // Only a draft the receiver actually applied is an unsaved draft to protect; a completed

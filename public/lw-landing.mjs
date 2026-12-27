@@ -482,7 +482,7 @@ export function mountLanding({
     if (reason) {
       const settled = applyProgress({ type: "ATTEMPT_SETTLED", reason });
       if (!settled.accepted) return "waiting";
-      recovery.clear();
+      recovery.clear(check.operationId);
       if (progress.status === "failed") showProgress();
       else for (const e of settled.effects) if (e.type === "announce") announce(e.message);
       return "settled";

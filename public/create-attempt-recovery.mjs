@@ -46,13 +46,28 @@ export function createAttemptRecovery({
       return null;
     }
   };
-  const clear = () => {
+  const remove = () => {
     try {
       storage?.removeItem(KEY);
     } catch {
       // Storage may be blocked; the server still refuses a parallel generation.
     }
   };
+  const read = () => {
+    try {
+      return JSON.parse(storage?.getItem(KEY) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  // Forgets one exact operation. A late answer about any other one is ignored.
+  const clear = (operationId) => {
+    if (!operationId || read()?.operationId !== operationId) return false;
+    remove();
+    return true;
+  };
+  // An unresolved Create that a newer one replaced, until the newer is answered.
+  let displaced = null;
   // Only the account that sent the attempt may see it. Signed out: keep it for
   // that account's return. A different account: drop it.
   const pending = () => {
@@ -69,13 +84,13 @@ export function createAttemptRecovery({
       !REF.test(record.accountRef ?? "") ||
       !Number.isSafeInteger(record.sentAt)
     ) {
-      clear();
+      remove();
       return null;
     }
     const current = binding();
     if (!current) return null;
     if (current.accountRef !== record.accountRef) {
-      clear();
+      remove();
       return null;
     }
     return Object.freeze({ operationId: record.operationId, sentAt: record.sentAt });
@@ -86,14 +101,27 @@ export function createAttemptRecovery({
     // Called immediately before the request leaves.
     sent({ operationId, accountRef, kind } = {}) {
       if (kind !== "generate") return;
+      const before = read();
+      displaced = before?.accountRef === accountRef ? before : null;
       try {
         storage?.setItem(KEY, JSON.stringify({ operationId, accountRef, sentAt: clock() }));
       } catch {
         // Recovery is best effort; it must never stop a Create.
       }
     },
-    settled(status) {
-      if (typeof status === "string" && !UNSETTLED.has(status)) clear();
+    // Called with the answer to one exact operation, whatever its kind. Only
+    // the remembered Create's own answer clears it.
+    settled(operationId, status) {
+      if (typeof status !== "string" || UNSETTLED.has(status) || !clear(operationId)) return;
+      // Refused because an earlier operation is still open: keep that handle.
+      if (status === "active" && displaced) {
+        try {
+          storage?.setItem(KEY, JSON.stringify(displaced));
+        } catch {
+          // Recovery is best effort.
+        }
+      }
+      displaced = null;
     },
     async check() {
       const attempt = pending();
@@ -125,6 +153,7 @@ export function createAttemptRecovery({
         return Object.freeze({
           status: "known",
           state: data.state,
+          operationId: attempt.operationId,
           sentAt: attempt.sentAt,
         });
       } catch {

@@ -277,9 +277,9 @@ test("the operation is remembered before sending, without the idea, and forgotte
   assert.equal(result.status, "unknown");
   assert.match(atSend, new RegExp(op));
   assert.doesNotMatch(atSend, /Secret|bakery/);
-  recovery.settled(result.status);
+  recovery.settled(op, result.status);
   assert.equal(recovery.pending().operationId, op, "an unknown outcome is still open");
-  recovery.settled("completed");
+  recovery.settled(op, "completed");
   assert.equal(recovery.pending(), null);
   recovery.sent({ operationId: op, accountRef: ref, kind: "refine" });
   assert.equal(recovery.pending(), null, "only Create is recovered");
@@ -450,4 +450,33 @@ test("a stale reservation is reported released only because it can no longer dis
     assert.equal(claim.status === "claimed", claimed);
     assert.equal(f.state(), claimed ? "dispatched" : "reserved");
   }
+});
+
+test("only the remembered Create's own answer forgets it", () => {
+  const recovery = createAttemptRecovery({
+    fetchFn: async () => known("in_progress"),
+    getIdentity: () => identity(),
+    storage: tab(),
+  });
+  const send = (operationId, kind) => recovery.sent({ operationId, accountRef: ref, kind });
+  send(op, "generate");
+  recovery.settled(op, "unknown");
+  // A Refine tried meanwhile, whatever its answer, and one that never left.
+  send(nextOp, "refine");
+  for (const status of ["active", "limit", "completed", "failed_counted"])
+    recovery.settled(nextOp, status);
+  recovery.settled(null, "sign_in_required");
+  recovery.clear(nextOp);
+  assert.equal(recovery.pending().operationId, op);
+  // A second Create refused because the first is still open gives it back.
+  send(nextOp, "generate");
+  assert.equal(recovery.pending().operationId, nextOp);
+  recovery.settled(op, "completed");
+  assert.equal(recovery.pending().operationId, nextOp, "an old callback cannot clear the new one");
+  recovery.settled(nextOp, "active");
+  assert.equal(recovery.pending().operationId, op);
+  // One that was admitted replaces it for good.
+  send(nextOp, "generate");
+  recovery.settled(nextOp, "completed");
+  assert.equal(recovery.pending(), null);
 });
