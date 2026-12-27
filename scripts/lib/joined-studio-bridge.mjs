@@ -380,6 +380,37 @@ export async function runJoinedStudioBridge({
               });
               await heldCheck();
             };
+            // The sign-in return link to My websites (#248) waits for the same answer.
+            const back = await lctx.newPage();
+            const backHeld = [];
+            await back.route("**/api/workspace/account-binding", async (route) => {
+              if (backHeld.length < 2) await new Promise((resolve) => backHeld.push(resolve));
+              return route.continue().catch(() => {});
+            });
+            const backCheck = async (count) => {
+              for (let n = 0; n < 100 && backHeld.length < count; n++)
+                await back.waitForTimeout(100);
+              assert.equal(backHeld.length, count, "landing: return check is held");
+            };
+            await back.goto(listenerOrigin + "/#my-websites");
+            await backCheck(1);
+            await back.evaluate(() => {
+              globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+              globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+            });
+            backHeld[0]();
+            await backCheck(2);
+            await back.locator("#lw-landing-brief").waitFor({ state: "visible", timeout: 20000 });
+            assert.doesNotMatch(
+              await back.locator("#lw-landing-minor-note").textContent(),
+              /Sign in to open My websites/,
+              "landing: an unanswered check is not signed out",
+            );
+            backHeld[1]();
+            await back
+              .locator("#workspaceMountTitle")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await back.close();
             const createStatus = async () =>
               (await lp.locator("#lw-landing-create-status").textContent())?.trim();
             const consentOpen = () =>

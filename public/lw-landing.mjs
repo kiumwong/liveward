@@ -919,6 +919,7 @@ export function mountLanding({
     if (creating || checkingAccount) return;
     // Defense in depth: disabled state is not the only gate.
     if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
     if (createController?.settleAccount) {
       const consentedFingerprint = briefFingerprint();
