@@ -1791,11 +1791,25 @@ export function createJoinedSaver({
 // Joined mode has exactly one announcer: #joinLiveRegion. Every other
 // aria-live / role=status|alert|log in the page is demoted (text and
 // layout untouched) so screen readers hear one queue, not fifteen.
-export function demoteLiveRegions(doc, keepId = "joinLiveRegion") {
+// Exception: the landing Create status and clarify/inspire dialog errors
+// are written only as textContent by lw-landing.mjs and are never routed
+// through #joinLiveRegion, so demoting them silences Create pending /
+// failure and dialog errors for screen-reader users. Keep those three
+// nodes live until landing announcements route through the single queue.
+export const LIVE_REGION_KEEP_IDS = Object.freeze([
+  "joinLiveRegion",
+  "lw-landing-create-status",
+  "lw-landing-progress-status",
+  "lw-landing-clarify-error",
+  "lw-landing-inspire-error",
+]);
+export function demoteLiveRegions(doc, keepId = "joinLiveRegion", keepIds = LIVE_REGION_KEEP_IDS) {
+  const keep = new Set(keepIds);
+  keep.add(keepId);
   const els = doc.querySelectorAll('[aria-live], [role="status"], [role="alert"], [role="log"]');
   let demoted = 0;
   for (const el of els) {
-    if (el.id === keepId) continue;
+    if (keep.has(el.id)) continue;
     el.removeAttribute?.("aria-live");
     if (["status", "alert", "log"].includes(el.getAttribute?.("role"))) el.removeAttribute("role");
     demoted += 1;

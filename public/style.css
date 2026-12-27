@@ -882,6 +882,79 @@ footer {
   outline-offset: 2px;
 }
 
+/* #245 dedicated Create progress screen: centred column, truthful
+   indeterminate indicator (no percentage/steps), 44px actions. */
+html[data-workspace-mount="on"] .lw-landing-progress {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 32px 16px;
+  text-align: center;
+}
+html[data-workspace-mount="on"] .lw-landing-progress[hidden] {
+  display: none;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-recap {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] .lw-landing-progress-indicator {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--lw-line);
+  overflow: hidden;
+  margin: 24px 0;
+  position: relative;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-indicator::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: currentColor;
+  animation: lw-progress-slide 1.4s ease-in-out infinite alternate;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-indicator[data-animation="none"]::after {
+  animation: none;
+}
+@keyframes lw-progress-slide {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(150%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-workspace-mount="on"] .lw-landing-progress-indicator::after {
+    animation: none;
+  }
+}
+html[data-workspace-mount="on"] .lw-landing-progress-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-actions button {
+  min-height: 44px;
+}
+@media (max-width: 719px) {
+  html[data-workspace-mount="on"] .lw-landing-progress {
+    padding: 16px;
+  }
+  html[data-workspace-mount="on"] .lw-landing-progress-actions {
+    flex-direction: column;
+  }
+  html[data-workspace-mount="on"] .lw-landing-progress-actions button {
+    width: 100%;
+  }
+}
+
 /* Joined Studio accessibility: preserve the inactive/legacy layout. */
 /* Saved status and quota are both visible in their own controls. Keep the
    combined return announcement in the accessibility tree, not a second row. */
