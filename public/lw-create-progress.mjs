@@ -334,7 +334,7 @@ const REASON_COPY = {
   "charged-unsaved":
     "Your website generated, but it couldn’t be saved to the editor, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
   "reload-generated":
-    "Your website generated, but this page lost its connection before the result arrived, so it wasn’t saved. That generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
+    "This page lost its connection before the result arrived, so we can’t tell from here whether your website was saved. Check My websites before trying again. That generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
   "not-sent":
     "Creating your website was interrupted before it started. It didn’t count against your allowance. Your idea is kept.",
   consent:
@@ -461,12 +461,16 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
       // gets a reachable check path instead of a dead end.
       actions.push({ id: "check-usage", label: "Check my usage", enabled: true });
       actions.push({ id: "my-websites", label: "Check My websites", enabled: true });
-    } else if (state.counted !== null)
+    } else {
+      // Generated is not the same as saved: let the person look first.
+      if (state.failureReason === "reload-generated")
+        actions.push({ id: "my-websites", label: "Check My websites", enabled: true });
       actions.push({
         id: "retry",
         label: "Try again — uses another generation",
         enabled: true,
       });
+    }
     // Exactly one return action in every failure state.
     actions.push({ id: "back", label: "Back to your idea", enabled: true });
   }
@@ -489,9 +493,11 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
       : state.status === "failed"
         ? state.counted === null
           ? "We couldn't confirm that generation"
-          : ["charged-unsaved", "reload-generated"].includes(state.failureReason)
+          : state.failureReason === "charged-unsaved"
             ? "Your draft generated but wasn't saved"
-            : "That didn't generate"
+            : state.failureReason === "reload-generated"
+              ? "Your website generated, but this page didn't receive it"
+              : "That didn't generate"
         : state.status === "cancelled"
           ? "Generation cancelled"
           : state.resumed && pending

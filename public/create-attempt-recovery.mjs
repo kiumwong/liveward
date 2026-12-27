@@ -136,17 +136,24 @@ export function createAttemptRecovery({
   });
 }
 
-// The request may still be on its way when the page comes back, so "no such
-// operation" is an answer only once it has had time to arrive.
+// "No such operation" is never an answer: the request may still arrive, and
+// nothing in the admission contract rules that out. After this long it is shown
+// as unconfirmed instead of still being checked; it settles nothing.
 const NOT_FOUND_GRACE_MS = 60_000;
 
-/** Map a status check to a settled progress reason, or null while undecided. */
-export function settledAttemptReason(check, now = Date.now()) {
+/** True when the server has no outcome to give for now, so polling should stop. */
+export function unconfirmedAttempt(check, now = Date.now()) {
+  if (check?.status !== "known") return false;
+  if (check.state === "unconfirmed") return true;
+  return check.state === "not_found" && now - check.sentAt >= NOT_FOUND_GRACE_MS;
+}
+
+/** Map a recorded terminal state to a settled progress reason, otherwise null. */
+export function settledAttemptReason(check) {
   if (check?.status !== "known") return null;
   if (check.state === "finished") return "reload-generated";
   if (check.state === "failed_counted") return "counted";
+  // Final: the ledger refuses to dispatch a released or expired reservation.
   if (check.state === "released") return "not-sent";
-  if (check.state === "not_found")
-    return now - check.sentAt >= NOT_FOUND_GRACE_MS ? "not-sent" : null;
   return null;
 }

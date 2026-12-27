@@ -8,7 +8,7 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
-import { settledAttemptReason } from "/create-attempt-recovery.mjs";
+import { settledAttemptReason, unconfirmedAttempt } from "/create-attempt-recovery.mjs";
 import {
   createProgress,
   deriveView,
@@ -487,8 +487,7 @@ export function mountLanding({
       else for (const e of settled.effects) if (e.type === "announce") announce(e.message);
       return "settled";
     }
-    // The server itself could not confirm the outcome; asking again won't help.
-    if (check.state === "unconfirmed") return "unconfirmed";
+    if (unconfirmedAttempt(check)) return "unconfirmed";
     return "waiting";
   }
   async function watchAttempt() {

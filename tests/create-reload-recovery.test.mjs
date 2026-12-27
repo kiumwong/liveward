@@ -17,7 +17,11 @@ import {
 } from "../src/free-usage-reservation.mjs";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
 import { digestToken } from "../src/auth/session.mjs";
-import { createAttemptRecovery, settledAttemptReason } from "../public/create-attempt-recovery.mjs";
+import {
+  createAttemptRecovery,
+  settledAttemptReason,
+  unconfirmedAttempt,
+} from "../public/create-attempt-recovery.mjs";
 import { createAccountGenerationClient } from "../public/account-generation-client.mjs";
 import { createProgress, deriveView, dispatch } from "../public/lw-create-progress.mjs";
 
@@ -345,12 +349,16 @@ test("blocked storage, bad replies and account changes never produce an outcome"
   assert.equal((await recovery.check()).status, "session_changed");
 });
 
-test("an operation the server has not seen is only final after it had time to arrive", () => {
+test("an operation the server has not seen never settles, however long ago it was sent", () => {
   const check = { status: "known", state: "not_found", sentAt: 1_000 };
-  assert.equal(settledAttemptReason(check, 30_000), null);
-  assert.equal(settledAttemptReason(check, 61_000), "not-sent");
-  assert.equal(settledAttemptReason({ ...check, state: "in_progress" }, 1e9), null);
-  assert.equal(settledAttemptReason({ ...check, state: "unconfirmed" }, 1e9), null);
+  assert.equal(settledAttemptReason(check), null);
+  assert.equal(unconfirmedAttempt(check, 30_000), false, "still being checked");
+  assert.equal(unconfirmedAttempt(check, 61_000), true, "unconfirmed, not settled");
+  assert.equal(unconfirmedAttempt({ ...check, state: "in_progress" }, 1e9), false);
+  assert.equal(unconfirmedAttempt({ ...check, state: "unconfirmed" }, 1_000), true);
+  assert.equal(settledAttemptReason({ ...check, state: "released" }), "not-sent");
+  assert.equal(settledAttemptReason({ ...check, state: "in_progress" }), null);
+  assert.equal(settledAttemptReason({ ...check, state: "unconfirmed" }), null);
   assert.equal(settledAttemptReason({ status: "unavailable" }), null);
 });
 
@@ -376,7 +384,12 @@ test("after a reload the screen asks, never submits, and settles to what the ser
     ["back"],
   );
   for (const [reason, heading, body, counted] of [
-    ["reload-generated", "Your draft generated but wasn't saved", /wasn’t saved/, true],
+    [
+      "reload-generated",
+      "Your website generated, but this page didn't receive it",
+      /can’t tell from here/,
+      true,
+    ],
     ["counted", "That didn't generate", /counted against/, true],
     ["not-sent", "That didn't generate", /didn’t count/, false],
   ]) {
@@ -388,7 +401,7 @@ test("after a reload the screen asks, never submits, and settles to what the ser
     assert.equal(after.retryBlockedUnreconciled, false);
     assert.deepEqual(
       after.actions.map((a) => a.id),
-      ["retry", "back"],
+      reason === "reload-generated" ? ["my-websites", "retry", "back"] : ["retry", "back"],
     );
   }
   assert.equal(dispatch(state, { type: "ATTEMPT_SETTLED", reason: "guess" }).accepted, false);
@@ -418,4 +431,23 @@ test("a claimed dispatch settles normally inside the window", async () => {
     (await settleFreeDispatch(f.db, { ...reservation, claimKey }, "finished")).status,
     "settled",
   );
+});
+
+test("a stale reservation is reported released only because it can no longer dispatch", async () => {
+  for (const [age, claimed] of [
+    [60_000, true],
+    [RESERVED_STALE_MS + 5_000, false],
+  ]) {
+    const f = database();
+    f.add("reserved", age);
+    const claim = await claimFreeDispatch(f.db, {
+      ...reservation,
+      opKey: op,
+      receipt: "receipt-" + op,
+      fingerprint: "a".repeat(64),
+      claimKey: "claim-key-" + op,
+    });
+    assert.equal(claim.status === "claimed", claimed);
+    assert.equal(f.state(), claimed ? "dispatched" : "reserved");
+  }
 });

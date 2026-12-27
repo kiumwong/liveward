@@ -119,7 +119,7 @@ export async function rehearseReloadDuringCreate({
       await shot(`${outcome}-1-checking`);
       const settledHeading =
         outcome === "generated"
-          ? "Your draft generated but wasn't saved"
+          ? "Your website generated, but this page didn't receive it"
           : "We couldn't confirm that generation";
       await page.waitForFunction(
         (expected) =>
