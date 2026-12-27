@@ -130,6 +130,7 @@ const RETURN_FOCUS_BUTTON_IDS = new Set([
   "tabDesign",
   "tabSections",
   "tabRefine",
+  "tabPhotos",
   "showPreview",
   "showCode",
   "desktop",
@@ -262,6 +263,9 @@ export function createStudioMount({
   let creating = false;
   let pendingCreation = null;
   let checking = false;
+  // #227 return path: stage that owns the mount (app.js showStage).
+  // null = standalone/legacy mount, keep prior behaviour.
+  let mountStage = null;
   let externalSaveLabel = null;
   let returnChecking = false;
   let quotaPresentationOwner = null;
@@ -300,14 +304,17 @@ export function createStudioMount({
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
     '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
-    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Not saved yet</p>' +
+    '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
-    '<ul id="workspaceProjectList" aria-label="Your saved websites"></ul>' +
-    '<button id="workspaceSave" type="button">Save</button>' +
+    '<label id="lw-workspace-project-search-label" for="lw-workspace-project-search" hidden>Search your websites</label>' +
+    '<input id="lw-workspace-project-search" type="search" hidden autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
+    '<p id="lw-workspace-project-search-status"></p>' +
+    '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites" hidden></ul>' +
+    '<button id="workspaceSave" type="button" hidden>Save</button>' +
     '<button id="workspaceRecoverLocal" type="button" hidden>Recover unsaved edits</button>' +
-    '<button id="workspaceHistory" type="button">History</button>' +
-    '<ul id="workspaceHistoryList" aria-label="Revision history"></ul>' +
+    '<button id="workspaceHistory" type="button" hidden>History</button>' +
+    '<ul id="workspaceHistoryList" aria-label="Revision history" hidden></ul>' +
     '<p id="workspaceExpiryNote" role="note" hidden></p>' +
     '<p id="workspaceRemoteNote" role="note" hidden></p>' +
     '<button id="workspaceRemoteReload" type="button" hidden>Reload newer version</button>' +
@@ -316,13 +323,23 @@ export function createStudioMount({
     '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
     '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
     '<p id="workspaceActionNote" role="note" hidden></p>' +
+    '<p id="workspaceListNote" role="note" hidden></p>' +
+    '<button id="workspaceListRetry" type="button" hidden>Retry loading your websites</button>' +
+    '<button id="workspaceListReopen" type="button" hidden>Reopen newer saved version</button>' +
     '<p id="workspaceCapacityNote" role="note" hidden></p>' +
     '<button id="workspaceCapacityExport" type="button" hidden>Export HTML</button>' +
     '<button id="workspaceRestoreConfirm" type="button" hidden>Confirm restore</button>' +
     '<button id="workspaceRestoreCancel" type="button" hidden>Cancel restore</button>' +
     '<p id="workspaceQuotaNote" role="note" hidden></p>' +
-    '<p id="workspacePublishNote">Publishing isn\'t available yet</p>';
-  (doc.querySelector("main") || doc.body).appendChild(section);
+    '<p id="workspacePublishNote" hidden>Publishing isn\'t available yet</p>';
+  // LW58 slice 1: integrated workspace header region — mount before the
+  // editor shell, never as a trailing section appended after it.
+  const editorEl = doc.querySelector("#editor");
+  // #227: dashboard is its own stage — do not trail below the
+  // landing on first paint. showStage (app.js) owns later changes.
+  section.hidden = !!editorEl?.hidden;
+  if (editorEl?.parentNode) editorEl.parentNode.insertBefore(section, editorEl);
+  else (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
   const statusEl = section.querySelector("#workspaceSaveStatus");
   const checkBtn = section.querySelector("#workspaceCheckSave");
@@ -330,7 +347,7 @@ export function createStudioMount({
   const imageConsent = doc.createElement("input");
   imageConsent.type = "checkbox";
   imageConsent.id = "workspaceImageConsent";
-  imageConsent.setAttribute("aria-label", "Include embedded images in private cloud save");
+  imageConsent.setAttribute("aria-label", "Include embedded images in my private saved website");
   const consentLabel = doc.createElement("label");
   consentLabel.setAttribute("for", "workspaceImageConsent");
   consentLabel.textContent = "Include embedded images in my private saved website";
@@ -358,6 +375,72 @@ export function createStudioMount({
   if (canonicalAdapter.enabled) section.appendChild(createBox);
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
+  const projectSearchEl = section.querySelector("#lw-workspace-project-search");
+  const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
+  // Client-side filter over already-fetched cards only: no refetch, no
+  // mutation of project data. Repaints re-apply the current query.
+  // ChatGPT ruling Dec 24: ONE shared polite live region. The visible
+  // search count stays ordinary text (no aria-live); settled results
+  // announce through the existing shared status region
+  // (#workspaceSaveStatus) only while the dashboard is active.
+  let searchAnnounceTimer = null;
+  let lastSearchAnnouncement = "";
+  let searchAnnouncementShown = "";
+  let lastSaveLabel = "";
+  let searchAccountRef = null;
+  // #227 (Dot 8100859285): a failed list refresh keeps the loaded
+  // list only as last-known/unconfirmed, with a dedicated retry.
+  let listRefreshFailed = false;
+  let listFailedAccountRef = null;
+  // #227 two-tab (ChatGPT 8102440715): list discarded as stale_history
+  // because another tab saved a newer revision. Retry repeats the
+  // mismatch; the clear action is reopen (dirty edits preserved).
+  let listRevisionMismatch = false;
+  const dashboardActive = () =>
+    session.identity?.status === "active" &&
+    projectSearchEl &&
+    !projectSearchEl.hidden &&
+    !section.hidden &&
+    !section.closest?.("[hidden]");
+  const cancelSearchAnnouncement = () => {
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = null;
+    lastSearchAnnouncement = "";
+    searchAnnouncementShown = "";
+  };
+  const applyProjectFilter = (announceSettled = false) => {
+    const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
+    let shown = 0;
+    let total = 0;
+    for (const li of listEl.children ?? []) {
+      if (!li.dataset?.lwTitle) continue;
+      total += 1;
+      const match = !query || li.dataset.lwTitle.includes(query);
+      li.hidden = !match;
+      if (match) shown += 1;
+    }
+    const message =
+      query && total
+        ? shown
+          ? `${shown} of ${total} websites shown`
+          : "No websites match your search"
+        : query
+          ? "No websites match your search"
+          : total
+            ? `Search cleared. ${total} of ${total} websites shown`
+            : "";
+    if (projectSearchStatusEl) projectSearchStatusEl.textContent = query ? message : "";
+    if (!announceSettled || !message) return;
+    if (searchAnnounceTimer) clearT(searchAnnounceTimer);
+    searchAnnounceTimer = setT(() => {
+      searchAnnounceTimer = null;
+      if (!dashboardActive() || message === lastSearchAnnouncement) return;
+      lastSearchAnnouncement = message;
+      searchAnnouncementShown = message;
+      if (statusEl.textContent !== message) statusEl.textContent = message;
+    }, 600);
+  };
+  projectSearchEl?.addEventListener?.("input", () => applyProjectFilter(true));
   const historyEl = section.querySelector("#workspaceHistoryList");
   const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
   const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
@@ -367,11 +450,18 @@ export function createStudioMount({
   const conflictTakeBtn = section.querySelector("#workspaceConflictTake");
   const conflictLaterBtn = section.querySelector("#workspaceConflictLater");
   const actionNoteEl = section.querySelector("#workspaceActionNote");
+  const listNoteEl = section.querySelector("#workspaceListNote");
+  const listRetryBtn = section.querySelector("#workspaceListRetry");
+  const listReopenBtn = section.querySelector("#workspaceListReopen");
   const capacityNoteEl = section.querySelector("#workspaceCapacityNote");
   const capacityExportBtn = section.querySelector("#workspaceCapacityExport");
   const restoreConfirmBtn = section.querySelector("#workspaceRestoreConfirm");
   const restoreCancelBtn = section.querySelector("#workspaceRestoreCancel");
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
+  const saveBtn = section.querySelector("#workspaceSave");
+  const historyBtn = section.querySelector("#workspaceHistory");
+  const publishNoteEl = section.querySelector("#workspacePublishNote");
+  const projectSearchLabelEl = section.querySelector("#lw-workspace-project-search-label");
   const showNote = (el, text) => {
     el.hidden = !text;
     el.textContent = text ?? "";
@@ -462,6 +552,7 @@ export function createStudioMount({
   }
 
   const render = () => {
+    const identityActive = session.identity?.status === "active";
     const quota = quotaState
       ? buildQuotaView({ env: flags, state: quotaState, nowMs: now(), timeZone })
       : null;
@@ -472,18 +563,92 @@ export function createStudioMount({
       !quotaPresentationOwner.closest?.("[hidden]");
     showNote(
       quotaNoteEl,
-      quota?.mounted && !joinedQuotaVisible
+      // #227: unknown usage is not dashboard copy for a saved
+      // signed-in project; only a known allowance paints here.
+      identityActive && quota?.mounted && quota.known && !joinedQuotaVisible
         ? [quota.copy, quota.allowanceCopy].filter(Boolean).join(" ")
         : "",
     );
+    // LW58 signed-out gating (ChatGPT/Dot Dec 24): private dashboard
+    // and editor controls stay out of view/keyboard/AT until identity
+    // is verified active; Save/History additionally need an active
+    // eligible project. Signed-out/checking never paints a save state.
+    const hasActiveProject = !!canonicalHead || !!session.autosave?.projectId;
+    if (projectSearchLabelEl) projectSearchLabelEl.hidden = !identityActive;
+    if (projectSearchEl) projectSearchEl.hidden = !identityActive;
+    if (projectSearchStatusEl) projectSearchStatusEl.hidden = !identityActive;
+    // Stale search must not survive sign-out/account change (#227): a
+    // retained query would silently filter the next account's fresh
+    // dashboard and repaint its "no match" messaging.
+    // Account switch (active -> active) also clears stale search:
+    // the previous account's query must not filter or announce over
+    // the new account's dashboard (ChatGPT ruling Dec 24).
+    const currentAccountRef = identityActive ? (session.identity?.accountRef ?? null) : null;
+    if (searchAccountRef !== null && currentAccountRef !== searchAccountRef) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
+    if (currentAccountRef) searchAccountRef = currentAccountRef;
+    if (
+      (listRefreshFailed || listRevisionMismatch) &&
+      (!identityActive || (listFailedAccountRef && currentAccountRef !== listFailedAccountRef))
+    ) {
+      listRefreshFailed = false;
+      listRevisionMismatch = false;
+      listFailedAccountRef = null;
+    }
+    showNote(
+      listNoteEl,
+      listRevisionMismatch
+        ? "A newer saved version exists — this website was updated in another tab. Any list shown is last-known and unconfirmed. Reopen the newer version to continue; unsaved edits here are kept until you explicitly discard them."
+        : listRefreshFailed
+          ? "Couldn't refresh your websites — any list shown is last-known and unconfirmed. Check your account and try again."
+          : "",
+    );
+    listRetryBtn.hidden = !listRefreshFailed || listRevisionMismatch;
+    listReopenBtn.hidden = !listRevisionMismatch || !identityActive || !canonicalHead;
+    if (!identityActive) {
+      if (projectSearchEl) projectSearchEl.value = "";
+      if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
+      cancelSearchAnnouncement();
+    }
+    listEl.hidden = !identityActive;
+    // #227: Save/History/publish are editor controls; they never
+    // bleed into the My-websites dashboard stage (Job 8098593476).
+    const onDashboard = mountStage === "projects";
+    saveBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
+    historyBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
+    historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
-      : checking
+      : checking || !session.identity
         ? "Checking your account…"
-        : signedOutNotice && session.identity?.status !== "active"
+        : !identityActive
           ? "Signed out — sign in to see your websites"
-          : (externalSaveLabel ?? saveStatusCopy(session, { unknown: saveUnknown }));
-    if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+          : mountStage === "projects"
+            ? // #227 (Dot 8100859285): dashboard status stays
+              // neutral after saving; "Saved"/"Unsaved changes"
+              // belong to the editor stage only.
+              "Choose a website to open, or create a new one."
+            : (externalSaveLabel ??
+              // #227: no active project on the dashboard is not
+              // "Not saved yet" — saved websites may already exist.
+              (mountStage === "projects" || !hasActiveProject
+                ? "Choose a website to open, or create a new one."
+                : saveStatusCopy(session, { unknown: saveUnknown })));
+    // A settled search announcement stays in the shared region until
+    // the save state itself changes; then the save label wins. This
+    // avoids a second (restore) announcement for the same search.
+    if (searchAnnouncementShown && saveLabel === lastSaveLabel) {
+      if (statusEl.textContent !== searchAnnouncementShown)
+        statusEl.textContent = searchAnnouncementShown;
+    } else {
+      searchAnnouncementShown = "";
+      if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
+    }
+    lastSaveLabel = saveLabel;
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
@@ -500,9 +665,12 @@ export function createStudioMount({
     capacityExportBtn.hidden = !atCapacity || typeof downloadCurrentDraft !== "function";
     capacityExportBtn.disabled = canonicalBusy;
     announcer.announceSaveState(statusEl.textContent);
-    checkBtn.hidden = canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown;
+    checkBtn.hidden =
+      mountStage === "projects" ||
+      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
     createBox.hidden = !canonicalAdapter.enabled || session.identity?.status !== "active";
-    consentLabel.hidden = !canonicalHead || session.identity?.status !== "active";
+    consentLabel.hidden =
+      mountStage === "projects" || !canonicalHead || session.identity?.status !== "active";
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
     createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
     createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
@@ -606,6 +774,7 @@ export function createStudioMount({
       canonicalAttempt = null;
       canonicalConflict = false;
       canonicalCapacity = false;
+      listRevisionMismatch = false;
       imageConsent.checked = false;
       creating = false;
       pendingCreation = null;
@@ -792,20 +961,32 @@ export function createStudioMount({
     return r;
   }
 
+  // #227 (ChatGPT 8102440715): overlapping list reads — only the
+  // latest may paint or set failure state; an older empty success or
+  // failure resolving after a newer list must discard whole.
+  let listReadSequence = 0;
   async function refreshProjects(focusProjectId = null) {
     const plan = planBoundRead(session, "list", now());
     if (!plan.allowed) {
       render();
       return plan;
     }
+    const readSequence = ++listReadSequence;
+    const superseded = () => readSequence !== listReadSequence;
     const focusedId = focusProjectId ?? doc.activeElement?.dataset?.projectId ?? null;
     let res, payload;
     if (canonicalAdapter.enabled) {
       const result = await canonicalAdapter.list();
+      if (superseded()) return { action: "discard", reason: "superseded" };
       if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
       if (result.action !== "accept" || !Array.isArray(result.projects)) {
-        listEl.innerHTML = "";
-        showNote(actionNoteEl, "Couldn't load your websites — check your account and try again.");
+        // #227: identity already matched above; a failed refresh
+        // must not wipe the already-loaded list (saved-project
+        // buttons vanished on editor->dashboard return).
+        listRevisionMismatch = result.reason === "stale_history" && !!canonicalHead;
+        listRefreshFailed = !listRevisionMismatch;
+        listFailedAccountRef = session.identity?.accountRef ?? null;
+        render();
         return result;
       }
       payload = result.projects;
@@ -819,10 +1000,15 @@ export function createStudioMount({
         });
         payload = await res.json().catch(() => null);
       } catch {
-        listEl.innerHTML = "";
-        statusEl.textContent = "Couldn't load your websites — try again";
+        if (superseded()) return { action: "discard", reason: "superseded" };
+        if (!identityMatches(plan.binding))
+          return { action: "discard", reason: "identity_changed" };
+        listRefreshFailed = true;
+        listFailedAccountRef = session.identity?.accountRef ?? null;
+        render();
         return { action: "none", reason: "transport_failed" };
       }
+    if (superseded()) return { action: "discard", reason: "superseded" };
     // Held across an account switch: discard whole, never paint or
     // let the bound settle end the new identity.
     if (!identityMatches(plan.binding)) {
@@ -870,6 +1056,9 @@ export function createStudioMount({
       render();
       return settled;
     }
+    listRefreshFailed = false;
+    listRevisionMismatch = false;
+    listFailedAccountRef = null;
     listEl.innerHTML = "";
     if (!items.length) {
       const li = doc.createElement("li");
@@ -878,6 +1067,8 @@ export function createStudioMount({
     }
     for (const p of items) {
       const li = doc.createElement("li");
+      li.className = "lw-workspace-card";
+      if (li.dataset) li.dataset.lwTitle = (p.title || "Untitled website").toLowerCase();
       const btn = doc.createElement("button");
       btn.type = "button";
       if (btn.dataset) btn.dataset.projectId = p.projectId;
@@ -989,6 +1180,7 @@ export function createStudioMount({
       listEl.appendChild(li);
       if (focusedId && p.projectId === focusedId) btn.focus?.();
     }
+    applyProjectFilter();
     render();
     return settled;
   }
@@ -1514,11 +1706,21 @@ export function createStudioMount({
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
-      if (result.reason === "local_only")
+      if (result.reason === "local_only") {
+        // Consent is the only blocker when the same page would be accepted with images included.
+        const needsImageConsent =
+          imageConsent.checked !== true &&
+          cloudDraftConsent(html, { includeImages: true }) === true &&
+          cloudDraftConsent(html, { includeImages: false }) === false;
+        if (needsImageConsent) imageConsent.setAttribute("aria-describedby", "workspaceActionNote");
+        else imageConsent.removeAttribute("aria-describedby");
         showNote(
           actionNoteEl,
-          "This draft remains on your device. To save embedded images privately, explicitly select the image consent checkbox; remove device-only file/blob links.",
+          needsImageConsent
+            ? "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d."
+            : "This draft remains on your device. Remove device-only file or blob links, then save again.",
         );
+      }
     }
     render();
     return result;
@@ -2429,6 +2631,32 @@ export function createStudioMount({
   section.querySelector("#workspaceSave").addEventListener("click", () => save());
   section.querySelector("#workspaceHistory").addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
+  listRetryBtn.addEventListener("click", () => {
+    refreshProjects()
+      .then(() => render())
+      .catch(() => {});
+  });
+  // #227 two-tab: reopen the newer saved version. Dirty edits are
+  // never discarded implicitly — they route to the existing explicit
+  // conflict choice (keep editing, or use newer and discard).
+  listReopenBtn.addEventListener("click", async () => {
+    if (!canonicalHead || canonicalBusy || saveUnknown) return;
+    const dirty =
+      canonicalEditVersion !== canonicalSavedVersion || getDraftHtml() !== editorBuffer.view().html;
+    if (dirty) {
+      canonicalConflict = true;
+      externalSaveLabel = "A newer version exists — reopen before saving";
+      render();
+      return;
+    }
+    const opened = await openCanonical({ projectId: canonicalHead.projectId });
+    if (["opened", "reloaded", "already_open"].includes(opened.action)) {
+      listRevisionMismatch = false;
+      listFailedAccountRef = null;
+      await refreshProjects();
+    }
+    render();
+  });
   recoverBtn.addEventListener("click", () => recoverCanonicalLocalDraft());
   capacityExportBtn.addEventListener("click", () => {
     const binding = session.identity;
@@ -2497,6 +2725,17 @@ export function createStudioMount({
       });
   };
   const ev = events ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
+  // #227 return path: app.js showStage announces stage changes.
+  // Entering My websites refreshes the list (first entry was the
+  // only refresh before); editor re-entry restores editor controls.
+  doc?.addEventListener?.("liveward:stage", (e) => {
+    mountStage = typeof e?.detail === "string" ? e.detail : null;
+    render();
+    if (mountStage === "projects")
+      refreshProjects()
+        .then(() => render())
+        .catch(() => {});
+  });
   // The joined verified controller owns both navigation events, including
   // synchronous fencing and exactly one resumed identity/list/quota chain.
   // Running another chain here can sample a paused controller before resume

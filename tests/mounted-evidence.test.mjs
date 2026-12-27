@@ -187,7 +187,11 @@ test("dashboard: list paints without open project; open normalizes revision; cle
   const r = await m.refreshProjects();
   assert.equal(r.action, "accept");
   assert.deepEqual(listTexts(doc, "workspaceProjectList"), ["Alpha siteRenameDelete"]);
-  assert.equal($(doc, "workspaceSaveStatus").textContent, "Not saved yet");
+  // #227: dashboard with saved list + no open project is neutral, not unsaved.
+  assert.equal(
+    $(doc, "workspaceSaveStatus").textContent,
+    "Choose a website to open, or create a new one.",
+  );
   const opened = m.open({ projectId: "p-a", revision: 3 });
   assert.equal(opened.action, "opened");
   assert.equal($(doc, "workspaceSaveStatus").textContent, "Saved");
@@ -1263,4 +1267,96 @@ test("independent popstate fences held non-lifecycle binding read", { timeout: 3
     release();
     f.close();
   }
+});
+
+// #227 (ChatGPT 8102440715): overlapping list reads, both orderings.
+test("overlapping refresh: older empty success and older failure discard", async () => {
+  const srv = mockServer();
+  const deferreds = [];
+  const fetchFn = (url, opts) => {
+    if (url !== "/api/projects") return srv.fetch(url, opts);
+    return new Promise((resolve, reject) => deferreds.push({ resolve, reject }));
+  };
+  const { doc, m } = mount(srv, { fetchFn });
+  await m.refreshIdentity();
+  const payload = (projects) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ epoch: 1, accountRef: REF_A, projects }),
+  });
+  // Older empty success resolving after newer populated list.
+  const older = m.refreshProjects();
+  const newer = m.refreshProjects();
+  deferreds[1].resolve(payload([{ projectId: "p-a", title: "Alpha site", revision: 3 }]));
+  assert.equal((await newer).action, "accept");
+  deferreds[0].resolve(payload([]));
+  assert.deepEqual(await older, { action: "discard", reason: "superseded" });
+  assert.deepEqual(listTexts(doc, "workspaceProjectList"), ["Alpha siteRenameDelete"]);
+  // Older transport failure resolving after newer success: no warning.
+  const olderFail = m.refreshProjects();
+  const newerOk = m.refreshProjects();
+  deferreds[3].resolve(payload([{ projectId: "p-a", title: "Alpha site", revision: 3 }]));
+  assert.equal((await newerOk).action, "accept");
+  deferreds[2].reject(new Error("network down"));
+  assert.deepEqual(await olderFail, { action: "discard", reason: "superseded" });
+  assert.equal($(doc, "workspaceListNote").hidden, true);
+  assert.equal($(doc, "workspaceListRetry").hidden, true);
+  assert.deepEqual(listTexts(doc, "workspaceProjectList"), ["Alpha siteRenameDelete"]);
+});
+
+// #227 two-tab (ChatGPT 8102440715): stale_history list offers reopen,
+// clean reopen loads newer revision, dirty edits are preserved.
+test("two-tab revision mismatch: reopen action, dirty edits kept", async () => {
+  const srv = mockServer();
+  let listResult = {
+    action: "accept",
+    projects: [{ projectId: "p-a", title: "Alpha site", revisionId: "r1", draftVersion: 1 }],
+  };
+  let openedHtml = "<h1>Alpha</h1>";
+  const canonicalAdapter = {
+    enabled: true,
+    list: async () => listResult,
+    open: async () => ({
+      action: "accept",
+      project: { projectId: "p-a", revisionId: "r2", draftVersion: 2, html: openedHtml },
+    }),
+  };
+  let painted = "";
+  const { doc, m, setHtml } = mount(srv, {
+    canonicalAdapter,
+    setDraftHtml: (html) => {
+      painted = html;
+      setHtml(html);
+    },
+  });
+  await m.refreshIdentity();
+  await m.refreshProjects();
+  const first = await m.open({ projectId: "p-a" });
+  assert.ok(["opened", "reloaded", "already_open"].includes(first.action));
+  // Another tab saved R2: list now discards as stale_history.
+  listResult = { action: "discard", reason: "stale_history", projects: null };
+  const stale = await m.refreshProjects();
+  assert.equal(stale.reason, "stale_history");
+  assert.match($(doc, "workspaceListNote").textContent, /updated in another tab/);
+  assert.equal($(doc, "workspaceListRetry").hidden, true);
+  assert.equal($(doc, "workspaceListReopen").hidden, false);
+  // Dirty local edit: reopen must not discard it; explicit conflict shows.
+  setHtml("<h1>Alpha edited</h1>");
+  $(doc, "workspaceListReopen").dispatch("click");
+  await tick(3);
+  assert.equal(painted, "<h1>Alpha</h1>");
+  assert.equal($(doc, "workspaceConflictTake").hidden, false);
+  assert.match($(doc, "workspaceConflictNote").textContent, /edits are kept/);
+  // Clean again: reopen loads R2 and the next list succeeds.
+  setHtml("<h1>Alpha</h1>");
+  listResult = {
+    action: "accept",
+    projects: [{ projectId: "p-a", title: "Alpha site", revisionId: "r2", draftVersion: 2 }],
+  };
+  openedHtml = "<h1>Alpha newer</h1>";
+  $(doc, "workspaceListReopen").dispatch("click");
+  await tick(5);
+  assert.equal(painted, "<h1>Alpha newer</h1>");
+  assert.equal($(doc, "workspaceListReopen").hidden, true);
+  assert.equal($(doc, "workspaceListNote").hidden, true);
 });

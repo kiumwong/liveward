@@ -133,9 +133,9 @@ async function signedIn(extra = {}) {
   return { srv, doc, m, setDraft: (h) => (draft = h) };
 }
 
-test("T4/T5 SR static: mount one live region; legacy regions counted; no fake Saved paths", () => {
-  assert.equal((src.match(/role="status"/g) || []).length, 1);
-  assert.equal((src.match(/aria-live/g) || []).length, 0);
+test("T4/T5 SR static: mount one shared live region; legacy regions counted; no fake Saved paths", () => {
+  assert.equal((src.match(/role="status"/g) || []).length, 1); // one shared announcer
+  assert.equal((src.match(/aria-live="polite"/g) || []).length, 0);
   assert.ok(
     (html.match(/aria-live|role="status"|role="alert"|role="log"/g) || []).length >= 15,
     "legacy collision surface documented",

@@ -160,6 +160,7 @@ try {
     "lw-landing-inspiration.mjs",
     "lw-joined-bootstrap.mjs",
     "lw-landing-entry.mjs",
+    "studio-landing-config-client.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));
   assets.set("/", assets.get("/index.html"));
@@ -319,7 +320,12 @@ try {
       // The public Studio bootstrap reads the real default-off Worker config.
       const allowed =
         assets.has(path) ||
-        ["/api/health", "/api/model-default", "/api/studio/config"].includes(path);
+        [
+          "/api/health",
+          "/api/model-default",
+          "/api/studio/config",
+          "/api/studio/landing-config",
+        ].includes(path);
       if (!authResponse && (req.method !== "GET" || !allowed)) {
         unexpected.push(req.method + " " + path);
         res.writeHead(404).end();
@@ -330,6 +336,10 @@ try {
         assert.equal(response.status, 200);
         assert.deepEqual(await response.clone().json(), { workspaceMountEnabled: false });
         studioConfigReads++;
+      }
+      if (path === "/api/studio/landing-config") {
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.clone().json(), { r92LandingEnabled: false });
       }
       if (path.startsWith("/api/auth/")) {
         console.log("Auth fixture response:", req.method, path, response.status);
