@@ -999,15 +999,66 @@ test("an unknown serving outcome survives preparation stops, with no upload or a
   assert.equal(w.deploy().prior_unknown, 0, "cleared once the new generation is verified");
 });
 
-test("a live set over the pilot cap is refused before any work", async () => {
+// Runs reconcile until it deploys, checking every run's query bound.
+const settle = async (w, c) => {
+  let out;
+  for (let i = 0; i < 10 && out?.state !== "deployed"; i++) {
+    const stats = { queries: 0 };
+    out = await reconcile(
+      args(w, c, { store: counting(w.db, stats), projection: counting(w.db, stats) }),
+    );
+    assert.ok(stats.queries <= DB_QUERIES_PER_RUN, "queries " + stats.queries);
+  }
+  assert.equal(out.state, "deployed");
+  return out;
+};
+const served = (c, n) => c.state.served.has("/" + id(n) + "/index.html");
+
+test("a live set over the pilot cap deploys at most the cap and says so", async () => {
   const w = world();
   for (let n = 1; n <= MAX_STATIC_SITES + 1; n++) w.put(n);
   const c = cloud();
-  const out = await reconcile(args(w, c));
-  assert.deepEqual([out.state, out.code], ["failed", "too_many_sites"]);
-  assert.equal(c.calls.length, 0);
+  const out = await settle(w, c);
+  assert.equal(out.overLimit, true);
+  assert.equal(out.sites, MAX_STATIC_SITES);
+  assert.equal(
+    w.sqlite.prepare("SELECT code FROM static_deploy_log ORDER BY seq DESC LIMIT 1").get().code,
+    "over_limit",
+  );
+  // The left-out site is not in the recorded fingerprint, so it can't be reported live.
+  const listed = w.deploy().fingerprint.split(",");
+  assert.equal(listed.length, MAX_STATIC_SITES);
+  const all = Array.from({ length: MAX_STATIC_SITES + 1 }, (_, i) => i + 1);
+  const out1 = all.filter((n) => !served(c, n));
+  assert.equal(out1.length, 1);
+  assert.ok(!listed.includes(id(out1[0]) + ":1"));
+  assert.equal(await needsReconcile(w.db, w.db), false, "no redeploy loop while full");
   assert.ok(UPLOAD_DOC_BUDGET >= MAX_STATIC_SITES, "the upload budget covers the cap");
   assert.ok(DB_QUERIES_PER_RUN <= 45);
+});
+
+test("unpublish, takedown and update complete while over the pilot cap, and no served site is displaced", async () => {
+  const w = world();
+  const c = cloud();
+  for (let n = 101; n < 101 + MAX_STATIC_SITES; n++) w.put(n);
+  await settle(w, c);
+  // Newcomers sort before every deployed site, so order alone would displace them.
+  for (let n = 10; n < 35; n++) w.put(n);
+  w.put(101, "revoked", 2);
+  w.put(102, "blocked", 2);
+  w.put(103, "live", 2);
+  assert.equal(await needsReconcile(w.db, w.db), true);
+  const out = await settle(w, c);
+  assert.equal(out.overLimit, true);
+  for (const n of [101, 102]) {
+    assert.equal(served(c, n), false, "removed " + n);
+    assert.equal(w.removal(n), "verified");
+  }
+  for (let n = 103; n < 101 + MAX_STATIC_SITES; n++) assert.ok(served(c, n), "kept " + n);
+  assert.ok(w.deploy().fingerprint.includes(id(103) + ":2"), "the update was deployed");
+  // The two freed places go to newcomers.
+  assert.equal(w.deploy().site_count, MAX_STATIC_SITES);
+  assert.equal(await needsReconcile(w.db, w.db), false);
 });
 
 test("a run stopped during the final PUT leaves the uncertainty marked, and the next run keeps it through a preparation stop", async () => {

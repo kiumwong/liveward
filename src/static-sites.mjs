@@ -233,18 +233,47 @@ async function run(db, sql, params = []) {
 
 // Live sites, validated. A malformed row aborts: a partial projection must
 // never silently drop every other site.
-async function readLive(projection) {
+//
+// Over the pilot limit the run must still remove sites: an unpublish or a
+// founder takedown can never wait for capacity. So it keeps the sites already
+// deployed that are still live, fills any free places in site_id order, and
+// leaves the rest undeployed (overLimit). Those sites are absent from the
+// recorded fingerprint, so nothing can report them as serving. Admission
+// belongs in front of the projection; this is the backstop.
+//
+// readCached is called only when over the limit. It returns the static_assets
+// rows, which are never more than MAX_STATIC_SITES.
+async function readLive(projection, readCached) {
   const rows = await all(
     projection,
     "SELECT site_id, epoch FROM public_sites WHERE state = 'live' ORDER BY site_id LIMIT ?1",
     [MAX_STATIC_SITES + 1],
   );
-  if (rows.length > MAX_STATIC_SITES) throw new StaticDeployError("too_many_sites");
-  for (const r of rows)
+  const overLimit = rows.length > MAX_STATIC_SITES;
+  let selected = rows;
+  if (overLimit) {
+    const ids = (await readCached()).map((r) => r.site_id);
+    if (ids.length > MAX_STATIC_SITES) throw new StaticDeployError("too_many_sites");
+    const kept = ids.length
+      ? await all(
+          projection,
+          "SELECT site_id, epoch FROM public_sites WHERE state = 'live' AND site_id IN (" +
+            ids.map((_, i) => "?" + (i + 1)).join(",") +
+            ")",
+          ids,
+        )
+      : [];
+    const keptIds = new Set(kept.map((r) => r.site_id));
+    selected = [...kept, ...rows.filter((r) => !keptIds.has(r?.site_id))]
+      .slice(0, MAX_STATIC_SITES)
+      .sort((a, b) => (a.site_id < b.site_id ? -1 : 1));
+  }
+  for (const r of selected)
     if (!SITE.test(String(r?.site_id)) || !Number.isSafeInteger(r.epoch) || r.epoch < 1)
       throw new StaticDeployError("invalid_projection_row");
-  return rows;
+  return { rows: selected, overLimit };
 }
+const readCache = (store) => all(store, "SELECT site_id, epoch, hash, size FROM static_assets");
 async function readDocument(projection, siteId, epoch) {
   const [row] = await all(
     projection,
@@ -579,16 +608,17 @@ export async function reconcile({
     return r.meta?.changes === 1;
   };
   let rows;
+  let overLimit = false;
   let deployed;
   try {
-    rows = await readLive(projection);
+    const cached = await readCache(store);
+    ({ rows, overLimit } = await readLive(projection, () => cached));
     const live = new Set(rows.map((r) => r.site_id));
     // Sites that were deployed before and are no longer live are removals.
     // Deleting the cache row records the pending removal in the same
     // statement (trigger), and a republished site's cache insert clears it.
     // Work beyond the budget continues on the next run; nothing is uploaded
     // until all of it is done.
-    const cached = await all(store, "SELECT site_id, epoch, hash, size FROM static_assets");
     const kept = [];
     for (const row of cached) {
       if (live.has(row.site_id)) {
@@ -672,6 +702,7 @@ export async function reconcile({
   const audit = await logOutcome(store, {
     generation,
     state: owned ? "deployed" : "superseded",
+    ...(overLimit && { code: "over_limit" }),
     versionId: deployed.versionId,
     manifest: deployed.manifest,
     sites: rows.length,
@@ -681,6 +712,8 @@ export async function reconcile({
     state: owned ? "deployed" : "superseded",
     generation,
     sites: rows.length,
+    // Live sites were left undeployed because the pilot limit is full.
+    overLimit,
     owned,
     audit,
   };
@@ -747,7 +780,8 @@ export async function needsReconcile(store, projection) {
   const [s] = await all(store, "SELECT state, fingerprint FROM static_deploy WHERE id = 1");
   if (!s) throw new StaticDeployError("store_unavailable");
   if (s.state !== "deployed") return true;
-  return s.fingerprint !== fingerprint(await readLive(projection));
+  const { rows } = await readLive(projection, () => readCache(store));
+  return s.fingerprint !== fingerprint(rows);
 }
 
 // Scheduled audit: the public origin must still serve exactly the last
