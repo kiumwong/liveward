@@ -27,15 +27,16 @@ test("Create pressed before the first account check waits for it instead of read
   assert.deepEqual(await pending, { ok: true });
 });
 
-test("a check that settles signed out, or fails, is left to the signed-out copy", async () => {
-  for (const whenIdle of [async () => {}, () => Promise.reject(Error("offline"))])
+test("a signed-out answer is left to the signed-out copy; a failed check is not one", async () => {
+  for (const signedOut of [true, false])
     assert.deepEqual(
       await settleAccountCheck({
-        whenIdle,
+        whenIdle: async () => {},
         getIdentity: () => null,
+        isSignedOut: () => signedOut,
         onWaiting: () => assert.fail("no check is running, so no waiting note"),
       }),
-      { ok: true },
+      signedOut ? { ok: true } : { ok: false, reason: "account_check_pending" },
     );
 });
 

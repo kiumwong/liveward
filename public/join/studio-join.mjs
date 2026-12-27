@@ -2014,6 +2014,18 @@ async function bootstrapStudioJoinInner({
   let returnSequence = 0;
   let neutralReturnPresentation = false;
   const navigationMarker = createNavigationMarker(win);
+  // The verified ports report "signed out" and "the check failed or timed out" alike, as no
+  // identity. Remember whether the server's latest answer really was signed out, for copy only.
+  let signedOutAnswer = false;
+  let latestCheck = 0;
+  const observedFetch = async (input, init) => {
+    if (input !== JOIN_ENDPOINTS.identity) return fetchFn(input, init);
+    const check = ++latestCheck;
+    signedOutAnswer = false;
+    const response = await fetchFn(input, init);
+    if (check === latestCheck) signedOutAnswer = response?.status === 401;
+    return response;
+  };
   let presentationRefresh = 0;
   const clearReturnView = () => {
     neutralReturnPresentation = false;
@@ -2026,7 +2038,7 @@ async function bootstrapStudioJoinInner({
     ports = createVerifiedWorkspacePorts({
       mode: productionWorkspace?.productionMode ?? "test",
       generated: productionWorkspace ?? stagedWorkspace,
-      fetchFn,
+      fetchFn: observedFetch,
       hide: () => {
         // The transient navigation/revalidation marker selects copy only,
         // never the validity of an account, lease, or restored website.
@@ -2261,6 +2273,19 @@ async function bootstrapStudioJoinInner({
   let waitingForAccount = false;
   // The account the page last showed as signed in, so a press is never sent as another one.
   let displayedAccountRef = null;
+  // Waits for an account check that is already running (none before the lifecycle starts).
+  // If the last check failed, a press starts a new one, so "press Create again" can work.
+  const settleAccount = async ({ onWaiting } = {}) => {
+    if (!lifecycleRef) return freeze({ ok: true });
+    if (!identityHolder.get() && !signedOutAnswer) lifecycleRef.recheck()?.catch(() => {});
+    return settleAccountCheck({
+      whenIdle: lifecycleRef.whenIdle,
+      getIdentity: identityHolder.get,
+      isSignedOut: () => signedOutAnswer,
+      getDisplayedRef: () => displayedAccountRef,
+      onWaiting,
+    });
+  };
   const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
@@ -2282,10 +2307,7 @@ async function bootstrapStudioJoinInner({
       waitingForAccount = true;
       let account;
       try {
-        account = await settleAccountCheck({
-          whenIdle: lifecycleRef.whenIdle,
-          getIdentity: identityHolder.get,
-          getDisplayedRef: () => displayedAccountRef,
+        account = await settleAccount({
           onWaiting: () => {
             live.announce(checking);
             if (statusLine) statusLine.textContent = checking;
@@ -2298,9 +2320,10 @@ async function bootstrapStudioJoinInner({
         say(
           account.reason === "account_changed"
             ? "Your account changed, so nothing was sent. Check you're signed in as the right account, then press Create again."
-            : "We're still checking your account, so nothing was sent. Press Create again in a moment.",
+            : "We couldn't check your account yet, so nothing was sent. Press Create again in a moment.",
         );
-        return freeze({ status: "blocked", reason: account.reason });
+        // Nothing left the page, so the landing never reports this attempt as unconfirmed.
+        return freeze({ status: "blocked", reason: account.reason, counted: false });
       }
       if (statusLine?.textContent === checking) statusLine.textContent = "";
     }
@@ -2584,6 +2607,14 @@ async function bootstrapStudioJoinInner({
     win?.addEventListener?.("popstate", rememberReturnView, true);
     win?.addEventListener?.("pageshow", rememberReturnView, true);
     doc.getElementById?.("publicAccountLogout")?.addEventListener?.("click", clearReturnView, true);
+    doc.getElementById?.("publicAccountLogout")?.addEventListener?.(
+      "click",
+      () => {
+        latestCheck++;
+        signedOutAnswer = true;
+      },
+      true,
+    );
     const lifecycle = connectVerifiedWorkspaceLifecycle({
       ports,
       doc,
@@ -2610,6 +2641,7 @@ async function bootstrapStudioJoinInner({
     doc,
     identityHolder,
     holdLifecycle,
+    settleAccount,
   });
   return freeze({
     enabled: true,
@@ -2641,6 +2673,7 @@ export function createCreationContract({
   doc,
   identityHolder,
   holdLifecycle = null,
+  settleAccount = null,
 }) {
   const setBox = (id, value) => {
     const el = doc?.getElementById?.(id);
@@ -2735,6 +2768,9 @@ export function createCreationContract({
             failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
           });
     },
+    // Lets the landing wait for a running account check before it asks for consent or sends.
+    settleAccount: async (options) =>
+      typeof settleAccount === "function" ? settleAccount(options) : freeze({ ok: true }),
     // Held while the consent dialog is open: a plain focus re-checks the session instead of
     // running the full mount refresh. Returns the release function; releasing twice is safe.
     hold() {
@@ -2754,6 +2790,7 @@ export function createCreationContract({
 export async function settleAccountCheck({
   whenIdle,
   getIdentity,
+  isSignedOut = () => true,
   getDisplayedRef = () => null,
   onWaiting = () => {},
   limitMs = BINDING_CHECK_MS,
@@ -2782,7 +2819,8 @@ export async function settleAccountCheck({
   clearTimer(timer);
   clearTimer(notice);
   const now = getIdentity();
-  if (!now && !settled) return freeze({ ok: false, reason: "account_check_pending" });
+  if (!now && (!settled || !isSignedOut()))
+    return freeze({ ok: false, reason: "account_check_pending" });
   if (now && displayedRef && now.accountRef !== displayedRef)
     return freeze({ ok: false, reason: "account_changed" });
   // Settled without an identity is a real signed-out answer: the caller's own copy says so.

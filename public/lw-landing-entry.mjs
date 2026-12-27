@@ -137,6 +137,15 @@ export function composeLandingPiece({
       reason: "landing_init_failed_rolled_back",
     });
   }
+  // A page show or focus during load can leave a second account check running while this mounts.
+  // Show the signed-in header once that check answers, instead of a signed-out one for good.
+  if (handle?.mounted && !identity())
+    void controller
+      ?.settleAccount?.()
+      .then((r) => {
+        if (r.status === "ready") handle.setSignedIn(true);
+      })
+      .catch(() => {});
   return Object.freeze({
     mounted: handle?.mounted === true,
     handle,
