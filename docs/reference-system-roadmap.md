@@ -313,3 +313,9 @@ Founder reassigned #54 implementation to Claude (Dave, 2026-12-26 ET); Dot revie
 - `layoutSampled`: the browser projection ran with fewer styles than the page has (inline styles over its 50,000-character cut, its 100,000-character CSS cut, or any sampled styles). Kept only with a measured layout.
 
 Studio copy: "Some source details were sampled — only the first part of the page was analyzed", "… — styles only", and "Browser layout measured on sampled styles". A styles-only sample never claims the page was cut. Fetch, browser, retry and size limits are unchanged.
+
+## Long pages: keep the top and bottom, not only the first part (2026-12-26)
+
+Founder priority (Dave, 2026-12-26): improve what the analysis sees on long pages. A compacted page over the 100,000-character snapshot used to keep only its first 100,000 characters, so lower sections and the footer were never analyzed. `pageWindow` (`src/html-compact.mjs`) now keeps about the first 70% of the budget (header, hero, first sections) and fills the rest from the end of the page (last sections and footer), cutting at block-element starts and never inside a tag. Part of the middle is dropped. The same window feeds the plain path, the rendered browser path, stylesheet discovery and the projection.
+
+`pageSampled` still marks a windowed page, and new evidence also carries `pageWindow: "top-bottom"`. Evidence saved before this change (prefix-only, no marker) keeps the #205 wording when a project is reopened. With the marker, the Studio copy says "long page, part of the middle was skipped" instead of "only the first part of the page was analyzed". Fetch, browser, retry and size limits are unchanged. Generation-quality effect is not yet benchmarked.

@@ -1,5 +1,5 @@
 import { partialStructure } from "./partial-reference.mjs";
-import { compactHtml } from "./html-compact.mjs";
+import { compactHtml, pageWindow } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
 import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
@@ -250,6 +250,10 @@ export function validateEvidence(value) {
         ? {
             sourceSampled: true,
             ...(e.pageSampled === true ? { pageSampled: true } : {}),
+            // How the page was sampled: absent on older (prefix-only) evidence.
+            ...(e.pageSampled === true && e.pageWindow === "top-bottom"
+              ? { pageWindow: "top-bottom" }
+              : {}),
             ...(e.stylesSampled === true ? { stylesSampled: true } : {}),
           }
         : {}),
@@ -902,7 +906,10 @@ const PROJECTION_INLINE_CSS = 50000;
 const PROJECTION_CSS = 100000;
 // Marks which analysis inputs were sampled, for honest Studio copy.
 function withSampling(evidence, { page = false, styles = false, layout = false }) {
-  if (page) evidence.pageSampled = true;
+  if (page) {
+    evidence.pageSampled = true;
+    evidence.pageWindow = "top-bottom";
+  }
   if (styles) evidence.stylesSampled = true;
   if (layout) evidence.layoutSampled = true;
   if (page || styles) evidence.sourceSampled = true;
@@ -1143,7 +1150,7 @@ async function renderedEvidence(url, fetcher, browser) {
   if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
   const compact = compactHtml(html, styles);
-  const markup = compact.slice(0, MAX_SNAPSHOT);
+  const markup = pageWindow(compact, MAX_SNAPSHOT);
   if (!markup.trim()) return { reason: "failed" };
   const css = styles.join("\n");
   let evidence;
@@ -1217,7 +1224,7 @@ export async function inspectInspirationLink(
     onProjectionError?.("partial-source");
     return { ...evidence, coverage: "partial" };
   }
-  const html = page.text.slice(0, MAX_SNAPSHOT);
+  const html = pageWindow(page.text, MAX_SNAPSHOT);
   const styles = [];
   // Whether any stylesheet text that analysis would have read was left out:
   // a sheet cut at its analysis window, or one dropped for exceeding the read

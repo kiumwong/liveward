@@ -225,6 +225,9 @@ test("compact snapshot sampling is separate from a partial byte-cap read", async
       assert.equal(result.coverage, undefined);
       assert.equal(result.sourceSampled, size === 100001 ? true : undefined);
       assert.equal(result.pageSampled, size === 100001 ? true : undefined);
+      assert.equal(result.pageWindow, size === 100001 ? "top-bottom" : undefined);
+      assert.equal(validateEvidence([result])[0].pageWindow, result.pageWindow);
+      assert.equal(validateEvidence([{ ...result, pageWindow: "other" }])[0].pageWindow, undefined);
       assert.equal(result.stylesSampled, undefined);
       const normalized = validateEvidence([result]);
       assert.equal(normalized[0].sourceSampled, result.sourceSampled);
