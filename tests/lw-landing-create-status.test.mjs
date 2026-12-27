@@ -25,9 +25,9 @@ test("announce carries a visual state on the single live region", () => {
 test("Create label shows progress and survives sync() during creation", () => {
   assert.match(landing, /start\.textContent = creating\s+\? "Creating your website…"/);
   const pending = landing.match(/announce\(\s+"Creating your website… this can take/g) ?? [];
-  assert.equal(pending.length, 2); // consent path + generation path
+  assert.equal(pending.length, 1); // generation fallback; joined path uses #245 screen
   const scrolls = landing.match(/createStatus\?\.scrollIntoView/g) ?? [];
-  assert.equal(scrolls.length, 2);
+  assert.equal(scrolls.length, 1); // generation fallback only
 });
 
 test("inspiration check announces, disables Create, then restores", () => {
@@ -40,7 +40,8 @@ test("inspiration check announces, disables Create, then restores", () => {
 });
 
 test("generation failures get error state, success stays neutral", () => {
-  assert.match(landing, /r\?\.status === "completed" \? "" : "error"/);
+  // Joined path: failure reason/state render on #245 progress screen.
+  assert.match(landing, /mapCreateOutcome\(r, \{ attemptId \}\)/);
   assert.match(landing, /r\?\.ok \? "" : "error"/);
 });
 

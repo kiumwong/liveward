@@ -417,27 +417,24 @@ export async function runJoinedStudioBridge({
               await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
               await lp.check("#lw-landing-consent-check");
               await lp.click("#lw-landing-consent-continue");
+              const progress = lp.locator("#lw-landing-progress");
+              await progress.waitFor({ state: "visible", timeout: 10000 });
+              assert.equal(await progress.getAttribute("data-status"), "pending");
+              const heading = lp.locator("#lw-landing-progress-heading");
+              assert.equal(await heading.innerText(), "Creating your website");
               const startedAt = Date.now();
               for (const at of [800, 3000, 30000, 60000, 100000, 130000]) {
                 if (at >= hold) break;
                 await lp.waitForTimeout(Math.max(0, at - (Date.now() - startedAt)));
                 await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
               }
-              await lp.waitForFunction(
-                () =>
-                  /ready in the editor|couldn.t|wasn.t|used up/i.test(
-                    globalThis.document.getElementById("lw-landing-create-status")?.textContent ??
-                      "",
-                  ),
-                {},
-                { timeout: hold + 30000 },
-              );
+              await lp.waitForSelector("#showCode", { state: "visible", timeout: hold + 30000 });
+              assert.equal(await progress.isVisible(), false, "progress closes on handoff");
+              assert.equal(await progress.getAttribute("data-status"), "completed");
               const landed = await lp.evaluate(() => ({
-                status: globalThis.document.getElementById("lw-landing-create-status")?.textContent,
                 id: globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.() ?? null,
                 html: globalThis.__LW_JOIN_SEAM__?.getHtml?.() ?? "",
               }));
-              assert.match(landed.status ?? "", /ready in the editor/i, "landing draft is ready");
               assert.ok(landed.id, "landing: a website is open");
               assert.equal(
                 landed.html,

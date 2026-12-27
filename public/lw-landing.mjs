@@ -8,6 +8,13 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
+import {
+  createProgress,
+  deriveView,
+  dispatch as dispatchProgress,
+  mapCreateOutcome,
+  renderCreateProgress,
+} from "/lw-create-progress.mjs";
 
 const STATE_KEY = "lw-landing-state-v1";
 
@@ -83,7 +90,6 @@ export function mountLanding({
   let consentQuotaRequest = 0;
   let consentIdentityKey = null;
   let creating = false;
-  let landedInEditor = false;
   // Once a Create attempt starts, the signed-in note ("Nothing is
   // created until you choose Create website.") contradicts the
   // prominent pending/error status, so it stays hidden during the
@@ -396,11 +402,142 @@ export function mountLanding({
     syncMinorNote();
   }
 
+  // #245 dedicated progress screen (joined flow): consent Continue
+  // swaps the composer for the progress screen; the real controller
+  // result is mapped by mapCreateOutcome so the actual failure reason
+  // (limit/sign-in/busy/charged-unsaved/counted/not-counted/unknown)
+  // reaches the screen. Unknown stays retry-blocked until reconciled.
+  let progress = createProgress();
+  let attemptSeq = 0;
+  let progressTimers = [];
+  let pendingRetry = false;
+  // Dot QA 8120379339: the completed result is kept so "Open the
+  // editor" can retry focus/handoff without another generation, and
+  // the dispatched brief fingerprint is captured at submit, never
+  // recomputed after completion (the brief may have changed since).
+  let lastCompletedResult = null;
+  let checkingUsage = false;
+  const progressView = () =>
+    deriveView(progress, {
+      width: doc.defaultView?.innerWidth ?? 1440,
+      reducedMotion:
+        doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false,
+    });
+  const applyProgress = (event) => {
+    const r = dispatchProgress(progress, event);
+    if (r.accepted) progress = r.state;
+    return r;
+  };
+  function showProgress(focusHeading = true) {
+    for (const sel of [".lw-landing-hero", ".lw-landing-card", ".lw-landing-templates"]) {
+      const el = doc.querySelector(sel);
+      if (el) el.hidden = true;
+    }
+    renderCreateProgress(doc, progressView(), onProgressAction);
+    if (focusHeading) $("lw-landing-progress-heading")?.focus();
+  }
+  function hideProgress() {
+    const section = $("lw-landing-progress");
+    if (section) section.hidden = true;
+    for (const sel of [".lw-landing-hero", ".lw-landing-card", ".lw-landing-templates"]) {
+      const el = doc.querySelector(sel);
+      if (el) el.hidden = false;
+    }
+  }
+  async function openEditorFromProgress() {
+    try {
+      await onEditorFocus?.(lastCompletedResult);
+      hideProgress();
+    } catch {
+      // Truthful reachable recovery (Dot #2), not indefinite Opening.
+      applyProgress({ type: "HANDOFF_FAILED" });
+      showProgress();
+    }
+  }
+  async function checkUsageFromProgress() {
+    if (checkingUsage) return;
+    checkingUsage = true;
+    try {
+      // Existing quota refresh only; it cannot authoritatively
+      // reconcile this attempt, so retry stays blocked (Dot #3).
+      const { view } = (await createController?.quota?.()) ?? {};
+      const note = view?.known
+        ? `Checked just now: ${view.copy} That still can't confirm this attempt — check My websites for a new draft before creating again.`
+        : "We couldn't check your usage just now, so that generation is still unconfirmed. Check My websites for a new draft before creating again.";
+      applyProgress({ type: "USAGE_CHECKED", note });
+    } catch {
+      applyProgress({
+        type: "USAGE_CHECKED",
+        note: "We couldn't check your usage just now, so that generation is still unconfirmed. Check My websites for a new draft before creating again.",
+      });
+    } finally {
+      checkingUsage = false;
+      showProgress();
+    }
+  }
+  function onProgressAction(id) {
+    if (id === "open-editor") {
+      void openEditorFromProgress();
+      return;
+    }
+    if (id === "check-usage") {
+      void checkUsageFromProgress();
+      return;
+    }
+    if (id === "my-websites") {
+      // Header navigation receiver; progress state (and the retry
+      // block) is preserved for return.
+      if (onMyWebsites) {
+        persist();
+        Promise.resolve()
+          .then(() => onMyWebsites({ brief: brief.value, selectedTemplate }))
+          .then(() => announce("Your websites. Your idea is kept here."))
+          .catch(() => announce("Your websites couldn't open. Your idea is kept here."));
+      } else {
+        applyProgress({
+          type: "USAGE_CHECKED",
+          note: "My websites isn't available here yet, so that generation is still unconfirmed. Please don't create again yet.",
+        });
+        showProgress();
+      }
+      return;
+    }
+    if (id === "retry") {
+      // Explicit retry re-runs consent/quota first; Continue then
+      // dispatches RETRY (fresh attempt), never a silent resubmit.
+      pendingRetry = true;
+      // Keep failed state: Continue dispatches RETRY from it. If
+      // consent is cancelled, the progress screen is restored.
+      hideProgress();
+      sync();
+      start.onclick();
+      return;
+    }
+    if (id === "back" || id === "sign-in") {
+      const reason = progress.failureReason;
+      applyProgress({ type: "BACK" });
+      hideProgress();
+      sync();
+      if (id === "sign-in" || reason === "sign-in") {
+        setSignedIn(false);
+        openDlg($("lw-landing-auth-dialog"));
+      } else if (
+        doc.querySelector(".lw-landing-inspire-chip button") &&
+        inspireRefs.some((x) => x.state === "failed")
+      ) {
+        doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+      } else brief.focus();
+    }
+    // "wait" is disabled by design (limit/busy): no action to take.
+  }
+
   // Wiring
   brief.addEventListener("input", () => {
     if (!creating) {
       createAttempted = false;
       syncMinorNote();
+      if (progress.status === "failed" || progress.status === "cancelled")
+        applyProgress({ type: "EDIT_BRIEF" });
     }
     sync();
   });
@@ -615,6 +752,13 @@ export function mountLanding({
 
   start.onclick = async () => {
     if (creating) return;
+    if (progress.unreconciled && !pendingRetry) {
+      announce(
+        "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation.",
+        "error",
+      );
+      return;
+    }
     if (!signedIn) {
       // Guest generation is off in v0.5.9; sign-in entry only.
       announce("Sign in to create — guest creation is off. Your idea is kept.");
@@ -722,7 +866,13 @@ export function mountLanding({
       !checked || consentQuotaState === "checking" || consentQuotaState === "exhausted";
   }
   $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
-  $("lw-landing-consent-cancel").onclick = () => closeDlg($("lw-landing-consent-dialog"));
+  $("lw-landing-consent-cancel").onclick = () => {
+    closeDlg($("lw-landing-consent-dialog"));
+    if (pendingRetry) {
+      pendingRetry = false;
+      showProgress();
+    }
+  };
   $("lw-landing-consent-continue").onclick = async () => {
     if (creating) return;
     // Defense in depth: disabled state is not the only gate.
@@ -738,37 +888,60 @@ export function mountLanding({
     const consent = $("lw-landing-consent-check").checked;
     closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
+      const attemptId = "attempt-" + ++attemptSeq + "-" + Date.now();
+      const dispatchedFingerprint = briefFingerprint();
+      const submitted = applyProgress({
+        type: pendingRetry ? "RETRY" : "SUBMIT",
+        attemptId,
+        at: Date.now(),
+        briefFingerprint: dispatchedFingerprint,
+        briefRecap: brief.value.trim(),
+        starterName: selectedTemplate >= 0 ? LW_STARTERS[selectedTemplate].type : null,
+      });
+      pendingRetry = false;
+      if (!submitted.accepted) {
+        announce(
+          submitted.reason === "unconfirmed-do-not-retry"
+            ? "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation."
+            : "That creation can't start yet. Your idea is kept.",
+          "error",
+        );
+        return;
+      }
       creating = true;
       createAttempted = true;
       syncMinorNote();
       start.disabled = true;
       start.setAttribute("aria-busy", "true");
       start.textContent = "Creating your website…";
-      announce(
-        "Creating your website… this can take a little while. Please keep this page open.",
-        "pending",
+      // Dedicated screen replaces the composer; its status node is
+      // the single live region for this attempt (no duplicate
+      // announcement from the in-place #226 status).
+      if (createStatus) createStatus.textContent = "";
+      showProgress();
+      progressTimers = [20_000, 90_000].map((ms) =>
+        globalThis.setTimeout?.(() => {
+          if (applyProgress({ type: "TICK", at: Date.now() }).accepted) showProgress(false);
+        }, ms),
       );
-      createStatus?.scrollIntoView?.({ block: "nearest" });
       try {
-        const { landingCreateMessage } = await import("/lw-landing-create.mjs");
         const r = await createController.create({ consent });
-        announce(landingCreateMessage(r), r?.status === "completed" ? "" : "error");
-        if (r?.status === "completed") {
-          createdFingerprint = briefFingerprint();
+        const mapped = mapCreateOutcome(r, { attemptId });
+        applyProgress(mapped.event);
+        showProgress();
+        if (mapped.classification === "completed") {
+          // Dispatched fingerprint, not recomputed (Dot #3).
+          createdFingerprint = dispatchedFingerprint;
+          lastCompletedResult = r;
           // Create success lands/focuses the editor (ChatGPT gate);
-          // finally must not steal focus back to Create.
-          landedInEditor = true;
-          try {
-            await onEditorFocus?.(r);
-          } catch {
-            landedInEditor = false;
-          }
+          // finally must not steal focus back to Create. A failed
+          // editor open shows the truthful recovery screen (Dot #2).
+          await openEditorFromProgress();
         }
         if (r?.status === "references_unresolved") {
           const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
           for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
           renderInspire();
-          doc.querySelector(".lw-landing-inspire-chip button")?.focus();
         }
         if (r?.status === "sign_in_required") setSignedIn(false);
         if (r?.status?.startsWith("account_changed")) {
@@ -777,16 +950,16 @@ export function mountLanding({
           createController?.clearQuota?.();
         }
       } catch {
-        announce(
-          "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
-          "error",
-        );
+        applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
+        showProgress();
       } finally {
+        for (const t of progressTimers) globalThis.clearTimeout?.(t);
+        progressTimers = [];
         creating = false;
         start.removeAttribute("aria-busy");
         sync();
-        if (!landedInEditor) start.focus();
-        landedInEditor = false;
+        // Focus stays on the progress heading (or editor); never
+        // steal it back to the hidden composer.
       }
       return;
     }
@@ -873,6 +1046,7 @@ export function mountLanding({
       references: [...inspireRefs],
       inspireRefs: [...inspireRefs],
       signedIn,
+      progress: progressView(),
     }),
     setSignedIn,
     setComposition(next = {}) {
