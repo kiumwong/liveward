@@ -34,6 +34,39 @@ const FAILURES = new Set([
   "fetch_failed",
 ]);
 
+// Link checks per UTC day. Both counters live in the existing quota table, move
+// together in one statement, and are reserved before anything is fetched.
+export const DAILY_ACCOUNT_REFERENCES = 20;
+export const DAILY_SHARED_REFERENCES = 200;
+const PREFIX = "!inspire:";
+export async function reserveReferenceCheck(db, accountId, now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  // The account row is a per-day digest: no account id, link or website, and
+  // rows of different days cannot be matched. Earlier days are removed here.
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([PREFIX, day, accountId])),
+  );
+  const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+  const shared = PREFIX + day;
+  const [, reserved] = await db.batch([
+    db.prepare("DELETE FROM generation_quota WHERE day>=?1 AND day<?2").bind(PREFIX, shared),
+    db
+      .prepare(
+        `WITH used AS MATERIALIZED (SELECT
+           COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS shared,
+           COALESCE((SELECT count FROM generation_quota WHERE day=?2),0) AS account)
+         INSERT INTO generation_quota(day,count)
+         SELECT k.day,1 FROM (SELECT ?1 AS day UNION ALL SELECT ?2) k, used
+         WHERE used.shared BETWEEN 0 AND ?3-1 AND used.account BETWEEN 0 AND ?4-1
+         ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1
+         RETURNING day`,
+      )
+      .bind(shared, shared + ":" + digest, DAILY_SHARED_REFERENCES, DAILY_ACCOUNT_REFERENCES),
+  ]);
+  return reserved.results.length === 2;
+}
+
 async function readInput(request) {
   if (!request.body) return null;
   const reader = request.body.getReader();
@@ -68,18 +101,19 @@ async function readInput(request) {
 export function createAccountReferenceHttp({
   studioOrigin,
   accountBinding,
+  reserve,
   fetcher = (...args) => fetch(...args),
 }) {
-  // null when the cookie still belongs to the account the page displays.
-  const sessionRefusal = async (request) => {
+  // refused is null when the cookie still belongs to the account the page displays.
+  const checkSession = async (request) => {
     const binding = await accountBinding.authorize(
       request.headers.get("Cookie"),
       request.headers.get("X-Liveward-Account-Ref"),
     );
-    if (binding?.status === "authenticated") return null;
-    if (binding?.status === "anonymous") return refuse(401, "sign_in_required");
-    if (binding?.status === "session_changed") return refuse(401, "session_changed");
-    return refuse(503, "unavailable");
+    if (binding?.status === "authenticated") return { refused: null, accountId: binding.accountId };
+    if (binding?.status === "anonymous") return { refused: refuse(401, "sign_in_required") };
+    if (binding?.status === "session_changed") return { refused: refuse(401, "session_changed") };
+    return { refused: refuse(503, "unavailable") };
   };
   return async function handle(request) {
     const url = new URL(request.url);
@@ -92,10 +126,12 @@ export function createAccountReferenceHttp({
     )
       return refuse(403, "forbidden");
     // Nothing is fetched for a caller without a current session.
-    const refused = await sessionRefusal(request);
+    const { refused, accountId } = await checkSession(request);
     if (refused) return refused;
     const link = await readInput(request);
     if (link === null) return refuse(400, "invalid_input");
+    // An unreadable counter throws, and the router answers 503 without a fetch.
+    if (!(await reserve(accountId))) return refuse(429, "reference_limit");
     let evidence;
     try {
       evidence = await inspectInspirationLink(link, fetcher);
@@ -107,6 +143,6 @@ export function createAccountReferenceHttp({
       });
     }
     // The read can take seconds: never answer a session that has since ended.
-    return (await sessionRefusal(request)) ?? reply(200, { status: "resolved", evidence });
+    return (await checkSession(request)).refused ?? reply(200, { status: "resolved", evidence });
   };
 }

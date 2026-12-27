@@ -2,7 +2,13 @@
 // Synthetic responses only; no real website, provider or database is reached.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAccountReferenceHttp } from "../src/account-reference-http.mjs";
+import { DatabaseSync } from "node:sqlite";
+import {
+  createAccountReferenceHttp,
+  DAILY_ACCOUNT_REFERENCES,
+  DAILY_SHARED_REFERENCES,
+  reserveReferenceCheck,
+} from "../src/account-reference-http.mjs";
 import { createAccountWorkspaceCandidateRouter } from "../src/account-workspace-candidate.mjs";
 import { validateEvidence } from "../src/references.mjs";
 import {
@@ -61,18 +67,24 @@ const htmlPage = (body = page) =>
 function route({ sessions = ["authenticated"], ...options } = {}) {
   const net = web(options);
   let reads = 0;
+  const reserved = [];
   const handle = createAccountReferenceHttp({
     studioOrigin: origin,
     fetcher: net.fetcher,
+    reserve: async (accountId) => {
+      assert.equal(net.calls.length, 0, "reserved before any fetch");
+      reserved.push(accountId);
+      return !options.limited;
+    },
     accountBinding: {
       authorize: async (raw, ref) => {
         const status = sessions[Math.min(reads++, sessions.length - 1)];
         if (!raw) return { status: "anonymous" };
-        return { status: ref === accountRef ? status : "session_changed" };
+        return { status: ref === accountRef ? status : "session_changed", accountId: "account-a" };
       },
     },
   });
-  return { ...net, handle };
+  return { ...net, handle, reserved };
 }
 
 test("a permitted link returns one website record that Create accepts, and nothing else", async () => {
@@ -85,6 +97,53 @@ test("a permitted link returns one website record that Create accepts, and nothi
   assert.equal(body.evidence.source, good.url);
   assert.deepEqual(validateEvidence([body.evidence]), [body.evidence]);
   assert.deepEqual(f.siteCalls(), [good.url]);
+  assert.deepEqual(f.reserved, ["account-a"]);
+});
+
+test("at the daily limit nothing is fetched", async () => {
+  const f = route({ limited: true });
+  const res = await f.handle(request());
+  assert.equal(res.status, 429);
+  assert.deepEqual(await res.json(), { status: "reference_limit" });
+  assert.equal(f.calls.length, 0);
+});
+
+test("counters: per-account and shared caps hold, stay apart from generation, and old rows go", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("CREATE TABLE generation_quota(day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
+  const other = { "2026-12-27": 4, "!neurons:2026-12-27": 900, "!browser:2026-12-27": 2 };
+  for (const [day, count] of Object.entries(other))
+    sqlite.prepare("INSERT INTO generation_quota VALUES (?,?)").run(day, count);
+  const prepare = (sql) => ({
+    bind:
+      (...values) =>
+      () => ({ results: sqlite.prepare(sql).all(...values) }),
+  });
+  const db = { prepare, batch: async (statements) => statements.map((run) => run()) };
+  const rows = () =>
+    Object.fromEntries(
+      sqlite
+        .prepare("SELECT day,count FROM generation_quota")
+        .all()
+        .map((r) => [r.day, r.count]),
+    );
+  const today = Date.parse("2026-12-27T12:00:00Z");
+  for (let i = 0; i < DAILY_ACCOUNT_REFERENCES; i++)
+    assert.equal(await reserveReferenceCheck(db, "account-a", today), true);
+  const full = rows();
+  assert.equal(await reserveReferenceCheck(db, "account-a", today), false);
+  assert.deepEqual(rows(), full, "a refusal moves neither counter");
+  assert.equal(full["!inspire:2026-12-27"], DAILY_ACCOUNT_REFERENCES);
+  assert.doesNotMatch(Object.keys(full).join(), /account-a/);
+  let granted = DAILY_ACCOUNT_REFERENCES;
+  for (let n = 0; n < 12; n++)
+    for (let i = 0; i < DAILY_ACCOUNT_REFERENCES; i++)
+      if (await reserveReferenceCheck(db, "account-" + n + "-x", today)) granted++;
+  assert.equal(granted, DAILY_SHARED_REFERENCES);
+  assert.equal(await reserveReferenceCheck(db, "account-a", today + 86_400_000), true);
+  const next = rows();
+  assert.equal(Object.keys(next).filter((k) => k.startsWith("!inspire:")).length, 2);
+  for (const [day, count] of Object.entries(other)) assert.equal(next[day], count);
 });
 
 test("nothing is fetched without a same-origin request, current session, permission and one link", async () => {
@@ -420,6 +479,12 @@ test("sampled and partial reads stay distinct per link, never a plain Ready", as
 test("every failure the route can return has its own next step", () => {
   const generic = inspirationFailureCopy("something_new");
   assert.match(generic, /Retry or remove/);
-  for (const known of ["access_blocked", "page_not_found", "unsafe_dns", "permission_required"])
+  for (const known of [
+    "reference_limit",
+    "access_blocked",
+    "page_not_found",
+    "unsafe_dns",
+    "permission_required",
+  ])
     assert.notEqual(inspirationFailureCopy(known), generic);
 });

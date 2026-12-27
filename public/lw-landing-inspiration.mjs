@@ -48,6 +48,10 @@ export async function resolveInspiration(refs, adapter) {
 // the next step; unknown codes get the generic one.
 const INSPIRATION_FAILURES = new Map([
   ["disabled", "Inspiration isn't available yet. Remove this link to create."],
+  [
+    "reference_limit",
+    "Today's limit for checking websites is reached. Remove this link to create now, or retry after midnight UTC.",
+  ],
   ["permission_required", "Remove this link and add it again to confirm permission."],
   ["sign_in_required", "Sign in, then retry."],
   ["session_changed", "Your sign-in changed. Retry."],

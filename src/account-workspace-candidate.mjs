@@ -3,7 +3,11 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
-import { ACCOUNT_REFERENCE_PATH, createAccountReferenceHttp } from "./account-reference-http.mjs";
+import {
+  ACCOUNT_REFERENCE_PATH,
+  createAccountReferenceHttp,
+  reserveReferenceCheck,
+} from "./account-reference-http.mjs";
 import { studioInspirationEnabled } from "./studio-landing-config.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
@@ -85,7 +89,11 @@ export function createAccountWorkspaceCandidateRouter({
           db: env.DB.withSession("first-primary"),
           key: localKey,
         });
-        return await createAccountReferenceHttp({ studioOrigin, accountBinding })(request);
+        return await createAccountReferenceHttp({
+          studioOrigin,
+          accountBinding,
+          reserve: (accountId) => reserveReferenceCheck(env.DB, accountId),
+        })(request);
       }
       if (generation) {
         const accountBinding = await createWorkspaceAccountBinding({
