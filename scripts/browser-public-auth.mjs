@@ -157,6 +157,7 @@ try {
     "lw-landing.mjs",
     "lw-landing-data.mjs",
     "lw-landing-create.mjs",
+    "lw-create-progress.mjs",
     "lw-landing-inspiration.mjs",
     "lw-joined-bootstrap.mjs",
     "lw-landing-entry.mjs",
