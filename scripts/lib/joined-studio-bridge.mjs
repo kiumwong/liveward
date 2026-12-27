@@ -523,10 +523,33 @@ export async function runJoinedStudioBridge({
             await lp.click("#lw-landing-consent-continue");
             await changed();
             assert.equal(await lp.inputValue("#lw-landing-brief"), typed, "landing: idea kept");
+            // Consent covers the idea as it was: editing it while Continue waits sends nothing.
+            await openConsent();
+            await lp.check("#lw-landing-consent-check");
+            await returnToPage();
+            await lp.click("#lw-landing-consent-continue");
+            await lp.fill("#lw-landing-brief", typed + " with a garden");
+            release();
+            await lp.waitForFunction(
+              () =>
+                /Your idea changed before it was sent, so nothing was created/.test(
+                  globalThis.document.getElementById("lw-landing-create-status").textContent,
+                ),
+              {},
+              { timeout: 10000 },
+            );
+            assert.equal(await consentOpen(), false);
+            assert.equal(counts.generation, generationsBefore, "landing: edited idea not sent");
+            assert.equal(
+              await lp.inputValue("#lw-landing-brief"),
+              typed + " with a garden",
+              "landing: the edit is kept",
+            );
+            await lp.fill("#lw-landing-brief", typed);
             console.log(
               "PASS native landing early Create at " +
                 width +
-                "px: waits for the account check, truthful when the check fails and retryable, account change sends nothing, idea kept",
+                "px: waits for the account check, truthful when the check fails and retryable, account change or edited idea sends nothing, idea kept",
             );
             await lp.click("#lw-landing-create");
             await lp.waitForSelector("#lw-landing-consent-check", {
