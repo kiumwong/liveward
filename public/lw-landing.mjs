@@ -19,8 +19,8 @@ import {
 
 const STATE_KEY = "lw-landing-state-v1";
 // An unresolved attempt is checked at 2 s, then less and less often, up to
-// every 30 s. The server stops an interrupted one from blocking the account
-// after 15 minutes, so this many checks always outlast it.
+// every 30 s. The server calls an overdue one unconfirmed after 15 minutes, so
+// this many checks always outlast it.
 const CHECK_FIRST_MS = 2_000;
 const CHECK_MAX_MS = 30_000;
 const CHECK_LIMIT = 40;
@@ -489,17 +489,6 @@ export function mountLanding({
     }
     // The server itself could not confirm the outcome; asking again won't help.
     if (check.state === "unconfirmed") return "unconfirmed";
-    if (check.releaseInSeconds > 0 && progress.status === "pending") {
-      const until = new Date(Date.now() + check.releaseInSeconds * 1000).toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      const note = `If it doesn't finish, you can create again after ${until}.`;
-      if (note !== progress.checkNote) {
-        applyProgress({ type: "USAGE_CHECKED", note });
-        showProgress(false);
-      }
-    }
     return "waiting";
   }
   async function watchAttempt() {

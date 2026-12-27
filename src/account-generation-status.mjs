@@ -5,9 +5,13 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // settles, refunds or returns generated content.
 import { digestToken, readSessionCookie } from "./auth/session.mjs";
 import { createAccountGenerationDelivery } from "./account-generation-delivery.mjs";
-import { RESERVED_STALE_MS, DISPATCHED_STALE_MS } from "./free-usage-reservation.mjs";
+import { RESERVED_STALE_MS } from "./free-usage-reservation.mjs";
 import { sourceFenceSql, sourceFenceArgs } from "./workspace/source-fence.mjs";
 
+// Well past any real generation (one to three minutes). Only the wording of the
+// answer changes here: an overdue operation is reported as unconfirmed, because
+// time does not show whether it ended. It stays active in the ledger.
+export const DISPATCHED_OVERDUE_MS = 900_000;
 export const GENERATION_STATUS_PATH = "/api/workspace/generation-status";
 
 const headers = {
@@ -60,25 +64,18 @@ export async function readFreeOperationStatus(
     if (result.results.length === 0) return { status: "session_changed" };
     const row = result.results[0];
     if (result.results.length !== 1 || row.account_id !== accountId || !time(row.now)) return null;
-    const known = (state, releaseAt = row.now) => ({
-      status: "known",
-      state,
-      // Whole seconds until an unfinished operation stops blocking a new Create.
-      releaseInSeconds: Math.max(0, Math.ceil((releaseAt - row.now) / 1000)),
-    });
+    const known = (state) => ({ status: "known", state });
     if (row.op_key === null) return known("not_found");
     if (row.op_key !== operationId || !time(row.created_at) || !time(row.updated_at)) return null;
     if (row.state === "finished" || row.state === "failed_counted" || row.state === "released")
       return known(row.state);
-    // The same boundaries the next reservation uses to close a stale row.
-    if (row.state === "reserved") {
-      const releaseAt = row.created_at + RESERVED_STALE_MS;
-      return releaseAt < row.now ? known("released") : known("in_progress", releaseAt);
-    }
-    if (row.state === "dispatched") {
-      const releaseAt = row.updated_at + DISPATCHED_STALE_MS;
-      return releaseAt < row.now ? known("interrupted") : known("in_progress", releaseAt);
-    }
+    // The same boundary the next reservation uses to release it.
+    if (row.state === "reserved")
+      return known(row.created_at + RESERVED_STALE_MS < row.now ? "released" : "in_progress");
+    if (row.state === "dispatched")
+      return known(
+        row.updated_at + DISPATCHED_OVERDUE_MS < row.now ? "unconfirmed" : "in_progress",
+      );
     // Settled with an uncertain provider outcome. No time limit ends it.
     if (row.state === "unknown") return known("unconfirmed");
     return null;

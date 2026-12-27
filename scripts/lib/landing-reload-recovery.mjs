@@ -69,8 +69,8 @@ export async function rehearseReloadDuringCreate({
         });
 
       // The browser never receives the reply. "generated": the server finishes
-      // the operation. "interrupted": the runtime dropped it after dispatch, so
-      // the row is written here exactly as that leaves it, 16 minutes old.
+      // the operation. "overdue": the runtime dropped it after dispatch, so the
+      // row is written here exactly as that leaves it, 16 minutes old.
       let sentOperation = null;
       let sentResult = null;
       let reached;
@@ -118,7 +118,9 @@ export async function rehearseReloadDuringCreate({
       assert.equal(await page.locator("#lw-landing-brief").isVisible(), false);
       await shot(`${outcome}-1-checking`);
       const settledHeading =
-        outcome === "generated" ? "Your draft generated but wasn't saved" : "That didn't generate";
+        outcome === "generated"
+          ? "Your draft generated but wasn't saved"
+          : "We couldn't confirm that generation";
       await page.waitForFunction(
         (expected) =>
           globalThis.document.getElementById("lw-landing-progress-heading").textContent ===
@@ -126,7 +128,8 @@ export async function rehearseReloadDuringCreate({
         settledHeading,
         { timeout: 15000 },
       );
-      assert.match(await status.innerText(), /counted against your allowance/);
+      if (outcome === "generated")
+        assert.match(await status.innerText(), /counted against your allowance/);
       assert.match(await status.innerText(), /Your idea is kept/);
       assert.equal(
         await page.evaluate(
@@ -142,6 +145,22 @@ export async function rehearseReloadDuringCreate({
         "a reload never sends another generation",
       );
       assert.equal(await page.inputValue("#lw-landing-brief"), prompt, "the idea survives");
+
+      if (outcome === "overdue") {
+        // Time does not prove the first generation ended: no way to start another.
+        assert.equal(await page.locator('[data-action="retry"]').count(), 0);
+        assert.equal(await page.locator('[data-action="check-usage"]').isVisible(), true);
+        const { results } = await db
+          .prepare("SELECT op_key,state FROM account_operations WHERE account_id=?")
+          .bind(account.accountId)
+          .all();
+        assert.deepEqual(results, [{ op_key: sentOperation, state: "dispatched" }]);
+        assert.deepEqual(errors, []);
+        console.log(
+          `PASS native reload during Create at ${width}px (overdue): reported unconfirmed, still blocked, nothing resent or closed`,
+        );
+        continue;
+      }
 
       // The account is usable again, on an explicit new Create only.
       await page.unroute("**/api/generate", intercept);
@@ -160,7 +179,7 @@ export async function rehearseReloadDuringCreate({
       assert.equal(results.length, 2);
       assert.equal(
         results.find((row) => row.op_key === sentOperation).state,
-        outcome === "generated" ? "finished" : "failed_counted",
+        "finished",
         "the first attempt stays counted",
       );
       assert.equal(results.find((row) => row.op_key !== sentOperation).state, "finished");

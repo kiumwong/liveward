@@ -9,13 +9,11 @@ const KEY = "lw-create-attempt-v1";
 const ENDPOINT = "/api/workspace/generation-status";
 const MAX_BYTES = 1024;
 const TIMEOUT_MS = 10_000;
-const MAX_RELEASE_SECONDS = 86_400;
 const OP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const REF = /^w1_[A-Za-z0-9_-]{43}$/;
 const STATES = new Set([
   "in_progress",
   "unconfirmed",
-  "interrupted",
   "finished",
   "failed_counted",
   "released",
@@ -123,18 +121,10 @@ export function createAttemptRecovery({
           return outcome("session_changed");
         if (response.status !== 200 || raw.length > MAX_BYTES) return outcome("unavailable");
         const data = JSON.parse(raw);
-        if (
-          data?.status !== "known" ||
-          !STATES.has(data.state) ||
-          !Number.isSafeInteger(data.releaseInSeconds) ||
-          data.releaseInSeconds < 0 ||
-          data.releaseInSeconds > MAX_RELEASE_SECONDS
-        )
-          return outcome("unavailable");
+        if (data?.status !== "known" || !STATES.has(data.state)) return outcome("unavailable");
         return Object.freeze({
           status: "known",
           state: data.state,
-          releaseInSeconds: data.releaseInSeconds,
           sentAt: attempt.sentAt,
         });
       } catch {
@@ -155,7 +145,6 @@ export function settledAttemptReason(check, now = Date.now()) {
   if (check?.status !== "known") return null;
   if (check.state === "finished") return "reload-generated";
   if (check.state === "failed_counted") return "counted";
-  if (check.state === "interrupted") return "interrupted";
   if (check.state === "released") return "not-sent";
   if (check.state === "not_found")
     return now - check.sentAt >= NOT_FOUND_GRACE_MS ? "not-sent" : null;

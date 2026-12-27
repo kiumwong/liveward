@@ -1,16 +1,16 @@
 // #245: a page reload during Create must end in a truthful outcome and must
-// never strand the account or send a second generation.
+// never send, or make room for, a second generation.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import {
   createAccountGenerationStatusHttp,
+  DISPATCHED_OVERDUE_MS,
   GENERATION_STATUS_PATH,
 } from "../src/account-generation-status.mjs";
 import {
   claimFreeDispatch,
-  DISPATCHED_STALE_MS,
   RESERVED_STALE_MS,
   reserveFreeOperation,
   settleFreeDispatch,
@@ -129,57 +129,33 @@ function statusRoute(db, { binding = "authenticated", mode = "test" } = {}) {
     );
 }
 
-test("a stranded generation stops blocking the account, stays counted and cannot settle late", async () => {
+test("elapsed time never closes a dispatched or unknown generation or admits another", async () => {
+  for (const stored of ["dispatched", "unknown"]) {
+    for (const age of [60_000, DISPATCHED_OVERDUE_MS + 5_000, 3 * 86_400_000]) {
+      const f = database();
+      f.add(stored, age);
+      const before = f.shared();
+      assert.deepEqual(await reserveFreeOperation(f.db, reservation), {
+        status: "not_admitted",
+        reason: "active",
+      });
+      assert.equal(f.state(), stored);
+      assert.equal(f.state(nextOp), undefined, "no overlapping operation is reserved");
+      assert.deepEqual(f.shared(), before, "nothing is charged or refunded");
+    }
+  }
+});
+
+test("a late settlement by the original request still ends the block", async () => {
   const f = database();
-  f.add("dispatched", DISPATCHED_STALE_MS + 5_000);
-  const before = f.shared();
-  assert.equal((await reserveFreeOperation(f.db, reservation)).status, "reserved");
-  assert.equal(f.state(), "failed_counted");
-  // Exactly the new operation was charged; the old charge was not refunded.
-  assert.deepEqual(
-    f.shared().map((row, i) => row.count - before[i].count),
-    [25, 1],
-  );
-  const late = await settleFreeDispatch(
+  f.add("dispatched", DISPATCHED_OVERDUE_MS + 5_000);
+  const settled = await settleFreeDispatch(
     f.db,
     { accountId, opKey: op, receipt: "receipt-" + op, claimKey: "claim-key-" + op },
     "finished",
   );
-  assert.equal(late.status, "no_transition");
-  assert.equal(f.state(), "failed_counted");
-});
-
-test("an uncertain provider outcome is never closed by time alone", async () => {
-  const f = database();
-  f.add("unknown", DISPATCHED_STALE_MS + 5_000);
-  assert.equal((await reserveFreeOperation(f.db, reservation)).reason, "active");
-  assert.equal(f.state(), "unknown");
-});
-
-test("a generation that may still be running keeps blocking, whichever account asks", async () => {
-  const running = database();
-  running.add("dispatched", DISPATCHED_STALE_MS - 60_000);
-  assert.deepEqual(await reserveFreeOperation(running.db, reservation), {
-    status: "not_admitted",
-    reason: "active",
-  });
-  assert.equal(running.state(), "dispatched");
-  const other = database();
-  other.add("dispatched", DISPATCHED_STALE_MS + 5_000, { id: otherId });
-  assert.equal((await reserveFreeOperation(other.db, reservation)).status, "reserved");
-  assert.equal(other.state(), "dispatched", "only the caller's own operation is closed");
-});
-
-test("replaying the stranded operation itself does not close or restart it", async () => {
-  const f = database();
-  f.add("dispatched", DISPATCHED_STALE_MS + 5_000);
-  const replay = await reserveFreeOperation(f.db, {
-    ...reservation,
-    opKey: op,
-    fingerprint: "a".repeat(64),
-  });
-  assert.equal(replay.status, "original");
-  assert.equal(f.state(), "dispatched");
+  assert.equal(settled.status, "settled");
+  assert.equal((await reserveFreeOperation(f.db, reservation)).status, "reserved");
 });
 
 test("status reports each state of the caller's exact operation and writes nothing", async () => {
@@ -191,8 +167,8 @@ test("status reports each state of the caller's exact operation and writes nothi
     ["reserved", RESERVED_STALE_MS + 5_000, "released"],
     ["dispatched", 1_000, "in_progress"],
     ["unknown", 1_000, "unconfirmed"],
-    ["dispatched", DISPATCHED_STALE_MS + 5_000, "interrupted"],
-    ["unknown", DISPATCHED_STALE_MS + 5_000, "unconfirmed"],
+    ["dispatched", DISPATCHED_OVERDUE_MS + 5_000, "unconfirmed"],
+    ["unknown", DISPATCHED_OVERDUE_MS + 5_000, "unconfirmed"],
   ];
   for (const [stored, age, reported] of cases) {
     const f = database();
@@ -201,9 +177,8 @@ test("status reports each state of the caller's exact operation and writes nothi
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Cache-Control"), "no-store, private");
     const body = await response.json();
-    assert.deepEqual(Object.keys(body), ["status", "state", "releaseInSeconds"]);
+    assert.deepEqual(Object.keys(body), ["status", "state"]);
     assert.equal(body.state, reported, stored + " aged " + age);
-    assert.equal(body.releaseInSeconds > 0, reported === "in_progress");
     assert.equal(f.state(), stored);
   }
 });
@@ -272,8 +247,7 @@ const identity = (accountRef = ref, epoch = 1) => ({
   accountRef,
   expiresAt: Date.now() + 3_600_000,
 });
-const known = (state, releaseInSeconds = 0) =>
-  Response.json({ status: "known", state, releaseInSeconds });
+const known = (state) => Response.json({ status: "known", state });
 
 test("the operation is remembered before sending, without the idea, and forgotten once answered", async () => {
   const storage = tab();
@@ -355,7 +329,6 @@ test("blocked storage, bad replies and account changes never produce an outcome"
   recovery.sent({ operationId: op, accountRef: ref, kind: "generate" });
   for (const bad of [
     async () => known("completed"),
-    async () => known("finished", -1),
     async () => new Response("<html>", { status: 200 }),
     async () => Response.json({ status: "unknown" }, { status: 503 }),
     async () => {
@@ -373,7 +346,7 @@ test("blocked storage, bad replies and account changes never produce an outcome"
 });
 
 test("an operation the server has not seen is only final after it had time to arrive", () => {
-  const check = { status: "known", state: "not_found", releaseInSeconds: 0, sentAt: 1_000 };
+  const check = { status: "known", state: "not_found", sentAt: 1_000 };
   assert.equal(settledAttemptReason(check, 30_000), null);
   assert.equal(settledAttemptReason(check, 61_000), "not-sent");
   assert.equal(settledAttemptReason({ ...check, state: "in_progress" }, 1e9), null);
@@ -404,7 +377,6 @@ test("after a reload the screen asks, never submits, and settles to what the ser
   );
   for (const [reason, heading, body, counted] of [
     ["reload-generated", "Your draft generated but wasn't saved", /wasn’t saved/, true],
-    ["interrupted", "That didn't generate", /interrupted before it finished/, true],
     ["counted", "That didn't generate", /counted against/, true],
     ["not-sent", "That didn't generate", /didn’t count/, false],
   ]) {

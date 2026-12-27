@@ -10,32 +10,21 @@ const safeCounter = (sql) =>
   `(typeof(${sql})='integer' AND ${sql} BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER})`;
 
 // A reservation that never dispatched is released (not charged to the account).
+// A 'dispatched' or 'unknown' operation is never closed by time: elapsed time
+// does not prove its provider call ended, and closing it would admit another
+// chargeable call that could overlap it.
 export const RESERVED_STALE_MS = 600_000;
-// A dispatched operation can be stranded: the runtime may cancel a request's
-// work when its browser disconnects (a reload during Create, #245), and only
-// that request holds the claim key that settles it. Real generations take one
-// to three minutes. After this long the next intentional request closes the
-// row as failed_counted: it stays counted, nothing is refunded, and a very late
-// settlement by the original request finds no transition. 'unknown' is not
-// covered: there the request did settle, with an uncertain provider outcome,
-// and existing policy keeps it unresolved.
-export const DISPATCHED_STALE_MS = 900_000;
 
 const RECLAIM_PRIOR_FREE = `
 WITH clock AS MATERIALIZED (
  SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now, date('now') AS day
 )
 UPDATE account_operations
-SET state=CASE state WHEN 'reserved' THEN 'released' ELSE 'failed_counted' END,
-    updated_at=(SELECT now FROM clock)
+SET state='released', updated_at=(SELECT now FROM clock)
 WHERE account_id=?2 AND op_key<>?3 AND (SELECT day FROM clock)=?4
   AND plan='free' AND kind IN ('generation','refine')
-  AND (
-    (state='reserved' AND dispatch_key IS NULL
-      AND (day<(SELECT day FROM clock) OR created_at<(SELECT now FROM clock)-${RESERVED_STALE_MS}))
-    OR (state='dispatched'
-      AND updated_at<(SELECT now FROM clock)-${DISPATCHED_STALE_MS})
-  )
+  AND state='reserved' AND dispatch_key IS NULL
+  AND (day<(SELECT day FROM clock) OR created_at<(SELECT now FROM clock)-${RESERVED_STALE_MS})
   AND NOT EXISTS (
     SELECT 1 FROM account_operations AS replay WHERE replay.account_id=?2 AND replay.op_key=?3
   )
@@ -177,10 +166,9 @@ export async function reserveFreeOperation(
     return { status: "not_admitted" };
 
   // One D1 transaction: for a new intentional request only, reconcile at most
-  // one same-account stale Free operation (release it if it never dispatched,
-  // otherwise close it as counted); then reserve normally. Reconciliation
-  // never changes shared counters. An original operation replay (including a
-  // conflicting reuse) does not reconcile.
+  // one same-account never-dispatched, stale Free reservation; then reserve
+  // normally. Reconciliation never changes shared counters. An original
+  // operation replay (including a conflicting reuse) does not reconcile.
   // A lost or ambiguous response does not permit dispatch.
   try {
     // D1 checks that this server-side window is still the database's current
@@ -219,7 +207,7 @@ export async function reserveFreeOperation(
         typeof entry.op_key !== "string" ||
         !IDENTIFIER.test(entry.op_key) ||
         entry.op_key === opKey ||
-        !["released", "failed_counted"].includes(entry.state)
+        entry.state !== "released"
       )
         return { status: "unknown" };
     }

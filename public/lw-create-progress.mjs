@@ -335,8 +335,6 @@ const REASON_COPY = {
     "Your website generated, but it couldn’t be saved to the editor, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
   "reload-generated":
     "Your website generated, but this page lost its connection before the result arrived, so it wasn’t saved. That generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
-  interrupted:
-    "Creating your website was interrupted before it finished, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
   "not-sent":
     "Creating your website was interrupted before it started. It didn’t count against your allowance. Your idea is kept.",
   consent:
@@ -350,7 +348,6 @@ export const reasonCopy = (reason) => REASON_COPY[reason] ?? COUNTED_COPY;
 const ATTEMPT_SETTLED_COUNTED = Object.freeze({
   "reload-generated": true,
   counted: true,
-  interrupted: true,
   "not-sent": false,
 });
 // Exact local date/time reset, mirroring formatQuotaReset in

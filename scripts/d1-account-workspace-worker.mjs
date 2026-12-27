@@ -2145,7 +2145,7 @@ try {
       reload: {
         // One outcome per width: the shared fixture pool has no room for all four.
         desktop: { generated: await seed(20) },
-        mobile: { interrupted: await seed(21) },
+        mobile: { overdue: await seed(21) },
       },
     };
     await runJoinedStudioBridge({
