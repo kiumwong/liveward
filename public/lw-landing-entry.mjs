@@ -72,22 +72,14 @@ export function composeLandingPiece({
     }
   };
   const boot = createJoinedBootstrap({
-    mount: mountLanding,
+    // The composer persists its brief and navigates once in this tab.
+    // Do not also click the legacy account link, which opens another tab.
+    mount: (options) => mountLanding({ ...options, navigate }),
     document: doc,
     ports: {
       auth: {
         get signedIn() {
           return identity()?.verified === true;
-        },
-        signIn: async () => {
-          const btn =
-            doc.getElementById("publicAccountSignIn") ?? doc.getElementById("landingGoogleSignIn");
-          if (btn && !btn.hidden) {
-            btn.click();
-            return { signedIn: identity()?.verified === true };
-          }
-          (navigate ?? ((url) => win.location.assign(url)))("/sign-in.html");
-          return { signedIn: false };
         },
       },
       controller,
@@ -136,6 +128,16 @@ export function composeLandingPiece({
       controllerWired: controller !== null,
       reason: "landing_init_failed_rolled_back",
     });
+  }
+  // A fixed destination is a navigation request only. Let Studio's
+  // verified identity and existing dashboard controls own access.
+  if (handle?.mounted && win?.location?.hash === "#my-websites") {
+    if (identity()?.verified === true) {
+      doc.getElementById("lw-landing-my-websites")?.click();
+    } else {
+      const note = doc.getElementById("lw-landing-minor-note");
+      if (note) note.textContent = "Sign in to open My websites. Your idea stays here.";
+    }
   }
   return Object.freeze({
     mounted: handle?.mounted === true,
