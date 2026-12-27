@@ -578,7 +578,7 @@ export async function runJoinedStudioBridge({
             fail: true,
           },
           ...(width === 1440
-            ? [{ label: "existing-project account", account, existing: true }]
+            ? [{ label: "existing-project account", account, existing: true, slowCheck: true }]
             : []),
         ];
         for (const sc of scenarios) {
@@ -630,6 +630,17 @@ export async function runJoinedStudioBridge({
                 await new Promise((resolve) => setTimeout(resolve, 2500));
                 return route.continue();
               });
+            // Create pressed before the first account check has answered must wait for it, not
+            // tell a signed-in person that they are not signed in. The reply is held until after
+            // the press, so the order never depends on machine speed.
+            let releaseCheck = () => {};
+            if (sc.slowCheck) {
+              const pressed = new Promise((resolve) => (releaseCheck = resolve));
+              await q.route("**/api/workspace/account-binding", async (route) => {
+                await pressed;
+                return route.continue();
+              });
+            }
             await q.goto(listenerOrigin + "/");
             await q.waitForFunction(
               () => globalThis.document.documentElement.dataset.workspaceMount === "on",
@@ -647,6 +658,16 @@ export async function runJoinedStudioBridge({
                 b.click();
               });
             } else await q.click("#generate");
+            if (sc.slowCheck) {
+              await q.waitForTimeout(1500);
+              assert.equal(
+                (await q.locator("#status").textContent())?.trim(),
+                "Checking your account…",
+                sc.label + ": Create waits for the account check",
+              );
+              assert.equal(creates, 0, sc.label + ": nothing sent before the check answers");
+              releaseCheck();
+            }
             if (holdReply) {
               await q.waitForTimeout(800);
               await q.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));

@@ -2258,17 +2258,15 @@ async function bootstrapStudioJoinInner({
   });
   generationRef.current = generation;
   let creatingFromPrompt = false;
+  let waitingForAccount = false;
+  // The account the page last showed as signed in, so a press is never sent as another one.
+  let displayedAccountRef = null;
   const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    if (creatingFromPrompt) return freeze({ status: "local_busy" });
-    let r = await generation.submit(kind);
-    const noWebsiteOpen = (x) =>
-      x.status === "blocked" &&
-      !x.copy &&
-      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
+    if (creatingFromPrompt || waitingForAccount) return freeze({ status: "local_busy" });
     const say = (note) => {
       live.announce(note);
       // #creationHint lives inside the collapsed options panel, so it is never seen.
@@ -2278,6 +2276,39 @@ async function bootstrapStudioJoinInner({
         if (el) el.textContent = note;
       }
     };
+    if (lifecycleRef) {
+      const checking = "Checking your account…";
+      const statusLine = doc.getElementById?.("status");
+      waitingForAccount = true;
+      let account;
+      try {
+        account = await settleAccountCheck({
+          whenIdle: lifecycleRef.whenIdle,
+          getIdentity: identityHolder.get,
+          getDisplayedRef: () => displayedAccountRef,
+          onWaiting: () => {
+            live.announce(checking);
+            if (statusLine) statusLine.textContent = checking;
+          },
+        });
+      } finally {
+        waitingForAccount = false;
+      }
+      if (!account.ok) {
+        say(
+          account.reason === "account_changed"
+            ? "Your account changed, so nothing was sent. Check you're signed in as the right account, then press Create again."
+            : "We're still checking your account, so nothing was sent. Press Create again in a moment.",
+        );
+        return freeze({ status: "blocked", reason: account.reason });
+      }
+      if (statusLine?.textContent === checking) statusLine.textContent = "";
+    }
+    let r = await generation.submit(kind);
+    const noWebsiteOpen = (x) =>
+      x.status === "blocked" &&
+      !x.copy &&
+      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
     // Create with no website open is one user action: confirm there is no open
     // website, create one through the verified durable path with the user's name
     // and prompt, confirm the new website is the open one for the same verified
@@ -2474,6 +2505,7 @@ async function bootstrapStudioJoinInner({
           saver.identitySwitch();
           // The mount refresh has already recaptured the single verified lease.
           paintSignin(!!next);
+          displayedAccountRef = next?.accountRef ?? null;
           if (next) {
             // A verified different account is not an ordinary return to the
             // previously selected website. Discard only the ephemeral display
@@ -2714,6 +2746,47 @@ export function createCreationContract({
       }
     },
   });
+}
+
+// Create can be pressed while the account is still being checked (on page load, or again when the
+// tab comes back). An unfinished check is not a sign-out: wait for it, then decide. The wait is
+// bounded, and it never carries a press made under one displayed account over to another one.
+export async function settleAccountCheck({
+  whenIdle,
+  getIdentity,
+  getDisplayedRef = () => null,
+  onWaiting = () => {},
+  limitMs = BINDING_CHECK_MS,
+  noticeMs = 100,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+}) {
+  const displayedRef = getDisplayedRef();
+  let timer = null;
+  const limit = new Promise((resolve) => {
+    timer = setTimer(() => resolve(false), limitMs);
+  });
+  // Only a wait someone can notice is mentioned: with no check running this settles at once.
+  const notice = setTimer(() => {
+    if (!getIdentity()) onWaiting();
+  }, noticeMs);
+  const settled = await Promise.race([
+    Promise.resolve()
+      .then(whenIdle)
+      .then(
+        () => true,
+        () => true,
+      ),
+    limit,
+  ]);
+  clearTimer(timer);
+  clearTimer(notice);
+  const now = getIdentity();
+  if (!now && !settled) return freeze({ ok: false, reason: "account_check_pending" });
+  if (now && displayedRef && now.accountRef !== displayedRef)
+    return freeze({ ok: false, reason: "account_changed" });
+  // Settled without an identity is a real signed-out answer: the caller's own copy says so.
+  return freeze({ ok: true });
 }
 
 const bootstrappedDocs = new WeakMap(); // doc -> "pending" | "joined" | "failed"
