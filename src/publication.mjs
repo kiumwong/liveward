@@ -21,8 +21,17 @@
 //     stale_version instead of silently overwriting a newer change.
 //   - The owner store records the desired version and, separately, the
 //     version confirmed as serving. An owner commit is never reported as a
-//     live success, and neither is a historical operation: live/removed
-//     describe the current projection row for this operation's epoch.
+//     live success, and neither is a historical operation:
+//     projectedLive/projectedRemoved describe the current projection row for
+//     this operation's epoch.
+//   - The projection is not the public address. "confirmed" means the
+//     projection holds the change; "served" means the public origin was
+//     checked and serves it (confirmServing). Only "served" may be shown to a
+//     customer as Live or Unpublished (publicationStatus).
+//   - The public page is built from the saved revision and validated BEFORE
+//     anything is recorded, so an unpublishable page leaves nothing pending.
+//     It must match the digest the customer reviewed. The built page is stored
+//     with the operation, and every retry uses that copy, never a rebuild.
 //   - Each change gets the next per-site epoch. The projection accepts a
 //     write only when its epoch is newer and the row is not blocked (CAS), so
 //     an older publish or repair can never resurrect a site after a newer
@@ -57,13 +66,19 @@ CREATE TABLE IF NOT EXISTS publications (
   project_id TEXT PRIMARY KEY, site_id TEXT NOT NULL UNIQUE,
   epoch INTEGER NOT NULL CHECK (epoch >= 0), desired_revision TEXT,
   taken_down INTEGER NOT NULL DEFAULT 0 CHECK (taken_down IN (0, 1)),
-  confirmed_epoch INTEGER NOT NULL DEFAULT 0, confirmed_revision TEXT, confirmed_state TEXT);
+  confirmed_epoch INTEGER NOT NULL DEFAULT 0, confirmed_revision TEXT, confirmed_state TEXT,
+  served_epoch INTEGER NOT NULL DEFAULT 0, served_revision TEXT, served_state TEXT,
+  served_at INTEGER);
 CREATE TABLE IF NOT EXISTS publication_ops (
   op_key TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('publish','unpublish')), revision_id TEXT,
   site_id TEXT NOT NULL, epoch INTEGER NOT NULL, expected_epoch INTEGER NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending','applied','superseded')),
-  PRIMARY KEY (owner, op_key));
+  artifact_digest TEXT, PRIMARY KEY (owner, op_key),
+  CHECK ((kind = 'publish') = (artifact_digest IS NOT NULL)));
+CREATE TABLE IF NOT EXISTS publication_artifacts (
+  owner TEXT NOT NULL, op_key TEXT NOT NULL, project_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL, html TEXT NOT NULL, PRIMARY KEY (owner, op_key));
 CREATE TABLE IF NOT EXISTS ownership_transfers (
   transfer_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, from_owner TEXT NOT NULL,
   to_owner TEXT NOT NULL, site_id TEXT, epoch INTEGER,
@@ -90,6 +105,7 @@ const ID = /^[A-Za-z0-9_-]{1,128}$/;
 // Server-generated site IDs must be long enough to be unguessable.
 const SITE = /^[A-Za-z0-9_-]{16,128}$/;
 const MAX_DOCUMENT = 160000;
+const DIGEST = /^[0-9a-f]{64}$/;
 const is = (re, v) => typeof v === "string" && re.test(v);
 
 export class PublicationError extends Error {
@@ -110,7 +126,31 @@ export function validDocument(html) {
   );
 }
 
-function validateRequest({ owner, projectId, opKey, kind, revisionId, expectedEpoch }) {
+// Identity of a built page: what the review screen shows and publish confirms.
+export async function artifactDigest(html) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Builds and validates the public page for one saved revision the caller owns.
+// Read-only: the review screen uses it, and requestChange repeats it before
+// recording. `build(html)` returns the public page or throws PublicationError.
+// Returns null when the caller has no such project or revision.
+export async function prepareArtifact(db, { owner, projectId, revisionId }, build = (h) => h) {
+  const rev = await db.first(
+    `SELECT r.html FROM revisions r JOIN projects p ON p.project_id = r.project_id
+            WHERE r.project_id = ?1 AND r.revision_id = ?2 AND p.owner = ?3`,
+    [projectId, revisionId, owner],
+  );
+  if (!rev) return null;
+  const html = await build(rev.html);
+  if (!validDocument(html))
+    throw new PublicationError("invalid_document", "The page is not a complete HTML document.");
+  return { html, digest: await artifactDigest(html) };
+}
+
+function validateRequest(request) {
+  const { owner, projectId, opKey, kind, revisionId, expectedEpoch, reviewedDigest } = request;
   if (typeof owner !== "string" || !owner || owner.length > 256)
     throw new PublicationError("unauthenticated", "A verified owner is required.");
   if (kind !== "publish" && kind !== "unpublish")
@@ -119,6 +159,8 @@ function validateRequest({ owner, projectId, opKey, kind, revisionId, expectedEp
   if (!is(KEY, opKey)) throw new PublicationError("invalid", "Invalid operation key.");
   if (kind === "publish" && !is(ID, revisionId))
     throw new PublicationError("invalid", "Invalid revision.");
+  if (kind === "publish" && !is(DIGEST, reviewedDigest))
+    throw new PublicationError("invalid", "Invalid reviewed page.");
   if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0)
     throw new PublicationError("invalid", "Invalid expected version.");
 }
@@ -127,19 +169,31 @@ const OWNED = "EXISTS (SELECT 1 FROM projects WHERE project_id = ?2 AND owner = 
 
 // Step 1 (owner store): record the operation and the new desired version.
 // Returns the recorded operation; replaying the same key returns it unchanged
-// while the caller still owns the project.
-export async function requestChange(db, request, newId) {
+// while the caller still owns the project. A replay never rebuilds the page.
+export async function requestChange(db, request, newId, build) {
   validateRequest(request);
   const { owner, projectId, opKey, kind, expectedEpoch } = request;
   const revisionId = kind === "publish" ? request.revisionId : null;
+  const digest = kind === "publish" ? request.reviewedDigest : null;
   const site = newId();
   if (!is(SITE, site)) throw Error("Invalid generated site ID");
+  let html = null;
+  if (kind === "publish") {
+    const known = await db.first(
+      "SELECT 1 AS found FROM publication_ops WHERE owner = ?1 AND op_key = ?2",
+      [owner, opKey],
+    );
+    const built = known ? null : await prepareArtifact(db, request, build);
+    if (built && built.digest !== digest)
+      throw new PublicationError("review_changed", "The page changed since it was reviewed.");
+    html = built?.html ?? null;
+  }
   const fresh = "NOT EXISTS (SELECT 1 FROM publication_ops WHERE owner = ?1 AND op_key = ?3)";
   const revisionOk =
     kind === "publish"
-      ? "EXISTS (SELECT 1 FROM revisions WHERE project_id = ?2 AND revision_id = ?4)"
+      ? "?9 IS NOT NULL AND EXISTS (SELECT 1 FROM revisions WHERE project_id = ?2 AND revision_id = ?4)"
       : "1";
-  const params = [owner, projectId, opKey, revisionId, site, kind, expectedEpoch];
+  const params = [owner, projectId, opKey, revisionId, site, kind, expectedEpoch, digest, html];
   const results = await db.batch([
     // First publish only: allocate the stable site ID.
     stmt(
@@ -150,10 +204,20 @@ export async function requestChange(db, request, newId) {
     ),
     stmt(
       `INSERT INTO publication_ops
-              (op_key, owner, project_id, kind, revision_id, site_id, epoch, expected_epoch, status)
-            SELECT ?3, ?1, ?2, ?6, ?4, p.site_id, p.epoch + 1, ?7, 'pending'
+              (op_key, owner, project_id, kind, revision_id, site_id, epoch, expected_epoch, status,
+               artifact_digest)
+            SELECT ?3, ?1, ?2, ?6, ?4, p.site_id, p.epoch + 1, ?7, 'pending', ?8
             FROM publications p WHERE p.project_id = ?2 AND p.epoch = ?7 AND p.taken_down = 0
               AND ${OWNED} AND ${fresh} AND ${revisionOk}`,
+      params,
+    ),
+    // The exact page this operation publishes, written only with the operation.
+    stmt(
+      `INSERT INTO publication_artifacts (owner, op_key, project_id, epoch, html)
+            SELECT o.owner, o.op_key, o.project_id, o.epoch, ?9 FROM publication_ops o
+            WHERE o.owner = ?1 AND o.op_key = ?3 AND o.project_id = ?2 AND o.status = 'pending'
+              AND o.artifact_digest = ?8 AND ?9 IS NOT NULL
+            ON CONFLICT (owner, op_key) DO NOTHING`,
       params,
     ),
     stmt(
@@ -166,14 +230,20 @@ export async function requestChange(db, request, newId) {
     ),
     // Replays only return an operation while its recorder still owns the project.
     stmt(
-      `SELECT op_key, owner, project_id, kind, revision_id, site_id, epoch, expected_epoch, status
+      `SELECT op_key, owner, project_id, kind, revision_id, site_id, epoch, expected_epoch, status,
+              artifact_digest
             FROM publication_ops WHERE owner = ?1 AND op_key = ?3 AND project_id = ?2 AND ${OWNED}`,
       params,
     ),
   ]);
   const op = results.at(-1)?.[0];
   if (!op) throw await explainRefusal(db, request);
-  if (op.kind !== kind || op.revision_id !== revisionId || op.expected_epoch !== expectedEpoch)
+  if (
+    op.kind !== kind ||
+    op.revision_id !== revisionId ||
+    op.expected_epoch !== expectedEpoch ||
+    op.artifact_digest !== digest
+  )
     throw new PublicationError("idempotency_conflict", "Operation key reused with other inputs.");
   return op;
 }
@@ -264,6 +334,13 @@ export async function confirm(db, op, outcome) {
               AND EXISTS (SELECT 1 FROM projects WHERE project_id = ?2 AND owner = ?1)`,
       [op.owner, op.project_id, op.epoch, op.revision_id, expectedState(op.kind), status],
     ),
+    // Once the projection holds a newer change, older operations can only be
+    // superseded, so their stored pages are no longer needed.
+    stmt(
+      `DELETE FROM publication_artifacts WHERE project_id = ?1 AND epoch <
+              (SELECT confirmed_epoch FROM publications WHERE project_id = ?1)`,
+      [op.project_id],
+    ),
     stmt("SELECT status FROM publication_ops WHERE owner = ?1 AND op_key = ?2", [
       op.owner,
       op.op_key,
@@ -278,24 +355,28 @@ export async function confirm(db, op, outcome) {
 // The reply separates history from the present (LW62-PUBLICATION-02):
 //   - status: this operation's recorded outcome (applied/superseded);
 //   - observed: a fresh projection read taken AFTER confirmation, with its
-//     epoch and time. live/removed are derived from it only, and are null
+//     epoch and time. projectedLive/projectedRemoved are derived from it only, and are null
 //     ("unknown") when that read fails. They describe that observation, not
-//     a guarantee about later moments.
-export async function runChange(db, projection, request, newId = randomSiteId) {
-  const op = await requestChange(db, request, newId);
+//     a guarantee about later moments, and say nothing about the public
+//     address: see confirmServing and publicationStatus.
+export async function runChange(db, projection, request, newId = randomSiteId, build) {
+  const op = await requestChange(db, request, newId, build);
   // Ownership fence at the cross-store handoff, for publish and unpublish:
   // the recorder must still own the project immediately before the apply.
   // transferOwnership() also advances the epoch and fences the projection,
   // so an apply that slips past this check is superseded or frozen there.
   let html = null;
   if (op.kind === "publish") {
-    const rev = await db.first(
-      `SELECT r.html FROM revisions r JOIN projects p ON p.project_id = r.project_id
-            WHERE r.project_id = ?1 AND r.revision_id = ?2 AND p.owner = ?3`,
-      [op.project_id, op.revision_id, op.owner],
+    const stored = await db.first(
+      `SELECT a.html FROM projects p LEFT JOIN publication_artifacts a
+              ON a.owner = p.owner AND a.op_key = ?2 AND a.project_id = p.project_id
+            WHERE p.project_id = ?1 AND p.owner = ?3`,
+      [op.project_id, op.op_key, op.owner],
     );
-    if (!rev) throw new PublicationError("not_found", "Project not found.");
-    html = rev.html;
+    if (!stored) throw new PublicationError("not_found", "Project not found.");
+    html = stored.html;
+    if (html !== null && (await artifactDigest(html)) !== op.artifact_digest)
+      throw new PublicationError("integrity", "The stored page does not match the operation.");
   } else {
     const owned = await db.first(
       "SELECT 1 AS owned FROM projects WHERE project_id = ?1 AND owner = ?2",
@@ -303,7 +384,10 @@ export async function runChange(db, projection, request, newId = randomSiteId) {
     );
     if (!owned) throw new PublicationError("not_found", "Project not found.");
   }
-  const { outcome } = await applyToProjection(projection, op, html);
+  const outcome =
+    op.kind === "publish" && html === null
+      ? await prunedOutcome(projection, op)
+      : (await applyToProjection(projection, op, html)).outcome;
   const status = await confirm(db, op, outcome);
   const observed = await observe(projection, op.site_id);
   const current = observed && observed.epoch === op.epoch;
@@ -314,9 +398,21 @@ export async function runChange(db, projection, request, newId = randomSiteId) {
     status,
     observed,
     servingEpoch: observed ? observed.epoch : null,
-    live: observed ? op.kind === "publish" && current && observed.state === "live" : null,
-    removed: observed ? op.kind === "unpublish" && current && observed.state === "revoked" : null,
+    projectedLive: observed ? op.kind === "publish" && current && observed.state === "live" : null,
+    projectedRemoved: observed
+      ? op.kind === "unpublish" && current && observed.state === "revoked"
+      : null,
   };
+}
+
+// A page is pruned only after a newer change reached the projection.
+async function prunedOutcome(projection, op) {
+  const row = await projection.first("SELECT epoch FROM public_sites WHERE site_id = ?1", [
+    op.site_id,
+  ]);
+  if (!(row?.epoch > op.epoch))
+    throw new PublicationError("integrity", "The stored page is missing.");
+  return "superseded";
 }
 
 async function observe(projection, siteId) {
@@ -329,6 +425,78 @@ async function observe(projection, siteId) {
   } catch {
     return null;
   }
+}
+
+// Step 4 (owner store): record what the public address was checked to serve.
+// Runs after a deploy, for any change the projection holds, including
+// transfers and takedowns. `check({ siteId, epoch, state })` is the hosting
+// layer's evidence (siteServing in static-sites.mjs) and must resolve to
+// { state: "confirmed" | "pending" | "unknown", at }. Monotonic and
+// idempotent; it never dispatches a publish or an upload. Returns the
+// evidence state.
+export async function confirmServing(db, projectId, check) {
+  if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
+  const pub = await db.first("SELECT * FROM publications WHERE project_id = ?1", [projectId]);
+  if (!pub) throw new PublicationError("not_found", "Project not found.");
+  if (pub.confirmed_epoch === 0) return "pending";
+  if (pub.served_epoch >= pub.confirmed_epoch) return "confirmed";
+  const evidence = await check({
+    siteId: pub.site_id,
+    epoch: pub.confirmed_epoch,
+    state: pub.confirmed_state,
+  });
+  if (evidence?.state !== "confirmed") return evidence?.state === "pending" ? "pending" : "unknown";
+  await db.batch([
+    stmt(
+      `UPDATE publications SET served_epoch = ?2, served_revision = ?3, served_state = ?4,
+              served_at = ?5
+            WHERE project_id = ?1 AND served_epoch < ?2`,
+      [projectId, pub.confirmed_epoch, pub.confirmed_revision, pub.confirmed_state, evidence.at],
+    ),
+  ]);
+  return "confirmed";
+}
+
+// What the owner may be told. Read-only. "live" and "unpublished" require a
+// checked public address for the latest change; otherwise the change is still
+// publishing, updating or removing, or its outcome is unconfirmed. `check` is
+// the same evidence function; it is asked only while a change is unsettled,
+// so another customer's deploy never changes a settled site's status.
+export async function publicationStatus(db, { owner, projectId }, check) {
+  if (typeof owner !== "string" || !owner)
+    throw new PublicationError("unauthenticated", "A verified owner is required.");
+  if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
+  const row = await db.first(
+    `SELECT p.owner AS project_owner, pub.* FROM projects p
+            LEFT JOIN publications pub ON pub.project_id = p.project_id
+            WHERE p.project_id = ?1 AND p.owner = ?2`,
+    [projectId, owner],
+  );
+  if (!row) throw new PublicationError("not_found", "Project not found.");
+  if (!row.site_id)
+    return { status: "not_published", epoch: 0, lastConfirmed: null, settled: true };
+  const settled = row.served_epoch === row.epoch;
+  const base = {
+    epoch: row.epoch,
+    siteId: row.site_id,
+    settled,
+    // The last state checked at the public address, not a claim about now.
+    lastConfirmed: row.served_epoch
+      ? { state: row.served_state, revisionId: row.served_revision, at: row.served_at }
+      : null,
+  };
+  if (row.taken_down) return { ...base, status: "taken_down" };
+  if (settled) return { ...base, status: row.served_state === "live" ? "live" : "unpublished" };
+  const evidence = check
+    ? await check({
+        siteId: row.site_id,
+        epoch: row.confirmed_epoch,
+        state: row.confirmed_state,
+      })
+    : null;
+  if (evidence?.state === "unknown") return { ...base, status: "unconfirmed" };
+  if (row.desired_revision === null) return { ...base, status: "removing" };
+  return { ...base, status: row.served_state === "live" ? "updating" : "publishing" };
 }
 
 // Founder-only ownership transfer (also the first step of deleting a
@@ -483,6 +651,7 @@ export async function takedown(db, projection, actor, projectId, newId = randomS
             WHERE project_id = ?1 AND confirmed_epoch < ?2`,
       [projectId, pub.epoch],
     ),
+    stmt("DELETE FROM publication_artifacts WHERE project_id = ?1", [projectId]),
   ]);
   return { siteId: pub.site_id, epoch: pub.epoch, blocked: true };
 }

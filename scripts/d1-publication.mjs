@@ -2,6 +2,7 @@
 // separate databases (owner store and public projection), persisted state,
 // D1 batch() atomicity and numbered-parameter binding. No credentials,
 // network or inference.
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,6 +63,13 @@ const schema = (sql) =>
     .map((s) => s.trim())
     .filter(Boolean);
 const key = (s) => (s + "-operation-key-000000").slice(0, 24);
+// The digest of the page each fixture revision builds to.
+const TEXT = { r1: "one", r2: "two", q1: "q1", q2: "q2", e1: "e1", e2: "e2" };
+const reviewed = (rev) =>
+  rev &&
+  createHash("sha256")
+    .update(`<!doctype html><html><body>${TEXT[rev]}</body></html>`)
+    .digest("hex");
 const pub = (rev, k, expectedEpoch) => ({
   owner: "alice",
   projectId: "p1",
@@ -69,6 +77,7 @@ const pub = (rev, k, expectedEpoch) => ({
   kind: "publish",
   revisionId: rev,
   expectedEpoch,
+  reviewedDigest: reviewed(rev),
 });
 const siteId = (n) => "site-" + String(n).padStart(12, "0");
 const S1 = siteId(1);
@@ -106,7 +115,7 @@ try {
   ]);
 
   const first = await runChange(db, projection, pub("r1", "a", 0), ids);
-  assert.deepEqual([first.siteId, first.epoch, first.live], [S1, 1, true]);
+  assert.deepEqual([first.siteId, first.epoch, first.projectedLive], [S1, 1, true]);
   // Cross-tenant: bob's project cannot be published by alice.
   await assert.rejects(
     requestChange(db, { ...pub("r1", "x", 0), projectId: "p2" }, ids),
@@ -134,10 +143,10 @@ try {
     { owner: "alice", projectId: "p1", opKey: key("c"), kind: "unpublish", expectedEpoch: 2 },
     ids,
   );
-  assert.equal(removed.removed, true);
+  assert.equal(removed.projectedRemoved, true);
   assert.equal((await applyToProjection(projection, pending, DOC("two"))).outcome, "superseded");
   const replay = await runChange(db, projection, pub("r2", "b", 1), ids);
-  assert.deepEqual([replay.live, replay.status], [false, "superseded"]);
+  assert.deepEqual([replay.projectedLive, replay.status], [false, "superseded"]);
   assert.equal((await servePublic(projection, S1, CSP)).status, 410);
   // A stale tab based on epoch 2 is refused.
   await assert.rejects(
@@ -147,14 +156,14 @@ try {
 
   // Republish keeps the stable URL with a newer epoch.
   const back = await runChange(db, projection, pub("r2", "d", 3), ids);
-  assert.deepEqual([back.siteId, back.epoch, back.live], [S1, 4, true]);
+  assert.deepEqual([back.siteId, back.epoch, back.projectedLive], [S1, 4, true]);
   const res = await servePublic(projection, S1, CSP);
   assert.equal(res.status, 200);
   assert.match(await res.text(), /two/);
 
   // Replaying the applied first publish now reports current truth, not history.
   const old = await runChange(db, projection, pub("r1", "a", 0), ids);
-  assert.deepEqual([old.status, old.live, old.servingEpoch], ["applied", false, 4]);
+  assert.deepEqual([old.status, old.projectedLive, old.servingEpoch], ["applied", false, 4]);
 
   // Founder takedown blocks the site and every later owner change.
   const down = await takedown(db, projection, { role: "founder" }, "p1", ids);
@@ -192,13 +201,14 @@ try {
     kind,
     revisionId,
     expectedEpoch,
+    reviewedDigest: reviewed(revisionId),
   });
   await runChange(db, projection, dana("publish", "p3a", 0, "q1"), ids);
   await runChange(db, projection, dana("unpublish", "p3b", 1), ids);
   await runChange(db, projection, dana("publish", "p3c", 2, "q2"), ids);
   const oldUnpub = await runChange(db, projection, dana("unpublish", "p3b", 1), ids);
   assert.deepEqual(
-    [oldUnpub.status, oldUnpub.removed, oldUnpub.servingEpoch],
+    [oldUnpub.status, oldUnpub.projectedRemoved, oldUnpub.servingEpoch],
     ["applied", false, 3],
   );
 
@@ -239,6 +249,7 @@ try {
       kind,
       revisionId,
       expectedEpoch,
+      reviewedDigest: reviewed(revisionId),
     });
     // Two runtimes race the first publish: exactly one wins, the other is stale.
     const first = await Promise.all([
@@ -261,7 +272,9 @@ try {
     const status = (await servePublic(projection2, site, CSP)).status;
     assert.equal(status, winner[0].value.kind === "publish" ? 200 : 410);
     assert.equal(
-      winner[0].value.kind === "publish" ? winner[0].value.live : winner[0].value.removed,
+      winner[0].value.kind === "publish"
+        ? winner[0].value.projectedLive
+        : winner[0].value.projectedRemoved,
       true,
     );
     // Concurrent replays of the same key from both runtimes converge on one epoch.
@@ -274,7 +287,7 @@ try {
       JSON.stringify(replays),
     );
     assert.deepEqual(
-      replays.map((r) => [r.value.epoch, r.value.live]),
+      replays.map((r) => [r.value.epoch, r.value.projectedLive]),
       [
         [3, true],
         [3, true],

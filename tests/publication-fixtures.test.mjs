@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +93,9 @@ const key = (s) => (s + "-operation-key-000000").slice(0, 24);
 const siteId = (n) => "site-" + String(n).padStart(12, "0");
 const S1 = siteId(1);
 const TK = key("transfer");
+// The page a customer reviewed for each fixture revision.
+const digestOf = (html) => createHash("sha256").update(html).digest("hex");
+const TEXT = { r1: "one", r2: "two", b1: "bob" };
 const pub = (rev, k, expectedEpoch, owner = "alice", projectId = "p1") => ({
   owner,
   projectId,
@@ -99,6 +103,7 @@ const pub = (rev, k, expectedEpoch, owner = "alice", projectId = "p1") => ({
   kind: "publish",
   revisionId: rev,
   expectedEpoch,
+  reviewedDigest: digestOf(DOC(TEXT[rev])),
 });
 const unpub = (k, expectedEpoch, owner = "alice", projectId = "p1") => ({
   owner,
@@ -119,8 +124,8 @@ test("first publish allocates one stable site ID server-side and serves it", asy
   const f = fixture(t);
   const a = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   assert.deepEqual(
-    { siteId: a.siteId, epoch: a.epoch, live: a.live, status: a.status },
-    { siteId: S1, epoch: 1, live: true, status: "applied" },
+    { siteId: a.siteId, epoch: a.epoch, projectedLive: a.projectedLive, status: a.status },
+    { siteId: S1, epoch: 1, projectedLive: true, status: "applied" },
   );
   const b = await runChange(f.db, f.projection, pub("r2", "b", 1), f.ids);
   assert.equal(b.siteId, S1, "stable URL per project");
@@ -207,7 +212,7 @@ test("an owner change in the projects table alone fences requests, replays and r
   assert.equal(pending.epoch, 2);
   // The new owner continues from the current epoch.
   const c = await runChange(f.db, f.projection, pub("r2", "carol", 3, "carol"), f.ids);
-  assert.deepEqual([c.siteId, c.epoch, c.live], [S1, 4, true]);
+  assert.deepEqual([c.siteId, c.epoch, c.projectedLive], [S1, 4, true]);
 });
 
 test("unpublish is acknowledged only after the tombstone is applied", async (t) => {
@@ -219,7 +224,7 @@ test("unpublish is acknowledged only after the tombstone is applied", async (t) 
   assert.equal(f.ownerRow("p1").confirmed_state, "live");
   assert.equal((await servePublic(f.projection, op.site_id, CSP)).status, 200);
   const done = await runChange(f.db, f.projection, unpub("u", 1), f.ids);
-  assert.equal(done.removed, true);
+  assert.equal(done.projectedRemoved, true);
   assert.equal((await servePublic(f.projection, op.site_id, CSP)).status, 410);
   assert.equal(f.publicRow(op.site_id).html, null);
   assert.equal(f.ownerRow("p1").confirmed_state, "revoked");
@@ -235,7 +240,10 @@ test("a stale publish or repair never resurrects a site after a newer unpublish"
   assert.equal(await confirm(f.db, stale, outcome), "superseded");
   // A later repair replay of the same key is also fenced.
   const replay = await runChange(f.db, f.projection, pub("r1", "slow", 0), f.ids);
-  assert.deepEqual([replay.live, replay.status, replay.servingEpoch], [false, "superseded", 2]);
+  assert.deepEqual(
+    [replay.projectedLive, replay.status, replay.servingEpoch],
+    [false, "superseded", 2],
+  );
   assert.equal(f.publicRow(stale.site_id).state, "revoked");
   assert.equal(f.ownerRow("p1").confirmed_state, "revoked");
 });
@@ -244,18 +252,21 @@ test("replaying an applied operation after a newer one reports current truth", a
   const f = fixture(t);
   // Publish A applied, then unpublish B: replaying A must not claim live.
   const a = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
-  assert.equal(a.live, true);
+  assert.equal(a.projectedLive, true);
   await runChange(f.db, f.projection, unpub("b", 1), f.ids);
   const replayA = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   assert.deepEqual(
-    [replayA.status, replayA.live, replayA.servingEpoch],
+    [replayA.status, replayA.projectedLive, replayA.servingEpoch],
     ["applied", false, 2],
     "historical status is kept, but it is not reported as live",
   );
   // Unpublish B applied, then republish C: replaying B must not claim removed.
   await runChange(f.db, f.projection, pub("r2", "c", 2), f.ids);
   const replayB = await runChange(f.db, f.projection, unpub("b", 1), f.ids);
-  assert.deepEqual([replayB.status, replayB.removed, replayB.servingEpoch], ["applied", false, 3]);
+  assert.deepEqual(
+    [replayB.status, replayB.projectedRemoved, replayB.servingEpoch],
+    ["applied", false, 3],
+  );
   assert.equal((await servePublic(f.projection, S1, CSP)).status, 200);
 });
 
@@ -279,7 +290,7 @@ test("a delayed acknowledgment racing a newer change is not reported as current"
   // What B's original caller sees: its recorded outcome, and a fresh
   // observation showing C, so B does not claim the site is removed.
   assert.equal(b.status, "applied");
-  assert.equal(b.removed, false);
+  assert.equal(b.projectedRemoved, false);
   assert.deepEqual([b.observed.epoch, b.observed.state, b.servingEpoch], [3, "live", 3]);
   assert.equal(typeof b.observed.at, "number");
   // B's late confirmation never moves the confirmed version backwards.
@@ -299,7 +310,7 @@ test("an unavailable observation is reported as unknown, never as live or remove
   };
   const a = await runChange(f.db, blind, pub("r1", "a", 0), f.ids);
   assert.deepEqual(
-    [a.status, a.live, a.removed, a.observed, a.servingEpoch],
+    [a.status, a.projectedLive, a.projectedRemoved, a.observed, a.servingEpoch],
     ["applied", null, null, null, null],
   );
   assert.equal(f.publicRow(S1).state, "live", "the change itself was applied");
@@ -371,7 +382,10 @@ test("a crash at each cross-store boundary is reconciled by replaying the key", 
   assert.equal(f.ownerRow("p1").confirmed_epoch, 0);
   // Reconcile: the same key converges without a second operation or epoch.
   const done = await runChange(f.db, f.projection, request, f.ids);
-  assert.deepEqual([done.siteId, done.epoch, done.live, done.status], [site, 1, true, "applied"]);
+  assert.deepEqual(
+    [done.siteId, done.epoch, done.projectedLive, done.status],
+    [site, 1, true, "applied"],
+  );
   assert.equal(f.ownerRow("p1").epoch, 1);
   assert.equal(f.ownerRow("p1").confirmed_epoch, 1);
 });
@@ -397,7 +411,7 @@ test("republish after unpublish keeps the URL with a newer epoch", async (t) => 
   await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
   await runChange(f.db, f.projection, unpub("b", 1), f.ids);
   const back = await runChange(f.db, f.projection, pub("r2", "c", 2), f.ids);
-  assert.deepEqual([back.siteId, back.epoch, back.live], [S1, 3, true]);
+  assert.deepEqual([back.siteId, back.epoch, back.projectedLive], [S1, 3, true]);
   assert.equal((await servePublic(f.projection, S1, CSP)).status, 200);
 });
 
@@ -428,6 +442,8 @@ test("input validation fails closed before any write", async (t) => {
     { ...pub("r1", "v", 0), revisionId: "r 1" },
     { ...pub("r1", "v", 0), revisionId: undefined },
     { ...pub("r1", "v", 0), kind: "delete" },
+    { ...pub("r1", "v", 0), reviewedDigest: undefined },
+    { ...pub("r1", "v", 0), reviewedDigest: "abc" },
     { ...pub("r1", "v", 0), expectedEpoch: undefined },
     { ...pub("r1", "v", 0), expectedEpoch: -1 },
     { ...pub("r1", "v", 0), expectedEpoch: "0" },
@@ -502,7 +518,7 @@ test("a founder transfer supersedes pending publish and unpublish and fences the
   // Replays by the previous owner are refused; the new owner continues.
   await assert.rejects(runChange(f.db, f.projection, unpub("u", 1), f.ids), code("not_found"));
   const c = await runChange(f.db, f.projection, unpub("cu", 3, "carol"), f.ids);
-  assert.deepEqual([c.epoch, c.removed], [4, true]);
+  assert.deepEqual([c.epoch, c.projectedRemoved], [4, true]);
   // Replaying the transfer is idempotent: it keeps its own epoch, reports the
   // newer change that followed it and does not advance anything.
   const replay = await transferOwnership(f.db, f.projection, founder, "p1", "carol", TK);
@@ -582,7 +598,7 @@ test("a transfer of a reserved, never-served site leaves a durable non-serving f
   );
   // The new owner publishes from the fence epoch; the fence marker clears.
   const c = await runChange(f.db, f.projection, pub("r2", "c", 2, "carol"), f.ids);
-  assert.deepEqual([c.epoch, c.live], [3, true]);
+  assert.deepEqual([c.epoch, c.projectedLive], [3, true]);
   assert.equal(f.publicRow(S1).fenced_from, null);
 });
 
@@ -595,7 +611,10 @@ test("a fenced served row records the epoch it was served from", async (t) => {
   // A replay of the pre-fence publish is distinguishable: not current.
   f.transfer("p1", "alice");
   const replay = await runChange(f.db, f.projection, pub("r1", "a", 0), f.ids);
-  assert.deepEqual([replay.status, replay.live, replay.servingEpoch], ["applied", false, 2]);
+  assert.deepEqual(
+    [replay.status, replay.projectedLive, replay.servingEpoch],
+    ["applied", false, 2],
+  );
 });
 
 test("a lost transfer acknowledgment followed by a newer change replays at the transfer's own epoch", async (t) => {
@@ -612,7 +631,7 @@ test("a lost transfer acknowledgment followed by a newer change replays at the t
   assert.equal(f.publicRow(S1).epoch, 1);
   // The new owner publishes and is served at epoch 4 before the transfer is replayed.
   const c = await runChange(f.db, f.projection, pub("r2", "c", 3, "carol"), f.ids);
-  assert.deepEqual([c.epoch, c.live], [4, true]);
+  assert.deepEqual([c.epoch, c.projectedLive], [4, true]);
   const before = { owner: f.ownerRow("p1"), site: f.publicRow(S1) };
   // Replay fences at the recorded epoch 3, not the project's current epoch 4,
   // and leaves the newer desired, served and confirmed records untouched.

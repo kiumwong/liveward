@@ -773,6 +773,31 @@ export async function releaseStatus(store) {
   return { released: true, generation: s.deployed_generation };
 }
 
+// Evidence for one site (used by confirmServing and publicationStatus in
+// publication.mjs). A deployed generation is recorded only after the public
+// origin was checked, so:
+//   - live: that generation contains this site at exactly this epoch;
+//   - not live: it does not contain the site at all, nothing of it is cached
+//     for upload, and its removal is not still waiting for a 404 check.
+// Call it only for a change the projection already holds. Everything is read
+// in one statement. "unknown" means the serving outcome is uncertain.
+export async function siteServing(store, { siteId, epoch, state }) {
+  const [d] = await all(
+    store,
+    "SELECT d.state, d.fingerprint, d.deployed_at, " +
+      EVIDENCED +
+      " AS evidenced, EXISTS (SELECT 1 FROM static_assets WHERE site_id = ?1) AS cached, EXISTS (SELECT 1 FROM static_removals WHERE site_id = ?1 AND state = 'pending') AS removing FROM static_deploy d WHERE d.id = 1",
+    [siteId],
+  );
+  if (!d) throw new StaticDeployError("store_unavailable");
+  if (d.state === "unknown") return { state: "unknown" };
+  if (d.state !== "deployed" || !d.evidenced) return { state: "pending" };
+  const entry = (d.fingerprint ?? "").split(",").find((e) => e.startsWith(siteId + ":"));
+  const confirmed =
+    state === "live" ? entry === siteId + ":" + epoch : !entry && !d.cached && !d.removing;
+  return confirmed ? { state: "confirmed", at: d.deployed_at } : { state: "pending" };
+}
+
 // True when the projection has changed since the last verified deploy, or the
 // last run ended pending, unknown or failed. A scheduled run calls reconcile
 // when this is true, so recovery needs no later customer action.
