@@ -24,18 +24,27 @@ if (
         // production entry marker. Test staging is never a fallback.
         loadProductionWorkspace: () => import("/workspace-runtime/entry.mjs"),
       });
-      // Slice K: landing piece composes here, flag-off by default.
-      // Only a server-injected "true" imports the landing entry;
-      // absent = legacy Studio untouched, no landing module loaded.
-      if (globalThis.__LW_R92_FE1_ENABLED__ === "true") {
-        const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
-        composeLandingPiece({
-          document: globalThis.document,
-          window: globalThis.window,
-          env: { R92_FE1_ENABLED: "true" },
-          joined,
-          seam: globalThis.__LW_JOIN_SEAM__ ?? null,
-        });
+      // Slice R prototype: landing piece composes only when the
+      // server landing-config gate (independent of workspace mount)
+      // returns exact true. Absent/false/error = legacy untouched,
+      // no landing module loaded. No global/query/storage override.
+      // Create dispatch is joined.creationContract only.
+      try {
+        const { loadLandingFlag } = await import("../studio-landing-config-client.mjs");
+        if (await loadLandingFlag({ fetchFn: globalThis.fetch.bind(globalThis) })) {
+          const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
+          composeLandingPiece({
+            document: globalThis.document,
+            window: globalThis.window,
+            env: { R92_FE1_ENABLED: "true" },
+            joined,
+            seam: globalThis.__LW_JOIN_SEAM__ ?? null,
+          });
+        }
+      } catch {
+        // Landing is presentation-only: a landing import/compose
+        // failure leaves the joined workspace and legacy UI
+        // untouched. Never mark the workspace unavailable here.
       }
       return joined;
     })

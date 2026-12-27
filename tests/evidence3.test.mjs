@@ -575,15 +575,15 @@ test("18 two-tab: rename/delete announced; receiver repaints; deleted open site 
 });
 
 // 19 keyboard structure (Chrome drives real Tab in chrome-evidence3)
-test("19 keyboard structure: every control reachable-labelled, confirm focus, single live region", async () => {
+test("19 keyboard structure: every control reachable-labelled, confirm focus, one shared live region", async () => {
   const srv = mockServer();
   const { doc, m } = await signedIn(srv);
   await m.history();
   const names = buttons(doc).map((b) => b.getAttribute("aria-label") ?? b.textContent);
   assert.equal(new Set(names).size, names.length, `duplicate control names: ${names}`);
   const live = walkAll(doc).filter((e) => e.getAttribute("role") === "status");
-  assert.equal(live.length, 1);
-  assert.ok(!walkAll(doc).some((e) => e.getAttribute("aria-live")));
+  assert.equal(live.length, 1); // one shared announcer (ChatGPT ruling Dec 24)
+  assert.equal(walkAll(doc).filter((e) => e.getAttribute("aria-live") === "polite").length, 0);
 });
 
 // 20 CSS structure (Chrome measures in chrome-evidence3)
