@@ -30,7 +30,7 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
-async function readBody(request) {
+export async function readBody(request) {
   if (!request.body) return null;
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -64,7 +64,7 @@ async function readBody(request) {
 // Server-owned preparation uses the same model registry, message constructor,
 // reference validation and conservative bound as the pilot. No expanded photo
 // catalog here: test mode uses its existing legacy/null option consistently.
-function prepare(body, configuredModel) {
+export function prepare(body, configuredModel) {
   if (
     !body ||
     typeof body !== "object" ||
@@ -126,7 +126,7 @@ function prepare(body, configuredModel) {
   }
 }
 
-const codes = Object.freeze({
+export const codes = Object.freeze({
   completed: 200,
   disabled: 404,
   forbidden: 403,
@@ -150,7 +150,7 @@ function response(result) {
 
 // Only a provider response actually received before output validation fails
 // can be classified as failed_counted. A thrown provider call remains unknown.
-function dispatchOnce(provider) {
+export function dispatchOnce(provider) {
   return async (input) => {
     const model = chooseModel(undefined, input.modelId);
     if (

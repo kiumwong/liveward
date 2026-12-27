@@ -5,8 +5,10 @@ import {
   productionWorkspaceRequested,
   verifyProductionWorkspace,
   verifiedWorkspaceAsset,
+  workspaceSourceFence,
 } from "./workspace-production-policy.mjs";
 import { legacyWorkspaceIngressDisabled } from "./workspace-ingress-fence.mjs";
+import { guestGenerationRequest, handleGuestGeneration } from "./guest-generation.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 // Pinned by the reviewed V0.5.9 production asset build. No environment value,
 // query parameter or test fixture can replace this. The source and incarnation
@@ -104,6 +106,13 @@ export async function productionWorkspaceRoute(
       enabled: !!verified,
     });
   if (!verified) return unavailable();
+  if (verified.anonymous && guestGenerationRequest(request, env))
+    return handleGuestGeneration(request, env, {
+      attest: async () => {
+        const full = await verifyProductionWorkspace({ env, release, request });
+        return full ? workspaceSourceFence(full.mode) : null;
+      },
+    });
   if (verified.anonymous)
     return refuse(
       401,

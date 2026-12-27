@@ -163,7 +163,13 @@ test("token-free Workspace health reports binding presence without reads, AI or 
   const request = () => new Request("https://liveward.example/api/health");
   const data = await (await worker.fetch(request(), env)).json();
   assert.equal(data.configured, true);
-  assert.deepEqual(Object.keys(data).sort(), ["configured", "status", "version"]);
+  assert.deepEqual(Object.keys(data).sort(), [
+    "configured",
+    "guestGeneration",
+    "status",
+    "version",
+  ]);
+  assert.equal(data.guestGeneration, false);
   for (const invalid of [
     { ...env, DB: null },
     { ...env, WORKSPACE_CLOSURE_LEDGER: db },

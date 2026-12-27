@@ -46,6 +46,7 @@ import {
   workspaceIngressFenced,
   legacyWorkspaceIngressDisabled,
 } from "./workspace-ingress-fence.mjs";
+import { guestGenerationEnabled } from "./guest-generation.mjs";
 import { productionWorkspaceRequested } from "./workspace-production-policy.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
@@ -327,7 +328,12 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         env.DB !== env.WORKSPACE_CLOSURE_LEDGER &&
         typeof env.ASSETS?.fetch === "function"
       : !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32);
-    return json({ status: "ok", version: "0.5.9", configured });
+    return json({
+      status: "ok",
+      version: "0.5.9",
+      configured,
+      guestGeneration: guestGenerationEnabled(env),
+    });
   }
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
