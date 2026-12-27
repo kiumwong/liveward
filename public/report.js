@@ -12,7 +12,7 @@ export const REASONS = Object.freeze([
   ["other", "Something else"],
 ]);
 export const THANKS =
-  "Thanks for letting us know. If this site breaks our rules, we'll take action.";
+  "Thanks for letting us know. A person reviews reports. We can't confirm individual reports or outcomes.";
 
 // What to tell the reporter for a reply status.
 export function outcome(status, error) {

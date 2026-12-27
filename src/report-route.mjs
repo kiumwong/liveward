@@ -37,9 +37,9 @@ export async function handleReport(req, env, { now = Date.now() } = {}) {
     return reply(413, { error: "too_large" });
   let body;
   try {
-    const text = await req.text();
-    if (text.length > MAX_REPORT_BODY) return reply(413, { error: "too_large" });
-    body = JSON.parse(text);
+    const bytes = await req.arrayBuffer();
+    if (bytes.byteLength > MAX_REPORT_BODY) return reply(413, { error: "too_large" });
+    body = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return reply(400, { error: "invalid" });
   }
@@ -51,6 +51,9 @@ export async function handleReport(req, env, { now = Date.now() } = {}) {
       siteExists: legacySiteExists(env.DB),
     });
     if (!out.ok) return reply(400, { error: out.error });
+    // Fixed code, so a full allowance shows up in the logs. The reporter's
+    // answer does not change.
+    if (out.limited) console.warn("Liveward report", "limit_reached");
     return reply(200, out.response);
   } catch {
     // Fixed code only: never log the note, the site id or the request.

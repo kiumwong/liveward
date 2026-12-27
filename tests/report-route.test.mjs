@@ -5,6 +5,7 @@ import {
   ABUSE_REPORT_SCHEMA,
   REPORT_RECEIVED,
   REPORT_REASON_LABELS,
+  ROUTINE_PER_SITE_PER_DAY,
 } from "../src/abuse-reports.mjs";
 import { handleReport, MAX_REPORT_BODY } from "../src/report-route.mjs";
 import worker from "../src/worker.mjs";
@@ -73,6 +74,7 @@ test("guard, method, size and validation refusals write nothing", async () => {
     [post({ site: SITE, reason: "other" }, { "X-Liveward-Mutation": "" }), 403],
     [new Request(ORIGIN + "/api/report"), 405],
     [post("x".repeat(MAX_REPORT_BODY + 1)), 413],
+    [post(JSON.stringify({ site: SITE, reason: "other", note: "é".repeat(2100) })), 413],
     [post("{nope"), 400],
     [post({ site: "nope", reason: "other" }), 400],
     [post({ site: SITE, reason: "spam!" }), 400],
@@ -80,6 +82,22 @@ test("guard, method, size and validation refusals write nothing", async () => {
   for (const [req, status] of cases)
     assert.equal((await handleReport(req, e, { now: NOW })).status, status);
   assert.equal(count(e), 0);
+});
+
+test("a full allowance is logged as a fixed code; the reporter's answer is the same", async (t) => {
+  const e = env();
+  const warn = t.mock.method(console, "warn", () => {});
+  const send = () =>
+    handleReport(post({ site: SITE, reason: "other", note: "private" }), e, { now: NOW });
+  for (let i = 0; i < ROUTINE_PER_SITE_PER_DAY; i++) await send();
+  assert.equal(warn.mock.callCount(), 0);
+  const res = await send();
+  assert.deepEqual([res.status, await res.json()], [200, REPORT_RECEIVED]);
+  assert.equal(count(e), ROUTINE_PER_SITE_PER_DAY);
+  assert.deepEqual(
+    warn.mock.calls.map((c) => c.arguments),
+    [["Liveward report", "limit_reached"]],
+  );
 });
 
 test("a store failure is a 503 with a fixed code", async () => {

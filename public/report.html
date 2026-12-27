@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
     <title>Report a website — Liveward</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/report.js"></script>
@@ -15,7 +16,7 @@
       <h1>Report a website</h1>
       <p class="hint">
         Tell us about a website made with Liveward that breaks our rules. We don't ask who you are
-        and we don't store it.
+        and we don't store it. A person reviews reports, and nothing is taken down automatically.
       </p>
       <form id="reportForm" novalidate>
         <label for="reportSite">Website link</label>
@@ -24,7 +25,15 @@
           <legend>What's wrong?</legend>
         </fieldset>
         <label for="reportNote">Anything else we should know? (optional)</label>
-        <textarea id="reportNote" maxlength="1000" rows="4"></textarea>
+        <textarea
+          id="reportNote"
+          maxlength="1000"
+          rows="4"
+          aria-describedby="reportNoteHint"
+        ></textarea>
+        <p id="reportNoteHint" class="hint">
+          Please leave out personal details, passwords and payment information.
+        </p>
         <button id="reportSend" class="primary" type="submit">Send report</button>
         <p id="reportStatus" class="hint" role="status" aria-live="polite"></p>
       </form>
