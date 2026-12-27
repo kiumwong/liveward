@@ -249,9 +249,14 @@ const CLARIFY_MIN_LENGTH = 40;
 // it disabled — generation, refine, sample/import, candidate Apply/Discard,
 // undo/reopen and busy reset included. The legacy publish code below stays
 // dormant for V0.6 (#78); nothing here may dispatch publish/unpublish.
+// This build never calls the historical founder-token API. Public workspace
+// availability is verified separately by canonical bootstrap. A disabled or
+// absent config is unavailable, not permission to fall back to legacy.
+const PUBLIC_WORKSPACE_BOOT = true;
 const PUBLISHING_AVAILABLE = false;
-const PUBLISHING_UNAVAILABLE_COPY =
-  "Publishing isn't available yet — this is a temporary workspace for this session only.";
+const PUBLISHING_UNAVAILABLE_COPY = PUBLIC_WORKSPACE_BOOT
+  ? "Publishing isn't available yet."
+  : "Publishing isn't available yet — this is a temporary workspace for this session only.";
 function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
@@ -308,6 +313,7 @@ let livePublishedAt = "";
 // list is the session's record of them.
 let publishedReleases = [];
 let candidate = null;
+let joinedCandidateGuard = null;
 let lastGoodHtml = html;
 let committedHtml = html;
 // Raw uncommitted code-editor text (null = no pending edit). Typing never
@@ -319,6 +325,8 @@ let pendingStarter = -1;
 // the user switched projects (or a newer operation started) is discarded
 // instead of being committed into the wrong project.
 let operationSeq = 0;
+let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
+let workspaceBootState = "checking";
 // Two-step destructive confirmation for project deletion (project id or null).
 let deleteArmedId = null;
 // Two-step destructive confirmation for release removal (release id or null).
@@ -523,7 +531,7 @@ function businessName() {
   return $("title").value.trim();
 }
 function pilotTokenPresent() {
-  return Boolean($("token").value.trim());
+  return !PUBLIC_WORKSPACE_BOOT && Boolean($("token").value.trim());
 }
 // Normalized identity for a submitted or evidence URL: the same
 // normalization the server applies in websiteSource (origin + pathname,
@@ -720,6 +728,8 @@ function renderPhotoSwap() {
     upload.textContent = "Use my own photo";
     upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
     upload.disabled = busy;
+    let pickerOperation = null;
+    let pickerFileSequence = null;
     upload.onclick = () => {
       if (photoEditBlocked()) return;
       if (!alt.value.trim()) {
@@ -730,20 +740,34 @@ function renderPhotoSwap() {
         $("photoRights").focus();
         return status("Confirm you have the right to use photos you upload.");
       }
+      pickerOperation = operationSeq;
+      pickerFileSequence = editorFileSequence;
       file.click();
     };
+    const rowProject = currentProjectId;
+    const rowRevision = draftRevision;
+    const rowHtml = html;
     file.onchange = async () => {
       const chosen = file.files[0];
-      if (!chosen || busy) return;
+      if (
+        !chosen ||
+        busy ||
+        rowProject !== currentProjectId ||
+        rowRevision !== draftRevision ||
+        rowHtml !== html ||
+        (pickerOperation !== null &&
+          (pickerOperation !== operationSeq || pickerFileSequence !== editorFileSequence))
+      )
+        return;
+      pickerOperation = null;
+      pickerFileSequence = null;
       // The page may change while the photo is processed; apply only to
       // the exact document the row was built from (LW121 Muse P3).
-      const startHtml = html;
-      setBusy(true);
+      const task = beginEditorFileTask({ ownsBusy: true });
       let next = null;
       try {
         const image = await compressUpload(chosen);
-        if (html !== startHtml || pendingCode !== null || candidate)
-          throw Error("The page changed while your photo was processing. Choose it again.");
+        if (!task.current() || pendingCode !== null || candidate) return;
         const out = replaceWithUpload(html, photo.position, image.src, {
           alt: alt.value.trim(),
           width: image.width,
@@ -753,12 +777,14 @@ function renderPhotoSwap() {
         next = out.html;
         photoAltDrafts.delete(photo.position);
       } catch (e) {
+        if (!task.current()) return;
         status(e.message);
         photoFocus = upload.id;
       } finally {
-        file.value = "";
-        setBusy(false);
+        if (task.owns()) file.value = "";
+        task.finish();
       }
+      if (!task.current()) return;
       if (next)
         applyPhotoChange(
           next,
@@ -789,6 +815,51 @@ $("photoUndo").onclick = () => {
   render();
   status("Photo change undone.");
 };
+// File preparation can finish after the editor has changed. Keep ownership of
+// the local UI operation separate from the saved document revision.
+let editorFileSequence = 0;
+let editorFileBusy = null;
+function beginEditorFileTask({ ownsBusy = false } = {}) {
+  const id = ++editorFileSequence;
+  const project = currentProjectId;
+  const operation = operationSeq;
+  const revision = draftRevision;
+  const original = html;
+  const pending = pendingCode;
+  const originalCandidate = candidate;
+  const joined = joinedMode;
+  const owns = () =>
+    id === editorFileSequence &&
+    project === currentProjectId &&
+    operation === operationSeq &&
+    joined === joinedMode;
+  if (ownsBusy) {
+    editorFileBusy = id;
+    setBusy(true);
+  }
+  return {
+    owns,
+    current: () =>
+      owns() &&
+      revision === draftRevision &&
+      original === html &&
+      pending === pendingCode &&
+      originalCandidate === candidate,
+    finish() {
+      if (editorFileBusy === id) {
+        editorFileBusy = null;
+        setBusy(false);
+      }
+    },
+  };
+}
+function invalidateEditorFileTask() {
+  editorFileSequence++;
+  if (editorFileBusy !== null) {
+    editorFileBusy = null;
+    setBusy(false);
+  }
+}
 function status(message) {
   $("status").textContent = message;
 }
@@ -841,6 +912,8 @@ function setBusy(v) {
   enforcePublishBoundary();
 }
 async function api(path, body, onProgress) {
+  if (PUBLIC_WORKSPACE_BOOT)
+    throw new Error("This action is not available in the private workspace.");
   if (!PUBLISHING_AVAILABLE && (path === "publish" || path === "unpublish"))
     throw new Error(PUBLISHING_UNAVAILABLE_COPY);
   const token = $("token").value.trim();
@@ -983,7 +1056,7 @@ function showMetrics(data) {
     else parts.push("Neuron usage not reported");
     if (m.elapsedMs != null) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
   }
-  if (data?.attemptsRemaining != null)
+  if (!PUBLIC_WORKSPACE_BOOT && data?.attemptsRemaining != null)
     parts.push(data.attemptsRemaining + " pilot attempts left today (UTC)");
   $("metrics").textContent = parts.join(" · ");
 }
@@ -993,7 +1066,9 @@ function updateLabels() {
   $("editorTitle").textContent = name;
   $("draftState").textContent =
     draftRevision > 0
-      ? "Draft revision " + draftRevision + " (this session)"
+      ? PUBLIC_WORKSPACE_BOOT
+        ? "Current draft preview"
+        : "Draft revision " + draftRevision + " (this session)"
       : "Sample preview — no draft yet";
   $("liveState").textContent =
     liveRevision === null
@@ -1011,7 +1086,10 @@ function updateLabels() {
   $("redoButton").disabled = busy || !draftFuture.length;
   $("savedBriefBox").hidden = !savedBrief;
   if (savedBrief) {
-    $("savedBriefText").textContent = "Brief used for this draft (this session): " + savedBrief;
+    $("savedBriefText").textContent =
+      (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief;
     $("savedBriefRefs").textContent =
       references.length === 0
         ? "No inspiration websites in this session."
@@ -1047,8 +1125,25 @@ function watchPreviewLoad(frame) {
     if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
   };
 }
+// Changing srcdoc on a frame that already loaded a document is a navigation
+// that adds a session-history entry for the whole tab. Chromium then drops the
+// Forward entries after a same-document Back, so a restored view could never be
+// followed by Forward. A fresh frame's first load replaces its initial
+// about:blank instead and adds no entry, so every later preview is a new frame.
 function setPreview(doc) {
-  const frame = $("preview");
+  let frame = $("preview");
+  // The preview is sandboxed without allow-same-origin, so its document is not
+  // readable; a previously set srcdoc means it has already loaded one.
+  if (
+    typeof frame.hasAttribute === "function" &&
+    frame.hasAttribute("srcdoc") &&
+    typeof frame.replaceWith === "function"
+  ) {
+    const fresh = frame.cloneNode(false);
+    fresh.removeAttribute("srcdoc");
+    frame.replaceWith(fresh);
+    frame = fresh;
+  }
   watchPreviewLoad(frame);
   frame.srcdoc = doc;
   previewLoadedHidden = !shown(frame);
@@ -1062,16 +1157,97 @@ function revealPreview() {
   fresh.srcdoc = frame.srcdoc;
   frame.replaceWith(fresh);
 }
+let rescuedFocus = null;
+const rescueHeadingIds = [
+  "lw-landing-heading",
+  "landingHeading",
+  "editorHeading",
+  "workspaceMountTitle",
+  "projectsHeading",
+  "reviewHeading",
+];
+function stageOfElement(el) {
+  if (el.closest?.("#lw-landing-root, #landing")) return "landing";
+  if (el.closest?.("#editor")) return "editor";
+  if (el.closest?.("#projectsView")) return "projects";
+  if (el.closest?.("#reviewStage")) return "review";
+  return null;
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
     name = draftRevision > 0 ? "editor" : "landing";
   }
   currentStage = name;
-  $("landing").hidden = name !== "landing";
+  // One screen-state owner: when R9.2 landing is mounted it replaces the
+  // legacy composer; other stages hide it. Flag-off root stays hidden.
+  const r92Root = $("lw-landing-root");
+  const r92On = r92Root?.dataset?.lwLandingMounted === "true";
+  if (r92Root) r92Root.hidden = !(r92On && name === "landing");
+  $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
-  $("projectsView").hidden = name !== "projects";
+  // #227: in joined mode the workspace mount IS the dashboard stage.
+  // The legacy session-only projects view (duplicate heading +
+  // temporary-workspace copy) never co-renders, and the mount does
+  // not trail below the landing/review stages. It stays visible in
+  // the editor, where its Save/History/consent controls live.
+  const mountEl = document.querySelector?.("#workspaceMount");
+  const joinedMount = !!mountEl && document.documentElement?.dataset?.workspaceMount === "on";
+  $("projectsView").hidden = joinedMount ? true : name !== "projects";
+  if (joinedMount) {
+    mountEl.hidden = name !== "projects" && name !== "editor";
+    // #227 return path: tell the mount which stage owns it so the
+    // dashboard refreshes its list and editor-only Save/History/
+    // consent controls never bleed into My websites (Job 8098593476).
+    if (mountEl.dataset) mountEl.dataset.stage = name;
+    try {
+      document.dispatchEvent?.(new CustomEvent("liveward:stage", { detail: name }));
+    } catch {
+      /* stage hint only; mount render still fences identity */
+    }
+  }
+  // Focus rescue: if the focused element was inside a stage this
+  // transition just hid (editor/dashboard heading on Home return),
+  // focus would drop to <body> and keyboard/SR users lose place.
+  // Move it to the incoming stage heading only in that case; callers
+  // that set focus after showStage (editor handoff) still win.
+  const active = document.activeElement;
+  // Temporary fence/restore (pageshow/popstate canonical reopen) hides
+  // then re-shows a stage in one sequence. If focus was rescued from an
+  // element in the stage now returning and the user has not moved focus
+  // elsewhere, restore that exact element (e.g. Design tab) instead of
+  // stranding focus on a heading. Hosted validate regression, Slice R.
+  if (
+    rescuedFocus?.el?.isConnected &&
+    rescuedFocus.stage === name &&
+    active &&
+    rescueHeadingIds.includes(active.id) &&
+    !rescuedFocus.el.closest?.("[hidden]")
+  ) {
+    const el = rescuedFocus.el;
+    rescuedFocus = null;
+    el.focus?.();
+    updateFlow();
+    revealPreview();
+    return;
+  }
+  if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const fromStage = stageOfElement(active);
+    if (fromStage && fromStage !== name) rescuedFocus = { el: active, stage: fromStage };
+    const target =
+      name === "landing"
+        ? $(r92On ? "lw-landing-heading" : "landingHeading")
+        : name === "editor"
+          ? $("editorHeading")
+          : name === "projects"
+            ? (document.getElementById("workspaceMountTitle") ?? $("projectsHeading"))
+            : $("reviewHeading");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus?.();
+    }
+  }
   updateFlow();
   revealPreview();
 }
@@ -1381,6 +1557,7 @@ function hideCandidate() {
 }
 // --- Creation ---------------------------------------------------------------
 async function createWebsite() {
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns generation
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
@@ -1439,6 +1616,7 @@ async function createWebsite() {
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
 async function refineWebsite() {
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns refinement
   if (busy) return;
   const instruction = $("refineInput").value.trim();
   if (!instruction) {
@@ -1517,6 +1695,11 @@ async function refineWebsite() {
 }
 function applyCandidate() {
   if (!candidate) return;
+  if (joinedMode && joinedCandidateGuard?.() !== true) {
+    $("candidateError").textContent =
+      "Your account or editor changed. Discard this candidate and reopen.";
+    return;
+  }
   if (candidate.baseRevision !== draftRevision) {
     $("candidateError").textContent =
       "The draft changed since this candidate was created (now revision " +
@@ -1525,6 +1708,7 @@ function applyCandidate() {
     return;
   }
   const next = candidate.html;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   commitDraft(next, "Applied refinement");
@@ -1533,6 +1717,7 @@ function applyCandidate() {
 }
 function discardCandidate() {
   if (!candidate) return;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   render();
@@ -1592,7 +1777,9 @@ function populateReview() {
     draftRevision +
     " only. A candidate is never published until you apply it.";
   $("reviewSavedBrief").textContent = savedBrief
-    ? "Brief used for this draft (this session): " + savedBrief
+    ? (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief
     : "No draft brief yet in this session.";
 }
 function openPublishDialog() {
@@ -1984,6 +2171,22 @@ function renderFeatureLibrary() {
     (full ? ". Untick one to choose a different feature." : ".");
   if (count && count.textContent !== text) count.textContent = text;
 }
+// Which analysis inputs were sampled. A styles-only sample never claims the
+// page itself was cut.
+function samplingNote(e) {
+  // Evidence saved before top-and-bottom sampling kept only the page's
+  // first part; keep describing it that way when a project is reopened.
+  if (e.pageSampled === true && e.pageWindow !== "top-bottom")
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
+      : " · Some source details were sampled — only the first part of the page was analyzed";
+  if (e.pageSampled === true)
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — long page, part of the middle and some styles were skipped"
+      : " · Some source details were sampled — long page, part of the middle was skipped";
+  if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
+  return "";
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -1998,10 +2201,13 @@ function renderReferences() {
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
-          ? " · Browser layout measured"
+          ? e.layoutSampled === true
+            ? " · Browser layout measured on sampled styles"
+            : " · Browser layout measured"
           : e.projectionStatus === "signals-only"
             ? " · Source signals only — browser layout not measured"
-            : " · Source signals ready");
+            : " · Source signals ready") +
+      (e.coverage === "partial" ? "" : samplingNote(e));
     const trait = document.createElement("input");
     trait.type = "text";
     trait.className = "reference-trait";
@@ -2111,6 +2317,7 @@ function renderReferences() {
   updateCreationReady();
 }
 async function addInspiration() {
+  if (PUBLIC_WORKSPACE_BOOT) return referenceStatus("Website analysis is temporarily unavailable.");
   if (busy) return;
   if (references.length >= 3) return referenceStatus("You can add up to three websites.");
   if (!$("referenceConsent").checked) {
@@ -2172,9 +2379,13 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : references.length === 3
-          ? "All three websites added."
-          : "Website added. Enter another link to add more inspiration.",
+        : data.evidence.pageSampled === true && data.evidence.pageWindow === "top-bottom"
+          ? "Website added. It's a long page, so the top and bottom were analyzed and part of the middle was skipped."
+          : data.evidence.stylesSampled === true
+            ? "Website added. Some of its styles were sampled, not read in full."
+            : references.length === 3
+              ? "All three websites added."
+              : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
@@ -2190,27 +2401,61 @@ async function addInspiration() {
 // --- Creation readiness & auth gate -----------------------------------------
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
-  const auth = pilotTokenPresent();
+  const auth = joinedMode || pilotTokenPresent();
   // Without the token, Create stays clickable and opens the Pilot access
   // panel, so the gate is discoverable (V0.5.2 hid the token field).
-  $("generate").disabled = busy || !hasSummary;
-  $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
-  $("creationHint").textContent = !hasSummary
-    ? "Describe your project first."
-    : !auth
-      ? "Enter the founder pilot token (person icon, top right) to generate or refine."
-      : !references.length
-        ? "Ready to generate. Add inspiration to influence the design and outcome."
-        : "Ready to generate with your selected website inspiration.";
+  $("generate").disabled = busy || !hasSummary || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("refine").disabled =
+    busy || !hasSummary || !auth || draftRevision === 0 || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("creationHint").textContent = PUBLIC_WORKSPACE_BOOT
+    ? !joinedMode
+      ? "Private workspace is temporarily unavailable. Please try again later."
+      : !hasSummary
+        ? "Describe your project first."
+        : "Sign in to generate. Check your account for generation availability."
+    : !hasSummary
+      ? "Describe your project first."
+      : joinedMode
+        ? "2 generations + 3 refinements per day. Resets daily."
+        : !auth
+          ? "Enter the founder pilot token (person icon, top right) to generate or refine."
+          : !references.length
+            ? "Ready to generate. Add inspiration to influence the design and outcome."
+            : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
-  $("addReference").disabled = busy || references.length >= 3;
+  $("addReference").disabled = PUBLIC_WORKSPACE_BOOT || busy || references.length >= 3;
   $("referenceUrl").disabled = busy || references.length >= 3;
   $("insertArtwork").disabled = busy || !$("artwork").value;
   $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 function updateAuthState() {
+  const availability = $("workspaceAvailability");
+  availability.hidden = !PUBLIC_WORKSPACE_BOOT || workspaceBootState === "available";
+  const availabilityText =
+    workspaceBootState === "checking"
+      ? "Checking private workspace…"
+      : workspaceBootState === "unavailable"
+        ? "Private workspace is temporarily unavailable. Please try again later."
+        : "";
+  if (availability.textContent.trim() !== availabilityText)
+    availability.textContent = availabilityText;
+  if (!availability.hidden) availability.setAttribute("role", "status");
+  if (PUBLIC_WORKSPACE_BOOT) {
+    const token = $("token");
+    token.value = "";
+    token.hidden = true;
+    token.disabled = true;
+    // Joined mode: studio-join owns this line from verified identity;
+    // never repaint a signed-in account as needing sign-in (#227).
+    if (!joinedMode)
+      $("signinState").textContent =
+        "Private workspace is temporarily unavailable. Sign-in is available separately.";
+    $("projectsButton").disabled = !joinedMode;
+    updateCreationReady();
+    return;
+  }
   $("signinState").textContent = pilotTokenPresent()
     ? "Founder pilot token entered — generation and refinement are enabled. This is not account sign-in."
     : "Founder pilot token not entered — enter it to generate or refine.";
@@ -2253,8 +2498,9 @@ function mobile(on) {
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
 function selectTab(name) {
-  for (const tabName of ["Design", "Sections", "Refine"]) {
+  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
+    $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
   if (name === "Sections") renderSectionsOutline();
@@ -2293,6 +2539,7 @@ function snapshotProject() {
   };
 }
 function saveCurrentProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return; // never create a second session-only saved project list
   // Save whenever there is anything to keep — including a typed-only brief
   // (no saved brief, no draft, no project id yet).
   if (
@@ -2316,7 +2563,16 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  invalidateEditorFileTask();
   photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("photoRights").checked = false;
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
@@ -2362,7 +2618,16 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  invalidateEditorFileTask();
   photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("photoRights").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   currentProjectId = null;
   savedBrief = "";
   references = [];
@@ -2394,6 +2659,7 @@ function resetWorkspace() {
   showStage("landing");
 }
 function newProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return status("Create a website from Your websites.");
   if (busy) {
     status("Wait for the current operation to finish before starting a new website.");
     return;
@@ -2490,8 +2756,30 @@ $("redoButton").onclick = () => redo();
 $("corruptRestore").onclick = () => recoverLastGood();
 $("corruptSample").onclick = () => recoverSample();
 $("corruptFresh").onclick = () => recoverFresh();
+// A skip link is a focus shortcut, not Studio history navigation.
+$("studioSkip").onclick = (event) => {
+  if (
+    event.defaultPrevented ||
+    event.button > 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  $("studioMain").focus();
+};
 $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
+  if (PUBLIC_WORKSPACE_BOOT) {
+    if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    showStage("projects");
+    const title = document.getElementById("workspaceMountTitle");
+    title?.scrollIntoView?.({ block: "start" });
+    title?.focus?.();
+    return;
+  }
   if (busy) {
     status("Wait for the current operation to finish before switching projects.");
     return;
@@ -2510,7 +2798,7 @@ $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) $("token").focus();
+  if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
 };
 $("profileClose").onclick = () => {
   $("profilePanel").hidden = true;
@@ -2559,9 +2847,37 @@ $("clarificationDismiss").onclick = () => {
   $("clarification").hidden = true;
   $("prompt").focus();
 };
+for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  $("tab" + tabName).addEventListener("keydown", (event) => {
+    const names = ["Design", "Sections", "Refine", "Photos"];
+    const i = names.indexOf(tabName);
+    let next = null;
+    if (event.key === "ArrowRight") next = names[(i + 1) % names.length];
+    else if (event.key === "ArrowLeft") next = names[(i + names.length - 1) % names.length];
+    else if (event.key === "Home") next = names[0];
+    else if (event.key === "End") next = names[names.length - 1];
+    if (next) {
+      event.preventDefault();
+      selectTab(next);
+      $("tab" + next).focus();
+    }
+  });
+}
+$("profilePanel").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  $("profilePanel").hidden = true;
+  $("profileButton").setAttribute("aria-expanded", "false");
+  const landingProfile = $("lw-landing-profile");
+  (landingProfile && !landingProfile.hidden && landingProfile.offsetParent !== null
+    ? landingProfile
+    : $("profileButton")
+  ).focus();
+});
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
 $("tabRefine").onclick = () => selectTab("Refine");
+$("tabPhotos").onclick = () => selectTab("Photos");
 $("showCode").onclick = () => tab(true);
 $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);
@@ -2613,28 +2929,32 @@ $("discardCode").onclick = () => {
 };
 $("import").onchange = async () => {
   const file = $("import").files[0];
-  if (!file) return;
+  if (!file || busy) return;
   if (file.size > 160000) {
     status("HTML file exceeds the pilot limit.");
     $("import").value = "";
     return;
   }
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
     const value = await file.text();
+    if (!task.current()) return;
     const check = validateDraft(value);
     if (!check.ok) throw new Error("The imported file is invalid (" + check.reason + ").");
     commitDraft(value, "Imported HTML");
     status("HTML imported.");
   } catch (e) {
+    if (!task.current()) return;
     showCorrupt(e.message + " The current draft is unchanged.");
     status(e.message);
   } finally {
-    $("import").value = "";
+    if (task.owns()) $("import").value = "";
+    task.finish();
   }
 };
 $("download").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.href = URL.createObjectURL(new Blob([repairDocument(html).html], { type: "text/html" }));
   a.download = "liveward-website.html";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -2683,17 +3003,18 @@ async function compressUpload(file) {
 }
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
-  if (!file) return;
-  setBusy(true);
+  if (!file || busy) return;
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
     const { src } = await compressUpload(file);
+    if (!task.current()) return;
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
-    status(e.message);
+    if (task.current()) status(e.message);
   } finally {
-    $("imageUpload").value = "";
-    setBusy(false);
+    if (task.owns()) $("imageUpload").value = "";
+    task.finish();
   }
 };
 $("artwork").addEventListener("change", updateCreationReady);
@@ -2728,11 +3049,19 @@ fetch("/api/model-default")
     $("model").options[0].textContent = "Default · Unavailable";
   });
 fetch("/api/health")
-  .then((r) => r.json())
   .then((r) => {
-    $("health").textContent = r.configured
-      ? "Pilot ready · v" + (r.version ?? "unknown")
-      : "Cloud setup required";
+    if (!r.ok) throw Error("Service unavailable");
+    return r.json();
+  })
+  .then((r) => {
+    $("health").textContent =
+      r.configured === true
+        ? PUBLIC_WORKSPACE_BOOT
+          ? "Studio service available"
+          : "Pilot ready · v" + (r.version ?? "unknown")
+        : PUBLIC_WORKSPACE_BOOT
+          ? "Studio service status unavailable"
+          : "Cloud setup required";
   })
   .catch(() => {
     $("health").textContent = "Cloud service unavailable";
@@ -2751,3 +3080,152 @@ mountPublicAccount({
 });
 mobile(false);
 enforcePublishBoundary();
+
+// --- Joined-mode seam (Job, Dec 21 21:28 ET) -------------------------------
+// The join layer (join/studio-join.mjs) reads/applies the draft only
+// through this seam. lease() snapshots the canApply fence; applyGenerated
+// commits through the normal commitDraft history path. No token access.
+globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  // Single screen-state owner (ChatGPT #234): composed pieces route
+  // stage changes through showStage, never hide/show stages directly.
+  showStage: (name) => {
+    if (!["landing", "editor", "review", "projects"].includes(name)) return false;
+    showStage(name);
+    return true;
+  },
+  getHtml: () => html,
+  lease: () =>
+    Object.freeze({
+      projectId: currentProjectId,
+      draftRevision,
+      operationSeq,
+      html,
+    }),
+  // Exact account-owned reopen/clear; never run legacy project save or
+  // preserve previous-account undo/candidate/reference buffers.
+  replaceCanonicalProject: (newHtml, project = null) => {
+    if (typeof newHtml !== "string" || (project && typeof project.projectId !== "string"))
+      return false;
+    if (!project && newHtml !== "") return false;
+    operationSeq += 1;
+    joinedCandidateGuard = null;
+    projects = [];
+    resetWorkspace();
+    currentProjectId = project?.projectId ?? null;
+    html = newHtml;
+    committedHtml = newHtml;
+    lastGoodHtml = newHtml;
+    pendingCode = null;
+    draftRevision = project?.draftVersion > 0 ? project.draftVersion : 0;
+    revisionSeq = draftRevision;
+    if (project?.title) $("title").value = project.title;
+    $("code").value = newHtml;
+    render();
+    showStage(project && newHtml ? "editor" : "landing");
+    return true;
+  },
+  // Create-from-prompt support: the id of the open website (null when none), the
+  // user's chosen name and supported options, and a restore that only applies to
+  // the website just created. Opening a website resets the workspace, so options
+  // chosen before Create must be carried across explicitly. Disabled options
+  // (references, uploads) are never carried.
+  getCurrentProjectId: () => currentProjectId,
+  captureCreationOptions: () => ({
+    title: $("title").value,
+    model: $("model").value,
+    libraryPicks: [...libraryPicks],
+    referenceCount: references.length,
+  }),
+  restoreCreationOptions: (options, projectId) => {
+    if (!joinedMode || !options || currentProjectId !== projectId) return false;
+    libraryPicks = (options.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
+    if ([...$("model").options].some((o) => o.value === options.model))
+      $("model").value = options.model;
+    renderFeatureLibrary();
+    return true;
+  },
+  setCanonicalBrief: (brief, projectId) => {
+    if (!joinedMode || currentProjectId !== projectId || typeof brief !== "string") return false;
+    $("prompt").value = brief;
+    return true;
+  },
+  captureCanonicalGeneration: (kind) => {
+    if (!joinedMode || !currentProjectId || candidate || pendingCode !== null) return null;
+    const fingerprint = () =>
+      JSON.stringify({
+        kind,
+        projectId: currentProjectId,
+        revision: draftRevision,
+        operation: operationSeq,
+        html,
+        pendingCode,
+        prompt: kind === "refine" ? $("refineInput").value : $("prompt").value,
+        model: $("model").value,
+        references,
+        libraryPicks,
+      });
+    const original = fingerprint();
+    const outbound = kind === "refine" ? holdLocalImages(stripCuratedPhotos(html).html) : null;
+    const input = {
+      kind,
+      prompt: (kind === "refine" ? $("refineInput").value : $("prompt").value).trim(),
+      model: $("model").value,
+      references,
+      libraryFeatures: libraryPicks,
+      ...(outbound ? { html: outbound.html } : {}),
+    };
+    return {
+      input,
+      isCurrent: () => fingerprint() === original,
+      receive: (generated, canApply) => {
+        if (canApply() !== true || fingerprint() !== original) return false;
+        const restored = outbound ? restoreLocalImages(generated, outbound.held) : generated;
+        if (!validateDraft(restored).ok || canApply() !== true) return false;
+        if (kind === "refine") {
+          candidate = { html: restored, baseRevision: draftRevision, instruction: input.prompt };
+          joinedCandidateGuard = canApply;
+          $("candidateDetail").textContent =
+            "Based on draft revision " +
+            draftRevision +
+            ". The draft is unchanged until you apply it.";
+          $("candidatePanel").hidden = false;
+          $("candidateError").textContent = "";
+          render();
+          $("candidateApply").focus();
+        } else {
+          commitDraft(restored, "Generated website");
+          showStage("editor");
+        }
+        return true;
+      },
+    };
+  },
+  applyGenerated: (newHtml, kind) => {
+    if (typeof newHtml !== "string" || !newHtml) return false;
+    commitDraft(newHtml, kind === "refine" ? "Applied refinement" : "Generated website");
+    showStage("editor");
+    return true;
+  },
+  setWorkspaceUnavailable: () => {
+    invalidateEditorFileTask();
+    workspaceBootState = "unavailable";
+    joinedMode = false;
+    // Preserve the inactive editor's historical heading level.
+    $("editorHeading").setAttribute("aria-level", "2");
+    updateAuthState();
+    enforcePublishBoundary();
+  },
+  setJoinedMode: (on) => {
+    if (joinedMode !== (on === true)) invalidateEditorFileTask();
+    workspaceBootState = on === true ? "available" : "unavailable";
+    joinedMode = on === true;
+    // The landing H1 is hidden in the editor stage; promote its existing title
+    // in joined mode without replacing the node, its focus, or its contents.
+    $("editorHeading").setAttribute("aria-level", joinedMode ? "1" : "2");
+    updateAuthState();
+    enforcePublishBoundary();
+  },
+  get joinedMode() {
+    return joinedMode;
+  },
+});

@@ -1,5 +1,7 @@
 # Deployment runbook
 
+**V0.5.9 hold (December 23, 2026):** follow the [current release gates](V0.5.9.md), [capacity cutover review](V0.5.9-capacity-review.md) and [receipt review](V0.5.9-receipt-provisioning-review.md) before using this historical runbook. No remote migration or generic deployment command may be run for this candidate without scoped approval. Merge to main can trigger production deployment; a flag-off deployment and activation are separate decisions. The existing receipt schema is empty and not proof of authority.
+
 ## Current production
 
 Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.

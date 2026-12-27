@@ -1,0 +1,392 @@
+[
+  {
+    "type": "index",
+    "name": "account_operations_shared_day",
+    "tbl_name": "account_operations",
+    "sql": "CREATE INDEX account_operations_shared_day ON account_operations(day, units)"
+  },
+  {
+    "type": "index",
+    "name": "account_operations_single_active",
+    "tbl_name": "account_operations",
+    "sql": "CREATE UNIQUE INDEX account_operations_single_active ON account_operations(account_id)\n  WHERE state IN ('reserved', 'dispatched', 'unknown')"
+  },
+  {
+    "type": "index",
+    "name": "account_operations_usage",
+    "tbl_name": "account_operations",
+    "sql": "CREATE INDEX account_operations_usage ON account_operations(account_id, kind, day, state)"
+  },
+  {
+    "type": "index",
+    "name": "operation_metrics_day",
+    "tbl_name": "operation_metrics",
+    "sql": "CREATE INDEX operation_metrics_day ON operation_metrics(day)"
+  },
+  {
+    "type": "index",
+    "name": "public_account_erasure_due",
+    "tbl_name": "public_account_erasure_queue",
+    "sql": "CREATE INDEX public_account_erasure_due ON public_account_erasure_queue(retry_after,eligible_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_account_reconfirmation_expiry",
+    "tbl_name": "public_account_reconfirmation",
+    "sql": "CREATE INDEX public_account_reconfirmation_expiry ON public_account_reconfirmation(expires_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_oauth_browser_created",
+    "tbl_name": "public_oauth_flows",
+    "sql": "CREATE INDEX public_oauth_browser_created ON public_oauth_flows(browser_digest,created_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_oauth_challenge_browser_issued",
+    "tbl_name": "public_oauth_challenges",
+    "sql": "CREATE INDEX public_oauth_challenge_browser_issued ON public_oauth_challenges(browser_digest,issued_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_oauth_challenge_issued",
+    "tbl_name": "public_oauth_challenges",
+    "sql": "CREATE INDEX public_oauth_challenge_issued ON public_oauth_challenges(issued_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_oauth_created",
+    "tbl_name": "public_oauth_flows",
+    "sql": "CREATE INDEX public_oauth_created ON public_oauth_flows(created_at)"
+  },
+  {
+    "type": "index",
+    "name": "public_oauth_flow_expiry",
+    "tbl_name": "public_oauth_flows",
+    "sql": "CREATE INDEX public_oauth_flow_expiry ON public_oauth_flows(expires_at)"
+  },
+  {
+    "type": "index",
+    "name": "quality_metrics_day",
+    "tbl_name": "quality_metrics",
+    "sql": "CREATE INDEX quality_metrics_day ON quality_metrics(day)"
+  },
+  {
+    "type": "index",
+    "name": "reference_metrics_day",
+    "tbl_name": "reference_metrics",
+    "sql": "CREATE INDEX reference_metrics_day ON reference_metrics(day)"
+  },
+  {
+    "type": "index",
+    "name": "workspace_project_owner",
+    "tbl_name": "workspace_projects",
+    "sql": "CREATE INDEX workspace_project_owner ON workspace_projects(owner,updated_at DESC,id)"
+  },
+  {
+    "type": "index",
+    "name": "workspace_revisions_project",
+    "tbl_name": "workspace_revisions",
+    "sql": "CREATE INDEX workspace_revisions_project ON workspace_revisions(project_id, created_at)"
+  },
+  {
+    "type": "table",
+    "name": "account_operations",
+    "tbl_name": "account_operations",
+    "sql": "CREATE TABLE account_operations (\n    account_id TEXT NOT NULL REFERENCES auth_accounts(id),\n    op_key TEXT NOT NULL CHECK (length(op_key) BETWEEN 16 AND 128),\n    receipt TEXT NOT NULL UNIQUE CHECK (length(receipt) BETWEEN 16 AND 128),\n    kind TEXT NOT NULL CHECK (kind IN ('generation', 'refine', 'rewrite')),\n    day TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),\n    fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),\n    units INTEGER NOT NULL CHECK (units > 0),\n    plan TEXT NOT NULL CHECK (plan IN ('free', 'creator', 'pro')),\n    state TEXT NOT NULL CHECK (state IN ('reserved', 'dispatched', 'unknown', 'finished', 'failed_counted', 'released')),\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL,\n    dispatch_key TEXT UNIQUE CHECK (length(dispatch_key) BETWEEN 16 AND 128),\n    PRIMARY KEY (account_id, op_key)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "account_operations_cleanup",
+    "tbl_name": "account_operations_cleanup",
+    "sql": "CREATE TABLE account_operations_cleanup (\n    scope TEXT PRIMARY KEY CHECK (\n      scope = 'closed_months' OR (scope GLOB 'account:*' AND length(scope) > 8)\n    ),\n    created_at INTEGER NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "auth_account_sessions",
+    "tbl_name": "auth_account_sessions",
+    "sql": "CREATE TABLE auth_account_sessions (\n    digest TEXT PRIMARY KEY,\n    account_id TEXT NOT NULL REFERENCES auth_accounts(id),\n    expires_at INTEGER NOT NULL,\n    revoked INTEGER NOT NULL CHECK (revoked IN (0, 1))\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "auth_accounts",
+    "tbl_name": "auth_accounts",
+    "sql": "CREATE TABLE auth_accounts (\n    id TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,\n    active INTEGER NOT NULL CHECK (active IN (0, 1)),\n    UNIQUE (issuer, subject)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "auth_google_flows",
+    "tbl_name": "auth_google_flows",
+    "sql": "CREATE TABLE auth_google_flows (\n    state_digest TEXT PRIMARY KEY, browser_digest TEXT NOT NULL UNIQUE,\n    previous_digest TEXT, verifier TEXT NOT NULL, nonce TEXT NOT NULL,\n    expires_at INTEGER NOT NULL, phase INTEGER NOT NULL CHECK (phase IN (0, 1, 2)),\n    next_digest TEXT\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "auth_google_profiles",
+    "tbl_name": "auth_google_profiles",
+    "sql": "CREATE TABLE auth_google_profiles (\n    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE,\n    profile_json TEXT NOT NULL CHECK (json_valid(profile_json) AND json_type(profile_json)='object'),\n    first_public_login_at INTEGER NOT NULL,\n    last_public_login_at INTEGER NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "auth_login_write",
+    "tbl_name": "auth_login_write",
+    "sql": "CREATE TABLE auth_login_write (\n    digest TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,\n    candidate TEXT NOT NULL, previous_digest TEXT, expires_at INTEGER NOT NULL,\n    flow_digest TEXT NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "deployment_identity",
+    "tbl_name": "deployment_identity",
+    "sql": "CREATE TABLE deployment_identity (\n    singleton INTEGER PRIMARY KEY CHECK(singleton=1),\n    id TEXT NOT NULL,\n    restore_ready INTEGER NOT NULL DEFAULT 0 CHECK(restore_ready IN (0,1))\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "generation_quota",
+    "tbl_name": "generation_quota",
+    "sql": "CREATE TABLE generation_quota (\n  day TEXT PRIMARY KEY,\n  count INTEGER NOT NULL DEFAULT 0\n)"
+  },
+  {
+    "type": "table",
+    "name": "operation_metrics",
+    "tbl_name": "operation_metrics",
+    "sql": "CREATE TABLE operation_metrics (\n  id INTEGER PRIMARY KEY,\n  day TEXT NOT NULL,\n  session_id TEXT NOT NULL,\n  operation TEXT NOT NULL,\n  status INTEGER NOT NULL,\n  duration_ms INTEGER NOT NULL,\n  model TEXT,\n  reference_count INTEGER,\n  inference INTEGER NOT NULL DEFAULT 0,\n  input_tokens INTEGER,\n  output_tokens INTEGER,\n  total_tokens INTEGER,\n  neurons REAL\n)"
+  },
+  {
+    "type": "table",
+    "name": "public_account_closure_write",
+    "tbl_name": "public_account_closure_write",
+    "sql": "CREATE TABLE public_account_closure_write (\n    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_account_erasure_queue",
+    "tbl_name": "public_account_erasure_queue",
+    "sql": "CREATE TABLE public_account_erasure_queue (\n    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id),\n    closed_at INTEGER NOT NULL,\n    eligible_at INTEGER NOT NULL,\n    retry_after INTEGER NOT NULL DEFAULT 0\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_account_erasure_write",
+    "tbl_name": "public_account_erasure_write",
+    "sql": "CREATE TABLE public_account_erasure_write (\n    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_account_reconfirmation",
+    "tbl_name": "public_account_reconfirmation",
+    "sql": "CREATE TABLE public_account_reconfirmation (\n    session_digest TEXT PRIMARY KEY REFERENCES auth_account_sessions(digest) ON DELETE CASCADE,\n    state_digest TEXT NOT NULL UNIQUE,\n    subject TEXT NOT NULL,\n    verifier TEXT NOT NULL,\n    nonce TEXT NOT NULL,\n    started_at INTEGER NOT NULL,\n    expires_at INTEGER NOT NULL,\n    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2,3)),\n    CHECK (expires_at=started_at+300)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_oauth_challenges",
+    "tbl_name": "public_oauth_challenges",
+    "sql": "CREATE TABLE public_oauth_challenges (\n    intent TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,\n    issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,\n    cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0,1)),\n    CHECK (expires_at > issued_at AND expires_at-issued_at <= 300000)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_oauth_cleanup_sessions",
+    "tbl_name": "public_oauth_cleanup_sessions",
+    "sql": "CREATE TABLE public_oauth_cleanup_sessions (digest TEXT PRIMARY KEY) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_oauth_flows",
+    "tbl_name": "public_oauth_flows",
+    "sql": "CREATE TABLE public_oauth_flows (\n    state_digest TEXT PRIMARY KEY, challenge_intent TEXT NOT NULL UNIQUE,\n    token_digest TEXT NOT NULL UNIQUE, browser_digest TEXT NOT NULL,\n    verifier TEXT NOT NULL, nonce TEXT NOT NULL,\n    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,\n    phase INTEGER NOT NULL DEFAULT 0 CHECK (phase IN (0,1,2,3)),\n    CHECK (expires_at > created_at AND expires_at-created_at <= 600000)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_oauth_login_write",
+    "tbl_name": "public_oauth_login_write",
+    "sql": "CREATE TABLE public_oauth_login_write (\n    state_digest TEXT PRIMARY KEY, browser_digest TEXT NOT NULL,\n    digest TEXT NOT NULL, subject TEXT NOT NULL, candidate TEXT NOT NULL,\n    expires_at INTEGER NOT NULL, profile_json TEXT NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "public_oauth_session_links",
+    "tbl_name": "public_oauth_session_links",
+    "sql": "CREATE TABLE public_oauth_session_links (\n    state_digest TEXT PRIMARY KEY REFERENCES public_oauth_flows(state_digest),\n    digest TEXT NOT NULL UNIQUE REFERENCES auth_account_sessions(digest)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "quality_metrics",
+    "tbl_name": "quality_metrics",
+    "sql": "CREATE TABLE quality_metrics (\n  id INTEGER PRIMARY KEY,\n  day TEXT NOT NULL,\n  operation TEXT NOT NULL,\n  success INTEGER NOT NULL,\n  images INTEGER NOT NULL,\n  navigation INTEGER NOT NULL,\n  embeds INTEGER NOT NULL,\n  styles INTEGER NOT NULL,\n  unsupported INTEGER NOT NULL,\n  visual_references INTEGER NOT NULL\n)"
+  },
+  {
+    "type": "table",
+    "name": "reference_metrics",
+    "tbl_name": "reference_metrics",
+    "sql": "CREATE TABLE reference_metrics (\n  id INTEGER PRIMARY KEY,\n  day TEXT NOT NULL,\n  outcome TEXT NOT NULL,\n  duration_ms INTEGER NOT NULL,\n  dns_attempts INTEGER NOT NULL,\n  fallback_used INTEGER NOT NULL,\n  fallback_resolved INTEGER NOT NULL\n, stage TEXT, dns_kind TEXT)"
+  },
+  {
+    "type": "table",
+    "name": "sites",
+    "tbl_name": "sites",
+    "sql": "CREATE TABLE sites (\n  id TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  html TEXT NOT NULL,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n)"
+  },
+  {
+    "type": "table",
+    "name": "workspace_draft_operations",
+    "tbl_name": "workspace_draft_operations",
+    "sql": "CREATE TABLE workspace_draft_operations (\n    owner TEXT NOT NULL REFERENCES auth_accounts(id),\n    operation_id TEXT NOT NULL,\n    fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64),\n    kind TEXT NOT NULL CHECK(kind IN ('apply','undo')),\n    project_id TEXT NOT NULL REFERENCES workspace_projects(id) ON DELETE CASCADE,\n    revision_id TEXT NOT NULL,\n    from_revision_id TEXT,\n    base_version INTEGER NOT NULL CHECK(base_version>=0),\n    committed_version INTEGER NOT NULL CHECK(committed_version=base_version+1),\n    content_hash TEXT,\n    pending_content TEXT,\n    written_at INTEGER NOT NULL,\n    PRIMARY KEY (owner, operation_id)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_erasure_authority",
+    "tbl_name": "workspace_erasure_authority",
+    "sql": "CREATE TABLE workspace_erasure_authority (\n    singleton INTEGER PRIMARY KEY CHECK(singleton=1),\n    source_id TEXT NOT NULL,\n    incarnation TEXT NOT NULL,\n    protected_account_id TEXT NOT NULL CHECK(length(protected_account_id)=36)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_erasure_receipts",
+    "tbl_name": "workspace_erasure_receipts",
+    "sql": "CREATE TABLE workspace_erasure_receipts (\n    account_id TEXT PRIMARY KEY,\n    source_id TEXT NOT NULL,\n    incarnation TEXT,\n    restore_run_id TEXT,\n    closed_at INTEGER NOT NULL CHECK(closed_at>0),\n    committed_at INTEGER NOT NULL CHECK(committed_at>=closed_at),\n    CHECK ((incarnation IS NULL) <> (restore_run_id IS NULL))\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_operations",
+    "tbl_name": "workspace_operations",
+    "sql": "CREATE TABLE workspace_operations (\n    owner TEXT NOT NULL REFERENCES auth_accounts(id),\n    operation_id TEXT NOT NULL,\n    fingerprint TEXT NOT NULL,\n    kind TEXT NOT NULL CHECK(kind IN ('create','save')),\n    project_id TEXT NOT NULL REFERENCES workspace_projects(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,\n    title TEXT NOT NULL,\n    input_version INTEGER NOT NULL,\n    pending_brief TEXT,\n    written_at INTEGER NOT NULL,\n    PRIMARY KEY (owner,operation_id)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_projects",
+    "tbl_name": "workspace_projects",
+    "sql": "CREATE TABLE workspace_projects (\n    id TEXT PRIMARY KEY,\n    owner TEXT NOT NULL REFERENCES auth_accounts(id),\n    title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 120),\n    brief TEXT NOT NULL CHECK(length(CAST(brief AS BLOB))<=12000),\n    input_version INTEGER NOT NULL CHECK(input_version>=1),\n    updated_at INTEGER NOT NULL\n  , revision_id TEXT, draft_version INTEGER NOT NULL DEFAULT 0 CHECK(draft_version>=0)) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_restore_receipts",
+    "tbl_name": "workspace_restore_receipts",
+    "sql": "CREATE TABLE workspace_restore_receipts (\n    account_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    closed_at INTEGER NOT NULL CHECK(closed_at>0),\n    erased_at INTEGER CHECK(erased_at IS NULL OR erased_at>=closed_at)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_restore_run",
+    "tbl_name": "workspace_restore_run",
+    "sql": "CREATE TABLE workspace_restore_run (\n    singleton INTEGER PRIMARY KEY CHECK(singleton=1),\n    source_id TEXT NOT NULL,\n    run_id TEXT NOT NULL,\n    artifact_ref TEXT NOT NULL,\n    artifact_digest TEXT NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_revision_usage",
+    "tbl_name": "workspace_revision_usage",
+    "sql": "CREATE TABLE workspace_revision_usage (\n    scope TEXT NOT NULL CHECK(scope IN ('project','account','database')),\n    scope_id TEXT NOT NULL,\n    content_bytes INTEGER NOT NULL CHECK(content_bytes>=0),\n    documents INTEGER NOT NULL CHECK(documents>=0),\n    PRIMARY KEY(scope,scope_id)\n  ) STRICT"
+  },
+  {
+    "type": "table",
+    "name": "workspace_revisions",
+    "tbl_name": "workspace_revisions",
+    "sql": "CREATE TABLE workspace_revisions (\n    id TEXT PRIMARY KEY,\n    project_id TEXT NOT NULL REFERENCES workspace_projects(id) ON DELETE CASCADE,\n    owner TEXT NOT NULL REFERENCES auth_accounts(id),\n    parent_id TEXT,\n    content_hash TEXT NOT NULL CHECK(length(content_hash)=64),\n    content TEXT NOT NULL CHECK(length(CAST(content AS BLOB)) BETWEEN 2 AND 960128),\n    created_at INTEGER NOT NULL\n  ) STRICT"
+  },
+  {
+    "type": "trigger",
+    "name": "account_operations_charge",
+    "tbl_name": "account_operations",
+    "sql": "CREATE TRIGGER account_operations_charge AFTER INSERT ON account_operations BEGIN\n    INSERT INTO generation_quota(day, count) VALUES (NEW.day, 1), ('!neurons:' || NEW.day, NEW.units)\n      ON CONFLICT(day) DO UPDATE SET count = count + excluded.count;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "account_operations_fixed",
+    "tbl_name": "account_operations",
+    "sql": "CREATE TRIGGER account_operations_fixed BEFORE UPDATE ON account_operations\n  WHEN NEW.account_id IS NOT OLD.account_id OR NEW.op_key IS NOT OLD.op_key\n    OR NEW.receipt IS NOT OLD.receipt OR NEW.kind IS NOT OLD.kind OR NEW.day IS NOT OLD.day\n    OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.units IS NOT OLD.units\n    OR NEW.plan IS NOT OLD.plan OR NEW.created_at IS NOT OLD.created_at\n    OR NOT (\n      (OLD.state = 'reserved' AND NEW.state = 'dispatched' AND OLD.dispatch_key IS NULL\n        AND (NEW.dispatch_key IS NOT NULL OR OLD.plan <> 'free' OR OLD.kind = 'rewrite'))\n      OR (OLD.state = 'reserved' AND NEW.state = 'released' AND NEW.dispatch_key IS OLD.dispatch_key)\n      OR (OLD.state = 'dispatched' AND NEW.state IN ('unknown', 'finished', 'failed_counted')\n        AND NEW.dispatch_key IS OLD.dispatch_key)\n      OR (OLD.state = 'unknown' AND NEW.state IN ('finished', 'failed_counted')\n        AND NEW.dispatch_key IS OLD.dispatch_key)\n    )\n  BEGIN\n    SELECT RAISE(ABORT, 'account operation is immutable');\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "account_operations_kept",
+    "tbl_name": "account_operations",
+    "sql": "CREATE TRIGGER account_operations_kept BEFORE DELETE ON account_operations\n  WHEN OLD.state IN ('reserved', 'dispatched', 'unknown') OR NOT (\n    (OLD.day < date('now', 'start of month', '-1 month')\n      AND EXISTS (SELECT 1 FROM account_operations_cleanup WHERE scope = 'closed_months'))\n    OR EXISTS (SELECT 1 FROM account_operations_cleanup WHERE scope = 'account:' || OLD.account_id)\n  )\n  BEGIN\n    SELECT RAISE(ABORT, 'account operations are kept');\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "auth_login_commit",
+    "tbl_name": "auth_login_write",
+    "sql": "CREATE TRIGGER auth_login_commit AFTER INSERT ON auth_login_write BEGIN\n    INSERT INTO auth_accounts(id, issuer, subject, active)\n      VALUES (NEW.candidate, NEW.issuer, NEW.subject, 1)\n      ON CONFLICT(issuer, subject) DO NOTHING;\n    INSERT INTO auth_account_sessions(digest, account_id, expires_at, revoked)\n      SELECT NEW.digest, id, NEW.expires_at, 0 FROM auth_accounts\n        WHERE issuer=NEW.issuer AND subject=NEW.subject AND active=1;\n    UPDATE auth_account_sessions SET revoked=1 WHERE digest=NEW.previous_digest;\n    UPDATE auth_google_flows SET phase=2, next_digest=NEW.digest, verifier='', nonce=''\n      WHERE state_digest=NEW.flow_digest AND phase=1;\n    DELETE FROM auth_login_write WHERE digest=NEW.digest;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "public_account_closure_commit",
+    "tbl_name": "public_account_closure_write",
+    "sql": "CREATE TRIGGER public_account_closure_commit AFTER INSERT ON public_account_closure_write BEGIN\n    UPDATE auth_accounts SET active=0 WHERE id=NEW.account_id;\n    UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;\n    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;\n    DELETE FROM public_account_reconfirmation WHERE session_digest IN (\n      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);\n    UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (\n      SELECT l.state_digest FROM public_oauth_session_links l\n      JOIN auth_account_sessions s ON s.digest=l.digest WHERE s.account_id=NEW.account_id);\n    INSERT INTO public_account_erasure_queue(account_id,closed_at,eligible_at)\n      VALUES (NEW.account_id,unixepoch(),unixepoch()+660);\n    DELETE FROM public_account_closure_write WHERE account_id=NEW.account_id;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "public_account_erasure_commit",
+    "tbl_name": "public_account_erasure_write",
+    "sql": "CREATE TRIGGER public_account_erasure_commit AFTER INSERT ON public_account_erasure_write BEGIN\n    DELETE FROM public_account_reconfirmation WHERE session_digest IN (\n      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);\n    DELETE FROM public_oauth_session_links WHERE digest IN (\n      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);\n    DELETE FROM auth_account_sessions WHERE account_id=NEW.account_id;\n    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;\n    DELETE FROM public_account_erasure_queue WHERE account_id=NEW.account_id;\n    DELETE FROM public_account_erasure_write WHERE account_id=NEW.account_id;\n    DELETE FROM auth_accounts WHERE id=NEW.account_id AND active=0;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "public_oauth_login_commit",
+    "tbl_name": "public_oauth_login_write",
+    "sql": "CREATE TRIGGER public_oauth_login_commit AFTER INSERT ON public_oauth_login_write BEGIN\n    INSERT INTO auth_accounts(id,issuer,subject,active)\n      VALUES (NEW.candidate,'https://accounts.google.com',NEW.subject,1)\n      ON CONFLICT(issuer,subject) DO NOTHING;\n    INSERT INTO auth_google_profiles(account_id,profile_json,first_public_login_at,last_public_login_at)\n      SELECT id,NEW.profile_json,CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER)\n      FROM auth_accounts WHERE issuer='https://accounts.google.com' AND subject=NEW.subject AND active=1\n      ON CONFLICT(account_id) DO UPDATE SET profile_json=excluded.profile_json,last_public_login_at=excluded.last_public_login_at;\n    INSERT INTO auth_account_sessions(digest,account_id,expires_at,revoked)\n      SELECT NEW.digest,id,NEW.expires_at,0 FROM auth_accounts\n      WHERE issuer='https://accounts.google.com' AND subject=NEW.subject AND active=1;\n    INSERT INTO public_oauth_session_links(state_digest,digest) VALUES (NEW.state_digest,NEW.digest);\n    UPDATE public_oauth_flows SET phase=2,verifier='',nonce='' WHERE state_digest=NEW.state_digest;\n    DELETE FROM public_oauth_login_write WHERE state_digest=NEW.state_digest;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_draft_operation_commit",
+    "tbl_name": "workspace_draft_operations",
+    "sql": "CREATE TRIGGER workspace_draft_operation_commit AFTER INSERT ON workspace_draft_operations BEGIN\n    INSERT INTO workspace_revisions(id, project_id, owner, parent_id, content_hash, content, created_at)\n      SELECT NEW.revision_id, NEW.project_id, NEW.owner, NEW.from_revision_id,\n             NEW.content_hash, NEW.pending_content, NEW.written_at\n      WHERE NEW.kind='apply';\n    UPDATE workspace_projects\n      SET revision_id=NEW.revision_id, draft_version=NEW.committed_version\n      WHERE id=NEW.project_id AND owner=NEW.owner\n        AND draft_version=NEW.base_version AND revision_id IS NEW.from_revision_id;\n    SELECT RAISE(ABORT, 'draft compare-and-swap failed')\n      WHERE NOT EXISTS (SELECT 1 FROM workspace_projects\n        WHERE id=NEW.project_id AND revision_id=NEW.revision_id\n          AND draft_version=NEW.committed_version);\n    UPDATE workspace_draft_operations SET pending_content=NULL\n      WHERE owner=NEW.owner AND operation_id=NEW.operation_id;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_erasure_commit",
+    "tbl_name": "workspace_erasure_receipts",
+    "sql": "CREATE TRIGGER workspace_erasure_commit AFTER INSERT ON workspace_erasure_receipts BEGIN\n    INSERT INTO account_operations_cleanup(scope,created_at)\n      VALUES ('account:'||NEW.account_id,NEW.committed_at*1000);\n    DELETE FROM account_operations WHERE account_id=NEW.account_id;\n    DELETE FROM workspace_projects WHERE owner=NEW.account_id;\n    INSERT INTO public_account_erasure_write(account_id) VALUES (NEW.account_id);\n    DELETE FROM account_operations_cleanup WHERE scope='account:'||NEW.account_id;\n    SELECT RAISE(ABORT,'workspace erasure incomplete') WHERE\n      EXISTS (SELECT 1 FROM auth_accounts WHERE id=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM auth_account_sessions WHERE account_id=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM public_account_erasure_queue WHERE account_id=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM workspace_projects WHERE owner=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM workspace_revisions WHERE owner=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM workspace_operations WHERE owner=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM workspace_draft_operations WHERE owner=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM workspace_revision_usage WHERE scope='account' AND scope_id=NEW.account_id) OR\n      EXISTS (SELECT 1 FROM account_operations WHERE account_id=NEW.account_id);\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_erasure_evidence_immutable",
+    "tbl_name": "workspace_erasure_receipts",
+    "sql": "CREATE TRIGGER workspace_erasure_evidence_immutable BEFORE UPDATE ON workspace_erasure_receipts\n    BEGIN SELECT RAISE(ABORT,'workspace erasure evidence is immutable'); END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_erasure_project_cleanup_guard",
+    "tbl_name": "workspace_projects",
+    "sql": "CREATE TRIGGER workspace_erasure_project_cleanup_guard AFTER DELETE ON workspace_projects\n    WHEN EXISTS (SELECT 1 FROM account_operations_cleanup WHERE scope='account:'||OLD.owner)\n    BEGIN\n      SELECT RAISE(ABORT,'workspace project accounting remains') WHERE\n        EXISTS (SELECT 1 FROM workspace_revision_usage WHERE scope='project' AND scope_id=OLD.id);\n    END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_erasure_source_guard",
+    "tbl_name": "workspace_erasure_receipts",
+    "sql": "CREATE TRIGGER workspace_erasure_source_guard BEFORE INSERT ON workspace_erasure_receipts BEGIN\n    SELECT RAISE(ABORT,'workspace erasure source prerequisites not met')\n    WHERE NEW.committed_at<>unixepoch() OR NOT EXISTS (\n      SELECT 1 FROM deployment_identity d\n      JOIN workspace_erasure_authority h ON h.singleton=1 AND h.source_id=d.id\n      JOIN auth_accounts a ON a.id=NEW.account_id\n      JOIN public_account_erasure_queue q ON q.account_id=a.id\n      WHERE d.singleton=1 AND d.id=NEW.source_id\n        AND a.id<>h.protected_account_id AND a.active=0 AND a.issuer='https://accounts.google.com'\n        AND q.closed_at=NEW.closed_at\n        AND (\n          (NEW.incarnation=h.incarnation AND NEW.restore_run_id IS NULL\n             AND d.restore_ready=1 AND q.eligible_at<=unixepoch() AND q.retry_after<=unixepoch())\n          OR (NEW.incarnation IS NULL AND d.restore_ready=0 AND EXISTS (\n             SELECT 1 FROM workspace_restore_run r JOIN workspace_restore_receipts c ON c.run_id=r.run_id\n             WHERE r.singleton=1 AND r.source_id=d.id AND r.run_id=NEW.restore_run_id\n               AND c.account_id=a.id AND c.closed_at=NEW.closed_at AND c.erased_at IS NOT NULL))\n        )\n        AND NOT EXISTS (SELECT 1 FROM auth_account_sessions s WHERE s.account_id=a.id\n          AND (s.revoked<>1 OR NOT EXISTS (\n            SELECT 1 FROM public_oauth_session_links l JOIN public_oauth_flows f ON f.state_digest=l.state_digest\n            WHERE l.digest=s.digest AND f.phase=3 AND f.verifier='' AND f.nonce='')))\n        AND NOT EXISTS (SELECT 1 FROM account_operations o WHERE o.account_id=a.id\n          AND o.state IN ('reserved','dispatched','unknown'))\n    );\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_operation_write",
+    "tbl_name": "workspace_operations",
+    "sql": "CREATE TRIGGER workspace_operation_write AFTER INSERT ON workspace_operations BEGIN\n    INSERT INTO workspace_projects(id,owner,title,brief,input_version,updated_at)\n      SELECT NEW.project_id,NEW.owner,NEW.title,NEW.pending_brief,1,NEW.written_at\n      WHERE NEW.kind='create';\n    UPDATE workspace_projects\n      SET brief=NEW.pending_brief,input_version=NEW.input_version,updated_at=NEW.written_at\n      WHERE NEW.kind='save' AND id=NEW.project_id AND owner=NEW.owner\n        AND input_version=NEW.input_version-1;\n    UPDATE workspace_operations SET pending_brief=NULL\n      WHERE owner=NEW.owner AND operation_id=NEW.operation_id;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_restore_apply",
+    "tbl_name": "workspace_restore_receipts",
+    "sql": "CREATE TRIGGER workspace_restore_apply AFTER INSERT ON workspace_restore_receipts BEGIN\n    UPDATE auth_account_sessions SET revoked=1 WHERE account_id=NEW.account_id;\n    DELETE FROM public_account_reconfirmation WHERE session_digest IN (\n      SELECT digest FROM auth_account_sessions WHERE account_id=NEW.account_id);\n    UPDATE public_oauth_flows SET phase=3,verifier='',nonce='' WHERE state_digest IN (\n      SELECT l.state_digest FROM public_oauth_session_links l JOIN auth_account_sessions s\n      ON s.digest=l.digest WHERE s.account_id=NEW.account_id);\n    DELETE FROM auth_google_profiles WHERE account_id=NEW.account_id;\n    UPDATE auth_accounts SET active=0 WHERE id=NEW.account_id;\n    INSERT INTO public_account_erasure_queue(account_id,closed_at,eligible_at)\n      SELECT NEW.account_id,NEW.closed_at,unixepoch()+660\n      WHERE EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id)\n      ON CONFLICT(account_id) DO UPDATE SET closed_at=excluded.closed_at,\n        eligible_at=max(public_account_erasure_queue.eligible_at,excluded.eligible_at);\n    INSERT INTO workspace_erasure_receipts(account_id,source_id,restore_run_id,closed_at,committed_at)\n      SELECT NEW.account_id,source_id,run_id,NEW.closed_at,unixepoch()\n      FROM workspace_restore_run\n      WHERE singleton=1 AND run_id=NEW.run_id AND NEW.erased_at IS NOT NULL\n        AND EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id);\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_restore_evidence_immutable",
+    "tbl_name": "workspace_restore_receipts",
+    "sql": "CREATE TRIGGER workspace_restore_evidence_immutable BEFORE UPDATE ON workspace_restore_receipts\n    BEGIN SELECT RAISE(ABORT,'workspace restore evidence is immutable'); END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_restore_source_guard",
+    "tbl_name": "workspace_restore_receipts",
+    "sql": "CREATE TRIGGER workspace_restore_source_guard BEFORE INSERT ON workspace_restore_receipts BEGIN\n    SELECT RAISE(ABORT,'workspace restore source prerequisites not met')\n    WHERE NEW.closed_at>unixepoch() OR NEW.erased_at>unixepoch() OR NOT EXISTS (\n      SELECT 1 FROM deployment_identity d\n      JOIN workspace_restore_run r ON r.singleton=1 AND r.source_id=d.id\n      JOIN workspace_erasure_authority h ON h.singleton=1 AND h.source_id=d.id\n      WHERE d.singleton=1 AND d.restore_ready=0 AND r.run_id=NEW.run_id\n        AND h.protected_account_id<>NEW.account_id\n        AND (NEW.erased_at IS NOT NULL OR EXISTS(SELECT 1 FROM auth_accounts WHERE id=NEW.account_id))\n        AND NOT EXISTS (SELECT 1 FROM auth_accounts WHERE id=NEW.account_id\n          AND issuer<>'https://accounts.google.com')\n        AND NOT EXISTS (SELECT 1 FROM public_account_erasure_queue\n          WHERE account_id=NEW.account_id AND closed_at<NEW.closed_at)\n        AND (NEW.erased_at IS NULL OR NOT EXISTS (\n          SELECT 1 FROM account_operations WHERE account_id=NEW.account_id\n            AND state IN ('reserved','dispatched','unknown')))\n    );\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_revision_usage_delete",
+    "tbl_name": "workspace_revisions",
+    "sql": "CREATE TRIGGER workspace_revision_usage_delete AFTER DELETE ON workspace_revisions BEGIN\n    UPDATE workspace_revision_usage SET\n      content_bytes=content_bytes-length(CAST(OLD.content AS BLOB)),\n      documents=documents-CASE WHEN json_extract(OLD.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END\n    WHERE (scope='project' AND scope_id=OLD.project_id)\n       OR (scope='account' AND scope_id=OLD.owner)\n       OR (scope='database' AND scope_id='all');\n    SELECT RAISE(ABORT,'workspace usage counters inconsistent') WHERE changes()<>3;\n    DELETE FROM workspace_revision_usage WHERE content_bytes=0 AND documents=0\n      AND ((scope='project' AND scope_id=OLD.project_id)\n        OR (scope='account' AND scope_id=OLD.owner)\n        OR (scope='database' AND scope_id='all'));\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_revision_usage_insert",
+    "tbl_name": "workspace_revisions",
+    "sql": "CREATE TRIGGER workspace_revision_usage_insert AFTER INSERT ON workspace_revisions BEGIN\n    INSERT INTO workspace_revision_usage(scope,scope_id,content_bytes,documents) VALUES\n      ('project',NEW.project_id,length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END),\n      ('account',NEW.owner,length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END),\n      ('database','all',length(CAST(NEW.content AS BLOB)),CASE WHEN json_extract(NEW.content,'$.documentContractVersion')=1 THEN 1 ELSE 0 END)\n    ON CONFLICT(scope,scope_id) DO UPDATE SET\n      content_bytes=content_bytes+excluded.content_bytes, documents=documents+excluded.documents;\n  END"
+  },
+  {
+    "type": "trigger",
+    "name": "workspace_revisions_no_update",
+    "tbl_name": "workspace_revisions",
+    "sql": "CREATE TRIGGER workspace_revisions_no_update BEFORE UPDATE ON workspace_revisions\n    BEGIN SELECT RAISE(ABORT, 'revisions are immutable'); END"
+  }
+]

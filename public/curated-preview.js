@@ -58,12 +58,6 @@ import {
 
 export const ASSET_MARKER_ATTRIBUTE = "data-liveward-asset";
 
-// Same safe-path shape the Worker resolver enforces, kept for the
-// leak guard below: catalog-relative photos/<dir>/<file>.webp (the
-// legacy curated dir and the #177 Pixabay photos/<industry>.<slot>/
-// dir both match the segment shape), nothing else.
-const SAFE_PHOTO_PATH = /^photos\/[a-z0-9][a-z0-9.-]*\/[a-z0-9-]+\.webp$/;
-
 // Only a resolver-produced WebP data URI may preview — the same
 // validation the Photos panel applies to thumbnails. A /photos/...
 // path, an external URL, another media type, or malformed base64
@@ -244,7 +238,18 @@ function staticPhotoPath(value) {
     .replace(/&sol;/gi, "/")
     .replace(/&bsol;/gi, "\\")
     .replace(/[\t\r\n]/g, "")
+    // URL parsers strip leading/trailing C0 controls and space, so a
+    // control-char prefix (literal or entity-spelled) still fetches.
+    // eslint-disable-next-line no-control-regex -- C0 controls are the point (URL parsers strip them)
+    .replace(/^[\x00-\x20]+/, "")
+    // eslint-disable-next-line no-control-regex -- C0 controls are the point (URL parsers strip them)
+    .replace(/[\x00-\x20]+$/, "")
     .replace(/\\/g, "/");
+  // A scheme with fewer than two slashes (https:/photos/...,
+  // https:photos/..., https:./photos/...) resolves against the
+  // current origin/base, not to a host, so it can still reach the
+  // guarded path; drop the scheme and match what remains.
+  if (/^https?:(?![/]{2})/i.test(path)) path = path.replace(/^https?:/i, "");
   if (/^(?:https?:)?\/\//i.test(path)) {
     try {
       path = new URL(path.startsWith("//") ? "https:" + path : path).pathname;
@@ -269,28 +274,181 @@ function staticPhotoPath(value) {
     else segments.push(segment);
   }
   path = segments.join("/");
-  return SAFE_PHOTO_PATH.test(path) ? path : null;
+  // Round 15: the guarded namespace is every /photos/<segment>, not
+  // only the catalog shape photos/<dir>/<file>.webp — the Worker
+  // guard (src/worker.mjs) and repairDocument both treat any
+  // /photos/... reference as guarded egress, so the smoke detector
+  // must flag /photos/x.webp, .png, uppercase and extensionless
+  // forms too. Bare /photos (a mention, no segment) stays unflagged,
+  // as do /photography and /photoshoot (different first segment).
+  // Host-stripped matching above already flags external URLs whose
+  // path enters the namespace; generated output carries no external
+  // references post-repair, so fail-closed is the right smoke call.
+  return segments.length >= 2 && segments[0].split(";")[0].toLowerCase() === "photos" ? path : null;
 }
+
+// Carrier escapes a browser/script engine resolves before fetching:
+// JS \x2f / \u002f in script strings and CSS hex escapes (\6f = o,
+// \70 = p, one following space consumed) in style bodies/attributes.
+// Decode a scan-only variant so previewLeaks flags the same shapes
+// repairDocument already strips; tab/LF/CR-stripped variants cover
+// URL-parser tab removal inside a handler/fill carrier value.
+const decodeCarrierEscapes = (s) =>
+  s
+    .replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\u\{([0-9a-f]+)\}/gi, (_, h) =>
+      String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+    )
+    .replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) =>
+      String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+    )
+    .replace(/\\(.)/g, "$1");
+// HTML entities are resolved in attribute values before CSS/URL
+// parsing, so url(&#47;photos/...) fetches like url(/photos/...);
+// the token split on & and ; would otherwise shred the entity before
+// staticPhotoPath ever sees a path. Decode a scan-only variant too.
+const decodeEntities = (s) =>
+  s
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h) =>
+      String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+    )
+    .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Math.min(parseInt(d, 10), 0x10ffff)))
+    .replace(/&sol;/gi, "/")
+    .replace(/&bsol;/gi, "\\")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+const carrierVariants = (s) => {
+  const decoded = decodeCarrierEscapes(decodeEntities(s));
+  // Round 16: a script string split across concatenation
+  // ("/pho" + "tos/...") fetches the joined path; scan a joined
+  // variant too. Template literals are split on backtick below.
+  const joined = decoded.replace(/["'`]\s*\+\s*["'`]/g, "");
+  // Round 17: a CSS comment inside url() is whitespace-equivalent
+  // (url(/*c*//photos/...) fetches; /ph/**/otos rejoins under a
+  // comment-stripping parser), so scan a comment-removed variant.
+  const uncommented = decoded.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [
+    s,
+    decoded,
+    joined,
+    uncommented,
+    s.replace(/[\t\r\n]/g, ""),
+    decoded.replace(/[\t\r\n]/g, ""),
+    joined.replace(/[\t\r\n]/g, ""),
+  ];
+};
 
 export function previewLeaks(input) {
   const leaks = [];
   if (typeof input !== "string" || !input) return leaks;
   // <source> too: export tooling that wraps the preview img in a
   // <picture> moves the reference there, marker or not.
-  for (const match of input.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
+  // Any tag: background= can sit on body/table/td, href on a/area/link.
+  // Round 17: a trailing incomplete tag at EOF (no closing ">", or an
+  // unclosed quoted value) still carries its attributes; scan to EOF.
+  for (const match of input.matchAll(/<[a-z](?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi)) {
     const tag = match[0];
     const assetId = attrValue(tag, ASSET_MARKER_ATTRIBUTE) || null;
     const src = attrValue(tag, "src");
-    const candidates = [src];
+    // Same fetched-image shapes repairDocument strips: href/xlink:href
+    // (SVG image/use, area), background, and social-card meta content.
+    const candidates = [
+      src,
+      attrValue(tag, "href"),
+      attrValue(tag, "xlink:href"),
+      attrValue(tag, "background"),
+      attrValue(tag, "content"),
+    ];
+    // Fail-closed: scan every attribute value token (dynsrc, ping,
+    // formaction, SMIL values, cite, ...) for the static-photo shape,
+    // not only the known fetched-image attributes above.
+    for (const m of tag.matchAll(/([a-z][a-z0-9:_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const value = m[2] ?? m[3] ?? m[4] ?? "";
+      // & in the split: an entity-escaped carrier (srcdoc="&lt;img
+      // src=/photos/...&gt;") otherwise glues &gt; to the path token.
+      candidates.push(value); // entity forms contain ";" the split eats
+      for (const variant of carrierVariants(value)) {
+        for (const token of variant.split(/[\s;,'"()=&`:]+/)) {
+          if (token) candidates.push(token);
+        }
+      }
+    }
+    // Round 16: an entity-spelled attribute name defeats the
+    // name=value scan above; scan every quoted segment in the tag as
+    // a candidate too, like repair's round-6 sweep.
+    for (const m of tag.matchAll(/"([^"]*)"|'([^']*)'/g)) {
+      const value = m[1] ?? m[2] ?? "";
+      candidates.push(value);
+      for (const variant of carrierVariants(value)) {
+        for (const token of variant.split(/[\s;,'"()=&`:]+/)) {
+          if (token) candidates.push(token);
+        }
+      }
+    }
     const srcset = attrValue(tag, "srcset");
     if (srcset) {
       for (const entry of srcset.split(",")) {
         candidates.push(entry.trim().split(/\s+/)[0]);
       }
     }
+    // A base/codebase/archive value pointing into the guarded
+    // namespace may carry no photo file itself, so the safe-path
+    // shape misses it, but it re-roots relative references (or
+    // fetches archives) there. Resolve dot segments first:
+    // /z/../photos/x/ reaches the same directory as /photos/x/.
+    // archive is a whitespace-separated list; each entry is its own
+    // root, so a guarded entry after a clean one still counts.
+    const archive = attrValue(tag, "archive");
+    const rootValues = [
+      /^<base\b/i.test(tag) ? attrValue(tag, "href") : null,
+      attrValue(tag, "codebase"),
+      ...(archive ? archive.split(/\s+/) : []),
+    ];
+    for (const value of rootValues) {
+      if (!value) continue;
+      let rooted = decodeEntities(value)
+        .replace(/[\t\r\n]/g, "")
+        // URL parsers strip leading/trailing C0 controls and space.
+        // eslint-disable-next-line no-control-regex -- C0 controls are the point (URL parsers strip them)
+        .replace(/^[\x00-\x20]+/, "")
+        // eslint-disable-next-line no-control-regex -- C0 controls are the point (URL parsers strip them)
+        .replace(/[\x00-\x20]+$/, "")
+        .replace(/\\/g, "/")
+        // A one-slash scheme resolves same-origin (above).
+        .replace(/^https?:(?![/]{2})/i, "")
+        .replace(/^(?:https?:)?\/\/[^/]+/i, "")
+        .split(/[?#]/)[0];
+      // Percent-encoded roots reach the same directory once the
+      // server decodes them (encoded p, encoded slash, encoded dot
+      // segments); decode bounded like staticPhotoPath before the
+      // segment resolution below.
+      for (let i = 0; i < 3 && rooted.includes("%"); i++) {
+        try {
+          const decoded = decodeURIComponent(rooted);
+          if (decoded === rooted) break;
+          rooted = decoded.replace(/\\/g, "/");
+        } catch {
+          break;
+        }
+      }
+      const segments = [];
+      for (const segment of rooted.split("/")) {
+        if (!segment || segment === ".") continue;
+        if (segment === "..") segments.pop();
+        else segments.push(segment);
+      }
+      rooted = segments.join("/");
+      if (/^photos(?:[;/]|$)/i.test(rooted) && !leaks.some((leak) => leak.src === value)) {
+        leaks.push({ src: value, assetId, reason: "static-photo-path" });
+      }
+    }
     let flagged = false;
     for (const candidate of candidates) {
-      if (staticPhotoPath(candidate)) {
+      if (staticPhotoPath(candidate) && !leaks.some((leak) => leak.src === candidate)) {
         leaks.push({ src: candidate, assetId, reason: "static-photo-path" });
         flagged = true;
       }
@@ -301,6 +459,24 @@ export function previewLeaks(input) {
     if (!flagged && assetId && !isEmbeddedRaster(src)) {
       const shown = src || candidates.find((c) => c) || null;
       leaks.push({ src: shown, assetId, reason: "marked-not-embedded" });
+    }
+  }
+  // Comments, CSS and script bodies (image-set string candidates,
+  // unquoted style is an attribute and already scanned above) can carry
+  // the same reference outside any tag attribute; a script string is a
+  // fetch carrier (new Image().src = ...), not plain text.
+  for (const m of input.matchAll(
+    /<!--[\s\S]*?(?:-->|$)|<!DOCTYPE[\s\S]*?\]\s*>|<!DOCTYPE[^>]*>|<(?:style|script)\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)(?:<\/(?:style|script)\s*\/?>|$)/gi,
+  )) {
+    // {} in the split: a CSS-escaped function (u\72l(/photos/...))
+    // otherwise leaves the path glued to the closing brace and the
+    // token never matches the static-photo shape.
+    for (const variant of carrierVariants(m[0])) {
+      for (const token of variant.split(/[\s;,'"()=<> {}&`:]+/)) {
+        if (token && staticPhotoPath(token) && !leaks.some((leak) => leak.src === token)) {
+          leaks.push({ src: token, assetId: null, reason: "static-photo-path" });
+        }
+      }
     }
   }
   return leaks;

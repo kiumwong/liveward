@@ -1,5 +1,5 @@
 import { partialStructure } from "./partial-reference.mjs";
-import { compactHtml } from "./html-compact.mjs";
+import { compactHtml, pageWindow } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
 import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
@@ -244,6 +244,24 @@ export function validateEvidence(value) {
       policy: kind === "repository" ? policy(license) : "analysis-only",
       observations,
       ...(partial ? { coverage: "partial" } : {}),
+      // Sampling flags: which analysis inputs were cut or sampled. Not used
+      // with partial coverage, which already says more than these do.
+      ...(kind === "website" && !partial && (e.pageSampled === true || e.stylesSampled === true)
+        ? {
+            sourceSampled: true,
+            ...(e.pageSampled === true ? { pageSampled: true } : {}),
+            // How the page was sampled: absent on older (prefix-only) evidence.
+            ...(e.pageSampled === true && e.pageWindow === "top-bottom"
+              ? { pageWindow: "top-bottom" }
+              : {}),
+            ...(e.stylesSampled === true ? { stylesSampled: true } : {}),
+          }
+        : {}),
+      // Layout was measured on fewer styles than the page has (only
+      // meaningful together with a measured layout).
+      ...(kind === "website" && !partial && e.layoutSampled === true && observations.visual
+        ? { layoutSampled: true }
+        : {}),
       ...(kind === "website" && userIntent(e.trait) ? { trait: userIntent(e.trait) } : {}),
       ...(kind === "website" && borrowIds(e.borrow, observations.features).length
         ? { borrow: borrowIds(e.borrow, observations.features) }
@@ -492,6 +510,7 @@ export function evidenceContext(evidence) {
       ? { closeness: "high" }
       : {}),
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
+    ...(e.sourceSampled === true ? { sourceSampled: true } : {}),
     ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
     usage: "original-design-only",
   }));
@@ -880,6 +899,22 @@ function isLocalService(url) {
     host === "api.cloudflare.com"
   );
 }
+// Analysis and projection windows for stylesheet text.
+const EXTERNAL_CSS_CHARS = 65536;
+const PROJECTION_INLINE_CSS = 50000;
+// Mirrors the slice of the CSS argument inside projectReference.
+const PROJECTION_CSS = 100000;
+// Marks which analysis inputs were sampled, for honest Studio copy.
+function withSampling(evidence, { page = false, styles = false, layout = false }) {
+  if (page) {
+    evidence.pageSampled = true;
+    evidence.pageWindow = "top-bottom";
+  }
+  if (styles) evidence.stylesSampled = true;
+  if (layout) evidence.layoutSampled = true;
+  if (page || styles) evidence.sourceSampled = true;
+  return evidence;
+}
 // Bounded sample of a large inline stylesheet: its start (variables, base
 // rules) and its end (often the page's own overrides).
 function sampleCss(css) {
@@ -984,10 +1019,17 @@ async function fetchPublicPage(
     // pushes the page's landmarks out of the snapshot window.
     const styles = [];
     const text = compactHtml(page.text, styles);
-    const inlineCss = sampleCss(styles.join("\n"));
+    const allCss = styles.join("\n");
+    const inlineCss = sampleCss(allCss);
     return text.length > HTML_CHARS
       ? { url, text: text.slice(0, HTML_CHARS), partial: true }
-      : { url, text, inlineCss, partial: page.partial };
+      : {
+          url,
+          text,
+          inlineCss,
+          inlineSampled: allCss.length > INLINE_CSS_CHARS,
+          partial: page.partial,
+        };
   }
   fail("Too many website redirects. Use the final address.", 422, "redirect_limit");
 }
@@ -1027,6 +1069,13 @@ export function needsBrowser(html) {
 // A rendered page that is a bot challenge or block notice, not the site.
 const CHALLENGE =
   /challenge-platform|cf-chl|captcha|<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+// Strong evidence of a block page, enough to tell the person the site
+// blocked the browser: a challenge or denial title, or a challenge script
+// on a page with almost no content. A word like "captcha" in ordinary page
+// text is not enough.
+const CHALLENGE_TITLE = /<title>\s*(?:just a moment|attention required|access denied|forbidden)/i;
+const strongChallenge = (html) =>
+  CHALLENGE_TITLE.test(html) || (/challenge-platform|cf-chl/i.test(html) && needsBrowser(html));
 // Minimal robots.txt check for the browser fallback: longest matching Allow
 // or Disallow rule in the group for "*" (or a group naming Liveward).
 export function robotsAllows(robots, path) {
@@ -1082,20 +1131,54 @@ async function robotsPermit(url, fetcher) {
 // is untrusted HTML handled exactly like a fetched page. Returns evidence,
 // or null when the fallback is unavailable or the render is unusable.
 async function renderedEvidence(url, fetcher, browser) {
-  if (!browser?.render || !(await robotsPermit(url, fetcher))) return null;
+  if (!browser?.render) return { reason: "unavailable" };
+  if (!(await robotsPermit(url, fetcher))) return { reason: "robots" };
   let html;
   try {
     html = await browser.render(url);
   } catch {
-    return null;
+    // A provider error, quota response or timeout: not proof the site blocked it.
+    return { reason: "failed" };
   }
-  if (typeof html !== "string" || CHALLENGE.test(html) || needsBrowser(html)) return null;
+  // render resolves null when the browser was not used (daily limit
+  // reached or the counter unavailable).
+  if (html === null) return { reason: "unavailable" };
+  if (typeof html !== "string") return { reason: "failed" };
+  // Only strong challenge evidence is reported as the site blocking it; an
+  // ambiguous match is still not used, but reported neutrally.
+  if (CHALLENGE.test(html)) return { reason: strongChallenge(html) ? "blocked" : "failed" };
+  if (needsBrowser(html)) return { reason: "failed" };
   const styles = [];
-  const markup = compactHtml(html, styles).slice(0, MAX_SNAPSHOT);
-  const evidence = await inspectSnapshot(url, markup, "", sampleCss(styles.join("\n")));
+  const compact = compactHtml(html, styles);
+  const markup = pageWindow(compact, MAX_SNAPSHOT);
+  if (!markup.trim()) return { reason: "failed" };
+  const css = styles.join("\n");
+  let evidence;
+  try {
+    evidence = await inspectSnapshot(url, markup, "", sampleCss(css));
+  } catch {
+    return { reason: "failed" };
+  }
   browser.onRendered?.();
-  return evidence;
+  return {
+    evidence: withSampling(evidence, {
+      page: compact.length > MAX_SNAPSHOT,
+      styles: css.length > INLINE_CSS_CHARS,
+    }),
+  };
 }
+// What the person sees when a site refused the plain read and the browser
+// fallback did not produce evidence, so they can tell whether it was tried.
+const BLOCKED_AFTER = {
+  blocked:
+    "This website blocks automated readers, including Cloudflare's browser. Try another public page.",
+  failed:
+    "This website restricts automated access, and Cloudflare's browser couldn't read the page either. Try another public page.",
+  robots:
+    "This website restricts automated access, and its robots.txt asks readers like Liveward's browser not to visit this page. Try another public page.",
+  unavailable:
+    "This website restricts automated access, and Cloudflare's browser is not available right now (it may have reached today's limit). Try again later or use another public page.",
+};
 export async function inspectInspirationLink(
   value,
   fetcher = fetch,
@@ -1115,13 +1198,13 @@ export async function inspectInspirationLink(
     // back to the browser; every other failure stays as it was.
     if (!(error instanceof ReferenceError) || error.code !== "access_blocked" || !browser)
       throw error;
-    const evidence = await renderedEvidence(error.url ?? source, fetcher, browser);
-    if (!evidence) throw error;
+    const { evidence, reason } = await renderedEvidence(error.url ?? source, fetcher, browser);
+    if (!evidence) throw new ReferenceError(BLOCKED_AFTER[reason], error.status, error.code);
     onProjectionError?.("rendered-source");
     return evidence;
   }
   if (!page.partial && browser && needsBrowser(page.text)) {
-    const evidence = await renderedEvidence(page.url, fetcher, browser);
+    const { evidence } = await renderedEvidence(page.url, fetcher, browser);
     if (evidence) {
       onProjectionError?.("rendered-source");
       return evidence;
@@ -1141,26 +1224,37 @@ export async function inspectInspirationLink(
     onProjectionError?.("partial-source");
     return { ...evidence, coverage: "partial" };
   }
-  const html = page.text.slice(0, MAX_SNAPSHOT);
+  const html = pageWindow(page.text, MAX_SNAPSHOT);
   const styles = [];
+  // Whether any stylesheet text that analysis would have read was left out:
+  // a sheet cut at its analysis window, or one dropped for exceeding the read
+  // cap. A sheet that is missing or times out is unavailable, not sampled.
+  let sheetsSampled = false;
   for (const href of stylesheetLinks(html, page.url)) {
     try {
       const css = await fetchPublicPage(href, fetcher, signal, cache, { css: true, observe });
-      styles.push(css.text.slice(0, 65536));
-    } catch {
+      if (css.text.length > EXTERNAL_CSS_CHARS) sheetsSampled = true;
+      styles.push(css.text.slice(0, EXTERNAL_CSS_CHARS));
+    } catch (error) {
+      if (error instanceof ReferenceError && error.code === "page_too_large") sheetsSampled = true;
       /* Optional stylesheet evidence can be unavailable. */
     }
   }
   const externalCss = styles.join("\n");
   const inlineCss = page.inlineCss ?? "";
   const evidence = await inspectSnapshot(page.url, html, externalCss, inlineCss);
+  const stylesSampled = sheetsSampled || page.inlineSampled === true;
+  let layoutSampled = false;
   if (onProjection) {
     try {
-      const snapshot = await projectReference(
-        html,
-        inlineCss.slice(0, 50000) + "\n" + externalCss,
-        globalThis.HTMLRewriter,
-      );
+      const projectionCss = inlineCss.slice(0, PROJECTION_INLINE_CSS) + "\n" + externalCss;
+      const snapshot = await projectReference(html, projectionCss, globalThis.HTMLRewriter);
+      // The projection measured layout with fewer styles than the page has.
+      if (snapshot)
+        layoutSampled =
+          stylesSampled ||
+          inlineCss.length > PROJECTION_INLINE_CSS ||
+          projectionCss.length > PROJECTION_CSS;
       if (snapshot) onProjection(snapshot);
       // A missing projection is not an analysis failure, but it must not be
       // silent either: report it so the Studio can say the reference uses
@@ -1170,5 +1264,9 @@ export async function inspectInspirationLink(
       if (onProjectionError) onProjectionError("projection-unavailable");
     }
   }
-  return evidence;
+  return withSampling(evidence, {
+    page: page.text.length > MAX_SNAPSHOT,
+    styles: stylesSampled,
+    layout: layoutSampled,
+  });
 }

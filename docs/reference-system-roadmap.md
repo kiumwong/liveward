@@ -291,3 +291,31 @@ Founder report: large homepages such as shopify.com showed "Partial source evide
 - Tag ends are found with a quote-aware scan, so a `>` or `<script>` inside an attribute value is not mistaken for markup. Raw-text elements (`style`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `iframe`, `noscript`) are left unchanged. Close tags need an exact name boundary (`</scripture>` does not close a script), and nested SVG is counted.
 - The compactor is a single forward pass, so hostile input stays linear; an unclosed comment, script or SVG leaves the rest of the page untouched so the partial parser still treats it as raw text.
 - Known limit: analysis still sees the first 100,000 characters of the compacted page (unchanged from before), and that truncation is not reported as partial coverage, so a page with very long markup before its main content can lose later sections. Worst-case local CPU on hostile 2 MB pages of nothing but tags was 20 to 40 ms; such a page can only fail its own request. CPU on a 2 MB page was 3 to 10 ms locally; production CPU on real large pages is not yet measured.
+
+## Browser fallback: say whether the browser was tried (2026-12-18)
+
+Founder report: adding ebay.com showed "This website restricts automated access" with no way to tell whether Cloudflare's browser had been tried. When a site refuses the plain read and the browser fallback is switched on, the error now names what happened (same `access_blocked` code and 422 status, so metrics are unchanged):
+
+- The browser returned strong challenge evidence (a challenge or denial title, or a challenge script on a page with almost no content): "This website blocks automated readers, including Cloudflare's browser."
+- Any other unsuccessful render (provider or quota error, failed or unexpected response, a script-only shell, blank or unusable HTML, or an ambiguous challenge match such as "captcha" in ordinary page text): "Cloudflare's browser couldn't read the page either." This does not claim the site blocked the browser.
+- robots.txt disallows the page, so the browser was not used: the message says so.
+- The browser was not used because today's limit was reached or the counter was unavailable: "Cloudflare's browser is not available right now (it may have reached today's limit)."
+
+With the fallback switched off, the original message is unchanged. Large retail sites (eBay, Amazon, Walmart) run strong bot defenses and are expected to block the browser too, because it always identifies itself as a bot.
+
+## Disclose sampled inspiration evidence (#54, #205, 2026-12-26)
+
+Founder reassigned #54 implementation to Claude (Dave, 2026-12-26 ET); Dot reviews. Evidence now says which analysis inputs were sampled, separately from the raw-byte `coverage: "partial"` result:
+
+- `pageSampled`: the compacted markup was longer than the 100,000-character snapshot (plain and rendered paths).
+- `stylesSampled`: inline styles over the 131,072-character sample (kept from both ends), an external sheet cut at its 65,536-character window, or a sheet dropped for exceeding the 128 KiB read cap. A missing or timed-out sheet is unavailable, not sampled. Oversized-sheet behavior is unchanged (still dropped, now flagged).
+- `sourceSampled`: either of the above (sent to the model).
+- `layoutSampled`: the browser projection ran with fewer styles than the page has (inline styles over its 50,000-character cut, its 100,000-character CSS cut, or any sampled styles). Kept only with a measured layout.
+
+Studio copy: "Some source details were sampled — only the first part of the page was analyzed", "… — styles only", and "Browser layout measured on sampled styles". A styles-only sample never claims the page was cut. Fetch, browser, retry and size limits are unchanged.
+
+## Long pages: keep the top and bottom, not only the first part (2026-12-26)
+
+Founder priority (Dave, 2026-12-26): improve what the analysis sees on long pages. A compacted page over the 100,000-character snapshot used to keep only its first 100,000 characters, so lower sections and the footer were never analyzed. `pageWindow` (`src/html-compact.mjs`) now keeps about the first 70% of the budget (header, hero, first sections) and fills the rest from the end of the page (last sections and footer), cutting at block-element starts and never inside a tag. Part of the middle is dropped. The same window feeds the plain path, the rendered browser path, stylesheet discovery and the projection.
+
+`pageSampled` still marks a windowed page, and new evidence also carries `pageWindow: "top-bottom"`. Evidence saved before this change (prefix-only, no marker) keeps the #205 wording when a project is reopened. With the marker, the Studio copy says "long page, part of the middle was skipped" instead of "only the first part of the page was analyzed". Fetch, browser, retry and size limits are unchanged. Generation-quality effect is not yet benchmarked.

@@ -27,6 +27,15 @@
       "database_id": "906c1b3b-01cd-41b3-a829-1074fc39fb24",
       "migrations_dir": "migrations",
     },
+    // Independent workspace deletion-receipt ledger. Never the same database as
+    // DB (the production policy refuses it). Binding alone enables nothing:
+    // WORKSPACE_MOUNT_ENABLED stays unset until final engineering and founder
+    // approval, and the receipt/source authority checks must pass first.
+    {
+      "binding": "WORKSPACE_CLOSURE_LEDGER",
+      "database_name": "liveward-workspace-receipts-v059",
+      "database_id": "10c0e5bc-8d87-43af-9ee4-d24f63b0ddfe",
+    },
   ],
   "keep_vars": true,
   "workers_dev": true,

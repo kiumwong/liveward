@@ -142,3 +142,71 @@ export function compactHtml(html, styles) {
   keep(out, html.slice(kept));
   return out.join("");
 }
+
+// Block-level elements a long page is cut between, so each kept part starts
+// at a whole element rather than in the middle of one.
+const BLOCK = [
+  "section",
+  "article",
+  "footer",
+  "aside",
+  "header",
+  "nav",
+  "main",
+  "figure",
+  "form",
+  "table",
+  "ul",
+  "ol",
+  "div",
+];
+const isBlockAt = (html, at) => BLOCK.some((name) => nameAt(html, at + 1, name));
+
+/**
+ * Fit compacted markup into `budget` characters. A page that fits is
+ * returned unchanged. A longer page keeps its top (header, hero and first
+ * sections) and its bottom (last sections and footer), cut at block-element
+ * starts, and drops part of the middle, so the analysis sees how the page
+ * begins and ends instead of only its first part.
+ */
+export function pageWindow(html, budget) {
+  if (typeof html !== "string" || html.length <= budget) return html;
+  const headLimit = Math.floor(budget * 0.7);
+  // The last block start in the second half of the head budget.
+  let headEnd = -1;
+  for (
+    let at = html.lastIndexOf("<", headLimit);
+    at >= headLimit / 2;
+    at = html.lastIndexOf("<", at - 1)
+  )
+    if (isBlockAt(html, at)) {
+      headEnd = at;
+      break;
+    }
+  if (headEnd < 0) {
+    // No block start: cut in text, or before a tag the limit falls inside.
+    const lt = html.lastIndexOf("<", headLimit - 1);
+    headEnd = lt > html.lastIndexOf(">", headLimit - 1) ? lt : headLimit;
+  }
+  const tailBudget = budget - headEnd - 1;
+  const tailFrom = html.length - tailBudget;
+  // The first block start in the first half of the tail budget.
+  let tailStart = -1;
+  for (
+    let at = html.indexOf("<", tailFrom);
+    at >= 0 && at <= tailFrom + tailBudget / 2;
+    at = html.indexOf("<", at + 1)
+  )
+    if (isBlockAt(html, at)) {
+      tailStart = at;
+      break;
+    }
+  if (tailStart < 0) {
+    // No block start: start in text, or after a tag the cut falls inside.
+    const lt = html.indexOf("<", tailFrom);
+    const gt = html.indexOf(">", tailFrom);
+    tailStart = gt >= 0 && (lt < 0 || gt < lt) ? gt + 1 : tailFrom;
+  }
+  if (tailStart < headEnd) return html.slice(0, headEnd);
+  return html.slice(0, headEnd) + "\n" + html.slice(tailStart);
+}

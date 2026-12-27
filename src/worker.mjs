@@ -37,6 +37,16 @@ import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
+import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
+import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_LANDING_CONFIG_PATH, studioLandingConfig } from "./studio-landing-config.mjs";
+import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
+import {
+  fencedWorkspaceRequest,
+  workspaceIngressFenced,
+  legacyWorkspaceIngressDisabled,
+} from "./workspace-ingress-fence.mjs";
+import { productionWorkspaceRequested } from "./workspace-production-policy.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -141,12 +151,14 @@ export function browserFallback(env, now = Date.now) {
     else if (out instanceof Response) {
       if (!out.ok) {
         await out.body?.cancel();
-        return null;
+        // The browser ran but got no page: reported as "failed", not unavailable.
+        throw Error("Browser render failed");
       }
       const type = out.headers.get("content-type") ?? "";
       text = /json/i.test(type) ? (await out.json())?.result : await out.text();
     } else if (typeof out?.result === "string") text = out.result;
-    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : null;
+    // null means only "browser not used" (limit reached or counter unavailable).
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : undefined;
   };
 }
 // The two rows are updated in one SQLite statement, never in separate writes.
@@ -303,12 +315,20 @@ export function isStockPhotoPath(pathname) {
 }
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
-  if (url.pathname === "/api/health" && req.method === "GET")
-    return json({
-      status: "ok",
-      version: "0.5.8",
-      configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
-    });
+  if (url.pathname === "/api/health" && req.method === "GET") {
+    // Binding presence only, never a claim of Workspace activation. The
+    // verified Studio config and authenticated operations are separate gates.
+    const publicWorkspace =
+      productionWorkspaceRequested(env) || legacyWorkspaceIngressDisabled(env);
+    const configured = publicWorkspace
+      ? typeof env.AI?.run === "function" &&
+        typeof env.DB?.withSession === "function" &&
+        typeof env.WORKSPACE_CLOSURE_LEDGER?.withSession === "function" &&
+        env.DB !== env.WORKSPACE_CLOSURE_LEDGER &&
+        typeof env.ASSETS?.fetch === "function"
+      : !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32);
+    return json({ status: "ok", version: "0.5.9", configured });
+  }
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
     return model
@@ -708,8 +728,9 @@ function streamOperation(req, env) {
     },
   });
 }
-export default {
+const worker = {
   async scheduled(event, env) {
+    if (workspaceIngressFenced(env)) return;
     if (Object.values(closureSchedules).includes(event?.cron)) {
       const result = await dispatchClosureSchedule(event, env);
       if (result.status === "disabled" || result.status === "completed") return;
@@ -720,23 +741,51 @@ export default {
     if (result === "disabled" || result === "completed") return;
     throw Error("Public authentication cleanup: " + result);
   },
-  async fetch(req, env) {
-    const path = new URL(req.url).pathname;
-    if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
-      return createAuthDispatcher(env, {
-        createGoogleRuntime,
-        createGoogleCallback,
-        createGoogleIntent,
-        digestToken,
-        issueSession,
-      })(req);
-    if (
-      req.method === "POST" &&
-      ["/api/generate", "/api/publish"].includes(path) &&
-      req.headers.get("Accept") === STREAM_TYPE &&
-      authorized(req, env)
-    )
-      return streamOperation(req, env);
-    return trackedHandle(req, env);
-  },
+  fetch: (req, env) => fetchWorker(req, env),
 };
+
+async function fetchWorker(req, env, candidate = null) {
+  const fenced = fencedWorkspaceRequest(req, env);
+  if (fenced) return fenced;
+  if (candidate) {
+    const response = await candidate(req, env);
+    if (response !== null) return response;
+  }
+  const path = new URL(req.url).pathname;
+  if (!candidate) {
+    const production = await productionWorkspaceRoute(req, env);
+    if (production !== null) return production;
+  }
+  // A real runtime env switch cannot activate the local candidate.
+  // An inert public config response also avoids falling through to pilot auth.
+  if (path === STUDIO_CONFIG_PATH) return studioWorkspaceConfig(req);
+  // Slice R prototype: independent landing gate, default off. Setting
+  // R92_FE1_ENABLED="true" is the separate activation decision.
+  if (path === STUDIO_LANDING_CONFIG_PATH)
+    return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
+  if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
+    return createAuthDispatcher(env, {
+      createGoogleRuntime,
+      createGoogleCallback,
+      createGoogleIntent,
+      digestToken,
+      issueSession,
+    })(req);
+  if (
+    req.method === "POST" &&
+    ["/api/generate", "/api/publish"].includes(path) &&
+    req.headers.get("Accept") === STREAM_TYPE &&
+    authorized(req, env)
+  )
+    return streamOperation(req, env);
+  return trackedHandle(req, env);
+}
+
+// Explicit test entry point only. No runtime environment value can enable it,
+// and the default export never receives a candidate router.
+export function createAccountWorkspaceCandidateWorker(options) {
+  const candidate = createAccountWorkspaceCandidateRouter(options);
+  return { fetch: (req, env) => fetchWorker(req, env, candidate) };
+}
+
+export default worker;

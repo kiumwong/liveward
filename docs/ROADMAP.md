@@ -1,5 +1,7 @@
 # Roadmap
 
+December 23, 2026 update: V0.5.8 public Google sign-in is reported live; V0.5.9 private Workspace is the next inactive candidate. Guest generation, public hosting/publishing, section editing, billing and self-service deletion remain outside this release. See [current scope and gates](V0.5.9.md). The dated entries below preserve earlier roadmap history.
+
 1. Foundation: reviewed source, deterministic validation, documented deployment and secret handling.
 2. Founder acceptance: verify live health, desktop/mobile preview, one generation, publish/read/unpublish and error handling.
 3. Persistent projects, revision history, approval and rollback.
