@@ -487,11 +487,15 @@ export function createWorkspaceHttp({
         return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
       }
       if (action === "saveDocument") {
-        // With section editing on (#69), a Save may carry a section revision
-        // (the first save of a section-based site) instead of a document.
+        // With section editing on (#69), the FIRST Save of a section-based
+        // site may carry a section revision instead of a document. Later
+        // changes go through the bounded section Apply, never a whole-revision
+        // Save.
         const sectionSave =
           sectionEditing === true &&
           exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "revision"]);
+        if (sectionSave && (body.baseRevisionId !== null || body.draftVersion !== 0))
+          return error("invalid_request", 400);
         const saved = sectionSave ? savedSectionRevision(body.revision) : null;
         if (
           !(sectionSave

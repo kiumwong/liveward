@@ -552,6 +552,17 @@ test("first Save of a section-based site stores the section revision, then edits
   const reopened = await (await f.request(1, f.refA, path)).json();
   assert.deepEqual(reopened.project.revision, { id: "rev-" + receipt.revisionId, ...revision });
 
+  // A section revision is accepted only as the first Save: later whole-revision
+  // Saves are refused and write nothing; changes go through section Apply.
+  const later = await save({
+    operationId: uid(),
+    baseRevisionId: receipt.revisionId,
+    draftVersion: 1,
+    revision,
+  });
+  assert.deepEqual([later.status, await later.json()], [400, { error: "invalid_request" }]);
+  assert.equal(count(), 1);
+
   // The saved section site is editable section by section.
   const applied = await f.request(1, f.refA, path + "/draft/section", "POST", {
     operationId: uid(),
