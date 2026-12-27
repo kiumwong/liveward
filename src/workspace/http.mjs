@@ -480,6 +480,7 @@ export function createWorkspaceHttp({
           draftVersion: body.draftVersion,
         });
         if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status === "nothing_to_undo") return error("nothing_to_undo", 409);
         if (result?.status !== "ok") return resultResponse(result, action);
         if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
           return error("outcome_unconfirmed", 503);

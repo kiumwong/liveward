@@ -1312,6 +1312,15 @@ test("real D1: one-section preview, apply, replay, stale, undo and reopen; off i
     409,
     { error: "conflict" },
   ]);
+  // At the first revision: explicit nothing_to_undo; a stale view stays a conflict.
+  assert.deepEqual(
+    await call("/draft/undo", "POST", { operationId: id(), revisionId: B, draftVersion: 3 }),
+    [409, { error: "nothing_to_undo" }],
+  );
+  assert.deepEqual(
+    await call("/draft/undo", "POST", { operationId: id(), revisionId: B, draftVersion: 1 }),
+    [409, { error: "conflict" }],
+  );
   // Exact reopen through the ordinary handler (switch off) and session 3.
   const reopened = await (await f.request(3, f.refA, f.path)).json();
   assert.deepEqual(reopened.project.revision, { ...manifest, id: "rev-" + B });

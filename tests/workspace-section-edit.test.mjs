@@ -270,15 +270,23 @@ test("hero example: preview writes nothing, apply once, replay, lost ack, stale,
   // The old v1 edit still conflicts after Undo, even though the ID matches again.
   const again = await f.call("/draft/section", "POST", { ...apply, operationId: uid() });
   assert.deepEqual([again.status, again.body], [409, { error: "conflict" }]);
+  // A stale view and "nothing to undo" are distinct outcomes (#69 8102759500).
   const staleUndo = await f.call("/draft/undo", "POST", { ...undo, operationId: uid() });
-  assert.equal(staleUndo.status, 409);
-  // Nothing before the first revision.
-  const first = await f.call("/draft/undo", "POST", {
+  assert.deepEqual([staleUndo.status, staleUndo.body], [409, { error: "conflict" }]);
+  // Current view at the first revision: nothing before it.
+  const firstOp = { operationId: uid(), revisionId: B, draftVersion: 3 };
+  const first = await f.call("/draft/undo", "POST", firstOp);
+  assert.deepEqual([first.status, first.body], [409, { error: "nothing_to_undo" }]);
+  // Stable on retry, and nothing is recorded or moved.
+  assert.deepEqual(await f.call("/draft/undo", "POST", firstOp), first);
+  assert.deepEqual(f.pointer(), { revision_id: B, draft_version: 3 });
+  // A stale view of the first revision is still a conflict, not nothing_to_undo.
+  const staleFirst = await f.call("/draft/undo", "POST", {
+    ...firstOp,
     operationId: uid(),
-    revisionId: B,
-    draftVersion: 3,
+    draftVersion: 1,
   });
-  assert.equal(first.status, 409);
+  assert.deepEqual([staleFirst.status, staleFirst.body], [409, { error: "conflict" }]);
 
   // Exact reopen from a fresh handler and session of the same account.
   const fresh = await createBoundWorkspaceHttp({

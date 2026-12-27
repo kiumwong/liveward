@@ -113,17 +113,32 @@ export function createRevisionStore(
   // Runs the guarded write and the outcome lookup as one D1 batch (one
   // transaction). The outcome row is the operation's own stored result.
   async function commit(
-    { sessionDigest, now, operationId, projectId, fingerprint, kind, bytes = 0, document = 0 },
+    {
+      sessionDigest,
+      now,
+      operationId,
+      projectId,
+      fingerprint,
+      kind,
+      bytes = 0,
+      document = 0,
+      revisionId = null,
+      draftVersion = null,
+    },
     write,
   ) {
     const outcome = db
       .prepare(
-        `WITH ${scope.actor(15)}
+        `WITH ${scope.actor(17)}
         SELECT CASE
           WHEN a.id IS NULL THEN 'session_ended'
           WHEN o.operation_id IS NOT NULL THEN
             CASE WHEN o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
           WHEN p.id IS NULL THEN 'not_found'
+          WHEN ?6='undo' AND p.draft_version=?16 AND p.revision_id=?15
+            AND (SELECT r.parent_id FROM workspace_revisions r
+              WHERE r.id=p.revision_id AND r.project_id=p.id) IS NULL
+            THEN 'nothing_to_undo'
           WHEN ?6='apply' AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)>=?7
             THEN 'capacity'
           WHEN ?6='apply' AND NOT ${fitsBudget(9)}
@@ -149,6 +164,8 @@ export function createRevisionStore(
           bytes,
           document,
           ...budget,
+          revisionId,
+          draftVersion,
         ),
       );
     try {
@@ -162,7 +179,11 @@ export function createRevisionStore(
         if (!isUuid(row.revision_id) || !validVersion(row.committed_version)) return unconfirmed();
         return { status: "ok", revisionId: row.revision_id, draftVersion: row.committed_version };
       }
-      if (["session_ended", "not_found", "conflict", "capacity"].includes(row.status))
+      if (
+        ["session_ended", "not_found", "conflict", "capacity", "nothing_to_undo"].includes(
+          row.status,
+        )
+      )
         return { status: row.status };
       return unconfirmed();
     } catch {
@@ -243,6 +264,8 @@ export function createRevisionStore(
 
     // Moves the draft to the current revision's parent, if the caller still
     // sees exactly (revisionId, draftVersion). Revisions are kept for redo.
+    // Returns ok | nothing_to_undo | conflict | not_found | capacity |
+    // session_ended | invalid | outcome_unconfirmed.
     async undo(input) {
       if (!validContext(input)) return ended();
       const { sessionDigest, now, operationId, projectId, revisionId, draftVersion } = input;
@@ -283,8 +306,20 @@ export function createRevisionStore(
             MAX_DRAFT_OPERATIONS,
           ),
         );
+      // The current view with no earlier revision is "nothing_to_undo", kept
+      // distinct from a stale view ("conflict") so the editor never has to
+      // guess from a bare conflict (#69 decision 8102759500).
       return commit(
-        { sessionDigest, now, operationId, projectId, fingerprint, kind: "undo" },
+        {
+          sessionDigest,
+          now,
+          operationId,
+          projectId,
+          fingerprint,
+          kind: "undo",
+          revisionId,
+          draftVersion,
+        },
         write,
       );
     },

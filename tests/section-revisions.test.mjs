@@ -162,7 +162,7 @@ test("section revisions on local D1", async (t) => {
       draftVersion: 2,
     });
     assert.deepEqual(undone, { status: "ok", revisionId: first.revisionId, draftVersion: 3 });
-    // Nothing before the first revision.
+    // Nothing before the first revision: an explicit outcome, not a conflict (#69).
     assert.equal(
       (
         await store.undo({
@@ -173,7 +173,7 @@ test("section revisions on local D1", async (t) => {
           draftVersion: 3,
         })
       ).status,
-      "conflict",
+      "nothing_to_undo",
     );
     // The brief's input_version is separate and unchanged.
     const brief = await createD1WorkspaceStore(db).read({ ...a, projectId });
