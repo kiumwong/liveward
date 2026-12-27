@@ -20,6 +20,14 @@ Workers Builds is connected and deploys every merge to `main`. Steps 1–4 recor
 4. Initial connection may trigger deployment. Verify root and static assets, GET /api/health (configured=true), unauthorized POST /api/publish returns 401, then founder manually tests AI and publish/read/unpublish. Never run AI calls automatically in CI. If failure, disable builds and roll back to previous Worker deployment in Cloudflare dashboard; rollback does not restore database contents.
 5. For future changes: feature branch -> PR -> CI -> founder review -> main -> Workers Builds -> smoke check. Do not enable a second deployer (sole exception: customer site files to the static `liveward-sites` Worker, founder decision Dec 10, 2026; see V0.6-static-hosting.md). Migrations are separately approved and backward compatible; first migration is idempotent.
 
+## Hourly sign-in cleanup
+
+`wrangler.jsonc` owns the live schedule: one trigger, `17 * * * *` UTC, which runs the bounded sign-in retention in `src/auth/public-oauth-retention.mjs`. It keeps the privacy notice's targets: expired sign-in attempts after 24 hours, expired public sessions after seven days. `PUBLIC_AUTH_CLEANUP_ENABLED` must also be `true`.
+
+Every deployment resets the live schedules to that list, so a trigger removed in the dashboard returns with the next merge. For a maintenance window that must stop the cleanup across deployments, set `WORKSPACE_MAINTENANCE_FENCE` or commit `"crons": []`; deleting the `triggers` key leaves the live schedule running. The account closure schedules (minutes 37 and 57) stay out until separately approved.
+
+A successful scheduled event is not proof of deletion, because disabled cleanup also returns normally. After a deployment, confirm the trigger is listed, a run succeeded, and the aggregate count of sign-in challenges older than 25 hours that no sign-in flow references is zero.
+
 ## Smoke check
 
 Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes and the Studio security headers (`nosniff`, `frame-ancestors 'none'`), that health reports feature switches only as booleans, that `/api/auth/session` without a cookie is signed out with no capabilities, the effective default model endpoint, and that a tokenless publish and generate are both refused (401) before any quota is charged. Pass `--expect-guest off` (or `on`) to check the guest generation switch. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
