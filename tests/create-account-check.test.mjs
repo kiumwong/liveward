@@ -70,3 +70,16 @@ test("an idle signed-in page shows no waiting note", async () => {
   });
   assert.deepEqual(r, { ok: true });
 });
+
+test("a signed-in press that waits on a re-check is told so", async () => {
+  let waiting = 0;
+  const r = await settleAccountCheck({
+    whenIdle: () => new Promise((resolve) => setTimeout(resolve, 20)),
+    getIdentity: () => A,
+    getDisplayedRef: () => A.accountRef,
+    onWaiting: () => waiting++,
+    noticeMs: 1,
+  });
+  assert.deepEqual(r, { ok: true });
+  assert.equal(waiting, 1);
+});

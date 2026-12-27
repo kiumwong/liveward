@@ -2804,9 +2804,7 @@ export async function settleAccountCheck({
     timer = setTimer(() => resolve(false), limitMs);
   });
   // Only a wait someone can notice is mentioned: with no check running this settles at once.
-  const notice = setTimer(() => {
-    if (!getIdentity()) onWaiting();
-  }, noticeMs);
+  const notice = setTimer(onWaiting, noticeMs);
   const settled = await Promise.race([
     Promise.resolve()
       .then(whenIdle)
