@@ -252,3 +252,13 @@ test("invented addresses and hours in section copy are replaced, the user's own 
   assert.doesNotMatch(text, /42 Elm Street|7am to 9pm|555-0100/);
   assert.equal(result.data.revision.sections[0].fields.ctaTarget, "contact");
 });
+
+test("renderer marker text that repair would splice fails closed as a counted failure", async () => {
+  const reply = JSON.parse(sectionReply);
+  reply.sections[1].fields.body = "liveward-asset:landscape";
+  const f = fixture({ reply: JSON.stringify(reply), structuredGeneration: true });
+  const result = await terminal(await f.handle(request({ data: structuredBody })));
+  assert.equal(result.data.status, "failed_counted");
+  assert.deepEqual(names(f), ["reserve", "claim", "provider", "finish"]);
+  assert.equal(result.data.html, undefined);
+});
