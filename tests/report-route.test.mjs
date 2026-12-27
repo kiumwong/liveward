@@ -115,6 +115,12 @@ test("migration 0011 matches the module schema; page labels match the module", (
   assert.equal(THANKS, REPORT_RECEIVED.message);
 });
 
+test("the page shows the founder-approved contact and stays out of search", () => {
+  const html = readFileSync(new URL("../public/report.html", import.meta.url), "utf8");
+  assert.match(html, /href="mailto:job1000@muse\.ai\?subject=/);
+  assert.match(html, /<meta name="robots" content="noindex" \/>/);
+});
+
 test("the page explains each reply without revealing anything about the site", () => {
   assert.deepEqual(outcome(200), { done: true, text: THANKS });
   assert.equal(outcome(400, "invalid_site").field, "reportSite");
