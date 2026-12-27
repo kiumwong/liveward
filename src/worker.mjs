@@ -1,3 +1,4 @@
+import { handleReport } from "./report-route.mjs";
 import {
   readOps,
   recordMetric,
@@ -763,6 +764,8 @@ async function fetchWorker(req, env, candidate = null) {
   // R92_FE1_ENABLED="true" is the separate activation decision.
   if (path === STUDIO_LANDING_CONFIG_PATH)
     return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
+  // Anonymous by design, so it runs before pilot auth. 404 unless REPORTS=on.
+  if (path === "/api/report") return handleReport(req, env);
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {
       createGoogleRuntime,

@@ -1,6 +1,6 @@
-// V0.6 #64 abuse reports for published sites. Offline module: no route,
-// page, binding or migration uses it yet, and wiring it needs review and
-// founder approval of the migration.
+// V0.6 #64 abuse reports for published sites. Used by POST /api/report
+// (report-route.mjs), which is off unless REPORTS=on. Migration 0011 is
+// proposed, not applied, and needs founder approval.
 //
 // Anyone may report a public site. A report stores only the site id, a
 // fixed reason, an optional short note and the time. No IP address, cookie,
@@ -9,8 +9,10 @@
 // takedown() in publication.mjs (or, for legacy /s/ links, unpublish).
 //
 // Limits protect free-tier storage: at most REPORTS_PER_SITE_PER_DAY per
-// site and REPORTS_PER_DAY in total per UTC day. Over the limit, the
-// reporter still gets the same "received" answer and nothing is written,
+// site and REPORTS_PER_DAY in total per UTC day. The last part of both is
+// kept for URGENT_REASONS: other reports stop at the lower ROUTINE_ limits,
+// so a flood of them cannot shut out a report of phishing or malware. Over
+// the limit, the reporter still gets the same answer and nothing is written,
 // so the limit does not reveal how often a site was reported.
 export const REPORT_REASONS = Object.freeze([
   "illegal",
@@ -36,6 +38,9 @@ export const REPORT_REASON_LABELS = Object.freeze({
 export const MAX_NOTE = 1000;
 export const REPORTS_PER_SITE_PER_DAY = 20;
 export const REPORTS_PER_DAY = 200;
+export const URGENT_REASONS = Object.freeze(["illegal", "phishing_or_scam", "malware"]);
+export const ROUTINE_PER_SITE_PER_DAY = 12;
+export const ROUTINE_PER_DAY = 120;
 const DAY_MS = 86400000;
 // New public ids (publication.mjs) and legacy /s/ UUIDs.
 const SITE_ID =
@@ -63,7 +68,8 @@ export const ABUSE_REPORT_SCHEMA = [
 
 export const REPORT_RECEIVED = Object.freeze({
   status: "received",
-  message: "Thanks for letting us know. If this site breaks our rules, we'll take action.",
+  message:
+    "Thanks for letting us know. A person reviews reports. We can't confirm individual reports or outcomes.",
 });
 
 function encode(bytes) {
@@ -120,21 +126,18 @@ export async function submitReport({ store, body, now, siteExists }) {
   const { siteId, reason, note } = checked.report;
   if ((await siteExists(siteId)) !== true)
     return { ok: true, response: REPORT_RECEIVED, stored: false };
-  const day = Math.floor(now / DAY_MS);
-  const admitted = await store.admit({
-    siteId,
-    day,
-    perSite: REPORTS_PER_SITE_PER_DAY,
-    perDay: REPORTS_PER_DAY,
-  });
-  if (admitted !== true) return { ok: true, response: REPORT_RECEIVED, stored: false };
-  await store.insert({
+  const urgent = URGENT_REASONS.includes(reason);
+  const stored = await store.record({
     id: encode(crypto.getRandomValues(new Uint8Array(16))),
     siteId,
     reason,
     note,
     now,
+    day: Math.floor(now / DAY_MS),
+    perSite: urgent ? REPORTS_PER_SITE_PER_DAY : ROUTINE_PER_SITE_PER_DAY,
+    perDay: urgent ? REPORTS_PER_DAY : ROUTINE_PER_DAY,
   });
+  if (stored !== true) return { ok: true, response: REPORT_RECEIVED, stored: false, limited: true };
   return { ok: true, response: REPORT_RECEIVED, stored: true };
 }
 
@@ -148,27 +151,31 @@ export async function resolveReport({ store, id, outcome, now }) {
 }
 
 export function d1AbuseReportStore(db) {
-  const bump = (scope, day, limit) =>
-    db
-      .prepare(
-        `INSERT INTO abuse_report_counts (scope, day, count) VALUES (?1, ?2, 1)
-         ON CONFLICT (scope, day) DO UPDATE SET count = count + 1 WHERE count < ?3
-         RETURNING count`,
-      )
-      .bind(scope, day, limit)
-      .first();
+  const count = (scope) =>
+    `COALESCE((SELECT count FROM abuse_report_counts WHERE scope = ${scope} AND day = ?6), 0)`;
+  const bumpIfStored = (scope) =>
+    `INSERT INTO abuse_report_counts (scope, day, count)
+     SELECT ${scope}, ?2, 1 WHERE EXISTS (SELECT 1 FROM abuse_reports WHERE id = ?1)
+     ON CONFLICT (scope, day) DO UPDATE SET count = count + 1`;
   return {
-    async admit({ siteId, day, perSite, perDay }) {
-      if (!(await bump("site:" + siteId, day, perSite))) return false;
-      return Boolean(await bump("all", day, perDay));
-    },
-    async insert({ id, siteId, reason, note, now }) {
-      await db
-        .prepare(
-          "INSERT INTO abuse_reports (id, site_id, reason, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .bind(id, siteId, reason, note, now)
-        .run();
+    // Admission and insert in one D1 batch (one transaction): the report is
+    // written only while both the per-site and the shared daily counts are
+    // under their limits, and the counts move only if it was written. A
+    // failure leaves neither (closes open item 4 in V0.6-abuse-reports.md).
+    async record({ id, siteId, reason, note, now, day, perSite, perDay }) {
+      const site = "site:" + siteId;
+      const [inserted] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO abuse_reports (id, site_id, reason, note, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE ${count("?7")} < ?8 AND ${count("'all'")} < ?9`,
+          )
+          .bind(id, siteId, reason, note, now, day, site, perSite, perDay),
+        db.prepare(bumpIfStored("?3")).bind(id, day, site),
+        db.prepare(bumpIfStored("'all'")).bind(id, day),
+      ]);
+      return inserted?.meta?.changes === 1;
     },
     // Open reports grouped by site, most reported first.
     async listOpen(limit = 50) {

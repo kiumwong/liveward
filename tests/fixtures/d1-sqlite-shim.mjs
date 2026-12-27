@@ -7,6 +7,19 @@ export function sqliteD1(schema, path = ":memory:") {
   for (const sql of schema) db.exec(sql);
   return {
     raw: db,
+    // D1 runs a batch as one transaction: all statements or none.
+    async batch(statements) {
+      db.exec("BEGIN");
+      try {
+        const out = [];
+        for (const s of statements) out.push(await s.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
     prepare(sql) {
       const stmt = db.prepare(sql);
       let args = [];

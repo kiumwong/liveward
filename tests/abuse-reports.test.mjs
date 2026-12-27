@@ -8,6 +8,9 @@ import {
   REPORT_RECEIVED,
   REPORT_REASONS,
   REPORT_REASON_LABELS,
+  ROUTINE_PER_DAY,
+  ROUTINE_PER_SITE_PER_DAY,
+  URGENT_REASONS,
   cleanNote,
   d1AbuseReportStore,
   resolveReport,
@@ -78,7 +81,7 @@ test("per-site limit answers the same and writes nothing more", async () => {
     const out = await submitReport({
       store,
       siteExists: yes,
-      body: { site: legacy, reason: "other" },
+      body: { site: legacy, reason: "malware" },
       now,
     });
     assert.equal(out.response, REPORT_RECEIVED);
@@ -109,6 +112,28 @@ test("daily total holds across sites", async () => {
       stored++;
   }
   assert.equal(stored, REPORTS_PER_DAY);
+});
+
+test("a flood of routine reports leaves room for urgent ones", async () => {
+  const { store } = setup();
+  const send = (site, reason) =>
+    submitReport({ store, siteExists: yes, body: { site, reason }, now });
+  for (let i = 0; i < ROUTINE_PER_SITE_PER_DAY; i++)
+    assert.equal((await send(legacy, "other")).stored, true);
+  assert.deepEqual(await send(legacy, "copyright"), {
+    ok: true,
+    response: REPORT_RECEIVED,
+    stored: false,
+    limited: true,
+  });
+  for (const reason of URGENT_REASONS) assert.equal((await send(legacy, reason)).stored, true);
+
+  // The shared allowance: fill the routine part from other sites.
+  let total = ROUTINE_PER_SITE_PER_DAY + URGENT_REASONS.length;
+  for (let i = 0; total < ROUTINE_PER_DAY; i++, total++)
+    assert.equal((await send("site" + String(i).padStart(14, "0"), "other")).stored, true);
+  assert.equal((await send(fresh, "other")).stored, false);
+  assert.equal((await send(fresh, "phishing_or_scam")).stored, true);
 });
 
 test("founder queue groups open reports by site and resolves once", async () => {
@@ -167,7 +192,9 @@ test("founder can read each report for a site, with labels for every reason", as
 });
 
 test("invalid input writes nothing", async () => {
-  const store = { admit: () => assert.fail("write"), insert: () => assert.fail("write") };
+  const store = {
+    record: () => assert.fail("write"),
+  };
   assert.deepEqual(
     await submitReport({ store, siteExists: yes, body: { site: "x", reason: "other" }, now }),
     {
@@ -190,4 +217,27 @@ test("prune drops old counters and old resolved reports, keeps open ones", async
     left.map((r) => r.site_id),
     [legacy],
   );
+});
+
+test("admission and insert are one transaction: a failed count leaves no report", async () => {
+  const { db } = setup();
+  const failing = {
+    ...db,
+    batch: db.batch,
+    prepare(sql) {
+      const real = db.prepare(sql);
+      if (!sql.includes("SELECT 'all', ?2")) return real;
+      return { bind: () => ({ run: async () => Promise.reject(Error("counter write failed")) }) };
+    },
+  };
+  await assert.rejects(
+    submitReport({
+      store: d1AbuseReportStore(failing),
+      siteExists: yes,
+      body: { site: legacy, reason: "other" },
+      now,
+    }),
+  );
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_reports").get().n, 0);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM abuse_report_counts").get().n, 0);
 });
