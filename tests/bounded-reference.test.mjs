@@ -4,6 +4,7 @@ import { evidenceContext, inspectInspirationLink, validateEvidence } from "../sr
 
 const source = "https://design.example.com/";
 const limit = 524288;
+const rawLimit = 2097152;
 const encode = (text) => new TextEncoder().encode(text);
 const html = (body, headers = {}) =>
   new Response(body, { headers: { "content-type": "text/html; charset=utf-8", ...headers } });
@@ -35,7 +36,7 @@ test(
   { timeout: 1000 },
   async () => {
     const head = '<link rel="stylesheet" href="/asset.css"><main><h1>Design</h1></main>';
-    const full = encode(head + "é".repeat(limit / 2));
+    const full = encode(head + "é".repeat(rawLimit / 2));
     let cancelled = false;
     let pulls = 0;
     const stream = new ReadableStream(
@@ -189,4 +190,146 @@ test("a prefix ending inside the long head stays unusable", async () => {
     ),
     (error) => error.code === "page_too_large",
   );
+});
+
+test("compact snapshot sampling is separate from a partial byte-cap read", async () => {
+  const opening = "<main><h1>Design</h1><p>",
+    closing = "</p></main><footer>Contact</footer>";
+  const page = (length) => opening + "x".repeat(length - opening.length - closing.length) + closing;
+  for (const browser of [false, true]) {
+    for (const size of [100000, 100001]) {
+      let reads = 0,
+        renders = 0;
+      const result = await inspectInspirationLink(
+        source,
+        provider((url) => {
+          if (url.endsWith("/robots.txt")) return new Response("");
+          assert.equal(url, source);
+          reads++;
+          return browser ? new Response("Forbidden", { status: 403 }) : html(page(size));
+        }),
+        undefined,
+        undefined,
+        undefined,
+        browser
+          ? {
+              render: () => {
+                renders++;
+                return page(size);
+              },
+            }
+          : undefined,
+      );
+      assert.equal(reads, 1);
+      assert.equal(renders, Number(browser));
+      assert.equal(result.coverage, undefined);
+      assert.equal(result.sourceSampled, size === 100001 ? true : undefined);
+      assert.equal(result.pageSampled, size === 100001 ? true : undefined);
+      assert.equal(result.pageWindow, size === 100001 ? "top-bottom" : undefined);
+      assert.equal(validateEvidence([result])[0].pageWindow, result.pageWindow);
+      assert.equal(validateEvidence([{ ...result, pageWindow: "other" }])[0].pageWindow, undefined);
+      assert.equal(result.stylesSampled, undefined);
+      const normalized = validateEvidence([result]);
+      assert.equal(normalized[0].sourceSampled, result.sourceSampled);
+      assert.equal(evidenceContext(normalized)[0].sourceSampled, result.sourceSampled);
+      assert.equal(
+        validateEvidence([{ ...result, pageSampled: "true", sourceSampled: true }])[0]
+          .sourceSampled,
+        undefined,
+      );
+      assert.equal(
+        validateEvidence([{ ...result, coverage: "partial" }])[0].sourceSampled,
+        undefined,
+      );
+    }
+  }
+});
+
+const VISUAL = {
+  method: "static-browser-projection",
+  desktop: { bodyPx: 16 },
+  mobile: { bodyPx: 16 },
+};
+// A stand-in for workerd's HTMLRewriter: passes markup through unchanged.
+class PassRewriter {
+  on() {
+    return this;
+  }
+  transform(response) {
+    return response;
+  }
+}
+const css = (body) => new Response(body, { headers: { "content-type": "text/css" } });
+const sheetPage = (head) =>
+  "<html><head>" + head + "</head><body><main><h1>Design</h1></main></body></html>";
+
+test("sampled styles are flagged without claiming the page was cut", async () => {
+  const cases = [
+    // [label, page head, sheet response or null, stylesSampled]
+    ["inline at the analysis sample", "<style>" + "a".repeat(131072) + "</style>", null, false],
+    ["inline over the analysis sample", "<style>" + "a".repeat(131073) + "</style>", null, true],
+    [
+      "sheet at its window",
+      '<link rel="stylesheet" href="/s.css">',
+      () => css("a".repeat(65536)),
+      false,
+    ],
+    [
+      "sheet over its window",
+      '<link rel="stylesheet" href="/s.css">',
+      () => css("a".repeat(65537)),
+      true,
+    ],
+    [
+      "sheet over the read cap",
+      '<link rel="stylesheet" href="/s.css">',
+      () => css("a".repeat(131073)),
+      true,
+    ],
+    [
+      "missing sheet",
+      '<link rel="stylesheet" href="/s.css">',
+      () => new Response("", { status: 404 }),
+      false,
+    ],
+  ];
+  for (const [label, head, sheet, sampled] of cases) {
+    const result = await inspectInspirationLink(
+      source,
+      provider((url) => (url.endsWith("/s.css") ? sheet() : html(sheetPage(head)))),
+    );
+    assert.equal(result.coverage, undefined, label);
+    assert.equal(result.pageSampled, undefined, label);
+    assert.equal(result.stylesSampled, sampled || undefined, label);
+    assert.equal(result.sourceSampled, sampled || undefined, label);
+    assert.equal(result.layoutSampled, undefined, label + ": no projection ran");
+    assert.equal(validateEvidence([result])[0].stylesSampled, sampled || undefined, label);
+  }
+});
+
+test("layout measured on cut styles is flagged at the 50,000-character projection cut", async (t) => {
+  globalThis.HTMLRewriter = PassRewriter;
+  t.after(() => delete globalThis.HTMLRewriter);
+  for (const [length, cut] of [
+    [50000, false],
+    [50001, true],
+  ]) {
+    let projected = false;
+    const result = await inspectInspirationLink(
+      source,
+      provider(() => html(sheetPage("<style>" + "a".repeat(length) + "</style>"))),
+      undefined,
+      () => (projected = true),
+    );
+    assert.equal(projected, true);
+    assert.equal(result.layoutSampled, cut || undefined, String(length));
+    // Analysis itself read every style, so neither source flag is set.
+    assert.equal(result.stylesSampled, undefined);
+    assert.equal(result.pageSampled, undefined);
+    assert.equal(result.sourceSampled, undefined);
+    const measured = { ...result, observations: { ...result.observations, visual: VISUAL } };
+    assert.equal(validateEvidence([measured])[0].layoutSampled, cut || undefined);
+    // Without a measured layout the qualifier is dropped.
+    assert.equal(validateEvidence([result])[0].layoutSampled, undefined);
+  }
 });

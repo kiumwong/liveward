@@ -169,3 +169,40 @@ test("reference API requires authorization; malformed evidence rejected before A
   );
   assert.equal(res.status, 400);
 });
+test("the user's what-to-borrow note reaches the model, bounded and plain", () => {
+  const base = {
+    schemaVersion: 1,
+    kind: "website",
+    source: "https://example.com/menu",
+    digest,
+    observations: { counts: { nav: 1 } },
+  };
+  const [kept, long, blank] = validateEvidence([
+    { ...base, trait: "  the two-column menu\nwith prices <b> " },
+    { ...base, trait: "x".repeat(500) },
+    { ...base, trait: "   " },
+  ]);
+  const [odd] = validateEvidence([{ ...base, trait: 42 }]);
+  assert.equal(kept.trait, "the two-column menu with prices b");
+  assert.equal(long.trait.length, 200);
+  assert.equal("trait" in blank, false);
+  assert.equal("trait" in odd, false);
+  const context = evidenceContext([kept]);
+  assert.equal(context[0].userWantsToBorrow, "the two-column menu with prices b");
+  const messages = generationMessages("Build a cafe site", null, MODELS.qwen, context);
+  assert.match(messages[1].content, /two-column menu with prices/);
+  assert.match(messages[0].content, /userWantsToBorrow/);
+  assert.doesNotMatch(messages[1].content, /example\.com/);
+});
+test("references without a note keep the old generation context", () => {
+  const [e] = validateEvidence([
+    {
+      schemaVersion: 1,
+      kind: "website",
+      source: "https://example.com/",
+      digest,
+      observations: {},
+    },
+  ]);
+  assert.equal("userWantsToBorrow" in evidenceContext([e])[0], false);
+});

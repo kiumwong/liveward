@@ -1,0 +1,19 @@
+{
+  "format": "liveward-workspace-fixture-ddl-v1",
+  "scope": "synthetic-workerd-only",
+  "compatibilityDate": "2026-03-24",
+  "sourceInputs": [
+    "migrations/0001_initial.sql",
+    "migrations/0007_google_auth_test.sql",
+    "migrations/0012_public_google_oauth.sql",
+    "tests/fixtures/workspace-d1-schema.mjs",
+    "tests/fixtures/section-revisions-schema.mjs",
+    "tests/fixtures/canonical-free-account-usage.sql"
+  ],
+  "expandedInputs": [
+    "scripts/lib/workspace-erasure-candidate.mjs",
+    "scripts/lib/workspace-restore-candidate.mjs"
+  ],
+  "closeOnly": "80f373136e70436e24d8c069cc28a6cf1a2b8a5b0a3ac5f2a05706d33f0fceb3",
+  "erasureAndRestore": "50570abe2f69953d8a840588471defd54092bd972c5c55edc6de115d1e1102df"
+}

@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPublicAuthClient, mountPublicAccount } from "../public/studio-public-auth.js";
+import { createAuthDispatcher } from "../src/auth/public-google-runtime.mjs";
+import { digestToken } from "../src/auth/session.mjs";
 const now = Date.now(),
   origin = "https://studio.example",
   intent = "A".repeat(43);
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const available = { status: "available" };
+const anonymous = {
+  status: "anonymous",
+  actor: "visitor",
+  expiresAt: null,
+  capacity: "unknown",
+  capabilities: { generate: false, refine: false, manageInvites: false, publish: false },
+};
 const challenge = {
   status: "challenge",
   intent,
@@ -103,20 +112,13 @@ test("network failure not retried", async () => {
 });
 test("logout requires subsequent anonymous confirmation", async () => {
   const { client } = setup([
-    available,
     { status: "signed_out" },
-    available,
     { status: "authenticated", actor: "member", expiresAt: new Date(now + 100000).toISOString() },
   ]);
   assert.deepEqual(await client.logout(), { status: "unavailable" });
 });
 test("logout confirms anonymous", async () => {
-  const { client } = setup([
-    available,
-    { status: "signed_out" },
-    available,
-    { status: "anonymous" },
-  ]);
+  const { client } = setup([{ status: "signed_out" }, anonymous]);
   assert.deepEqual(await client.logout(), { status: "anonymous" });
 });
 test("profile refresh does not reload or inspect draft", async () => {
@@ -131,6 +133,7 @@ test("profile refresh does not reload or inspect draft", async () => {
   const section = el(),
     state = el(),
     signIn = el(),
+    landingSignIn = el(),
     refresh = el(),
     logout = el(),
     details = el(),
@@ -143,10 +146,12 @@ test("profile refresh does not reload or inspect draft", async () => {
           ? { status: "anonymous" }
           : { status: "authenticated", profile: { name: "Example Member" } },
       logout: async () => ({ status: "anonymous" }),
+      availability: async () => available,
     },
     section,
     state,
     signIn,
+    landingSignIn,
     refresh,
     logout,
     details,
@@ -154,7 +159,9 @@ test("profile refresh does not reload or inspect draft", async () => {
   });
   await new Promise((r) => setImmediate(r));
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
   await win.handlers.focus();
+  assert.equal(landingSignIn.hidden, true);
   assert.equal(logout.hidden, false);
   assert.equal(details.textContent, "Example Member");
   assert.equal(details.hidden, false);
@@ -162,4 +169,126 @@ test("profile refresh does not reload or inspect draft", async () => {
   assert.equal(details.textContent, "");
   assert.equal(details.hidden, true);
   assert.equal(signIn.hidden, false);
+  assert.equal(landingSignIn.hidden, false);
+});
+
+test("landing sign-in stays hidden for disabled or unavailable public auth", async () => {
+  const el = () => ({ hidden: false, textContent: "", addEventListener() {} });
+  for (const status of ["disabled", "unavailable"]) {
+    const landingSignIn = el();
+    const signIn = el();
+    const logout = el();
+    const details = el();
+    mountPublicAccount({
+      client: { session: async () => ({ status }) },
+      section: el(),
+      state: el(),
+      signIn,
+      landingSignIn,
+      refresh: el(),
+      logout,
+      details,
+      win: el(),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(landingSignIn.hidden, true);
+    assert.equal(signIn.hidden, true);
+    assert.equal(logout.hidden, status === "disabled");
+    assert.equal(details.hidden, true);
+  }
+});
+
+test("existing session is readable while provider status is unavailable", async () => {
+  const { client } = setup([
+    { code: 503, body: { status: "unavailable" } },
+    { status: "authenticated", actor: "member", expiresAt: new Date(now + 100000).toISOString() },
+  ]);
+  assert.deepEqual(await client.session(), { status: "authenticated" });
+});
+
+test("anonymous account does not see sign-in when provider status is unavailable", async () => {
+  const { client } = setup([{ code: 503, body: { status: "unavailable" } }, anonymous]);
+  assert.deepEqual(await client.session(), { status: "unavailable" });
+});
+
+test("logout bypasses provider readiness and confirms exact anonymous state", async () => {
+  const { client, calls } = setup([{ status: "signed_out" }, anonymous]);
+  assert.deepEqual(await client.logout(), { status: "anonymous" });
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/api/auth/google/public/logout", "/api/auth/google/public/session"],
+  );
+  assert.equal(calls[0].options.headers["X-Liveward-Mutation"], "1");
+  assert.equal(calls[0].options.headers.Authorization, undefined);
+  assert.equal(calls[0].options.credentials, "same-origin");
+});
+
+test("malformed acknowledgement, ambiguous anonymous state and unavailable confirmation never claim logout", async () => {
+  for (const values of [
+    [{ status: "signed_out", unexpected: true }],
+    [{ status: "signed_out" }, { status: "anonymous" }],
+    [{ status: "signed_out" }, { ...anonymous, actor: "member" }],
+    [{ status: "signed_out" }, { code: 503, body: { status: "unavailable" } }],
+    [{ body: {}, code: 404 }],
+  ]) {
+    const { client } = setup(values);
+    assert.deepEqual(await client.logout(), { status: "unavailable" });
+  }
+});
+
+test("runtime logout remains revocable with missing OAuth provider config", async () => {
+  let active = true;
+  let writes = 0;
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return this;
+        },
+        async first() {
+          return active ? { expires_at: now + 100000, profile_json: null } : null;
+        },
+      };
+    },
+    async batch(statements) {
+      active = false;
+      writes += statements.length;
+      return statements.map(() => ({ success: true }));
+    },
+  };
+  const dispatch = createAuthDispatcher(
+    {
+      GOOGLE_AUTH_MODE: "public",
+      PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+      STUDIO_ORIGIN: origin,
+      DB: db,
+    },
+    { digestToken, clock: () => now },
+  );
+  const paths = [];
+  const client = createPublicAuthClient({
+    origin,
+    clock: () => now,
+    fetchImpl: async (path, options) => {
+      paths.push(path);
+      const headers = new Headers(options.headers);
+      headers.set("Origin", origin);
+      headers.set("Sec-Fetch-Site", "same-origin");
+      if (active)
+        headers.set(
+          "Cookie",
+          "__Host-liveward_session=" + Buffer.alloc(32, 1).toString("base64url"),
+        );
+      return dispatch(new Request(origin + path, { ...options, headers }));
+    },
+  });
+  assert.equal((await client.availability()).status, "unavailable");
+  assert.equal((await client.session()).status, "authenticated");
+  assert.deepEqual(await client.logout(), { status: "anonymous" });
+  assert.equal(writes, 3);
+  assert.equal(active, false);
+  assert.deepEqual(paths.slice(-2), [
+    "/api/auth/google/public/logout",
+    "/api/auth/google/public/session",
+  ]);
 });

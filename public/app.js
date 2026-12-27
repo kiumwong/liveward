@@ -1,7 +1,10 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { stripCuratedPhotos } from "/curated-photos.js";
+import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
+import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
+import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
+import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
@@ -21,7 +24,7 @@ const STARTERS = [
     headline: "A café worth visiting",
     note: "Warm editorial · menu & location",
     prompt:
-      "Create a premium, welcoming website for {name}, an independent café and bakery. Use warm cream, espresso brown, soft sage accents, elegant serif headings and generous whitespace. Design a full-width hero with a strong Visit us CTA, signature drinks and pastries in a visually rich menu, our story, opening hours, location and contact. Use authentic food photography or clearly marked licensed-image placeholders; never invent reviews or awards. Make the menu easy to scan on mobile and keep key actions visible.",
+      "Create a warm, premium website for {name}, an independent caf\u00e9 and bakery. Palette: cream background, espresso brown text, terracotta accent. Headings in Fraunces. Hero with a Visit us button and a large coffee photo. Sections: signature drinks and pastries as a two-column menu with prices, a bakery photo gallery, our story, opening hours with the address, and a closing visit-us band. Never invent reviews or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "cafe",
       "café",
@@ -44,7 +47,7 @@ const STARTERS = [
     headline: "A portfolio that stands out",
     note: "Minimal editorial · selected work",
     prompt:
-      "Create a sophisticated portfolio for {name}, an independent creative studio. Use an editorial grid, restrained monochrome palette, oversized typography and carefully paced whitespace. Lead with a concise positioning statement and View work CTA. Include selected case studies with project context, services, approach, an about section and inquiry form. Make the work the visual focus with original or licensed-image placeholders; do not fabricate clients, results or awards. Ensure a responsive gallery, accessible navigation and clear contact actions.",
+      "Create a sophisticated portfolio for {name}, an independent creative studio. Palette: off-white, near-black and one muted accent. Headings in Syne, set large. Hero with a one-line positioning statement, a View work button and a wide image. Sections: three selected projects with short context, services, a numbered process, about the studio, and a contact band with email and phone. Do not invent clients, results or awards. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "portfolio",
       "studio",
@@ -63,7 +66,7 @@ const STARTERS = [
     headline: "A trusted local business",
     note: "Clean & approachable · service leads",
     prompt:
-      "Create a professional local-service website for {name}. Use a fresh green and off-white palette, friendly sans-serif typography and clear, reassuring copy. Start with a strong service proposition and Request a quote CTA. Include service cards, service areas, a simple three-step process, frequently asked questions, business hours and contact options. Reserve space for genuine testimonials without inventing them. Design for mobile visitors who need quick answers, accessible buttons and a straightforward inquiry path.",
+      "Create a trustworthy local-service website for {name}. Palette: white, deep green and a warm yellow accent. Headings in Space Grotesk. Hero with the main service promise, a Request a quote button, three quick facts and a photo. Sections: services grid, service areas, a three-step process, upfront pricing or what affects the price, FAQs, hours and contact. Write for mobile visitors who need answers fast. Do not invent testimonials or ratings. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "plumb",
       "electric",
@@ -84,7 +87,7 @@ const STARTERS = [
     headline: "A calm wellness destination",
     note: "Soft luxury · treatments & bookings",
     prompt:
-      "Create a serene, premium beauty and wellness website for {name}. Use muted rose, warm ivory, elegant serif titles, soft organic imagery and an uncluttered layout. Include a calming hero, treatments and services with editable descriptions, practitioner introduction, what to expect, hours and contact. Give the Book an appointment CTA a prominent place; use a clearly marked placeholder if booking is not configured. Avoid unsupported health claims or invented testimonials. Ensure mobile readability and accessible contrast.",
+      "Create a serene beauty and wellness website for {name}. Palette: warm ivory, muted rose and deep plum text. Headings in Instrument Serif with one italic accent. Calm centered hero with a Book an appointment button. Sections: treatments with durations and prices, the practitioner, what to expect at a first visit, opening hours and contact. Avoid health claims and invented testimonials. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "salon",
       "spa",
@@ -105,7 +108,7 @@ const STARTERS = [
     headline: "A studio that moves people",
     note: "Bold modern · classes & schedules",
     prompt:
-      "Create an energetic modern fitness studio website for {name}. Use bold typography, charcoal and bright lime accents with a clean, athletic visual style. Lead with an inviting Get started CTA and a clear value proposition. Include class types, an editable weekly schedule, trainer introductions, membership information placeholders, first-visit FAQs and contact. Use authentic workout imagery or licensed placeholders. Do not invent pricing, qualifications or results. Make class discovery and trial inquiries easy on mobile.",
+      "Create an energetic fitness studio website for {name}. Palette: near-black background, white text and a bright lime accent. Headings in Anton, uppercase. Hero with a Book a free class button and a bold one-line promise. Sections: class types, a weekly schedule table, coaches, membership options, first-visit FAQs and contact. Do not invent results or qualifications. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "gym",
       "fitness",
@@ -124,7 +127,7 @@ const STARTERS = [
     headline: "A boutique with personality",
     note: "Product-led · curated collections",
     prompt:
-      "Create a refined independent retail boutique website for {name}. Use a warm neutral palette, editorial typography and a spacious product-focused grid. Feature a seasonal hero, curated collections, product highlights with editable descriptions, brand story, store information and a contact or shop inquiry CTA. Use licensed product photography or labeled placeholders; do not invent inventory, prices or availability. Make it mobile-first, with a simple browsing experience; treat checkout as a future integration rather than a functioning feature.",
+      "Create a refined boutique retail website for {name}. Palette: warm neutrals with a deep olive accent. Headings in DM Serif Display. Seasonal hero with a Visit the shop button. Sections: curated collections, three featured products with short descriptions, the brand story, store hours and location. Treat online checkout as coming soon. Do not invent stock or prices the owner did not give. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "boutique",
       "shop",
@@ -143,7 +146,7 @@ const STARTERS = [
     headline: "Flowers for every occasion",
     note: "Botanical · arrangements & inquiries",
     prompt:
-      "Create a beautiful floral studio website for {name}. Use a botanical palette, sophisticated serif typography, airy compositions and authentic flower imagery or licensed placeholders. Feature seasonal arrangements, occasion categories, wedding and event floral services, a behind-the-scenes story and an inquiry CTA. Include delivery or pickup information placeholders, contact and FAQs. Do not invent availability or prices. Design a responsive gallery that makes it easy to browse and request a custom arrangement.",
+      "Create a beautiful floral studio website for {name}. Palette: blush, cream and deep green. Headings in DM Serif Display. Hero with an Order flowers button and a large shop photo. Sections: seasonal arrangements gallery, occasions (weddings, events, everyday), how custom orders work, delivery and pickup, FAQs and contact. Do not invent prices or availability. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["florist", "flower", "bouquet", "floral", "wedding flowers", "arrangement"],
   },
   {
@@ -152,7 +155,7 @@ const STARTERS = [
     headline: "Professional services, made clear",
     note: "Confident · expertise & consultations",
     prompt:
-      "Create a polished professional-services website for {name}. Use navy, ivory and restrained accent colors, crisp typography and a structured layout. Begin with a clear statement of whom we help and a Schedule a consultation CTA. Include expertise areas, process, team introductions, relevant credentials placeholders, helpful FAQs and an inquiry form. Avoid fabricated credentials, client names and outcomes. Optimize for trust, readability and accessible mobile navigation.",
+      "Create a polished professional-services website for {name}. Palette: ivory, navy and a deep green accent. Headings in Newsreader with one italic accent. Hero stating who we help, with a Book a consultation button. Sections: services as a numbered list, how we work, fees or engagement options, the team, FAQs and a contact band. Do not invent credentials, clients or outcomes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "consult",
       "account",
@@ -172,7 +175,7 @@ const STARTERS = [
     headline: "Find a place to call home",
     note: "Architectural · listings & inquiries",
     prompt:
-      "Create an elegant real estate website for {name}. Use architectural photography or labeled licensed placeholders, warm stone tones, a restrained editorial grid and confident typography. Include a location-oriented hero, featured-property cards with editable details, neighborhoods, buyer and seller services, agent introduction and a contact CTA. Label all sample listings as placeholders and never invent current availability or pricing. Make property browsing and inquiries intuitive on mobile.",
+      "Create an elegant real estate website for {name}. Palette: warm stone, charcoal and a brass accent. Headings in Bodoni Moda. Hero naming the area served, with a Book a valuation button and a home photo. Sections: three featured homes marked as examples, neighborhoods, buying and selling services, the agent, and contact. Never invent current listings, prices or sales figures. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "real estate",
       "realtor",
@@ -189,7 +192,7 @@ const STARTERS = [
     headline: "A memorable stay",
     note: "Immersive · rooms & local experiences",
     prompt:
-      "Create an inviting boutique hotel website for {name}. Use coastal blues, warm neutrals, elegant headings and immersive licensed photography or clearly labeled placeholders. Feature an atmospheric hero, room types, amenities, local experiences, location, check-in information and a Check availability CTA. Keep booking and rates as clearly labeled placeholders unless configured. Do not invent guest reviews, awards or availability. Prioritize responsive image layouts and a clear mobile inquiry journey.",
+      "Create an inviting boutique hotel website for {name}. Palette: sand, white and coastal blue. Headings in Cormorant Garamond with one italic accent. Atmospheric hero with a Check availability button and a large photo. Sections: room types with key details, amenities, things to do nearby, location and check-in information, FAQs and contact. Do not invent reviews, awards or rates. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "hotel",
       "hostel",
@@ -208,7 +211,7 @@ const STARTERS = [
     headline: "Celebrate something special",
     note: "Romantic editorial · events & inquiries",
     prompt:
-      "Create a refined events and wedding planning website for {name}. Use muted blush, champagne and deep plum accents, elegant serif headings and editorial photography or licensed placeholders. Include an emotional hero, event services, an inspiration gallery, planning process, about section, FAQs and a clear consultation inquiry. Do not invent past clients or testimonial quotes. Make it effortless for mobile visitors to understand offerings and share event details.",
+      "Create a romantic events and wedding planning website for {name}. Palette: champagne, blush and deep plum. Headings in Cormorant Garamond with one italic accent. Emotional hero with a Plan your event button. Sections: planning services, an inspiration gallery, a four-step planning process, about the planner, FAQs and a consultation band. Do not invent past clients or quotes. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: ["wedding", "event", "party", "celebrat", "planner", "venue", "cater"],
   },
   {
@@ -217,7 +220,7 @@ const STARTERS = [
     headline: "Make learning feel achievable",
     note: "Bright & accessible · programs & enrollment",
     prompt:
-      "Create a welcoming education and tutoring website for {name}. Use cheerful but restrained colors, friendly typography and a clean, accessible layout. Lead with a clear learning proposition and a Request information CTA. Include programs by subject or age, learning approach, educator profiles, enrollment process, FAQs and contact. Use editable placeholders for credentials, pricing and schedules; do not invent student results. Make it easy for families to navigate on mobile and understand next steps.",
+      "Create a welcoming education and tutoring website for {name}. Palette: white, deep blue and a sunny yellow accent. Headings in Plus Jakarta Sans. Hero with a clear learning promise and a Book a free assessment button. Sections: programs by subject or age, the teaching approach, tutors, how enrollment works, FAQs and contact. Do not invent student results. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
     keywords: [
       "tutor",
       "school",
@@ -246,9 +249,14 @@ const CLARIFY_MIN_LENGTH = 40;
 // it disabled — generation, refine, sample/import, candidate Apply/Discard,
 // undo/reopen and busy reset included. The legacy publish code below stays
 // dormant for V0.6 (#78); nothing here may dispatch publish/unpublish.
+// This build never calls the historical founder-token API. Public workspace
+// availability is verified separately by canonical bootstrap. A disabled or
+// absent config is unavailable, not permission to fall back to legacy.
+const PUBLIC_WORKSPACE_BOOT = true;
 const PUBLISHING_AVAILABLE = false;
-const PUBLISHING_UNAVAILABLE_COPY =
-  "Publishing isn't available yet — this is a temporary workspace for this session only.";
+const PUBLISHING_UNAVAILABLE_COPY = PUBLIC_WORKSPACE_BOOT
+  ? "Publishing isn't available yet."
+  : "Publishing isn't available yet — this is a temporary workspace for this session only.";
 function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
@@ -274,6 +282,8 @@ let references = [];
 // list (with the failure reason) until dismissed or added successfully, so a
 // failed add is not lost after the transient status line changes.
 let failedReferences = [];
+// Feature Library picks (catalog ids), used with or without a reference site.
+let libraryPicks = [];
 // At most one failed entry per attempted page (the 3-reference cap bounds
 // the list); the generation shortfall is capped so a long failure reason
 // cannot blow up the generation message.
@@ -303,6 +313,7 @@ let livePublishedAt = "";
 // list is the session's record of them.
 let publishedReleases = [];
 let candidate = null;
+let joinedCandidateGuard = null;
 let lastGoodHtml = html;
 let committedHtml = html;
 // Raw uncommitted code-editor text (null = no pending edit). Typing never
@@ -314,6 +325,8 @@ let pendingStarter = -1;
 // the user switched projects (or a newer operation started) is discarded
 // instead of being committed into the wrong project.
 let operationSeq = 0;
+let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
+let workspaceBootState = "checking";
 // Two-step destructive confirmation for project deletion (project id or null).
 let deleteArmedId = null;
 // Two-step destructive confirmation for release removal (release id or null).
@@ -518,22 +531,8 @@ function businessName() {
   return $("title").value.trim();
 }
 function pilotTokenPresent() {
-  return Boolean($("token").value.trim());
+  return !PUBLIC_WORKSPACE_BOOT && Boolean($("token").value.trim());
 }
-// Guest generation (server health reports a boolean): without the pilot
-// token, one new website with the default model, no inspiration links.
-let guestAvailable = false;
-// The account session decides who is a guest (LW143 ChatGPT): only a
-// confirmed signed-out visitor is. "unknown" until /api/auth/session
-// answers; a signed-in account never spends the guest allowance.
-let sessionState = "unknown";
-function guestMode() {
-  return guestAvailable && !pilotTokenPresent() && sessionState === "anonymous";
-}
-const SIGNED_IN_NO_GENERATION =
-  "You're signed in. Generation for accounts opens soon; your draft is unchanged.";
-const SESSION_UNKNOWN =
-  "We couldn't check your sign-in. Your draft is unchanged. Try again shortly.";
 // Normalized identity for a submitted or evidence URL: the same
 // normalization the server applies in websiteSource (origin + pathname,
 // no query or fragment), with a single trailing slash folded so
@@ -612,14 +611,253 @@ function render(report = null) {
               "."
             : "")
         : "";
-    $("preview").srcdoc = previewDocument(repaired.html);
+    setPreview(previewDocument(repaired.html));
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
     if (!candidate && pendingCode === null && complete(html)) lastGoodHtml = html;
     $("discardCode").hidden = pendingCode === null;
     updateLabels();
+    renderPhotoSwap();
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
+  }
+}
+const SWAP_MESSAGES = {
+  already_used: "That photo is already on the page.",
+  does_not_fit: "That photo doesn't fit within the page limit of 160,000 characters.",
+  invalid_image: "That image couldn't be used. Choose a JPEG, PNG or WebP.",
+  not_allowed: "That photo isn't available for this site.",
+  no_photo: "That photo is no longer on the page.",
+};
+// Curated photo swap (#117 item 12): one row per curated photo, with a
+// thumbnail and its place on the page, offering the other licensed photos
+// for the same kind of business, no photo, or the person's own photo.
+const SLOT_LABELS = { hero: "Main photo" };
+const slotLabel = (slot) =>
+  SLOT_LABELS[slot] ?? (/^product-(\d)$/.test(slot) ? "Product photo " + slot.slice(8) : "Photo");
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+let photoUndo = null; // { before, after } for one-step undo (LW121 Muse P2-5)
+let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
+// Photo changes edit the committed draft, so they get a revision and the
+// Studio's own undo history; uncommitted HTML edits must be settled first.
+function photoEditBlocked() {
+  if (pendingCode === null && !candidate) return false;
+  status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
+  return true;
+}
+function applyPhotoChange(next, message, focusId, note) {
+  photoUndo = { before: html, after: next };
+  photoFocus = focusId;
+  commitDraft(next, note);
+  status(message);
+}
+// Alt text typed for a photo row but not used yet, kept across re-renders
+// (LW121 Muse P3). Keyed by photo position; cleared on use and on a project
+// switch or new workspace.
+const photoAltDrafts = new Map();
+function renderPhotoSwap() {
+  const photos = listCuratedPhotos(html);
+  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
+  const items = photos.map((photo) => {
+    const item = document.createElement("li");
+    const id = "photoSwap" + photo.position;
+    const thumb = document.createElement("img");
+    thumb.className = "photo-thumb";
+    thumb.alt = "";
+    thumb.src = photo.src;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = slotLabel(photo.slot);
+    const select = document.createElement("select");
+    select.id = id;
+    for (const [value, text] of [
+      [photo.id, sentence(photo.title)],
+      ...photo.alternatives.map((a) => [a.id, sentence(a.title)]),
+      ["", "No photo"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = photo.id;
+    select.disabled = busy;
+    select.onchange = () => {
+      if (busy || select.value === photo.id) return;
+      if (photoEditBlocked()) {
+        select.value = photo.id;
+        return;
+      }
+      const out = swapCuratedPhoto(html, photo.position, select.value || null);
+      if (!out.ok) {
+        select.value = photo.id;
+        return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+      }
+      applyPhotoChange(
+        out.html,
+        select.value
+          ? "Photo swapped. Review before publishing."
+          : "Photo removed. Use Undo to bring it back.",
+        select.value ? id : "photoUndo",
+        select.value ? "Swapped photo" : "Removed photo",
+      );
+    };
+    // Replace this photo with the person's own, embedded locally. Needs a
+    // description (alt text) and the rights confirmation (P2-4, P2-5).
+    const altId = id + "Alt";
+    const altLabel = document.createElement("label");
+    altLabel.htmlFor = altId;
+    altLabel.textContent = "Describe your photo (for screen readers)";
+    const alt = document.createElement("input");
+    alt.id = altId;
+    alt.maxLength = 120;
+    alt.placeholder = "For example: our front counter";
+    alt.disabled = busy;
+    alt.value = photoAltDrafts.get(photo.position) ?? "";
+    alt.oninput = () => photoAltDrafts.set(photo.position, alt.value);
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "image/jpeg,image/png,image/webp";
+    file.id = id + "Upload";
+    file.hidden = true;
+    const upload = document.createElement("button");
+    upload.type = "button";
+    upload.id = id + "UploadButton";
+    upload.className = "photo-upload";
+    upload.textContent = "Use my own photo";
+    upload.setAttribute("aria-label", "Use my own photo for " + slotLabel(photo.slot));
+    upload.disabled = busy;
+    let pickerOperation = null;
+    let pickerFileSequence = null;
+    upload.onclick = () => {
+      if (photoEditBlocked()) return;
+      if (!alt.value.trim()) {
+        alt.focus();
+        return status("Describe your photo first, so screen readers can announce it.");
+      }
+      if (!$("photoRights").checked) {
+        $("photoRights").focus();
+        return status("Confirm you have the right to use photos you upload.");
+      }
+      pickerOperation = operationSeq;
+      pickerFileSequence = editorFileSequence;
+      file.click();
+    };
+    const rowProject = currentProjectId;
+    const rowRevision = draftRevision;
+    const rowHtml = html;
+    file.onchange = async () => {
+      const chosen = file.files[0];
+      if (
+        !chosen ||
+        busy ||
+        rowProject !== currentProjectId ||
+        rowRevision !== draftRevision ||
+        rowHtml !== html ||
+        (pickerOperation !== null &&
+          (pickerOperation !== operationSeq || pickerFileSequence !== editorFileSequence))
+      )
+        return;
+      pickerOperation = null;
+      pickerFileSequence = null;
+      // The page may change while the photo is processed; apply only to
+      // the exact document the row was built from (LW121 Muse P3).
+      const task = beginEditorFileTask({ ownsBusy: true });
+      let next = null;
+      try {
+        const image = await compressUpload(chosen);
+        if (!task.current() || pendingCode !== null || candidate) return;
+        const out = replaceWithUpload(html, photo.position, image.src, {
+          alt: alt.value.trim(),
+          width: image.width,
+          height: image.height,
+        });
+        if (!out.ok) throw Error(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+        next = out.html;
+        photoAltDrafts.delete(photo.position);
+      } catch (e) {
+        if (!task.current()) return;
+        status(e.message);
+        photoFocus = upload.id;
+      } finally {
+        if (task.owns()) file.value = "";
+        task.finish();
+      }
+      if (!task.current()) return;
+      if (next)
+        applyPhotoChange(
+          next,
+          "Your photo replaced the " +
+            slotLabel(photo.slot).toLowerCase() +
+            ". It stays in this browser while you edit, and AI refinements never receive the image itself (only its description). It's included when you export or publish. Use Undo to switch back.",
+          "photoUndo",
+          "Used my own photo",
+        );
+      else render();
+    };
+    item.append(thumb, label, select, altLabel, alt, upload, file);
+    return item;
+  });
+  $("photoList").replaceChildren(...items);
+  if (photoFocus) {
+    const target = $(photoFocus);
+    photoFocus = "";
+    if (target && !target.disabled) target.focus();
+  }
+}
+$("photoUndo").onclick = () => {
+  if (busy || !photoUndo || photoUndo.after !== html) return;
+  undo();
+  if (html !== photoUndo.before) return; // undo refused; its status explains why
+  photoUndo = null;
+  photoFocus = "photoSwap0";
+  render();
+  status("Photo change undone.");
+};
+// File preparation can finish after the editor has changed. Keep ownership of
+// the local UI operation separate from the saved document revision.
+let editorFileSequence = 0;
+let editorFileBusy = null;
+function beginEditorFileTask({ ownsBusy = false } = {}) {
+  const id = ++editorFileSequence;
+  const project = currentProjectId;
+  const operation = operationSeq;
+  const revision = draftRevision;
+  const original = html;
+  const pending = pendingCode;
+  const originalCandidate = candidate;
+  const joined = joinedMode;
+  const owns = () =>
+    id === editorFileSequence &&
+    project === currentProjectId &&
+    operation === operationSeq &&
+    joined === joinedMode;
+  if (ownsBusy) {
+    editorFileBusy = id;
+    setBusy(true);
+  }
+  return {
+    owns,
+    current: () =>
+      owns() &&
+      revision === draftRevision &&
+      original === html &&
+      pending === pendingCode &&
+      originalCandidate === candidate,
+    finish() {
+      if (editorFileBusy === id) {
+        editorFileBusy = null;
+        setBusy(false);
+      }
+    },
+  };
+}
+function invalidateEditorFileTask() {
+  editorFileSequence++;
+  if (editorFileBusy !== null) {
+    editorFileBusy = null;
+    setBusy(false);
   }
 }
 function status(message) {
@@ -651,6 +889,7 @@ function setBusy(v) {
     "insertArtwork",
     "model",
     "referenceUrl",
+    "referenceTrait",
     "referenceConsent",
     "addReference",
     "clearReferences",
@@ -660,30 +899,32 @@ function setBusy(v) {
     "newProjectButton",
   ])
     $(id).disabled = v;
-  for (const button of $("referenceList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("referenceList").querySelectorAll(
+    "button, .reference-features input, .reference-trait",
+  ))
+    control.disabled = v;
+  renderFeatureLibrary();
   for (const button of $("projectsList").querySelectorAll("button")) button.disabled = v;
+  for (const control of $("photoSwap").querySelectorAll("select, button, input"))
+    control.disabled = v;
+  if (!v) $("photoUndo").disabled = !(photoUndo && photoUndo.after === html);
   updateCreationReady();
   enforcePublishBoundary();
 }
 async function api(path, body, onProgress) {
+  if (PUBLIC_WORKSPACE_BOOT)
+    throw new Error("This action is not available in the private workspace.");
   if (!PUBLISHING_AVAILABLE && (path === "publish" || path === "unpublish"))
     throw new Error(PUBLISHING_UNAVAILABLE_COPY);
   const token = $("token").value.trim();
-  const asGuest = !token && path === "generate" && guestMode();
-  if (!token && !asGuest) throw new Error("Enter the founder pilot token first.");
+  if (!token) throw new Error("Enter the founder pilot token first.");
   const res = await fetch("/api/" + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      // A guest request carries no token; the server checks it came from
-      // the Studio (same origin, JSON, this header).
-      ...(asGuest
-        ? { "X-Liveward-Mutation": "1" }
-        : {
-            Authorization: "Bearer " + token,
-            "X-Liveward-Session": studioSession,
-            ...(onProgress ? { Accept: "application/x-ndjson" } : {}),
-          }),
+      Authorization: "Bearer " + token,
+      "X-Liveward-Session": studioSession,
+      ...(onProgress ? { Accept: "application/x-ndjson" } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -815,7 +1056,7 @@ function showMetrics(data) {
     else parts.push("Neuron usage not reported");
     if (m.elapsedMs != null) parts.push((m.elapsedMs / 1000).toFixed(1) + "s");
   }
-  if (data?.attemptsRemaining != null)
+  if (!PUBLIC_WORKSPACE_BOOT && data?.attemptsRemaining != null)
     parts.push(data.attemptsRemaining + " pilot attempts left today (UTC)");
   $("metrics").textContent = parts.join(" · ");
 }
@@ -825,7 +1066,9 @@ function updateLabels() {
   $("editorTitle").textContent = name;
   $("draftState").textContent =
     draftRevision > 0
-      ? "Draft revision " + draftRevision + " (this session)"
+      ? PUBLIC_WORKSPACE_BOOT
+        ? "Current draft preview"
+        : "Draft revision " + draftRevision + " (this session)"
       : "Sample preview — no draft yet";
   $("liveState").textContent =
     liveRevision === null
@@ -843,7 +1086,10 @@ function updateLabels() {
   $("redoButton").disabled = busy || !draftFuture.length;
   $("savedBriefBox").hidden = !savedBrief;
   if (savedBrief) {
-    $("savedBriefText").textContent = "Brief used for this draft (this session): " + savedBrief;
+    $("savedBriefText").textContent =
+      (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief;
     $("savedBriefRefs").textContent =
       references.length === 0
         ? "No inspiration websites in this session."
@@ -865,17 +1111,145 @@ function updateFlow() {
   $("flowCustomize").classList.toggle("current", currentStage === "editor");
   $("flowReview").classList.toggle("current", currentStage === "review");
 }
+// Chrome can run the sandboxed srcdoc preview in its own process. A frame
+// that loads while the preview is hidden (editor stage or code tab not
+// shown) may then never paint once revealed, leaving a blank preview even
+// though the page is fine. Track that case and, when the preview becomes
+// visible, swap in a fresh frame with the same document.
+let previewLoadedHidden = false;
+const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
+// Also re-check when the frame finishes loading: the preview may have been
+// hidden after srcdoc was set but before the document loaded.
+function watchPreviewLoad(frame) {
+  frame.onload = () => {
+    if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
+  };
+}
+// Changing srcdoc on a frame that already loaded a document is a navigation
+// that adds a session-history entry for the whole tab. Chromium then drops the
+// Forward entries after a same-document Back, so a restored view could never be
+// followed by Forward. A fresh frame's first load replaces its initial
+// about:blank instead and adds no entry, so every later preview is a new frame.
+function setPreview(doc) {
+  let frame = $("preview");
+  // The preview is sandboxed without allow-same-origin, so its document is not
+  // readable; a previously set srcdoc means it has already loaded one.
+  if (
+    typeof frame.hasAttribute === "function" &&
+    frame.hasAttribute("srcdoc") &&
+    typeof frame.replaceWith === "function"
+  ) {
+    const fresh = frame.cloneNode(false);
+    fresh.removeAttribute("srcdoc");
+    frame.replaceWith(fresh);
+    frame = fresh;
+  }
+  watchPreviewLoad(frame);
+  frame.srcdoc = doc;
+  previewLoadedHidden = !shown(frame);
+}
+function revealPreview() {
+  const frame = $("preview");
+  if (!previewLoadedHidden || !shown(frame) || typeof frame.replaceWith !== "function") return;
+  previewLoadedHidden = false;
+  const fresh = frame.cloneNode(false);
+  watchPreviewLoad(fresh);
+  fresh.srcdoc = frame.srcdoc;
+  frame.replaceWith(fresh);
+}
+let rescuedFocus = null;
+const rescueHeadingIds = [
+  "lw-landing-heading",
+  "landingHeading",
+  "editorHeading",
+  "workspaceMountTitle",
+  "projectsHeading",
+  "reviewHeading",
+];
+function stageOfElement(el) {
+  if (el.closest?.("#lw-landing-root, #landing")) return "landing";
+  if (el.closest?.("#editor")) return "editor";
+  if (el.closest?.("#projectsView")) return "projects";
+  if (el.closest?.("#reviewStage")) return "review";
+  return null;
+}
 function showStage(name) {
   if (!PUBLISHING_AVAILABLE && name === "review") {
     publishBoundaryBlocked();
     name = draftRevision > 0 ? "editor" : "landing";
   }
   currentStage = name;
-  $("landing").hidden = name !== "landing";
+  // One screen-state owner: when R9.2 landing is mounted it replaces the
+  // legacy composer; other stages hide it. Flag-off root stays hidden.
+  const r92Root = $("lw-landing-root");
+  const r92On = r92Root?.dataset?.lwLandingMounted === "true";
+  if (r92Root) r92Root.hidden = !(r92On && name === "landing");
+  $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
   $("reviewStage").hidden = name !== "review";
-  $("projectsView").hidden = name !== "projects";
+  // #227: in joined mode the workspace mount IS the dashboard stage.
+  // The legacy session-only projects view (duplicate heading +
+  // temporary-workspace copy) never co-renders, and the mount does
+  // not trail below the landing/review stages. It stays visible in
+  // the editor, where its Save/History/consent controls live.
+  const mountEl = document.querySelector?.("#workspaceMount");
+  const joinedMount = !!mountEl && document.documentElement?.dataset?.workspaceMount === "on";
+  $("projectsView").hidden = joinedMount ? true : name !== "projects";
+  if (joinedMount) {
+    mountEl.hidden = name !== "projects" && name !== "editor";
+    // #227 return path: tell the mount which stage owns it so the
+    // dashboard refreshes its list and editor-only Save/History/
+    // consent controls never bleed into My websites (Job 8098593476).
+    if (mountEl.dataset) mountEl.dataset.stage = name;
+    try {
+      document.dispatchEvent?.(new CustomEvent("liveward:stage", { detail: name }));
+    } catch {
+      /* stage hint only; mount render still fences identity */
+    }
+  }
+  // Focus rescue: if the focused element was inside a stage this
+  // transition just hid (editor/dashboard heading on Home return),
+  // focus would drop to <body> and keyboard/SR users lose place.
+  // Move it to the incoming stage heading only in that case; callers
+  // that set focus after showStage (editor handoff) still win.
+  const active = document.activeElement;
+  // Temporary fence/restore (pageshow/popstate canonical reopen) hides
+  // then re-shows a stage in one sequence. If focus was rescued from an
+  // element in the stage now returning and the user has not moved focus
+  // elsewhere, restore that exact element (e.g. Design tab) instead of
+  // stranding focus on a heading. Hosted validate regression, Slice R.
+  if (
+    rescuedFocus?.el?.isConnected &&
+    rescuedFocus.stage === name &&
+    active &&
+    rescueHeadingIds.includes(active.id) &&
+    !rescuedFocus.el.closest?.("[hidden]")
+  ) {
+    const el = rescuedFocus.el;
+    rescuedFocus = null;
+    el.focus?.();
+    updateFlow();
+    revealPreview();
+    return;
+  }
+  if (active && active !== document.body && active.closest?.("[hidden]")) {
+    const fromStage = stageOfElement(active);
+    if (fromStage && fromStage !== name) rescuedFocus = { el: active, stage: fromStage };
+    const target =
+      name === "landing"
+        ? $(r92On ? "lw-landing-heading" : "landingHeading")
+        : name === "editor"
+          ? $("editorHeading")
+          : name === "projects"
+            ? (document.getElementById("workspaceMountTitle") ?? $("projectsHeading"))
+            : $("reviewHeading");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus?.();
+    }
+  }
   updateFlow();
+  revealPreview();
 }
 // --- Gallery ---------------------------------------------------------------
 function renderGallery() {
@@ -1183,24 +1557,16 @@ function hideCandidate() {
 }
 // --- Creation ---------------------------------------------------------------
 async function createWebsite() {
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns generation
   if (busy) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) return status("Describe your idea or the changes you want.");
-  if (!pilotTokenPresent() && guestAvailable && sessionState === "authenticated")
-    return status(SIGNED_IN_NO_GENERATION);
-  if (!pilotTokenPresent() && guestAvailable && sessionState !== "anonymous")
-    return status(SESSION_UNKNOWN);
-  if (!pilotTokenPresent() && !guestAvailable) {
+  if (!pilotTokenPresent()) {
     openPilotAccess();
     return status(
       "Enter the founder pilot token to generate. The Pilot access panel is open (person icon, top right).",
     );
   }
-  const guest = guestMode();
-  if (guest && references.length)
-    return status(
-      "Inspiration websites need sign-in. Clear inspiration to create your free website as a guest.",
-    );
   saveBrief();
   const opProject = currentProjectId;
   const opId = ++operationSeq;
@@ -1211,7 +1577,7 @@ async function createWebsite() {
   try {
     const data = await api(
       "generate",
-      { prompt, model: guest ? "auto" : $("model").value, references },
+      { prompt, model: $("model").value, references, libraryFeatures: libraryPicks },
       activity,
     );
     if (currentProjectId !== opProject || opId !== operationSeq) {
@@ -1250,6 +1616,7 @@ async function createWebsite() {
 }
 // --- Refinement (candidate, never a direct overwrite) -----------------------
 async function refineWebsite() {
+  if (PUBLIC_WORKSPACE_BOOT || joinedMode) return; // canonical join alone owns refinement
   if (busy) return;
   const instruction = $("refineInput").value.trim();
   if (!instruction) {
@@ -1278,6 +1645,9 @@ async function refineWebsite() {
   showMetrics(null);
   startActivity("Refining website");
   status("Refining…");
+  // Photos and other embedded images stay in this browser: the model gets
+  // numbered placeholders, and the candidate has them put back below.
+  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
   try {
     const data = await api(
       "generate",
@@ -1285,7 +1655,8 @@ async function refineWebsite() {
         prompt: instruction,
         model: $("model").value,
         references,
-        html: stripCuratedPhotos(html).html,
+        libraryFeatures: libraryPicks,
+        html: outbound.html,
       },
       activity,
     );
@@ -1295,14 +1666,15 @@ async function refineWebsite() {
       endActivity(false, "Result arrived after a project switch; not applied.");
       return;
     }
-    const check = validateDraft(data.html);
+    const restored = restoreLocalImages(data.html, outbound.held);
+    const check = validateDraft(restored);
     if (!check.ok)
       throw new Error(
         "The refinement was invalid (" +
           check.reason +
           "). Your draft and instruction are unchanged.",
       );
-    candidate = { html: data.html, baseRevision: draftRevision, instruction };
+    candidate = { html: restored, baseRevision: draftRevision, instruction };
     $("candidateDetail").textContent =
       "Based on draft revision " + draftRevision + ". The draft is unchanged until you apply it.";
     $("candidatePanel").hidden = false;
@@ -1323,6 +1695,11 @@ async function refineWebsite() {
 }
 function applyCandidate() {
   if (!candidate) return;
+  if (joinedMode && joinedCandidateGuard?.() !== true) {
+    $("candidateError").textContent =
+      "Your account or editor changed. Discard this candidate and reopen.";
+    return;
+  }
   if (candidate.baseRevision !== draftRevision) {
     $("candidateError").textContent =
       "The draft changed since this candidate was created (now revision " +
@@ -1331,6 +1708,7 @@ function applyCandidate() {
     return;
   }
   const next = candidate.html;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   commitDraft(next, "Applied refinement");
@@ -1339,6 +1717,7 @@ function applyCandidate() {
 }
 function discardCandidate() {
   if (!candidate) return;
+  joinedCandidateGuard = null;
   candidate = null;
   hideCandidate();
   render();
@@ -1398,7 +1777,9 @@ function populateReview() {
     draftRevision +
     " only. A candidate is never published until you apply it.";
   $("reviewSavedBrief").textContent = savedBrief
-    ? "Brief used for this draft (this session): " + savedBrief
+    ? (PUBLIC_WORKSPACE_BOOT
+        ? "Brief used for this draft: "
+        : "Brief used for this draft (this session): ") + savedBrief
     : "No draft brief yet in this session.";
 }
 function openPublishDialog() {
@@ -1753,6 +2134,59 @@ function referenceShortfall() {
   if (text.length > SHORTFALL_MAX_LENGTH) text = text.slice(0, SHORTFALL_MAX_LENGTH) + "…";
   return text;
 }
+// Feature Library checkboxes. Built once and then updated in place, so
+// focus stays on a box across re-renders. Unticked boxes are disabled at the
+// cap so the request never carries more than the server accepts; the count
+// line says why and announces reaching or leaving the cap.
+function renderFeatureLibrary() {
+  const list = $("featureLibraryList");
+  if (!list) return;
+  if (!list.children.length)
+    for (const id of LIBRARY_FEATURES) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = id;
+      box.addEventListener("change", () => {
+        const picked = new Set(libraryPicks);
+        if (box.checked) picked.add(id);
+        else picked.delete(id);
+        libraryPicks = LIBRARY_FEATURES.filter((x) => picked.has(x));
+        renderFeatureLibrary();
+      });
+      label.append(box, " " + FEATURE_LABELS[id.replace(/-(?=[^-]+$)/, ":")]);
+      list.append(label);
+    }
+  const full = libraryPicks.length >= MAX_LIBRARY_FEATURES;
+  for (const box of list.querySelectorAll("input")) {
+    box.checked = libraryPicks.includes(box.value);
+    box.disabled = busy || (full && !box.checked);
+  }
+  const count = $("featureLibraryCount");
+  const text =
+    libraryPicks.length +
+    " of " +
+    MAX_LIBRARY_FEATURES +
+    " picked" +
+    (full ? ". Untick one to choose a different feature." : ".");
+  if (count && count.textContent !== text) count.textContent = text;
+}
+// Which analysis inputs were sampled. A styles-only sample never claims the
+// page itself was cut.
+function samplingNote(e) {
+  // Evidence saved before top-and-bottom sampling kept only the page's
+  // first part; keep describing it that way when a project is reopened.
+  if (e.pageSampled === true && e.pageWindow !== "top-bottom")
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
+      : " · Some source details were sampled — only the first part of the page was analyzed";
+  if (e.pageSampled === true)
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — long page, part of the middle and some styles were skipped"
+      : " · Some source details were sampled — long page, part of the middle was skipped";
+  if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
+  return "";
+}
 function renderReferences() {
   const list = $("referenceList");
   list.replaceChildren();
@@ -1761,15 +2195,23 @@ function renderReferences() {
     p.textContent =
       (index === 0 ? "Primary: " : "Additional: ") +
       e.source +
+      (e.readBy === "browser"
+        ? " · Read with Cloudflare's browser (the site blocked a plain request or needed scripts)"
+        : "") +
       (e.coverage === "partial"
         ? " · Partial source evidence only — page exceeded the analysis limit"
         : e.observations?.visual
-          ? " · Browser layout measured"
+          ? e.layoutSampled === true
+            ? " · Browser layout measured on sampled styles"
+            : " · Browser layout measured"
           : e.projectionStatus === "signals-only"
             ? " · Source signals only — browser layout not measured"
-            : " · Source signals ready");
+            : " · Source signals ready") +
+      (e.coverage === "partial" ? "" : samplingNote(e));
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = e.trait || "";
     trait.placeholder = "What to borrow…";
     trait.setAttribute("aria-label", "What to borrow from " + e.source);
@@ -1777,6 +2219,58 @@ function renderReferences() {
       e.trait = trait.value;
     });
     p.append(trait);
+    const features = e.observations?.features ?? [];
+    if (Array.isArray(e.observations?.features) && !features.length) {
+      const none = document.createElement("small");
+      none.className = "reference-features-note";
+      none.textContent =
+        "No specific features were detected on this site. Its overall look will still guide your design.";
+      p.append(none);
+    }
+    if (features.length) {
+      // Features detected on this site; ticked ones become sections of the
+      // user's site. Labels come from Liveward's own catalog, never the site.
+      const group = document.createElement("fieldset");
+      group.className = "reference-features";
+      const legend = document.createElement("legend");
+      legend.textContent = "Features to borrow";
+      const note = document.createElement("small");
+      note.className = "reference-features-note";
+      note.id = "reference-features-note-" + index;
+      note.textContent =
+        "Detected automatically, so some parts may be missed or mislabelled. Ticks add or reshape sections; your note above guides the look. Ticked features are design requests: check the preview to see how each was built. Forms are layout only until you connect them.";
+      group.setAttribute("aria-describedby", note.id);
+      group.append(legend, note);
+      // Too-close guard: say so when most of this site is ticked. The
+      // server applies the same rule (tooClose) when it builds the request.
+      const close = document.createElement("small");
+      close.className = "reference-close-note";
+      close.setAttribute("role", "status");
+      const updateClose = () => {
+        close.textContent = tooClose((e.borrow ?? []).length, features.length)
+          ? "You've picked a lot of this site, so Liveward will aim for different colors, fonts and section order to keep your site your own. Check the preview."
+          : "";
+      };
+      for (const f of features) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = (e.borrow ?? []).includes(f.id);
+        box.disabled = busy;
+        box.addEventListener("change", () => {
+          const picked = new Set(e.borrow ?? []);
+          if (box.checked) picked.add(f.id);
+          else picked.delete(f.id);
+          e.borrow = features.map((x) => x.id).filter((id) => picked.has(id));
+          updateClose();
+        });
+        label.append(box, " " + (FEATURE_LABELS[f.pattern + ":" + f.variant] ?? f.pattern));
+        group.append(label);
+      }
+      updateClose();
+      group.append(close);
+      p.append(group);
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -1795,6 +2289,8 @@ function renderReferences() {
     p.textContent = "Could not add " + failed.source + ": " + failed.message;
     const trait = document.createElement("input");
     trait.type = "text";
+    trait.className = "reference-trait";
+    trait.disabled = busy;
     trait.value = failed.trait || "";
     trait.placeholder = "What to borrow instead (optional)";
     trait.setAttribute("aria-label", "What to borrow instead from " + failed.source);
@@ -1817,9 +2313,11 @@ function renderReferences() {
   }
   if (!references.length && !failedReferences.length)
     list.textContent = "No inspiration yet — add a website for more tailored design.";
+  renderFeatureLibrary();
   updateCreationReady();
 }
 async function addInspiration() {
+  if (PUBLIC_WORKSPACE_BOOT) return referenceStatus("Website analysis is temporarily unavailable.");
   if (busy) return;
   if (references.length >= 3) return referenceStatus("You can add up to three websites.");
   if (!$("referenceConsent").checked) {
@@ -1835,7 +2333,9 @@ async function addInspiration() {
     return;
   }
   setBusy(true);
-  referenceStatus("Verifying public DNS and analyzing website inspiration…");
+  referenceStatus(
+    "Verifying public DNS and analyzing website inspiration… If the site blocks a plain request, this can take up to half a minute.",
+  );
   try {
     const data = await api("references", { url, authorized: true });
     if (references.some((e) => e.source === data.evidence.source)) {
@@ -1864,6 +2364,7 @@ async function addInspiration() {
       // missing or failed projection must never be displayed as measured.
       data.evidence.projectionStatus = "signals-only";
     }
+    if (data.readBy === "browser") data.evidence.readBy = "browser";
     // The trait is a working input: what to borrow from this reference.
     data.evidence.trait = $("referenceTrait").value.trim();
     references = [...references, data.evidence];
@@ -1878,9 +2379,13 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : references.length === 3
-          ? "All three websites added."
-          : "Website added. Enter another link to add more inspiration.",
+        : data.evidence.pageSampled === true && data.evidence.pageWindow === "top-bottom"
+          ? "Website added. It's a long page, so the top and bottom were analyzed and part of the middle was skipped."
+          : data.evidence.stylesSampled === true
+            ? "Website added. Some of its styles were sampled, not read in full."
+            : references.length === 3
+              ? "All three websites added."
+              : "Website added. Enter another link to add more inspiration.",
     );
   } catch (e) {
     // Keep the failure on the reference entry, not only in the transient
@@ -1896,33 +2401,61 @@ async function addInspiration() {
 // --- Creation readiness & auth gate -----------------------------------------
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
-  const auth = pilotTokenPresent();
+  const auth = joinedMode || pilotTokenPresent();
   // Without the token, Create stays clickable and opens the Pilot access
   // panel, so the gate is discoverable (V0.5.2 hid the token field).
-  $("generate").disabled = busy || !hasSummary;
-  $("refine").disabled = busy || !hasSummary || !auth || draftRevision === 0;
-  $("creationHint").textContent = !hasSummary
-    ? "Describe your project first."
-    : !auth && guestAvailable && sessionState === "authenticated"
-      ? SIGNED_IN_NO_GENERATION
-      : !auth && guestAvailable && sessionState !== "anonymous"
-        ? SESSION_UNKNOWN
-        : !auth && guestAvailable
-          ? "As a guest you can create 1 free website today with the default model. Sign in to refine, add inspiration or create more."
-          : !auth
-            ? "Enter the founder pilot token (person icon, top right) to generate or refine."
-            : !references.length
-              ? "Ready to generate. Add inspiration to influence the design and outcome."
-              : "Ready to generate with your selected website inspiration.";
+  $("generate").disabled = busy || !hasSummary || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("refine").disabled =
+    busy || !hasSummary || !auth || draftRevision === 0 || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  $("creationHint").textContent = PUBLIC_WORKSPACE_BOOT
+    ? !joinedMode
+      ? "Private workspace is temporarily unavailable. Please try again later."
+      : !hasSummary
+        ? "Describe your project first."
+        : "Sign in to generate. Check your account for generation availability."
+    : !hasSummary
+      ? "Describe your project first."
+      : joinedMode
+        ? "2 generations + 3 refinements per day. Resets daily."
+        : !auth
+          ? "Enter the founder pilot token (person icon, top right) to generate or refine."
+          : !references.length
+            ? "Ready to generate. Add inspiration to influence the design and outcome."
+            : "Ready to generate with your selected website inspiration.";
   $("addReference").textContent = references.length
     ? "Add another (optional)"
     : "Add inspiration (recommended)";
-  $("addReference").disabled = busy || references.length >= 3;
+  $("addReference").disabled = PUBLIC_WORKSPACE_BOOT || busy || references.length >= 3;
   $("referenceUrl").disabled = busy || references.length >= 3;
   $("insertArtwork").disabled = busy || !$("artwork").value;
   $("referenceCount").textContent = references.length + " of 3 websites added";
 }
 function updateAuthState() {
+  const availability = $("workspaceAvailability");
+  availability.hidden = !PUBLIC_WORKSPACE_BOOT || workspaceBootState === "available";
+  const availabilityText =
+    workspaceBootState === "checking"
+      ? "Checking private workspace…"
+      : workspaceBootState === "unavailable"
+        ? "Private workspace is temporarily unavailable. Please try again later."
+        : "";
+  if (availability.textContent.trim() !== availabilityText)
+    availability.textContent = availabilityText;
+  if (!availability.hidden) availability.setAttribute("role", "status");
+  if (PUBLIC_WORKSPACE_BOOT) {
+    const token = $("token");
+    token.value = "";
+    token.hidden = true;
+    token.disabled = true;
+    // Joined mode: studio-join owns this line from verified identity;
+    // never repaint a signed-in account as needing sign-in (#227).
+    if (!joinedMode)
+      $("signinState").textContent =
+        "Private workspace is temporarily unavailable. Sign-in is available separately.";
+    $("projectsButton").disabled = !joinedMode;
+    updateCreationReady();
+    return;
+  }
   $("signinState").textContent = pilotTokenPresent()
     ? "Founder pilot token entered — generation and refinement are enabled. This is not account sign-in."
     : "Founder pilot token not entered — enter it to generate or refine.";
@@ -1956,6 +2489,7 @@ function tab(code) {
   $("preview").hidden = code;
   $("showCode").setAttribute("aria-pressed", String(code));
   $("showPreview").setAttribute("aria-pressed", String(!code));
+  revealPreview();
 }
 function mobile(on) {
   $("preview").classList.toggle("mobile", on);
@@ -1964,8 +2498,9 @@ function mobile(on) {
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
 function selectTab(name) {
-  for (const tabName of ["Design", "Sections", "Refine"]) {
+  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
+    $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
   if (name === "Sections") renderSectionsOutline();
@@ -1987,6 +2522,7 @@ function snapshotProject() {
     pendingCode,
     failedReferences: JSON.parse(JSON.stringify(failedReferences)),
     references: JSON.parse(JSON.stringify(references)),
+    libraryPicks: [...libraryPicks],
     html,
     revision: draftRevision,
     revisionSeq,
@@ -2003,6 +2539,7 @@ function snapshotProject() {
   };
 }
 function saveCurrentProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return; // never create a second session-only saved project list
   // Save whenever there is anything to keep — including a typed-only brief
   // (no saved brief, no draft, no project id yet).
   if (
@@ -2026,11 +2563,22 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  invalidateEditorFileTask();
+  photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("photoRights").checked = false;
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   saveCurrentProject();
   currentProjectId = project.id;
   savedBrief = project.brief;
   references = JSON.parse(JSON.stringify(project.references));
   failedReferences = JSON.parse(JSON.stringify(project.failedReferences ?? []));
+  libraryPicks = (project.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
   html = project.html;
   committedHtml = html;
   draftRevision = project.revision;
@@ -2070,10 +2618,21 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  invalidateEditorFileTask();
+  photoAltDrafts.clear();
+  photoUndo = null;
+  photoFocus = "";
+  $("referenceUrl").value = "";
+  $("referenceTrait").value = "";
+  $("referenceConsent").checked = false;
+  $("photoRights").checked = false;
+  $("import").value = "";
+  $("imageUpload").value = "";
   currentProjectId = null;
   savedBrief = "";
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -2100,6 +2659,7 @@ function resetWorkspace() {
   showStage("landing");
 }
 function newProject() {
+  if (PUBLIC_WORKSPACE_BOOT) return status("Create a website from Your websites.");
   if (busy) {
     status("Wait for the current operation to finish before starting a new website.");
     return;
@@ -2196,8 +2756,30 @@ $("redoButton").onclick = () => redo();
 $("corruptRestore").onclick = () => recoverLastGood();
 $("corruptSample").onclick = () => recoverSample();
 $("corruptFresh").onclick = () => recoverFresh();
+// A skip link is a focus shortcut, not Studio history navigation.
+$("studioSkip").onclick = (event) => {
+  if (
+    event.defaultPrevented ||
+    event.button > 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  $("studioMain").focus();
+};
 $("homeButton").onclick = () => showStage("landing");
 $("projectsButton").onclick = () => {
+  if (PUBLIC_WORKSPACE_BOOT) {
+    if (!joinedMode) return status("Private workspace is temporarily unavailable.");
+    showStage("projects");
+    const title = document.getElementById("workspaceMountTitle");
+    title?.scrollIntoView?.({ block: "start" });
+    title?.focus?.();
+    return;
+  }
   if (busy) {
     status("Wait for the current operation to finish before switching projects.");
     return;
@@ -2216,7 +2798,7 @@ $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) $("token").focus();
+  if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
 };
 $("profileClose").onclick = () => {
   $("profilePanel").hidden = true;
@@ -2265,9 +2847,37 @@ $("clarificationDismiss").onclick = () => {
   $("clarification").hidden = true;
   $("prompt").focus();
 };
+for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  $("tab" + tabName).addEventListener("keydown", (event) => {
+    const names = ["Design", "Sections", "Refine", "Photos"];
+    const i = names.indexOf(tabName);
+    let next = null;
+    if (event.key === "ArrowRight") next = names[(i + 1) % names.length];
+    else if (event.key === "ArrowLeft") next = names[(i + names.length - 1) % names.length];
+    else if (event.key === "Home") next = names[0];
+    else if (event.key === "End") next = names[names.length - 1];
+    if (next) {
+      event.preventDefault();
+      selectTab(next);
+      $("tab" + next).focus();
+    }
+  });
+}
+$("profilePanel").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  $("profilePanel").hidden = true;
+  $("profileButton").setAttribute("aria-expanded", "false");
+  const landingProfile = $("lw-landing-profile");
+  (landingProfile && !landingProfile.hidden && landingProfile.offsetParent !== null
+    ? landingProfile
+    : $("profileButton")
+  ).focus();
+});
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
 $("tabRefine").onclick = () => selectTab("Refine");
+$("tabPhotos").onclick = () => selectTab("Photos");
 $("showCode").onclick = () => tab(true);
 $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);
@@ -2319,28 +2929,32 @@ $("discardCode").onclick = () => {
 };
 $("import").onchange = async () => {
   const file = $("import").files[0];
-  if (!file) return;
+  if (!file || busy) return;
   if (file.size > 160000) {
     status("HTML file exceeds the pilot limit.");
     $("import").value = "";
     return;
   }
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
     const value = await file.text();
+    if (!task.current()) return;
     const check = validateDraft(value);
     if (!check.ok) throw new Error("The imported file is invalid (" + check.reason + ").");
     commitDraft(value, "Imported HTML");
     status("HTML imported.");
   } catch (e) {
+    if (!task.current()) return;
     showCorrupt(e.message + " The current draft is unchanged.");
     status(e.message);
   } finally {
-    $("import").value = "";
+    if (task.owns()) $("import").value = "";
+    task.finish();
   }
 };
 $("download").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.href = URL.createObjectURL(new Blob([repairDocument(html).html], { type: "text/html" }));
   a.download = "liveward-website.html";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -2360,31 +2974,47 @@ $("insertArtwork").onclick = () => {
     status(e.message);
   }
 };
+// Compresses an uploaded image in the browser (nothing is sent anywhere):
+// JPEG, PNG or WebP under 8 MB, scaled to at most 1000 px, WebP at 0.72.
+async function compressUpload(file) {
+  if (
+    !file ||
+    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+    file.size > 8000000
+  )
+    throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+  // Honour the camera's EXIF orientation, and refuse images too large to
+  // decode safely on a phone (LW121 Muse P3).
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  if (bitmap.width * bitmap.height > 40000000) {
+    bitmap.close();
+    throw Error("That image is too large to process. Choose one under 40 megapixels.");
+  }
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const src = canvas.toDataURL("image/webp", 0.72);
+  if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src)) throw Error("Image conversion failed.");
+  return { src, width: canvas.width, height: canvas.height };
+}
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
-  if (!file) return;
-  setBusy(true);
+  if (!file || busy) return;
+  const task = beginEditorFileTask({ ownsBusy: true });
   try {
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8000000)
-      throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-    const bitmap = await createImageBitmap(file);
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const src = canvas.toDataURL("image/webp", 0.72);
-    if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src))
-      throw Error("Image conversion failed.");
+    const { src } = await compressUpload(file);
+    if (!task.current()) return;
     insertImage(src, file.name.replace(/\.[^.]+$/, ""));
     status("Image compressed and embedded locally. Edit HTML to reposition.");
   } catch (e) {
-    status(e.message);
+    if (task.current()) status(e.message);
   } finally {
-    $("imageUpload").value = "";
-    setBusy(false);
+    if (task.owns()) $("imageUpload").value = "";
+    task.finish();
   }
 };
 $("artwork").addEventListener("change", updateCreationReady);
@@ -2398,9 +3028,10 @@ $("referenceUrl").addEventListener("keydown", (event) => {
 $("clearReferences").onclick = () => {
   references = [];
   failedReferences = [];
+  libraryPicks = [];
   renderReferences();
   $("referenceConsent").checked = false;
-  referenceStatus("Inspiration cleared.");
+  referenceStatus("Inspiration websites and library picks cleared.");
 };
 // --- Startup -------------------------------------------------------------------
 renderPalettes();
@@ -2418,27 +3049,19 @@ fetch("/api/model-default")
     $("model").options[0].textContent = "Default · Unavailable";
   });
 fetch("/api/health")
-  .then((r) => r.json())
   .then((r) => {
-    guestAvailable = r.guestGeneration === true;
-    updateCreationReady();
-    if (guestAvailable)
-      return fetch("/api/auth/session", { credentials: "same-origin" })
-        .then((s) => (s.ok ? s.json() : null))
-        .then((s) => {
-          sessionState = ["anonymous", "authenticated"].includes(s?.status) ? s.status : "unknown";
-        })
-        .catch(() => {
-          sessionState = "unknown";
-        })
-        .finally(updateCreationReady)
-        .then(() => r);
-    return r;
+    if (!r.ok) throw Error("Service unavailable");
+    return r.json();
   })
   .then((r) => {
-    $("health").textContent = r.configured
-      ? "Pilot ready · v" + (r.version ?? "unknown")
-      : "Cloud setup required";
+    $("health").textContent =
+      r.configured === true
+        ? PUBLIC_WORKSPACE_BOOT
+          ? "Studio service available"
+          : "Pilot ready · v" + (r.version ?? "unknown")
+        : PUBLIC_WORKSPACE_BOOT
+          ? "Studio service status unavailable"
+          : "Cloud setup required";
   })
   .catch(() => {
     $("health").textContent = "Cloud service unavailable";
@@ -2450,9 +3073,159 @@ mountPublicAccount({
   section: $("publicAccount"),
   state: $("publicAccountState"),
   signIn: $("publicAccountSignIn"),
+  landingSignIn: $("landingGoogleSignIn"),
   refresh: $("publicAccountRefresh"),
   logout: $("publicAccountLogout"),
   details: $("publicAccountDetails"),
 });
 mobile(false);
 enforcePublishBoundary();
+
+// --- Joined-mode seam (Job, Dec 21 21:28 ET) -------------------------------
+// The join layer (join/studio-join.mjs) reads/applies the draft only
+// through this seam. lease() snapshots the canApply fence; applyGenerated
+// commits through the normal commitDraft history path. No token access.
+globalThis.__LW_JOIN_SEAM__ = Object.freeze({
+  // Single screen-state owner (ChatGPT #234): composed pieces route
+  // stage changes through showStage, never hide/show stages directly.
+  showStage: (name) => {
+    if (!["landing", "editor", "review", "projects"].includes(name)) return false;
+    showStage(name);
+    return true;
+  },
+  getHtml: () => html,
+  lease: () =>
+    Object.freeze({
+      projectId: currentProjectId,
+      draftRevision,
+      operationSeq,
+      html,
+    }),
+  // Exact account-owned reopen/clear; never run legacy project save or
+  // preserve previous-account undo/candidate/reference buffers.
+  replaceCanonicalProject: (newHtml, project = null) => {
+    if (typeof newHtml !== "string" || (project && typeof project.projectId !== "string"))
+      return false;
+    if (!project && newHtml !== "") return false;
+    operationSeq += 1;
+    joinedCandidateGuard = null;
+    projects = [];
+    resetWorkspace();
+    currentProjectId = project?.projectId ?? null;
+    html = newHtml;
+    committedHtml = newHtml;
+    lastGoodHtml = newHtml;
+    pendingCode = null;
+    draftRevision = project?.draftVersion > 0 ? project.draftVersion : 0;
+    revisionSeq = draftRevision;
+    if (project?.title) $("title").value = project.title;
+    $("code").value = newHtml;
+    render();
+    showStage(project && newHtml ? "editor" : "landing");
+    return true;
+  },
+  // Create-from-prompt support: the id of the open website (null when none), the
+  // user's chosen name and supported options, and a restore that only applies to
+  // the website just created. Opening a website resets the workspace, so options
+  // chosen before Create must be carried across explicitly. Disabled options
+  // (references, uploads) are never carried.
+  getCurrentProjectId: () => currentProjectId,
+  captureCreationOptions: () => ({
+    title: $("title").value,
+    model: $("model").value,
+    libraryPicks: [...libraryPicks],
+    referenceCount: references.length,
+  }),
+  restoreCreationOptions: (options, projectId) => {
+    if (!joinedMode || !options || currentProjectId !== projectId) return false;
+    libraryPicks = (options.libraryPicks ?? []).filter((id) => LIBRARY_FEATURES.includes(id));
+    if ([...$("model").options].some((o) => o.value === options.model))
+      $("model").value = options.model;
+    renderFeatureLibrary();
+    return true;
+  },
+  setCanonicalBrief: (brief, projectId) => {
+    if (!joinedMode || currentProjectId !== projectId || typeof brief !== "string") return false;
+    $("prompt").value = brief;
+    return true;
+  },
+  captureCanonicalGeneration: (kind) => {
+    if (!joinedMode || !currentProjectId || candidate || pendingCode !== null) return null;
+    const fingerprint = () =>
+      JSON.stringify({
+        kind,
+        projectId: currentProjectId,
+        revision: draftRevision,
+        operation: operationSeq,
+        html,
+        pendingCode,
+        prompt: kind === "refine" ? $("refineInput").value : $("prompt").value,
+        model: $("model").value,
+        references,
+        libraryPicks,
+      });
+    const original = fingerprint();
+    const outbound = kind === "refine" ? holdLocalImages(stripCuratedPhotos(html).html) : null;
+    const input = {
+      kind,
+      prompt: (kind === "refine" ? $("refineInput").value : $("prompt").value).trim(),
+      model: $("model").value,
+      references,
+      libraryFeatures: libraryPicks,
+      ...(outbound ? { html: outbound.html } : {}),
+    };
+    return {
+      input,
+      isCurrent: () => fingerprint() === original,
+      receive: (generated, canApply) => {
+        if (canApply() !== true || fingerprint() !== original) return false;
+        const restored = outbound ? restoreLocalImages(generated, outbound.held) : generated;
+        if (!validateDraft(restored).ok || canApply() !== true) return false;
+        if (kind === "refine") {
+          candidate = { html: restored, baseRevision: draftRevision, instruction: input.prompt };
+          joinedCandidateGuard = canApply;
+          $("candidateDetail").textContent =
+            "Based on draft revision " +
+            draftRevision +
+            ". The draft is unchanged until you apply it.";
+          $("candidatePanel").hidden = false;
+          $("candidateError").textContent = "";
+          render();
+          $("candidateApply").focus();
+        } else {
+          commitDraft(restored, "Generated website");
+          showStage("editor");
+        }
+        return true;
+      },
+    };
+  },
+  applyGenerated: (newHtml, kind) => {
+    if (typeof newHtml !== "string" || !newHtml) return false;
+    commitDraft(newHtml, kind === "refine" ? "Applied refinement" : "Generated website");
+    showStage("editor");
+    return true;
+  },
+  setWorkspaceUnavailable: () => {
+    invalidateEditorFileTask();
+    workspaceBootState = "unavailable";
+    joinedMode = false;
+    // Preserve the inactive editor's historical heading level.
+    $("editorHeading").setAttribute("aria-level", "2");
+    updateAuthState();
+    enforcePublishBoundary();
+  },
+  setJoinedMode: (on) => {
+    if (joinedMode !== (on === true)) invalidateEditorFileTask();
+    workspaceBootState = on === true ? "available" : "unavailable";
+    joinedMode = on === true;
+    // The landing H1 is hidden in the editor stage; promote its existing title
+    // in joined mode without replacing the node, its focus, or its contents.
+    $("editorHeading").setAttribute("aria-level", joinedMode ? "1" : "2");
+    updateAuthState();
+    enforcePublishBoundary();
+  },
+  get joinedMode() {
+    return joinedMode;
+  },
+});

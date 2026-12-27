@@ -9,9 +9,10 @@ import {
   inspectInspirationLink,
   validateEvidence,
   evidenceContext,
+  validateLibraryFeatures,
   ReferenceError,
 } from "./references.mjs";
-import { repairDocument } from "../public/design.js";
+import { repairDocument, stripInjectedFonts } from "../public/design.js";
 import {
   chooseModel,
   dispatchBound,
@@ -35,9 +36,18 @@ import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
-import { digestToken, getSession, issueSession, readSessionCookie } from "./auth/session.mjs";
-import { allowSessionMutation } from "./auth/request-security.mjs";
-import { createD1GoogleAccountStore } from "./auth/google-account-store.mjs";
+import { digestToken, issueSession } from "./auth/session.mjs";
+import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
+import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_LANDING_CONFIG_PATH, studioLandingConfig } from "./studio-landing-config.mjs";
+import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
+import {
+  fencedWorkspaceRequest,
+  workspaceIngressFenced,
+  legacyWorkspaceIngressDisabled,
+} from "./workspace-ingress-fence.mjs";
+import { guestGenerationEnabled } from "./guest-generation.mjs";
+import { productionWorkspaceRequested } from "./workspace-production-policy.mjs";
 export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
@@ -99,6 +109,59 @@ function authorized(req, env) {
     req.headers.get("Authorization") === "Bearer " + env.PILOT_TOKEN
   );
 }
+// Browser fallback for inspiration sites (Cloudflare Browser Run). Off
+// unless BROWSER_REFERENCES is "on" and the BROWSER binding exists. Each
+// render reserves one of DAILY_BROWSER_RENDERS per UTC day in the existing
+// quota table first, so usage stays well inside the Workers Free allowance
+// (10 browser-minutes a day) and at $0 even on a paid plan's included hours.
+export const DAILY_BROWSER_RENDERS = 30;
+export async function reserveBrowserRender(db, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error("Invalid reservation");
+  const result = await db
+    .prepare(
+      "INSERT INTO generation_quota(day,count) VALUES (?1,1) ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+1 WHERE generation_quota.count < ?2 RETURNING count",
+    )
+    .bind("!browser:" + day, DAILY_BROWSER_RENDERS)
+    .all();
+  return (
+    result?.success === true &&
+    Array.isArray(result.results) &&
+    result.results.length === 1 &&
+    Number.isSafeInteger(result.results[0].count) &&
+    result.results[0].count <= DAILY_BROWSER_RENDERS
+  );
+}
+const MAX_RENDERED = 524288;
+export function browserFallback(env, now = Date.now) {
+  if (env.BROWSER_REFERENCES !== "on" || typeof env.BROWSER?.quickAction !== "function" || !env.DB)
+    return undefined;
+  return async (url) => {
+    const day = new Date(now()).toISOString().slice(0, 10);
+    try {
+      if (!(await reserveBrowserRender(env.DB, day))) return null;
+    } catch {
+      return null;
+    }
+    const out = await env.BROWSER.quickAction("content", {
+      url,
+      gotoOptions: { waitUntil: "networkidle2", timeout: 15000 },
+      rejectResourceTypes: ["image", "media", "font"],
+    });
+    let text = null;
+    if (typeof out === "string") text = out;
+    else if (out instanceof Response) {
+      if (!out.ok) {
+        await out.body?.cancel();
+        // The browser ran but got no page: reported as "failed", not unavailable.
+        throw Error("Browser render failed");
+      }
+      const type = out.headers.get("content-type") ?? "";
+      text = /json/i.test(type) ? (await out.json())?.result : await out.text();
+    } else if (typeof out?.result === "string") text = out.result;
+    // null means only "browser not used" (limit reached or counter unavailable).
+    return typeof text === "string" ? text.slice(0, MAX_RENDERED) : undefined;
+  };
+}
 // The two rows are updated in one SQLite statement, never in separate writes.
 export async function reserveGeneration(db, day, neurons) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(neurons) || neurons <= 0)
@@ -128,90 +191,6 @@ export async function reserveGeneration(db, day, neurons) {
   )
     throw Error("Invalid quota reservation");
   return attempt;
-}
-// Guest generation (founder decision: 1 generation per guest, from a guest
-// pool of 5 a day inside the shared cap). Off unless GUEST_GENERATION is
-// "on". A guest is a per-day HMAC of the connecting IP (never stored raw),
-// keyed with the pilot token, so it can't be listed or linked across days.
-export const GUEST_POOL_LIMIT = 5;
-export const guestGenerationEnabled = (env) =>
-  env.GUEST_GENERATION === "on" &&
-  typeof env.PILOT_TOKEN === "string" &&
-  env.PILOT_TOKEN.length >= 32;
-export async function guestKey(env, req, day) {
-  const ip = req.headers.get("CF-Connecting-IP");
-  if (!ip || ip.length > 64) return null;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(env.PILOT_TOKEN),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("guest|" + day + "|" + ip)),
-  );
-  return btoa(String.fromCharCode(...mac.subarray(0, 16)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-// The shared attempt and neuron rows, the day's guest pool row and this
-// guest's row move together in one SQLite statement, or not at all.
-// Returns { attempt } on success, or { refused: "guest_used" | "guest_pool"
-// | "pilot_limit" }.
-export async function reserveGuestGeneration(db, day, guest, neurons) {
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-    !/^[A-Za-z0-9_-]{16,43}$/.test(guest ?? "") ||
-    !Number.isSafeInteger(neurons) ||
-    neurons <= 0
-  )
-    throw Error("Invalid reservation");
-  if (neurons > DAILY_NEURON_LIMIT) return { refused: "pilot_limit" };
-  const bound = "!neurons:" + day;
-  const pool = "!guest:" + day;
-  const mine = "!guest:" + day + ":" + guest;
-  const result = await db
-    .prepare(
-      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons, COALESCE((SELECT count FROM generation_quota WHERE day=?6),0) AS pool, COALESCE((SELECT count FROM generation_quota WHERE day=?7),0) AS mine), deltas(day,delta) AS (VALUES (?1,1),(?2,?3),(?6,1),(?7,1)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3 AND pool BETWEEN 0 AND ?8 AND mine=0 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
-    )
-    .bind(
-      day,
-      bound,
-      neurons,
-      DAILY_ATTEMPT_LIMIT - 1,
-      DAILY_NEURON_LIMIT,
-      pool,
-      mine,
-      GUEST_POOL_LIMIT - 1,
-    )
-    .all();
-  if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
-  if (result.results.length === 0) {
-    const row = await db
-      .prepare(
-        "SELECT (SELECT count FROM generation_quota WHERE day=?1) AS mine, (SELECT count FROM generation_quota WHERE day=?2) AS pool",
-      )
-      .bind(mine, pool)
-      .first();
-    if (row?.mine > 0) return { refused: "guest_used" };
-    if (row?.pool >= GUEST_POOL_LIMIT) return { refused: "guest_pool" };
-    return { refused: "pilot_limit" };
-  }
-  const by = (key) => result.results.find((row) => row.day === key)?.count;
-  const attempt = by(day);
-  if (
-    result.results.length !== 4 ||
-    !Number.isSafeInteger(attempt) ||
-    attempt < 1 ||
-    attempt > DAILY_ATTEMPT_LIMIT ||
-    !(by(bound) >= neurons && by(bound) <= DAILY_NEURON_LIMIT) ||
-    !(by(pool) >= 1 && by(pool) <= GUEST_POOL_LIMIT) ||
-    by(mine) !== 1
-  )
-    throw Error("Invalid quota reservation");
-  return { attempt: { day, count: attempt } };
 }
 // Classifies a refused reservation. Only "exhausted" (a well-formed ledger
 // whose attempt or neuron ceiling cannot take this request) may move work to
@@ -250,6 +229,7 @@ async function generateWithFallback(
   body,
   progress,
   observe,
+  photoOptions = null,
 ) {
   const model = provider.model;
   // Recheck eligibility (kill switch, activation, attestation freshness) at
@@ -271,8 +251,12 @@ async function generateWithFallback(
     const runner = fallbackRunner(provider, env, bound, globalThis.fetch, () =>
       holdProvider(env.DB, provider),
     );
-    const result = await generateText(runner, model, messages, () =>
-      progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+    const result = await generateText(
+      runner,
+      model,
+      messages,
+      () => progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+      photoOptions,
     );
     if (!validHtml(result.html))
       throw new GenerationError(
@@ -309,15 +293,48 @@ async function generateWithFallback(
     );
   }
 }
+// Matches /photos and anything under it, also when percent-encoded, with
+// repeated leading slashes or in another case, so no spelling of the path
+// reaches the static assets.
+// Slice-2 (#165) ASSETS photo switch: default off. Only the exact
+// string "true" enables Worker pre-resolution through env.ASSETS;
+// absent any other value, generation and publish keep today's
+// bundled-catalog behavior and no photo file is ever fetched. The
+// /photos guard below is unchanged either way.
+export const assetsPhotosOptions = (env, url) =>
+  env.ASSETS_PHOTOS_ENABLED === "true" && typeof env.ASSETS?.fetch === "function"
+    ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
+    : null;
+export function isStockPhotoPath(pathname) {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed encoding: check the raw path.
+  }
+  return /^\/+photos(?:[/\\]|$)/i.test(decoded);
+}
 async function handle(req, env, progress = () => {}, observe = () => {}) {
   const url = new URL(req.url);
-  if (url.pathname === "/api/health" && req.method === "GET")
+  if (url.pathname === "/api/health" && req.method === "GET") {
+    // Binding presence only, never a claim of Workspace activation. The
+    // verified Studio config and authenticated operations are separate gates.
+    const publicWorkspace =
+      productionWorkspaceRequested(env) || legacyWorkspaceIngressDisabled(env);
+    const configured = publicWorkspace
+      ? typeof env.AI?.run === "function" &&
+        typeof env.DB?.withSession === "function" &&
+        typeof env.WORKSPACE_CLOSURE_LEDGER?.withSession === "function" &&
+        env.DB !== env.WORKSPACE_CLOSURE_LEDGER &&
+        typeof env.ASSETS?.fetch === "function"
+      : !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32);
     return json({
       status: "ok",
-      version: "0.5.6",
-      configured: !!(env.AI && env.DB && env.PILOT_TOKEN?.length >= 32),
+      version: "0.5.9",
+      configured,
       guestGeneration: guestGenerationEnabled(env),
     });
+  }
   if (url.pathname === "/api/model-default" && req.method === "GET") {
     const model = chooseModel("auto", env.AI_MODEL);
     return model
@@ -338,12 +355,18 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         },
       });
     }
+    // Licensed stock photo files (#165) are read only through env.ASSETS and
+    // embedded inline with credits; they are never served as standalone
+    // public files (Pixabay Content License bars standalone redistribution).
+    if (isStockPhotoPath(url.pathname))
+      return new Response("Not found", { status: 404, headers: base });
     if (!url.pathname.startsWith("/api/")) {
       const response = await env.ASSETS.fetch(req);
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(base)) headers.set(key, value);
       const publicSignIn =
-        url.pathname === "/sign-in.html" &&
+        // Workers static assets serve /sign-in.html at /sign-in after a redirect.
+        (url.pathname === "/sign-in.html" || url.pathname === "/sign-in") &&
         env.GOOGLE_AUTH_MODE === "public" &&
         env.PUBLIC_GOOGLE_AUTH_ENABLED === "true";
       headers.set(
@@ -359,51 +382,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         headers,
       });
     }
-    // A guest (no pilot token) may only create one new site, from the Studio
-    // itself, when guest generation is on. Everything else needs the token.
-    const guest =
-      !authorized(req, env) &&
-      url.pathname === "/api/generate" &&
-      guestGenerationEnabled(env) &&
-      allowSessionMutation(req, env.STUDIO_ORIGIN);
-    if (!guest && !authorized(req, env))
-      return json({ error: "Pilot authorization required" }, 401);
-    // Only a confirmed signed-out caller is a guest (LW143 ChatGPT). A
-    // signed-in account never spends the guest allowance: until account
-    // generation exists it gets a typed refusal, and an unreadable session
-    // fails closed. Both happen before any reservation or inference.
-    if (guest) {
-      const cookieHeader = req.headers.get("Cookie");
-      // A session cookie that is present but malformed, or sent twice, is
-      // ambiguous, not signed out: fail closed like an unreadable session.
-      const presented = (cookieHeader ?? "")
-        .split(";")
-        .filter((part) => part.trim().startsWith("__Host-liveward_session=")).length;
-      const ambiguous = presented > 1 || (presented === 1 && !readSessionCookie(cookieHeader));
-      const session = ambiguous
-        ? { status: "unavailable" }
-        : await getSession({
-            store: createD1GoogleAccountStore(env.DB),
-            cookieHeader,
-            now: Date.now(),
-          });
-      if (session.status === "authenticated")
-        return json(
-          {
-            error: "You're signed in. Generation for accounts opens soon; your draft is unchanged.",
-            code: "account_generation_unavailable",
-          },
-          403,
-        );
-      if (session.status !== "anonymous")
-        return json(
-          {
-            error: "We couldn't check your sign-in. Your draft is unchanged. Try again shortly.",
-            code: "session_unavailable",
-          },
-          503,
-        );
-    }
+    if (!authorized(req, env)) return json({ error: "Pilot authorization required" }, 401);
     if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
     let body;
     try {
@@ -435,6 +414,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           fallbackUsed: false,
           fallbackResolved: false,
         };
+        const render = browserFallback(env);
+        let readBy = "fetch";
         observe(stats);
         let projection;
         let projectionStatus = "unavailable";
@@ -460,8 +441,23 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           () => {
             projectionStatus = "unavailable";
           },
+          render
+            ? {
+                render,
+                onRendered: () => {
+                  readBy = "browser";
+                  stats.browserRendered = true;
+                  observe(stats);
+                },
+              }
+            : undefined,
         );
-        return json({ evidence, projectionStatus, ...(projection ? { projection } : {}) });
+        return json({
+          evidence,
+          projectionStatus,
+          ...(readBy === "browser" ? { readBy } : {}),
+          ...(projection ? { projection } : {}),
+        });
       } catch (e) {
         if (e instanceof ReferenceError) return json({ error: e.message, code: e.code }, e.status);
         throw e;
@@ -470,8 +466,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
     if (url.pathname === "/api/generate") {
       progress("validate", "Checking your project requirements and inspiration.");
       let references;
+      let library;
       try {
         references = validateEvidence(body.references ?? []);
+        library = validateLibraryFeatures(body.libraryFeatures);
         if (references.some((e) => e.kind !== "website"))
           return json({ error: "Only website inspiration references are accepted." }, 400);
       } catch (e) {
@@ -480,19 +478,6 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       }
       if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > MAX_PROMPT)
         return json({ error: "Enter a prompt of 1–4000 characters" }, 400);
-      // Guests get one new site with the default model: no refinement, model
-      // choice, inspiration links or external fallback.
-      if (
-        guest &&
-        (body.html != null ||
-          references.length ||
-          !(body.model === undefined || body.model === "auto") ||
-          body.allowExternalFallback !== undefined)
-      )
-        return json(
-          { error: "Sign in to refine, choose a model or add inspiration.", code: "guest_scope" },
-          403,
-        );
       if (body.html != null && !validHtml(body.html))
         return json(
           { error: "Existing HTML must be a complete document under 160000 characters" },
@@ -503,6 +488,8 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         return body.model === undefined || body.model === "auto"
           ? json({ error: "Configured default unavailable" }, 503)
           : json({ error: "Unsupported model" }, 400);
+      // Embedded heading fonts are re-injected after generation; never send them to the model.
+      if (typeof body.html === "string") body.html = stripInjectedFonts(body.html);
       if (body.html && body.html.length > 48000)
         return json(
           {
@@ -517,11 +504,20 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           ? "Preparing design guidance from " + references.length + " inspiration website(s)."
           : "Preparing design guidance from your project description.",
       );
+      // One validated ASSETS option for the whole request (#165 P0):
+      // guidance, direct generation, fallback and refinement must all
+      // make the same expanded-vs-legacy decision from the same object,
+      // so guidance can never promise photos the resolver will not
+      // serve (or vice versa). Flag off this is null and every call
+      // below keeps exact legacy behavior.
+      const photoOptions = assetsPhotosOptions(env, url);
       const messages = generationMessages(
         body.prompt,
         body.html,
         model,
         evidenceContext(references),
+        library,
+        photoOptions,
       );
       let neurons;
       try {
@@ -534,35 +530,10 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("quota", "Checking available generation quota.");
       const now = Date.now();
       const day = new Date(now).toISOString().slice(0, 10);
-      let quota;
-      if (guest) {
-        const key = await guestKey(env, req, day);
-        if (!key)
-          return json(
-            { error: "Guest generation is unavailable.", code: "guest_unavailable" },
-            403,
-          );
-        const held = await reserveGuestGeneration(env.DB, day, key, neurons);
-        if (held.refused)
-          return json(
-            {
-              error:
-                held.refused === "guest_used"
-                  ? "You've used your free generation for today. Sign in to keep creating."
-                  : held.refused === "guest_pool"
-                    ? "Today's free guest generations are used up. Sign in to keep creating, or try again after midnight UTC."
-                    : "Daily pilot attempt or neuron allowance reached. Resets at midnight UTC.",
-              code: held.refused,
-              attemptsRemaining: 0,
-            },
-            429,
-          );
-        quota = held.attempt;
-      } else quota = await reserveGeneration(env.DB, day, neurons);
+      const quota = await reserveGeneration(env.DB, day, neurons);
       const autoModel = body.model === undefined || body.model === "auto";
       const fallback =
         !quota &&
-        !guest &&
         autoModel &&
         body.allowExternalFallback === true &&
         (await quotaExhaustion(env.DB, day, neurons)) === "exhausted"
@@ -580,6 +551,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
           body,
           progress,
           observe,
+          photoOptions,
         );
       if (!quota)
         return json(
@@ -599,8 +571,13 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       });
       try {
         progress("generate", "Generating website with " + model.label + ".");
-        const result = await generateText(env.AI, model, messages, () =>
-          progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+        const result = await generateText(
+          env.AI,
+          model,
+          messages,
+          () =>
+            progress("validate-output", "Checking generated HTML and preparing embedded artwork."),
+          photoOptions,
         );
         if (!validHtml(result.html))
           throw new GenerationError(
@@ -642,7 +619,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
       progress("validate", "Checking the website document before publishing.");
       if (!validHtml(body.html))
         return json({ error: "Supply a complete HTML document under 160000 characters" }, 400);
-      const repaired = repairDocument(body.html);
+      const repaired = repairDocument(body.html, assetsPhotosOptions(env, url) ? "preserve" : null);
       if (!validHtml(repaired.html) || repaired.report.unsupported)
         return json(
           {
@@ -757,8 +734,9 @@ function streamOperation(req, env) {
     },
   });
 }
-export default {
+const worker = {
   async scheduled(event, env) {
+    if (workspaceIngressFenced(env)) return;
     if (Object.values(closureSchedules).includes(event?.cron)) {
       const result = await dispatchClosureSchedule(event, env);
       if (result.status === "disabled" || result.status === "completed") return;
@@ -769,23 +747,51 @@ export default {
     if (result === "disabled" || result === "completed") return;
     throw Error("Public authentication cleanup: " + result);
   },
-  async fetch(req, env) {
-    const path = new URL(req.url).pathname;
-    if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
-      return createAuthDispatcher(env, {
-        createGoogleRuntime,
-        createGoogleCallback,
-        createGoogleIntent,
-        digestToken,
-        issueSession,
-      })(req);
-    if (
-      req.method === "POST" &&
-      ["/api/generate", "/api/publish"].includes(path) &&
-      req.headers.get("Accept") === STREAM_TYPE &&
-      authorized(req, env)
-    )
-      return streamOperation(req, env);
-    return trackedHandle(req, env);
-  },
+  fetch: (req, env) => fetchWorker(req, env),
 };
+
+async function fetchWorker(req, env, candidate = null) {
+  const fenced = fencedWorkspaceRequest(req, env);
+  if (fenced) return fenced;
+  if (candidate) {
+    const response = await candidate(req, env);
+    if (response !== null) return response;
+  }
+  const path = new URL(req.url).pathname;
+  if (!candidate) {
+    const production = await productionWorkspaceRoute(req, env);
+    if (production !== null) return production;
+  }
+  // A real runtime env switch cannot activate the local candidate.
+  // An inert public config response also avoids falling through to pilot auth.
+  if (path === STUDIO_CONFIG_PATH) return studioWorkspaceConfig(req);
+  // Slice R prototype: independent landing gate, default off. Setting
+  // R92_FE1_ENABLED="true" is the separate activation decision.
+  if (path === STUDIO_LANDING_CONFIG_PATH)
+    return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
+  if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
+    return createAuthDispatcher(env, {
+      createGoogleRuntime,
+      createGoogleCallback,
+      createGoogleIntent,
+      digestToken,
+      issueSession,
+    })(req);
+  if (
+    req.method === "POST" &&
+    ["/api/generate", "/api/publish"].includes(path) &&
+    req.headers.get("Accept") === STREAM_TYPE &&
+    authorized(req, env)
+  )
+    return streamOperation(req, env);
+  return trackedHandle(req, env);
+}
+
+// Explicit test entry point only. No runtime environment value can enable it,
+// and the default export never receives a candidate router.
+export function createAccountWorkspaceCandidateWorker(options) {
+  const candidate = createAccountWorkspaceCandidateRouter(options);
+  return { fetch: (req, env) => fetchWorker(req, env, candidate) };
+}
+
+export default worker;

@@ -1,5 +1,7 @@
 # Roadmap
 
+December 23, 2026 update: V0.5.8 public Google sign-in is reported live; V0.5.9 private Workspace is the next inactive candidate. Guest generation, public hosting/publishing, section editing, billing and self-service deletion remain outside this release. See [current scope and gates](V0.5.9.md). The dated entries below preserve earlier roadmap history.
+
 1. Foundation: reviewed source, deterministic validation, documented deployment and secret handling.
 2. Founder acceptance: verify live health, desktop/mobile preview, one generation, publish/read/unpublish and error handling.
 3. Persistent projects, revision history, approval and rollback.
@@ -43,3 +45,11 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 ## Reference system roadmap
 
 See [reference system roadmap](reference-system-roadmap.md): failure-rate fixes (IPv6, fail-closed both-family DNS, distinct DNS kinds, 429 split, failure visibility, additive telemetry). Future phases (per-section UX pattern extraction, evidence-and-limitations surfacing, typed network signals, optional screenshots) are proposed by Muse as independent-review input to RFC-001 in [issue #23](https://github.com/kiumwong/liveward/issues/23), not decided and not part of this PR.
+
+## Photos: owner choice (proposed, Dec 14)
+
+Founder direction (Dec 14): first drafts keep using the reviewed, embedded curated photo library, extended to every starter industry. Not decided or scheduled; each item needs its own approval:
+
+- **Replace photo in Studio.** An owner searches a free licensed library (Pixabay) through a Worker proxy, picks a photo, and it is embedded as a `data:` image, so `CONTENT_CSP` is unchanged. Needs a production Worker secret for the library key (founder approval), per-user rate limiting, license and credit recording, and the 160k document budget.
+- **Upload your own photos.** Owner photos of the actual business, resized and embedded the same way. It removes the stock-photo-as-product risk. Needs size limits, content checks and storage decisions.
+- **Out of scope:** no live photo search by the model during generation (latency, unreviewed content, a shared rate limit and a production secret on every request).

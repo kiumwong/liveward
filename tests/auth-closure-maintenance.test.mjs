@@ -134,3 +134,27 @@ test("a failed earlier page prevents pruning when a later page completes", async
     assert.equal(ledger.prepare("SELECT count(*) n FROM closure_restore_ledger").get().n, 0);
   });
 });
+
+test("legacy closure cron cannot reconcile or prune once Workspace schema exists", async () => {
+  await fixture(async ({ env, source, ledger }) => {
+    const now = Math.floor(Date.now() / 1000);
+    ledger
+      .prepare("INSERT INTO closure_restore_ledger VALUES (?,?,?)")
+      .run(accountId(92), now - 900000, now - 800000);
+    for (const ddl of [
+      "CREATE TABLE workspace_projects(id TEXT,owner TEXT)",
+      "CREATE TABLE future_owner_table(id TEXT,account_id TEXT)",
+    ]) {
+      source.exec(ddl);
+      const receipts = ledger.prepare("SELECT * FROM closure_restore_ledger").all();
+      const checkpoint = ledger.prepare("SELECT * FROM closure_reconcile_cursor").all();
+      for (const operation of ["erase", "reconcile"])
+        assert.deepEqual(await runClosureMaintenance(env, operation), {
+          status: "source_unavailable",
+        });
+      assert.deepEqual(ledger.prepare("SELECT * FROM closure_restore_ledger").all(), receipts);
+      assert.deepEqual(ledger.prepare("SELECT * FROM closure_reconcile_cursor").all(), checkpoint);
+      source.exec("DROP TABLE " + ddl.split(" ")[2].split("(")[0]);
+    }
+  });
+});

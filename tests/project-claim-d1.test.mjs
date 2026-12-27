@@ -20,7 +20,7 @@ test("a verified guest draft claim and session rotation share one local D1 write
         {
           config: {
             name,
-            compatibilityDate: "2025-05-05",
+            compatibilityDate: "2026-03-24",
             env: { DB: { type: "d1", id: "claim-fixture" } },
             manifest: {
               mainModule: "test.mjs",

@@ -1,5 +1,7 @@
 # Decision register
 
+December 23, 2026 release decision checkpoint: [V0.5.9](V0.5.9.md) is inactive. Exact integrated identity, independent acceptance, CI, production authority and separately approved activation remain mandatory. Historical decisions below retain their original scope; this checkpoint grants no approval.
+
 - D001: Liveward is the provisional brand; no domain purchase yet.
 - D002: Cloudflare Workers, D1, Workers AI; free-first; no paid upgrade without explicit approval.
 - D003: Plain HTML/CSS/JS pilot rather than React initially. Revisit after validation.

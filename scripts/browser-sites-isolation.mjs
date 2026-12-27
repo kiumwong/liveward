@@ -35,7 +35,7 @@ const mf = new Miniflare({
     {
       config: {
         name: "liveward-sites-browser",
-        compatibilityDate: "2025-05-05",
+        compatibilityDate: "2026-03-24",
         env: { PUBLIC: { type: "d1", id: "public-browser" } },
         manifest: {
           mainModule: "src/sites-worker.mjs",

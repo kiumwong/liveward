@@ -1,5 +1,7 @@
 # Deployment runbook
 
+**V0.5.9 hold (December 23, 2026):** follow the [current release gates](V0.5.9.md), [capacity cutover review](V0.5.9-capacity-review.md) and [receipt review](V0.5.9-receipt-provisioning-review.md) before using this historical runbook. No remote migration or generic deployment command may be run for this candidate without scoped approval. Merge to main can trigger production deployment; a flag-off deployment and activation are separate decisions. The existing receipt schema is empty and not proof of authority.
+
 ## Current production
 
 Worker liveward, D1 liveward (UUID in wrangler.jsonc), Workers AI binding, PILOT_TOKEN runtime secret, workers.dev URL enabled. Initial deployment used API-embedded assets. Existing DB schema was applied via SQL; do not recreate it. Secret value must never appear in GitHub, logs, or chat.
@@ -20,7 +22,7 @@ Workers Builds is connected and deploys every merge to `main`. Steps 1–4 recor
 
 ## Smoke check
 
-Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes, the effective default model endpoint and unauthorized publishing. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
+Run `npm run smoke -- https://liveward.liveward-studio.workers.dev/` after a deployment. No token needed. It checks health, asset routes and the Studio security headers (`nosniff`, `frame-ancestors 'none'`), that health reports feature switches only as booleans, that `/api/auth/session` without a cookie is signed out with no capabilities, the effective default model endpoint, and that a tokenless publish and generate are both refused (401) before any quota is charged. Pass `--expect-guest off` (or `on`) to check the guest generation switch. To verify a specific release with GET requests only, pass the expected model and actual package version from the reviewed release:
 
 ```sh
 npm run smoke -- https://liveward.liveward-studio.workers.dev/ --read-only --expected-model @cf/google/gemma-4-26b-a4b-it --expected-version 0.5.1
