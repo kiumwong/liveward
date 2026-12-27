@@ -69,9 +69,11 @@ export function mountLanding({
   const createStatus = $("lw-landing-create-status");
   // One live region only: visible create status announces; the sr-only
   // status node is not live, so screen readers hear each message once.
-  const announce = (msg) => {
-    if (createStatus) createStatus.textContent = msg;
-    else if (status) status.textContent = msg;
+  const announce = (msg, state = "") => {
+    if (createStatus) {
+      createStatus.textContent = msg;
+      createStatus.dataset.state = state;
+    } else if (status) status.textContent = msg;
   };
   let selectedTemplate = -1;
   let pendingTemplate = -1;
@@ -82,6 +84,15 @@ export function mountLanding({
   let consentIdentityKey = null;
   let creating = false;
   let landedInEditor = false;
+  // Once a Create attempt starts, the signed-in note ("Nothing is
+  // created until you choose Create website.") contradicts the
+  // prominent pending/error status, so it stays hidden during the
+  // wait and after a counted failure until the brief is edited.
+  let createAttempted = false;
+  const syncMinorNote = () => {
+    const note = $("lw-landing-minor-note");
+    if (note) note.hidden = createAttempted;
+  };
   // Fresh vs existing draft (#228): fingerprint of the brief that
   // already produced a draft, so the fresh composer cannot silently
   // re-dispatch the same brief as a second generation.
@@ -163,7 +174,11 @@ export function mountLanding({
     const unchangedCreated =
       createdFingerprint !== null && briefFingerprint() === createdFingerprint;
     start.disabled = creating || !brief.value.trim() || unchangedCreated;
-    start.textContent = unchangedCreated ? "Draft created" : "Create website ↑";
+    start.textContent = creating
+      ? "Creating your website…"
+      : unchangedCreated
+        ? "Draft created"
+        : "Create website ↑";
     const n = brief.value.length;
     $("lw-landing-brief-count").textContent =
       n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
@@ -378,10 +393,17 @@ export function mountLanding({
     $("lw-landing-minor-note").textContent = v
       ? "Signed in — your idea is kept right here. Nothing is created until you choose Create website."
       : "Sign in to create — your idea stays right here.";
+    syncMinorNote();
   }
 
   // Wiring
-  brief.addEventListener("input", sync);
+  brief.addEventListener("input", () => {
+    if (!creating) {
+      createAttempted = false;
+      syncMinorNote();
+    }
+    sync();
+  });
   $("lw-landing-search").addEventListener("input", (e) => {
     renderGallery(e.target.value);
     announce($("lw-landing-gallery-count").textContent + " shown.");
@@ -561,6 +583,9 @@ export function mountLanding({
     if (!inspireRefs.length || !createController?.resolveInspiration) return true;
     for (const r of inspireRefs) if (r.state !== "ready") r.state = "checking";
     renderInspire();
+    start.disabled = true;
+    start.setAttribute("aria-busy", "true");
+    announce("Checking your inspiration websites\u2026", "pending");
     let result;
     try {
       result = await createController.resolveInspiration(
@@ -574,12 +599,15 @@ export function mountLanding({
       r.state = result?.status === "resolved" ? "ready" : failed.has(r.url) ? "failed" : "pending";
     renderInspire();
     persist();
+    start.removeAttribute("aria-busy");
+    sync();
     if (result?.status === "resolved") {
       announce("Inspiration checked and ready.");
       return true;
     }
     announce(
       "We couldn't check an inspiration website. Retry it or remove it below, then create. Your idea is kept.",
+      "error",
     );
     doc.querySelector(".lw-landing-inspire-chip button")?.focus();
     return false;
@@ -711,13 +739,20 @@ export function mountLanding({
     closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
       creating = true;
+      createAttempted = true;
+      syncMinorNote();
       start.disabled = true;
       start.setAttribute("aria-busy", "true");
-      announce("Creating your website…");
+      start.textContent = "Creating your website…";
+      announce(
+        "Creating your website… this can take a little while. Please keep this page open.",
+        "pending",
+      );
+      createStatus?.scrollIntoView?.({ block: "nearest" });
       try {
         const { landingCreateMessage } = await import("/lw-landing-create.mjs");
         const r = await createController.create({ consent });
-        announce(landingCreateMessage(r));
+        announce(landingCreateMessage(r), r?.status === "completed" ? "" : "error");
         if (r?.status === "completed") {
           createdFingerprint = briefFingerprint();
           // Create success lands/focuses the editor (ChatGPT gate);
@@ -744,6 +779,7 @@ export function mountLanding({
       } catch {
         announce(
           "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation.",
+          "error",
         );
       } finally {
         creating = false;
@@ -759,9 +795,16 @@ export function mountLanding({
       return;
     }
     creating = true;
+    createAttempted = true;
+    syncMinorNote();
     start.disabled = true;
     start.setAttribute("aria-busy", "true");
-    announce("Creating your website…");
+    start.textContent = "Creating your website…";
+    announce(
+      "Creating your website… this can take a little while. Please keep this page open.",
+      "pending",
+    );
+    createStatus?.scrollIntoView?.({ block: "nearest" });
     try {
       const r = await generation.create({
         brief: brief.value,
@@ -773,9 +816,10 @@ export function mountLanding({
         r?.ok
           ? "Your website draft is ready in the editor."
           : "That didn't generate. Your idea is kept.",
+        r?.ok ? "" : "error",
       );
     } catch {
-      announce("That didn't generate. Your idea is kept.");
+      announce("That didn't generate. Your idea is kept.", "error");
     } finally {
       creating = false;
       start.removeAttribute("aria-busy");

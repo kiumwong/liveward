@@ -1035,6 +1035,19 @@ html[data-workspace-mount="on"] .lw-landing-minor {
   font-size: 12px;
   color: #62716a;
 }
+html[data-workspace-mount="on"] .lw-landing-create-status[data-state="pending"],
+html[data-workspace-mount="on"] .lw-landing-create-status[data-state="error"] {
+  font-size: 15px;
+  font-weight: 600;
+  color: #17201b;
+  background: #eef4f0;
+  border: 1px solid var(--lw-line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+html[data-workspace-mount="on"] .lw-landing-create-status[data-state="error"] {
+  background: #fdf0ec;
+}
 html[data-workspace-mount="on"] .lw-landing details {
   border-top: 1px solid var(--lw-line);
   padding: 12px 0;
