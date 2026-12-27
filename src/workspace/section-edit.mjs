@@ -7,7 +7,7 @@
 // renderer (src/section-render.mjs), never accepted from the browser.
 // Errors carry fixed codes and never echo field text.
 import { previewEdit, validateManifest } from "../section.mjs";
-import { revisionProblems } from "../section-generation.mjs";
+import { revisionProblems } from "../section-rules.mjs";
 import { tryRenderRevision } from "../section-render.mjs";
 
 export const SECTION_EDIT_CODES = Object.freeze([

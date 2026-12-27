@@ -34,7 +34,7 @@ before(async () => {
     "src/auth/request-security.mjs",
     "public/content-csp.js",
     "src/section.mjs",
-    "src/section-generation.mjs",
+    "src/section-rules.mjs",
     "src/section-render.mjs",
     "src/workspace-production-policy.mjs",
     "src/workspace/actor-scope.mjs",

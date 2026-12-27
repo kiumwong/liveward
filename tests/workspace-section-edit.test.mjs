@@ -472,3 +472,124 @@ test("section routes don't exist unless section editing is switched on", async (
   assert.equal(f.count(), 1);
   assert.deepEqual(f.pointer(), { revision_id: f.base, draft_version: 1 });
 });
+
+test("first Save of a section-based site stores the section revision, then edits apply to it", async (t) => {
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const path = "/api/projects/" + projectId;
+  const { sectionContractVersion, sections } = base();
+  const revision = { sectionContractVersion, sections };
+  const save = (body, n = 1) => f.request(n, f.refA, path + "/draft", "POST", body);
+  const count = () =>
+    f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(projectId)
+      .n;
+
+  // Malformed section revisions are refused and write nothing.
+  for (const bad of [
+    { ...revision, id: "draft" },
+    { sectionContractVersion: 2, sections: revision.sections },
+    { sectionContractVersion: 1, sections: [] },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: " ", body: "" } }],
+    },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: "x", ctaLabel: "Go" } }],
+    },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: "<b>x</b>" } }],
+    },
+  ]) {
+    const res = await save({
+      operationId: uid(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      revision: bad,
+    });
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+  // A body with both a document and a revision is refused too.
+  assert.equal(
+    (
+      await save({
+        operationId: uid(),
+        baseRevisionId: null,
+        draftVersion: 0,
+        revision,
+        document,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(count(), 0);
+
+  const operationId = uid();
+  const first = await save({ operationId, baseRevisionId: null, draftVersion: 0, revision });
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.equal(receipt.draftVersion, 1);
+  // Replay of the same operation returns the same receipt and writes nothing new.
+  const again = await save({ operationId, baseRevisionId: null, draftVersion: 0, revision });
+  assert.deepEqual(await again.json(), receipt);
+  assert.equal(count(), 1);
+
+  // Reopen returns the stored section revision exactly.
+  const reopened = await (await f.request(1, f.refA, path)).json();
+  assert.deepEqual(reopened.project.revision, { id: "rev-" + receipt.revisionId, ...revision });
+
+  // The saved section site is editable section by section.
+  const applied = await f.request(1, f.refA, path + "/draft/section", "POST", {
+    operationId: uid(),
+    baseRevisionId: receipt.revisionId,
+    draftVersion: 1,
+    sectionId: "hero",
+    changes: { title: "Corner Cafe & Bakery" },
+  });
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json()).draftVersion, 2);
+});
+
+test("with section editing off, Save accepts only documents", async (t) => {
+  const f = await fixture(t);
+  const off = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db: f.db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => f.now,
+  });
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const { sectionContractVersion, sections } = base();
+  const revision = { sectionContractVersion, sections };
+  const res = await off(
+    new Request(origin + "/api/projects/" + projectId + "/draft", {
+      method: "POST",
+      headers: {
+        Cookie: "__Host-liveward_session=" + token(1),
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        "X-Liveward-Account-Ref": f.refA,
+      },
+      body: JSON.stringify({ operationId: uid(), baseRevisionId: null, draftVersion: 0, revision }),
+    }),
+  );
+  assert.equal(res.status, 400);
+  assert.equal(
+    f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(projectId)
+      .n,
+    0,
+  );
+});

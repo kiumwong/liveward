@@ -2,6 +2,7 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import { structuredGenerationEnabled } from "./section-generation.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
@@ -87,6 +88,8 @@ export function createAccountWorkspaceCandidateRouter({
           accountBinding,
           provider,
           deliveryDb: env.DB,
+          // Section-based generation shares the section editing switch (#69).
+          structuredGeneration: structuredGenerationEnabled(env),
         })(request);
       }
       const handle = await createBoundWorkspaceHttp({
@@ -95,7 +98,7 @@ export function createAccountWorkspaceCandidateRouter({
         db: env.DB,
         key: localKey,
         // Off unless this exact switch is set (#69); not set anywhere.
-        sectionEditing: env.WORKSPACE_SECTION_EDITING === "on",
+        sectionEditing: structuredGenerationEnabled(env),
       });
       return (await handle(request)) ?? refusal(404, "not_found");
     } catch {

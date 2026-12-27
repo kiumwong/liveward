@@ -5,6 +5,7 @@ import { MAX_REVISIONS } from "./revisions.mjs";
 import { validateManifest } from "../section.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
 import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
+import { revisionProblems } from "../section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (v) => typeof v === "string" && uuid.test(v);
@@ -127,6 +128,18 @@ function currentProjectView(value, project) {
     checkRevision(revision, project.revisionId);
   }
   return { ...project, brief: value.brief, draftVersion, revision };
+}
+// A saved section revision is exactly {sectionContractVersion, sections},
+// rebuilt from plain data, valid under the contract and the editor's rules.
+function savedSectionRevision(value) {
+  try {
+    if (!exactKeys(value, ["sectionContractVersion", "sections"])) return null;
+    const revision = { id: "draft", ...JSON.parse(JSON.stringify(value)) };
+    validateManifest(revision);
+    return revisionProblems(revision).length ? null : revision;
+  } catch {
+    return null;
+  }
 }
 const validDraftVersion = (v) => validVersion(v) && v < Number.MAX_SAFE_INTEGER;
 const isRevisionUuid = (v) => typeof v === "string" && REVISION_UUID.test(v);
@@ -473,8 +486,17 @@ export function createWorkspaceHttp({
         return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
       }
       if (action === "saveDocument") {
+        // With section editing on (#69), a Save may carry a section revision
+        // (the first save of a section-based site) instead of a document.
+        const sectionSave =
+          sectionEditing === true &&
+          exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "revision"]);
+        const saved = sectionSave ? savedSectionRevision(body.revision) : null;
         if (
-          !exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) ||
+          !(sectionSave
+            ? saved !== null
+            : exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) &&
+              validPrivateDocument(body.document)) ||
           typeof body.operationId !== "string" ||
           !REVISION_UUID.test(body.operationId) ||
           !Number.isSafeInteger(body.draftVersion) ||
@@ -484,8 +506,7 @@ export function createWorkspaceHttp({
             body.baseRevisionId === null ||
             (typeof body.baseRevisionId === "string" && REVISION_UUID.test(body.baseRevisionId))
           ) ||
-          (body.baseRevisionId === null) !== (body.draftVersion === 0) ||
-          !validPrivateDocument(body.document)
+          (body.baseRevisionId === null) !== (body.draftVersion === 0)
         )
           return error("invalid_request", 400);
         if (!revisions) return error("capacity_unavailable", 503);
@@ -495,7 +516,7 @@ export function createWorkspaceHttp({
           operationId: body.operationId,
           baseRevisionId: body.baseRevisionId,
           draftVersion: body.draftVersion,
-          revision: { id: "draft", ...body.document },
+          revision: saved ?? { id: "draft", ...body.document },
         });
         if (result?.status === "invalid") return error("invalid_request", 400);
         if (result?.status !== "ok") return resultResponse(result, action);
