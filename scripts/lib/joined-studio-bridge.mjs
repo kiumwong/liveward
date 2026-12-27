@@ -158,7 +158,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/landing-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration)-config)$/.test(
                 path,
               )
             ) {
@@ -564,7 +564,20 @@ export async function runJoinedStudioBridge({
             await lctx.close();
           }
         }
-        if (landingOnly) continue;
+        if (landingOnly) {
+          await runInspirationJourney({
+            browser,
+            width,
+            listenerOrigin,
+            account: createAccounts.inspiration[width === 1440 ? "desktop" : "mobile"],
+            counts,
+            marker,
+            escapedHtml,
+            providerInput: async () =>
+              (await mf.dispatchFetch(fixtureOrigin + "/__fixture/last-provider-input")).json(),
+          });
+          continue;
+        }
         // Create with no website open: one action, one new website, one generation.
         const scenarios = [
           {
@@ -1020,5 +1033,185 @@ export async function runJoinedStudioBridge({
     if (agent) await agent.close();
     if (server) await new Promise((r) => server.close(r));
     await rm(temp, { recursive: true, force: true });
+  }
+}
+
+// Inspiration in signed-in Create (#229) through the real route, page and generation, against
+// the fixture's synthetic web: off, permission, three links with one failure, remove, retry,
+// exact brief kept, and one generation carrying the checked evidence into the editor.
+async function runInspirationJourney({
+  browser,
+  width,
+  listenerOrigin,
+  account,
+  counts,
+  marker,
+  escapedHtml,
+  providerInput,
+}) {
+  const context = await browser.newContext({
+    viewport: { width, height: 900 },
+    ignoreHTTPSErrors: true,
+  });
+  try {
+    await context.route("**/*", (r) =>
+      new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+    );
+    await context.addCookies([
+      {
+        name: "__Host-liveward_session",
+        value: account.token,
+        domain: "127.0.0.1",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "Strict",
+      },
+    ]);
+    const p = await context.newPage();
+    const errors = [];
+    const reads = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    p.on("request", (r) => {
+      if (new URL(r.url()).pathname === "/api/references") reads.push(r.postDataJSON().url);
+    });
+    const shots = process.env.LW_INSPIRATION_SHOTS;
+    const shot = async (name) => {
+      if (shots) await p.screenshot({ path: join(shots, name + "-" + width + ".png") });
+    };
+    const toggle = p.locator("#lw-landing-inspiration-toggle");
+    const open = async () => {
+      await p.goto(listenerOrigin + "/");
+      await toggle.waitFor({ state: "visible", timeout: 20000 });
+    };
+    const chips = p.locator(".lw-landing-inspire-chip");
+    const notes = () => chips.locator("small").allTextContents();
+    const add = async (url, trait) => {
+      await toggle.click();
+      await p.fill("#lw-landing-ref", url);
+      await p.fill("#lw-landing-trait", trait);
+      await p.check("#lw-landing-rights");
+      await p.click("#lw-landing-inspire-add");
+    };
+    const settled = () =>
+      p.waitForFunction(
+        () =>
+          !globalThis.document.querySelector('.lw-landing-inspire-chip[data-state="checking"]') &&
+          !globalThis.document.getElementById("lw-landing-create").hasAttribute("aria-busy"),
+        {},
+        { timeout: 20000 },
+      );
+    const generated = counts.generation;
+
+    // Switch off: the control says so, is disabled, and nothing is read.
+    const off = "**/api/studio/inspiration-config";
+    await p.route(off, (r) =>
+      r.fulfill({
+        contentType: "application/json",
+        headers: { "Cache-Control": "no-store" },
+        body: '{"inspirationEnabled":false}',
+      }),
+    );
+    await open();
+    assert.equal(await toggle.isDisabled(), true, "inspiration off: control disabled");
+    assert.match(await toggle.textContent(), /isn't available yet/);
+    await p.unroute(off);
+
+    await open();
+    const brief = "A bakery called Rise & Crumb " + marker;
+    await p.fill("#lw-landing-brief", brief);
+    await p.evaluate(() => {
+      const model = globalThis.document.getElementById("model");
+      model.value = "gemma";
+      model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+    });
+    // No permission, no link.
+    await toggle.click();
+    await p.fill("#lw-landing-ref", "https://ready.example.com/");
+    await p.click("#lw-landing-inspire-add");
+    assert.match(await p.locator("#lw-landing-inspire-error").textContent(), /Confirm permission/);
+    await p.click("#lw-landing-inspire-close");
+    assert.equal(await chips.count(), 0);
+
+    await add("https://large.example.com/", "the warm menu layout");
+    await add("https://flaky.example.com/", "the opening hours block");
+    await add("https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone", "colours");
+    assert.deepEqual(reads, [], "adding a link reads nothing");
+    await p.click("#lw-landing-create");
+    await settled();
+    assert.equal(reads.length, 3);
+    const [large, flaky, blocked] = await notes();
+    assert.match(large, /^Ready\. .*only part of its structure was read/);
+    assert.match(flaky, /blocks automated readers/);
+    assert.match(blocked, /blocks automated readers/);
+    assert.equal(await p.locator("#lw-landing-consent-dialog").isVisible(), false);
+    assert.equal(
+      await p.evaluate(() => globalThis.document.activeElement.getAttribute("aria-label")),
+      "Retry checking inspiration website https://flaky.example.com/",
+      "focus lands on the first failed link",
+    );
+    for (const note of await chips.locator("small").all())
+      assert.equal(
+        await note.evaluate((el) => el.scrollWidth <= el.clientWidth && el.offsetHeight > 0),
+        true,
+        "the reason is fully visible at " + width,
+      );
+    assert.equal(
+      await p.evaluate(
+        () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+      ),
+      false,
+      "inspiration: no horizontal overflow at " + width,
+    );
+    await shot("partial-failure");
+
+    // Remove one, retry the other: only the failed link is read again.
+    await chips
+      .nth(2)
+      .getByRole("button", { name: /^Remove/ })
+      .click();
+    await chips
+      .nth(1)
+      .getByRole("button", { name: /^Retry/ })
+      .click();
+    await settled();
+    assert.deepEqual(reads.slice(3), ["https://flaky.example.com/"]);
+    assert.equal((await notes())[1], "Ready");
+    assert.equal(await p.inputValue("#lw-landing-brief"), brief, "the brief is kept");
+    assert.equal(counts.generation, generated, "no generation before consent");
+    await shot("ready");
+
+    await p.click("#lw-landing-create");
+    await p.waitForSelector("#lw-landing-consent-check", { state: "visible", timeout: 10000 });
+    await p.waitForFunction(
+      () =>
+        /^Free allowance: 2 of 2/.test(
+          globalThis.document.getElementById("lw-landing-consent-quota").textContent.trim(),
+        ),
+      {},
+      { timeout: 10000 },
+    );
+    await p.check("#lw-landing-consent-check");
+    await p.click("#lw-landing-consent-continue");
+    await p.waitForSelector("#showCode", { state: "visible", timeout: 30000 });
+    assert.equal(counts.generation, generated + 1, "exactly one generation");
+    assert.equal(reads.length, 4, "the websites are not read again after consent");
+    assert.equal(
+      await p.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+      escapedHtml,
+      "the generated page is in the editor",
+    );
+    const sent = await providerInput();
+    assert.match(sent, /the warm menu layout/);
+    assert.match(sent, /the opening hours block/);
+    assert.doesNotMatch(sent, /colours|example\.com/, "removed links and addresses are not sent");
+    assert.deepEqual(errors, []);
+    console.log(
+      "PASS native inspiration at " +
+        width +
+        "px: off, permission, 3 links with partial failure, remove, retry, brief kept, one generation with the checked evidence",
+    );
+  } finally {
+    await context.close();
   }
 }

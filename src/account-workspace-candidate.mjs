@@ -3,6 +3,8 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
+import { ACCOUNT_REFERENCE_PATH, createAccountReferenceHttp } from "./account-reference-http.mjs";
+import { studioInspirationEnabled } from "./studio-landing-config.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
@@ -52,10 +54,15 @@ export function createAccountWorkspaceCandidateRouter({
       path.startsWith("/api/workspace/");
     const generation = path === "/api/generate";
     // Disabled paths may not fall through into the legacy bearer path.
-    // Keep external reference acquisition off until independently reviewed.
-    if (["/api/publish", "/api/unpublish", "/api/references", "/api/metrics"].includes(path))
+    // External reference reads stay off until they are independently reviewed
+    // and WORKSPACE_INSPIRATION is separately switched on (#229).
+    const reference = path === ACCOUNT_REFERENCE_PATH;
+    if (
+      ["/api/publish", "/api/unpublish", "/api/metrics"].includes(path) ||
+      (reference && !studioInspirationEnabled(env))
+    )
       return refusal(404, "disabled");
-    if (!workspace && !generation) return null;
+    if (!workspace && !generation && !reference) return null;
     try {
       if (!env?.DB || typeof env.DB.withSession !== "function") return refusal(503, "unavailable");
       if (path === "/api/workspace/quota") {
@@ -71,6 +78,14 @@ export function createAccountWorkspaceCandidateRouter({
           accountBinding,
           readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
         })(request);
+      }
+      if (reference) {
+        const accountBinding = await createWorkspaceAccountBinding({
+          mode,
+          db: env.DB.withSession("first-primary"),
+          key: localKey,
+        });
+        return await createAccountReferenceHttp({ studioOrigin, accountBinding })(request);
       }
       if (generation) {
         const accountBinding = await createWorkspaceAccountBinding({

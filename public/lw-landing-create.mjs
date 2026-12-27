@@ -290,6 +290,8 @@ export function createLandingCreateController({
         return Object.freeze({
           status: r?.status ?? "unresolved",
           failedUrls: r?.failedUrls ?? [],
+          failures: r?.failures ?? [],
+          limits: r?.limits ?? [],
         });
       }
       const resolution = await resolveInspiration(refs ?? [], inspirationAdapter);
@@ -301,7 +303,10 @@ export function createLandingCreateController({
     // Claude contract #233 has no stopWaiting: never show/claim a stop
     // control on that path. Legacy own-client path keeps its real one.
     stopWaiting: () => (contract ? false : generation.stopWaiting()),
-    inspirationSupported: !contract,
+    // Read live: the contract turns it on only after the server says so.
+    get inspirationSupported() {
+      return !contract || contract.inspirationSupported === true;
+    },
     async create({ consent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
@@ -324,6 +329,7 @@ export function createLandingCreateController({
         return Object.freeze({
           status: "references_unresolved",
           failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
+          failures: resolution.failures ?? [],
         });
       const resolved = resolution.references ?? [];
       if (identityBefore !== null && identityKey() !== identityBefore)
