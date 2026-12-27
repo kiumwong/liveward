@@ -60,7 +60,8 @@ test("signed-in note hides once Create starts, returns on brief edit", () => {
   assert.match(landing, /let createAttempted = false;/);
   assert.match(landing, /note\.hidden = createAttempted;/);
   const starts = landing.match(/createAttempted = true;\s+syncMinorNote\(\);/g) ?? [];
-  assert.equal(starts.length, 2); // consent path + generation path
+  // consent path + generation path + an attempt resumed after a reload (#245)
+  assert.equal(starts.length, 3);
   assert.match(
     landing,
     /brief\.addEventListener\("input", \(\) => \{\s+if \(!creating\) \{\s+createAttempted = false;/,

@@ -187,6 +187,7 @@ export function createAccountGenerationHttp({
   accountBinding,
   provider,
   deliveryDb,
+  waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
     db: deliveryDb,
@@ -204,8 +205,8 @@ export function createAccountGenerationHttp({
     const body = await readBody(request);
     const prepared = prepare(body, configuredModel);
     if (prepared.status !== "prepared") return response({ status: prepared.status });
-    const execute = () =>
-      runAccountGeneration({
+    const execute = () => {
+      const work = runAccountGeneration({
         mode,
         request,
         studioOrigin,
@@ -216,6 +217,12 @@ export function createAccountGenerationHttp({
         dispatch: dispatchOnce(provider),
         verifyDelivery,
       });
+      // A disconnected browser may cancel this request's work. This buys an
+      // almost finished generation a short grace period to settle its own row;
+      // a longer one is closed by the next reservation instead.
+      waitUntil?.(work);
+      return work;
+    };
     if (request.headers.get("Accept") !== STREAM) return response(await execute());
 
     // Transport emits the ordinary terminal result envelope. It never

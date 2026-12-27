@@ -22,6 +22,7 @@ import {
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
+import { createAttemptRecovery } from "../create-attempt-recovery.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 import {
   createVerifiedWorkspacePorts,
@@ -929,6 +930,7 @@ export function createMountedBoundGeneration({
   onEnd = () => {},
   revalidate = null,
   confirmBeforeSend = null,
+  onDispatch = null,
 }) {
   let active = false,
     displayed = null,
@@ -955,6 +957,7 @@ export function createMountedBoundGeneration({
     fetchFn,
     getIdentity,
     getEditorSnapshot: getSnapshot,
+    onDispatch,
   });
   return freeze({
     stopWaiting: () => client.stopWaiting(),
@@ -2205,11 +2208,23 @@ async function bootstrapStudioJoinInner({
       lifecycleHolds = Math.max(0, lifecycleHolds - 1);
     };
   };
+  let tabStorage = null;
+  try {
+    tabStorage = win?.sessionStorage ?? null;
+  } catch {
+    // Blocked storage: Create still works, without reload recovery.
+  }
+  const attemptRecovery = createAttemptRecovery({
+    fetchFn,
+    getIdentity: identityHolder.get,
+    storage: tabStorage,
+  });
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
+    onDispatch: attemptRecovery.sent,
     revalidate: async (before) => {
       const read = await readBindingBounded();
       return (
@@ -2242,6 +2257,7 @@ async function bootstrapStudioJoinInner({
       return quotaAdapter.beginOperation();
     },
     onEnd: (result, token, applied) => {
+      attemptRecovery.settled(result?.status);
       releaseGenerationHold?.();
       releaseGenerationHold = null;
       // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
@@ -2578,6 +2594,7 @@ async function bootstrapStudioJoinInner({
     doc,
     identityHolder,
     holdLifecycle,
+    attemptRecovery,
   });
   return freeze({
     enabled: true,
@@ -2609,6 +2626,7 @@ export function createCreationContract({
   doc,
   identityHolder,
   holdLifecycle = null,
+  attemptRecovery = null,
 }) {
   const setBox = (id, value) => {
     const el = doc?.getElementById?.(id);
@@ -2621,6 +2639,8 @@ export function createCreationContract({
   };
   let busy = false;
   return freeze({
+    // What happened to a generation whose response this page never received (#245).
+    attemptRecovery,
     // Declared only because tests/creation-contract-templates.test.mjs proves, for every
     // starter, that the exact starter brief handed to submit() is what the canonical
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,

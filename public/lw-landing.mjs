@@ -8,6 +8,7 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
+import { settledAttemptReason } from "/create-attempt-recovery.mjs";
 import {
   createProgress,
   deriveView,
@@ -17,6 +18,12 @@ import {
 } from "/lw-create-progress.mjs";
 
 const STATE_KEY = "lw-landing-state-v1";
+// An unresolved attempt is checked at 2 s, then less and less often, up to
+// every 30 s. The server stops an interrupted one from blocking the account
+// after 15 minutes, so this many checks always outlast it.
+const CHECK_FIRST_MS = 2_000;
+const CHECK_MAX_MS = 30_000;
+const CHECK_LIMIT = 40;
 
 export function mountLanding({
   env = {},
@@ -392,6 +399,7 @@ export function mountLanding({
       $("lw-landing-quota-announcement").textContent = "";
     }
     signedIn = v;
+    if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
     $("lw-landing-my-websites").hidden = !v;
@@ -454,10 +462,92 @@ export function mountLanding({
       showProgress();
     }
   }
+  // Reload recovery (#245): the page lost the response of a generation it
+  // already sent. Ask the server what happened to that exact operation; never
+  // send it again.
+  const attemptRecovery = () => createController?.attemptRecovery ?? null;
+  const awaitingAttempt = () =>
+    !creating &&
+    (progress.unreconciled ||
+      (progress.status === "pending" && progress.resumed) ||
+      (progress.status === "failed" && progress.counted === null));
+  let watchingAttempt = false;
+  /** @returns {Promise<"settled" | "unconfirmed" | "waiting">} */
+  async function settleAttempt() {
+    const recovery = attemptRecovery();
+    if (!recovery) return "waiting";
+    const check = await recovery.check();
+    if (!awaitingAttempt()) return "settled";
+    const reason = settledAttemptReason(check);
+    if (reason) {
+      const settled = applyProgress({ type: "ATTEMPT_SETTLED", reason });
+      if (!settled.accepted) return "waiting";
+      recovery.clear();
+      if (progress.status === "failed") showProgress();
+      else for (const e of settled.effects) if (e.type === "announce") announce(e.message);
+      return "settled";
+    }
+    // The server itself could not confirm the outcome; asking again won't help.
+    if (check.state === "unconfirmed") return "unconfirmed";
+    if (check.releaseInSeconds > 0 && progress.status === "pending") {
+      const until = new Date(Date.now() + check.releaseInSeconds * 1000).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      const note = `If it doesn't finish, you can create again after ${until}.`;
+      if (note !== progress.checkNote) {
+        applyProgress({ type: "USAGE_CHECKED", note });
+        showProgress(false);
+      }
+    }
+    return "waiting";
+  }
+  async function watchAttempt() {
+    if (watchingAttempt || !attemptRecovery()?.pending()) return;
+    watchingAttempt = true;
+    try {
+      let delay = CHECK_FIRST_MS;
+      for (let i = 0; i < CHECK_LIMIT; i++) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
+        if (!awaitingAttempt()) return;
+        const outcome = await settleAttempt();
+        if (outcome === "settled") return;
+        if (outcome === "unconfirmed") break;
+        delay = Math.min(delay * 1.5, CHECK_MAX_MS);
+      }
+      // Still no answer: stop asking and offer the manual checks.
+      if (progress.status === "pending" && progress.resumed) {
+        applyProgress({ type: "REJECT_UNCONFIRMED" });
+        showProgress();
+      }
+    } finally {
+      watchingAttempt = false;
+    }
+  }
+  function resumeInterruptedCreate() {
+    if (creating || progress.status !== "idle") return;
+    const attempt = attemptRecovery()?.pending();
+    if (!attempt) return;
+    const resumed = applyProgress({
+      type: "RESUME",
+      attemptId: "resumed-" + attempt.operationId,
+      at: attempt.sentAt,
+      briefFingerprint: briefFingerprint(),
+      briefRecap: brief.value.trim(),
+      starterName: selectedTemplate >= 0 ? LW_STARTERS[selectedTemplate].type : null,
+    });
+    if (!resumed.accepted) return;
+    createAttempted = true;
+    syncMinorNote();
+    showProgress();
+    void watchAttempt();
+  }
   async function checkUsageFromProgress() {
     if (checkingUsage) return;
     checkingUsage = true;
     try {
+      // The exact operation first; usage only when that has no answer yet.
+      if ((await settleAttempt()) === "settled") return;
       // Existing quota refresh only; it cannot authoritatively
       // reconcile this attempt, so retry stays blocked (Dot #3).
       const { view } = (await createController?.quota?.()) ?? {};
@@ -472,7 +562,8 @@ export function mountLanding({
       });
     } finally {
       checkingUsage = false;
-      showProgress();
+      // The person may have gone back to their idea while this was checking.
+      if (progress.status !== "idle") showProgress();
     }
   }
   function onProgressAction(id) {
@@ -938,6 +1029,7 @@ export function mountLanding({
           // editor open shows the truthful recovery screen (Dot #2).
           await openEditorFromProgress();
         }
+        if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
           const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
           for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";

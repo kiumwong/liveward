@@ -741,19 +741,19 @@ const worker = {
     if (result === "disabled" || result === "completed") return;
     throw Error("Public authentication cleanup: " + result);
   },
-  fetch: (req, env) => fetchWorker(req, env),
+  fetch: (req, env, ctx) => fetchWorker(req, env, null, ctx),
 };
 
-async function fetchWorker(req, env, candidate = null) {
+async function fetchWorker(req, env, candidate = null, ctx = undefined) {
   const fenced = fencedWorkspaceRequest(req, env);
   if (fenced) return fenced;
   if (candidate) {
-    const response = await candidate(req, env);
+    const response = await candidate(req, env, ctx);
     if (response !== null) return response;
   }
   const path = new URL(req.url).pathname;
   if (!candidate) {
-    const production = await productionWorkspaceRoute(req, env);
+    const production = await productionWorkspaceRoute(req, env, { ctx });
     if (production !== null) return production;
   }
   // A real runtime env switch cannot activate the local candidate.
@@ -785,7 +785,7 @@ async function fetchWorker(req, env, candidate = null) {
 // and the default export never receives a candidate router.
 export function createAccountWorkspaceCandidateWorker(options) {
   const candidate = createAccountWorkspaceCandidateRouter(options);
-  return { fetch: (req, env) => fetchWorker(req, env, candidate) };
+  return { fetch: (req, env, ctx) => fetchWorker(req, env, candidate, ctx) };
 }
 
 export default worker;

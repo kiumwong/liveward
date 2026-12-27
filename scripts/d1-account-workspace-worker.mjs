@@ -2142,9 +2142,15 @@ try {
       desktop: { ok: await seed(14), fail: await seed(15) },
       mobile: { ok: await seed(16), fail: await seed(17) },
       landing: { desktop: await seed(18), mobile: await seed(19) },
+      reload: {
+        // One outcome per width: the shared fixture pool has no room for all four.
+        desktop: { generated: await seed(20) },
+        mobile: { interrupted: await seed(21) },
+      },
     };
     await runJoinedStudioBridge({
       createAccounts,
+      db,
       escapedHtml,
       marker: ESCAPE_FIXTURE_MARKER,
       mf,

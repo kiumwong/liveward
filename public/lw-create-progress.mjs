@@ -20,6 +20,9 @@ const VERY_SLOW_COPY = "We’re still waiting for a result. Please keep this pag
 const UNCONFIRMED_COPY =
   "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation. Check your usage or My websites below: a new draft there means it generated.";
 
+const RESUMED_COPY =
+  "This page reloaded while your website was being created. We're checking what happened. Your idea is kept — please don't create again yet.";
+
 export function createProgress() {
   return Object.freeze({
     status: "idle", // idle|pending|completed|failed|cancelled
@@ -42,6 +45,7 @@ export function createProgress() {
     briefRecap: null,
     starterName: null,
     unreconciled: false, // unknown outcome blocks submit until RECONCILED
+    resumed: false, // the page reloaded while this attempt was unresolved
     startedAt: null,
     capabilities: Object.freeze({ cancelSupported: false, resumeSupported: false }),
     handoffEmitted: false,
@@ -90,6 +94,7 @@ function startAttempt(
         typeof starterName === "string" && starterName.trim()
           ? starterName.trim().slice(0, 80)
           : state.starterName,
+      resumed: false,
       startedAt: at ?? 0,
       capabilities: Object.freeze({
         cancelSupported: capabilities?.cancelSupported === true,
@@ -127,7 +132,19 @@ export function dispatch(state, event) {
         return reject(state, "nothing-to-retry");
       return startAttempt(state, { ...event, briefFingerprint: state.briefFingerprint });
     }
+    case "RESUME": {
+      // The page came back to an attempt it sent earlier. Nothing is
+      // submitted: the host only asks the server what happened to it.
+      if (state.status !== "idle" || state.unreconciled) return reject(state, "not-idle");
+      const resumed = startAttempt(state, event);
+      if (!resumed.accepted) return resumed;
+      return accept({ ...resumed.state, resumed: true }, [
+        announce(RESUMED_COPY),
+        focus("progress-heading"),
+      ]);
+    }
     case "TICK": {
+      if (state.resumed) return reject(state, "resumed-attempt");
       if (state.status !== "pending" || state.startedAt === null)
         return reject(state, "not-pending");
       const elapsed = (event.at ?? 0) - state.startedAt;
@@ -177,7 +194,11 @@ export function dispatch(state, event) {
     case "USAGE_CHECKED": {
       // A usage/My-websites check is information, not authoritative
       // reconciliation: record what it showed, keep retry blocked.
-      if (!state.unreconciled && !(state.status === "failed" && state.counted === null))
+      if (
+        !state.unreconciled &&
+        !(state.status === "failed" && state.counted === null) &&
+        !(state.status === "pending" && state.resumed)
+      )
         return reject(state, "nothing-to-check");
       const note =
         typeof event.note === "string" && event.note.trim()
@@ -229,7 +250,7 @@ export function dispatch(state, event) {
       ]);
     }
     case "BACK": {
-      if (state.status === "pending") {
+      if (state.status === "pending" && !state.resumed) {
         // Back must not imply cancellation. Without server-side resume,
         // leaving can lose the result, so it is not offered at all.
         if (!state.capabilities.resumeSupported) return reject(state, "back-would-lose-result");
@@ -244,7 +265,10 @@ export function dispatch(state, event) {
           ...state,
           status: "idle",
           backgrounded: false,
-          unreconciled: state.unreconciled || (state.status === "failed" && state.counted === null),
+          unreconciled:
+            state.unreconciled ||
+            state.status === "pending" ||
+            (state.status === "failed" && state.counted === null),
         },
         [{ type: "navigate-back", generationContinues: false }],
       );
@@ -263,6 +287,20 @@ export function dispatch(state, event) {
         },
         [focus("brief-input")],
       );
+    }
+    case "ATTEMPT_SETTLED": {
+      // The server reported what happened to this exact operation. Unlike a
+      // usage or My websites check, that is authoritative, so it ends the
+      // retry block. Away from the progress screen it only lifts the block.
+      const counted = ATTEMPT_SETTLED_COUNTED[event.reason];
+      if (counted === undefined) return reject(state, "unknown-reason");
+      const waiting =
+        (state.status === "pending" && state.resumed) ||
+        (state.status === "failed" && state.counted === null);
+      if (waiting) return fail({ ...state, checkNote: null }, { counted, reason: event.reason });
+      if (state.status !== "idle" || !state.unreconciled)
+        return reject(state, "nothing-to-reconcile");
+      return accept({ ...state, unreconciled: false }, [announce(reasonCopy(event.reason))]);
     }
     case "RECONCILED": {
       // Host confirmed the unknown attempt's outcome (usage/draft
@@ -295,10 +333,26 @@ const REASON_COPY = {
   busy: "Another creation is already in progress. Please wait for it to finish. Your idea is kept.",
   "charged-unsaved":
     "Your website generated, but it couldn’t be saved to the editor, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
+  "reload-generated":
+    "Your website generated, but this page lost its connection before the result arrived, so it wasn’t saved. That generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
+  interrupted:
+    "Creating your website was interrupted before it finished, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
+  "not-sent":
+    "Creating your website was interrupted before it started. It didn’t count against your allowance. Your idea is kept.",
   consent:
     "Please confirm before creating. Your idea is kept — it didn’t count against your allowance.",
   "edit-brief": "Check your idea and try again. It didn’t count against your allowance.",
 };
+const COUNTED_COPY =
+  "That didn’t generate, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.";
+export const reasonCopy = (reason) => REASON_COPY[reason] ?? COUNTED_COPY;
+// Reasons the server can report for one exact operation, and whether it counted.
+const ATTEMPT_SETTLED_COUNTED = Object.freeze({
+  "reload-generated": true,
+  counted: true,
+  interrupted: true,
+  "not-sent": false,
+});
 // Exact local date/time reset, mirroring formatQuotaReset in
 // lw-landing-create.mjs (founder ruling: exact local reset, raw
 // resetAtUtc never rendered). Only a validated UTC-midnight boundary
@@ -339,7 +393,7 @@ function fail(state, { counted, safeMessage, reason, resetAtUtc, limitScope } = 
         (c === null
           ? UNCONFIRMED_COPY
           : c === true
-            ? "That didn’t generate, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation."
+            ? COUNTED_COPY
             : "That didn’t generate. It didn’t count against your allowance. Your idea is kept."));
   return accept(
     {
@@ -390,6 +444,8 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
     });
   if (pending && state.capabilities.resumeSupported)
     actions.push({ id: "back", label: "Back — generation keeps going", enabled: true });
+  if (pending && state.resumed)
+    actions.push({ id: "back", label: "Back to your idea", enabled: true });
   if (state.status === "failed") {
     // Reason decides the next action — never a blanket Try again.
     if (state.failureReason === "sign-in")
@@ -409,7 +465,11 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
       actions.push({ id: "check-usage", label: "Check my usage", enabled: true });
       actions.push({ id: "my-websites", label: "Check My websites", enabled: true });
     } else if (state.counted !== null)
-      actions.push({ id: "retry", label: "Try again — uses another generation", enabled: true });
+      actions.push({
+        id: "retry",
+        label: "Try again — uses another generation",
+        enabled: true,
+      });
     // Exactly one return action in every failure state.
     actions.push({ id: "back", label: "Back to your idea", enabled: true });
   }
@@ -432,18 +492,22 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
       : state.status === "failed"
         ? state.counted === null
           ? "We couldn't confirm that generation"
-          : state.failureReason === "charged-unsaved"
+          : ["charged-unsaved", "reload-generated"].includes(state.failureReason)
             ? "Your draft generated but wasn't saved"
             : "That didn't generate"
         : state.status === "cancelled"
           ? "Generation cancelled"
-          : "Creating your website";
+          : state.resumed && pending
+            ? "Checking on your website"
+            : "Creating your website";
   const body = pending
-    ? state.verySlow
-      ? VERY_SLOW_COPY
-      : state.slow
-        ? SLOW_COPY
-        : PENDING_COPY
+    ? state.resumed
+      ? RESUMED_COPY + (state.checkNote ? ` ${state.checkNote}` : "")
+      : state.verySlow
+        ? VERY_SLOW_COPY
+        : state.slow
+          ? SLOW_COPY
+          : PENDING_COPY
     : state.status === "failed"
       ? failureCopy(state) + (state.checkNote ? ` ${state.checkNote}` : "")
       : state.status === "cancelled"
