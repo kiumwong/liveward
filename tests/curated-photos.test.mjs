@@ -652,3 +652,37 @@ test("final size guard covers existing-photo early returns including credits", (
   assert.doesNotMatch(omitted.html, /data-slot="product-1"/);
   assert.doesNotMatch(omitted.html, /data-liveward-credits/);
 });
+
+test("refinement holds embedded images back and restores them (LW121 ChatGPT)", async () => {
+  const { holdLocalImages, restoreLocalImages, localImagePlaceholder } = await import(
+    "../public/curated-photos.js"
+  );
+  const photo = "data:image/webp;base64,AAAA";
+  const art = "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E";
+  const draft =
+    '<html><body><img alt="Counter" src="' +
+    photo +
+    "\"><img src='" +
+    art +
+    '\' alt="Art"/><img src="https://example.com/x.png">' +
+    Array.from({ length: 9 }, (_, i) => `<img src="data:image/png;base64,P${i}">`).join("") +
+    "</body></html>";
+  const { html, held } = holdLocalImages(draft);
+  assert.equal(held.length, 11);
+  assert.doesNotMatch(html, /base64|%3Csvg%3E%3C%2Fsvg%3E/, "no image bytes in the outbound draft");
+  assert.match(html, /alt="Counter" src="data:image\/svg\+xml,[^"]*liveward-local-1%22/);
+  assert.match(html, /alt="Art" src="[^"]*liveward-local-2%22[^"]*"\/>/);
+  assert.match(html, /src="https:\/\/example\.com\/x\.png"/, "non-embedded src untouched");
+  // The placeholder is itself an embedded image the Worker's repair keeps.
+  assert.match(
+    localImagePlaceholder(11),
+    /^data:image\/svg\+xml,(?:%[0-9a-f]{2}|[a-z0-9!'()*._~-])+$/i,
+  );
+  const restored = restoreLocalImages(html, held);
+  assert.ok(restored.includes('src="' + photo + '"'));
+  assert.ok(restored.includes(art));
+  assert.ok(restored.includes("P8") && restored.includes("P0"), "1 never matches inside 10/11");
+  assert.doesNotMatch(restored, /liveward-local/);
+  assert.equal(restoreLocalImages("<p>x</p>", held), "<p>x</p>");
+  assert.equal(holdLocalImages("").html, "");
+});

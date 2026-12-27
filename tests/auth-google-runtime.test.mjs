@@ -85,7 +85,7 @@ test("controlled Google HTTP flow with real local D1 and synthetic signed Google
       {
         config: {
           name: "google-runtime",
-          compatibilityDate: "2025-05-05",
+          compatibilityDate: "2026-03-24",
           env: { DB: { type: "d1", id: "google-runtime" } },
           manifest: {
             mainModule: "index.mjs",

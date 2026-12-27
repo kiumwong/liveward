@@ -1,0 +1,1071 @@
+// Slice A — R9.2 landing/creation port (Job lane, flag-off).
+// Default-off: mounts only when R92_FE1_ENABLED === "true" is supplied
+// by the server-owned flag boundary (future wiring) or injected by a
+// local synthetic test. Absent/unknown = legacy Studio untouched.
+// Reuses existing modules: starter-previews.js (exact previews),
+// sign-in.html entry, account-generation-client boundary via injected
+// generation client. No live inference from this module itself.
+import { STARTER_PREVIEWS } from "/starter-previews.js";
+import { LW_STARTERS } from "/lw-landing-data.mjs";
+import { fe1Enabled } from "/r92-fe1.mjs";
+import {
+  createProgress,
+  deriveView,
+  dispatch as dispatchProgress,
+  mapCreateOutcome,
+  renderCreateProgress,
+} from "/lw-create-progress.mjs";
+
+const STATE_KEY = "lw-landing-state-v1";
+
+export function mountLanding({
+  env = {},
+  document: doc = globalThis.document,
+  storage = null,
+  auth: authIn = null,
+  generation = null,
+  createController: controllerIn = null,
+  navigate = null,
+  onMyWebsites: dashIn = null,
+  onProfile: profIn = null,
+  onEditorFocus: editorIn = null,
+} = {}) {
+  let auth = authIn,
+    createController = controllerIn;
+  let onMyWebsites = dashIn,
+    onProfile = profIn,
+    onEditorFocus = editorIn;
+  if (!fe1Enabled(env)) return Object.freeze({ mounted: false, reason: "flag_off" });
+  const $ = (id) => doc.getElementById(id);
+  const root = $("lw-landing-root");
+  if (!root) return Object.freeze({ mounted: false, reason: "no_root" });
+  // Idempotent composition: auto-mount + explicit mount (or a second
+  // bootstrap) must never duplicate listeners, gallery, or dialogs.
+  if (root.dataset.lwLandingMounted === "true" && root.__lwLandingHandle) {
+    // Late composition wiring updates callbacks on the one mount.
+    root.__lwLandingHandle.setComposition?.({
+      auth: authIn,
+      createController: controllerIn,
+      onMyWebsites: dashIn,
+      onProfile: profIn,
+      onEditorFocus: editorIn,
+    });
+    return root.__lwLandingHandle;
+  }
+  root.dataset.lwLandingMounted = "true";
+
+  // Flag on: show landing, hide legacy landing only (Kevin workspace
+  // regions untouched).
+  root.hidden = false;
+  const legacy = $("landing");
+  if (legacy) legacy.hidden = true;
+  // Flag-on header parity: hide legacy chrome (flag-off untouched).
+  for (const id of ["health", "projectsButton", "profileButton", "workspaceAvailability"]) {
+    const el = $(id);
+    if (el) el.hidden = true;
+  }
+  doc.querySelector("header .muted")?.setAttribute("hidden", "");
+  for (const id of ["lw-landing-login", "lw-landing-get-started"]) {
+    const el = $(id);
+    if (el) el.hidden = false;
+  }
+
+  const brief = $("lw-landing-brief");
+  const start = $("lw-landing-create");
+  const status = $("lw-landing-status");
+  const createStatus = $("lw-landing-create-status");
+  // One live region only: visible create status announces; the sr-only
+  // status node is not live, so screen readers hear each message once.
+  const announce = (msg, state = "") => {
+    if (createStatus) {
+      createStatus.textContent = msg;
+      createStatus.dataset.state = state;
+    } else if (status) status.textContent = msg;
+  };
+  let selectedTemplate = -1;
+  let pendingTemplate = -1;
+  let autoName = false;
+  let signedIn = false;
+  let consentQuotaState = "checking";
+  let consentQuotaRequest = 0;
+  let consentIdentityKey = null;
+  let creating = false;
+  // Once a Create attempt starts, the signed-in note ("Nothing is
+  // created until you choose Create website.") contradicts the
+  // prominent pending/error status, so it stays hidden during the
+  // wait and after a counted failure until the brief is edited.
+  let createAttempted = false;
+  const syncMinorNote = () => {
+    const note = $("lw-landing-minor-note");
+    if (note) note.hidden = createAttempted;
+  };
+  // Fresh vs existing draft (#228): fingerprint of the brief that
+  // already produced a draft, so the fresh composer cannot silently
+  // re-dispatch the same brief as a second generation.
+  let createdFingerprint = null;
+  const briefFingerprint = () =>
+    JSON.stringify({
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value,
+      selectedTemplate,
+      refs: inspireRefs.map((r) => r.url),
+    });
+  let lastFocus = null;
+  const inspireRefs = [];
+
+  const store = storage ?? safeStorage();
+  function safeStorage() {
+    try {
+      return globalThis.sessionStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function persist() {
+    try {
+      store?.setItem(
+        STATE_KEY,
+        JSON.stringify({
+          brief: brief.value,
+          siteName: $("lw-landing-site-name").value,
+          selectedTemplate,
+          inspireRefs,
+        }),
+      );
+    } catch {
+      void 0;
+    }
+  }
+  function restore() {
+    try {
+      const raw = store?.getItem(STATE_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      if (typeof s.brief === "string") brief.value = s.brief.slice(0, 4000);
+      if (typeof s.siteName === "string")
+        $("lw-landing-site-name").value = s.siteName.slice(0, 120);
+      // Restored manual name stays visible in the collapsed summary,
+      // not hidden behind "Optional" after sign-in return (#228).
+      $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
+      selectedTemplate =
+        Number.isInteger(s.selectedTemplate) &&
+        s.selectedTemplate >= 0 &&
+        s.selectedTemplate < LW_STARTERS.length
+          ? s.selectedTemplate
+          : -1;
+      // pageshow/popstate re-restore must be idempotent: replace,
+      // never append duplicates; cap and dedupe stored references.
+      inspireRefs.length = 0;
+      if (Array.isArray(s.inspireRefs))
+        for (const r of s.inspireRefs)
+          if (
+            r &&
+            typeof r.url === "string" &&
+            inspireRefs.length < 3 &&
+            !inspireRefs.some((x) => x.url === r.url)
+          )
+            inspireRefs.push({
+              url: r.url,
+              trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+              // Evidence is never persisted; a restored reference is
+              // pending again until checked before Create (#229).
+              state: "pending",
+            });
+    } catch {
+      void 0;
+    }
+  }
+
+  function sync() {
+    const unchangedCreated =
+      createdFingerprint !== null && briefFingerprint() === createdFingerprint;
+    start.disabled = creating || !brief.value.trim() || unchangedCreated;
+    start.textContent = creating
+      ? "Creating your website…"
+      : unchangedCreated
+        ? "Draft created"
+        : "Create website ↑";
+    const n = brief.value.length;
+    $("lw-landing-brief-count").textContent =
+      n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
+    persist();
+  }
+  function openDlg(d) {
+    // Double-click / reopen while open: showModal() throws
+    // InvalidStateError on an already-open dialog.
+    if (d.open) return;
+    lastFocus = doc.activeElement;
+    d.showModal();
+    // While the consent dialog is open, an ordinary focus re-checks the session without the
+    // full refresh, so it cannot fence Continue as "account changed". Released on any close.
+    if (d.id === "lw-landing-consent-dialog" && typeof createController?.hold === "function") {
+      let release = null;
+      try {
+        release = createController.hold();
+      } catch {
+        release = null;
+      }
+      if (typeof release === "function") d.addEventListener("close", release, { once: true });
+    }
+    const f = d.querySelector("[data-safe-focus]") || d.querySelector("input,button");
+    if (f) f.focus();
+  }
+  function closeDlg(d) {
+    d.close();
+    // Gallery re-render can detach the opener; focusing a detached
+    // node silently drops focus to <body> for keyboard/SR users.
+    if (lastFocus?.isConnected) lastFocus.focus();
+    else brief.focus();
+  }
+
+  function renderGallery(q = "") {
+    const items = LW_STARTERS.map((t, i) => ({ t, i })).filter(({ t }) =>
+      (t.type + " " + t.example + " " + t.note).toLowerCase().includes(q.trim().toLowerCase()),
+    );
+    const gallery = $("lw-landing-gallery");
+    gallery.innerHTML = "";
+    for (const { t, i } of items) {
+      const li = doc.createElement("li");
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = "lw-landing-template";
+      b.dataset.templateIndex = String(i);
+      b.setAttribute("aria-label", "Use " + t.type + " template");
+      b.setAttribute("aria-pressed", String(selectedTemplate === i));
+      b.innerHTML =
+        '<span class="lw-landing-preview" aria-hidden="true"><img alt=""></span>' +
+        '<span class="lw-landing-tname"></span><span class="lw-landing-tdesc"></span>' +
+        '<span class="lw-landing-tuse">' +
+        (selectedTemplate === i
+          ? createController?.templateSupported === false
+            ? "Selected prompt · template not applied yet — tap to clear"
+            : "Selected · edit prompt"
+          : "Use template") +
+        "</span>";
+      b.querySelector("img").src = STARTER_PREVIEWS[i];
+      b.querySelector(".lw-landing-tname").textContent = t.type;
+      b.querySelector(".lw-landing-tdesc").textContent = t.note;
+      b.onclick = () => {
+        if (selectedTemplate === i) {
+          // Explicit clear path: keep the edited prompt, drop only
+          // the template selection Create cannot apply yet.
+          selectedTemplate = -1;
+          sync();
+          renderGallery($("lw-landing-search").value);
+          announce(
+            "Template selection cleared. Your edited prompt is kept and will be used as written.",
+          );
+          doc.querySelector(`[data-template-index="${i}"]`)?.focus();
+          return;
+        }
+        if (brief.value.trim()) {
+          pendingTemplate = i;
+          openDlg($("lw-landing-replace-dialog"));
+          return;
+        }
+        applyTemplate(i);
+      };
+      li.appendChild(b);
+      gallery.appendChild(li);
+    }
+    if (!items.length) {
+      const li = doc.createElement("li");
+      li.innerHTML =
+        'No matching templates. <button type="button" id="lw-landing-clear-search">Clear search</button>';
+      li.querySelector("button").onclick = () => {
+        $("lw-landing-search").value = "";
+        renderGallery();
+        $("lw-landing-search").focus();
+      };
+      gallery.appendChild(li);
+    }
+    $("lw-landing-gallery-count").textContent =
+      items.length + (items.length === 1 ? " template" : " templates");
+  }
+
+  function applyTemplate(i) {
+    selectedTemplate = i;
+    const t = LW_STARTERS[i];
+    const sn = $("lw-landing-site-name");
+    // Dot P1 (#58 8037442749): never auto-fill a fictional example
+    // name. A manually entered name is preserved; blank stays blank
+    // (placeholder only) and the prompt uses a neutral phrase.
+    if (autoName) {
+      sn.value = "";
+      autoName = false;
+    }
+    $("lw-landing-project-details").open = true;
+    $("lw-landing-project-hint").textContent = sn.value || "Optional";
+    brief.value = t.prompt.replace("{name}", sn.value.trim() || "my business");
+    sync();
+    renderGallery($("lw-landing-search").value);
+    announce(
+      createController?.templateSupported === false
+        ? t.type +
+            " starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt."
+        : t.type + " template selected. Edit the ready-to-edit prompt.",
+    );
+    brief.focus();
+    brief.setSelectionRange(0, 0);
+  }
+
+  let clarifyType = -1;
+  function renderClarifyChips() {
+    const c = $("lw-landing-clarify-chips");
+    c.innerHTML = "";
+    LW_STARTERS.forEach((t, i) => {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.textContent = t.type;
+      b.setAttribute("aria-pressed", String(clarifyType === i));
+      b.onclick = () => {
+        clarifyType = clarifyType === i ? -1 : i;
+        renderClarifyChips();
+        const nb = c.children[i];
+        if (nb) nb.focus();
+      };
+      c.appendChild(b);
+    });
+  }
+
+  function renderInspire() {
+    const t = $("lw-landing-inspiration-toggle");
+    // v0.5.9 canonical contract: inspiration is off (#229/#233).
+    // Say so up front; restored refs stay removable, never usable.
+    const unsupported = createController?.inspirationSupported === false;
+    t.disabled = unsupported && inspireRefs.length === 0;
+    t.textContent = unsupported
+      ? "Inspiration isn't available yet" +
+        (inspireRefs.length ? " · remove " + inspireRefs.length + " saved" : "")
+      : "＋ Add inspiration · " + inspireRefs.length;
+    const box = $("lw-landing-inspire-summary");
+    box.innerHTML = "";
+    inspireRefs.forEach((r, i) => {
+      const chip = doc.createElement("div");
+      chip.className = "lw-landing-inspire-chip";
+      const sp = doc.createElement("span");
+      const stateCopy =
+        r.state === "ready"
+          ? " · ready"
+          : r.state === "failed"
+            ? " · couldn't check — retry or remove"
+            : r.state === "checking"
+              ? " · checking…"
+              : " · will be checked before Create";
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + stateCopy;
+      chip.appendChild(sp);
+      if (r.state === "failed") {
+        const retry = doc.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry";
+        retry.setAttribute("aria-label", "Retry checking inspiration website " + r.url);
+        retry.onclick = () => checkInspiration();
+        chip.appendChild(retry);
+      }
+      const x = doc.createElement("button");
+      x.type = "button";
+      x.textContent = "×";
+      x.setAttribute("aria-label", "Remove inspiration website " + r.url);
+      x.onclick = () => {
+        inspireRefs.splice(i, 1);
+        renderInspire();
+        persist();
+        announce("Inspiration removed.");
+        t.focus();
+      };
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  }
+
+  function setSignedIn(v) {
+    // Changed account (#230): never keep the previous account's
+    // quota copy/state on screen; consent re-checks from scratch.
+    if (v !== signedIn) {
+      consentQuotaRequest++;
+      consentQuotaState = "checking";
+      consentIdentityKey = null;
+      createController?.clearQuota?.();
+      const dlg = $("lw-landing-consent-dialog");
+      if (dlg?.open) dlg.close();
+      $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
+      $("lw-landing-quota-announcement").textContent = "";
+    }
+    signedIn = v;
+    $("lw-landing-login").hidden = v;
+    $("lw-landing-get-started").hidden = v;
+    $("lw-landing-my-websites").hidden = !v;
+    $("lw-landing-profile").hidden = !v;
+    $("lw-landing-minor-note").textContent = v
+      ? "Signed in — your idea is kept right here. Nothing is created until you choose Create website."
+      : "Sign in to create — your idea stays right here.";
+    syncMinorNote();
+  }
+
+  // #245 dedicated progress screen (joined flow): consent Continue
+  // swaps the composer for the progress screen; the real controller
+  // result is mapped by mapCreateOutcome so the actual failure reason
+  // (limit/sign-in/busy/charged-unsaved/counted/not-counted/unknown)
+  // reaches the screen. Unknown stays retry-blocked until reconciled.
+  let progress = createProgress();
+  let attemptSeq = 0;
+  let progressTimers = [];
+  let pendingRetry = false;
+  // Dot QA 8120379339: the completed result is kept so "Open the
+  // editor" can retry focus/handoff without another generation, and
+  // the dispatched brief fingerprint is captured at submit, never
+  // recomputed after completion (the brief may have changed since).
+  let lastCompletedResult = null;
+  let checkingUsage = false;
+  const progressView = () =>
+    deriveView(progress, {
+      width: doc.defaultView?.innerWidth ?? 1440,
+      reducedMotion:
+        doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false,
+    });
+  const applyProgress = (event) => {
+    const r = dispatchProgress(progress, event);
+    if (r.accepted) progress = r.state;
+    return r;
+  };
+  function showProgress(focusHeading = true) {
+    for (const sel of [".lw-landing-hero", ".lw-landing-card", ".lw-landing-templates"]) {
+      const el = doc.querySelector(sel);
+      if (el) el.hidden = true;
+    }
+    renderCreateProgress(doc, progressView(), onProgressAction);
+    if (focusHeading) $("lw-landing-progress-heading")?.focus();
+  }
+  function hideProgress() {
+    const section = $("lw-landing-progress");
+    if (section) section.hidden = true;
+    for (const sel of [".lw-landing-hero", ".lw-landing-card", ".lw-landing-templates"]) {
+      const el = doc.querySelector(sel);
+      if (el) el.hidden = false;
+    }
+  }
+  async function openEditorFromProgress() {
+    try {
+      await onEditorFocus?.(lastCompletedResult);
+      hideProgress();
+    } catch {
+      // Truthful reachable recovery (Dot #2), not indefinite Opening.
+      applyProgress({ type: "HANDOFF_FAILED" });
+      showProgress();
+    }
+  }
+  async function checkUsageFromProgress() {
+    if (checkingUsage) return;
+    checkingUsage = true;
+    try {
+      // Existing quota refresh only; it cannot authoritatively
+      // reconcile this attempt, so retry stays blocked (Dot #3).
+      const { view } = (await createController?.quota?.()) ?? {};
+      const note = view?.known
+        ? `Checked just now: ${view.copy} That still can't confirm this attempt — check My websites for a new draft before creating again.`
+        : "We couldn't check your usage just now, so that generation is still unconfirmed. Check My websites for a new draft before creating again.";
+      applyProgress({ type: "USAGE_CHECKED", note });
+    } catch {
+      applyProgress({
+        type: "USAGE_CHECKED",
+        note: "We couldn't check your usage just now, so that generation is still unconfirmed. Check My websites for a new draft before creating again.",
+      });
+    } finally {
+      checkingUsage = false;
+      showProgress();
+    }
+  }
+  function onProgressAction(id) {
+    if (id === "open-editor") {
+      void openEditorFromProgress();
+      return;
+    }
+    if (id === "check-usage") {
+      void checkUsageFromProgress();
+      return;
+    }
+    if (id === "my-websites") {
+      // Header navigation receiver; progress state (and the retry
+      // block) is preserved for return.
+      if (onMyWebsites) {
+        persist();
+        Promise.resolve()
+          .then(() => onMyWebsites({ brief: brief.value, selectedTemplate }))
+          .then(() => announce("Your websites. Your idea is kept here."))
+          .catch(() => announce("Your websites couldn't open. Your idea is kept here."));
+      } else {
+        applyProgress({
+          type: "USAGE_CHECKED",
+          note: "My websites isn't available here yet, so that generation is still unconfirmed. Please don't create again yet.",
+        });
+        showProgress();
+      }
+      return;
+    }
+    if (id === "retry") {
+      // Explicit retry re-runs consent/quota first; Continue then
+      // dispatches RETRY (fresh attempt), never a silent resubmit.
+      pendingRetry = true;
+      // Keep failed state: Continue dispatches RETRY from it. If
+      // consent is cancelled, the progress screen is restored.
+      hideProgress();
+      sync();
+      start.onclick();
+      return;
+    }
+    if (id === "back" || id === "sign-in") {
+      const reason = progress.failureReason;
+      applyProgress({ type: "BACK" });
+      hideProgress();
+      sync();
+      if (id === "sign-in" || reason === "sign-in") {
+        setSignedIn(false);
+        openDlg($("lw-landing-auth-dialog"));
+      } else if (
+        doc.querySelector(".lw-landing-inspire-chip button") &&
+        inspireRefs.some((x) => x.state === "failed")
+      ) {
+        doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+      } else brief.focus();
+    }
+    // "wait" is disabled by design (limit/busy): no action to take.
+  }
+
+  // Wiring
+  brief.addEventListener("input", () => {
+    if (!creating) {
+      createAttempted = false;
+      syncMinorNote();
+      if (progress.status === "failed" || progress.status === "cancelled")
+        applyProgress({ type: "EDIT_BRIEF" });
+    }
+    sync();
+  });
+  $("lw-landing-search").addEventListener("input", (e) => {
+    renderGallery(e.target.value);
+    announce($("lw-landing-gallery-count").textContent + " shown.");
+  });
+  $("lw-landing-replace-cancel").onclick = () => {
+    pendingTemplate = -1;
+    closeDlg($("lw-landing-replace-dialog"));
+    announce("Your idea is kept.");
+  };
+  $("lw-landing-replace-confirm").onclick = () => {
+    const i = pendingTemplate;
+    pendingTemplate = -1;
+    $("lw-landing-replace-dialog").close();
+    if (i >= 0) applyTemplate(i);
+  };
+  $("lw-landing-clarify-open").onclick = () => {
+    clarifyType = selectedTemplate;
+    $("lw-landing-clarify-goal").value = "";
+    $("lw-landing-clarify-error").textContent = "";
+    renderClarifyChips();
+    openDlg($("lw-landing-clarify-dialog"));
+  };
+  $("lw-landing-clarify-dismiss").onclick = () => {
+    $("lw-landing-clarify-goal").value = "";
+    clarifyType = -1;
+    closeDlg($("lw-landing-clarify-dialog"));
+  };
+  $("lw-landing-clarify-apply").onclick = () => {
+    const g = $("lw-landing-clarify-goal").value.trim();
+    const addition = [
+      clarifyType >= 0 ? "Business type: " + LW_STARTERS[clarifyType].type : "",
+      g ? "Website goal: " + g : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (addition) {
+      const next = (brief.value.trim() + "\n\n" + addition).trim();
+      if (next.length > 4000) {
+        $("lw-landing-clarify-error").textContent = "Your brief is too long. Shorten it first.";
+        return;
+      }
+      brief.value = next;
+      if (clarifyType >= 0) selectedTemplate = clarifyType;
+      renderGallery($("lw-landing-search").value);
+    }
+    $("lw-landing-clarify-goal").value = "";
+    clarifyType = -1;
+    sync();
+    closeDlg($("lw-landing-clarify-dialog"));
+    announce("Clarification added to your editable brief.");
+  };
+  $("lw-landing-inspiration-toggle").onclick = () => {
+    if (createController?.inspirationSupported === false) {
+      announce(
+        "Inspiration websites aren't available yet. Remove any saved ones below, then create. Your idea is kept.",
+      );
+      return;
+    }
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
+    $("lw-landing-inspire-error").textContent = "";
+    openDlg($("lw-landing-inspire-dialog"));
+  };
+  $("lw-landing-inspire-close").onclick = () => {
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+    closeDlg($("lw-landing-inspire-dialog"));
+  };
+  $("lw-landing-inspire-add").onclick = () => {
+    const err = $("lw-landing-inspire-error");
+    if (inspireRefs.length >= 3) {
+      err.textContent = "You can add up to three inspiration websites.";
+      return;
+    }
+    if (!$("lw-landing-rights").checked) {
+      err.textContent = "Confirm permission to use the reference as inspiration.";
+      return;
+    }
+    let u;
+    try {
+      u = new globalThis.URL($("lw-landing-ref").value.trim());
+      if (u.protocol !== "https:" || u.username || u.password || !u.hostname.includes("."))
+        throw Error();
+    } catch {
+      err.textContent = "Enter a public HTTPS URL.";
+      return;
+    }
+    if (inspireRefs.some((r) => r.url === u.href)) {
+      err.textContent = "This website is already added.";
+      return;
+    }
+    if (u.href.length > 2048) {
+      err.textContent = "That URL is too long.";
+      return;
+    }
+    // Same caps restore() applies, so add/restore cannot disagree.
+    inspireRefs.push({
+      url: u.href,
+      trait: $("lw-landing-trait").value.trim().slice(0, 200),
+      state: "pending",
+    });
+    $("lw-landing-ref").value = "";
+    $("lw-landing-trait").value = "";
+    $("lw-landing-rights").checked = false;
+    err.textContent = "";
+    renderInspire();
+    persist();
+    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+    closeDlg($("lw-landing-inspire-dialog"));
+    announce("Inspiration added to your brief.");
+  };
+  $("lw-landing-site-name").addEventListener("input", (e) => {
+    autoName = false;
+    $("lw-landing-project-hint").textContent = e.target.value || "Optional";
+    persist();
+  });
+
+  for (const id of ["lw-landing-login", "lw-landing-get-started"])
+    $(id).onclick = () => openDlg($("lw-landing-auth-dialog"));
+  $("lw-landing-auth-dismiss").onclick = () => closeDlg($("lw-landing-auth-dialog"));
+  $("lw-landing-google-continue").onclick = async () => {
+    persist();
+    $("lw-landing-auth-dialog").close();
+    if (auth?.signIn) {
+      let r = null;
+      try {
+        r = await auth.signIn();
+      } catch {
+        r = null; // fall through to the real sign-in page
+      }
+      if (r?.signedIn) {
+        setSignedIn(true);
+        announce("Signed in. Your idea is kept — nothing was created.");
+        (brief.value.trim() ? start : brief).focus();
+        return;
+      }
+    }
+    // Real entry: existing sign-in page; state persisted for return.
+    if (navigate) navigate("/sign-in.html");
+    else globalThis.location?.assign("/sign-in.html");
+  };
+  $("lw-landing-profile").onclick = async () => {
+    // Profile opens Account settings (Kevin dashboard/profile in the
+    // combined candidate); it never signs out immediately. Confirmed
+    // sign-out lives inside Account settings only.
+    if (onProfile || auth?.openProfile) {
+      try {
+        await (onProfile ?? auth.openProfile)();
+        announce("Account settings. Your idea is kept.");
+      } catch {
+        announce("Account settings couldn't open. Your idea is kept.");
+      }
+      return;
+    }
+    // No receiver wired: say so honestly instead of clicking a hidden
+    // legacy button (composition gap, Kevin dashboard/profile lane).
+    announce("Account settings aren't available here yet. Your idea is kept.");
+  };
+  $("lw-landing-my-websites").onclick = async () => {
+    if (onMyWebsites) {
+      persist();
+      try {
+        await onMyWebsites({ brief: brief.value, selectedTemplate });
+        announce("Your websites. Your idea is kept here.");
+      } catch {
+        announce("Your websites couldn't open. Your idea is kept here.");
+      }
+      return;
+    }
+    announce("Your websites aren't available here yet. Your idea is kept.");
+  };
+
+  // Inspiration states before consent (#229): when the controller
+  // exposes the resolver port, check now so pending/ready/failed is
+  // known before generation consent; failure focuses retry/remove
+  // and dispatches nothing. Without the port, create() still fails
+  // closed and the result handler marks the failed references.
+  async function checkInspiration() {
+    if (!inspireRefs.length || !createController?.resolveInspiration) return true;
+    for (const r of inspireRefs) if (r.state !== "ready") r.state = "checking";
+    renderInspire();
+    start.disabled = true;
+    start.setAttribute("aria-busy", "true");
+    announce("Checking your inspiration websites\u2026", "pending");
+    let result;
+    try {
+      result = await createController.resolveInspiration(
+        inspireRefs.map((r) => ({ url: r.url, trait: r.trait })),
+      );
+    } catch {
+      result = { status: "references_unresolved", failedUrls: inspireRefs.map((r) => r.url) };
+    }
+    const failed = new Set(result?.failedUrls ?? []);
+    for (const r of inspireRefs)
+      r.state = result?.status === "resolved" ? "ready" : failed.has(r.url) ? "failed" : "pending";
+    renderInspire();
+    persist();
+    start.removeAttribute("aria-busy");
+    sync();
+    if (result?.status === "resolved") {
+      announce("Inspiration checked and ready.");
+      return true;
+    }
+    announce(
+      "We couldn't check an inspiration website. Retry it or remove it below, then create. Your idea is kept.",
+      "error",
+    );
+    doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+    return false;
+  }
+
+  start.onclick = async () => {
+    if (creating) return;
+    if (progress.unreconciled && !pendingRetry) {
+      announce(
+        "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation.",
+        "error",
+      );
+      return;
+    }
+    if (!signedIn) {
+      // Guest generation is off in v0.5.9; sign-in entry only.
+      announce("Sign in to create — guest creation is off. Your idea is kept.");
+      openDlg($("lw-landing-auth-dialog"));
+      return;
+    }
+    if (selectedTemplate >= 0 && createController?.templateSupported === false) {
+      announce(
+        "That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.",
+      );
+      doc.querySelector(`[data-template-index="${selectedTemplate}"]`)?.focus();
+      return;
+    }
+    if (inspireRefs.length && createController?.resolveInspiration) {
+      if (!(await checkInspiration())) return;
+    }
+    if (inspireRefs.length && !createController?.create) {
+      // No creation controller wired: references cannot be resolved,
+      // so stop before consent with a remove path (#229). With a
+      // controller, resolution runs inside create() and fails closed
+      // (references_unresolved, zero dispatch) instead of pre-blocking.
+      announce(
+        "Finish adding your inspiration websites first, or remove them below, then create. Your idea is kept.",
+      );
+      doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+      return;
+    }
+    $("lw-landing-consent-check").checked = false;
+    $("lw-landing-consent-continue").disabled = true;
+    consentQuotaState = "checking";
+    consentIdentityKey = createController?.identityKey?.() ?? null;
+    // #230: checking shows no counts/reset claim; visible text only,
+    // announcement set once when the known view arrives (no duplicate).
+    $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
+    $("lw-landing-quota-announcement").textContent = "";
+    openDlg($("lw-landing-consent-dialog"));
+    if (!createController?.quota) {
+      // No quota checker wired (generation-only composition): never
+      // leave consent stuck on "checking" with Continue dead.
+      // Unavailable copy, no counts/reset claim; server admission
+      // stays authoritative at Create.
+      consentQuotaState = "unavailable";
+      $("lw-landing-consent-quota").textContent =
+        "We couldn't check your remaining allowance. Creating will confirm it first.";
+      $("lw-landing-quota-announcement").textContent = $("lw-landing-consent-quota").textContent;
+    }
+    if (createController?.quota) {
+      // A close/reopen starts a newer request; a stale quota reply
+      // must never overwrite the reopened dialog's checking state.
+      const request = ++consentQuotaRequest;
+      let view;
+      try {
+        ({ view } = await createController.quota());
+      } catch {
+        view = {
+          known: false,
+          state: "unavailable",
+          copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
+        };
+      }
+      if (!view || typeof view.copy !== "string" || !view.copy)
+        view = {
+          known: false,
+          state: "unavailable",
+          copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
+        };
+      if (
+        request === consentQuotaRequest &&
+        $("lw-landing-consent-dialog").open &&
+        (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
+      ) {
+        $("lw-landing-consent-quota").textContent = view.copy;
+        $("lw-landing-quota-announcement").textContent = view.copy;
+        consentQuotaState = view.known
+          ? view.canGenerate === false
+            ? "exhausted"
+            : "known"
+          : (view.state ?? "unavailable");
+        syncConsentContinue();
+        if (consentQuotaState === "exhausted") announce(view.copy + " Your idea is kept.");
+      } else if (
+        request === consentQuotaRequest &&
+        $("lw-landing-consent-dialog").open &&
+        consentIdentityKey !== null &&
+        createController?.identityKey?.() !== consentIdentityKey
+      ) {
+        // Account changed during quota check: discard counts, show
+        // unavailable (never stale known), Continue stays fenced by
+        // the identity guard until consent is reopened.
+        consentQuotaState = "unavailable";
+        createController?.clearQuota?.();
+        $("lw-landing-consent-quota").textContent =
+          "We couldn't check your remaining allowance. Creating will confirm it first.";
+        $("lw-landing-quota-announcement").textContent = $("lw-landing-consent-quota").textContent;
+        syncConsentContinue();
+      }
+    }
+  };
+  // Continue holds while quota is checking or known-exhausted;
+  // unavailable is differentiated and server admission stays
+  // authoritative, so consent alone can proceed then.
+  function syncConsentContinue() {
+    const checked = $("lw-landing-consent-check").checked;
+    $("lw-landing-consent-continue").disabled =
+      !checked || consentQuotaState === "checking" || consentQuotaState === "exhausted";
+  }
+  $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
+  $("lw-landing-consent-cancel").onclick = () => {
+    closeDlg($("lw-landing-consent-dialog"));
+    if (pendingRetry) {
+      pendingRetry = false;
+      showProgress();
+    }
+  };
+  $("lw-landing-consent-continue").onclick = async () => {
+    if (creating) return;
+    // Defense in depth: disabled state is not the only gate.
+    if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
+      consentIdentityKey = null;
+      consentQuotaState = "checking";
+      createController?.clearQuota?.();
+      closeDlg($("lw-landing-consent-dialog"));
+      announce("Your account changed, so nothing was created. Your idea is kept.");
+      return;
+    }
+    const consent = $("lw-landing-consent-check").checked;
+    closeDlg($("lw-landing-consent-dialog"));
+    if (createController?.create) {
+      const attemptId = "attempt-" + ++attemptSeq + "-" + Date.now();
+      const dispatchedFingerprint = briefFingerprint();
+      const submitted = applyProgress({
+        type: pendingRetry ? "RETRY" : "SUBMIT",
+        attemptId,
+        at: Date.now(),
+        briefFingerprint: dispatchedFingerprint,
+        briefRecap: brief.value.trim(),
+        starterName: selectedTemplate >= 0 ? LW_STARTERS[selectedTemplate].type : null,
+      });
+      pendingRetry = false;
+      if (!submitted.accepted) {
+        announce(
+          submitted.reason === "unconfirmed-do-not-retry"
+            ? "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation."
+            : "That creation can't start yet. Your idea is kept.",
+          "error",
+        );
+        return;
+      }
+      creating = true;
+      createAttempted = true;
+      syncMinorNote();
+      start.disabled = true;
+      start.setAttribute("aria-busy", "true");
+      start.textContent = "Creating your website…";
+      // Dedicated screen replaces the composer; its status node is
+      // the single live region for this attempt (no duplicate
+      // announcement from the in-place #226 status).
+      if (createStatus) createStatus.textContent = "";
+      showProgress();
+      progressTimers = [20_000, 90_000].map((ms) =>
+        globalThis.setTimeout?.(() => {
+          if (applyProgress({ type: "TICK", at: Date.now() }).accepted) showProgress(false);
+        }, ms),
+      );
+      try {
+        const r = await createController.create({ consent });
+        const mapped = mapCreateOutcome(r, { attemptId });
+        applyProgress(mapped.event);
+        showProgress();
+        if (mapped.classification === "completed") {
+          // Dispatched fingerprint, not recomputed (Dot #3).
+          createdFingerprint = dispatchedFingerprint;
+          lastCompletedResult = r;
+          // Create success lands/focuses the editor (ChatGPT gate);
+          // finally must not steal focus back to Create. A failed
+          // editor open shows the truthful recovery screen (Dot #2).
+          await openEditorFromProgress();
+        }
+        if (r?.status === "references_unresolved") {
+          const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
+          for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
+          renderInspire();
+        }
+        if (r?.status === "sign_in_required") setSignedIn(false);
+        if (r?.status?.startsWith("account_changed")) {
+          consentIdentityKey = null;
+          consentQuotaState = "checking";
+          createController?.clearQuota?.();
+        }
+      } catch {
+        applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
+        showProgress();
+      } finally {
+        for (const t of progressTimers) globalThis.clearTimeout?.(t);
+        progressTimers = [];
+        creating = false;
+        start.removeAttribute("aria-busy");
+        sync();
+        // Focus stays on the progress heading (or editor); never
+        // steal it back to the hidden composer.
+      }
+      return;
+    }
+    if (!generation?.create) {
+      announce("Generation is not wired in this local slice. Your idea is kept.");
+      return;
+    }
+    creating = true;
+    createAttempted = true;
+    syncMinorNote();
+    start.disabled = true;
+    start.setAttribute("aria-busy", "true");
+    start.textContent = "Creating your website…";
+    announce(
+      "Creating your website… this can take a little while. Please keep this page open.",
+      "pending",
+    );
+    createStatus?.scrollIntoView?.({ block: "nearest" });
+    try {
+      const r = await generation.create({
+        brief: brief.value,
+        siteName: $("lw-landing-site-name").value,
+        references: [...inspireRefs],
+        selectedTemplate,
+      });
+      announce(
+        r?.ok
+          ? "Your website draft is ready in the editor."
+          : "That didn't generate. Your idea is kept.",
+        r?.ok ? "" : "error",
+      );
+    } catch {
+      announce("That didn't generate. Your idea is kept.", "error");
+    } finally {
+      creating = false;
+      start.removeAttribute("aria-busy");
+      sync();
+      start.focus();
+    }
+  };
+
+  for (const id of [
+    "lw-landing-clarify-dialog",
+    "lw-landing-inspire-dialog",
+    "lw-landing-auth-dialog",
+    "lw-landing-consent-dialog",
+    "lw-landing-replace-dialog",
+  ]) {
+    $(id).addEventListener("close", () => {
+      if (id === "lw-landing-inspire-dialog")
+        $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
+      if (lastFocus?.isConnected) lastFocus.focus();
+    });
+  }
+  $("lw-landing-clarify-dialog").addEventListener("cancel", () => {
+    $("lw-landing-clarify-goal").value = "";
+  });
+
+  // Back/Forward + BFCache/reload: re-read persisted landing state,
+  // never re-mount or duplicate listeners.
+  const onPageShow = () => {
+    restore();
+    renderGallery($("lw-landing-search").value);
+    renderInspire();
+    sync();
+  };
+  globalThis.addEventListener?.("pageshow", onPageShow);
+  globalThis.addEventListener?.("popstate", onPageShow);
+
+  restore();
+  // Restored manual name must be visible in the collapsed summary,
+  // not hidden behind "Optional" after sign-in return (#228).
+  $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
+  renderGallery();
+  renderInspire();
+  sync();
+  if (auth?.signedIn) setSignedIn(true);
+  const handle = Object.freeze({
+    mounted: true,
+    getState: () => ({
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value,
+      selectedTemplate,
+      references: [...inspireRefs],
+      inspireRefs: [...inspireRefs],
+      signedIn,
+      progress: progressView(),
+    }),
+    setSignedIn,
+    setComposition(next = {}) {
+      if (next.auth) auth = next.auth;
+      if (next.createController) {
+        createController = next.createController;
+        renderInspire();
+        renderGallery($("lw-landing-search").value);
+      }
+      if (next.onMyWebsites) onMyWebsites = next.onMyWebsites;
+      if (next.onProfile) onProfile = next.onProfile;
+      if (next.onEditorFocus) onEditorFocus = next.onEditorFocus;
+      if (auth?.signedIn) setSignedIn(true);
+    },
+  });
+  root.__lwLandingHandle = handle;
+  return handle;
+}
+
+// No auto-mount and no global/query/storage override: composition only
+// through lw-landing-entry after the server landing-config gate says
+// true (Slice R prototype; Claude owns the gate decision).

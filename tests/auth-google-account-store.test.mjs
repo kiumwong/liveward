@@ -19,7 +19,7 @@ test("verified Google account commits on one shared local D1", async (t) => {
         {
           config: {
             name,
-            compatibilityDate: "2025-05-05",
+            compatibilityDate: "2026-03-24",
             env: { DB: { type: "d1", id: "google-accounts" } },
             manifest: {
               mainModule: "index.mjs",

@@ -1,0 +1,750 @@
+{
+  "version": 1,
+  "scope": "Primary business intent, not proof of available relevant photo; null means abstain with current categories.",
+  "cases": [
+    {
+      "id": "dessert-cafe-1",
+      "brief": "A Japanese matcha café serving tea and pastries",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-2",
+      "brief": "A bakery website, no flower imagery",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-3",
+      "brief": "A coffee shop inside a boutique hotel",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-4",
+      "brief": "A patisserie specializing in chocolate cake",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-5",
+      "brief": "A vegan bakery that sells cinnamon rolls",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-6",
+      "brief": "A dessert café with floral decor",
+      "expected": "dessert-cafe",
+      "group": "business"
+    },
+    {
+      "id": "dessert-cafe-7",
+      "brief": "一家咖啡店，提供抹茶蛋糕",
+      "expected": "dessert-cafe",
+      "group": "multilingual"
+    },
+    {
+      "id": "dessert-cafe-8",
+      "brief": "Une pâtisserie artisanale à Paris",
+      "expected": "dessert-cafe",
+      "group": "multilingual"
+    },
+    {
+      "id": "florist-1",
+      "brief": "A florist specializing in wedding bouquets",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-2",
+      "brief": "A flower shop inspired by a coffee shop website",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-3",
+      "brief": "A florist that delivers birthday flowers",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-4",
+      "brief": "An independent flower shop with a small coffee counter",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-5",
+      "brief": "A floral designer for corporate events",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-6",
+      "brief": "A bouquet subscription service",
+      "expected": "florist",
+      "group": "business"
+    },
+    {
+      "id": "florist-7",
+      "brief": "Una floristería de barrio",
+      "expected": "florist",
+      "group": "multilingual"
+    },
+    {
+      "id": "florist-8",
+      "brief": "花店，提供婚礼花束",
+      "expected": "florist",
+      "group": "multilingual"
+    },
+    {
+      "id": "events-1",
+      "brief": "A wedding planner specializing in floral arrangements",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-2",
+      "brief": "A wedding venue with a flower garden",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-3",
+      "brief": "A corporate event planner serving technology companies",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-4",
+      "brief": "A party venue for children",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-5",
+      "brief": "A banquet hall with catering",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-6",
+      "brief": "A wedding coordinator with no on-site venue",
+      "expected": "events",
+      "group": "business"
+    },
+    {
+      "id": "events-7",
+      "brief": "Organización de bodas y eventos",
+      "expected": "events",
+      "group": "multilingual"
+    },
+    {
+      "id": "events-8",
+      "brief": "婚礼策划公司",
+      "expected": "events",
+      "group": "multilingual"
+    },
+    {
+      "id": "hotel-1",
+      "brief": "A boutique hotel with a spa and coffee shop",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-2",
+      "brief": "A hotel with a gym and breakfast room",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-3",
+      "brief": "An independent bed and breakfast",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-4",
+      "brief": "A family-run motel near the highway",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-5",
+      "brief": "A coastal resort with a pool",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-6",
+      "brief": "A budget hostel with shared rooms",
+      "expected": "hotel",
+      "group": "business"
+    },
+    {
+      "id": "hotel-7",
+      "brief": "Un hôtel de charme avec jardin",
+      "expected": "hotel",
+      "group": "multilingual"
+    },
+    {
+      "id": "hotel-8",
+      "brief": "精品酒店，提供住宿和早餐",
+      "expected": "hotel",
+      "group": "multilingual"
+    },
+    {
+      "id": "real-estate-1",
+      "brief": "A residential real estate agent",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-2",
+      "brief": "A realtor specializing in luxury apartments",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-3",
+      "brief": "A property management company for rental units",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-4",
+      "brief": "A listing agent for suburban homes",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-5",
+      "brief": "A commercial real estate brokerage",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-6",
+      "brief": "A real estate company with a photography service",
+      "expected": "real-estate",
+      "group": "business"
+    },
+    {
+      "id": "real-estate-7",
+      "brief": "Una agencia inmobiliaria",
+      "expected": "real-estate",
+      "group": "multilingual"
+    },
+    {
+      "id": "real-estate-8",
+      "brief": "房地产经纪公司",
+      "expected": "real-estate",
+      "group": "multilingual"
+    },
+    {
+      "id": "fitness-1",
+      "brief": "A yoga and Pilates studio",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-2",
+      "brief": "A strength training gym",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-3",
+      "brief": "A martial arts dojo for children",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-4",
+      "brief": "A personal trainer working in clients' homes",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-5",
+      "brief": "A fitness studio with a coffee bar",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-6",
+      "brief": "A CrossFit gym offering group classes",
+      "expected": "fitness",
+      "group": "business"
+    },
+    {
+      "id": "fitness-7",
+      "brief": "Un gimnasio de entrenamiento personal",
+      "expected": "fitness",
+      "group": "multilingual"
+    },
+    {
+      "id": "fitness-8",
+      "brief": "瑜伽和普拉提工作室",
+      "expected": "fitness",
+      "group": "multilingual"
+    },
+    {
+      "id": "beauty-wellness-1",
+      "brief": "A hair salon with a coffee station",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-2",
+      "brief": "A massage therapy studio",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-3",
+      "brief": "A nail studio specializing in gel manicures",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-4",
+      "brief": "A skincare boutique selling facial creams",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-5",
+      "brief": "A wellness spa offering yoga workshops",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-6",
+      "brief": "A barber shop with traditional services",
+      "expected": "beauty-wellness",
+      "group": "business"
+    },
+    {
+      "id": "beauty-wellness-7",
+      "brief": "Un salón de belleza",
+      "expected": "beauty-wellness",
+      "group": "multilingual"
+    },
+    {
+      "id": "beauty-wellness-8",
+      "brief": "美容院，提供面部护理",
+      "expected": "beauty-wellness",
+      "group": "multilingual"
+    },
+    {
+      "id": "home-services-1",
+      "brief": "A licensed electrician",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-2",
+      "brief": "A roofing contractor",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-3",
+      "brief": "A landscaping company, not a florist",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-4",
+      "brief": "A plumbing company that repairs leaking pipes",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-5",
+      "brief": "An HVAC technician for residential heating",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-6",
+      "brief": "A house cleaning company",
+      "expected": "home-services",
+      "group": "business"
+    },
+    {
+      "id": "home-services-7",
+      "brief": "Un servicio de fontanería",
+      "expected": "home-services",
+      "group": "multilingual"
+    },
+    {
+      "id": "home-services-8",
+      "brief": "家庭装修和水管维修公司",
+      "expected": "home-services",
+      "group": "multilingual"
+    },
+    {
+      "id": "education-1",
+      "brief": "A tutoring service for high school students",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-2",
+      "brief": "A music school offering piano lessons",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-3",
+      "brief": "A preschool with a garden",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-4",
+      "brief": "A language academy for adults",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-5",
+      "brief": "A coding bootcamp for beginners",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-6",
+      "brief": "A tutoring center with no online software product",
+      "expected": "education",
+      "group": "business"
+    },
+    {
+      "id": "education-7",
+      "brief": "Una academia de idiomas",
+      "expected": "education",
+      "group": "multilingual"
+    },
+    {
+      "id": "education-8",
+      "brief": "儿童音乐学校",
+      "expected": "education",
+      "group": "multilingual"
+    },
+    {
+      "id": "professional-1",
+      "brief": "A law firm specializing in estate planning",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-2",
+      "brief": "A bookkeeping firm",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-3",
+      "brief": "A financial advisor for small businesses",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-4",
+      "brief": "A legal services firm with a photography-inspired website",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-5",
+      "brief": "A marketing consultant for hotels",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-6",
+      "brief": "An insurance agency serving local contractors",
+      "expected": "professional",
+      "group": "business"
+    },
+    {
+      "id": "professional-7",
+      "brief": "Un despacho de abogados",
+      "expected": "professional",
+      "group": "multilingual"
+    },
+    {
+      "id": "professional-8",
+      "brief": "会计和税务咨询公司",
+      "expected": "professional",
+      "group": "multilingual"
+    },
+    {
+      "id": "retail-1",
+      "brief": "A bookstore with a small café",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-2",
+      "brief": "A jewelry store specializing in rings",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-3",
+      "brief": "A clothing boutique",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-4",
+      "brief": "A gift shop selling candles",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-5",
+      "brief": "A furniture store with a living room showroom",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-6",
+      "brief": "A shoe store",
+      "expected": "retail",
+      "group": "business"
+    },
+    {
+      "id": "retail-7",
+      "brief": "Una tienda de ropa",
+      "expected": "retail",
+      "group": "multilingual"
+    },
+    {
+      "id": "retail-8",
+      "brief": "服装精品店",
+      "expected": "retail",
+      "group": "multilingual"
+    },
+    {
+      "id": "creative-studio-1",
+      "brief": "A photographer who shoots real estate",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-2",
+      "brief": "A creative agency for fitness brands",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-3",
+      "brief": "A watercolor art studio",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-4",
+      "brief": "A graphic designer specializing in bakery brands",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-5",
+      "brief": "A video production studio",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-6",
+      "brief": "An independent interior design studio",
+      "expected": "creative-studio",
+      "group": "business"
+    },
+    {
+      "id": "creative-studio-7",
+      "brief": "Un estudio de fotografía",
+      "expected": "creative-studio",
+      "group": "multilingual"
+    },
+    {
+      "id": "creative-studio-8",
+      "brief": "摄影工作室",
+      "expected": "creative-studio",
+      "group": "multilingual"
+    },
+    {
+      "id": "unsupported-1",
+      "brief": "Hotel booking software startup",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-hotel"
+    },
+    {
+      "id": "unsupported-2",
+      "brief": "Tutoring software startup",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-school"
+    },
+    {
+      "id": "unsupported-3",
+      "brief": "A virtual personal training app",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-gym"
+    },
+    {
+      "id": "unsupported-4",
+      "brief": "A florist inventory management application",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-florist"
+    },
+    {
+      "id": "unsupported-5",
+      "brief": "An accounting SaaS dashboard",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-accountant"
+    },
+    {
+      "id": "unsupported-6",
+      "brief": "A marketplace connecting homeowners with electricians",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "marketplace-not-contractor"
+    },
+    {
+      "id": "unsupported-7",
+      "brief": "A pet grooming salon",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "pet-not-human-beauty"
+    },
+    {
+      "id": "unsupported-8",
+      "brief": "A veterinary clinic",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-medical"
+    },
+    {
+      "id": "unsupported-9",
+      "brief": "A pediatric dental practice",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-medical"
+    },
+    {
+      "id": "unsupported-10",
+      "brief": "A pizza restaurant",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-food"
+    },
+    {
+      "id": "unsupported-11",
+      "brief": "A sushi restaurant",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-food"
+    },
+    {
+      "id": "unsupported-12",
+      "brief": "A bike repair shop",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-repair"
+    },
+    {
+      "id": "unsupported-13",
+      "brief": "A driving school",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-specialty"
+    },
+    {
+      "id": "unsupported-14",
+      "brief": "A hardware store",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-retail"
+    },
+    {
+      "id": "unsupported-15",
+      "brief": "A political campaign website",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-civic"
+    },
+    {
+      "id": "unsupported-16",
+      "brief": "An online newspaper",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-media"
+    },
+    {
+      "id": "unsupported-17",
+      "brief": "A software engineering portfolio",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-portfolio"
+    },
+    {
+      "id": "unsupported-18",
+      "brief": "A restaurant reservation app",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "software-not-restaurant"
+    },
+    {
+      "id": "unsupported-19",
+      "brief": "A site for a nonprofit animal shelter",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-nonprofit"
+    },
+    {
+      "id": "unsupported-20",
+      "brief": "A weather forecasting dashboard",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-application"
+    },
+    {
+      "id": "unsupported-21",
+      "brief": "A minimalist personal blog",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unsupported-blog"
+    },
+    {
+      "id": "unsupported-22",
+      "brief": "A website about the history of chocolate",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "topic-not-business"
+    },
+    {
+      "id": "unsupported-23",
+      "brief": "An innovation studio",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unclear-business"
+    },
+    {
+      "id": "unsupported-24",
+      "brief": "A boutique",
+      "expected": null,
+      "group": "unsupported",
+      "reason": "unclear-business"
+    }
+  ]
+}

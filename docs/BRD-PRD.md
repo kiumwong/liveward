@@ -1,5 +1,7 @@
 # Liveward — combined BRD/PRD implementation summary
 
+Release scope update (December 23, 2026): the founding blueprint below is historical, not a promise of currently live functionality. See [V0.5.9](V0.5.9.md) for the inactive private Workspace candidate, exclusions and operational prerequisites.
+
 Based on the founding product blueprint v0.1 (November 29, 2026); this is an engineering summary, not a verbatim copy of the 16-page original.
 
 ## Business

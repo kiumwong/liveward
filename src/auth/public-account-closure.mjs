@@ -3,6 +3,10 @@
 // Retains an inactive identity only until in-flight public flows have expired.
 // Separate bounded erasure remains unmounted until independent acceptance.
 import { sourceIdValid } from "./closure-source-identity.mjs";
+import {
+  encodeWorkspaceLifecycleSchema,
+  workspaceLifecycleSchemaFence,
+} from "./workspace-lifecycle-schema.mjs";
 
 export const publicClosureSchema = [
   `CREATE TABLE public_account_erasure_queue (
@@ -75,6 +79,24 @@ export const dependencyFence = `AND NOT EXISTS (
           )`;
 
 export async function closePublicAccountResult(db, context, receiptLedger) {
+  return closeWithFence(db, context, receiptLedger, null);
+}
+
+// Explicit unmounted entry point for the integrated workspace candidate.
+// Never provide a target-derived manifest; composition pins reviewed DDL.
+// Closure retains drafts and operation rows; it does not authorize erasure.
+export async function closeWorkspacePublicAccountResult(
+  db,
+  context,
+  receiptLedger,
+  reviewedSchema,
+) {
+  const encoded = encodeWorkspaceLifecycleSchema(reviewedSchema);
+  if (!encoded) return "not_closed";
+  return closeWithFence(db, context, receiptLedger, encoded);
+}
+
+async function closeWithFence(db, context, receiptLedger, encodedSchema) {
   const { sessionDigest, verifiedSubject, protectedSubject, approved, confirmed } = context ?? {};
   if (
     typeof receiptLedger?.recordClosed !== "function" ||
@@ -94,8 +116,16 @@ export async function closePublicAccountResult(db, context, receiptLedger) {
   try {
     if ((await receiptLedger.isEnabled()) !== true) return "not_closed";
     // A single write and trigger, fenced by DB time and the verified subject.
-    // Refuse non-public session history and known future dependency schemas.
-    // This conservative fence is removed only by a reviewed integrated erasure transaction.
+    // Existing callers retain the legacy dependency fence. The explicit
+    // candidate checks the complete reviewed schema in this same write.
+    const schemaFence = encodedSchema === null ? dependencyFence : workspaceLifecycleSchemaFence;
+    const params = [
+      sessionDigest,
+      verifiedSubject,
+      protectedSubject,
+      receiptLedger.expectedSourceId,
+    ];
+    if (encodedSchema !== null) params.push(encodedSchema);
     const result = await db
       .prepare(
         `INSERT INTO public_account_closure_write(account_id)
@@ -111,7 +141,7 @@ export async function closePublicAccountResult(db, context, receiptLedger) {
           AND EXISTS (SELECT 1 FROM public_account_reconfirmation p
             WHERE p.session_digest=s.digest AND p.subject=a.subject AND p.phase=2
               AND p.expires_at>unixepoch())
-          ${dependencyFence}
+          ${schemaFence}
           AND NOT EXISTS (
             SELECT 1 FROM auth_account_sessions other
             WHERE other.account_id=a.id AND NOT EXISTS (
@@ -120,7 +150,7 @@ export async function closePublicAccountResult(db, context, receiptLedger) {
           )
         RETURNING account_id`,
       )
-      .bind(sessionDigest, verifiedSubject, protectedSubject, receiptLedger.expectedSourceId)
+      .bind(...params)
       .all();
     if (result?.success !== true || !Array.isArray(result.results)) return "unconfirmed";
     if (result.results.length === 0) return "not_closed";

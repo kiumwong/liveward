@@ -2,7 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { historicalStudioSource } from "./fixtures/historical-studio-source.mjs";
+import { holdLocalImages, restoreLocalImages } from "../public/curated-photos.js";
 import { STARTER_PREVIEWS } from "../public/starter-previews.js";
+import {
+  FEATURE_LABELS,
+  LIBRARY_FEATURES,
+  MAX_LIBRARY_FEATURES,
+  tooClose,
+} from "../public/feature-labels.js";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -58,9 +66,18 @@ function studio() {
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),
     repairSummary: () => "Checked",
+    listCuratedPhotos: () => [],
+    swapCuratedPhoto: () => ({ ok: false, reason: "no_photo" }),
+    replaceWithUpload: () => ({ ok: false, reason: "no_photo" }),
     analyzeProjection: async () => projectionResult,
     STARTER_PREVIEWS,
+    FEATURE_LABELS,
+    LIBRARY_FEATURES,
+    MAX_LIBRARY_FEATURES,
+    tooClose,
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
+    holdLocalImages,
+    restoreLocalImages,
     createPublicAuthClient: () => ({}),
     mountPublicAccount: () => {},
     fetch: async (url, options) => {
@@ -82,6 +99,37 @@ function studio() {
         if (body.url?.includes("redirect"))
           return Response.json({
             evidence: { kind: "website", source: "https://example.com/final-page" },
+          });
+        if (body.url?.includes("stylesampled"))
+          return Response.json({
+            evidence: {
+              kind: "website",
+              source: body.url,
+              sourceSampled: true,
+              stylesSampled: true,
+              ...(body.url.includes("layout") ? { layoutSampled: true } : {}),
+            },
+            projectionStatus: body.url.includes("layout") ? "available" : "unavailable",
+            ...(body.url.includes("layout")
+              ? { projection: "<!doctype html><html><body>Projection</body></html>" }
+              : {}),
+          });
+        if (body.url?.includes("legacysampled"))
+          return Response.json({
+            // The shape #205 saved before top-and-bottom sampling.
+            evidence: { kind: "website", source: body.url, sourceSampled: true, pageSampled: true },
+            projectionStatus: "unavailable",
+          });
+        if (body.url?.includes("sampled"))
+          return Response.json({
+            evidence: {
+              kind: "website",
+              source: body.url,
+              sourceSampled: true,
+              pageSampled: true,
+              pageWindow: "top-bottom",
+            },
+            projectionStatus: "unavailable",
           });
         if (body.url?.includes("partial"))
           return Response.json({
@@ -110,7 +158,7 @@ function studio() {
   get("prompt").value = "Build a shop";
   get("model").selectedOptions = [{ textContent: "Mock" }];
   get("model").options = [{ textContent: "Default" }];
-  vm.runInNewContext(source, context);
+  vm.runInNewContext(historicalStudioSource(source), context);
   return {
     get,
     requests,
@@ -392,4 +440,57 @@ test("oversized partial reference is visibly distinct from measured and failed r
   assert.match(entries, /Partial source evidence/);
   assert.doesNotMatch(entries, /Browser layout measured|Could not add/);
   assert.match(s.get("referenceStatus").textContent, /Browser layout was not measured/);
+});
+
+test("sampled source is visible without claiming partial fetch or measured layout", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/sampled");
+  assert.match(
+    s.get("referenceList").children[0].textContent,
+    /Some source details were sampled — long page, part of the middle was skipped/,
+  );
+  assert.doesNotMatch(
+    s.get("referenceList").children[0].textContent,
+    /Partial source|Browser layout measured/,
+  );
+  assert.match(
+    s.get("referenceStatus").textContent,
+    /top and bottom were analyzed and part of the middle was skipped/,
+  );
+  await s.get("generate").onclick();
+  assert.equal(s.requests.at(-1).body.references[0].sourceSampled, true);
+});
+
+test("a styles-only sample never claims the page was cut", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/stylesampled");
+  const text = s.get("referenceList").children[0].textContent;
+  assert.match(text, /Some source details were sampled — styles only/);
+  assert.doesNotMatch(text, /long page|middle|Partial source|Browser layout measured/);
+  assert.match(s.get("referenceStatus").textContent, /Some of its styles were sampled/);
+  await s.get("generate").onclick();
+  assert.equal(s.requests.at(-1).body.references[0].stylesSampled, true);
+});
+
+test("layout measured on sampled styles says so", async () => {
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  s.setAnalyzeProjection({ method: "static-browser-projection", desktop: {}, mobile: {} });
+  await s.add("https://example.com/stylesampled-layout");
+  const text = s.get("referenceList").children[0].textContent;
+  assert.match(text, /Browser layout measured on sampled styles/);
+});
+
+test("older prefix-only sampled evidence keeps its original wording", async () => {
+  // Same render path as a reopened project's saved references.
+  const s = studio();
+  s.get("referenceConsent").checked = true;
+  await s.add("https://example.com/legacysampled");
+  const text = s.get("referenceList").children[0].textContent;
+  assert.match(text, /only the first part of the page was analyzed/);
+  assert.doesNotMatch(text, /middle/);
+  await s.get("generate").onclick();
+  assert.equal(s.requests.at(-1).body.references[0].pageWindow, undefined);
 });
