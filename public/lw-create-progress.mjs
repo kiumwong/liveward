@@ -1,0 +1,734 @@
+// #245 dedicated Create progress screen, joined Studio integration (Kevin, 2026-12-27).
+// State machine + outcome adapter + DOM renderer. Failure reason is carried
+// from the real create-controller result taxonomy; counted is never guessed.
+// #245 dedicated R9.2 generation progress screen — framework-free state
+// machine (Kevin, local only, 2026-12-26). No DOM, no timers, no network:
+// the host injects timestamps and renders deriveView(). Truthfulness rules:
+// no percentage, no invented steps, no ETA; counted / not-counted /
+// unconfirmed failures are distinct; cancel/back are offered only when the
+// backend capability makes them true. See SPEC.md.
+
+export const SLOW_AFTER_MS = 20_000;
+export const VERY_SLOW_AFTER_MS = 90_000;
+
+const PENDING_COPY =
+  "Creating your website… this can take a little while. Please keep this page open.";
+// ChatGPT design decision 8111040066: exact slow copy; elapsed time
+// cannot establish "it hasn't failed", so that claim is removed.
+const SLOW_COPY = "This is taking a little longer. Please keep this page open.";
+const VERY_SLOW_COPY = "We’re still waiting for a result. Please keep this page open.";
+const UNCONFIRMED_COPY =
+  "We couldn't confirm whether that generated, and it may still complete. Your idea is kept — please don't create again yet, so you don't use another generation. Check your usage or My websites below: a new draft there means it generated.";
+
+export function createProgress() {
+  return Object.freeze({
+    status: "idle", // idle|pending|completed|failed|cancelled
+    slow: false,
+    verySlow: false,
+    cancelling: false,
+    backgrounded: false,
+    attemptId: null,
+    attemptCount: 0,
+    briefFingerprint: null,
+    createdFingerprint: null,
+    draftId: null,
+    counted: null, // true|false|null(unknown) — server-reported only
+    failureMessage: null,
+    failureReason: null, // limit|sign-in|busy|charged-unsaved|counted|not-counted|unconfirmed|…
+    resetAtUtc: null, // validated upstream; rendered local, never raw
+    limitScope: null, // personal|shared|null(unknown — never claim personal)
+    handoffFailed: false, // completed, but editor focus/handoff failed
+    checkNote: null, // last usage-check result; never clears unreconciled
+    briefRecap: null,
+    starterName: null,
+    unreconciled: false, // unknown outcome blocks submit until RECONCILED
+    startedAt: null,
+    capabilities: Object.freeze({ cancelSupported: false, resumeSupported: false }),
+    handoffEmitted: false,
+  });
+}
+
+const reject = (state, reason) => ({ state, effects: [], accepted: false, reason });
+const accept = (state, effects = []) => ({
+  state: Object.freeze(state),
+  effects: Object.freeze(effects),
+  accepted: true,
+});
+const announce = (message) => ({ type: "announce", message, politeness: "polite" });
+const focus = (target) => ({ type: "focus", target });
+
+function startAttempt(
+  state,
+  { attemptId, briefFingerprint, at, capabilities, briefRecap, starterName },
+) {
+  if (!attemptId || typeof attemptId !== "string") return reject(state, "missing-attempt-id");
+  if (attemptId === state.attemptId) return reject(state, "duplicate-attempt-id");
+  return accept(
+    {
+      ...state,
+      status: "pending",
+      slow: false,
+      verySlow: false,
+      cancelling: false,
+      backgrounded: false,
+      attemptId,
+      attemptCount: state.attemptCount + 1,
+      briefFingerprint: briefFingerprint ?? state.briefFingerprint,
+      draftId: null,
+      counted: null,
+      failureMessage: null,
+      failureReason: null,
+      resetAtUtc: null,
+      limitScope: null,
+      handoffFailed: false,
+      checkNote: null,
+      briefRecap:
+        typeof briefRecap === "string" && briefRecap.trim()
+          ? briefRecap.trim().slice(0, 280)
+          : state.briefRecap,
+      starterName:
+        typeof starterName === "string" && starterName.trim()
+          ? starterName.trim().slice(0, 80)
+          : state.starterName,
+      startedAt: at ?? 0,
+      capabilities: Object.freeze({
+        cancelSupported: capabilities?.cancelSupported === true,
+        resumeSupported: capabilities?.resumeSupported === true,
+      }),
+      handoffEmitted: false,
+    },
+    [{ type: "submit-generation", attemptId }, announce(PENDING_COPY), focus("progress-heading")],
+  );
+}
+
+export function dispatch(state, event) {
+  if (!event || typeof event.type !== "string") return reject(state, "bad-event");
+  switch (event.type) {
+    case "SUBMIT": {
+      if (state.status === "pending") return reject(state, "already-pending");
+      if (state.unreconciled) return reject(state, "unconfirmed-do-not-retry");
+      if (
+        state.status === "completed" &&
+        event.briefFingerprint &&
+        event.briefFingerprint === state.createdFingerprint
+      )
+        return reject(state, "already-created-unchanged-brief");
+      // After a failure the user must choose RETRY explicitly, so the
+      // counted-generation warning is acknowledged, not bypassed.
+      if (state.status === "failed" || state.status === "cancelled")
+        return reject(state, "use-retry-or-edit");
+      return startAttempt(state, event);
+    }
+    case "RETRY": {
+      if (state.status === "pending") return reject(state, "already-pending");
+      if (state.status === "failed" && state.counted === null)
+        return reject(state, "unconfirmed-do-not-retry");
+      if (state.status !== "failed" && state.status !== "cancelled")
+        return reject(state, "nothing-to-retry");
+      return startAttempt(state, { ...event, briefFingerprint: state.briefFingerprint });
+    }
+    case "TICK": {
+      if (state.status !== "pending" || state.startedAt === null)
+        return reject(state, "not-pending");
+      const elapsed = (event.at ?? 0) - state.startedAt;
+      if (elapsed >= VERY_SLOW_AFTER_MS && !state.verySlow)
+        return accept({ ...state, slow: true, verySlow: true }, [announce(VERY_SLOW_COPY)]);
+      if (elapsed >= SLOW_AFTER_MS && !state.slow)
+        return accept({ ...state, slow: true }, [announce(SLOW_COPY)]);
+      // Ordinary ticks change nothing and announce nothing (no SR spam,
+      // no fake progress creep).
+      return { state, effects: [], accepted: true };
+    }
+    case "RESOLVE_COMPLETED": {
+      if (state.status !== "pending") return reject(state, "not-pending");
+      if (event.attemptId && event.attemptId !== state.attemptId)
+        return reject(state, "stale-attempt");
+      // A "success" with no draft to open is not a success we can show.
+      if (!event.draftId) return fail(state, { counted: null });
+      return accept(
+        {
+          ...state,
+          status: "completed",
+          cancelling: false,
+          draftId: event.draftId,
+          createdFingerprint: state.briefFingerprint,
+          handoffEmitted: true,
+          handoffFailed: false,
+        },
+        [
+          announce("Your website draft is ready in the editor."),
+          { type: "open-editor", draftId: event.draftId, focus: "editor-heading" },
+        ],
+      );
+    }
+    case "HANDOFF_FAILED": {
+      // Generation completed and counted, but opening/focusing the
+      // editor failed (Dot QA 8120379339 #2). Stay completed — never
+      // invite another generation — with a reachable open-editor
+      // recovery instead of an indefinite "Opening…" screen.
+      if (state.status !== "completed") return reject(state, "not-completed");
+      return accept({ ...state, handoffFailed: true }, [
+        announce(
+          "Your draft is ready, but the editor didn't open. Opening the editor won't use another generation.",
+        ),
+        focus("progress-heading"),
+      ]);
+    }
+    case "USAGE_CHECKED": {
+      // A usage/My-websites check is information, not authoritative
+      // reconciliation: record what it showed, keep retry blocked.
+      if (!state.unreconciled && !(state.status === "failed" && state.counted === null))
+        return reject(state, "nothing-to-check");
+      const note =
+        typeof event.note === "string" && event.note.trim()
+          ? event.note.trim().slice(0, 400)
+          : "We still couldn't confirm that generation.";
+      return accept({ ...state, checkNote: note }, [announce(note)]);
+    }
+    case "RESOLVE_FAILED": {
+      if (state.status !== "pending") return reject(state, "not-pending");
+      if (event.attemptId && event.attemptId !== state.attemptId)
+        return reject(state, "stale-attempt");
+      return fail(state, event);
+    }
+    case "REJECT_UNCONFIRMED": {
+      // Network drop / timeout / unparseable response: outcome unknown.
+      if (state.status !== "pending") return reject(state, "not-pending");
+      return fail(state, { counted: null });
+    }
+    case "CANCEL_REQUEST": {
+      if (state.status !== "pending") return reject(state, "not-pending");
+      if (!state.capabilities.cancelSupported) return reject(state, "cancel-not-supported");
+      if (state.cancelling) return reject(state, "cancel-already-requested");
+      return accept({ ...state, cancelling: true }, [
+        { type: "cancel-generation", attemptId: state.attemptId },
+        announce("Cancelling… waiting for confirmation."),
+      ]);
+    }
+    case "CANCEL_CONFIRMED": {
+      if (state.status !== "pending" || !state.cancelling)
+        return reject(state, "no-cancel-in-flight");
+      const counted = event.counted === true ? true : event.counted === false ? false : null;
+      const msg =
+        counted === false
+          ? "Generation cancelled. It didn't count against your allowance. Your idea is kept."
+          : counted === true
+            ? "Generation cancelled. That generation counted against your allowance. Your idea is kept."
+            : "Generation cancelled. We can't confirm whether it counted against your allowance. Your idea is kept.";
+      return accept({ ...state, status: "cancelled", cancelling: false, counted }, [
+        announce(msg),
+        focus("progress-heading"),
+      ]);
+    }
+    case "CANCEL_REFUSED": {
+      if (state.status !== "pending" || !state.cancelling)
+        return reject(state, "no-cancel-in-flight");
+      // Generation continues; say so, stay pending, allow its result.
+      return accept({ ...state, cancelling: false }, [
+        announce("That generation couldn't be cancelled, so it's still creating your website."),
+      ]);
+    }
+    case "BACK": {
+      if (state.status === "pending") {
+        // Back must not imply cancellation. Without server-side resume,
+        // leaving can lose the result, so it is not offered at all.
+        if (!state.capabilities.resumeSupported) return reject(state, "back-would-lose-result");
+        return accept({ ...state, backgrounded: true }, [
+          { type: "navigate-back", generationContinues: true },
+        ]);
+      }
+      // Returning to the brief does NOT clear an unknown outcome:
+      // submit stays blocked until RECONCILED (ChatGPT 8111040066).
+      return accept(
+        {
+          ...state,
+          status: "idle",
+          backgrounded: false,
+          unreconciled: state.unreconciled || (state.status === "failed" && state.counted === null),
+        },
+        [{ type: "navigate-back", generationContinues: false }],
+      );
+    }
+    case "EDIT_BRIEF": {
+      if (state.status === "pending") return reject(state, "brief-locked-while-pending");
+      return accept(
+        {
+          ...createProgress(),
+          createdFingerprint: state.createdFingerprint,
+          unreconciled: state.unreconciled || (state.status === "failed" && state.counted === null),
+          briefRecap: state.briefRecap,
+          starterName: state.starterName,
+          attemptCount: state.attemptCount,
+          attemptId: state.attemptId, // keep id guard against reuse
+        },
+        [focus("brief-input")],
+      );
+    }
+    case "RECONCILED": {
+      // Host confirmed the unknown attempt's outcome (usage/draft
+      // check); only then may a new generation be submitted.
+      if (!state.unreconciled && !(state.status === "failed" && state.counted === null))
+        return reject(state, "nothing-to-reconcile");
+      return accept(
+        {
+          ...state,
+          unreconciled: false,
+          status: state.status === "failed" ? "idle" : state.status,
+        },
+        [announce("That generation has been checked. You can create again.")],
+      );
+    }
+    default:
+      return reject(state, "unknown-event");
+  }
+}
+
+const REASON_COPY = {
+  // Mirrors lw-landing-create.mjs MESSAGES limit_personal/limit_shared.
+  // Unknown scope must not tell the user they personally used today's
+  // allowance when shared capacity may be what ran out (Dot #1).
+  "limit-personal": "You've used today's free generations. Your idea is kept.",
+  "limit-shared": "Today's shared free allowance is used up. Your idea is kept.",
+  "limit-unknown": "Today's free generations are used up. Your idea is kept.",
+  "sign-in":
+    "Sign in to create your website. Your idea is kept — it didn’t count against your allowance.",
+  busy: "Another creation is already in progress. Please wait for it to finish. Your idea is kept.",
+  "charged-unsaved":
+    "Your website generated, but it couldn’t be saved to the editor, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.",
+  consent:
+    "Please confirm before creating. Your idea is kept — it didn’t count against your allowance.",
+  "edit-brief": "Check your idea and try again. It didn’t count against your allowance.",
+};
+// Exact local date/time reset, mirroring formatQuotaReset in
+// lw-landing-create.mjs (founder ruling: exact local reset, raw
+// resetAtUtc never rendered). Only a validated UTC-midnight boundary
+// is rendered; anything else claims no reset time.
+function formatResetLocal(resetAtUtc) {
+  const t = typeof resetAtUtc === "string" ? Date.parse(resetAtUtc) : NaN;
+  if (!Number.isFinite(t) || t % 86_400_000 !== 0) return "";
+  try {
+    const when = new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date(t));
+    return ` Resets ${when} (midnight UTC).`;
+  } catch {
+    return "";
+  }
+}
+function fail(state, { counted, safeMessage, reason, resetAtUtc, limitScope } = {}) {
+  const c = counted === true ? true : counted === false ? false : null;
+  const message = typeof safeMessage === "string" && safeMessage.trim() ? safeMessage.trim() : null;
+  const r =
+    typeof reason === "string" && reason
+      ? reason
+      : c === null
+        ? "unconfirmed"
+        : c
+          ? "counted"
+          : "not-counted";
+  const scope = limitScope === "personal" || limitScope === "shared" ? limitScope : null;
+  const copy =
+    r === "limit"
+      ? REASON_COPY[`limit-${scope ?? "unknown"}`] + formatResetLocal(resetAtUtc)
+      : (REASON_COPY[r] ??
+        (c === null
+          ? UNCONFIRMED_COPY
+          : c === true
+            ? "That didn’t generate, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation."
+            : "That didn’t generate. It didn’t count against your allowance. Your idea is kept."));
+  return accept(
+    {
+      ...state,
+      status: "failed",
+      cancelling: false,
+      counted: c,
+      failureMessage: message ?? copy,
+      failureReason: r,
+      resetAtUtc: resetAtUtc ?? null,
+      limitScope: r === "limit" ? scope : null,
+      unreconciled: c === null,
+    },
+    [announce(message ?? copy), focus("progress-heading")],
+  );
+}
+
+export function failureCopy(state) {
+  if (state.status !== "failed") return null;
+  return state.failureMessage ?? UNCONFIRMED_COPY;
+}
+
+// Layout contract tokens (host CSS implements these; tested here so the
+// 390px and 1440px behaviours cannot silently drift apart).
+export function layoutContract(width) {
+  const mobile = typeof width === "number" && width < 720;
+  return Object.freeze({
+    breakpoint: mobile ? "mobile" : "desktop",
+    columns: 1,
+    contentMaxWidthPx: mobile ? null : 640,
+    contentPaddingPx: mobile ? 16 : 32,
+    actionLayout: mobile ? "full-width-stacked" : "inline",
+    minTouchTargetPx: 44,
+    statusAboveFold: true,
+    horizontalScroll: false,
+    headingWrap: true,
+  });
+}
+
+export function deriveView(state, { width = 1440, reducedMotion = false } = {}) {
+  const pending = state.status === "pending";
+  const actions = [];
+  if (pending && state.capabilities.cancelSupported)
+    actions.push({
+      id: "cancel",
+      label: state.cancelling ? "Cancelling…" : "Cancel generation",
+      enabled: !state.cancelling,
+    });
+  if (pending && state.capabilities.resumeSupported)
+    actions.push({ id: "back", label: "Back — generation keeps going", enabled: true });
+  if (state.status === "failed") {
+    // Reason decides the next action — never a blanket Try again.
+    if (state.failureReason === "sign-in")
+      actions.push({ id: "sign-in", label: "Sign in", enabled: true });
+    else if (
+      state.failureReason === "limit" ||
+      (state.failureReason === "busy" && state.counted !== null)
+    )
+      actions.push({
+        id: "wait",
+        label: state.failureReason === "limit" ? "Wait for reset" : "Wait",
+        enabled: false,
+      });
+    else if (state.counted === null) {
+      // Unknown outcome (Dot #3): retry stays blocked, but the user
+      // gets a reachable check path instead of a dead end.
+      actions.push({ id: "check-usage", label: "Check my usage", enabled: true });
+      actions.push({ id: "my-websites", label: "Check My websites", enabled: true });
+    } else if (state.counted !== null)
+      actions.push({ id: "retry", label: "Try again — uses another generation", enabled: true });
+    // Exactly one return action in every failure state.
+    actions.push({ id: "back", label: "Back to your idea", enabled: true });
+  }
+  if (state.status === "completed") {
+    // Reachable even while "Opening…" hangs or the editor refused
+    // focus (Dot #2); opening the editor never generates again.
+    actions.push({ id: "open-editor", label: "Open the editor", enabled: true });
+    actions.push({ id: "back", label: "Back to your idea", enabled: true });
+  }
+  if (state.status === "cancelled") {
+    actions.push({ id: "retry", label: "Create again — uses another generation", enabled: true });
+    actions.push({ id: "back", label: "Back to your idea", enabled: true });
+  }
+
+  const heading =
+    state.status === "completed"
+      ? state.handoffFailed
+        ? "Your draft is ready, but the editor didn't open"
+        : "Your website draft is ready"
+      : state.status === "failed"
+        ? state.counted === null
+          ? "We couldn't confirm that generation"
+          : state.failureReason === "charged-unsaved"
+            ? "Your draft generated but wasn't saved"
+            : "That didn't generate"
+        : state.status === "cancelled"
+          ? "Generation cancelled"
+          : "Creating your website";
+  const body = pending
+    ? state.verySlow
+      ? VERY_SLOW_COPY
+      : state.slow
+        ? SLOW_COPY
+        : PENDING_COPY
+    : state.status === "failed"
+      ? failureCopy(state) + (state.checkNote ? ` ${state.checkNote}` : "")
+      : state.status === "cancelled"
+        ? "Your idea is kept — you can create again or edit it."
+        : state.status === "completed"
+          ? state.handoffFailed
+            ? "Your website generated and counted toward today's allowance, but the editor didn't open. Opening the editor won't use another generation."
+            : "Opening it in the editor…"
+          : "";
+
+  return Object.freeze({
+    screen: state.status === "idle" ? "composer" : "progress",
+    status: state.status,
+    heading,
+    body,
+    // One polite live region; text changes only on real transitions.
+    liveRegion: Object.freeze({ role: "status", ariaLive: "polite", message: body }),
+    focusTarget:
+      state.status === "completed" && !state.handoffFailed
+        ? "editor-heading"
+        : state.status === "idle"
+          ? null
+          : "progress-heading",
+    headingTabIndex: -1,
+    indicator: Object.freeze({
+      kind: pending ? "indeterminate" : "none",
+      percent: null, // never simulated
+      steps: Object.freeze([]), // never invented
+      ariaValueNow: null, // indeterminate progressbar omits valuenow
+      animation: pending && !reducedMotion ? "indeterminate" : "none",
+    }),
+    actions: Object.freeze(actions.map((a) => Object.freeze(a))),
+    submitEnabled: state.status === "idle" && !state.unreconciled,
+    retryBlockedUnreconciled: state.unreconciled,
+    failureReason: state.failureReason,
+    recap: Object.freeze({ brief: state.briefRecap, starter: state.starterName, maxLines: 2 }),
+    submitLabel: pending ? "Creating your website…" : "Create website ↑",
+    briefPreserved: state.status !== "idle",
+    briefEditable: !pending,
+    // #226 v3 carry-over: the signed-in "nothing is created until…"
+    // note contradicts pending/failure and stays hidden until edit.
+    minorNoteHidden: state.status === "pending" || state.status === "failed",
+    layout: layoutContract(width),
+  });
+}
+
+// #245 counted-flag fallback adapter (Kevin, local only, 2026-12-26).
+//
+// Finding this closes: the real Create path has NO boolean `counted`
+// field today. Counted-ness is encoded in the status taxonomy of
+// public/account-generation-client.mjs + public/lw-landing-create.mjs
+// (verified on the #226 v3 repo snapshot, main c3d907b0 lineage):
+//   failed_counted / handoff_declined / *_after_generation -> counted
+//   pre-dispatch refusals (nothing sent)                    -> not counted
+//   unknown / session_changed / active / conflict / replay  -> unconfirmed
+// So #245 must not wait for Claude to add a flag, and must never guess
+// one. This adapter maps a landing/controller result to a
+// progress-state.mjs event, fail-closed:
+//   - unknown/missing/malformed status  -> counted:null, retry blocked
+//   - a future explicit boolean `counted` is honoured only when it
+//     does not contradict the status taxonomy; contradiction -> null
+//   - counted is NEVER inferred from message/error text, HTTP codes,
+//     or quota numbers (all attacker/server-drift shaped inputs)
+//   - arbitrary server message text is never passed through as
+//     safeMessage (it could claim counted/not-counted falsely or leak);
+//     the state machine's own truthful copy governs, and `hostAction`
+//     tells the host where to route the user instead.
+// No DOM/network/timers. Local proposal only; not wired, not live.
+
+const COUNTED_TRUE = new Set([
+  "failed_counted",
+  "handoff_declined",
+  "editor_changed_after_generation",
+  "account_changed_after_generation",
+]);
+
+// Refusals that happen before anything is dispatched, per the
+// controller order in lw-landing-create.mjs create(): consent ->
+// brief -> template -> sign-in -> references -> identity fence ->
+// local busy -> dispatch. Limit/disabled/forbidden/guest_off are
+// admission refusals from the generation client taxonomy.
+const COUNTED_FALSE = new Map([
+  ["consent_required", "confirm-consent"],
+  ["invalid_input", "edit-brief"],
+  ["invalid_operation", "edit-brief"],
+  ["template_unsupported", "edit-brief"],
+  ["references_unresolved", "fix-references"],
+  ["sign_in_required", "sign-in"],
+  ["guest_off", "sign-in"],
+  ["account_changed_before_send", "sign-in"],
+  ["local_busy", "wait"],
+  ["limit", "wait-reset"],
+  ["disabled", "back-to-idea"],
+  ["forbidden", "back-to-idea"],
+]);
+
+// Ambiguous by construction: a previous/parallel attempt may have
+// counted (active/conflict/replay), identity changed mid-flight
+// (session_changed/account_changed), or the outcome is simply not
+// confirmable (unknown/unavailable). Retry stays blocked until a
+// human/usage check resolves it — never invite a second charge.
+const UNCONFIRMED = new Set([
+  "unknown",
+  "unavailable",
+  "session_changed",
+  "account_changed",
+  "active",
+  "conflict",
+  "replay",
+]);
+
+function taxonomyCounted(result) {
+  const status = result?.status;
+  if (typeof status !== "string") return undefined; // no taxonomy signal
+  if (COUNTED_TRUE.has(status)) return true;
+  if (COUNTED_FALSE.has(status)) return false;
+  if (UNCONFIRMED.has(status)) return null;
+  // landingCreateMessage(): stale + these reasons means generation
+  // happened and counted, result just was not applied/saved.
+  if (status === "stale" && ["session_not_confirmed", "editor_changed"].includes(result.reason))
+    return true;
+  return undefined; // unrecognised status: no signal, fail closed below
+}
+
+/**
+ * Map a Create result to a progress-state event.
+ * @returns frozen {event, counted, retryAllowed, classification,
+ *   hostAction, sourceStatus} — event is ready for dispatch().
+ */
+export function mapCreateOutcome(result, { attemptId } = {}) {
+  const sourceStatus = result && typeof result.status === "string" ? result.status : null;
+  const base = { sourceStatus, hostAction: "back-to-idea" };
+
+  if (sourceStatus === "completed") {
+    const draftId = result.handoff?.projectId ?? result.projectId ?? result.draftId ?? null;
+    if (result.handedOff === true && typeof draftId === "string" && draftId) {
+      return Object.freeze({
+        ...base,
+        hostAction: "open-editor",
+        counted: true, // a completed generation counted; not a failure
+        retryAllowed: false,
+        classification: "completed",
+        event: Object.freeze({ type: "RESOLVE_COMPLETED", attemptId, draftId }),
+      });
+    }
+    // Success we cannot point at (no draft id / handoff not accepted
+    // as completed): unconfirmed per SPEC rule 2. Open question for
+    // Claude/Job: structured Create may hand off an unsaved draft
+    // with projectId null — that path needs an explicit
+    // unsaved-handoff event, not a guessed success here.
+    return Object.freeze({
+      ...base,
+      counted: null,
+      retryAllowed: false,
+      classification: "completed-without-draft",
+      event: Object.freeze({ type: "REJECT_UNCONFIRMED", attemptId }),
+    });
+  }
+
+  const fromTaxonomy = taxonomyCounted(result);
+  const explicit = result?.counted === true ? true : result?.counted === false ? false : undefined;
+
+  let counted;
+  let classification;
+  if (fromTaxonomy !== undefined && explicit !== undefined && fromTaxonomy !== explicit) {
+    counted = null; // signals disagree: believe neither
+    classification = "counted-signal-conflict";
+  } else if (fromTaxonomy !== undefined) {
+    counted = fromTaxonomy;
+    classification =
+      counted === true ? "counted" : counted === false ? "not-counted" : "unconfirmed";
+  } else if (explicit !== undefined) {
+    counted = explicit; // future server flag, no taxonomy to contradict
+    classification = counted ? "counted" : "not-counted";
+  } else {
+    counted = null;
+    classification = "unconfirmed";
+  }
+
+  // Carry the actual reason through (ChatGPT 8111040066): limit needs
+  // its reset, sign-in needs sign-in, busy needs wait, and a charged
+  // editor refusal generated-but-unsaved is not "didn't generate".
+  // Dot QA 8120379339 #1: failed_counted did NOT generate (provider
+  // failure, counted) — it is "counted", never "charged-unsaved".
+  // Charged-unsaved is only an accepted generation whose editor
+  // handoff was refused/lost. Limit scope comes from result.reason
+  // (personal_generate/personal_refine vs shared_attempts/
+  // shared_compute, account-generation-client.mjs); absent scope
+  // stays null so copy never claims personal exhaustion.
+  const reason =
+    sourceStatus === "limit"
+      ? "limit"
+      : ["sign_in_required", "guest_off", "account_changed_before_send"].includes(sourceStatus)
+        ? "sign-in"
+        : ["local_busy", "active"].includes(sourceStatus)
+          ? "busy"
+          : [
+                "handoff_declined",
+                "editor_changed_after_generation",
+                "account_changed_after_generation",
+              ].includes(sourceStatus) ||
+              (sourceStatus === "stale" && counted === true)
+            ? "charged-unsaved"
+            : sourceStatus === "consent_required"
+              ? "consent"
+              : [
+                    "invalid_input",
+                    "invalid_operation",
+                    "template_unsupported",
+                    "references_unresolved",
+                  ].includes(sourceStatus)
+                ? "edit-brief"
+                : counted === null
+                  ? "unconfirmed"
+                  : counted
+                    ? "counted"
+                    : "not-counted";
+  const limitScope =
+    reason === "limit"
+      ? result?.reason === "personal_generate" || result?.reason === "personal_refine"
+        ? "personal"
+        : result?.reason === "shared_attempts" || result?.reason === "shared_compute"
+          ? "shared"
+          : null
+      : null;
+  const resetAtUtc =
+    reason === "limit" &&
+    typeof result?.resetAtUtc === "string" &&
+    Number.isFinite(Date.parse(result.resetAtUtc))
+      ? result.resetAtUtc
+      : null;
+  return Object.freeze({
+    ...base,
+    hostAction: COUNTED_FALSE.get(sourceStatus) ?? "back-to-idea",
+    counted,
+    reason,
+    limitScope,
+    resetAtUtc,
+    retryAllowed: counted !== null && !["limit", "sign-in", "busy"].includes(reason),
+    classification,
+    event: Object.freeze({
+      type: "RESOLVE_FAILED",
+      attemptId,
+      counted,
+      reason,
+      limitScope,
+      resetAtUtc,
+    }),
+  });
+}
+
+// --- DOM renderer (joined Studio host) ---
+export function renderCreateProgress(doc, view, onAction) {
+  const section = doc.getElementById("lw-landing-progress");
+  if (!section) return false;
+  section.hidden = view.screen !== "progress";
+  section.dataset.status = view.status;
+  if (view.failureReason) section.dataset.failureReason = view.failureReason;
+  else delete section.dataset.failureReason;
+  const heading = doc.getElementById("lw-landing-progress-heading");
+  heading.textContent = view.heading;
+  const recap = doc.getElementById("lw-landing-progress-recap");
+  const recapText = [view.recap.starter, view.recap.brief].filter(Boolean).join(" — ");
+  recap.textContent = recapText;
+  recap.hidden = !recapText;
+  const body = doc.getElementById("lw-landing-progress-status");
+  body.textContent = view.liveRegion.message;
+  body.dataset.state =
+    view.status === "failed" ? "error" : view.status === "pending" ? "pending" : "";
+  const indicator = doc.getElementById("lw-landing-progress-indicator");
+  indicator.hidden = view.indicator.kind === "none";
+  indicator.dataset.animation = view.indicator.animation;
+  // Indeterminate: deliberately no aria-valuenow / percentage / steps.
+  indicator.removeAttribute?.("aria-valuenow");
+  const actions = doc.getElementById("lw-landing-progress-actions");
+  actions.innerHTML = "";
+  for (const a of view.actions) {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.textContent = a.label;
+    b.disabled = !a.enabled;
+    b.dataset.action = a.id;
+    if (["retry", "sign-in", "open-editor", "check-usage"].includes(a.id)) b.className = "primary";
+    b.onclick = () => onAction?.(a.id);
+    actions.appendChild(b);
+  }
+  return true;
+}

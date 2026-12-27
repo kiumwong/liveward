@@ -2174,10 +2174,16 @@ function renderFeatureLibrary() {
 // Which analysis inputs were sampled. A styles-only sample never claims the
 // page itself was cut.
 function samplingNote(e) {
-  if (e.pageSampled === true)
+  // Evidence saved before top-and-bottom sampling kept only the page's
+  // first part; keep describing it that way when a project is reopened.
+  if (e.pageSampled === true && e.pageWindow !== "top-bottom")
     return e.stylesSampled === true
       ? " · Some source details were sampled — only the first part of the page and some styles were analyzed"
       : " · Some source details were sampled — only the first part of the page was analyzed";
+  if (e.pageSampled === true)
+    return e.stylesSampled === true
+      ? " · Some source details were sampled — long page, part of the middle and some styles were skipped"
+      : " · Some source details were sampled — long page, part of the middle was skipped";
   if (e.stylesSampled === true) return " · Some source details were sampled — styles only";
   return "";
 }
@@ -2373,8 +2379,8 @@ async function addInspiration() {
     referenceStatus(
       data.evidence.coverage === "partial"
         ? "Website added with partial source evidence. Browser layout was not measured."
-        : data.evidence.pageSampled === true
-          ? "Website added. Only the first part of the page was analyzed."
+        : data.evidence.pageSampled === true && data.evidence.pageWindow === "top-bottom"
+          ? "Website added. It's a long page, so the top and bottom were analyzed and part of the middle was skipped."
           : data.evidence.stylesSampled === true
             ? "Website added. Some of its styles were sampled, not read in full."
             : references.length === 3

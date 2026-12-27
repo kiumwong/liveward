@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compactHtml } from "../src/html-compact.mjs";
+import * as compactModule from "../src/html-compact.mjs";
+const { compactHtml } = compactModule;
 import { inspectInspirationLink } from "../src/references.mjs";
 
 const source = "https://shop.example.com/";
@@ -207,4 +208,59 @@ test("a style-heavy homepage keeps its landmarks and colors in a full read", asy
   assert.ok(result.observations.counts.section >= 2);
   assert.ok(result.observations.colors.includes("#002e25"), "color from deep in the style");
   assert.ok(result.observations.features.length > 0);
+});
+
+test("pageWindow keeps the top and bottom of a long page, cut at block starts", () => {
+  const { pageWindow } = compactModule;
+  const sections = Array.from(
+    { length: 400 },
+    (_, i) => `<section class="s${i}"><h2>Section ${i}</h2><p>${"copy ".repeat(60)}</p></section>`,
+  ).join("");
+  const page =
+    "<header><nav><a>Home</a></nav></header><main><section><h1>Hero</h1></section>" +
+    sections +
+    "</main><footer><p>Visit us</p></footer>";
+  assert.ok(page.length > 100000);
+  const window = pageWindow(page, 100000);
+  assert.ok(window.length <= 100000, String(window.length));
+  assert.match(window, /^<header><nav>/);
+  assert.match(window, /<h1>Hero<\/h1>/);
+  assert.match(window, /<footer><p>Visit us<\/p><\/footer>$/);
+  // Both cuts fall at element starts: the kept tail begins with a block tag.
+  const [head, tail] = window.split("\n");
+  assert.match(tail, /^<(section|footer|div|main|article)\b/);
+  assert.doesNotMatch(head, /<[^>]*$/, "head does not end inside a tag");
+  // Some middle sections are dropped, never duplicated.
+  assert.ok(!window.includes('class="s200"'));
+  assert.equal(window.split('class="s0"').length, 2);
+});
+
+test("pageWindow leaves short pages alone and never cuts inside a tag", () => {
+  const { pageWindow } = compactModule;
+  assert.equal(pageWindow("<main><h1>Hi</h1></main>", 100000), "<main><h1>Hi</h1></main>");
+  // No block elements at all: cut in text, not inside an attribute.
+  const text = "<p title='" + "t".repeat(80000) + "'>" + "x".repeat(80000) + "</p>";
+  const window = pageWindow(text, 100000);
+  assert.ok(window.length <= 100000);
+  for (const part of window.split("\n")) assert.doesNotMatch(part, /title='t+$/);
+});
+
+test("a long page's footer reaches the analysis and the page is still marked sampled", async () => {
+  const filler = Array.from(
+    { length: 300 },
+    (_, i) => `<section><h2>Part ${i}</h2><p>${"words ".repeat(80)}</p></section>`,
+  ).join("");
+  const page =
+    "<html><body><header><nav><a>Home</a></nav></header><main><section><h1>Welcome</h1></section>" +
+    filler +
+    "</main><footer><p>Contact</p></footer></body></html>";
+  assert.ok(compactHtml(page).length > 100000);
+  const result = await inspectInspirationLink(
+    source,
+    provider(() => html(page)),
+  );
+  assert.equal(result.coverage, undefined);
+  for (const tag of ["header", "nav", "main", "h1", "footer"])
+    assert.equal(result.observations.counts[tag], 1, tag);
+  assert.equal(result.pageSampled, true);
 });
