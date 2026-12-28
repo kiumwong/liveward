@@ -49,9 +49,15 @@
 //   - A founder takedown is permanent for the owner: it blocks the site and
 //     every later owner publish or unpublish. Only a separate, audited founder
 //     action (not implemented here) may lift it.
-//   - The first publish allocates the stable, high-entropy site ID
-//     server-side, inside the same batch that checks ownership and the
-//     revision.
+//   - The first publish claims the site's address: a customer-chosen name
+//     that is also its site ID. It is claimed in the same batch that checks
+//     ownership and the revision, never changes, and is never given to another
+//     project, because publication rows are kept after unpublish and deletion.
+//     A name is a label, never authorization.
+//   - A site slot is taken in that batch too, against limits the server
+//     derives (the account's plan, and the pilot cap for all of Liveward). An
+//     update reuses the slot. It is released only when removal was confirmed at
+//     the public address. Unpublish and takedown never check a limit.
 //
 // `db` is an async adapter: batch(statements) runs [{sql, params}] atomically
 // and returns one row array per statement; first(sql, params) returns a row
@@ -102,8 +108,18 @@ function stmt(sql, params) {
 
 const KEY = /^[A-Za-z0-9_-]{16,128}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-// Server-generated site IDs must be long enough to be unguessable.
-const SITE = /^[A-Za-z0-9_-]{16,128}$/;
+// Addresses stay valid as a DNS label, so they can move to a domain later.
+// Single hyphens only, which also rules out "xn--" names.
+const ADDRESS = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RESERVED = new Set(
+  (
+    "404 abuse account accounts admin api app assets auth billing blog cdn dashboard dev docs " +
+    "email ftp help index legal liveward login mail news ops postmaster pricing privacy root " +
+    "secure security signin signup sites ssl staging static status studio support terms test " +
+    "webmaster webmail www"
+  ).split(" "),
+);
+export const validAddress = (name) => is(ADDRESS, name) && !RESERVED.has(name);
 const MAX_DOCUMENT = 160000;
 const DIGEST = /^[0-9a-f]{64}$/;
 const is = (re, v) => typeof v === "string" && re.test(v);
@@ -151,6 +167,7 @@ export async function prepareArtifact(db, { owner, projectId, revisionId }, buil
 
 function validateRequest(request) {
   const { owner, projectId, opKey, kind, revisionId, expectedEpoch, reviewedDigest } = request;
+  const first = kind === "publish" && expectedEpoch === 0;
   if (typeof owner !== "string" || !owner || owner.length > 256)
     throw new PublicationError("unauthenticated", "A verified owner is required.");
   if (kind !== "publish" && kind !== "unpublish")
@@ -163,20 +180,43 @@ function validateRequest(request) {
     throw new PublicationError("invalid", "Invalid reviewed page.");
   if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0)
     throw new PublicationError("invalid", "Invalid expected version.");
+  if (first && !validAddress(request.address))
+    throw new PublicationError("invalid_address", "Choose a different website address.");
+  if (!first && request.address !== undefined)
+    throw new PublicationError("address_fixed", "A website address can't be changed.");
 }
+
+// Limits come from the server (plan and hosting cap), never from the request.
+function checkedLimits(limits) {
+  const { accountSites, totalSites } = limits ?? {};
+  for (const n of [accountSites, totalSites])
+    if (!Number.isSafeInteger(n) || n < 0)
+      throw new PublicationError("unavailable", "Publishing is unavailable. Try again.");
+  return [accountSites, totalSites];
+}
+
+// A site holds a slot from the moment a publish is accepted until its removal
+// was confirmed at the public address.
+const HOLDS =
+  "x.epoch > 0 AND NOT (x.served_epoch = x.epoch AND x.served_state IN ('revoked', 'blocked'))";
+const ACCOUNT_SITES = `(SELECT COUNT(*) FROM publications x JOIN projects y
+              ON y.project_id = x.project_id WHERE y.owner = ?1 AND ${HOLDS})`;
+const TOTAL_SITES = `(SELECT COUNT(*) FROM publications x WHERE ${HOLDS})`;
+const HOLDS_OWN = `EXISTS (SELECT 1 FROM publications x WHERE x.project_id = ?2 AND ${HOLDS})`;
 
 const OWNED = "EXISTS (SELECT 1 FROM projects WHERE project_id = ?2 AND owner = ?1)";
 
 // Step 1 (owner store): record the operation and the new desired version.
 // Returns the recorded operation; replaying the same key returns it unchanged
 // while the caller still owns the project. A replay never rebuilds the page.
-export async function requestChange(db, request, newId, build) {
+// `limits` ({ accountSites, totalSites }) is required to publish.
+export async function requestChange(db, request, { build, limits } = {}) {
   validateRequest(request);
   const { owner, projectId, opKey, kind, expectedEpoch } = request;
   const revisionId = kind === "publish" ? request.revisionId : null;
   const digest = kind === "publish" ? request.reviewedDigest : null;
-  const site = newId();
-  if (!is(SITE, site)) throw Error("Invalid generated site ID");
+  const site = request.address ?? null;
+  const [accountSites, totalSites] = kind === "publish" ? checkedLimits(limits) : [null, null];
   let html = null;
   if (kind === "publish") {
     const known = await db.first(
@@ -193,12 +233,29 @@ export async function requestChange(db, request, newId, build) {
     kind === "publish"
       ? "?9 IS NOT NULL AND EXISTS (SELECT 1 FROM revisions WHERE project_id = ?2 AND revision_id = ?4)"
       : "1";
-  const params = [owner, projectId, opKey, revisionId, site, kind, expectedEpoch, digest, html];
+  const slotOk =
+    kind === "publish"
+      ? `(${HOLDS_OWN} OR (${ACCOUNT_SITES} < ?10 AND ${TOTAL_SITES} < ?11))`
+      : "1";
+  const params = [
+    owner,
+    projectId,
+    opKey,
+    revisionId,
+    site,
+    kind,
+    expectedEpoch,
+    digest,
+    html,
+    accountSites,
+    totalSites,
+  ];
   const results = await db.batch([
-    // First publish only: allocate the stable site ID.
+    // First publish only: claim the address.
     stmt(
       `INSERT INTO publications (project_id, site_id, epoch)
             SELECT ?2, ?5, 0 WHERE ?6 = 'publish' AND ?7 = 0 AND ${OWNED} AND ${fresh} AND ${revisionOk}
+              AND ${slotOk} AND NOT EXISTS (SELECT 1 FROM publications WHERE site_id = ?5)
             ON CONFLICT (project_id) DO NOTHING`,
       params,
     ),
@@ -208,7 +265,7 @@ export async function requestChange(db, request, newId, build) {
                artifact_digest)
             SELECT ?3, ?1, ?2, ?6, ?4, p.site_id, p.epoch + 1, ?7, 'pending', ?8
             FROM publications p WHERE p.project_id = ?2 AND p.epoch = ?7 AND p.taken_down = 0
-              AND ${OWNED} AND ${fresh} AND ${revisionOk}`,
+              AND ${OWNED} AND ${fresh} AND ${revisionOk} AND ${slotOk}`,
       params,
     ),
     // The exact page this operation publishes, written only with the operation.
@@ -237,18 +294,20 @@ export async function requestChange(db, request, newId, build) {
     ),
   ]);
   const op = results.at(-1)?.[0];
-  if (!op) throw await explainRefusal(db, request);
+  if (!op) throw await explainRefusal(db, request, [accountSites, totalSites]);
   if (
     op.kind !== kind ||
     op.revision_id !== revisionId ||
     op.expected_epoch !== expectedEpoch ||
-    op.artifact_digest !== digest
+    op.artifact_digest !== digest ||
+    (site !== null && op.site_id !== site)
   )
     throw new PublicationError("idempotency_conflict", "Operation key reused with other inputs.");
   return op;
 }
 
-async function explainRefusal(db, { owner, projectId, opKey, kind, revisionId, expectedEpoch }) {
+async function explainRefusal(db, request, [accountSites, totalSites]) {
+  const { owner, projectId, opKey, kind, revisionId, expectedEpoch, address } = request;
   const project = await db.first("SELECT owner FROM projects WHERE project_id = ?1", [projectId]);
   // Same answer for "not yours" and "does not exist": no cross-tenant oracle.
   if (!project || project.owner !== owner)
@@ -272,6 +331,20 @@ async function explainRefusal(db, { owner, projectId, opKey, kind, revisionId, e
       [projectId, revisionId],
     );
     if (!rev) return new PublicationError("revision_not_found", "Revision not found.");
+    if (
+      address !== undefined &&
+      (await db.first("SELECT 1 AS found FROM publications WHERE site_id = ?1", [address]))
+    )
+      return new PublicationError("address_taken", "That website address is taken.");
+    const { sql, params } = stmt(
+      `SELECT ${HOLDS_OWN} AS own, ${ACCOUNT_SITES} AS account, ${TOTAL_SITES} AS total`,
+      [owner, projectId],
+    );
+    const use = await db.first(sql, params);
+    if (!use.own && use.account >= accountSites)
+      return new PublicationError("site_limit", "Your plan's live website limit is reached.");
+    if (!use.own && use.total >= totalSites)
+      return new PublicationError("publishing_full", "Publishing is full right now.");
   }
   return new PublicationError("unavailable", "Publishing is unavailable. Try again.");
 }
@@ -359,8 +432,8 @@ export async function confirm(db, op, outcome) {
 //     ("unknown") when that read fails. They describe that observation, not
 //     a guarantee about later moments, and say nothing about the public
 //     address: see confirmServing and publicationStatus.
-export async function runChange(db, projection, request, newId = randomSiteId, build) {
-  const op = await requestChange(db, request, newId, build);
+export async function runChange(db, projection, request, options) {
+  const op = await requestChange(db, request, options);
   // Ownership fence at the cross-store handoff, for publish and unpublish:
   // the recorder must still own the project immediately before the apply.
   // transferOwnership() also advances the epoch and fences the projection,
@@ -612,7 +685,7 @@ export async function takedown(db, projection, actor, projectId, newId = randomS
     throw new PublicationError("forbidden", "Only the founder can take a site down.");
   if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
   const site = newId();
-  if (!is(SITE, site)) throw Error("Invalid generated site ID");
+  if (!is(ADDRESS, site)) throw Error("Invalid generated site ID");
   const results = await db.batch([
     // A never-published project still gets a blocked identity.
     stmt(
@@ -656,11 +729,10 @@ export async function takedown(db, projection, actor, projectId, newId = randomS
   return { siteId: pub.site_id, epoch: pub.epoch, blocked: true };
 }
 
+// Names the blocked row of a project that never chose an address.
 function randomSiteId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(18));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_");
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return "blocked-" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // Public serving lives in the read-only sites Worker module; re-exported here

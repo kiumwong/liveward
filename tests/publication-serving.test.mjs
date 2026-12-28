@@ -17,6 +17,7 @@ import { args, cloud, doc, ORIGIN, world } from "./fixtures/static-cloud.mjs";
 // The publication core and static hosting joined, offline: what a customer is
 // told must match what the (fake) public origin serves.
 
+const limits = { accountSites: 9, totalSites: 20 };
 const adapter = (conn) => ({
   async batch(statements) {
     conn.exec("BEGIN IMMEDIATE");
@@ -60,6 +61,7 @@ function joined(t, hooks = {}) {
       kind === "publish"
         ? (await prepareArtifact(db, { owner: who, projectId, revisionId }, build)).digest
         : undefined,
+    address: kind === "publish" && expectedEpoch === 0 ? "site-" + projectId : undefined,
   });
   return {
     w,
@@ -70,7 +72,7 @@ function joined(t, hooks = {}) {
     check,
     project,
     request,
-    run: (req, build) => runChange(db, projection, req, undefined, build),
+    run: (req, build) => runChange(db, projection, req, { build, limits }),
     deploy: () => reconcile(args(w, c)),
     confirm: (id) => confirmServing(db, id, check),
     status: (id, who = "alice") => publicationStatus(db, { owner: who, projectId: id }, check),
@@ -186,7 +188,7 @@ test("a retry publishes the stored reviewed page, never a rebuild", async (t) =>
   const req = await j.request("p1", "publish", "r1", 0, badge);
   // The projection is down after the operation is accepted.
   const down = { ...j.projection, batch: async () => Promise.reject(Error("down")) };
-  await assert.rejects(runChange(j.db, down, req, undefined, badge), /down/);
+  await assert.rejects(runChange(j.db, down, req, { build: badge, limits }), /down/);
   assert.equal(count(j.owner, "publication_artifacts"), 1);
   // The plan changed meanwhile: a rebuild would drop the line, and is not used.
   const out = await j.run(req, () => assert.fail("a replay must not rebuild"));
@@ -204,7 +206,7 @@ test("a retry publishes the stored reviewed page, never a rebuild", async (t) =>
   assert.deepEqual([old.projectedLive, old.servingEpoch], [false, 2]);
   // A tampered stored page is never published.
   const next = await j.request("p1", "publish", "r2", 2);
-  await assert.rejects(runChange(j.db, down, next), /down/);
+  await assert.rejects(runChange(j.db, down, next, { limits }), /down/);
   j.owner.prepare("UPDATE publication_artifacts SET html = ?").run(doc("tampered"));
   await assert.rejects(j.run(next), { code: "integrity" });
 });
@@ -284,4 +286,27 @@ test("removal is never stranded by an unknown publish or update, and a late orig
           label,
         );
       }
+});
+
+test("a slot is released only once removal is confirmed at the public address", async (t) => {
+  const j = joined(t);
+  j.project("p1", { r1: doc("A") });
+  j.project("p2", { r1: doc("B") });
+  const one = { limits: { accountSites: 1, totalSites: 20 } };
+  const second = await j.request("p2", "publish", "r1", 0);
+  const publishSecond = () => runChange(j.db, j.projection, second, one);
+  await j.run(await j.request("p1", "publish", "r1", 0));
+  await j.deploy();
+  await j.confirm("p1");
+  await assert.rejects(publishSecond(), { code: "site_limit" });
+  await j.run(await j.request("p1", "unpublish", undefined, 1));
+  await j.confirm("p1");
+  await assert.rejects(publishSecond(), { code: "site_limit" }, "still visible");
+  await j.deploy();
+  await j.confirm("p1");
+  assert.equal((await publishSecond()).projectedLive, true);
+  // Republishing the first site now needs a slot again; its address is kept.
+  const again = await j.request("p1", "publish", "r1", 2);
+  await assert.rejects(runChange(j.db, j.projection, again, one), { code: "site_limit" });
+  assert.equal((await j.run(again)).siteId, "site-p1");
 });

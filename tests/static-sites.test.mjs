@@ -213,7 +213,9 @@ test("malformed or unavailable projection reads fail closed without contacting C
   const w = world();
   w.put(1);
   w.sqlite
-    .prepare("INSERT INTO public_sites (site_id, epoch, state, html) VALUES ('bad', 1, 'live', ?)")
+    .prepare(
+      "INSERT INTO public_sites (site_id, epoch, state, html) VALUES ('Bad_name', 1, 'live', ?)",
+    )
     .run(doc(9));
   const c = cloud();
   const out = await reconcile(args(w, c));

@@ -3,7 +3,7 @@
 // deployment exists for it yet. See docs/V0.6-static-hosting.md.
 //
 // Every live site in the public projection becomes one static asset,
-// /<site_id>/index.html, in a separate assets-only Worker (SITES_SCRIPT).
+// /<address>/index.html (the site_id), in a separate assets-only Worker (SITES_SCRIPT).
 // Static asset responses are free and don't count against the Workers daily
 // request allowance, so public traffic can't exhaust the Studio.
 //
@@ -33,7 +33,8 @@ import { SITE_CSP } from "./site-csp.mjs";
 
 export const SITES_SCRIPT = "liveward-sites";
 const API = "https://api.cloudflare.com/client/v4";
-const SITE = /^[A-Za-z0-9_-]{16,128}$/;
+// The site address (publication.mjs): a DNS-label-safe name.
+const SITE = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ACCOUNT = /^[0-9a-f]{32}$/;
 const HASH = /^[0-9a-f]{32}$/;
 const ORIGIN = /^https:\/\/liveward-sites\.[a-z0-9-]+\.workers\.dev$/;
