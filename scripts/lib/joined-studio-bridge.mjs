@@ -353,7 +353,86 @@ export async function runJoinedStudioBridge({
               return route.continue();
             });
             const generationsBefore = counts.generation;
+            // Early presses on the landing's own Create and Continue. Account-check replies are
+            // held by the test, so the order never depends on machine speed.
+            const held = [];
+            let holding = true;
+            let failing = false;
+            await lp.route("**/api/workspace/account-binding", async (route) => {
+              if (failing) return route.fulfill({ status: 503, body: "{}" });
+              if (holding) await new Promise((resolve) => held.push(resolve));
+              return route.continue().catch(() => {});
+            });
+            const heldCheck = async () => {
+              for (let n = 0; n < 100 && held.length === 0; n++) await lp.waitForTimeout(100);
+              assert.ok(held.length > 0, "landing: an account check is held");
+            };
+            const release = () => {
+              holding = false;
+              for (const go of held.splice(0)) go();
+            };
+            // What a real tab switch or Back does: the session is fenced, then checked again.
+            const returnToPage = async () => {
+              holding = true;
+              await lp.evaluate(() => {
+                globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+                globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+              });
+              await heldCheck();
+            };
+            // The sign-in return link to My websites (#248) waits for the same answer.
+            const back = await lctx.newPage();
+            const backHeld = [];
+            await back.route("**/api/workspace/account-binding", async (route) => {
+              if (backHeld.length < 2) await new Promise((resolve) => backHeld.push(resolve));
+              return route.continue().catch(() => {});
+            });
+            const backCheck = async (count) => {
+              for (let n = 0; n < 100 && backHeld.length < count; n++)
+                await back.waitForTimeout(100);
+              assert.equal(backHeld.length, count, "landing: return check is held");
+            };
+            await back.goto(listenerOrigin + "/#my-websites");
+            await backCheck(1);
+            await back.evaluate(() => {
+              globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+              globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+            });
+            backHeld[0]();
+            await backCheck(2);
+            await back.locator("#lw-landing-brief").waitFor({ state: "visible", timeout: 20000 });
+            assert.doesNotMatch(
+              await back.locator("#lw-landing-minor-note").textContent(),
+              /Sign in to open My websites/,
+              "landing: an unanswered check is not signed out",
+            );
+            backHeld[1]();
+            await back
+              .locator("#workspaceMountTitle")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await back.close();
+            const createStatus = async () =>
+              (await lp.locator("#lw-landing-create-status").textContent())?.trim();
+            const consentOpen = () =>
+              lp.evaluate(
+                () => globalThis.document.getElementById("lw-landing-consent-dialog").open,
+              );
+            const pressTwice = (id) =>
+              lp.evaluate((buttonId) => {
+                const b = globalThis.document.getElementById(buttonId);
+                b.click();
+                b.click();
+              }, id);
             await lp.goto(listenerOrigin + "/");
+            // The first check is still open when a second one is queued behind it, so the landing
+            // mounts while the account is unanswered.
+            await heldCheck();
+            await lp.evaluate(() => {
+              globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+              globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+            });
+            held.shift()();
+            await heldCheck();
             await lp.waitForFunction(
               () => !!globalThis.document.getElementById("lw-landing-brief")?.offsetParent,
               {},
@@ -372,6 +451,136 @@ export async function runJoinedStudioBridge({
               () => !globalThis.document.getElementById("lw-landing-create").disabled,
               {},
               { timeout: 10000 },
+            );
+            const typed = await lp.inputValue("#lw-landing-brief");
+            await pressTwice("lw-landing-create");
+            await lp.waitForTimeout(600);
+            assert.equal(await createStatus(), "Checking your account…", "landing: Create waits");
+            assert.equal(await consentOpen(), false, "landing: no consent before the answer");
+            assert.equal(
+              await lp.evaluate(
+                () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+              ),
+              false,
+              "landing checking: no horizontal overflow at " + width,
+            );
+            release();
+            await lp.waitForSelector("#lw-landing-consent-check", {
+              state: "visible",
+              timeout: 10000,
+            });
+            assert.equal(await lp.locator("#lw-landing-my-websites").isVisible(), true);
+            await lp.click("#lw-landing-consent-cancel");
+            // A check that never answers (desktop) or fails (phone) is reported as such, not as
+            // signed out, and pressing Create again checks again.
+            await returnToPage();
+            if (width === 390) {
+              failing = true;
+              release();
+              await lp.evaluate(() => {
+                globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+                globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+              });
+            }
+            await lp.click("#lw-landing-create");
+            await lp.waitForFunction(
+              () =>
+                /couldn't check your account yet, so nothing was sent/.test(
+                  globalThis.document.getElementById("lw-landing-create-status").textContent,
+                ),
+              {},
+              { timeout: 12000 },
+            );
+            assert.equal(await consentOpen(), false, "landing: no consent after a failed check");
+            failing = false;
+            release();
+            await lp.click("#lw-landing-create");
+            await lp.waitForSelector("#lw-landing-consent-check", {
+              state: "visible",
+              timeout: 10000,
+            });
+            await lp.click("#lw-landing-consent-cancel");
+            // Another account answers: nothing is sent, before consent or after it.
+            const sessionCookie = (token) => ({
+              name: "__Host-liveward_session",
+              value: token,
+              domain: "127.0.0.1",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "Strict",
+            });
+            const other = createAccounts[width === 1440 ? "desktop" : "mobile"].fail;
+            const openConsent = async () => {
+              await lp.click("#lw-landing-create");
+              await lp.waitForSelector("#lw-landing-consent-check", {
+                state: "visible",
+                timeout: 10000,
+              });
+              await lp.waitForFunction(
+                () =>
+                  !/Checking your remaining/i.test(
+                    globalThis.document.getElementById("lw-landing-consent-quota").textContent,
+                  ),
+                {},
+                { timeout: 10000 },
+              );
+            };
+            const changed = async () => {
+              await lctx.addCookies([sessionCookie(other.token)]);
+              release();
+              await lp.waitForFunction(
+                () =>
+                  /Your account changed, so nothing was created/.test(
+                    globalThis.document.getElementById("lw-landing-create-status").textContent,
+                  ),
+                {},
+                { timeout: 10000 },
+              );
+              assert.equal(await consentOpen(), false);
+              assert.equal(counts.generation, generationsBefore, "landing: nothing sent");
+              await lctx.addCookies([sessionCookie(landingAccount.token)]);
+              await returnToPage();
+              release();
+              await lp.waitForTimeout(1500);
+            };
+            await lp.waitForTimeout(1500);
+            await returnToPage();
+            await lp.click("#lw-landing-create");
+            await changed();
+            await openConsent();
+            await lp.check("#lw-landing-consent-check");
+            await returnToPage();
+            await lp.click("#lw-landing-consent-continue");
+            await changed();
+            assert.equal(await lp.inputValue("#lw-landing-brief"), typed, "landing: idea kept");
+            // Consent covers the idea as it was: editing it while Continue waits sends nothing.
+            await openConsent();
+            await lp.check("#lw-landing-consent-check");
+            await returnToPage();
+            await lp.click("#lw-landing-consent-continue");
+            await lp.fill("#lw-landing-brief", typed + " with a garden");
+            release();
+            await lp.waitForFunction(
+              () =>
+                /Your idea changed before it was sent, so nothing was created/.test(
+                  globalThis.document.getElementById("lw-landing-create-status").textContent,
+                ),
+              {},
+              { timeout: 10000 },
+            );
+            assert.equal(await consentOpen(), false);
+            assert.equal(counts.generation, generationsBefore, "landing: edited idea not sent");
+            assert.equal(
+              await lp.inputValue("#lw-landing-brief"),
+              typed + " with a garden",
+              "landing: the edit is kept",
+            );
+            await lp.fill("#lw-landing-brief", typed);
+            console.log(
+              "PASS native landing early Create at " +
+                width +
+                "px: waits for the account check, truthful when the check fails and retryable, account change or edited idea sends nothing, idea kept",
             );
             await lp.click("#lw-landing-create");
             await lp.waitForSelector("#lw-landing-consent-check", {
@@ -416,7 +625,13 @@ export async function runJoinedStudioBridge({
             } else {
               await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
               await lp.check("#lw-landing-consent-check");
-              await lp.click("#lw-landing-consent-continue");
+              // Continue pressed twice during a re-check of the same account: one generation.
+              await returnToPage();
+              await pressTwice("lw-landing-consent-continue");
+              await lp.waitForTimeout(600);
+              assert.equal(await createStatus(), "Checking your account…");
+              assert.equal(counts.generation, generationsBefore, "landing: Continue waits");
+              release();
               const progress = lp.locator("#lw-landing-progress");
               await progress.waitFor({ state: "visible", timeout: 10000 });
               assert.equal(await progress.getAttribute("data-status"), "pending");
@@ -578,7 +793,7 @@ export async function runJoinedStudioBridge({
             fail: true,
           },
           ...(width === 1440
-            ? [{ label: "existing-project account", account, existing: true }]
+            ? [{ label: "existing-project account", account, existing: true, slowCheck: true }]
             : []),
         ];
         for (const sc of scenarios) {
@@ -630,6 +845,17 @@ export async function runJoinedStudioBridge({
                 await new Promise((resolve) => setTimeout(resolve, 2500));
                 return route.continue();
               });
+            // Create pressed before the first account check has answered must wait for it, not
+            // tell a signed-in person that they are not signed in. The reply is held until after
+            // the press, so the order never depends on machine speed.
+            let releaseCheck = () => {};
+            if (sc.slowCheck) {
+              const pressed = new Promise((resolve) => (releaseCheck = resolve));
+              await q.route("**/api/workspace/account-binding", async (route) => {
+                await pressed;
+                return route.continue();
+              });
+            }
             await q.goto(listenerOrigin + "/");
             await q.waitForFunction(
               () => globalThis.document.documentElement.dataset.workspaceMount === "on",
@@ -647,6 +873,16 @@ export async function runJoinedStudioBridge({
                 b.click();
               });
             } else await q.click("#generate");
+            if (sc.slowCheck) {
+              await q.waitForTimeout(1500);
+              assert.equal(
+                (await q.locator("#status").textContent())?.trim(),
+                "Checking your account…",
+                sc.label + ": Create waits for the account check",
+              );
+              assert.equal(creates, 0, sc.label + ": nothing sent before the check answers");
+              releaseCheck();
+            }
             if (holdReply) {
               await q.waitForTimeout(800);
               await q.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));

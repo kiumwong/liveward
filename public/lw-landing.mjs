@@ -90,6 +90,7 @@ export function mountLanding({
   let consentQuotaRequest = 0;
   let consentIdentityKey = null;
   let creating = false;
+  let checkingAccount = false;
   // Once a Create attempt starts, the signed-in note ("Nothing is
   // created until you choose Create website.") contradicts the
   // prominent pending/error status, so it stays hidden during the
@@ -750,8 +751,52 @@ export function mountLanding({
     return false;
   }
 
+  // An unfinished account check is neither signed out nor changed: wait for its answer first.
+  // True means the answer is in, and signedIn says which. False means a reason is on screen.
+  async function accountReady(consentKey = null) {
+    checkingAccount = true;
+    start.setAttribute("aria-busy", "true");
+    announce(""); // a new press never leaves the previous attempt's reason on screen
+    let account;
+    try {
+      account = await createController.settleAccount({
+        consentKey,
+        onWaiting: () => announce("Checking your account…", "pending"),
+      });
+    } catch {
+      account = { status: "account_check_pending", key: null };
+    } finally {
+      checkingAccount = false;
+      start.removeAttribute("aria-busy");
+    }
+    if (account.status === "account_changed") {
+      consentIdentityKey = null;
+      consentQuotaState = "checking";
+      createController.clearQuota?.();
+      announce("Your account changed, so nothing was created. Your idea is kept.");
+      return false;
+    }
+    if (account.status === "account_check_pending") {
+      announce(
+        "We couldn't check your account yet, so nothing was sent. Your idea is kept. Create again in a moment.",
+        "error",
+      );
+      return false;
+    }
+    announce("");
+    const active = account.status === "ready";
+    if (signedIn !== active) setSignedIn(active);
+    if (active) consentIdentityKey = account.key;
+    return true;
+  }
+  function askToSignIn() {
+    // Guest generation is off in v0.5.9; sign-in entry only.
+    announce("Sign in to create — guest creation is off. Your idea is kept.");
+    openDlg($("lw-landing-auth-dialog"));
+  }
+
   start.onclick = async () => {
-    if (creating) return;
+    if (creating || checkingAccount) return;
     if (progress.unreconciled && !pendingRetry) {
       announce(
         "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation.",
@@ -759,12 +804,9 @@ export function mountLanding({
       );
       return;
     }
-    if (!signedIn) {
-      // Guest generation is off in v0.5.9; sign-in entry only.
-      announce("Sign in to create — guest creation is off. Your idea is kept.");
-      openDlg($("lw-landing-auth-dialog"));
-      return;
-    }
+    if (createController?.settleAccount && !(await accountReady())) return;
+    if (!signedIn) return askToSignIn();
+    if (!brief.value.trim()) return sync(); // cleared while the account was being checked
     if (selectedTemplate >= 0 && createController?.templateSupported === false) {
       announce(
         "That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.",
@@ -874,9 +916,21 @@ export function mountLanding({
     }
   };
   $("lw-landing-consent-continue").onclick = async () => {
-    if (creating) return;
+    if (creating || checkingAccount) return;
     // Defense in depth: disabled state is not the only gate.
     if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (!$("lw-landing-consent-check").checked) return;
+    const consent = $("lw-landing-consent-check").checked;
+    if (createController?.settleAccount) {
+      const consentedFingerprint = briefFingerprint();
+      closeDlg($("lw-landing-consent-dialog"));
+      if (!(await accountReady(consentIdentityKey))) return;
+      if (!signedIn) return askToSignIn();
+      if (briefFingerprint() !== consentedFingerprint) {
+        announce("Your idea changed before it was sent, so nothing was created. Create again.");
+        return;
+      }
+    }
     if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
       consentIdentityKey = null;
       consentQuotaState = "checking";
@@ -885,8 +939,7 @@ export function mountLanding({
       announce("Your account changed, so nothing was created. Your idea is kept.");
       return;
     }
-    const consent = $("lw-landing-consent-check").checked;
-    closeDlg($("lw-landing-consent-dialog"));
+    if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
       const attemptId = "attempt-" + ++attemptSeq + "-" + Date.now();
       const dispatchedFingerprint = briefFingerprint();
