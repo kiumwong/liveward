@@ -1,5 +1,7 @@
 # Reference system roadmap
 
+Use V8 for Inspiration, analysis results, feature previews, selection and return to Create. Retain the acquisition constraints below. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 How Liveward turns public websites into design inspiration, in priority order.
 The reference system is founder-only pilot scope: bounded, read-only analysis of
 public HTTPS sites, with typed observations — never prose, code, URLs, brands

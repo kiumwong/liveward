@@ -1,5 +1,9 @@
 # Liveward agent instructions
 
+## Required for every customer-facing change
+
+Use the [Studio V8 design standard](docs/STUDIO-DESIGN.md) for new work, open branches, fixes and reviews. Identify the V8 screen or nearest existing pattern before implementation. Match fonts, sizes, formatting, spacing, logo, layout, responsive states and interaction behavior exactly. Choose suitable licensed placeholder imagery within the fixed frames. Record desktop and mobile comparisons in the PR. Document a proposed exception separately and obtain Kiu’s approval before adopting it. Preserve functional, accessibility and release requirements.
+
 Current release gate: [V0.5.9](docs/V0.5.9.md). Do not treat an exact-tree local pass as hosted readiness, or reuse a one-time approval for a different tree. Keep documentation integration inside the final reviewed identity; no paid CI, remote migration, automatic deployment or activation without the corresponding founder approval.
 
 Mission: bring any vision to life through creation and managed deployment. Read docs/BRD-PRD.md, MVP.md, ARCHITECTURE.md, ROADMAP.md, DECISIONS.md and DEPLOYMENT.md before changes. Keep scope founder-only static pilot until release gates are met.
