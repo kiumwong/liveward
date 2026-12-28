@@ -166,7 +166,8 @@ export async function artifactDigest(html) {
 
 // Builds and validates the public page for one saved revision the caller owns.
 // Read-only: the review screen uses it, and requestChange repeats it before
-// recording. `build(html)` returns the public page or throws PublicationError.
+// recording. `build(html, { owner, projectId, revisionId })` returns the public
+// page or throws PublicationError.
 // Returns null when the caller has no such project or revision.
 export async function prepareArtifact(db, { owner, projectId, revisionId }, build = (h) => h) {
   const rev = await db.first(
@@ -175,7 +176,7 @@ export async function prepareArtifact(db, { owner, projectId, revisionId }, buil
     [projectId, revisionId, owner],
   );
   if (!rev) return null;
-  const html = await build(rev.html);
+  const html = await build(rev.html, { owner, projectId, revisionId });
   if (!validDocument(html))
     throw new PublicationError("invalid_document", "The page is not a complete HTML document.");
   return { html, digest: await artifactDigest(html) };
@@ -593,6 +594,24 @@ export async function publicationStatus(db, { owner, projectId }, check) {
   if (evidence?.state === "unknown") return { ...base, status: "unconfirmed" };
   if (row.desired_revision === null) return { ...base, status: "removing" };
   return { ...base, status: row.served_state === "live" ? "updating" : "publishing" };
+}
+
+// What the server recorded for one operation, for a caller that lost the
+// response. Read-only. null means this owner has no such operation for the
+// project, so sending the same operation again is safe.
+export async function operationStatus(db, { owner, projectId, opKey }) {
+  if (typeof owner !== "string" || !owner)
+    throw new PublicationError("unauthenticated", "A verified owner is required.");
+  if (!is(ID, projectId)) throw new PublicationError("invalid", "Invalid project.");
+  if (!is(KEY, opKey)) throw new PublicationError("invalid", "Invalid operation key.");
+  const row = await db.first(
+    `SELECT o.kind, o.epoch, o.status FROM projects p LEFT JOIN publication_ops o
+            ON o.project_id = p.project_id AND o.owner = p.owner AND o.op_key = ?3
+            WHERE p.project_id = ?1 AND p.owner = ?2`,
+    [projectId, owner, opKey],
+  );
+  if (!row) throw new PublicationError("not_found", "Project not found.");
+  return row.kind ? { kind: row.kind, epoch: row.epoch, status: row.status } : null;
 }
 
 // Founder-only ownership transfer (also the first step of deleting a

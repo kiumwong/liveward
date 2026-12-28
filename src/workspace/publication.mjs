@@ -8,6 +8,7 @@
 // writes to `projects`, so it fails closed on this schema.
 import {
   HOLDS,
+  operationStatus,
   prepareArtifact,
   publicationStatus,
   PublicationError,
@@ -30,6 +31,12 @@ export const workspacePublicationSchema = [
   `CREATE TRIGGER publication_project_delete_guard BEFORE DELETE ON workspace_projects
     WHEN EXISTS (SELECT 1 FROM publications x WHERE x.project_id=OLD.id AND ${HOLDS})
     BEGIN SELECT RAISE(ABORT,'site removal is not confirmed'); END`,
+  // An account with publishing records must be closed to publishing before it
+  // is erased, so forgetAccount can find and clear them afterwards.
+  `CREATE TRIGGER publication_account_delete_guard BEFORE DELETE ON auth_accounts
+    WHEN EXISTS (SELECT 1 FROM publication_ops WHERE owner=OLD.id)
+      AND NOT EXISTS (SELECT 1 FROM publication_closures WHERE owner=OLD.id)
+    BEGIN SELECT RAISE(ABORT,'account sites are not closed'); END`,
 ];
 
 // The core's store interface over a Workers D1 binding.
@@ -53,7 +60,7 @@ export const d1Adapter = (d1) => ({
 
 const digest = /^[A-Za-z0-9_-]{43}$/;
 
-// `build(html)` turns a saved document into the public page. `limits(owner)`
+// `build(html, { owner, ... })` turns a saved document into the public page. `limits(owner)`
 // resolves the plan and hosting limits on the server. `check` is the hosting
 // evidence. Every call names a session, never an account: the owner is always
 // the active account that session belongs to.
@@ -102,6 +109,10 @@ export function createWorkspacePublisher({
         { ...request, owner },
         { build, limits: request.kind === "publish" ? await limits(owner) : undefined },
       );
+    },
+    // What was recorded for an operation whose response was lost.
+    async operation(session, { projectId, opKey }) {
+      return operationStatus(db, { owner: await account(session), projectId, opKey });
     },
     async status(session, { projectId }) {
       return publicationStatus(db, { owner: await account(session), projectId }, check);

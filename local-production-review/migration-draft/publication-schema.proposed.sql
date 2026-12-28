@@ -38,3 +38,8 @@ CREATE TABLE publication_closures (
 CREATE TRIGGER publication_project_delete_guard BEFORE DELETE ON workspace_projects
     WHEN EXISTS (SELECT 1 FROM publications x WHERE x.project_id=OLD.id AND x.epoch > 0 AND NOT (x.served_epoch = x.epoch AND x.served_state IN ('revoked', 'blocked')))
     BEGIN SELECT RAISE(ABORT,'site removal is not confirmed'); END;
+
+CREATE TRIGGER publication_account_delete_guard BEFORE DELETE ON auth_accounts
+    WHEN EXISTS (SELECT 1 FROM publication_ops WHERE owner=OLD.id)
+      AND NOT EXISTS (SELECT 1 FROM publication_closures WHERE owner=OLD.id)
+    BEGIN SELECT RAISE(ABORT,'account sites are not closed'); END;

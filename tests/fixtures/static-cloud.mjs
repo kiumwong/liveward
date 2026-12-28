@@ -20,12 +20,28 @@ export function d1(sqlite, { failReads = false } = {}) {
           if (failReads) return { success: false };
           return { success: true, results: sqlite.prepare(sql).all(...params) };
         },
+        async first() {
+          if (failReads) throw Error("read failed");
+          return sqlite.prepare(sql).get(...params) ?? null;
+        },
         async run() {
           const r = sqlite.prepare(sql).run(...params);
           return { success: true, meta: { changes: Number(r.changes) } };
         },
       });
       return { bind };
+    },
+    async batch(statements) {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        const out = [];
+        for (const s of statements) out.push(await s.all());
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (e) {
+        sqlite.exec("ROLLBACK");
+        throw e;
+      }
     },
   };
 }

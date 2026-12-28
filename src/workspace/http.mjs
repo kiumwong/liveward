@@ -11,7 +11,7 @@ const maximumBody = 32768;
 // Match the candidate generation/quota ingress. Count every occurrence of
 // the session name, including malformed whitespace or a missing equals sign,
 // rather than allowing an otherwise valid cookie to hide ambiguity.
-function workspaceSessionToken(cookie) {
+export function workspaceSessionToken(cookie) {
   const parts = (cookie ?? "")
     .split(";")
     .map((part) => part.trim())
@@ -26,7 +26,7 @@ const responseHeaders = {
 const json = (body, status = 200) => Response.json(body, { status, headers: responseHeaders });
 const error = (code, status) => json({ error: code }, status);
 
-async function boundedBody(request, limit = maximumBody) {
+export async function boundedBody(request, limit = maximumBody) {
   if (!request.body) throw Error("Missing body");
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });

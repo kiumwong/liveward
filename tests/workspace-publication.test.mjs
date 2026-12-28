@@ -172,6 +172,10 @@ test("a session publishes its own account's saved version; everyone else is refu
   // Account closure: the site comes down first, then the project can go.
   const erase = () => run("DELETE FROM workspace_projects WHERE owner = ?", A);
   await assert.rejects(erase(), /site removal is not confirmed/);
+  await assert.rejects(
+    run("DELETE FROM auth_accounts WHERE id = ?", A),
+    /account sites are not closed/,
+  );
   await run("UPDATE auth_accounts SET active = 0 WHERE id = ?", A);
   await assert.rejects(
     publisher.change(session("a"), { ...request, kind: "unpublish" }),
