@@ -1,6 +1,7 @@
 // Local-only bridge for actual public/index.html + exact staged browser modules
 // + actual production composition on disposable Workerd/D1. No public
 // listener, live OAuth, provider call or production deployment.
+import { rehearseReloadDuringCreate } from "./landing-reload-recovery.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -31,6 +32,7 @@ export async function runJoinedStudioBridge({
   fixtureOrigin,
   account,
   createAccounts,
+  db,
   escapedHtml,
   marker,
   accountRef,
@@ -779,7 +781,19 @@ export async function runJoinedStudioBridge({
             await lctx.close();
           }
         }
-        if (landingOnly) continue;
+        if (landingOnly) {
+          await rehearseReloadDuringCreate({
+            browser,
+            listenerOrigin,
+            width,
+            db,
+            counts,
+            accounts: createAccounts.reload[width === 1440 ? "desktop" : "mobile"],
+            prompt: "A bakery called Rise & Crumb " + marker,
+            expectedHtml: escapedHtml,
+          });
+          continue;
+        }
         // Create with no website open: one action, one new website, one generation.
         const scenarios = [
           {

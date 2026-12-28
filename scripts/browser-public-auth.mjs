@@ -125,6 +125,7 @@ try {
     "bound-request.mjs",
     "bound-session.mjs",
     "canonical-adapter.mjs",
+    "create-attempt-recovery.mjs",
     "conflict-resolution.mjs",
     "connectivity-retry.mjs",
     "dashboard-nav.mjs",

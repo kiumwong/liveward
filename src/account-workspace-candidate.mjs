@@ -2,6 +2,10 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import {
+  createAccountGenerationStatusHttp,
+  GENERATION_STATUS_PATH,
+} from "./account-generation-status.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
@@ -35,7 +39,7 @@ export function createAccountWorkspaceCandidateRouter({
     throw Error("Explicit trusted HTTPS Studio origin required");
   const localKey = new Uint8Array(key);
 
-  return async (request, env) => {
+  return async (request, env, ctx) => {
     const path = new URL(request.url).pathname;
     if (path === STUDIO_CONFIG_PATH)
       return studioWorkspaceConfig(request, {
@@ -72,6 +76,19 @@ export function createAccountWorkspaceCandidateRouter({
           readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
         })(request);
       }
+      if (path === GENERATION_STATUS_PATH) {
+        const accountBinding = await createWorkspaceAccountBinding({
+          mode,
+          db: env.DB.withSession("first-primary"),
+          key: localKey,
+        });
+        return await createAccountGenerationStatusHttp({
+          mode,
+          studioOrigin,
+          db: env.DB,
+          accountBinding,
+        })(request);
+      }
       if (generation) {
         const accountBinding = await createWorkspaceAccountBinding({
           mode,
@@ -87,6 +104,7 @@ export function createAccountWorkspaceCandidateRouter({
           accountBinding,
           provider,
           deliveryDb: env.DB,
+          waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }
       const handle = await createBoundWorkspaceHttp({
