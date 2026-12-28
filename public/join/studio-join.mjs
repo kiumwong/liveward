@@ -725,6 +725,7 @@ export function createQuotaFetchAdapter({
   quotaClient = null,
   createAccountQuotaClient = null,
   getIdentity = null,
+  isConfirmedSignedOut = null,
 } = {}) {
   // Dot 55b8af63 (5): compose canonical quota client (account ref +
   // fresh quota-request header, verified view); raw GET is removed.
@@ -777,6 +778,14 @@ export function createQuotaFetchAdapter({
     }
   };
   const render = (outcome = null, { checking = false, presentFinal = null } = {}) => {
+    // Presentation only: a settled signed-out answer must remain hidden even
+    // when a later lifecycle invalidation or clearForOperation repaints quota.
+    // Neither an absent lease by itself nor an unanswered check proves sign-out.
+    if (isConfirmedSignedOut?.() === true && identityKey() === null) {
+      outcome = { status: "sign_in_required" };
+      checking = false;
+      presentFinal = null;
+    }
     checkingPresentation = checking;
     if (checking) clearAnnouncedQuota();
     // A11y residual: signed out, no new quota announcement is made
@@ -785,7 +794,7 @@ export function createQuotaFetchAdapter({
     // origin copy only (a newer non-quota message survives) and
     // reset dedupe so sign-in re-announces the returning view.
     if (outcome?.status === "sign_in_required") clearAnnouncedQuota(true);
-    const snapshot = readCurrent();
+    const snapshot = outcome?.status === "sign_in_required" ? null : readCurrent();
     const presented = presentQuota(presenterInputFromView(snapshot));
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
       throw Error("stale quota copy rejected");
@@ -2212,7 +2221,11 @@ async function bootstrapStudioJoinInner({
   // "Resets daily" in the joined copy; interface unchanged).
   const quotaRoot = doc.createElement("div");
   quotaRoot.id = "joinQuota";
-  (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
+  // Keep one quota presenter near the work area, outside any stage that can be hidden.
+  // Recovery controls and account announcements must survive landing/editor transitions.
+  const landingRoot = doc.querySelector("#lw-landing-root");
+  if (landingRoot?.parentNode) landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
+  else (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
   const generationRef = { current: null };
   const presentation = createAccountQuotaPresentation({
     root: quotaRoot,
@@ -2225,6 +2238,7 @@ async function bootstrapStudioJoinInner({
     createAccountQuotaClient,
     quotaClient,
     getIdentity: identityHolder.get,
+    isConfirmedSignedOut: () => signedOutAnswer,
     presentation,
     announce: (m, options) => live.announce(m, options),
     clearAnnouncement: () => live.clearQuotaAnnouncement(),
