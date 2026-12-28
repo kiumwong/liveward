@@ -1302,15 +1302,27 @@ html[data-workspace-mount="on"] .lw-landing-inspire-summary {
   margin: 8px 0;
 }
 html[data-workspace-mount="on"] .lw-landing-inspire-chip {
-  display: inline-flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 2px 6px;
   align-items: center;
   border: 1px solid var(--lw-line);
-  border-radius: 999px;
-  padding: 4px 6px 4px 12px;
+  border-radius: 16px;
+  padding: 6px 6px 6px 12px;
   max-width: 100%;
 }
+html[data-workspace-mount="on"] .lw-landing-inspire-chip button {
+  grid-row: 1;
+}
+html[data-workspace-mount="on"] .lw-landing-inspire-chip small {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+html[data-workspace-mount="on"] .lw-landing-inspire-chip[data-state="failed"] {
+  border-color: #a33a2a;
+}
 html[data-workspace-mount="on"] .lw-landing-inspire-chip span {
+  grid-row: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
