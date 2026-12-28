@@ -69,6 +69,10 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
   - Paid providers come in only once subscriptions bring in revenue, and each one is a separate founder decision.
 - **Unchanged:** every fallback counts inside the shared daily caps (25 total a day app-wide, 5 per signed-in person, and a guest pool of 5 a day at 1 per guest, inside the same 25; guest pool recorded in #58) and adds no extra capacity or second budget. The cap stays 25 until the founder approves a raise. It's one account per provider with no key rotation, the prompts and quality checks are identical, and the policy is $0 with no billing on free accounts.
 
+## Inspiration in signed-in Create (Dec 27, 2026)
+
+Implementation of the #229 engineering decision; see [scope and limits](reference-system-roadmap.md). Off by default behind `WORKSPACE_INSPIRATION`. Links are checked before generation consent and reused unchanged by Create. The browser-rendering fallback is not offered to accounts. Dot's review recommended leaving links unavailable because the server cannot pin a connection to the address it checked. The founder accepted that remaining risk as very low (Dec 27, 2026 ET). It holds only while the Worker has no private-network binding. Release and switch-on still need founder approval.
+
 ## Photos and AI-generated images (Dec 12, 2026)
 
 Founder decisions (Dave, project thread, Dec 12, 2026):

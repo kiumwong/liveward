@@ -5,6 +5,7 @@
 // Reuses existing modules: starter-previews.js (exact previews),
 // sign-in.html entry, account-generation-client boundary via injected
 // generation client. No live inference from this module itself.
+import { inspirationFailureCopy, inspirationReadyCopy } from "./lw-landing-inspiration.mjs";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
@@ -116,8 +117,11 @@ export function mountLanding({
       brief: brief.value,
       siteName: $("lw-landing-site-name").value,
       selectedTemplate,
-      refs: inspireRefs.map((r) => r.url),
+      refs: inspireRefs.map((r) => [r.url, r.trait ?? ""]),
     });
+  // The idea as it was when consent was asked for.
+  let consentFingerprint = null;
+  let checkingInspiration = false;
   let lastFocus = null;
   const inspireRefs = [];
 
@@ -175,6 +179,7 @@ export function mountLanding({
             inspireRefs.push({
               url: r.url,
               trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+              authorized: r.authorized === true,
               // Evidence is never persisted; a restored reference is
               // pending again until checked before Create (#229).
               state: "pending",
@@ -187,7 +192,7 @@ export function mountLanding({
   function sync() {
     const unchangedCreated =
       createdFingerprint !== null && briefFingerprint() === createdFingerprint;
-    start.disabled = creating || !brief.value.trim() || unchangedCreated;
+    start.disabled = creating || checkingInspiration || !brief.value.trim() || unchangedCreated;
     start.textContent = creating
       ? "Creating your website…"
       : unchangedCreated
@@ -336,6 +341,24 @@ export function mountLanding({
     });
   }
 
+  // A resolver that names no failed link leaves every link unconfirmed.
+  function markFailedInspiration(result, among = inspireRefs) {
+    if (result?.status === "resolved") return;
+    const failed = new Set(result?.failedUrls ?? inspireRefs.map((r) => r.url));
+    for (const r of inspireRefs)
+      if (among.includes(r) && failed.has(r.url)) {
+        r.state = "failed";
+        r.code = result?.failures?.find((f) => f.url === r.url)?.code;
+      }
+  }
+  // Land on the link that needs attention, not on one that is ready.
+  function focusInspiration() {
+    (
+      doc.querySelector('.lw-landing-inspire-chip[data-state="failed"] button') ??
+      doc.querySelector(".lw-landing-inspire-chip button")
+    )?.focus();
+  }
+
   function renderInspire() {
     const t = $("lw-landing-inspiration-toggle");
     // v0.5.9 canonical contract: inspiration is off (#229/#233).
@@ -354,14 +377,19 @@ export function mountLanding({
       const sp = doc.createElement("span");
       const stateCopy =
         r.state === "ready"
-          ? " · ready"
+          ? inspirationReadyCopy(r.limit)
           : r.state === "failed"
-            ? " · couldn't check — retry or remove"
+            ? inspirationFailureCopy(r.code)
             : r.state === "checking"
-              ? " · checking…"
-              : " · will be checked before Create";
-      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + stateCopy;
+              ? "Checking…"
+              : "Will be checked before Create";
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "");
       chip.appendChild(sp);
+      // Its own line, so a long address never hides what happened.
+      const note = doc.createElement("small");
+      note.textContent = stateCopy;
+      chip.dataset.state = r.state;
+      chip.appendChild(note);
       if (r.state === "failed") {
         const retry = doc.createElement("button");
         retry.type = "button";
@@ -377,7 +405,7 @@ export function mountLanding({
       x.onclick = () => {
         inspireRefs.splice(i, 1);
         renderInspire();
-        persist();
+        sync();
         announce("Inspiration removed.");
         t.focus();
       };
@@ -605,7 +633,7 @@ export function mountLanding({
         doc.querySelector(".lw-landing-inspire-chip button") &&
         inspireRefs.some((x) => x.state === "failed")
       ) {
-        doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+        focusInspiration();
       } else brief.focus();
     }
     // "wait" is disabled by design (limit/busy): no action to take.
@@ -718,6 +746,8 @@ export function mountLanding({
     inspireRefs.push({
       url: u.href,
       trait: $("lw-landing-trait").value.trim().slice(0, 200),
+      // The permission box above was ticked for this exact link.
+      authorized: true,
       state: "pending",
     });
     $("lw-landing-ref").value = "";
@@ -725,7 +755,7 @@ export function mountLanding({
     $("lw-landing-rights").checked = false;
     err.textContent = "";
     renderInspire();
-    persist();
+    sync();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
     closeDlg($("lw-landing-inspire-dialog"));
     announce("Inspiration added to your brief.");
@@ -798,6 +828,12 @@ export function mountLanding({
   // closed and the result handler marks the failed references.
   async function checkInspiration() {
     if (!inspireRefs.length || !createController?.resolveInspiration) return true;
+    if (checkingInspiration) return false;
+    checkingInspiration = true;
+    // An ordinary tab switch must not refresh the workspace under the check.
+    const release = createController.hold?.();
+    // The links themselves, not their addresses: one removed and added again is a new link.
+    const checked = [...inspireRefs];
     for (const r of inspireRefs) if (r.state !== "ready") r.state = "checking";
     renderInspire();
     start.disabled = true;
@@ -806,27 +842,38 @@ export function mountLanding({
     let result;
     try {
       result = await createController.resolveInspiration(
-        inspireRefs.map((r) => ({ url: r.url, trait: r.trait })),
+        inspireRefs.map((r) => ({ url: r.url, trait: r.trait, authorized: r.authorized })),
       );
     } catch {
-      result = { status: "references_unresolved", failedUrls: inspireRefs.map((r) => r.url) };
+      result = { status: "references_unresolved", failedUrls: checked.map((r) => r.url) };
+    } finally {
+      checkingInspiration = false;
+      release?.();
     }
-    const failed = new Set(result?.failedUrls ?? []);
+    // A link added while the check ran was not part of it and stays pending.
+    markFailedInspiration(result, checked);
     for (const r of inspireRefs)
-      r.state = result?.status === "resolved" ? "ready" : failed.has(r.url) ? "failed" : "pending";
+      if (checked.includes(r) && r.state !== "failed") {
+        r.state = "ready";
+        r.limit = result?.limits?.find((l) => l.url === r.url)?.limit;
+      }
     renderInspire();
     persist();
     start.removeAttribute("aria-busy");
     sync();
-    if (result?.status === "resolved") {
+    const unchanged =
+      inspireRefs.length === checked.length && inspireRefs.every((r, i) => r === checked[i]);
+    if (unchanged && inspireRefs.every((r) => r.state === "ready")) {
       announce("Inspiration checked and ready.");
       return true;
     }
     announce(
-      "We couldn't check an inspiration website. Retry it or remove it below, then create. Your idea is kept.",
+      inspireRefs.some((r) => r.state === "failed")
+        ? "We couldn't check an inspiration website. Nothing was generated and no allowance was used. Retry it or remove it, then create. Your idea is kept."
+        : "Your inspiration changed while it was being checked. Choose Create website again when it looks right. Your idea is kept.",
       "error",
     );
-    doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+    focusInspiration();
     return false;
   }
 
@@ -907,12 +954,13 @@ export function mountLanding({
       announce(
         "Finish adding your inspiration websites first, or remove them below, then create. Your idea is kept.",
       );
-      doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+      focusInspiration();
       return;
     }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
+    consentFingerprint = briefFingerprint();
     consentIdentityKey = createController?.identityKey?.() ?? null;
     // #230: checking shows no counts/reset claim; visible text only,
     // announcement set once when the known view arrives (no duplicate).
@@ -1004,14 +1052,17 @@ export function mountLanding({
     if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
     if (createController?.settleAccount) {
-      const consentedFingerprint = briefFingerprint();
       closeDlg($("lw-landing-consent-dialog"));
       if (!(await accountReady(consentIdentityKey))) return;
       if (!signedIn) return askToSignIn();
-      if (briefFingerprint() !== consentedFingerprint) {
-        announce("Your idea changed before it was sent, so nothing was created. Create again.");
-        return;
-      }
+    }
+    const unchecked =
+      !!createController?.resolveInspiration && inspireRefs.some((r) => r.state !== "ready");
+    if (briefFingerprint() !== consentFingerprint || unchecked) {
+      if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
+      announce("Your idea changed before it was sent, so nothing was created. Create again.");
+      if (unchecked) focusInspiration();
+      return;
     }
     if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
       consentIdentityKey = null;
@@ -1075,8 +1126,7 @@ export function mountLanding({
         }
         if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
-          const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
-          for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
+          markFailedInspiration(r);
           renderInspire();
         }
         if (r?.status === "sign_in_required") setSignedIn(false);

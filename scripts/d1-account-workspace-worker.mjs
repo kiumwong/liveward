@@ -120,6 +120,11 @@ const mf = new Miniflare({
             type: "json",
             value: process.argv.includes("--landing-only") ? "true" : "false",
           },
+          // Inspiration in Create (#229) follows the same rule: on only in the landing run.
+          WORKSPACE_INSPIRATION: {
+            type: "json",
+            value: process.argv.includes("--landing-only") ? "on" : "off",
+          },
           GOOGLE_AUTH_MODE: { type: "json", value: "public" },
           PUBLIC_GOOGLE_AUTH_ENABLED: { type: "json", value: "true" },
           STUDIO_ORIGIN: { type: "json", value: origin },
@@ -140,6 +145,22 @@ import {WORKSPACE_MANIFEST_PATH} from "./src/workspace-production-policy.mjs";
 let mockCalls = 0;
 let holdMockProvider = false;
 let mockFailure = "none";
+let lastProviderInput = "";
+let blockedSiteReads = 0;
+// Synthetic public web for #229. Every outbound request of this Worker ends here, so no
+// real address is ever contacted; anything unexpected throws.
+globalThis.fetch = async (input) => {
+  const url = new URL(typeof input === "string" ? input : input.url);
+  if (["cloudflare-dns.com","dns.google"].includes(url.hostname))
+    return Response.json({Status:0,Answer:url.searchParams.get("type")==="A"?[{type:1,data:"93.184.216.34"}]:[]});
+  const page = (body) => new Response("<!doctype html><html><head><style>.g{display:grid;color:#aabbcc}</style></head><body>"+body+"</body></html>",{headers:{"Content-Type":"text/html"}});
+  if (url.hostname === "ready.example.com") return page("<header></header><main><h1>Ready</h1></main>");
+  if (url.hostname === "large.example.com") return page("<main><h1>Large</h1><section></section></main>"+"<p>word</p>".repeat(230000));
+  // Refuses the first read of each run, then answers: the retry case.
+  if (url.hostname === "flaky.example.com") return blockedSiteReads++ % 2 === 0 ? new Response("",{status:403}) : page("<main><h1>Flaky</h1></main>");
+  if (url.hostname === "blocked.example.com") return new Response("",{status:403});
+  throw Error("Unexpected outbound request in fixture");
+};
 // Local fixture instrumentation only. No query text, inputs or customer rows logged.
 function fixtureMeter(){
  const counts={source:{queries:0,reads:0,writes:0,missing:0},receipt:{queries:0,reads:0,writes:0,missing:0}};
@@ -197,7 +218,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      AI:{run(_id,options){mockCalls++;return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
+      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
       : await productionWorkspaceRoute(req,productionEnv,{release:{manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
@@ -207,6 +228,8 @@ export default {async fetch(req,env,ctx){
   }
   if (req.method === "GET" && new URL(req.url).pathname === "/__fixture/mock-calls")
     return Response.json(mockCalls);
+  if (req.method === "GET" && new URL(req.url).pathname === "/__fixture/last-provider-input")
+    return Response.json(lastProviderInput);
   if (req.method === "POST" && new URL(req.url).pathname === "/__fixture/hold-provider") {
     holdMockProvider = true;
     return new Response(null,{status:204});
@@ -2001,7 +2024,10 @@ try {
     "/api/metrics",
   ]) {
     for (const [identity, extra, status, code] of [
-      [G, {}, 404, "disabled"],
+      // On in the landing run only (#229): this body is not a permitted link, so still refused.
+      disabledPath === "/api/references" && process.argv.includes("--landing-only")
+        ? [G, {}, 400, "invalid_input"]
+        : [G, {}, 404, "disabled"],
       [null, {}, 401, "sign_in_required"],
       [G, { Authorization: "Bearer fixture-pilot-bearer-not-a-real-secret" }, 403, "forbidden"],
     ]) {
@@ -2142,10 +2168,11 @@ try {
       desktop: { ok: await seed(14), fail: await seed(15) },
       mobile: { ok: await seed(16), fail: await seed(17) },
       landing: { desktop: await seed(18), mobile: await seed(19) },
+      inspiration: { desktop: await seed(20), mobile: await seed(21) },
       reload: {
         // One outcome per width: the shared fixture pool has no room for all four.
-        desktop: { generated: await seed(20) },
-        mobile: { overdue: await seed(21) },
+        desktop: { generated: await seed(22) },
+        mobile: { overdue: await seed(23) },
       },
     };
     await runJoinedStudioBridge({
