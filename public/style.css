@@ -1264,6 +1264,19 @@ html[data-workspace-mount="on"] .lw-landing-template-note {
   margin-top: 10px;
   color: var(--lw-muted);
 }
+html[data-workspace-mount="on"] .lw-landing-footer {
+  margin-top: 24px;
+  padding: 16px 0 8px;
+  font-size: 13px;
+}
+html[data-workspace-mount="on"] .lw-landing-footer a {
+  color: var(--lw-muted);
+  /* Job 8123156569: 44px tap target (was 17px). */
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
+}
 html[data-workspace-mount="on"] #lw-landing-login {
   border: 0;
   background: transparent;

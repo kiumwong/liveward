@@ -749,6 +749,18 @@ export function createQuotaFetchAdapter({
   };
   let lastAnnouncement = null;
   let lastAnnouncementRestated = false;
+  // Dot 8119826445: a same-identity refresh of an already-known view
+  // keeps the known copy on screen (no checking flicker); the final
+  // render still replaces it, so failures are never masked. The key
+  // is the verified account the known view was fetched for.
+  let knownIdentityKey = null;
+  const identityKey = () => {
+    try {
+      return snapshotIdentity(getIdentity?.())?.accountRef ?? null;
+    } catch {
+      return null;
+    }
+  };
   let quotaCopyVisible = false;
   let checkingPresentation = false;
   const clearAnnouncedQuota = (reset = false) => {
@@ -766,6 +778,12 @@ export function createQuotaFetchAdapter({
   const render = (outcome = null, { checking = false, presentFinal = null } = {}) => {
     checkingPresentation = checking;
     if (checking) clearAnnouncedQuota();
+    // A11y residual: signed out, no new quota announcement is made
+    // (below), so without clearing, the previous account's quota
+    // copy stays in the live region as stale text. Clear quota-
+    // origin copy only (a newer non-quota message survives) and
+    // reset dedupe so sign-in re-announces the returning view.
+    if (outcome?.status === "sign_in_required") clearAnnouncedQuota(true);
     const snapshot = readCurrent();
     const presented = presentQuota(presenterInputFromView(snapshot));
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
@@ -810,6 +828,7 @@ export function createQuotaFetchAdapter({
       }
     } else if (
       !checking &&
+      outcome?.status !== "sign_in_required" &&
       presented.announcement &&
       (presented.announcement !== lastAnnouncement || quotaCopyVisible !== lastAnnouncementRestated)
     ) {
@@ -835,8 +854,19 @@ export function createQuotaFetchAdapter({
     async refresh({ presentFinal = null } = {}) {
       const myEpoch = epoch,
         mySeq = ++refreshSeq;
-      suspended = true;
-      render(null, { checking: true }); // neutral: hide counts/reset before transport
+      const keyBefore = identityKey();
+      // Keep-known only when the on-screen view is known AND belongs
+      // to the identity still verified now; otherwise neutral
+      // checking hides counts/reset before transport as before.
+      const keepKnown =
+        !suspended &&
+        keyBefore !== null &&
+        keyBefore === knownIdentityKey &&
+        readCurrent() !== null;
+      if (!keepKnown) {
+        suspended = true;
+        render(null, { checking: true });
+      }
       let outcome = null;
       try {
         outcome = await canonicalQuota?.refresh?.();
@@ -847,12 +877,27 @@ export function createQuotaFetchAdapter({
       // caller; a signed-in session change (identity) never is.
       if (myEpoch !== epoch) return freeze({ stale: true, reason: "identity" });
       if (mySeq !== refreshSeq) return freeze({ stale: true, reason: "superseded" });
+      if (keepKnown && identityKey() !== keyBefore) {
+        // Account changed mid-refresh without an identity switch:
+        // never leave the previous account's counts on screen.
+        knownIdentityKey = null;
+        suspended = true;
+        try {
+          canonicalQuota?.clear?.();
+        } catch {
+          /* still suspended */
+        }
+        render({ status: "session_changed" });
+        return freeze({ stale: true, reason: "identity" });
+      }
       suspended = outcome?.status !== "updated";
       const known = readCurrent() !== null;
+      knownIdentityKey = known ? identityKey() : null;
       const presented = render(outcome, { presentFinal });
       return freeze({ stale: false, known, presented, quotaCopyVisible });
     },
     identitySwitch({ checking = false } = {}) {
+      knownIdentityKey = null;
       clearAnnouncedQuota(true);
       suspended = true;
       localOperation = null;
@@ -866,6 +911,7 @@ export function createQuotaFetchAdapter({
       return checking ? render(null, { checking: true }) : render({ status: "session_changed" });
     },
     clearForOperation() {
+      knownIdentityKey = null;
       suspended = true;
       refreshSeq += 1;
       try {
@@ -876,6 +922,7 @@ export function createQuotaFetchAdapter({
       return render();
     },
     beginOperation() {
+      knownIdentityKey = null;
       suspended = true;
       refreshSeq += 1;
       localOperation = Symbol();
@@ -2161,6 +2208,13 @@ async function bootstrapStudioJoinInner({
     announce: (m, options) => live.announce(m, options),
     clearAnnouncement: () => live.clearQuotaAnnouncement(),
   });
+  // R9.2 dashboard entry: refresh quota alongside the project list
+  // (workspace-mount refreshes projects on this stage event), so a
+  // settled "couldn't verify usage" state recovers on return instead
+  // of persisting until Check again. Identity-fenced inside adapter.
+  doc.addEventListener?.("liveward:stage", (e) => {
+    if (e?.detail === "projects" && identityHolder.get()) quotaAdapter.refresh().catch(() => {});
+  });
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.
@@ -2515,9 +2569,11 @@ async function bootstrapStudioJoinInner({
             if (!lifecycleCurrent()) return null;
           } else {
             if (intent && sequence === returnSequence) clearReturnView();
-            // No verified view returned. End the neutral presentation truthfully
-            // without requesting usage, retaining counts or granting permission.
-            quotaAdapter.renderOutcome({ status: "unknown" });
+            // No verified identity. Dot 8122706818: this is the
+            // signed-out presentation (paintSignin above already
+            // treats it so), not an unknown-usage notice — hide the
+            // quota section instead of implying edit/save/reopen.
+            quotaAdapter.renderOutcome({ status: "sign_in_required" });
           }
           return next;
         }
@@ -2532,7 +2588,10 @@ async function bootstrapStudioJoinInner({
           await mount.refreshIdentity?.().catch(() => {});
         }
         if (next) await quotaAdapter.refresh().catch(() => {});
-        else quotaAdapter.renderOutcome({ status: "unknown" });
+        // Dot 8122706818: no verified identity on refresh (initial
+        // signed-out mount included) hides the quota notice; the
+        // landing sign-in prompt is the truthful next step.
+        else quotaAdapter.renderOutcome({ status: "sign_in_required" });
         return next;
       },
     });
