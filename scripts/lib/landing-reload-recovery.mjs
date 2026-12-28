@@ -155,6 +155,40 @@ export async function rehearseReloadDuringCreate({
           .bind(account.accountId)
           .all();
         assert.deepEqual(results, [{ op_key: sentOperation, state: "dispatched" }]);
+        // Reload again and press Create before the account check answers. The
+        // answer brings the recovery screen, so that press must end there.
+        const held = [];
+        let holding = true;
+        await page.route("**/api/workspace/account-binding", async (route) => {
+          if (holding) await new Promise((resolve) => held.push(resolve));
+          return route.continue().catch(() => {});
+        });
+        const heldCheck = async () => {
+          for (let n = 0; n < 100 && held.length === 0; n++) await page.waitForTimeout(100);
+          assert.ok(held.length > 0, "an account check is held");
+        };
+        await page.reload();
+        await heldCheck();
+        await page.evaluate(() => {
+          globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+          globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+        });
+        held.shift()();
+        await heldCheck();
+        await composerReady();
+        await page.click("#lw-landing-create");
+        holding = false;
+        for (const go of held.splice(0)) go();
+        await progress.waitFor({ state: "visible", timeout: 20000 });
+        await page.waitForTimeout(1500);
+        assert.equal(
+          await page.evaluate(
+            () => globalThis.document.getElementById("lw-landing-consent-dialog").open,
+          ),
+          false,
+          "an early press never opens consent over the recovery screen",
+        );
+        assert.equal(counts.generation, generationsBeforeReload);
         assert.deepEqual(errors, []);
         console.log(
           `PASS native reload during Create at ${width}px (overdue): reported unconfirmed, still blocked, nothing resent or closed`,

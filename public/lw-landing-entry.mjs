@@ -131,14 +131,31 @@ export function composeLandingPiece({
   }
   // A fixed destination is a navigation request only. Let Studio's
   // verified identity and existing dashboard controls own access.
-  if (handle?.mounted && win?.location?.hash === "#my-websites") {
+  const websitesRequested = win?.location?.hash === "#my-websites";
+  const finishEntry = (note = "Sign in to open My websites. Your idea stays here.") => {
+    if (!websitesRequested) return;
     if (identity()?.verified === true) {
       doc.getElementById("lw-landing-my-websites")?.click();
     } else {
-      const note = doc.getElementById("lw-landing-minor-note");
-      if (note) note.textContent = "Sign in to open My websites. Your idea stays here.";
+      const line = doc.getElementById("lw-landing-minor-note");
+      if (line) line.textContent = note;
     }
-  }
+  };
+  // A page show or focus during load can leave a second account check running while this mounts.
+  // Wait for its answer instead of showing, and routing, a signed-in person as signed out.
+  if (handle?.mounted && !identity() && controller?.settleAccount) {
+    void controller
+      .settleAccount()
+      .then((r) => {
+        if (r.status === "ready") handle.setSignedIn(true);
+        finishEntry(
+          r.status === "ready" || r.status === "signed_out"
+            ? undefined
+            : "We couldn't check your account yet. Reload to open My websites. Your idea stays here.",
+        );
+      })
+      .catch(() => {});
+  } else if (handle?.mounted) finishEntry();
   return Object.freeze({
     mounted: handle?.mounted === true,
     handle,
