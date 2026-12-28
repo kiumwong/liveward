@@ -788,4 +788,6 @@ export function createAccountWorkspaceCandidateWorker(options) {
   return { fetch: (req, env, ctx) => fetchWorker(req, env, candidate, ctx) };
 }
 
+export { GenerationObject } from "./generation-object.mjs";
+
 export default worker;
