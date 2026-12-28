@@ -87,7 +87,9 @@ export function createPublicationHttp({
     settled: s.settled,
     address: s.siteId ?? null,
     url: s.siteId ? `${sitesOrigin}/${s.siteId}/` : null,
+    addressBase: `${sitesOrigin}/`,
     lastConfirmed: s.lastConfirmed,
+    slots: s.slots,
   });
   return async function handle(request) {
     const url = new URL(request.url);

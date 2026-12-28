@@ -840,6 +840,13 @@ export async function closeAccountSites(
   return { ready: await accountSitesRemoved(db, owner), failed };
 }
 
+// Sites this account holds a slot for, so a limit can be explained before the
+// customer starts. requestChange is what enforces it.
+export async function accountSites(db, owner) {
+  const row = await db.first(`SELECT ${ACCOUNT_SITES} AS sites`, [owner]);
+  return row.sites;
+}
+
 // True once the account is closed and none of its sites can still be public.
 // Read it before deleting the account's projects: they are how its sites are
 // found.

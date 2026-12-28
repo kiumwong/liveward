@@ -7,6 +7,7 @@
 // atomic batches sees the current workspace row. A founder ownership transfer
 // writes to `projects`, so it fails closed on this schema.
 import {
+  accountSites,
   HOLDS,
   operationStatus,
   prepareArtifact,
@@ -115,7 +116,12 @@ export function createWorkspacePublisher({
       return operationStatus(db, { owner: await account(session), projectId, opKey });
     },
     async status(session, { projectId }) {
-      return publicationStatus(db, { owner: await account(session), projectId }, check);
+      const owner = await account(session);
+      const site = await publicationStatus(db, { owner, projectId }, check);
+      return {
+        ...site,
+        slots: { used: await accountSites(db, owner), limit: (await limits(owner)).accountSites },
+      };
     },
   };
 }
