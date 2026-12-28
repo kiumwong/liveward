@@ -39,7 +39,13 @@ import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedu
 import { digestToken, issueSession } from "./auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
-import { STUDIO_LANDING_CONFIG_PATH, studioLandingConfig } from "./studio-landing-config.mjs";
+import {
+  STUDIO_INSPIRATION_CONFIG_PATH,
+  STUDIO_LANDING_CONFIG_PATH,
+  studioInspirationConfig,
+  studioInspirationEnabled,
+  studioLandingConfig,
+} from "./studio-landing-config.mjs";
 import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
 import {
   fencedWorkspaceRequest,
@@ -741,19 +747,19 @@ const worker = {
     if (result === "disabled" || result === "completed") return;
     throw Error("Public authentication cleanup: " + result);
   },
-  fetch: (req, env) => fetchWorker(req, env),
+  fetch: (req, env, ctx) => fetchWorker(req, env, null, ctx),
 };
 
-async function fetchWorker(req, env, candidate = null) {
+async function fetchWorker(req, env, candidate = null, ctx = undefined) {
   const fenced = fencedWorkspaceRequest(req, env);
   if (fenced) return fenced;
   if (candidate) {
-    const response = await candidate(req, env);
+    const response = await candidate(req, env, ctx);
     if (response !== null) return response;
   }
   const path = new URL(req.url).pathname;
   if (!candidate) {
-    const production = await productionWorkspaceRoute(req, env);
+    const production = await productionWorkspaceRoute(req, env, { ctx });
     if (production !== null) return production;
   }
   // A real runtime env switch cannot activate the local candidate.
@@ -763,6 +769,8 @@ async function fetchWorker(req, env, candidate = null) {
   // R92_FE1_ENABLED="true" is the separate activation decision.
   if (path === STUDIO_LANDING_CONFIG_PATH)
     return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
+  if (path === STUDIO_INSPIRATION_CONFIG_PATH)
+    return studioInspirationConfig(req, { enabled: studioInspirationEnabled(env) });
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {
       createGoogleRuntime,
@@ -785,7 +793,7 @@ async function fetchWorker(req, env, candidate = null) {
 // and the default export never receives a candidate router.
 export function createAccountWorkspaceCandidateWorker(options) {
   const candidate = createAccountWorkspaceCandidateRouter(options);
-  return { fetch: (req, env) => fetchWorker(req, env, candidate) };
+  return { fetch: (req, env, ctx) => fetchWorker(req, env, candidate, ctx) };
 }
 
 export default worker;

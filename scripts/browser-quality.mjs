@@ -158,6 +158,7 @@ for (const name of [
   "bound-request.mjs",
   "bound-session.mjs",
   "canonical-adapter.mjs",
+  "create-attempt-recovery.mjs",
   "conflict-resolution.mjs",
   "connectivity-retry.mjs",
   "dashboard-nav.mjs",
@@ -194,6 +195,7 @@ for (const name of [
   "lw-landing-inspiration.mjs",
   "lw-joined-bootstrap.mjs",
   "lw-landing-entry.mjs",
+  "lw-landing-state.mjs",
   "studio-landing-config-client.mjs",
 ]) {
   studioAssets.set("/" + name, await readFile(new URL("../public/" + name, import.meta.url)));

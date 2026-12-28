@@ -256,6 +256,7 @@ export function createAccountGenerationClient({
   isEditorCurrent,
   clock = Date.now,
   mintOperationId = () => globalThis.crypto.randomUUID(),
+  onDispatch = null,
 } = {}) {
   if (
     ![fetchFn, getIdentity, captureEditor, isEditorCurrent, clock, mintOperationId].every(
@@ -317,6 +318,16 @@ export function createAccountGenerationClient({
       // even if the editor lease itself has not moved yet.
       dispatch = Symbol();
       latest = dispatch;
+      // Lets the host remember this operation across a reload. Observes only.
+      try {
+        onDispatch?.({
+          operationId: op,
+          accountRef: binding.accountRef,
+          kind: prepared.kind,
+        });
+      } catch {
+        // Bookkeeping must never stop or alter the request.
+      }
       const response = await fetchFn(ENDPOINT, {
         method: "POST",
         signal,

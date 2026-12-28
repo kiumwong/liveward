@@ -43,3 +43,39 @@ export async function resolveInspiration(refs, adapter) {
   if (failedUrls.length) return Object.freeze({ status: "references_unresolved", failedUrls });
   return Object.freeze({ status: "resolved", references: out.map((r) => r.evidence) });
 }
+
+// Plain copy for each reason a link could not be used (#229). Every line names
+// the next step; unknown codes get the generic one.
+const INSPIRATION_FAILURES = new Map([
+  ["disabled", "Inspiration isn't available yet. Remove this link to create."],
+  [
+    "reference_limit",
+    "Today's limit for checking websites is reached. Remove this link to create now, or retry after midnight UTC.",
+  ],
+  ["not_checked", "This link changed after it was checked. Retry or remove it."],
+  ["permission_required", "Remove this link and add it again to confirm permission."],
+  ["sign_in_required", "Sign in, then retry."],
+  ["session_changed", "Your sign-in changed. Retry."],
+  ["access_blocked", "This website blocks automated readers. Remove it or use another page."],
+  ["rate_limited", "This website is limiting readers right now. Retry later or remove it."],
+  ["page_not_found", "Page not found. Remove it and check the address."],
+  ["non_html", "This link isn't a web page we can read. Remove it or use another page."],
+  ["page_too_large", "This page is too large to read. Remove it or use a smaller page."],
+  ["invalid_reference", "This address can't be used. Remove it and add a public HTTPS page."],
+  ["unsafe_dns", "This address isn't public. Remove it or use another page."],
+  ["dns_not_found", "Website not found. Remove it and check the address."],
+  ["dns_no_address", "Website not found. Remove it and check the address."],
+  ["redirect_limit", "This link redirects too often. Remove it and add the final address."],
+  ["reference_timeout", "This website took too long to answer. Retry or remove it."],
+]);
+export const inspirationFailureCopy = (code) =>
+  INSPIRATION_FAILURES.get(code) ?? "Couldn't check this website. Retry or remove it.";
+
+// What "ready" rests on: say so when only part of a website was read (#54, #205).
+const INSPIRATION_LIMITS = new Map([
+  ["partial", "Ready. This page is very large, so only part of its structure was read."],
+  ["page", "Ready. This page is long, so part of the middle was skipped."],
+  ["styles", "Ready. Only some of its styles were read."],
+  ["page_styles", "Ready. Part of this long page and some of its styles were skipped."],
+]);
+export const inspirationReadyCopy = (limit) => INSPIRATION_LIMITS.get(limit) ?? "Ready";

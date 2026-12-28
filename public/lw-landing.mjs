@@ -5,9 +5,11 @@
 // Reuses existing modules: starter-previews.js (exact previews),
 // sign-in.html entry, account-generation-client boundary via injected
 // generation client. No live inference from this module itself.
+import { inspirationFailureCopy, inspirationReadyCopy } from "./lw-landing-inspiration.mjs";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
-import { LW_STARTERS } from "/lw-landing-data.mjs";
+import { LW_STARTERS, starterMatchesSearch } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
+import { settledAttemptReason, unconfirmedAttempt } from "/create-attempt-recovery.mjs";
 import {
   createProgress,
   deriveView,
@@ -16,7 +18,22 @@ import {
   renderCreateProgress,
 } from "/lw-create-progress.mjs";
 
-const STATE_KEY = "lw-landing-state-v1";
+import {
+  LANDING_STATE_KEY as STATE_KEY,
+  clearedTombstone,
+  decidePersist,
+  decideRestore,
+  decideStorageEvent,
+  nextSavedAt,
+  parseStoredLandingState,
+} from "/lw-landing-state.mjs";
+
+// An unresolved attempt is checked at 2 s, then less and less often, up to
+// every 30 s. The server calls an overdue one unconfirmed after 15 minutes, so
+// this many checks always outlast it.
+const CHECK_FIRST_MS = 2_000;
+const CHECK_MAX_MS = 30_000;
+const CHECK_LIMIT = 40;
 
 export function mountLanding({
   env = {},
@@ -107,80 +124,293 @@ export function mountLanding({
   const briefFingerprint = () =>
     JSON.stringify({
       brief: brief.value,
-      siteName: $("lw-landing-site-name").value,
+      siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
-      refs: inspireRefs.map((r) => r.url),
+      refs: inspireRefs.map((r) => [r.url, r.trait ?? ""]),
     });
+  // The idea as it was when consent was asked for.
+  let consentFingerprint = null;
+  let checkingInspiration = false;
   let lastFocus = null;
   const inspireRefs = [];
 
-  const store = storage ?? safeStorage();
-  function safeStorage() {
+  const durableStore = storage ?? safeStorage("localStorage");
+  const sessionStore = storage ? null : safeStorage("sessionStorage");
+  // "durable" = restorable for up to 7 days; "session" = durable
+  // storage failed/unavailable, kept only for this browser session;
+  // "none" = nothing could be saved. Copy must match the mode.
+  let persistenceMode = durableStore ? "durable" : sessionStore ? "session" : "none";
+  // Two-tab guard: savedAt + exact bytes this tab last wrote,
+  // restored, or adopted. A newer (or same-millisecond different)
+  // stored value is another tab's latest intent and wins.
+  let lastKnownSavedAt = null;
+  let lastKnownRaw = null;
+  function safeStorage(name) {
     try {
-      return globalThis.sessionStorage ?? null;
+      return globalThis[name] ?? null;
     } catch {
       return null;
     }
   }
-  function persist() {
+  function retentionCopy() {
+    if (persistenceMode === "durable")
+      return "your idea can be restored in this browser for up to 7 days";
+    if (persistenceMode === "session") return "your idea is kept only for this browser session";
+    return "your idea can't be saved in this browser, so keep this tab open";
+  }
+  function refreshRetentionNote() {
+    const note = $("lw-landing-minor-note");
+    if (!note) return;
+    note.textContent = signedIn
+      ? "Signed in — " + retentionCopy() + ". Nothing is created until you choose Create website."
+      : "Sign in to create — " + retentionCopy() + ".";
+    syncMinorNote();
+  }
+  function setPersistenceMode(mode) {
+    if (mode === persistenceMode) return;
+    persistenceMode = mode;
+    refreshRetentionNote();
+  }
+  function readStored(store) {
     try {
-      store?.setItem(
-        STATE_KEY,
-        JSON.stringify({
+      return parseStoredLandingState(store?.getItem(STATE_KEY), Date.now());
+    } catch {
+      return { kind: "invalid", savedAt: null };
+    }
+  }
+  function applyStoredState(state) {
+    brief.value = typeof state.brief === "string" ? state.brief.slice(0, 4000) : "";
+    $("lw-landing-site-name").value =
+      typeof state.siteName === "string" ? state.siteName.slice(0, 120) : "";
+    // Restored manual name stays visible in the collapsed summary,
+    // not hidden behind "Optional" after sign-in return (#228).
+    $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
+    selectedTemplate =
+      Number.isInteger(state.selectedTemplate) &&
+      state.selectedTemplate >= 0 &&
+      state.selectedTemplate < LW_STARTERS.length
+        ? state.selectedTemplate
+        : -1;
+    // pageshow/popstate re-restore must be idempotent: replace,
+    // never append duplicates; cap and dedupe stored references.
+    inspireRefs.length = 0;
+    if (Array.isArray(state.inspireRefs))
+      for (const r of state.inspireRefs)
+        if (
+          r &&
+          typeof r.url === "string" &&
+          inspireRefs.length < 3 &&
+          !inspireRefs.some((x) => x.url === r.url)
+        )
+          inspireRefs.push({
+            url: r.url,
+            trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+            authorized: r.authorized === true,
+            // Evidence is never persisted; a restored reference is
+            // pending again until checked before Create (#229).
+            state: "pending",
+          });
+  }
+  function clearComposer() {
+    brief.value = "";
+    $("lw-landing-site-name").value = "";
+    $("lw-landing-project-hint").textContent = "Optional";
+    selectedTemplate = -1;
+    inspireRefs.length = 0;
+    autoName = false;
+  }
+  function adoptStored(decision) {
+    const stored = decision.stored;
+    lastKnownSavedAt = stored.savedAt;
+    lastKnownRaw = stored.raw;
+    if (decision.action === "adopt-clear") clearComposer();
+    else applyStoredState(stored.state);
+    renderGallery($("lw-landing-search").value);
+    renderInspire();
+    sync(false);
+    announce(
+      decision.action === "adopt-clear"
+        ? "Updated in another tab. The saved idea was cleared there, so this tab is cleared too."
+        : "Updated in another tab. Your latest saved idea is shown here.",
+    );
+  }
+  function persist() {
+    // Re-read durable storage first: if another tab wrote newer
+    // work or cleared the brief since this tab last knew, adopt
+    // that intent instead of overwriting/resurrecting it.
+    if (durableStore) {
+      const decision = decidePersist({
+        lastKnownSavedAt,
+        lastKnownRaw,
+        stored: readStored(durableStore),
+      });
+      if (decision.action !== "write") {
+        adoptStored(decision);
+        return;
+      }
+    }
+    const siteName = $("lw-landing-site-name").value.trim();
+    // Clearing the composer writes a timestamped tombstone (no
+    // brief content) so an older tab cannot resurrect the brief;
+    // an empty brief itself is never kept in the browser.
+    const empty = !brief.value && !siteName && selectedTemplate < 0 && inspireRefs.length === 0;
+    const savedAt = nextSavedAt(Date.now(), lastKnownSavedAt);
+    const raw = empty
+      ? clearedTombstone(Date.now(), lastKnownSavedAt)
+      : JSON.stringify({
           brief: brief.value,
-          siteName: $("lw-landing-site-name").value,
+          siteName,
           selectedTemplate,
           inspireRefs,
-        }),
-      );
+          savedAt,
+        });
+    const writtenSavedAt = empty ? JSON.parse(raw).savedAt : savedAt;
+    try {
+      if (!durableStore) throw new Error("durable storage unavailable");
+      durableStore.setItem(STATE_KEY, raw);
+      lastKnownSavedAt = writtenSavedAt;
+      lastKnownRaw = raw;
+      setPersistenceMode("durable");
+      // Only drop the session copy once the durable write
+      // succeeded, so a failed migration never loses the brief.
+      try {
+        sessionStore?.removeItem(STATE_KEY);
+      } catch {
+        void 0;
+      }
+      return;
     } catch {
       void 0;
+    }
+    try {
+      if (!sessionStore) throw new Error("session storage unavailable");
+      sessionStore.setItem(STATE_KEY, raw);
+      lastKnownSavedAt = writtenSavedAt;
+      lastKnownRaw = raw;
+      setPersistenceMode("session");
+    } catch {
+      setPersistenceMode("none");
     }
   }
   function restore() {
     try {
-      const raw = store?.getItem(STATE_KEY);
-      if (!raw) return;
-      const s = JSON.parse(raw);
-      if (typeof s.brief === "string") brief.value = s.brief.slice(0, 4000);
-      if (typeof s.siteName === "string")
-        $("lw-landing-site-name").value = s.siteName.slice(0, 120);
-      // Restored manual name stays visible in the collapsed summary,
-      // not hidden behind "Optional" after sign-in return (#228).
-      $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
-      selectedTemplate =
-        Number.isInteger(s.selectedTemplate) &&
-        s.selectedTemplate >= 0 &&
-        s.selectedTemplate < LW_STARTERS.length
-          ? s.selectedTemplate
-          : -1;
-      // pageshow/popstate re-restore must be idempotent: replace,
-      // never append duplicates; cap and dedupe stored references.
-      inspireRefs.length = 0;
-      if (Array.isArray(s.inspireRefs))
-        for (const r of s.inspireRefs)
-          if (
-            r &&
-            typeof r.url === "string" &&
-            inspireRefs.length < 3 &&
-            !inspireRefs.some((x) => x.url === r.url)
-          )
-            inspireRefs.push({
-              url: r.url,
-              trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
-              // Evidence is never persisted; a restored reference is
-              // pending again until checked before Create (#229).
-              state: "pending",
-            });
+      const durable = durableStore ? readStored(durableStore) : { kind: "empty" };
+      const session = sessionStore ? readStored(sessionStore) : { kind: "empty" };
+      // Past the restore window (or pre-decision durable value with
+      // no savedAt): remove on this visit (not a guaranteed timed
+      // deletion). An expired copy never wins over a live one.
+      if (durable.kind === "expired" || durable.kind === "legacy") {
+        try {
+          durableStore?.removeItem(STATE_KEY);
+        } catch {
+          void 0;
+        }
+      }
+      if (session.kind === "expired") {
+        try {
+          sessionStore?.removeItem(STATE_KEY);
+        } catch {
+          void 0;
+        }
+      }
+      // The session copy is the durable-failure fallback (or legacy
+      // state), so it can be newer than the durable copy; whichever
+      // copy is latest wins, including clear tombstones.
+      const decision = decideRestore({ durable, session });
+      if (decision.source === "durable") {
+        lastKnownSavedAt = durable.savedAt;
+        lastKnownRaw = durable.raw;
+        if (durable.kind === "cleared") clearComposer();
+        else applyStoredState(durable.state);
+        setPersistenceMode("durable");
+        // The durable copy (or its clear tombstone) won, so any
+        // session copy is stale: discard it now, or an
+        // un-timestamped legacy copy could be restored again once
+        // the durable window expires (Dot #58 QA, 8140970374).
+        if (session.kind !== "empty") {
+          try {
+            sessionStore?.removeItem(STATE_KEY);
+          } catch {
+            void 0;
+          }
+        }
+        return;
+      }
+      if (decision.source === "session") {
+        const stored = decision.stored;
+        lastKnownSavedAt = stored.savedAt;
+        lastKnownRaw = stored.raw;
+        if (stored.kind === "cleared") clearComposer();
+        else applyStoredState(stored.state);
+        // Truthful copy first: until a durable write actually
+        // succeeds this brief is only kept for the session, even
+        // when a localStorage object exists but throws on writes.
+        setPersistenceMode("session");
+        // Attempt migration now (mount included, not only on the
+        // next edit), preserving the original savedAt so the
+        // 7-day window does not slide; legacy state starts its
+        // window at migration. Keep the session copy until the
+        // durable write succeeds, so failure never loses it.
+        if (durableStore) {
+          const fresh = readStored(durableStore);
+          const freshDecision = decideRestore({ durable: fresh, session: stored });
+          if (freshDecision.source === "durable") {
+            lastKnownSavedAt = fresh.savedAt;
+            lastKnownRaw = fresh.raw;
+            if (fresh.kind === "cleared") clearComposer();
+            else applyStoredState(fresh.state);
+            setPersistenceMode("durable");
+            // Same stale-session discard as the durable-winner
+            // branch above: the session copy lost, so it must not
+            // outlive the durable window and restore later.
+            try {
+              sessionStore?.removeItem(STATE_KEY);
+            } catch {
+              void 0;
+            }
+            return;
+          }
+          const migratedSavedAt = stored.kind === "legacy" ? Date.now() : stored.savedAt;
+          const migratedRaw =
+            stored.kind === "legacy"
+              ? JSON.stringify({ ...stored.state, savedAt: migratedSavedAt })
+              : stored.raw;
+          try {
+            durableStore.setItem(STATE_KEY, migratedRaw);
+            lastKnownSavedAt = migratedSavedAt;
+            lastKnownRaw = migratedRaw;
+            setPersistenceMode("durable");
+            try {
+              sessionStore?.removeItem(STATE_KEY);
+            } catch {
+              void 0;
+            }
+          } catch {
+            void 0; // stays session-only; copy already says so
+          }
+        }
+        return;
+      }
+      // No live copy anywhere: absent/expired state is the latest
+      // intent (cleared or expiry-removed elsewhere), so clear
+      // stale fields unless nothing could be saved in this tab.
+      const settled = (k) => k === "empty" || k === "expired" || k === "legacy";
+      if (persistenceMode !== "none" && settled(durable.kind) && settled(session.kind)) {
+        clearComposer();
+        if (durable.kind === "empty" && session.kind === "empty") {
+          lastKnownSavedAt = null;
+          lastKnownRaw = null;
+        }
+      }
     } catch {
       void 0;
     }
   }
 
-  function sync() {
+  function sync(persistState = true) {
     const unchangedCreated =
       createdFingerprint !== null && briefFingerprint() === createdFingerprint;
-    start.disabled = creating || !brief.value.trim() || unchangedCreated;
+    start.disabled = creating || checkingInspiration || !brief.value.trim() || unchangedCreated;
     start.textContent = creating
       ? "Creating your website…"
       : unchangedCreated
@@ -189,7 +419,7 @@ export function mountLanding({
     const n = brief.value.length;
     $("lw-landing-brief-count").textContent =
       n + " / 4000 characters" + (n >= 3900 ? " — nearly at the limit" : "");
-    persist();
+    if (persistState) persist();
   }
   function openDlg(d) {
     // Double-click / reopen while open: showModal() throws
@@ -221,7 +451,7 @@ export function mountLanding({
 
   function renderGallery(q = "") {
     const items = LW_STARTERS.map((t, i) => ({ t, i })).filter(({ t }) =>
-      (t.type + " " + t.example + " " + t.note).toLowerCase().includes(q.trim().toLowerCase()),
+      starterMatchesSearch(t, q),
     );
     const gallery = $("lw-landing-gallery");
     gallery.innerHTML = "";
@@ -329,6 +559,24 @@ export function mountLanding({
     });
   }
 
+  // A resolver that names no failed link leaves every link unconfirmed.
+  function markFailedInspiration(result, among = inspireRefs) {
+    if (result?.status === "resolved") return;
+    const failed = new Set(result?.failedUrls ?? inspireRefs.map((r) => r.url));
+    for (const r of inspireRefs)
+      if (among.includes(r) && failed.has(r.url)) {
+        r.state = "failed";
+        r.code = result?.failures?.find((f) => f.url === r.url)?.code;
+      }
+  }
+  // Land on the link that needs attention, not on one that is ready.
+  function focusInspiration() {
+    (
+      doc.querySelector('.lw-landing-inspire-chip[data-state="failed"] button') ??
+      doc.querySelector(".lw-landing-inspire-chip button")
+    )?.focus();
+  }
+
   function renderInspire() {
     const t = $("lw-landing-inspiration-toggle");
     // v0.5.9 canonical contract: inspiration is off (#229/#233).
@@ -347,14 +595,19 @@ export function mountLanding({
       const sp = doc.createElement("span");
       const stateCopy =
         r.state === "ready"
-          ? " · ready"
+          ? inspirationReadyCopy(r.limit)
           : r.state === "failed"
-            ? " · couldn't check — retry or remove"
+            ? inspirationFailureCopy(r.code)
             : r.state === "checking"
-              ? " · checking…"
-              : " · will be checked before Create";
-      sp.textContent = r.url + (r.trait ? " — " + r.trait : "") + stateCopy;
+              ? "Checking…"
+              : "Will be checked before Create";
+      sp.textContent = r.url + (r.trait ? " — " + r.trait : "");
       chip.appendChild(sp);
+      // Its own line, so a long address never hides what happened.
+      const note = doc.createElement("small");
+      note.textContent = stateCopy;
+      chip.dataset.state = r.state;
+      chip.appendChild(note);
       if (r.state === "failed") {
         const retry = doc.createElement("button");
         retry.type = "button";
@@ -370,7 +623,7 @@ export function mountLanding({
       x.onclick = () => {
         inspireRefs.splice(i, 1);
         renderInspire();
-        persist();
+        sync();
         announce("Inspiration removed.");
         t.focus();
       };
@@ -393,14 +646,12 @@ export function mountLanding({
       $("lw-landing-quota-announcement").textContent = "";
     }
     signedIn = v;
+    if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
     $("lw-landing-my-websites").hidden = !v;
     $("lw-landing-profile").hidden = !v;
-    $("lw-landing-minor-note").textContent = v
-      ? "Signed in — your idea is kept right here. Nothing is created until you choose Create website."
-      : "Sign in to create — your idea stays right here.";
-    syncMinorNote();
+    refreshRetentionNote();
   }
 
   // #245 dedicated progress screen (joined flow): consent Continue
@@ -455,10 +706,80 @@ export function mountLanding({
       showProgress();
     }
   }
+  // Reload recovery (#245): the page lost the response of a generation it
+  // already sent. Ask the server what happened to that exact operation; never
+  // send it again.
+  const attemptRecovery = () => createController?.attemptRecovery ?? null;
+  const awaitingAttempt = () =>
+    !creating &&
+    (progress.unreconciled ||
+      (progress.status === "pending" && progress.resumed) ||
+      (progress.status === "failed" && progress.counted === null));
+  let watchingAttempt = false;
+  /** @returns {Promise<"settled" | "unconfirmed" | "waiting">} */
+  async function settleAttempt() {
+    const recovery = attemptRecovery();
+    if (!recovery) return "waiting";
+    const check = await recovery.check();
+    if (!awaitingAttempt()) return "settled";
+    const reason = settledAttemptReason(check);
+    if (reason) {
+      const settled = applyProgress({ type: "ATTEMPT_SETTLED", reason });
+      if (!settled.accepted) return "waiting";
+      recovery.clear(check.operationId);
+      if (progress.status === "failed") showProgress();
+      else for (const e of settled.effects) if (e.type === "announce") announce(e.message);
+      return "settled";
+    }
+    if (unconfirmedAttempt(check)) return "unconfirmed";
+    return "waiting";
+  }
+  async function watchAttempt() {
+    if (watchingAttempt || !attemptRecovery()?.pending()) return;
+    watchingAttempt = true;
+    try {
+      let delay = CHECK_FIRST_MS;
+      for (let i = 0; i < CHECK_LIMIT; i++) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
+        if (!awaitingAttempt()) return;
+        const outcome = await settleAttempt();
+        if (outcome === "settled") return;
+        if (outcome === "unconfirmed") break;
+        delay = Math.min(delay * 1.5, CHECK_MAX_MS);
+      }
+      // Still no answer: stop asking and offer the manual checks.
+      if (progress.status === "pending" && progress.resumed) {
+        applyProgress({ type: "REJECT_UNCONFIRMED" });
+        showProgress();
+      }
+    } finally {
+      watchingAttempt = false;
+    }
+  }
+  function resumeInterruptedCreate() {
+    if (creating || progress.status !== "idle") return;
+    const attempt = attemptRecovery()?.pending();
+    if (!attempt) return;
+    const resumed = applyProgress({
+      type: "RESUME",
+      attemptId: "resumed-" + attempt.operationId,
+      at: attempt.sentAt,
+      briefFingerprint: briefFingerprint(),
+      briefRecap: brief.value.trim(),
+      starterName: selectedTemplate >= 0 ? LW_STARTERS[selectedTemplate].type : null,
+    });
+    if (!resumed.accepted) return;
+    createAttempted = true;
+    syncMinorNote();
+    showProgress();
+    void watchAttempt();
+  }
   async function checkUsageFromProgress() {
     if (checkingUsage) return;
     checkingUsage = true;
     try {
+      // The exact operation first; usage only when that has no answer yet.
+      if ((await settleAttempt()) === "settled") return;
       // Existing quota refresh only; it cannot authoritatively
       // reconcile this attempt, so retry stays blocked (Dot #3).
       const { view } = (await createController?.quota?.()) ?? {};
@@ -473,7 +794,8 @@ export function mountLanding({
       });
     } finally {
       checkingUsage = false;
-      showProgress();
+      // The person may have gone back to their idea while this was checking.
+      if (progress.status !== "idle") showProgress();
     }
   }
   function onProgressAction(id) {
@@ -526,7 +848,7 @@ export function mountLanding({
         doc.querySelector(".lw-landing-inspire-chip button") &&
         inspireRefs.some((x) => x.state === "failed")
       ) {
-        doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+        focusInspiration();
       } else brief.focus();
     }
     // "wait" is disabled by design (limit/busy): no action to take.
@@ -542,9 +864,16 @@ export function mountLanding({
     }
     sync();
   });
+  let galleryAnnounceTimer = null;
   $("lw-landing-search").addEventListener("input", (e) => {
     renderGallery(e.target.value);
-    announce($("lw-landing-gallery-count").textContent + " shown.");
+    // Single debounced announcement: the count node is not a live
+    // region, so typing does not double-announce.
+    globalThis.clearTimeout(galleryAnnounceTimer);
+    galleryAnnounceTimer = globalThis.setTimeout(
+      () => announce($("lw-landing-gallery-count").textContent + " shown."),
+      300,
+    );
   });
   $("lw-landing-replace-cancel").onclick = () => {
     pendingTemplate = -1;
@@ -558,15 +887,16 @@ export function mountLanding({
     if (i >= 0) applyTemplate(i);
   };
   $("lw-landing-clarify-open").onclick = () => {
-    clarifyType = selectedTemplate;
-    $("lw-landing-clarify-goal").value = "";
+    // Reopening after Dismiss/Escape keeps the typed goal (and its
+    // business-type choice); only a fresh clarify starts from the
+    // currently selected template.
+    if (!$("lw-landing-clarify-goal").value) clarifyType = selectedTemplate;
     $("lw-landing-clarify-error").textContent = "";
     renderClarifyChips();
     openDlg($("lw-landing-clarify-dialog"));
   };
   $("lw-landing-clarify-dismiss").onclick = () => {
-    $("lw-landing-clarify-goal").value = "";
-    clarifyType = -1;
+    // Keep the typed goal so reopening resumes where they left off.
     closeDlg($("lw-landing-clarify-dialog"));
   };
   $("lw-landing-clarify-apply").onclick = () => {
@@ -639,6 +969,8 @@ export function mountLanding({
     inspireRefs.push({
       url: u.href,
       trait: $("lw-landing-trait").value.trim().slice(0, 200),
+      // The permission box above was ticked for this exact link.
+      authorized: true,
       state: "pending",
     });
     $("lw-landing-ref").value = "";
@@ -646,7 +978,7 @@ export function mountLanding({
     $("lw-landing-rights").checked = false;
     err.textContent = "";
     renderInspire();
-    persist();
+    sync();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
     closeDlg($("lw-landing-inspire-dialog"));
     announce("Inspiration added to your brief.");
@@ -719,6 +1051,12 @@ export function mountLanding({
   // closed and the result handler marks the failed references.
   async function checkInspiration() {
     if (!inspireRefs.length || !createController?.resolveInspiration) return true;
+    if (checkingInspiration) return false;
+    checkingInspiration = true;
+    // An ordinary tab switch must not refresh the workspace under the check.
+    const release = createController.hold?.();
+    // The links themselves, not their addresses: one removed and added again is a new link.
+    const checked = [...inspireRefs];
     for (const r of inspireRefs) if (r.state !== "ready") r.state = "checking";
     renderInspire();
     start.disabled = true;
@@ -727,33 +1065,45 @@ export function mountLanding({
     let result;
     try {
       result = await createController.resolveInspiration(
-        inspireRefs.map((r) => ({ url: r.url, trait: r.trait })),
+        inspireRefs.map((r) => ({ url: r.url, trait: r.trait, authorized: r.authorized })),
       );
     } catch {
-      result = { status: "references_unresolved", failedUrls: inspireRefs.map((r) => r.url) };
+      result = { status: "references_unresolved", failedUrls: checked.map((r) => r.url) };
+    } finally {
+      checkingInspiration = false;
+      release?.();
     }
-    const failed = new Set(result?.failedUrls ?? []);
+    // A link added while the check ran was not part of it and stays pending.
+    markFailedInspiration(result, checked);
     for (const r of inspireRefs)
-      r.state = result?.status === "resolved" ? "ready" : failed.has(r.url) ? "failed" : "pending";
+      if (checked.includes(r) && r.state !== "failed") {
+        r.state = "ready";
+        r.limit = result?.limits?.find((l) => l.url === r.url)?.limit;
+      }
     renderInspire();
     persist();
     start.removeAttribute("aria-busy");
     sync();
-    if (result?.status === "resolved") {
+    const unchanged =
+      inspireRefs.length === checked.length && inspireRefs.every((r, i) => r === checked[i]);
+    if (unchanged && inspireRefs.every((r) => r.state === "ready")) {
       announce("Inspiration checked and ready.");
       return true;
     }
     announce(
-      "We couldn't check an inspiration website. Retry it or remove it below, then create. Your idea is kept.",
+      inspireRefs.some((r) => r.state === "failed")
+        ? "We couldn't check an inspiration website. Nothing was generated and no allowance was used. Retry it or remove it, then create. Your idea is kept."
+        : "Your inspiration changed while it was being checked. Choose Create website again when it looks right. Your idea is kept.",
       "error",
     );
-    doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+    focusInspiration();
     return false;
   }
 
   // An unfinished account check is neither signed out nor changed: wait for its answer first.
   // True means the answer is in, and signedIn says which. False means a reason is on screen.
   async function accountReady(consentKey = null) {
+    const attemptBefore = progress.attemptId;
     checkingAccount = true;
     start.setAttribute("aria-busy", "true");
     announce(""); // a new press never leaves the previous attempt's reason on screen
@@ -787,7 +1137,9 @@ export function mountLanding({
     const active = account.status === "ready";
     if (signedIn !== active) setSignedIn(active);
     if (active) consentIdentityKey = account.key;
-    return true;
+    // The answer can bring back an interrupted Create (#245). Its recovery
+    // screen is now showing, so this press ends there.
+    return progress.attemptId === attemptBefore;
   }
   function askToSignIn() {
     // Guest generation is off in v0.5.9; sign-in entry only.
@@ -825,12 +1177,13 @@ export function mountLanding({
       announce(
         "Finish adding your inspiration websites first, or remove them below, then create. Your idea is kept.",
       );
-      doc.querySelector(".lw-landing-inspire-chip button")?.focus();
+      focusInspiration();
       return;
     }
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
+    consentFingerprint = briefFingerprint();
     consentIdentityKey = createController?.identityKey?.() ?? null;
     // #230: checking shows no counts/reset claim; visible text only,
     // announcement set once when the known view arrives (no duplicate).
@@ -922,14 +1275,17 @@ export function mountLanding({
     if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
     if (createController?.settleAccount) {
-      const consentedFingerprint = briefFingerprint();
       closeDlg($("lw-landing-consent-dialog"));
       if (!(await accountReady(consentIdentityKey))) return;
       if (!signedIn) return askToSignIn();
-      if (briefFingerprint() !== consentedFingerprint) {
-        announce("Your idea changed before it was sent, so nothing was created. Create again.");
-        return;
-      }
+    }
+    const unchecked =
+      !!createController?.resolveInspiration && inspireRefs.some((r) => r.state !== "ready");
+    if (briefFingerprint() !== consentFingerprint || unchecked) {
+      if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
+      announce("Your idea changed before it was sent, so nothing was created. Create again.");
+      if (unchecked) focusInspiration();
+      return;
     }
     if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
       consentIdentityKey = null;
@@ -991,9 +1347,9 @@ export function mountLanding({
           // editor open shows the truthful recovery screen (Dot #2).
           await openEditorFromProgress();
         }
+        if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
-          const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
-          for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";
+          markFailedInspiration(r);
           renderInspire();
         }
         if (r?.status === "sign_in_required") setSignedIn(false);
@@ -1034,7 +1390,7 @@ export function mountLanding({
     try {
       const r = await generation.create({
         brief: brief.value,
-        siteName: $("lw-landing-site-name").value,
+        siteName: $("lw-landing-site-name").value.trim(),
         references: [...inspireRefs],
         selectedTemplate,
       });
@@ -1067,20 +1423,51 @@ export function mountLanding({
       if (lastFocus?.isConnected) lastFocus.focus();
     });
   }
-  $("lw-landing-clarify-dialog").addEventListener("cancel", () => {
-    $("lw-landing-clarify-goal").value = "";
-  });
+  // Escape (cancel) likewise keeps the typed goal for reopening.
 
   // Back/Forward + BFCache/reload: re-read persisted landing state,
   // never re-mount or duplicate listeners.
   const onPageShow = () => {
+    // Re-read only: a bare pageshow/popstate must never re-save,
+    // or a stale tab would resurrect a cleared/expired brief and
+    // every visit would slide the 7-day window forward.
     restore();
     renderGallery($("lw-landing-search").value);
     renderInspire();
-    sync();
+    sync(false);
+    refreshRetentionNote();
   };
   globalThis.addEventListener?.("pageshow", onPageShow);
   globalThis.addEventListener?.("popstate", onPageShow);
+  // Another tab wrote/cleared the saved brief: adopt at once.
+  // Injected storage (tests) has no cross-tab events to follow.
+  if (!storage && durableStore)
+    globalThis.addEventListener?.("storage", (e) => {
+      if (e.key !== STATE_KEY) return;
+      if (e.storageArea && e.storageArea !== durableStore) return;
+      if (e.newValue == null) {
+        // Key removed elsewhere (clear/expiry cleanup in an older
+        // tab): adopt the empty intent if this tab had known
+        // stored state; never wipe a never-saved local brief.
+        if (!Number.isFinite(lastKnownSavedAt)) return;
+        clearComposer();
+        lastKnownSavedAt = null;
+        lastKnownRaw = null;
+        renderGallery($("lw-landing-search").value);
+        renderInspire();
+        sync(false);
+        announce(
+          "Updated in another tab. The saved idea was cleared there, so this tab is cleared too.",
+        );
+        return;
+      }
+      const decision = decideStorageEvent({
+        lastKnownSavedAt,
+        lastKnownRaw,
+        stored: parseStoredLandingState(e.newValue, Date.now()),
+      });
+      if (decision.action !== "ignore") adoptStored(decision);
+    });
 
   restore();
   // Restored manual name must be visible in the collapsed summary,
@@ -1088,13 +1475,18 @@ export function mountLanding({
   $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
   renderGallery();
   renderInspire();
-  sync();
+  sync(false);
+  // Derive retention copy from the detected durable/session/none
+  // mode even when signed out at mount; setSignedIn only runs for
+  // a signed-in mount, so without this the static note can claim
+  // 7-day restore in a session-only/blocked-storage browser.
+  refreshRetentionNote();
   if (auth?.signedIn) setSignedIn(true);
   const handle = Object.freeze({
     mounted: true,
     getState: () => ({
       brief: brief.value,
-      siteName: $("lw-landing-site-name").value,
+      siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
       references: [...inspireRefs],
       inspireRefs: [...inspireRefs],

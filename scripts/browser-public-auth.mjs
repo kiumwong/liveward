@@ -125,6 +125,7 @@ try {
     "bound-request.mjs",
     "bound-session.mjs",
     "canonical-adapter.mjs",
+    "create-attempt-recovery.mjs",
     "conflict-resolution.mjs",
     "connectivity-retry.mjs",
     "dashboard-nav.mjs",
@@ -161,6 +162,7 @@ try {
     "lw-landing-inspiration.mjs",
     "lw-joined-bootstrap.mjs",
     "lw-landing-entry.mjs",
+    "lw-landing-state.mjs",
     "studio-landing-config-client.mjs",
   ];
   for (const file of files) assets.set("/" + file, source("public/" + file));

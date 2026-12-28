@@ -100,3 +100,18 @@ export const LW_STARTERS = [
       "Create a welcoming education and tutoring website for {name}. Palette: white, deep blue and a sunny yellow accent. Headings in Plus Jakarta Sans. Hero with a clear learning promise and a Book a free assessment button. Sections: programs by subject or age, the teaching approach, tutors, how enrollment works, FAQs and contact. Do not invent student results. Use clearly marked placeholders for any prices, hours, address or contact details the owner has not given.",
   },
 ];
+
+// Accent-insensitive template search (Job #58 8147884842): fold
+// diacritics and case on both sides so "cafe" matches "cafés" and
+// "café" matches unaccented text. Display strings are unchanged.
+export function foldSearchText(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+export function starterMatchesSearch(starter, query) {
+  const q = foldSearchText(query).trim();
+  if (!q) return true;
+  return foldSearchText(starter.type + " " + starter.example + " " + starter.note).includes(q);
+}

@@ -45,7 +45,7 @@ const unavailable = () => refuse(503, "unavailable");
 export async function productionWorkspaceRoute(
   request,
   env,
-  { release = RELEASE_WORKSPACE_ASSETS } = {},
+  { release = RELEASE_WORKSPACE_ASSETS, ctx } = {},
 ) {
   const path = new URL(request.url).pathname;
   const runtimeAsset = path === "/workspace-runtime" || path.startsWith("/workspace-runtime/");
@@ -117,5 +117,5 @@ export async function productionWorkspaceRoute(
     readQuota: readFreeQuota,
     provider: { run: (id, options) => env.AI.run(id, options) },
   });
-  return (await candidate(request, env)) ?? unavailable();
+  return (await candidate(request, env, ctx)) ?? unavailable();
 }

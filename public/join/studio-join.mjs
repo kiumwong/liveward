@@ -22,6 +22,7 @@ import {
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
+import { createAttemptRecovery } from "../create-attempt-recovery.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 import {
   createVerifiedWorkspacePorts,
@@ -724,6 +725,7 @@ export function createQuotaFetchAdapter({
   quotaClient = null,
   createAccountQuotaClient = null,
   getIdentity = null,
+  isConfirmedSignedOut = null,
 } = {}) {
   // Dot 55b8af63 (5): compose canonical quota client (account ref +
   // fresh quota-request header, verified view); raw GET is removed.
@@ -776,6 +778,14 @@ export function createQuotaFetchAdapter({
     }
   };
   const render = (outcome = null, { checking = false, presentFinal = null } = {}) => {
+    // Presentation only: a settled signed-out answer must remain hidden even
+    // when a later lifecycle invalidation or clearForOperation repaints quota.
+    // Neither an absent lease by itself nor an unanswered check proves sign-out.
+    if (isConfirmedSignedOut?.() === true && identityKey() === null) {
+      outcome = { status: "sign_in_required" };
+      checking = false;
+      presentFinal = null;
+    }
     checkingPresentation = checking;
     if (checking) clearAnnouncedQuota();
     // A11y residual: signed out, no new quota announcement is made
@@ -784,7 +794,7 @@ export function createQuotaFetchAdapter({
     // origin copy only (a newer non-quota message survives) and
     // reset dedupe so sign-in re-announces the returning view.
     if (outcome?.status === "sign_in_required") clearAnnouncedQuota(true);
-    const snapshot = readCurrent();
+    const snapshot = outcome?.status === "sign_in_required" ? null : readCurrent();
     const presented = presentQuota(presenterInputFromView(snapshot));
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
       throw Error("stale quota copy rejected");
@@ -976,6 +986,7 @@ export function createMountedBoundGeneration({
   onEnd = () => {},
   revalidate = null,
   confirmBeforeSend = null,
+  onDispatch = null,
 }) {
   let active = false,
     displayed = null,
@@ -1002,10 +1013,12 @@ export function createMountedBoundGeneration({
     fetchFn,
     getIdentity,
     getEditorSnapshot: getSnapshot,
+    onDispatch,
   });
   return freeze({
     stopWaiting: () => client.stopWaiting(),
-    async submit(kind) {
+    // references: checked inspiration evidence for this one generation (#229).
+    async submit(kind, { references = [] } = {}) {
       if (active) return freeze({ status: "local_busy" });
       if (!["generate", "refine"].includes(kind))
         return freeze({ status: "blocked", reason: "invalid_kind" });
@@ -1014,7 +1027,12 @@ export function createMountedBoundGeneration({
         return freeze({ status: "blocked", reason: "editor_owner_unverified" });
       try {
         port = seam?.captureCanonicalGeneration?.(kind);
-        displayed = port ? createAccountEditorSnapshot(owner, port.input) : null;
+        displayed = port
+          ? createAccountEditorSnapshot(
+              owner,
+              references.length ? { ...port.input, references } : port.input,
+            )
+          : null;
       } catch {
         displayed = null;
       }
@@ -2203,7 +2221,11 @@ async function bootstrapStudioJoinInner({
   // "Resets daily" in the joined copy; interface unchanged).
   const quotaRoot = doc.createElement("div");
   quotaRoot.id = "joinQuota";
-  (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
+  // Keep one quota presenter near the work area, outside any stage that can be hidden.
+  // Recovery controls and account announcements must survive landing/editor transitions.
+  const landingRoot = doc.querySelector("#lw-landing-root");
+  if (landingRoot?.parentNode) landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
+  else (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
   const generationRef = { current: null };
   const presentation = createAccountQuotaPresentation({
     root: quotaRoot,
@@ -2216,6 +2238,7 @@ async function bootstrapStudioJoinInner({
     createAccountQuotaClient,
     quotaClient,
     getIdentity: identityHolder.get,
+    isConfirmedSignedOut: () => signedOutAnswer,
     presentation,
     announce: (m, options) => live.announce(m, options),
     clearAnnouncement: () => live.clearQuotaAnnouncement(),
@@ -2271,11 +2294,28 @@ async function bootstrapStudioJoinInner({
       lifecycleHolds = Math.max(0, lifecycleHolds - 1);
     };
   };
+  let tabStorage = null;
+  try {
+    tabStorage = win?.sessionStorage ?? null;
+  } catch {
+    // Blocked storage: Create still works, without reload recovery.
+  }
+  const attemptRecovery = createAttemptRecovery({
+    fetchFn,
+    getIdentity: identityHolder.get,
+    storage: tabStorage,
+  });
+  // The operation the current submit actually sent, if it got that far.
+  let sentOperationId = null;
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
+    onDispatch: (sent) => {
+      sentOperationId = sent.operationId;
+      attemptRecovery.sent(sent);
+    },
     revalidate: async (before) => {
       const read = await readBindingBounded();
       return (
@@ -2303,11 +2343,14 @@ async function bootstrapStudioJoinInner({
       );
     },
     onBegin: () => {
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
     onEnd: (result, token, applied) => {
+      attemptRecovery.settled(sentOperationId, result?.status);
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = null;
       // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
@@ -2340,7 +2383,7 @@ async function bootstrapStudioJoinInner({
       onWaiting,
     });
   };
-  const submit = async (kind) => {
+  const submit = async (kind, inspiration) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
@@ -2381,7 +2424,7 @@ async function bootstrapStudioJoinInner({
       }
       if (statusLine?.textContent === checking) statusLine.textContent = "";
     }
-    let r = await generation.submit(kind);
+    let r = await generation.submit(kind, inspiration);
     const noWebsiteOpen = (x) =>
       x.status === "blocked" &&
       !x.copy &&
@@ -2442,7 +2485,7 @@ async function bootstrapStudioJoinInner({
           );
           return freeze({ status: "blocked", reason: "creation_context_changed" });
         }
-        r = await generation.submit(kind);
+        r = await generation.submit(kind, inspiration);
       } finally {
         creatingFromPrompt = false;
       }
@@ -2700,6 +2743,7 @@ async function bootstrapStudioJoinInner({
     doc,
     identityHolder,
     holdLifecycle,
+    attemptRecovery,
     settleAccount,
   });
   return freeze({
@@ -2723,8 +2767,11 @@ async function bootstrapStudioJoinInner({
 // Create button runs (auto-create when no website is open, one generation,
 // verified session, quota, limit copy). The generated page is already applied
 // to the open website by that flow; the returned canApply() only says whether
-// that website is still the open one. References and inspiration are not
-// supported in v0.5.9, so any reference refuses before anything is sent.
+// that website is still the open one. Inspiration (#229) is off until
+// enableInspiration() supplies the signed-in link checker; while off, any
+// reference refuses before anything is sent. While on, submit() accepts only
+// the evidence objects this contract itself resolved for the same account.
+const MAX_INSPIRATION = 3;
 export function createCreationContract({
   submit,
   quotaAdapter,
@@ -2732,6 +2779,7 @@ export function createCreationContract({
   doc,
   identityHolder,
   holdLifecycle = null,
+  attemptRecovery = null,
   settleAccount = null,
 }) {
   const setBox = (id, value) => {
@@ -2744,7 +2792,40 @@ export function createCreationContract({
     return true;
   };
   let busy = false;
+  let referenceClient = null;
+  // Checked links for one account, by URL: Create reuses exactly what was
+  // checked before consent instead of reading the websites a second time.
+  let checked = { accountRef: null, evidence: new Map() };
+  const checkedFor = (accountRef) => {
+    if (checked.accountRef !== accountRef) checked = { accountRef, evidence: new Map() };
+    return checked.evidence;
+  };
+  const settleInspiration = (failures, references = [], limits = []) =>
+    freeze({
+      status: failures.length ? "unresolved" : "resolved",
+      references: failures.length ? [] : references,
+      failedUrls: failures.map((f) => f.url),
+      failures,
+      limits,
+    });
+  // Forget links the person removed.
+  const forgetRemoved = (known, refs) => {
+    for (const url of known.keys()) if (!refs.some((r) => r?.url === url)) known.delete(url);
+  };
+  // What was checked for exactly this link and these notes, or null.
+  const checkedEvidence = (known, r) => {
+    const kept = known.get(r?.url);
+    return kept && (kept.trait ?? "") === (r.trait ?? "") ? kept : null;
+  };
   return freeze({
+    get inspirationSupported() {
+      return referenceClient !== null;
+    },
+    enableInspiration(client) {
+      if (typeof client?.resolve === "function") referenceClient = client;
+    },
+    // What happened to a generation whose response this page never received (#245).
+    attemptRecovery,
     // Declared only because tests/creation-contract-templates.test.mjs proves, for every
     // starter, that the exact starter brief handed to submit() is what the canonical
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
@@ -2753,7 +2834,8 @@ export function createCreationContract({
     async submit(input = {}) {
       if (input.kind !== undefined && input.kind !== "generate")
         return freeze({ status: "blocked", reason: "invalid_kind" });
-      if ((input.references ?? []).length > 0)
+      const references = input.references ?? [];
+      if (references.length > 0 && !referenceClient)
         return freeze({ status: "blocked", reason: "references_unsupported" });
       const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
       if (!prompt) return freeze({ status: "blocked", reason: "invalid_input" });
@@ -2765,6 +2847,11 @@ export function createCreationContract({
       // The signed-in session is captured BEFORE anything is sent; no verified session, no create.
       const before = identityHolder?.get?.();
       if (!before?.accountRef) return freeze({ status: "blocked", reason: "unverified" });
+      if (references.length > 0) {
+        const issued = [...checkedFor(before.accountRef).values()];
+        if (references.length > MAX_INSPIRATION || !references.every((r) => issued.includes(r)))
+          return freeze({ status: "blocked", reason: "references_unverified" });
+      }
       if (busy) return freeze({ status: "local_busy" });
       busy = true;
       try {
@@ -2773,7 +2860,7 @@ export function createCreationContract({
         // A fresh creation never inherits an old or template name: blank clears the box,
         // so the canonical flow applies its neutral default name.
         setBox("title", name);
-        const r = await submit("generate");
+        const r = await submit("generate", { references });
         if (r.status !== "ok") return r;
         const projectId = appSeam?.getCurrentProjectId?.() ?? null;
         const html = appSeam?.getHtml?.();
@@ -2817,15 +2904,66 @@ export function createCreationContract({
       return freeze({ view: view ?? null, known: !!view, stale: !fresh });
     },
     clearQuota: () => quotaAdapter.clearForOperation?.(),
-    // Inspiration is off in v0.5.9: no references resolve, none are sent.
+    // refs: [{ url, trait, authorized }]. All-or-nothing: references are
+    // returned only when every link has evidence; otherwise failures says why
+    // for each one, and limits names each link read only in part. Links already checked are not read again; failed ones are,
+    // so calling this again is the retry. Never generates.
     async resolveInspiration(refs = []) {
-      return refs.length === 0
-        ? freeze({ status: "resolved", references: [], failedUrls: [] })
-        : freeze({
-            status: "unresolved",
-            references: [],
-            failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
+      const settle = settleInspiration;
+      if (refs.length === 0) return settle([]);
+      const all = (code) => refs.map((r) => ({ url: r?.url ?? r?.source ?? "", code }));
+      if (!referenceClient) return settle(all("disabled"));
+      if (refs.length > MAX_INSPIRATION) return settle(all("too_many"));
+      const accountRef = identityHolder?.get?.()?.accountRef;
+      if (!accountRef) return settle(all("sign_in_required"));
+      const known = checkedFor(accountRef);
+      const outcomes = await Promise.all(
+        refs.map(async (r) => {
+          if (r.authorized !== true) return { code: "permission_required" };
+          const trait = r.trait ?? "";
+          const kept = checkedEvidence(known, r);
+          if (kept) return { evidence: kept };
+          const out = await referenceClient.resolve(r.url);
+          return out.status === "resolved"
+            ? { evidence: freeze({ ...out.evidence, ...(trait ? { trait } : {}) }) }
+            : { code: out.code };
+        }),
+      );
+      // Another account signed in meanwhile: nothing read for the first applies.
+      if (identityHolder?.get?.()?.accountRef !== accountRef) return settle(all("session_changed"));
+      const evidence = checkedFor(accountRef);
+      const failures = [];
+      const limits = [];
+      outcomes.forEach((o, i) => {
+        const { url } = refs[i];
+        if (!o.evidence) return failures.push({ url, code: o.code });
+        evidence.set(url, o.evidence);
+        const { coverage, pageSampled, stylesSampled } = o.evidence;
+        if (coverage === "partial") limits.push({ url, limit: "partial" });
+        else if (pageSampled || stylesSampled)
+          limits.push({
+            url,
+            limit: pageSampled ? (stylesSampled ? "page_styles" : "page") : "styles",
           });
+      });
+      forgetRemoved(evidence, refs);
+      return settle(
+        failures,
+        outcomes.map((o) => o.evidence),
+        limits,
+      );
+    },
+    // What Create uses after consent: only links already checked with these exact notes for
+    // the signed-in account. Anything else is "not_checked"; this never reads a website.
+    checkedInspiration(refs = []) {
+      const accountRef = identityHolder?.get?.()?.accountRef;
+      const known = accountRef ? checkedFor(accountRef) : new Map();
+      forgetRemoved(known, refs);
+      const usable = refs.map((r) => (r?.authorized === true ? checkedEvidence(known, r) : null));
+      const failures = refs
+        .filter((_, i) => !usable[i])
+        .map((r) => ({ url: r?.url ?? "", code: "not_checked" }));
+      return settleInspiration(failures, usable);
     },
     // Lets the landing wait for a running account check before it asks for consent or sends.
     settleAccount: async (options) =>

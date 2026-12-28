@@ -37,10 +37,32 @@ export function fe4Quota(state = {}) {
           ? "You've used today's generations."
           : "Today's shared generation pool is full."
         : `${effective} generation${effective === 1 ? "" : "s"} left today.`,
-    resetCopy: reset ? `Resets ${reset} (UTC).` : null,
+    resetCopy: formatResetLocal(reset),
     failedCountsCopy: "A generation that fails still counts toward today.",
     copyStatus: "confirmed_58_free5",
   };
+}
+
+// Founder rule (2026-12-24): exact local reset time; the raw
+// resetAtUtc timestamp is never rendered. Invalid instants claim
+// nothing rather than echoing the input.
+function formatResetLocal(reset) {
+  if (!reset) return null;
+  const parsed = Date.parse(reset);
+  if (!Number.isFinite(parsed)) return null;
+  try {
+    const when = new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date(parsed));
+    return parsed % 86_400_000 === 0 ? `Resets ${when} (midnight UTC).` : `Resets ${when}.`;
+  } catch {
+    return parsed % 86_400_000 === 0 ? "Resets at midnight UTC." : null;
+  }
 }
 export function fe4GuestQuota(state = {}) {
   const guest = num(state.guestRemaining);

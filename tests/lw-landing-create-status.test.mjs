@@ -60,13 +60,15 @@ test("signed-in note hides once Create starts, returns on brief edit", () => {
   assert.match(landing, /let createAttempted = false;/);
   assert.match(landing, /note\.hidden = createAttempted;/);
   const starts = landing.match(/createAttempted = true;\s+syncMinorNote\(\);/g) ?? [];
-  assert.equal(starts.length, 2); // consent path + generation path
+  // consent path + generation path + an attempt resumed after a reload (#245)
+  assert.equal(starts.length, 3);
   assert.match(
     landing,
     /brief\.addEventListener\("input", \(\) => \{\s+if \(!creating\) \{\s+createAttempted = false;/,
   );
+  // refreshRetentionNote() re-applies suppression via syncMinorNote();
   // setSignedIn re-applies suppression so an account re-check
   // cannot resurrect the contradictory line mid-attempt.
   const signed = landing.slice(landing.indexOf("function setSignedIn"));
-  assert.match(signed.slice(0, signed.indexOf("// Wiring")), /syncMinorNote\(\);\s+\}/);
+  assert.match(signed.slice(0, signed.indexOf("// Wiring")), /refreshRetentionNote\(\);\s+\}/);
 });
