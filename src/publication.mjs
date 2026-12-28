@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS publications (
   confirmed_epoch INTEGER NOT NULL DEFAULT 0, confirmed_revision TEXT, confirmed_state TEXT,
   served_epoch INTEGER NOT NULL DEFAULT 0, served_revision TEXT, served_state TEXT,
   served_at INTEGER, closed_epoch INTEGER, job_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS publications_unfinished ON publications (job_at, project_id)
+  WHERE confirmed_epoch < epoch;
+CREATE INDEX IF NOT EXISTS publications_unserved ON publications (job_at, project_id)
+  WHERE served_epoch < confirmed_epoch;
 CREATE TABLE IF NOT EXISTS publication_ops (
   op_key TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('publish','unpublish')), revision_id TEXT,
@@ -870,6 +874,8 @@ export async function forgetAccount(db, owner) {
 // Sites handled per call. D1 allows a Worker invocation on the free plan a
 // limited number of queries, and a deploy uses most of them, so finishing,
 // deploying and confirming belong in separate invocations.
+// The partial indexes keep an idle run's reads independent of how many sites
+// were ever published.
 export const FINISH_PER_RUN = 3;
 export const CONFIRM_PER_RUN = 10;
 

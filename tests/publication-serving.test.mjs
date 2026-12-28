@@ -475,3 +475,22 @@ test("closing an account removes its sites first; its data is erasable only afte
     code: "address_taken",
   });
 });
+
+test("an idle schedule reads an index, not every site ever published", async (t) => {
+  const j = joined(t);
+  const plans = [];
+  const db = {
+    ...j.db,
+    batch(statements) {
+      for (const { sql, params } of statements)
+        plans.push(...j.owner.prepare("EXPLAIN QUERY PLAN " + sql).all(...params));
+      return j.db.batch(statements);
+    },
+  };
+  await finishRecorded(db, j.projection);
+  await confirmRecorded(db, j.check);
+  assert.deepEqual(
+    plans.map((p) => /USING (?:COVERING )?INDEX (\w+)/.exec(p.detail)?.[1]),
+    ["publications_unfinished", "publications_unserved"],
+  );
+});

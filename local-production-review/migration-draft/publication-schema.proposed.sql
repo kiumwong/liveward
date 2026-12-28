@@ -15,6 +15,12 @@ CREATE TABLE publications (
   served_epoch INTEGER NOT NULL DEFAULT 0, served_revision TEXT, served_state TEXT,
   served_at INTEGER, closed_epoch INTEGER, job_at INTEGER NOT NULL DEFAULT 0);
 
+CREATE INDEX publications_unfinished ON publications (job_at, project_id)
+  WHERE confirmed_epoch < epoch;
+
+CREATE INDEX publications_unserved ON publications (job_at, project_id)
+  WHERE served_epoch < confirmed_epoch;
+
 CREATE TABLE publication_ops (
   op_key TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('publish','unpublish')), revision_id TEXT,
