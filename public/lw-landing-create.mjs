@@ -191,7 +191,7 @@ const fingerprint = (s) =>
     brief: s.brief,
     siteName: s.siteName ?? "",
     selectedTemplate: s.selectedTemplate ?? -1,
-    references: (s.references ?? []).map((r) => r.url ?? r.source ?? ""),
+    references: (s.references ?? []).map((r) => [r.url ?? r.source ?? "", r.trait ?? ""]),
   });
 
 export function createLandingCreateController({
@@ -297,7 +297,7 @@ export function createLandingCreateController({
     // Composer pre-consent inspiration check (#229): resolve through
     // the same fail-closed adapter create() uses, so pending/ready/
     // failed states are known before generation consent. Zero
-    // generation dispatch; evidence itself is re-resolved at create.
+    // generation dispatch; with a contract, create() then uses only what was checked here.
     async resolveInspiration(refs) {
       if (contract?.resolveInspiration) {
         const r = await contract.resolveInspiration(refs ?? []);
@@ -336,8 +336,10 @@ export function createLandingCreateController({
       if (contract && typeof getIdentity === "function" && identityBefore === null)
         return Object.freeze({ status: "sign_in_required" });
       const refs = state.references ?? [];
-      const resolution = contract?.resolveInspiration
-        ? await contract.resolveInspiration(refs)
+      // After consent nothing is read: a link that is not already checked as it stands now
+      // goes back to the composer.
+      const resolution = contract?.checkedInspiration
+        ? await contract.checkedInspiration(refs)
         : await resolveInspiration(refs, inspirationAdapter);
       if (resolution.status !== "resolved")
         return Object.freeze({

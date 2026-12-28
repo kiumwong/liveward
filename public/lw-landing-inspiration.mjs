@@ -52,6 +52,7 @@ const INSPIRATION_FAILURES = new Map([
     "reference_limit",
     "Today's limit for checking websites is reached. Remove this link to create now, or retry after midnight UTC.",
   ],
+  ["not_checked", "This link changed after it was checked. Retry or remove it."],
   ["permission_required", "Remove this link and add it again to confirm permission."],
   ["sign_in_required", "Sign in, then retry."],
   ["session_changed", "Your sign-in changed. Retry."],

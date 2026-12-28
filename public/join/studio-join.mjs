@@ -2761,6 +2761,23 @@ export function createCreationContract({
     if (checked.accountRef !== accountRef) checked = { accountRef, evidence: new Map() };
     return checked.evidence;
   };
+  const settleInspiration = (failures, references = [], limits = []) =>
+    freeze({
+      status: failures.length ? "unresolved" : "resolved",
+      references: failures.length ? [] : references,
+      failedUrls: failures.map((f) => f.url),
+      failures,
+      limits,
+    });
+  // Forget links the person removed.
+  const forgetRemoved = (known, refs) => {
+    for (const url of known.keys()) if (!refs.some((r) => r?.url === url)) known.delete(url);
+  };
+  // What was checked for exactly this link and these notes, or null.
+  const checkedEvidence = (known, r) => {
+    const kept = known.get(r?.url);
+    return kept && (kept.trait ?? "") === (r.trait ?? "") ? kept : null;
+  };
   return freeze({
     get inspirationSupported() {
       return referenceClient !== null;
@@ -2851,14 +2868,7 @@ export function createCreationContract({
     // for each one, and limits names each link read only in part. Links already checked are not read again; failed ones are,
     // so calling this again is the retry. Never generates.
     async resolveInspiration(refs = []) {
-      const settle = (failures, references = [], limits = []) =>
-        freeze({
-          status: failures.length ? "unresolved" : "resolved",
-          references: failures.length ? [] : references,
-          failedUrls: failures.map((f) => f.url),
-          failures,
-          limits,
-        });
+      const settle = settleInspiration;
       if (refs.length === 0) return settle([]);
       const all = (code) => refs.map((r) => ({ url: r?.url ?? r?.source ?? "", code }));
       if (!referenceClient) return settle(all("disabled"));
@@ -2870,8 +2880,8 @@ export function createCreationContract({
         refs.map(async (r) => {
           if (r.authorized !== true) return { code: "permission_required" };
           const trait = r.trait ?? "";
-          const kept = known.get(r.url);
-          if (kept && (kept.trait ?? "") === trait) return { evidence: kept };
+          const kept = checkedEvidence(known, r);
+          if (kept) return { evidence: kept };
           const out = await referenceClient.resolve(r.url);
           return out.status === "resolved"
             ? { evidence: freeze({ ...out.evidence, ...(trait ? { trait } : {}) }) }
@@ -2895,13 +2905,24 @@ export function createCreationContract({
             limit: pageSampled ? (stylesSampled ? "page_styles" : "page") : "styles",
           });
       });
-      // Forget links the person removed.
-      for (const url of evidence.keys()) if (!refs.some((r) => r.url === url)) evidence.delete(url);
+      forgetRemoved(evidence, refs);
       return settle(
         failures,
         outcomes.map((o) => o.evidence),
         limits,
       );
+    },
+    // What Create uses after consent: only links already checked with these exact notes for
+    // the signed-in account. Anything else is "not_checked"; this never reads a website.
+    checkedInspiration(refs = []) {
+      const accountRef = identityHolder?.get?.()?.accountRef;
+      const known = accountRef ? checkedFor(accountRef) : new Map();
+      forgetRemoved(known, refs);
+      const usable = refs.map((r) => (r?.authorized === true ? checkedEvidence(known, r) : null));
+      const failures = refs
+        .filter((_, i) => !usable[i])
+        .map((r) => ({ url: r?.url ?? "", code: "not_checked" }));
+      return settleInspiration(failures, usable);
     },
     // Lets the landing wait for a running account check before it asks for consent or sends.
     settleAccount: async (options) =>

@@ -1417,21 +1417,68 @@ async function runInspirationJourney({
     assert.equal(counts.generation, generated, "no generation before consent");
     await shot("ready");
 
+    const readyUrl = "https://ready.example.com/";
+    const removeSecond = () =>
+      chips
+        .nth(1)
+        .getByRole("button", { name: /^Remove/ })
+        .click();
+    const consent = async () => {
+      await p.click("#lw-landing-create");
+      await p.waitForSelector("#lw-landing-consent-check", { state: "visible", timeout: 10000 });
+      await p.waitForFunction(
+        () =>
+          /^Free allowance: 2 of 2/.test(
+            globalThis.document.getElementById("lw-landing-consent-quota").textContent.trim(),
+          ),
+        {},
+        { timeout: 10000 },
+      );
+      await p.check("#lw-landing-consent-check");
+    };
+
+    // Removed and added again with other notes while its check runs: that check no longer
+    // applies, so it is not Ready and consent does not open.
+    await removeSecond();
+    await add(readyUrl, "the old notes");
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    await p.route("**/api/references", async (r) => {
+      await held;
+      return r.continue();
+    });
     await p.click("#lw-landing-create");
-    await p.waitForSelector("#lw-landing-consent-check", { state: "visible", timeout: 10000 });
-    await p.waitForFunction(
-      () =>
-        /^Free allowance: 2 of 2/.test(
-          globalThis.document.getElementById("lw-landing-consent-quota").textContent.trim(),
-        ),
-      {},
-      { timeout: 10000 },
+    await p.waitForSelector('.lw-landing-inspire-chip[data-state="checking"]');
+    await removeSecond();
+    await add(readyUrl, "the opening hours block");
+    assert.equal(await p.locator("#lw-landing-create").isDisabled(), true, "still checking");
+    release();
+    await settled();
+    await p.unroute("**/api/references");
+    assert.equal((await notes())[1], "Will be checked before Create");
+    assert.equal(await p.locator("#lw-landing-consent-dialog").isVisible(), false);
+    assert.deepEqual(reads.slice(4), [readyUrl]);
+
+    // Create checks it as it stands now. A change behind the open consent sends nothing.
+    await consent();
+    assert.deepEqual(reads.slice(5), [readyUrl]);
+    await p.evaluate(() =>
+      globalThis.document
+        .querySelectorAll(".lw-landing-inspire-chip")[1]
+        .querySelector('[aria-label^="Remove"]')
+        .click(),
     );
-    await p.check("#lw-landing-consent-check");
+    await p.click("#lw-landing-consent-continue");
+    await p.waitForSelector("#lw-landing-consent-dialog", { state: "hidden" });
+    await p.getByText("Your idea changed before it was sent").first().waitFor();
+    assert.equal(counts.generation, generated, "a changed idea generates nothing");
+    await add(readyUrl, "the opening hours block");
+
+    await consent();
     await p.click("#lw-landing-consent-continue");
     await p.waitForSelector("#showCode", { state: "visible", timeout: 30000 });
     assert.equal(counts.generation, generated + 1, "exactly one generation");
-    assert.equal(reads.length, 4, "the websites are not read again after consent");
+    assert.equal(reads.length, 6, "the websites are not read again after consent");
     assert.equal(
       await p.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
       escapedHtml,
@@ -1440,12 +1487,23 @@ async function runInspirationJourney({
     const sent = await providerInput();
     assert.match(sent, /the warm menu layout/);
     assert.match(sent, /the opening hours block/);
-    assert.doesNotMatch(sent, /colours|example\.com/, "removed links and addresses are not sent");
+    assert.doesNotMatch(
+      sent,
+      /old notes|colours|example\.com/,
+      "removed links and addresses are not sent",
+    );
+    // Changing the links after a draft makes a new creation possible.
+    const createLabel = () => p.locator("#lw-landing-create").textContent();
+    assert.equal(await createLabel(), "Draft created");
+    await p.evaluate(() =>
+      globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
+    );
+    assert.match(await createLabel(), /^Create website/);
     assert.deepEqual(errors, []);
     console.log(
       "PASS native inspiration at " +
         width +
-        "px: off, permission, 3 links with partial failure, remove, retry, brief kept, one generation with the checked evidence",
+        "px: off, permission, 3 links with partial failure, remove, retry, re-added link and changed idea send nothing, brief kept, one generation with the checked evidence",
     );
   } finally {
     await context.close();

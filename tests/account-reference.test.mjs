@@ -408,7 +408,8 @@ test("partial failure blocks Create until retried or removed; the brief is untou
   );
   const refused = await j.controller.create({ consent: true });
   assert.equal(refused.status, "references_unresolved");
-  assert.deepEqual(refused.failures, check.failures);
+  assert.deepEqual(refused.failures, [{ url: b.url, code: "not_checked" }]);
+  assert.equal(j.reads.length, 2, "Create reads nothing");
   assert.equal(j.generations.length, 0);
   assert.equal(j.state.brief, "A bakery");
   // Retry reads only the failed link.
@@ -426,6 +427,35 @@ test("partial failure blocks Create until retried or removed; the brief is untou
   );
   const stale = await j.contract.submit({ prompt: "x", references: [removed] });
   assert.equal(stale.reason, "references_unverified");
+});
+
+test("Create uses only links checked with their current notes and never reads one itself", async () => {
+  const j = journey();
+  j.state.references = [link("a", { trait: "the menu" }), link("b")];
+  await j.controller.resolveInspiration(j.state.references);
+  const stale = async (references) => {
+    j.state.references = references;
+    const r = await j.controller.create({ consent: true });
+    assert.equal(r.status, "references_unresolved");
+    return r.failures;
+  };
+  const a = link("a").url;
+  assert.deepEqual(await stale([link("a", { trait: "the colours" }), link("b")]), [
+    { url: a, code: "not_checked" },
+  ]);
+  assert.equal((await stale([link("c")]))[0].code, "not_checked");
+  assert.equal((await stale([link("b", { authorized: false })]))[0].code, "not_checked");
+  assert.deepEqual([j.reads.length, j.generations.length], [2, 0]);
+  // Checked again as it stands now, it is used once.
+  j.state.references = [link("a", { trait: "the colours" }), link("b")];
+  await j.controller.resolveInspiration(j.state.references);
+  assert.equal((await j.controller.create({ consent: true })).status, "completed");
+  assert.deepEqual(
+    j.generations.map((g) => g.references.map((r) => r.trait ?? "")),
+    [["the colours", ""]],
+  );
+  // Create itself added none: both were read again because removed links are forgotten.
+  assert.equal(j.reads.length, 4);
 });
 
 test("permission, the three-link limit and unverified evidence are enforced before any read or send", async () => {
