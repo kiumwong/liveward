@@ -58,23 +58,35 @@
 //     derives (the account's plan, and the pilot cap for all of Liveward). An
 //     update reuses the slot. It is released only when removal was confirmed at
 //     the public address. Unpublish and takedown never check a limit.
+//   - Closing an account removes its sites as the system (closeAccountSites).
+//     It isn't a takedown, but it is final for that owner: no later owner
+//     change is accepted. The account's data may be erased only once every
+//     removal was confirmed at the public address (accountSitesRemoved).
+//   - The server finishes whatever was accepted (finishRecorded): a request
+//     that dies between the two stores needs no customer action. It replays
+//     only recorded operations and never creates one.
 //
 // `db` is an async adapter: batch(statements) runs [{sql, params}] atomically
 // and returns one row array per statement; first(sql, params) returns a row
 // or null. Workers D1 and the node:sqlite test adapter both satisfy it.
 
-export const SCHEMA_OWNER = `
+// Offline stand-ins for the private workspace. A real owner store supplies
+// projects and revisions itself (see workspace/publication.mjs).
+const SCHEMA_SOURCES = `
 CREATE TABLE IF NOT EXISTS projects (project_id TEXT PRIMARY KEY, owner TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS revisions (
   project_id TEXT NOT NULL, revision_id TEXT NOT NULL, html TEXT NOT NULL,
   PRIMARY KEY (project_id, revision_id));
+`;
+
+export const SCHEMA_PUBLICATION = `
 CREATE TABLE IF NOT EXISTS publications (
   project_id TEXT PRIMARY KEY, site_id TEXT NOT NULL UNIQUE,
   epoch INTEGER NOT NULL CHECK (epoch >= 0), desired_revision TEXT,
   taken_down INTEGER NOT NULL DEFAULT 0 CHECK (taken_down IN (0, 1)),
   confirmed_epoch INTEGER NOT NULL DEFAULT 0, confirmed_revision TEXT, confirmed_state TEXT,
   served_epoch INTEGER NOT NULL DEFAULT 0, served_revision TEXT, served_state TEXT,
-  served_at INTEGER);
+  served_at INTEGER, closed_epoch INTEGER, job_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS publication_ops (
   op_key TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('publish','unpublish')), revision_id TEXT,
@@ -89,7 +101,11 @@ CREATE TABLE IF NOT EXISTS ownership_transfers (
   transfer_key TEXT PRIMARY KEY, project_id TEXT NOT NULL, from_owner TEXT NOT NULL,
   to_owner TEXT NOT NULL, site_id TEXT, epoch INTEGER,
   state TEXT NOT NULL CHECK (state IN ('new', 'recorded')));
+CREATE TABLE IF NOT EXISTS publication_closures (
+  owner TEXT PRIMARY KEY, closed_at INTEGER NOT NULL);
 `;
+
+export const SCHEMA_OWNER = SCHEMA_SOURCES + SCHEMA_PUBLICATION;
 
 export const SCHEMA_PROJECTION = `
 CREATE TABLE IF NOT EXISTS public_sites (
@@ -197,14 +213,15 @@ function checkedLimits(limits) {
 
 // A site holds a slot from the moment a publish is accepted until its removal
 // was confirmed at the public address.
-const HOLDS =
+export const HOLDS =
   "x.epoch > 0 AND NOT (x.served_epoch = x.epoch AND x.served_state IN ('revoked', 'blocked'))";
 const ACCOUNT_SITES = `(SELECT COUNT(*) FROM publications x JOIN projects y
               ON y.project_id = x.project_id WHERE y.owner = ?1 AND ${HOLDS})`;
 const TOTAL_SITES = `(SELECT COUNT(*) FROM publications x WHERE ${HOLDS})`;
 const HOLDS_OWN = `EXISTS (SELECT 1 FROM publications x WHERE x.project_id = ?2 AND ${HOLDS})`;
 
-const OWNED = "EXISTS (SELECT 1 FROM projects WHERE project_id = ?2 AND owner = ?1)";
+const CLOSED = "EXISTS (SELECT 1 FROM publication_closures WHERE owner = ?1)";
+const OWNED = `(EXISTS (SELECT 1 FROM projects WHERE project_id = ?2 AND owner = ?1) AND NOT ${CLOSED})`;
 
 // Step 1 (owner store): record the operation and the new desired version.
 // Returns the recorded operation; replaying the same key returns it unchanged
@@ -312,6 +329,8 @@ async function explainRefusal(db, request, [accountSites, totalSites]) {
   // Same answer for "not yours" and "does not exist": no cross-tenant oracle.
   if (!project || project.owner !== owner)
     return new PublicationError("not_found", "Project not found.");
+  if (await db.first(`SELECT ${CLOSED} AS closed`, [owner]).then((row) => row?.closed))
+    return new PublicationError("account_closed", "This account is closed.");
   const used = await db.first(
     "SELECT project_id FROM publication_ops WHERE owner = ?1 AND op_key = ?2",
     [owner, opKey],
@@ -433,7 +452,11 @@ export async function confirm(db, op, outcome) {
 //     a guarantee about later moments, and say nothing about the public
 //     address: see confirmServing and publicationStatus.
 export async function runChange(db, projection, request, options) {
-  const op = await requestChange(db, request, options);
+  return applyRecorded(db, projection, await requestChange(db, request, options));
+}
+
+// Steps 2 and 3 for an operation that is already recorded.
+async function applyRecorded(db, projection, op) {
   // Ownership fence at the cross-store handoff, for publish and unpublish:
   // the recorder must still own the project immediately before the apply.
   // transferOwnership() also advances the epoch and fences the projection,
@@ -598,6 +621,10 @@ export async function transferOwnership(db, projection, actor, projectId, newOwn
   if (!is(KEY, transferKey)) throw new PublicationError("invalid", "Invalid transfer key.");
   const fresh =
     "EXISTS (SELECT 1 FROM ownership_transfers WHERE transfer_key = ?3 AND state = 'new')";
+  // A closed account's sites are being removed, and a takedown must reach the
+  // projection before anything may freeze what it serves.
+  const transferable = `NOT EXISTS (SELECT 1 FROM publication_closures c WHERE c.owner IN (p.owner, ?2))
+              AND NOT (COALESCE(pub.taken_down, 0) = 1 AND pub.confirmed_state IS NOT 'blocked')`;
   const params = [projectId, newOwner, transferKey];
   const results = await db.batch([
     stmt(
@@ -605,7 +632,7 @@ export async function transferOwnership(db, projection, actor, projectId, newOwn
               (transfer_key, project_id, from_owner, to_owner, site_id, epoch, state)
             SELECT ?3, ?1, p.owner, ?2, pub.site_id, pub.epoch + 1, 'new'
             FROM projects p LEFT JOIN publications pub ON pub.project_id = p.project_id
-            WHERE p.project_id = ?1 AND p.owner <> ?2
+            WHERE p.project_id = ?1 AND p.owner <> ?2 AND ${transferable}
             ON CONFLICT (transfer_key) DO NOTHING`,
       params,
     ),
@@ -631,11 +658,18 @@ export async function transferOwnership(db, projection, actor, projectId, newOwn
     const project = await db.first("SELECT owner FROM projects WHERE project_id = ?1", [projectId]);
     if (project?.owner === newOwner)
       throw new PublicationError("already_owner", "The project already has that owner.");
+    if (project)
+      throw new PublicationError("not_transferable", "Finish removing the site or account first.");
     throw new PublicationError("not_found", "Project not found.");
   }
   if (transfer.project_id !== projectId || transfer.to_owner !== newOwner)
     throw new PublicationError("idempotency_conflict", "Transfer key reused with other inputs.");
-  const base = { owner: newOwner, transferKey, siteId: transfer.site_id, epoch: transfer.epoch };
+  return { owner: newOwner, transferKey, ...(await fenceTransfer(db, projection, transfer)) };
+}
+
+// The projection half of a recorded transfer.
+async function fenceTransfer(db, projection, transfer) {
+  const base = { siteId: transfer.site_id, epoch: transfer.epoch };
   if (!transfer.site_id) return { ...base, fenced: true, frozen: null, supersededBy: null };
   const [, rows] = await projection.batch([
     // A durable fence row at the transfer's own epoch. An existing row keeps
@@ -664,7 +698,7 @@ export async function transferOwnership(db, projection, actor, projectId, newOwn
     stmt(
       `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = ?3, confirmed_state = ?4
             WHERE project_id = ?1 AND confirmed_epoch < ?2`,
-      [projectId, transfer.epoch, served.revision_id, served.state],
+      [transfer.project_id, transfer.epoch, served.revision_id, served.state],
     ),
   ]);
   return {
@@ -699,34 +733,217 @@ export async function takedown(db, projection, actor, projectId, newId = randomS
             WHERE project_id = ?1 AND taken_down = 0`,
       [projectId],
     ),
-    stmt("SELECT site_id, epoch, taken_down FROM publications WHERE project_id = ?1", [projectId]),
+    stmt("SELECT project_id, site_id, epoch FROM publications WHERE project_id = ?1", [projectId]),
   ]);
   const pub = results.at(-1)?.[0];
   if (!pub) throw new PublicationError("not_found", "Project not found.");
+  await applyRemoval(db, projection, pub, "blocked");
+  return { siteId: pub.site_id, epoch: pub.epoch, blocked: true };
+}
+
+// The projection half of a recorded takedown ("blocked") or account closure
+// ("revoked"), then its confirmation. Idempotent at the recorded epoch.
+async function applyRemoval(db, projection, pub, state) {
   const [, rows] = await projection.batch([
     stmt(
       `INSERT INTO public_sites (site_id, epoch, state, revision_id, html)
-            VALUES (?1, ?2, 'blocked', NULL, NULL)
-            ON CONFLICT (site_id) DO UPDATE SET epoch = excluded.epoch, state = 'blocked',
+            VALUES (?1, ?2, ?3, NULL, NULL)
+            ON CONFLICT (site_id) DO UPDATE SET epoch = excluded.epoch, state = excluded.state,
               revision_id = NULL, html = NULL, fenced_from = NULL
-            WHERE excluded.epoch > public_sites.epoch`,
-      [pub.site_id, pub.epoch],
+            WHERE excluded.epoch > public_sites.epoch
+              AND (excluded.state = 'blocked' OR public_sites.state <> 'blocked')`,
+      [pub.site_id, pub.epoch, state],
     ),
     stmt("SELECT epoch, state FROM public_sites WHERE site_id = ?1", [pub.site_id]),
   ]);
   const row = rows?.[0];
-  if (!row || row.epoch !== pub.epoch || row.state !== "blocked")
-    throw new PublicationError("integrity", "Takedown was not applied.");
+  if (!row || row.epoch !== pub.epoch || row.state !== state)
+    throw new PublicationError("integrity", "The removal was not applied.");
   await db.batch([
     stmt(
       `UPDATE publications SET confirmed_epoch = ?2, confirmed_revision = NULL,
-              confirmed_state = 'blocked'
+              confirmed_state = ?3
             WHERE project_id = ?1 AND confirmed_epoch < ?2`,
-      [projectId, pub.epoch],
+      [pub.project_id, pub.epoch, state],
     ),
-    stmt("DELETE FROM publication_artifacts WHERE project_id = ?1", [projectId]),
+    stmt("DELETE FROM publication_artifacts WHERE project_id = ?1 AND epoch < ?2", [
+      pub.project_id,
+      pub.epoch,
+    ]),
   ]);
-  return { siteId: pub.site_id, epoch: pub.epoch, blocked: true };
+}
+
+// Removes every site of a closed account, on the server's authority. Call it
+// once the account's sessions are revoked, and again until `ready` is true.
+// One owner-store batch closes the account to further publishing, supersedes
+// its pending operations and records a removal for each site that is or may
+// become public. A site already removed, or taken down by the founder, is left
+// as it is. Then at most `limit` removals are applied; the rest, and any that
+// fail, stay recorded for this function or finishRecorded to finish.
+// `ready` is accountSitesRemoved: only then may the account's data be erased.
+export async function closeAccountSites(
+  db,
+  projection,
+  actor,
+  owner,
+  { limit = FINISH_PER_RUN, now = Date.now } = {},
+) {
+  if (actor?.role !== "system")
+    throw new PublicationError("forbidden", "Only the server can close an account's sites.");
+  if (typeof owner !== "string" || !owner || owner.length > 256)
+    throw new PublicationError("invalid", "Invalid owner.");
+  const mine = "project_id IN (SELECT project_id FROM projects WHERE owner = ?1)";
+  const results = await db.batch([
+    stmt(
+      "INSERT INTO publication_closures (owner, closed_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+      [owner, now()],
+    ),
+    stmt(`UPDATE publication_ops SET status = 'superseded' WHERE status = 'pending' AND ${mine}`, [
+      owner,
+    ]),
+    stmt(
+      `UPDATE publications AS x SET epoch = epoch + 1, closed_epoch = epoch + 1,
+              desired_revision = NULL
+            WHERE ${mine} AND taken_down = 0 AND closed_epoch IS NULL AND ${HOLDS}`,
+      [owner],
+    ),
+    stmt(
+      `SELECT project_id FROM publications WHERE ${mine} AND confirmed_epoch < epoch
+            ORDER BY job_at, project_id LIMIT ?2`,
+      [owner, limit],
+    ),
+  ]);
+  const { failed } = await finishEach(db, projection, results.at(-1), now);
+  return { ready: await accountSitesRemoved(db, owner), failed };
+}
+
+// True once the account is closed and none of its sites can still be public.
+// Read it before deleting the account's projects: they are how its sites are
+// found.
+export async function accountSitesRemoved(db, owner) {
+  const row = await db.first(`SELECT ${CLOSED} AS closed, ${ACCOUNT_SITES} AS sites`, [owner]);
+  return row?.closed === 1 && row.sites === 0;
+}
+
+// Last step of erasing a closed account, after its projects are deleted:
+// removes its ID from the publication records. The publication rows stay,
+// without an owner, so an address is never given to anyone else. Does nothing
+// while the account is open or still has projects. Returns whether it is done.
+export async function forgetAccount(db, owner) {
+  const ready = `${CLOSED} AND NOT EXISTS (SELECT 1 FROM projects WHERE owner = ?1)`;
+  const results = await db.batch([
+    stmt(`DELETE FROM publication_artifacts WHERE owner = ?1 AND ${ready}`, [owner]),
+    stmt(`DELETE FROM publication_ops WHERE owner = ?1 AND ${ready}`, [owner]),
+    stmt(`UPDATE ownership_transfers SET from_owner = '' WHERE from_owner = ?1 AND ${ready}`, [
+      owner,
+    ]),
+    stmt(`UPDATE ownership_transfers SET to_owner = '' WHERE to_owner = ?1 AND ${ready}`, [owner]),
+    stmt(`DELETE FROM publication_closures WHERE owner = ?1 AND ${ready}`, [owner]),
+    stmt(
+      `SELECT EXISTS (SELECT 1 FROM projects WHERE owner = ?1) OR ${CLOSED}
+              OR EXISTS (SELECT 1 FROM publication_ops WHERE owner = ?1) AS remains`,
+      [owner],
+    ),
+  ]);
+  return results.at(-1)?.[0]?.remains === 0;
+}
+
+// Sites handled per call. D1 allows a Worker invocation on the free plan a
+// limited number of queries, and a deploy uses most of them, so finishing,
+// deploying and confirming belong in separate invocations.
+export const FINISH_PER_RUN = 3;
+export const CONFIRM_PER_RUN = 10;
+
+// Server job, before a deploy: finishes changes that were accepted but never
+// confirmed in the projection. It takes the sites that waited longest, so one
+// that keeps failing can't hold up the others. Safe to run alongside the
+// original request and to repeat. `failed` holds error codes only.
+export async function finishRecorded(
+  db,
+  projection,
+  { limit = FINISH_PER_RUN, now = Date.now } = {},
+) {
+  const [due] = await db.batch([
+    stmt(
+      `SELECT project_id FROM publications WHERE confirmed_epoch < epoch
+            ORDER BY job_at, project_id LIMIT ?1`,
+      [limit],
+    ),
+  ]);
+  return finishEach(db, projection, due, now);
+}
+
+async function finishEach(db, projection, due, now) {
+  const failed = [];
+  for (const { project_id: id } of due ?? []) {
+    try {
+      await touch(db, id, now());
+      await finishOne(db, projection, id);
+    } catch (e) {
+      failed.push(e instanceof PublicationError ? e.code : "unavailable");
+    }
+  }
+  return { finished: (due?.length ?? 0) - failed.length, failed };
+}
+
+// Recorded first, so a site whose handling dies still goes to the back.
+const touch = (db, projectId, at) =>
+  db.batch([stmt("UPDATE publications SET job_at = ?2 WHERE project_id = ?1", [projectId, at])]);
+
+// Only the newest accepted change is applied, so an older page is never put
+// back on the way. Older pending operations can then only be superseded.
+async function finishOne(db, projection, projectId) {
+  const pub = await db.first("SELECT * FROM publications WHERE project_id = ?1", [projectId]);
+  if (!pub) throw new PublicationError("not_found", "Project not found.");
+  if (pub.confirmed_epoch < pub.epoch) {
+    if (pub.taken_down) await applyRemoval(db, projection, pub, "blocked");
+    else if (pub.closed_epoch === pub.epoch) await applyRemoval(db, projection, pub, "revoked");
+    else {
+      const [[op], [transfer]] = await db.batch([
+        stmt(
+          `SELECT * FROM publication_ops
+                WHERE project_id = ?1 AND epoch = ?2 AND status = 'pending'`,
+          [projectId, pub.epoch],
+        ),
+        stmt("SELECT * FROM ownership_transfers WHERE project_id = ?1 AND epoch = ?2", [
+          projectId,
+          pub.epoch,
+        ]),
+      ]);
+      if (op) await applyRecorded(db, projection, op);
+      else if (transfer) await fenceTransfer(db, projection, transfer);
+      else throw new PublicationError("integrity", "No recorded change explains this version.");
+    }
+  }
+  await db.batch([
+    stmt(
+      `UPDATE publication_ops SET status = 'superseded' WHERE project_id = ?1 AND status = 'pending'
+            AND epoch < (SELECT confirmed_epoch FROM publications WHERE project_id = ?1)`,
+      [projectId],
+    ),
+  ]);
+}
+
+// Server job, after a deploy: records what the public address serves for
+// changes the projection holds, longest-waiting first (see confirmServing).
+export async function confirmRecorded(db, check, { limit = CONFIRM_PER_RUN, now = Date.now } = {}) {
+  const [due] = await db.batch([
+    stmt(
+      `SELECT project_id FROM publications WHERE served_epoch < confirmed_epoch
+            ORDER BY job_at, project_id LIMIT ?1`,
+      [limit],
+    ),
+  ]);
+  const counts = { confirmed: 0, pending: 0, unknown: 0 };
+  for (const { project_id: id } of due ?? []) {
+    try {
+      await touch(db, id, now());
+      counts[await confirmServing(db, id, check)]++;
+    } catch {
+      counts.unknown++;
+    }
+  }
+  return counts;
 }
 
 // Names the blocked row of a project that never chose an address.

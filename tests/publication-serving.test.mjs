@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
+  accountSitesRemoved,
   artifactDigest,
+  closeAccountSites,
+  confirmRecorded,
   confirmServing,
+  finishRecorded,
+  forgetAccount,
   prepareArtifact,
   publicationStatus,
+  requestChange,
   runChange,
   SCHEMA_OWNER,
   takedown,
@@ -309,4 +315,163 @@ test("a slot is released only once removal is confirmed at the public address", 
   const again = await j.request("p1", "publish", "r1", 2);
   await assert.rejects(runChange(j.db, j.projection, again, one), { code: "site_limit" });
   assert.equal((await j.run(again)).siteId, "site-p1");
+});
+
+const founder = { role: "founder" };
+const system = { role: "system" };
+const down = {
+  batch: async () => {
+    throw Error("projection unavailable");
+  },
+  first: async () => {
+    throw Error("projection unavailable");
+  },
+};
+
+test("the server finishes a publish, update and unpublish whose request died, with no customer action", async (t) => {
+  const j = joined(t);
+  j.project("p1", { r1: doc("A"), r2: doc("B") });
+  const job = async () => {
+    assert.deepEqual((await finishRecorded(j.db, j.projection)).failed, []);
+    await j.deploy();
+    return confirmRecorded(j.db, j.check);
+  };
+  // Accepted, then the request dies before the projection.
+  await requestChange(j.db, await j.request("p1", "publish", "r1", 0), { limits });
+  assert.equal((await j.status("p1")).status, "publishing");
+  assert.deepEqual(await job(), { confirmed: 1, pending: 0, unknown: 0 });
+  assert.equal((await j.status("p1")).status, "live");
+  assert.equal(await j.visit("site-p1"), doc("A"));
+  // Two accepted changes: only the newest is ever applied.
+  await requestChange(j.db, await j.request("p1", "publish", "r2", 1), { limits });
+  await requestChange(j.db, await j.request("p1", "unpublish", undefined, 2));
+  assert.deepEqual(await finishRecorded(j.db, down), { finished: 0, failed: ["unavailable"] });
+  assert.deepEqual(await job(), { confirmed: 1, pending: 0, unknown: 0 });
+  assert.equal((await j.status("p1")).status, "unpublished");
+  assert.equal(await j.visit("site-p1"), 404);
+  assert.deepEqual(
+    j.owner
+      .prepare("SELECT status FROM publication_ops ORDER BY epoch")
+      .all()
+      .map((o) => o.status),
+    ["applied", "superseded", "applied"],
+  );
+  // Nothing left: the job is a no-op and creates no operation.
+  assert.deepEqual(await finishRecorded(j.db, j.projection), { finished: 0, failed: [] });
+  assert.deepEqual(await confirmRecorded(j.db, j.check), { confirmed: 0, pending: 0, unknown: 0 });
+  assert.equal(count(j.owner, "publication_ops"), 3);
+});
+
+test("the server finishes a takedown and a transfer that died between the stores", async (t) => {
+  const j = joined(t);
+  for (const id of ["p1", "p2"]) {
+    j.project(id, { r1: doc(id) });
+    await j.run(await j.request(id, "publish", "r1", 0));
+  }
+  await j.deploy();
+  await assert.rejects(takedown(j.db, down, founder, "p1"));
+  await assert.rejects(transferOwnership(j.db, down, founder, "p2", "bob", "transfer-key-000001"));
+  // A takedown that hasn't landed can't be frozen by a transfer.
+  await assert.rejects(
+    transferOwnership(j.db, j.projection, founder, "p1", "bob", "transfer-key-000002"),
+    { code: "not_transferable" },
+  );
+  assert.deepEqual(await finishRecorded(j.db, j.projection), { finished: 2, failed: [] });
+  await j.deploy();
+  await confirmRecorded(j.db, j.check);
+  assert.equal(await j.visit("site-p1"), 404);
+  assert.equal((await j.status("p1")).status, "taken_down");
+  assert.equal(await j.visit("site-p2"), doc("p2"));
+  assert.equal((await j.status("p2", "bob")).status, "live");
+});
+
+test("a change that keeps failing doesn't hold up other sites", async (t) => {
+  const j = joined(t);
+  let clock = 0;
+  const now = () => ++clock;
+  for (const id of ["p1", "p2"]) {
+    j.project(id, { r1: doc(id) });
+    await requestChange(j.db, await j.request(id, "publish", "r1", 0), { limits });
+  }
+  j.owner.exec("UPDATE publication_artifacts SET html = 'tampered' WHERE project_id = 'p1'");
+  const one = { limit: 1, now };
+  assert.deepEqual(await finishRecorded(j.db, j.projection, one), {
+    finished: 0,
+    failed: ["integrity"],
+  });
+  assert.deepEqual(await finishRecorded(j.db, j.projection, one), { finished: 1, failed: [] });
+  await j.deploy();
+  assert.equal(await j.visit("site-p2"), doc("p2"));
+  assert.equal(await j.visit("site-p1"), 404);
+});
+
+test("closing an account removes its sites first; its data is erasable only after that is confirmed", async (t) => {
+  const j = joined(t);
+  for (const id of ["p1", "p2", "p3", "p4", "p5"]) j.project(id, { r1: doc(id), r2: doc("new") });
+  j.project("b1", { r1: doc("bob") }, "bob");
+  for (const id of ["p1", "p2", "p3"]) await j.run(await j.request(id, "publish", "r1", 0));
+  const bobs = await j.request("b1", "publish", "r1", 0, undefined, "bob");
+  await j.run(bobs);
+  await j.run(await j.request("p2", "unpublish", undefined, 1));
+  await j.deploy();
+  await confirmRecorded(j.db, j.check);
+  // In flight when the account closes: an accepted update and a first publish.
+  const update = await j.request("p1", "publish", "r2", 1);
+  await requestChange(j.db, update, { limits });
+  const first = await j.request("p4", "publish", "r1", 0);
+  await requestChange(j.db, first, { limits });
+  const late = await j.request("p5", "publish", "r1", 0);
+
+  for (const actor of [undefined, founder, { role: "owner" }])
+    await assert.rejects(closeAccountSites(j.db, j.projection, actor, "alice"), {
+      code: "forbidden",
+    });
+  assert.equal(await accountSitesRemoved(j.db, "alice"), false, "still open");
+  // The projection is down: recorded, not ready, and nothing new is accepted.
+  const start = await closeAccountSites(j.db, down, system, "alice");
+  assert.deepEqual([start.ready, start.failed.length], [false, 3]);
+  for (const request of [update, first, late, await j.request("p3", "unpublish", undefined, 1)])
+    await assert.rejects(j.run(request), { code: "account_closed" });
+  await assert.rejects(
+    transferOwnership(j.db, j.projection, founder, "p1", "bob", "transfer-key-000003"),
+    { code: "not_transferable" },
+  );
+  await assert.rejects(
+    transferOwnership(j.db, j.projection, founder, "b1", "alice", "transfer-key-000004"),
+    { code: "not_transferable" },
+  );
+
+  assert.deepEqual(await finishRecorded(j.db, j.projection), { finished: 3, failed: [] });
+  assert.equal(await j.visit("site-p1"), doc("p1"), "still public until the deploy");
+  assert.equal((await closeAccountSites(j.db, j.projection, system, "alice")).ready, false);
+  assert.equal(await forgetAccount(j.db, "alice"), false);
+  await j.deploy();
+  await confirmRecorded(j.db, j.check);
+  assert.deepEqual(await closeAccountSites(j.db, j.projection, system, "alice"), {
+    ready: true,
+    failed: [],
+  });
+  for (const id of ["p1", "p2", "p3", "p4"]) assert.equal(await j.visit("site-" + id), 404);
+  assert.equal(await j.visit("site-b1"), doc("bob"), "other accounts are untouched");
+  const p2 = j.owner.prepare("SELECT epoch FROM publications WHERE project_id = 'p2'").get();
+  assert.equal(p2.epoch, 2, "an already removed site is left alone");
+
+  // Erasure: projects go first, then the publication records lose the owner.
+  assert.equal(await forgetAccount(j.db, "alice"), false, "projects remain");
+  j.owner.exec("DELETE FROM projects WHERE owner = 'alice'");
+  assert.equal(await forgetAccount(j.db, "alice"), true);
+  assert.equal(await forgetAccount(j.db, "alice"), true, "repeatable");
+  for (const table of [
+    "publications",
+    "publication_ops",
+    "publication_artifacts",
+    "ownership_transfers",
+    "publication_closures",
+  ])
+    assert.doesNotMatch(JSON.stringify(j.owner.prepare("SELECT * FROM " + table).all()), /alice/);
+  const steal = { ...(await j.request("b1", "publish", "r1", 0, undefined, "bob")) };
+  j.project("b2", { r1: doc("bob") }, "bob");
+  await assert.rejects(j.run({ ...steal, projectId: "b2", address: "site-p1" }), {
+    code: "address_taken",
+  });
 });
