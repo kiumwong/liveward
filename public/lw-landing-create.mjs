@@ -62,7 +62,8 @@ export function formatQuotaReset(
     }).format(reset);
     return `Resets ${when} (midnight UTC).`;
   } catch {
-    return `Resets ${reset.toISOString().replace("T", " ").replace(".000Z", " UTC")} (midnight UTC).`;
+    // Founder rule: never render the raw resetAtUtc timestamp.
+    return "Resets at midnight UTC.";
   }
 }
 

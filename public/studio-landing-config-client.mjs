@@ -9,15 +9,26 @@ const canonical = (key) =>
     `^[\\t\\n\\r ]*\\{[\\t\\n\\r ]*"${key}"[\\t\\n\\r ]*:[\\t\\n\\r ]*true[\\t\\n\\r ]*\\}[\\t\\n\\r ]*$`,
   );
 
+export const LANDING_FLAG_TIMEOUT_MS = 3000;
+
 export const loadLandingFlag = (ports) =>
   loadFlag("/api/studio/landing-config", "r92LandingEnabled", ports);
 // Inspiration in signed-in Create (#229): read only once the landing is on.
 export const loadInspirationFlag = (ports) =>
   loadFlag("/api/studio/inspiration-config", "inspirationEnabled", ports);
 
-async function loadFlag(path, key, { fetchFn, signal } = {}) {
+async function loadFlag(path, key, { fetchFn, signal, timeoutMs = LANDING_FLAG_TIMEOUT_MS } = {}) {
+  // Fail-closed bound: a hung gate must not hang landing
+  // composition. Timeout aborts the fetch/body read and returns
+  // off; a late canonical true after the bound is never honoured.
+  const ctl = new globalThis.AbortController();
+  const onOuterAbort = () => ctl.abort();
+  if (signal?.aborted) return false;
+  signal?.addEventListener?.("abort", onOuterAbort, { once: true });
+  const bound = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : LANDING_FLAG_TIMEOUT_MS;
+  const timer = globalThis.setTimeout(() => ctl.abort(), bound);
   try {
-    if (typeof fetchFn !== "function" || signal?.aborted) return false;
+    if (typeof fetchFn !== "function") return false;
     const response = await fetchFn(path, {
       method: "GET",
       credentials: "omit",
@@ -25,10 +36,10 @@ async function loadFlag(path, key, { fetchFn, signal } = {}) {
       redirect: "error",
       referrerPolicy: "no-referrer",
       headers: { Accept: "application/json" },
-      ...(signal ? { signal } : {}),
+      signal: ctl.signal,
     });
     if (
-      signal?.aborted ||
+      ctl.signal.aborted ||
       !response?.body ||
       response.status !== 200 ||
       response.redirected ||
@@ -49,7 +60,7 @@ async function loadFlag(path, key, { fetchFn, signal } = {}) {
     try {
       for (;;) {
         const part = await reader.read();
-        if (signal?.aborted) return false;
+        if (ctl.signal.aborted) return false;
         if (part.done) return canonical(key).test(raw + decoder.decode());
         size += part.value.byteLength;
         if (size > MAX_BYTES) return false;
@@ -61,5 +72,8 @@ async function loadFlag(path, key, { fetchFn, signal } = {}) {
     }
   } catch {
     return false;
+  } finally {
+    globalThis.clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onOuterAbort);
   }
 }
