@@ -22,6 +22,7 @@ import {
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
+import { createAttemptRecovery } from "../create-attempt-recovery.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 import {
   createVerifiedWorkspacePorts,
@@ -749,6 +750,18 @@ export function createQuotaFetchAdapter({
   };
   let lastAnnouncement = null;
   let lastAnnouncementRestated = false;
+  // Dot 8119826445: a same-identity refresh of an already-known view
+  // keeps the known copy on screen (no checking flicker); the final
+  // render still replaces it, so failures are never masked. The key
+  // is the verified account the known view was fetched for.
+  let knownIdentityKey = null;
+  const identityKey = () => {
+    try {
+      return snapshotIdentity(getIdentity?.())?.accountRef ?? null;
+    } catch {
+      return null;
+    }
+  };
   let quotaCopyVisible = false;
   let checkingPresentation = false;
   const clearAnnouncedQuota = (reset = false) => {
@@ -766,6 +779,12 @@ export function createQuotaFetchAdapter({
   const render = (outcome = null, { checking = false, presentFinal = null } = {}) => {
     checkingPresentation = checking;
     if (checking) clearAnnouncedQuota();
+    // A11y residual: signed out, no new quota announcement is made
+    // (below), so without clearing, the previous account's quota
+    // copy stays in the live region as stale text. Clear quota-
+    // origin copy only (a newer non-quota message survives) and
+    // reset dedupe so sign-in re-announces the returning view.
+    if (outcome?.status === "sign_in_required") clearAnnouncedQuota(true);
     const snapshot = readCurrent();
     const presented = presentQuota(presenterInputFromView(snapshot));
     if (!lintQuotaCopy([presented.copy, presented.announcement]).ok)
@@ -810,6 +829,7 @@ export function createQuotaFetchAdapter({
       }
     } else if (
       !checking &&
+      outcome?.status !== "sign_in_required" &&
       presented.announcement &&
       (presented.announcement !== lastAnnouncement || quotaCopyVisible !== lastAnnouncementRestated)
     ) {
@@ -835,8 +855,19 @@ export function createQuotaFetchAdapter({
     async refresh({ presentFinal = null } = {}) {
       const myEpoch = epoch,
         mySeq = ++refreshSeq;
-      suspended = true;
-      render(null, { checking: true }); // neutral: hide counts/reset before transport
+      const keyBefore = identityKey();
+      // Keep-known only when the on-screen view is known AND belongs
+      // to the identity still verified now; otherwise neutral
+      // checking hides counts/reset before transport as before.
+      const keepKnown =
+        !suspended &&
+        keyBefore !== null &&
+        keyBefore === knownIdentityKey &&
+        readCurrent() !== null;
+      if (!keepKnown) {
+        suspended = true;
+        render(null, { checking: true });
+      }
       let outcome = null;
       try {
         outcome = await canonicalQuota?.refresh?.();
@@ -847,12 +878,27 @@ export function createQuotaFetchAdapter({
       // caller; a signed-in session change (identity) never is.
       if (myEpoch !== epoch) return freeze({ stale: true, reason: "identity" });
       if (mySeq !== refreshSeq) return freeze({ stale: true, reason: "superseded" });
+      if (keepKnown && identityKey() !== keyBefore) {
+        // Account changed mid-refresh without an identity switch:
+        // never leave the previous account's counts on screen.
+        knownIdentityKey = null;
+        suspended = true;
+        try {
+          canonicalQuota?.clear?.();
+        } catch {
+          /* still suspended */
+        }
+        render({ status: "session_changed" });
+        return freeze({ stale: true, reason: "identity" });
+      }
       suspended = outcome?.status !== "updated";
       const known = readCurrent() !== null;
+      knownIdentityKey = known ? identityKey() : null;
       const presented = render(outcome, { presentFinal });
       return freeze({ stale: false, known, presented, quotaCopyVisible });
     },
     identitySwitch({ checking = false } = {}) {
+      knownIdentityKey = null;
       clearAnnouncedQuota(true);
       suspended = true;
       localOperation = null;
@@ -866,6 +912,7 @@ export function createQuotaFetchAdapter({
       return checking ? render(null, { checking: true }) : render({ status: "session_changed" });
     },
     clearForOperation() {
+      knownIdentityKey = null;
       suspended = true;
       refreshSeq += 1;
       try {
@@ -876,6 +923,7 @@ export function createQuotaFetchAdapter({
       return render();
     },
     beginOperation() {
+      knownIdentityKey = null;
       suspended = true;
       refreshSeq += 1;
       localOperation = Symbol();
@@ -929,6 +977,7 @@ export function createMountedBoundGeneration({
   onEnd = () => {},
   revalidate = null,
   confirmBeforeSend = null,
+  onDispatch = null,
 }) {
   let active = false,
     displayed = null,
@@ -955,6 +1004,7 @@ export function createMountedBoundGeneration({
     fetchFn,
     getIdentity,
     getEditorSnapshot: getSnapshot,
+    onDispatch,
   });
   return freeze({
     stopWaiting: () => client.stopWaiting(),
@@ -2014,6 +2064,18 @@ async function bootstrapStudioJoinInner({
   let returnSequence = 0;
   let neutralReturnPresentation = false;
   const navigationMarker = createNavigationMarker(win);
+  // The verified ports report "signed out" and "the check failed or timed out" alike, as no
+  // identity. Remember whether the server's latest answer really was signed out, for copy only.
+  let signedOutAnswer = false;
+  let latestCheck = 0;
+  const observedFetch = async (input, init) => {
+    if (input !== JOIN_ENDPOINTS.identity) return fetchFn(input, init);
+    const check = ++latestCheck;
+    signedOutAnswer = false;
+    const response = await fetchFn(input, init);
+    if (check === latestCheck) signedOutAnswer = response?.status === 401;
+    return response;
+  };
   let presentationRefresh = 0;
   const clearReturnView = () => {
     neutralReturnPresentation = false;
@@ -2026,7 +2088,7 @@ async function bootstrapStudioJoinInner({
     ports = createVerifiedWorkspacePorts({
       mode: productionWorkspace?.productionMode ?? "test",
       generated: productionWorkspace ?? stagedWorkspace,
-      fetchFn,
+      fetchFn: observedFetch,
       hide: () => {
         // The transient navigation/revalidation marker selects copy only,
         // never the validity of an account, lease, or restored website.
@@ -2161,6 +2223,13 @@ async function bootstrapStudioJoinInner({
     announce: (m, options) => live.announce(m, options),
     clearAnnouncement: () => live.clearQuotaAnnouncement(),
   });
+  // R9.2 dashboard entry: refresh quota alongside the project list
+  // (workspace-mount refreshes projects on this stage event), so a
+  // settled "couldn't verify usage" state recovers on return instead
+  // of persisting until Check again. Identity-fenced inside adapter.
+  doc.addEventListener?.("liveward:stage", (e) => {
+    if (e?.detail === "projects" && identityHolder.get()) quotaAdapter.refresh().catch(() => {});
+  });
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.
@@ -2205,11 +2274,28 @@ async function bootstrapStudioJoinInner({
       lifecycleHolds = Math.max(0, lifecycleHolds - 1);
     };
   };
+  let tabStorage = null;
+  try {
+    tabStorage = win?.sessionStorage ?? null;
+  } catch {
+    // Blocked storage: Create still works, without reload recovery.
+  }
+  const attemptRecovery = createAttemptRecovery({
+    fetchFn,
+    getIdentity: identityHolder.get,
+    storage: tabStorage,
+  });
+  // The operation the current submit actually sent, if it got that far.
+  let sentOperationId = null;
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
+    onDispatch: (sent) => {
+      sentOperationId = sent.operationId;
+      attemptRecovery.sent(sent);
+    },
     revalidate: async (before) => {
       const read = await readBindingBounded();
       return (
@@ -2237,11 +2323,14 @@ async function bootstrapStudioJoinInner({
       );
     },
     onBegin: () => {
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = holdLifecycle();
       return quotaAdapter.beginOperation();
     },
     onEnd: (result, token, applied) => {
+      attemptRecovery.settled(sentOperationId, result?.status);
+      sentOperationId = null;
       releaseGenerationHold?.();
       releaseGenerationHold = null;
       // Only a draft the receiver actually applied is an unsaved draft to protect; a completed
@@ -2258,17 +2347,28 @@ async function bootstrapStudioJoinInner({
   });
   generationRef.current = generation;
   let creatingFromPrompt = false;
+  let waitingForAccount = false;
+  // The account the page last showed as signed in, so a press is never sent as another one.
+  let displayedAccountRef = null;
+  // Waits for an account check that is already running (none before the lifecycle starts).
+  // If the last check failed, a press starts a new one, so "press Create again" can work.
+  const settleAccount = async ({ onWaiting } = {}) => {
+    if (!lifecycleRef) return freeze({ ok: true });
+    if (!identityHolder.get() && !signedOutAnswer) lifecycleRef.recheck()?.catch(() => {});
+    return settleAccountCheck({
+      whenIdle: lifecycleRef.whenIdle,
+      getIdentity: identityHolder.get,
+      isSignedOut: () => signedOutAnswer,
+      getDisplayedRef: () => displayedAccountRef,
+      onWaiting,
+    });
+  };
   const submit = async (kind) => {
     if (!appSeam) {
       live.announce("Sign in with a verified account to generate your site.");
       return freeze({ status: "blocked", reason: "seam_missing" });
     }
-    if (creatingFromPrompt) return freeze({ status: "local_busy" });
-    let r = await generation.submit(kind);
-    const noWebsiteOpen = (x) =>
-      x.status === "blocked" &&
-      !x.copy &&
-      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
+    if (creatingFromPrompt || waitingForAccount) return freeze({ status: "local_busy" });
     const say = (note) => {
       live.announce(note);
       // #creationHint lives inside the collapsed options panel, so it is never seen.
@@ -2278,6 +2378,37 @@ async function bootstrapStudioJoinInner({
         if (el) el.textContent = note;
       }
     };
+    if (lifecycleRef) {
+      const checking = "Checking your account…";
+      const statusLine = doc.getElementById?.("status");
+      waitingForAccount = true;
+      let account;
+      try {
+        account = await settleAccount({
+          onWaiting: () => {
+            live.announce(checking);
+            if (statusLine) statusLine.textContent = checking;
+          },
+        });
+      } finally {
+        waitingForAccount = false;
+      }
+      if (!account.ok) {
+        say(
+          account.reason === "account_changed"
+            ? "Your account changed, so nothing was sent. Check you're signed in as the right account, then press Create again."
+            : "We couldn't check your account yet, so nothing was sent. Press Create again in a moment.",
+        );
+        // Nothing left the page, so the landing never reports this attempt as unconfirmed.
+        return freeze({ status: "blocked", reason: account.reason, counted: false });
+      }
+      if (statusLine?.textContent === checking) statusLine.textContent = "";
+    }
+    let r = await generation.submit(kind);
+    const noWebsiteOpen = (x) =>
+      x.status === "blocked" &&
+      !x.copy &&
+      (x.reason === "editor_owner_unverified" || x.reason === "editor_changed");
     // Create with no website open is one user action: confirm there is no open
     // website, create one through the verified durable path with the user's name
     // and prompt, confirm the new website is the open one for the same verified
@@ -2474,6 +2605,7 @@ async function bootstrapStudioJoinInner({
           saver.identitySwitch();
           // The mount refresh has already recaptured the single verified lease.
           paintSignin(!!next);
+          displayedAccountRef = next?.accountRef ?? null;
           if (next) {
             // A verified different account is not an ordinary return to the
             // previously selected website. Discard only the ephemeral display
@@ -2515,9 +2647,11 @@ async function bootstrapStudioJoinInner({
             if (!lifecycleCurrent()) return null;
           } else {
             if (intent && sequence === returnSequence) clearReturnView();
-            // No verified view returned. End the neutral presentation truthfully
-            // without requesting usage, retaining counts or granting permission.
-            quotaAdapter.renderOutcome({ status: "unknown" });
+            // No verified identity. Dot 8122706818: this is the
+            // signed-out presentation (paintSignin above already
+            // treats it so), not an unknown-usage notice — hide the
+            // quota section instead of implying edit/save/reopen.
+            quotaAdapter.renderOutcome({ status: "sign_in_required" });
           }
           return next;
         }
@@ -2532,7 +2666,10 @@ async function bootstrapStudioJoinInner({
           await mount.refreshIdentity?.().catch(() => {});
         }
         if (next) await quotaAdapter.refresh().catch(() => {});
-        else quotaAdapter.renderOutcome({ status: "unknown" });
+        // Dot 8122706818: no verified identity on refresh (initial
+        // signed-out mount included) hides the quota notice; the
+        // landing sign-in prompt is the truthful next step.
+        else quotaAdapter.renderOutcome({ status: "sign_in_required" });
         return next;
       },
     });
@@ -2552,6 +2689,14 @@ async function bootstrapStudioJoinInner({
     win?.addEventListener?.("popstate", rememberReturnView, true);
     win?.addEventListener?.("pageshow", rememberReturnView, true);
     doc.getElementById?.("publicAccountLogout")?.addEventListener?.("click", clearReturnView, true);
+    doc.getElementById?.("publicAccountLogout")?.addEventListener?.(
+      "click",
+      () => {
+        latestCheck++;
+        signedOutAnswer = true;
+      },
+      true,
+    );
     const lifecycle = connectVerifiedWorkspaceLifecycle({
       ports,
       doc,
@@ -2578,6 +2723,8 @@ async function bootstrapStudioJoinInner({
     doc,
     identityHolder,
     holdLifecycle,
+    attemptRecovery,
+    settleAccount,
   });
   return freeze({
     enabled: true,
@@ -2609,6 +2756,8 @@ export function createCreationContract({
   doc,
   identityHolder,
   holdLifecycle = null,
+  attemptRecovery = null,
+  settleAccount = null,
 }) {
   const setBox = (id, value) => {
     const el = doc?.getElementById?.(id);
@@ -2621,6 +2770,8 @@ export function createCreationContract({
   };
   let busy = false;
   return freeze({
+    // What happened to a generation whose response this page never received (#245).
+    attemptRecovery,
     // Declared only because tests/creation-contract-templates.test.mjs proves, for every
     // starter, that the exact starter brief handed to submit() is what the canonical
     // flow receives in the prompt box, with selectedTemplate echoed. The contract adds,
@@ -2703,6 +2854,9 @@ export function createCreationContract({
             failedUrls: refs.map((r) => r?.url ?? r?.source ?? ""),
           });
     },
+    // Lets the landing wait for a running account check before it asks for consent or sends.
+    settleAccount: async (options) =>
+      typeof settleAccount === "function" ? settleAccount(options) : freeze({ ok: true }),
     // Held while the consent dialog is open: a plain focus re-checks the session instead of
     // running the full mount refresh. Returns the release function; releasing twice is safe.
     hold() {
@@ -2714,6 +2868,47 @@ export function createCreationContract({
       }
     },
   });
+}
+
+// Create can be pressed while the account is still being checked (on page load, or again when the
+// tab comes back). An unfinished check is not a sign-out: wait for it, then decide. The wait is
+// bounded, and it never carries a press made under one displayed account over to another one.
+export async function settleAccountCheck({
+  whenIdle,
+  getIdentity,
+  isSignedOut = () => true,
+  getDisplayedRef = () => null,
+  onWaiting = () => {},
+  limitMs = BINDING_CHECK_MS,
+  noticeMs = 100,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+}) {
+  const displayedRef = getDisplayedRef();
+  let timer = null;
+  const limit = new Promise((resolve) => {
+    timer = setTimer(() => resolve(false), limitMs);
+  });
+  // Only a wait someone can notice is mentioned: with no check running this settles at once.
+  const notice = setTimer(onWaiting, noticeMs);
+  const settled = await Promise.race([
+    Promise.resolve()
+      .then(whenIdle)
+      .then(
+        () => true,
+        () => true,
+      ),
+    limit,
+  ]);
+  clearTimer(timer);
+  clearTimer(notice);
+  const now = getIdentity();
+  if (!now && (!settled || !isSignedOut()))
+    return freeze({ ok: false, reason: "account_check_pending" });
+  if (now && displayedRef && now.accountRef !== displayedRef)
+    return freeze({ ok: false, reason: "account_changed" });
+  // Settled without an identity is a real signed-out answer: the caller's own copy says so.
+  return freeze({ ok: true });
 }
 
 const bootstrappedDocs = new WeakMap(); // doc -> "pending" | "joined" | "failed"

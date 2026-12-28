@@ -8,6 +8,7 @@
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { LW_STARTERS } from "/lw-landing-data.mjs";
 import { fe1Enabled } from "/r92-fe1.mjs";
+import { settledAttemptReason, unconfirmedAttempt } from "/create-attempt-recovery.mjs";
 import {
   createProgress,
   deriveView,
@@ -17,6 +18,12 @@ import {
 } from "/lw-create-progress.mjs";
 
 const STATE_KEY = "lw-landing-state-v1";
+// An unresolved attempt is checked at 2 s, then less and less often, up to
+// every 30 s. The server calls an overdue one unconfirmed after 15 minutes, so
+// this many checks always outlast it.
+const CHECK_FIRST_MS = 2_000;
+const CHECK_MAX_MS = 30_000;
+const CHECK_LIMIT = 40;
 
 export function mountLanding({
   env = {},
@@ -90,6 +97,7 @@ export function mountLanding({
   let consentQuotaRequest = 0;
   let consentIdentityKey = null;
   let creating = false;
+  let checkingAccount = false;
   // Once a Create attempt starts, the signed-in note ("Nothing is
   // created until you choose Create website.") contradicts the
   // prominent pending/error status, so it stays hidden during the
@@ -392,6 +400,7 @@ export function mountLanding({
       $("lw-landing-quota-announcement").textContent = "";
     }
     signedIn = v;
+    if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
     $("lw-landing-my-websites").hidden = !v;
@@ -454,10 +463,80 @@ export function mountLanding({
       showProgress();
     }
   }
+  // Reload recovery (#245): the page lost the response of a generation it
+  // already sent. Ask the server what happened to that exact operation; never
+  // send it again.
+  const attemptRecovery = () => createController?.attemptRecovery ?? null;
+  const awaitingAttempt = () =>
+    !creating &&
+    (progress.unreconciled ||
+      (progress.status === "pending" && progress.resumed) ||
+      (progress.status === "failed" && progress.counted === null));
+  let watchingAttempt = false;
+  /** @returns {Promise<"settled" | "unconfirmed" | "waiting">} */
+  async function settleAttempt() {
+    const recovery = attemptRecovery();
+    if (!recovery) return "waiting";
+    const check = await recovery.check();
+    if (!awaitingAttempt()) return "settled";
+    const reason = settledAttemptReason(check);
+    if (reason) {
+      const settled = applyProgress({ type: "ATTEMPT_SETTLED", reason });
+      if (!settled.accepted) return "waiting";
+      recovery.clear(check.operationId);
+      if (progress.status === "failed") showProgress();
+      else for (const e of settled.effects) if (e.type === "announce") announce(e.message);
+      return "settled";
+    }
+    if (unconfirmedAttempt(check)) return "unconfirmed";
+    return "waiting";
+  }
+  async function watchAttempt() {
+    if (watchingAttempt || !attemptRecovery()?.pending()) return;
+    watchingAttempt = true;
+    try {
+      let delay = CHECK_FIRST_MS;
+      for (let i = 0; i < CHECK_LIMIT; i++) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
+        if (!awaitingAttempt()) return;
+        const outcome = await settleAttempt();
+        if (outcome === "settled") return;
+        if (outcome === "unconfirmed") break;
+        delay = Math.min(delay * 1.5, CHECK_MAX_MS);
+      }
+      // Still no answer: stop asking and offer the manual checks.
+      if (progress.status === "pending" && progress.resumed) {
+        applyProgress({ type: "REJECT_UNCONFIRMED" });
+        showProgress();
+      }
+    } finally {
+      watchingAttempt = false;
+    }
+  }
+  function resumeInterruptedCreate() {
+    if (creating || progress.status !== "idle") return;
+    const attempt = attemptRecovery()?.pending();
+    if (!attempt) return;
+    const resumed = applyProgress({
+      type: "RESUME",
+      attemptId: "resumed-" + attempt.operationId,
+      at: attempt.sentAt,
+      briefFingerprint: briefFingerprint(),
+      briefRecap: brief.value.trim(),
+      starterName: selectedTemplate >= 0 ? LW_STARTERS[selectedTemplate].type : null,
+    });
+    if (!resumed.accepted) return;
+    createAttempted = true;
+    syncMinorNote();
+    showProgress();
+    void watchAttempt();
+  }
   async function checkUsageFromProgress() {
     if (checkingUsage) return;
     checkingUsage = true;
     try {
+      // The exact operation first; usage only when that has no answer yet.
+      if ((await settleAttempt()) === "settled") return;
       // Existing quota refresh only; it cannot authoritatively
       // reconcile this attempt, so retry stays blocked (Dot #3).
       const { view } = (await createController?.quota?.()) ?? {};
@@ -472,7 +551,8 @@ export function mountLanding({
       });
     } finally {
       checkingUsage = false;
-      showProgress();
+      // The person may have gone back to their idea while this was checking.
+      if (progress.status !== "idle") showProgress();
     }
   }
   function onProgressAction(id) {
@@ -750,8 +830,55 @@ export function mountLanding({
     return false;
   }
 
+  // An unfinished account check is neither signed out nor changed: wait for its answer first.
+  // True means the answer is in, and signedIn says which. False means a reason is on screen.
+  async function accountReady(consentKey = null) {
+    const attemptBefore = progress.attemptId;
+    checkingAccount = true;
+    start.setAttribute("aria-busy", "true");
+    announce(""); // a new press never leaves the previous attempt's reason on screen
+    let account;
+    try {
+      account = await createController.settleAccount({
+        consentKey,
+        onWaiting: () => announce("Checking your account…", "pending"),
+      });
+    } catch {
+      account = { status: "account_check_pending", key: null };
+    } finally {
+      checkingAccount = false;
+      start.removeAttribute("aria-busy");
+    }
+    if (account.status === "account_changed") {
+      consentIdentityKey = null;
+      consentQuotaState = "checking";
+      createController.clearQuota?.();
+      announce("Your account changed, so nothing was created. Your idea is kept.");
+      return false;
+    }
+    if (account.status === "account_check_pending") {
+      announce(
+        "We couldn't check your account yet, so nothing was sent. Your idea is kept. Create again in a moment.",
+        "error",
+      );
+      return false;
+    }
+    announce("");
+    const active = account.status === "ready";
+    if (signedIn !== active) setSignedIn(active);
+    if (active) consentIdentityKey = account.key;
+    // The answer can bring back an interrupted Create (#245). Its recovery
+    // screen is now showing, so this press ends there.
+    return progress.attemptId === attemptBefore;
+  }
+  function askToSignIn() {
+    // Guest generation is off in v0.5.9; sign-in entry only.
+    announce("Sign in to create — guest creation is off. Your idea is kept.");
+    openDlg($("lw-landing-auth-dialog"));
+  }
+
   start.onclick = async () => {
-    if (creating) return;
+    if (creating || checkingAccount) return;
     if (progress.unreconciled && !pendingRetry) {
       announce(
         "We couldn't confirm whether that generated, and it may still complete. Please don't create again yet, so you don't use another generation.",
@@ -759,12 +886,9 @@ export function mountLanding({
       );
       return;
     }
-    if (!signedIn) {
-      // Guest generation is off in v0.5.9; sign-in entry only.
-      announce("Sign in to create — guest creation is off. Your idea is kept.");
-      openDlg($("lw-landing-auth-dialog"));
-      return;
-    }
+    if (createController?.settleAccount && !(await accountReady())) return;
+    if (!signedIn) return askToSignIn();
+    if (!brief.value.trim()) return sync(); // cleared while the account was being checked
     if (selectedTemplate >= 0 && createController?.templateSupported === false) {
       announce(
         "That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.",
@@ -874,9 +998,21 @@ export function mountLanding({
     }
   };
   $("lw-landing-consent-continue").onclick = async () => {
-    if (creating) return;
+    if (creating || checkingAccount) return;
     // Defense in depth: disabled state is not the only gate.
     if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (!$("lw-landing-consent-check").checked) return;
+    const consent = $("lw-landing-consent-check").checked;
+    if (createController?.settleAccount) {
+      const consentedFingerprint = briefFingerprint();
+      closeDlg($("lw-landing-consent-dialog"));
+      if (!(await accountReady(consentIdentityKey))) return;
+      if (!signedIn) return askToSignIn();
+      if (briefFingerprint() !== consentedFingerprint) {
+        announce("Your idea changed before it was sent, so nothing was created. Create again.");
+        return;
+      }
+    }
     if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
       consentIdentityKey = null;
       consentQuotaState = "checking";
@@ -885,8 +1021,7 @@ export function mountLanding({
       announce("Your account changed, so nothing was created. Your idea is kept.");
       return;
     }
-    const consent = $("lw-landing-consent-check").checked;
-    closeDlg($("lw-landing-consent-dialog"));
+    if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
     if (createController?.create) {
       const attemptId = "attempt-" + ++attemptSeq + "-" + Date.now();
       const dispatchedFingerprint = briefFingerprint();
@@ -938,6 +1073,7 @@ export function mountLanding({
           // editor open shows the truthful recovery screen (Dot #2).
           await openEditorFromProgress();
         }
+        if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
           const failed = new Set(r.failedUrls ?? inspireRefs.map((x) => x.url));
           for (const x of inspireRefs) if (failed.has(x.url)) x.state = "failed";

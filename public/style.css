@@ -140,6 +140,34 @@ h3 {
   padding: 22px;
   margin: 16px 0;
 }
+.account-entry {
+  max-width: 36rem;
+  margin: 6vh auto;
+  padding: 16px;
+}
+.account-entry h1 {
+  font-size: clamp(1.75rem, 6vw, 2.5rem);
+}
+.account-return {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 20px 0;
+}
+.account-return a:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.account-return a.primary {
+  color: var(--accent-ink);
+}
 .chat-shell {
   max-width: 760px;
   margin: 32px auto 36px;
@@ -1235,6 +1263,19 @@ html[data-workspace-mount="on"] .lw-landing-template-note {
   font-size: 12px;
   margin-top: 10px;
   color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] .lw-landing-footer {
+  margin-top: 24px;
+  padding: 16px 0 8px;
+  font-size: 13px;
+}
+html[data-workspace-mount="on"] .lw-landing-footer a {
+  color: var(--lw-muted);
+  /* Job 8123156569: 44px tap target (was 17px). */
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
 }
 html[data-workspace-mount="on"] #lw-landing-login {
   border: 0;

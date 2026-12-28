@@ -3,8 +3,13 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
 import { structuredGenerationEnabled } from "./section-generation.mjs";
+import {
+  createAccountGenerationStatusHttp,
+  GENERATION_STATUS_PATH,
+} from "./account-generation-status.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
 
@@ -36,16 +41,16 @@ export function createAccountWorkspaceCandidateRouter({
     throw Error("Explicit trusted HTTPS Studio origin required");
   const localKey = new Uint8Array(key);
 
-  return async (request, env) => {
+  return async (request, env, ctx) => {
     const path = new URL(request.url).pathname;
+    const mountReady =
+      env?.WORKSPACE_MOUNT_ENABLED === "true" &&
+      typeof env?.DB?.withSession === "function" &&
+      typeof readQuota === "function";
     if (path === STUDIO_CONFIG_PATH)
-      return studioWorkspaceConfig(request, {
-        studioOrigin,
-        enabled:
-          env?.WORKSPACE_MOUNT_ENABLED === "true" &&
-          typeof env?.DB?.withSession === "function" &&
-          typeof readQuota === "function",
-      });
+      return studioWorkspaceConfig(request, { studioOrigin, enabled: mountReady });
+    if (path === STUDIO_SECTION_CONFIG_PATH)
+      return studioSectionConfig(request, { studioOrigin, workspaceReady: mountReady, env });
     const workspace =
       path === "/api/projects" ||
       path.startsWith("/api/projects/") ||
@@ -73,6 +78,19 @@ export function createAccountWorkspaceCandidateRouter({
           readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
         })(request);
       }
+      if (path === GENERATION_STATUS_PATH) {
+        const accountBinding = await createWorkspaceAccountBinding({
+          mode,
+          db: env.DB.withSession("first-primary"),
+          key: localKey,
+        });
+        return await createAccountGenerationStatusHttp({
+          mode,
+          studioOrigin,
+          db: env.DB,
+          accountBinding,
+        })(request);
+      }
       if (generation) {
         const accountBinding = await createWorkspaceAccountBinding({
           mode,
@@ -90,6 +108,7 @@ export function createAccountWorkspaceCandidateRouter({
           deliveryDb: env.DB,
           // Section-based generation shares the section editing switch (#69).
           structuredGeneration: structuredGenerationEnabled(env),
+          waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }
       const handle = await createBoundWorkspaceHttp({

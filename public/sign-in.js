@@ -124,11 +124,18 @@ $("beginSignIn").onclick = async () => {
   }
 };
 const current = await client.session();
+if (current.status === "authenticated") {
+  $("accountHeading").textContent = "Welcome back";
+  $("signInIntro").hidden = true;
+  $("returnStudio").textContent = "Continue in Studio";
+  $("returnStudio").classList.add("primary");
+  $("returnProjects").hidden = false;
+}
 status(
   current.status === "anonymous"
     ? "Ready to sign in."
     : current.status === "authenticated"
-      ? "You are signed in. Return to your original Studio tab."
+      ? "You are signed in. Continue your idea or open a saved website."
       : "Public sign-in is not available right now.",
 );
 $("beginSignIn").hidden = current.status !== "anonymous";

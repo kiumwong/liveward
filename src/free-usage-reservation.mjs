@@ -9,6 +9,12 @@ import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
 const safeCounter = (sql) =>
   `(typeof(${sql})='integer' AND ${sql} BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER})`;
 
+// A reservation that never dispatched is released (not charged to the account).
+// A 'dispatched' or 'unknown' operation is never closed by time: elapsed time
+// does not prove its provider call ended, and closing it would admit another
+// chargeable call that could overlap it.
+export const RESERVED_STALE_MS = 600_000;
+
 const RECLAIM_PRIOR_FREE = `
 WITH clock AS MATERIALIZED (
  SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now, date('now') AS day
@@ -18,7 +24,7 @@ SET state='released', updated_at=(SELECT now FROM clock)
 WHERE account_id=?2 AND op_key<>?3 AND (SELECT day FROM clock)=?4
   AND plan='free' AND kind IN ('generation','refine')
   AND state='reserved' AND dispatch_key IS NULL
-  AND (day<(SELECT day FROM clock) OR created_at<(SELECT now FROM clock)-600000)
+  AND (day<(SELECT day FROM clock) OR created_at<(SELECT now FROM clock)-${RESERVED_STALE_MS})
   AND NOT EXISTS (
     SELECT 1 FROM account_operations AS replay WHERE replay.account_id=?2 AND replay.op_key=?3
   )

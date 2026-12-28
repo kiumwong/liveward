@@ -72,22 +72,14 @@ export function composeLandingPiece({
     }
   };
   const boot = createJoinedBootstrap({
-    mount: mountLanding,
+    // The composer persists its brief and navigates once in this tab.
+    // Do not also click the legacy account link, which opens another tab.
+    mount: (options) => mountLanding({ ...options, navigate }),
     document: doc,
     ports: {
       auth: {
         get signedIn() {
           return identity()?.verified === true;
-        },
-        signIn: async () => {
-          const btn =
-            doc.getElementById("publicAccountSignIn") ?? doc.getElementById("landingGoogleSignIn");
-          if (btn && !btn.hidden) {
-            btn.click();
-            return { signedIn: identity()?.verified === true };
-          }
-          (navigate ?? ((url) => win.location.assign(url)))("/sign-in.html");
-          return { signedIn: false };
         },
       },
       controller,
@@ -137,6 +129,33 @@ export function composeLandingPiece({
       reason: "landing_init_failed_rolled_back",
     });
   }
+  // A fixed destination is a navigation request only. Let Studio's
+  // verified identity and existing dashboard controls own access.
+  const websitesRequested = win?.location?.hash === "#my-websites";
+  const finishEntry = (note = "Sign in to open My websites. Your idea stays here.") => {
+    if (!websitesRequested) return;
+    if (identity()?.verified === true) {
+      doc.getElementById("lw-landing-my-websites")?.click();
+    } else {
+      const line = doc.getElementById("lw-landing-minor-note");
+      if (line) line.textContent = note;
+    }
+  };
+  // A page show or focus during load can leave a second account check running while this mounts.
+  // Wait for its answer instead of showing, and routing, a signed-in person as signed out.
+  if (handle?.mounted && !identity() && controller?.settleAccount) {
+    void controller
+      .settleAccount()
+      .then((r) => {
+        if (r.status === "ready") handle.setSignedIn(true);
+        finishEntry(
+          r.status === "ready" || r.status === "signed_out"
+            ? undefined
+            : "We couldn't check your account yet. Reload to open My websites. Your idea stays here.",
+        );
+      })
+      .catch(() => {});
+  } else if (handle?.mounted) finishEntry();
   return Object.freeze({
     mounted: handle?.mounted === true,
     handle,
