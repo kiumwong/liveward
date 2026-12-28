@@ -14,11 +14,23 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
-export function studioLandingConfig(request, { studioOrigin, enabled = false } = {}) {
-  const reply = (status, value) => Response.json({ r92LandingEnabled: value }, { status, headers });
+// Inspiration in signed-in Create (#229) has its own switch, default off. The
+// same check gates the config answer and the /api/references route, so the page
+// can never offer links the server would refuse.
+export const STUDIO_INSPIRATION_CONFIG_PATH = "/api/studio/inspiration-config";
+export const studioInspirationEnabled = (env) =>
+  env?.WORKSPACE_MOUNT_ENABLED === "true" && env?.WORKSPACE_INSPIRATION === "on";
+
+export const studioLandingConfig = (request, options) =>
+  flagConfig(request, STUDIO_LANDING_CONFIG_PATH, "r92LandingEnabled", options);
+export const studioInspirationConfig = (request, options) =>
+  flagConfig(request, STUDIO_INSPIRATION_CONFIG_PATH, "inspirationEnabled", options);
+
+function flagConfig(request, path, key, { studioOrigin, enabled = false } = {}) {
+  const reply = (status, value) => Response.json({ [key]: value }, { status, headers });
   try {
     const url = new URL(request.url);
-    if (url.pathname !== STUDIO_LANDING_CONFIG_PATH) return null;
+    if (url.pathname !== path) return null;
     const source = request.headers.get("Origin");
     const site = request.headers.get("Sec-Fetch-Site");
     const expected = studioOrigin ?? url.origin;

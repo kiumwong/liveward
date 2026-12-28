@@ -62,7 +62,8 @@ export function formatQuotaReset(
     }).format(reset);
     return `Resets ${when} (midnight UTC).`;
   } catch {
-    return `Resets ${reset.toISOString().replace("T", " ").replace(".000Z", " UTC")} (midnight UTC).`;
+    // Founder rule: never render the raw resetAtUtc timestamp.
+    return "Resets at midnight UTC.";
   }
 }
 
@@ -191,7 +192,7 @@ const fingerprint = (s) =>
     brief: s.brief,
     siteName: s.siteName ?? "",
     selectedTemplate: s.selectedTemplate ?? -1,
-    references: (s.references ?? []).map((r) => r.url ?? r.source ?? ""),
+    references: (s.references ?? []).map((r) => [r.url ?? r.source ?? "", r.trait ?? ""]),
   });
 
 export function createLandingCreateController({
@@ -298,13 +299,15 @@ export function createLandingCreateController({
     // Composer pre-consent inspiration check (#229): resolve through
     // the same fail-closed adapter create() uses, so pending/ready/
     // failed states are known before generation consent. Zero
-    // generation dispatch; evidence itself is re-resolved at create.
+    // generation dispatch; with a contract, create() then uses only what was checked here.
     async resolveInspiration(refs) {
       if (contract?.resolveInspiration) {
         const r = await contract.resolveInspiration(refs ?? []);
         return Object.freeze({
           status: r?.status ?? "unresolved",
           failedUrls: r?.failedUrls ?? [],
+          failures: r?.failures ?? [],
+          limits: r?.limits ?? [],
         });
       }
       const resolution = await resolveInspiration(refs ?? [], inspirationAdapter);
@@ -316,7 +319,10 @@ export function createLandingCreateController({
     // Claude contract #233 has no stopWaiting: never show/claim a stop
     // control on that path. Legacy own-client path keeps its real one.
     stopWaiting: () => (contract ? false : generation.stopWaiting()),
-    inspirationSupported: !contract,
+    // Read live: the contract turns it on only after the server says so.
+    get inspirationSupported() {
+      return !contract || contract.inspirationSupported === true;
+    },
     async create({ consent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
@@ -332,13 +338,16 @@ export function createLandingCreateController({
       if (contract && typeof getIdentity === "function" && identityBefore === null)
         return Object.freeze({ status: "sign_in_required" });
       const refs = state.references ?? [];
-      const resolution = contract?.resolveInspiration
-        ? await contract.resolveInspiration(refs)
+      // After consent nothing is read: a link that is not already checked as it stands now
+      // goes back to the composer.
+      const resolution = contract?.checkedInspiration
+        ? await contract.checkedInspiration(refs)
         : await resolveInspiration(refs, inspirationAdapter);
       if (resolution.status !== "resolved")
         return Object.freeze({
           status: "references_unresolved",
           failedUrls: resolution.failedUrls ?? refs.map((r) => r.url),
+          failures: resolution.failures ?? [],
         });
       const resolved = resolution.references ?? [];
       if (identityBefore !== null && identityKey() !== identityBefore)

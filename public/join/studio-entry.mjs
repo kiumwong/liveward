@@ -30,8 +30,21 @@ if (
       // no landing module loaded. No global/query/storage override.
       // Create dispatch is joined.creationContract only.
       try {
-        const { loadLandingFlag } = await import("../studio-landing-config-client.mjs");
-        if (await loadLandingFlag({ fetchFn: globalThis.fetch.bind(globalThis) })) {
+        const { loadLandingFlag, loadInspirationFlag } = await import(
+          "../studio-landing-config-client.mjs"
+        );
+        const fetchFn = globalThis.fetch.bind(globalThis);
+        if (await loadLandingFlag({ fetchFn })) {
+          // Inspiration (#229) has its own server switch. Off or
+          // unreadable keeps the composer's "not available yet" state.
+          if (joined.creationContract && (await loadInspirationFlag({ fetchFn }))) {
+            const { createAccountReferenceClient } = await import(
+              "../account-reference-client.mjs"
+            );
+            joined.creationContract.enableInspiration(
+              createAccountReferenceClient({ fetchFn, getIdentity: joined.identityHolder.get }),
+            );
+          }
           const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
           composeLandingPiece({
             document: globalThis.document,

@@ -310,30 +310,20 @@ export function extractDocument(raw) {
     );
   return html;
 }
-export async function generateText(
-  provider,
+// Shared provider-reply checks for every Workers AI path (HTML, structured
+// sections, section rewrite; LW119 Muse P1-2): truncation, refusal, and the
+// Gemma contract (stop finish, string content, reported usage). Returns the
+// raw reply text; throws GenerationError with fixed codes.
+export function providerReply(
+  result,
   model,
-  messages,
-  onOutput = () => {},
-  photoOptions = null,
+  metrics,
+  truncatedMessage = "The model reached its output token limit. Try a shorter website prompt or another model.",
 ) {
-  const start = Date.now();
-  let result;
-  try {
-    result = await provider.run(model.id, inferenceOptions(model, messages));
-  } catch (e) {
-    throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
-  }
-  const metrics = usageMetrics(result, Date.now() - start);
   const choice = result?.choices?.[0];
   const finish = choice?.finish_reason ?? result?.finish_reason;
   if (["length", "max_tokens", "max_output_tokens"].includes(finish))
-    throw new GenerationError(
-      "truncated",
-      "The model reached its output token limit. Try a shorter website prompt or another model.",
-      502,
-      metrics,
-    );
+    throw new GenerationError("truncated", truncatedMessage, 502, metrics);
   if (finish === "content_filter" || choice?.message?.refusal)
     throw new GenerationError(
       "model_refusal",
@@ -356,11 +346,26 @@ export async function generateText(
         502,
         metrics,
       );
+    return choice.message.content;
   }
-  const raw =
-    model === MODELS.gemma
-      ? choice.message.content
-      : (choice?.message?.content ?? result?.response ?? result?.output_text);
+  return choice?.message?.content ?? result?.response ?? result?.output_text;
+}
+export async function generateText(
+  provider,
+  model,
+  messages,
+  onOutput = () => {},
+  photoOptions = null,
+) {
+  const start = Date.now();
+  let result;
+  try {
+    result = await provider.run(model.id, inferenceOptions(model, messages));
+  } catch (e) {
+    throw classifyProviderError(e, usageMetrics(null, Date.now() - start));
+  }
+  const metrics = usageMetrics(result, Date.now() - start);
+  const raw = providerReply(result, model, metrics);
   try {
     // Only announce the "checking generated HTML" stage once the provider
     // output has passed the finish/contract checks: a truncated run produced

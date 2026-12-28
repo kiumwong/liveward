@@ -483,3 +483,56 @@ test("supplemental asset matrix: every reviewed module refuses same-size corrupt
   assert.equal(cases, 44);
   assert.deepEqual(calls, []);
 });
+
+test("section-config is a separate presentation boolean: off unless the workspace proof holds and the switch is exactly on (#69)", async () => {
+  const path = "/api/studio/section-config";
+  const read = async (env, init) =>
+    (await productionWorkspaceRoute(req(path, init), env, { release })).json();
+  const { env, calls } = envFixture();
+  assert.deepEqual(await read(env), { sectionEditingEnabled: false });
+  for (const value of ["true", "ON", "", "1"]) {
+    env.WORKSPACE_SECTION_EDITING = value;
+    assert.deepEqual(await read(env), { sectionEditingEnabled: false }, value);
+  }
+  env.WORKSPACE_SECTION_EDITING = "on";
+  assert.deepEqual(await read(env), { sectionEditingEnabled: true });
+  // The workspace config keeps its exact one-key shape.
+  assert.deepEqual(
+    await (await productionWorkspaceRoute(req("/api/studio/config"), env, { release })).json(),
+    { workspaceMountEnabled: true },
+  );
+  // No workspace proof: false even with the switch on.
+  const stale = envFixture().env;
+  stale.WORKSPACE_SECTION_EDITING = "on";
+  stale.WORKSPACE_MOUNT_ENABLED = "false";
+  const off = await productionWorkspaceRoute(req(path), stale, { release });
+  assert.ok(off === null || (await off.json()).sectionEditingEnabled === false);
+  // Cross-site, query or bearer requests are refused before any proof work.
+  calls.length = 0;
+  for (const init of [
+    { headers: { Origin: "https://evil.example" } },
+    { headers: { "Sec-Fetch-Site": "cross-site" } },
+    { headers: { Authorization: "Bearer x" } },
+  ]) {
+    const r = await productionWorkspaceRoute(req(path, init), env, { release });
+    assert.equal(r.status, 403);
+    assert.deepEqual(await r.json(), { sectionEditingEnabled: false });
+  }
+  const q = await productionWorkspaceRoute(req(path + "?on=1"), env, { release });
+  assert.equal(q.status, 403);
+  const post = await productionWorkspaceRoute(req(path, { method: "POST" }), env, { release });
+  assert.equal(post.status, 405);
+  assert.deepEqual(calls, []);
+  assert.ok(!calls.includes("inference"));
+});
+
+test("the default Worker answers section-config false, whatever the switch says", async () => {
+  const { env } = envFixture();
+  env.WORKSPACE_SECTION_EDITING = "on";
+  const r = await worker.fetch(req("/api/studio/section-config"), env);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("Cache-Control"), "no-store, private");
+  assert.deepEqual(await r.json(), { sectionEditingEnabled: false });
+  const bare = await worker.fetch(req("/api/studio/section-config"), {});
+  assert.deepEqual(await bare.json(), { sectionEditingEnabled: false });
+});

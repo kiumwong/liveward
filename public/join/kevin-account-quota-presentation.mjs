@@ -186,7 +186,15 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     // Dot 8119826445: signed out, the quota notice hides entirely —
     // the landing already carries the sign-in prompt, and a usage
     // notice with a Check again button is noise before sign-in.
-    if (outcome?.status === "sign_in_required") {
+    // Dot 8148354933: signed out (never shown, or hidden for
+    // sign-in), a session_changed outcome has no prior identity to
+    // change from — stay hidden instead of stranding a "Your
+    // session changed" usage notice over template selection/Create.
+    // A genuine change after a shown known view still surfaces.
+    if (
+      outcome?.status === "sign_in_required" ||
+      (outcome?.status === "session_changed" && hiddenForSignIn)
+    ) {
       // A11y residual: hiding the section while focus is on one of
       // its controls strands focus on <body> (the status message is
       // inside the hidden section, so it cannot receive focus).

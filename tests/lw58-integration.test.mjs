@@ -150,7 +150,7 @@ test("refusal copy: charged-but-unsaved discloses allowance, never My websites",
 
 test("account change splits pre-dispatch (uncounted) from post-generation (counted)", async () => {
   const state = () => ({ brief: "A cafe", siteName: "", selectedTemplate: -1, references: [] });
-  // Pre-dispatch: identity flips during inspiration resolution.
+  // Pre-dispatch: identity flips while the checked inspiration is collected.
   let id = { accountRef: "a", epoch: 1 };
   let submits = 0;
   const pre = createLandingCreateController({
@@ -159,7 +159,7 @@ test("account change splits pre-dispatch (uncounted) from post-generation (count
         submits += 1;
         return { status: "completed", canApply: () => true };
       },
-      resolveInspiration: async () => {
+      checkedInspiration: async () => {
         id = { accountRef: "b", epoch: 2 };
         return { status: "resolved", references: [] };
       },

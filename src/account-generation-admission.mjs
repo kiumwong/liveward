@@ -3,6 +3,8 @@ import { workspaceModeAllowed } from "./workspace-production-policy.mjs";
 // public-account ledger and a server-validated preparation/dispatch adapter.
 import { allowSessionMutation } from "./auth/request-security.mjs";
 import { digestToken } from "./auth/session.mjs";
+import { validateManifest } from "./section.mjs";
+import { revisionProblems } from "./section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const accountRefPattern = /^w1_[A-Za-z0-9_-]{43}$/;
@@ -27,8 +29,10 @@ async function sessionDigest(request) {
 // These are server-prepared values, not caller-provided policy fields. Snapshot
 // exactly what dispatch will consume before the first asynchronous operation.
 function snapshot(prepared) {
-  const { html, modelId, messages, completionParam, maxTokens, neurons } = prepared ?? {};
+  const { html, modelId, messages, completionParam, maxTokens, neurons, structured } =
+    prepared ?? {};
   if (
+    (structured !== undefined && (structured !== true || html !== null)) ||
     (html !== null && !completeDocument(html)) ||
     typeof modelId !== "string" ||
     !modelId ||
@@ -45,7 +49,11 @@ function snapshot(prepared) {
     messages.some((message) => typeof message.content !== "string" || !message.content)
   )
     return null;
+  // A section-based request counts as an ordinary generation. The flag is
+  // present only when true, so the fingerprint of every HTML request is
+  // unchanged.
   return Object.freeze({
+    ...(structured === true ? { structured: true } : {}),
     kind: html === null ? "generate" : "refine",
     modelId,
     completionParam,
@@ -53,6 +61,27 @@ function snapshot(prepared) {
     neurons,
     messages: Object.freeze(messages.map(({ role, content }) => Object.freeze({ role, content }))),
   });
+}
+
+// Rebuilds the unsaved candidate revision from plain data and checks it
+// against the section contract and the editor's own rules. Returns null on
+// any mismatch, so a malformed provider result is never delivered.
+function structuredRevision(value) {
+  try {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Object.keys(value).sort().join(",") !== "id,sectionContractVersion,sections" ||
+      value.id !== "draft" ||
+      !Array.isArray(value.sections)
+    )
+      return null;
+    const revision = JSON.parse(JSON.stringify(value));
+    validateManifest(revision);
+    return revisionProblems(revision).length ? null : revision;
+  } catch {
+    return null;
+  }
 }
 
 async function fingerprint(operationId, input) {
@@ -235,8 +264,12 @@ export async function runAccountGeneration({
       outcome = null;
     }
     const html = outcome?.html;
+    // A section-based result must carry its exact validated revision; an
+    // HTML result must carry none. Anything else is treated as unknown.
+    const revision = input.structured === true ? structuredRevision(outcome?.revision) : null;
+    const shapeOk = input.structured === true ? revision !== null : outcome?.revision === undefined;
     const terminal =
-      outcome?.status === "completed" && completeDocument(html)
+      outcome?.status === "completed" && completeDocument(html) && shapeOk
         ? "completed"
         : outcome?.status === "failed_counted"
           ? "failed_counted"
@@ -263,7 +296,8 @@ export async function runAccountGeneration({
           sessionDigest: bound.sessionDigest,
         }),
       );
-      if (delivery === "authorized") return { status: "completed", html };
+      if (delivery === "authorized")
+        return revision ? { status: "completed", html, revision } : { status: "completed", html };
       return delivery === "session_changed" ? refused("session_changed") : unknown();
     }
     return refused(terminal);

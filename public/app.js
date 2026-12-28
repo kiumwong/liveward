@@ -3064,6 +3064,8 @@ fetch("/api/health")
           : "Cloud setup required";
   })
   .catch(() => {
+    // Only failure is announced; routine checking/available stays visual.
+    $("health").setAttribute("role", "alert");
     $("health").textContent = "Cloud service unavailable";
   });
 renderReferences();
