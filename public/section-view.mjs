@@ -1,0 +1,214 @@
+// Kevin (Muse) #69 section-controls view — local, 2026-12-26.
+// Mountable panel over section-api-adapter (Claude #244 ee8ba5b contract,
+// Dot scoped acceptance 8109271834). Fixture/synthetic transport only:
+// NOT wired into Studio, NOT pushed. Honest states only: preview is
+// labelled unsaved, Applied/Undone show only from adapter receipt
+// states, legacy/plain-HTML shows unsupported with no dead controls.
+// Exactly one aria-live region; visible alert carries no live role.
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const BUSY = ["applying"]; // + session write/preview in-flight below
+export function sectionControlsView(session) {
+  const sections = session.base?.manifest?.sections ?? [];
+  const selected = sections.find((s) => s.id === session.selectedId) ?? null;
+  const title = session.draftChanges?.title ?? selected?.fields?.title ?? selected?.title ?? "";
+  const st = session.state;
+  // Terminal/entry states stay editable with the selection retained
+  // (Job #69 8122590522): browsing (entry), applied, undone and
+  // nothing-to-undo must not lock the heading box. undo-refused and
+  // outcome-unknown stay locked until reload/check resolves them.
+  // Previewing locks the heading: Apply saves the previewed candidate,
+  // so post-preview typing must not be silently dropped on reseed.
+  const canEdit = !!selected && ["browsing", "editing", "invalid", "conflict", "reviewing", "applied", "undone", "nothing-to-undo", "failed"].includes(st);
+  return {
+    state: st,
+    unsupported: st === "unsupported" || (sections.length > 0 &&
+      (sections.some((s) => typeof s.id !== "string" || !s.id) ||
+       new Set(sections.map((s) => s.id)).size !== sections.length)),
+    sections: sections.map((s, i) => {
+      const raw = typeof s.label === "string" && s.label ? s.label
+        : typeof s.kind === "string" && s.kind ? `${s.kind[0].toUpperCase()}${s.kind.slice(1)}` : s.id;
+      const dup = sections.filter((x) => (typeof x.label === "string" && x.label ? x.label : x.id) === raw).length > 1;
+      return { id: s.id, label: dup ? `${raw} (${i + 1})` : raw, selected: s.id === session.selectedId };
+    }),
+    busy: st === "applying" || !!session._writeBusy || !!session._previewInFlight,
+    unsavedChanges: !!session.draftChanges && st !== "previewing",
+    canReload: !!session.base?.revisionId && session.base.revisionId !== "draft" &&
+      (st === "failed" || (st === "unsupported" && !!session.receipt) ||
+       (["applied", "undone"].includes(st) && session.reopenVerified === false)),
+    selectedId: session.selectedId,
+    title,
+    // Preview candidate html goes to the preview frame only, never here.
+    previewUnsaved: st === "previewing",
+    applied: st === "applied",
+    undone: st === "undone",
+    message: session.message ?? null,
+    controls: {
+      select: { disabled: st === "unsupported" || BUSY.includes(st) || !!session._writeBusy || !sections.length || ["previewing", "outcome-unknown", "conflict", "undo-refused"].includes(st) },
+      title: { disabled: !canEdit || !!session._writeBusy },
+      preview: { disabled: !canEdit || st === "previewing" || !!session._writeBusy },
+      apply: { disabled: st !== "previewing" || !!session._writeBusy },
+      cancel: { disabled: !session._previewInFlight && !["previewing", "editing", "invalid", "reviewing", "failed"].includes(st) },
+      undo: { disabled: !session.base || !!session.draftChanges || !!session._writeBusy || !["browsing", "applied", "undone"].includes(st) },
+      reload: { disabled: !["conflict", "undo-refused", "failed"].includes(st) && !(st === "unsupported" && session.receipt) },
+      resolve: { disabled: st !== "outcome-unknown" },
+    },
+    announcement:
+      st === "applied" ? "Section change applied and saved." :
+      st === "undone" ? "Last section change undone." :
+      st === "previewing" ? "Preview ready. This preview is not saved yet." :
+      st === "applying" ? "Applying and saving your change…" :
+      session.message ?? "", // announced once via visually-hidden live region
+  };
+}
+
+export function renderSectionPanel(view, ids = {}) {
+  const panelId = ids.panel ?? "section-panel";
+  if (view.unsupported)
+    return `<section id="${esc(panelId)}" aria-labelledby="${esc(panelId)}-h"><h3 id="${esc(panelId)}-h" tabindex="-1" data-section-heading>Edit a section</h3>` +
+      `<p>Section editing isn't available for this site yet. You can keep editing the whole page as before.</p>` +
+      (view.canReload ? `<button type="button" data-section-action="reload">Reload to check</button>` : "") +
+      `<p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${esc(view.announcement)}</p></section>`;
+  const opts = view.sections.map((s) =>
+    `<option value="${esc(s.id)}" ${s.selected ? "selected" : ""}>${esc(s.label)}</option>`).join("");
+  const btn = (action, label) =>
+    `<button type="button" data-section-action="${action}" ${view.controls[action].disabled ? "disabled" : ""}>${label}</button>`;
+  return `<section id="${esc(panelId)}" aria-labelledby="${esc(panelId)}-h" ${view.busy ? 'aria-busy="true"' : ""}>
+  <h3 id="${esc(panelId)}-h" tabindex="-1" data-section-heading>Edit a section</h3>
+  ${view.message ? `<p class="section-alert" id="${esc(panelId)}-msg">${esc(view.message)}</p>` : ""}
+  ${view.busy ? `<p class="section-busy">${view.state === "applying" ? "Applying and saving…" : "Working…"}</p>` : ""}
+  ${view.unsavedChanges && !view.previewUnsaved ? `<p class="section-unsaved">Unsaved changes — Preview to review them before applying.</p>` : ""}
+  ${view.previewUnsaved ? `<p class="section-unsaved">Preview — not saved yet. Apply to save this change.</p>` : ""}
+  <label for="${esc(panelId)}-select">Section</label>
+  <select id="${esc(panelId)}-select" data-section-select ${view.controls.select.disabled ? "disabled" : ""}>${opts}</select>
+  <label for="${esc(panelId)}-title">Heading</label>
+  <input id="${esc(panelId)}-title" data-section-title value="${esc(view.title)}" autocomplete="off" ${view.state === "invalid" ? 'aria-invalid="true"' : ""} ${view.state === "invalid" && view.message ? `aria-describedby="${esc(panelId)}-msg"` : ""} ${view.controls.title.disabled ? "disabled" : ""}>
+  <div class="section-actions">${btn("preview", "Preview")}${btn("apply", "Apply and save")}${btn("cancel", "Cancel")}${btn("undo", "Undo last change")}${["conflict", "undo-refused"].includes(view.state) ? btn("reload", "Reload latest and review") : view.canReload ? btn("reload", "Reload to check") : ""}${view.state === "outcome-unknown" ? btn("resolve", "Check whether it saved") : ""}</div>
+  <p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${esc(view.announcement)}</p>
+</section>`;
+}
+
+
+// #180 editor-shell controls Job mounts beside the preview: select-mode
+// toggle (aria-pressed, honest disabled when unbound/unsupported) and
+// the roving-tabindex section list (44px rows from joined-selection).
+export function renderSelectModeToggle({ mode = "preview", available = false, unsupported = false } = {}) {
+  const on = mode === "select";
+  return `<button type="button" data-shell-action="toggle-select" aria-pressed="${on}" ${!available || unsupported ? "disabled" : ""}>${on ? "Done selecting" : "Tap a section to edit"}</button>` +
+    (!available && !unsupported ? `<p class="section-note">Tap-to-edit isn't available yet. Pick a section from the list.</p>` : "");
+}
+export function renderSectionList(rows = []) {
+  if (!rows.length) return "";
+  return `<div role="listbox" aria-label="Sections">` + rows.map((r) =>
+    `<div role="option" data-shell-section="${esc(r.id)}" aria-selected="${!!r.selected}" aria-label="${esc(r.ariaLabel ?? `Edit ${r.label} section`)}" tabindex="${r.tabIndex ?? -1}" style="min-height:${r.minHeightPx ?? 44}px" ${r.disabled ? 'aria-disabled="true"' : ""}>${esc(r.label)}</div>`).join("") + `</div>`;
+}
+
+// Focus restore across innerHTML re-render (Job #69 8122590522):
+// remember which control had focus, re-focus its successor; if that
+// control is now disabled/gone (e.g. Apply after applying), fall back
+// to the heading input, then the section select — never BODY.
+export function captureFocus(root) {
+  const active = root?.ownerDocument?.activeElement;
+  if (!active || active === root?.ownerDocument?.body) return null;
+  if (root.contains && !root.contains(active)) return null;
+  const d = active.dataset ?? {};
+  const q = (v) => String(v).replace(/["\\]/g, "\\$&");
+  const selector = d.sectionAction ? `[data-section-action="${q(d.sectionAction)}"]`
+    : d.joinedAction ? `[data-joined-action="${q(d.joinedAction)}"]`
+    : d.shellSection ? `[data-shell-section="${q(d.shellSection)}"]`
+    : d.shellAction ? `[data-shell-action="${q(d.shellAction)}"]`
+    : "sectionTitle" in d ? "[data-section-title]"
+    : "sectionSelect" in d ? "[data-section-select]" : null;
+  if (!selector) return null;
+  // Carry the caret: re-render on the dirty flip otherwise drops it
+  // to the start/end of the heading while the user is typing.
+  return { selector, selectionStart: active.selectionStart ?? null,
+    selectionEnd: active.selectionEnd ?? null };
+}
+export function restoreFocus(root, captured) {
+  if (!captured || !root?.querySelector) return;
+  const selector = typeof captured === "string" ? captured : captured.selector;
+  let target = null;
+  try { target = selector ? root.querySelector(selector) : null; } catch { target = null; }
+  if (target && !target.disabled) {
+    target.focus?.();
+    if (typeof captured === "object" && captured.selectionStart != null &&
+        typeof target.setSelectionRange === "function") {
+      const len = target.value?.length ?? 0;
+      try { target.setSelectionRange(
+        Math.min(captured.selectionStart, len),
+        Math.min(captured.selectionEnd ?? captured.selectionStart, len)); } catch {}
+    }
+    return;
+  }
+  // Unsupported/unsaved panels have no title/select: the heading
+  // (tabindex=-1) is the last resort, never BODY.
+  for (const fallback of ["[data-section-title]", "[data-section-select]", "[data-section-heading]"]) {
+    const el = root.querySelector(fallback);
+    if (el && !el.disabled) { el.focus?.(); return; }
+  }
+}
+
+// Controller: wraps adapter actions, re-renders after each settles.
+// Title typing is local until Preview (adapter keeps typed edit on failure).
+let panelSeq = 0;
+export function mountSectionPanel({ root, session, ids } = {}) {
+  if (!root || !session) throw new TypeError("section-view: pass { root, session }");
+  const panelIds = ids ?? { panel: `section-panel-${++panelSeq}` };
+  let typedTitle = null, typedFor = null, disposed = false;
+  const typed = () => typedFor && typedFor.sectionId === session.selectedId &&
+    typedFor.revisionId === session.base?.revisionId ? typedTitle : null;
+  const render = () => {
+    if (disposed) return;
+    const focus = captureFocus(root);
+    root.innerHTML = renderSectionPanel(sectionControlsView(session), panelIds);
+    restoreFocus(root, focus);
+  };
+  const act = async (fn) => { try { await fn(); } catch { /* session message/render stays honest */ } render(); };
+  const onClick = (e) => {
+    const a = e.target?.closest?.("[data-section-action]")?.dataset?.sectionAction;
+    if (!a) return;
+    if (a === "preview") act(() => session.preview({ title: typed() ?? sectionControlsView(session).title }));
+    else if (a === "apply") act(() => session.apply());
+    else if (a === "cancel") { typedTitle = null; act(() => session.cancel()); }
+    else if (a === "undo") act(() => session.undo());
+    else if (a === "reload") act(() => ["conflict", "undo-refused"].includes(session.state) ? session.reloadAndReview() : session.reloadLatest?.());
+    else if (a === "resolve") act(() => session.resolveUnknown());
+  };
+  const onChange = (e) => {
+    if (e.target?.dataset && "sectionSelect" in e.target.dataset) {
+      const before = session.selectedId;
+      act(() => session.select(e.target.value));
+      if (session.selectedId !== before) typedTitle = null; // blocked switch keeps typed text
+    }
+  };
+  const onInput = (e) => {
+    if (e.target?.dataset && "sectionTitle" in e.target.dataset) {
+      typedTitle = e.target.value;
+      typedFor = { sectionId: session.selectedId, revisionId: session.base?.revisionId };
+    }
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape" && ["previewing", "editing", "invalid", "reviewing", "failed"].includes(session.state)) {
+      typedTitle = null; act(() => session.cancel());
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      if (session.state === "previewing") act(() => session.apply());
+      else if (["browsing", "editing", "invalid", "applied", "undone", "nothing-to-undo", "reviewing", "failed"].includes(session.state))
+        act(() => session.preview({ title: typed() ?? sectionControlsView(session).title }));
+    }
+  };
+  root.addEventListener?.("click", onClick);
+  root.addEventListener?.("change", onChange);
+  root.addEventListener?.("input", onInput);
+  root.addEventListener?.("keydown", onKey);
+  render();
+  return { render, get disposed() { return disposed; }, unmount() {
+    if (disposed) return; disposed = true;
+    root.removeEventListener?.("click", onClick);
+    root.removeEventListener?.("change", onChange);
+    root.removeEventListener?.("input", onInput);
+    root.removeEventListener?.("keydown", onKey);
+    root.innerHTML = "";
+  } };
+}
