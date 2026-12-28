@@ -244,6 +244,20 @@ export function createLandingCreateController({
     identityKey,
     // Held while the consent dialog is open (see createCreationContract.hold).
     hold: () => (contract?.hold ? contract.hold() : () => {}),
+    // Finish a running account check before consent or dispatch (see settleAccountCheck).
+    // consentKey is the identity key the person consented under: the same account checked
+    // again keeps that consent, any other account ends it.
+    async settleAccount({ consentKey = null, onWaiting } = {}) {
+      if (typeof contract?.settleAccount === "function") {
+        const r = await contract.settleAccount({ onWaiting });
+        if (r?.ok !== true)
+          return Object.freeze({ status: r?.reason ?? "account_check_pending", key: null });
+      }
+      const key = identityKey();
+      if (key === null) return Object.freeze({ status: "signed_out", key });
+      const changed = consentKey !== null && JSON.parse(consentKey).ref !== JSON.parse(key).ref;
+      return Object.freeze({ status: changed ? "account_changed" : "ready", key });
+    },
     // Refresh + read the canonical quota view (never grants permission;
     // server admission at dispatch remains authoritative).
     async quota() {

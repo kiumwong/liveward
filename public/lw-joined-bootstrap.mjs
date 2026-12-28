@@ -25,6 +25,9 @@ export function createJoinedBootstrap({
         inspirationSupported: controller.inspirationSupported,
         identityKey: controller.identityKey ? () => controller.identityKey() : undefined,
         hold: controller.hold ? () => controller.hold() : undefined,
+        settleAccount: controller.settleAccount
+          ? (options) => controller.settleAccount(options)
+          : undefined,
         stopWaiting: controller.stopWaiting ? () => controller.stopWaiting() : undefined,
         quota: controller.quota ? (...a) => controller.quota(...a) : undefined,
         clearQuota: controller.clearQuota ? () => controller.clearQuota() : undefined,
