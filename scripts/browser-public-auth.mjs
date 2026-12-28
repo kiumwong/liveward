@@ -585,11 +585,24 @@ try {
     assert.equal(await studio.evaluate("document.getElementById('prompt').value"), draft);
   };
   await waitStatus("Ready to sign in");
+  assert.equal(await login.evaluate("document.getElementById('returnProjects').hidden"), true);
+  assert.equal(
+    await login.evaluate("document.getElementById('returnStudio').getAttribute('href')"),
+    "/",
+  );
   for (let round = 0; round < 2; round++) {
     if (round) await openLogin();
     await begin();
     await click("googleContinue");
     await waitStatus("You are signed in");
+    for (const [id, href] of [
+      ["returnStudio", "/"],
+      ["returnProjects", "/#my-websites"],
+    ]) {
+      const link = "document.getElementById(" + JSON.stringify(id) + ")";
+      assert.equal(await login.evaluate(link + ".getAttribute('href')"), href);
+      assert.ok((await login.evaluate(link + ".getBoundingClientRect().height")) >= 44);
+    }
     await refresh();
     await studioStatus("Signed in with Google");
     const details = "document.getElementById('publicAccountDetails')";

@@ -159,9 +159,15 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   section.appendChild(resetDetail);
   section.appendChild(checkButton);
   section.appendChild(stopButton);
+  // Dot 8122706818: start hidden. Before the first render there is
+  // no verified identity or usage to show, and an empty notice with
+  // Check again / Stop waiting buttons is misleading on first load.
+  // The first non-sign-in render unhides it.
+  section.hidden = true;
   root.appendChild(section);
 
   let checkPending = false;
+  let hiddenForSignIn = true;
   let destroyed = false;
   let wasActive = false;
   let activeEpoch = 0;
@@ -177,6 +183,27 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     if (destroyed) return;
     const identityInvalid =
       outcome?.status === "session_changed" || outcome?.status === "sign_in_required";
+    // Dot 8119826445: signed out, the quota notice hides entirely —
+    // the landing already carries the sign-in prompt, and a usage
+    // notice with a Check again button is noise before sign-in.
+    if (outcome?.status === "sign_in_required") {
+      // A11y residual: hiding the section while focus is on one of
+      // its controls strands focus on <body> (the status message is
+      // inside the hidden section, so it cannot receive focus).
+      // Rescue focus to the root container, which keeps the user's
+      // place in the tab order where the notice was.
+      const focused = doc.activeElement;
+      if (focused === checkButton || focused === stopButton || focused === message) {
+        if (typeof root.setAttribute === "function") root.setAttribute("tabindex", "-1");
+        if (typeof root.focus === "function") root.focus();
+        else if (typeof focused.blur === "function") focused.blur();
+      }
+      section.hidden = true;
+      hiddenForSignIn = true;
+    } else if (hiddenForSignIn) {
+      section.hidden = false;
+      hiddenForSignIn = false;
+    }
     // Identity invalidation suppresses any previously known account numbers.
     const known = !checking && isCanonicalQuotaView(view) && !identityInvalid;
     // Known view shows the exact local reset time (founder ruling
@@ -227,8 +254,9 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     // Never strand focus on a control that just hid; move it to the status.
     const focused = doc.activeElement;
     if (
-      (focused === checkButton && checkButton.hidden) ||
-      (focused === stopButton && stopButton.hidden)
+      !section.hidden &&
+      ((focused === checkButton && checkButton.hidden) ||
+        (focused === stopButton && stopButton.hidden))
     ) {
       if (typeof message.focus === "function") message.focus();
     }

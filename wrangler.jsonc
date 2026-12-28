@@ -37,6 +37,12 @@
       "database_id": "10c0e5bc-8d87-43af-9ee4-d24f63b0ddfe",
     },
   ],
+  // Hourly sign-in cleanup (src/auth/public-oauth-retention.mjs), gated by
+  // PUBLIC_AUTH_CLEANUP_ENABLED. Each deployment resets the live schedules to
+  // this list. Account closure schedules stay out until separately approved.
+  "triggers": {
+    "crons": ["17 * * * *"],
+  },
   "keep_vars": true,
   "workers_dev": true,
   "preview_urls": false,
