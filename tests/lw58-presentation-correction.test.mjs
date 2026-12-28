@@ -96,3 +96,11 @@ test("overlapping refresh sequence guard + two-tab reopen (ChatGPT 8102440715)",
   assert.match(app, /function samplingNote\(e\)/);
   assert.match(app, /Browser layout measured on sampled styles/);
 });
+
+test("dashboard entry refreshes quota, not only the project list", () => {
+  const join = read("public/join/studio-join.mjs");
+  assert.match(
+    join,
+    /addEventListener\?\.\("liveward:stage"[\s\S]{0,200}detail === "projects"[\s\S]{0,120}quotaAdapter\.refresh\(\)/,
+  );
+});
