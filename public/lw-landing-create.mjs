@@ -242,6 +242,7 @@ export function createLandingCreateController({
   return Object.freeze({
     templateSupported,
     identityKey,
+    attemptRecovery: contract?.attemptRecovery ?? null,
     // Held while the consent dialog is open (see createCreationContract.hold).
     hold: () => (contract?.hold ? contract.hold() : () => {}),
     // Finish a running account check before consent or dispatch (see settleAccountCheck).

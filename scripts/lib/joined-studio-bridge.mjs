@@ -1,6 +1,7 @@
 // Local-only bridge for actual public/index.html + exact staged browser modules
 // + actual production composition on disposable Workerd/D1. No public
 // listener, live OAuth, provider call or production deployment.
+import { rehearseReloadDuringCreate } from "./landing-reload-recovery.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -31,6 +32,7 @@ export async function runJoinedStudioBridge({
   fixtureOrigin,
   account,
   createAccounts,
+  db,
   escapedHtml,
   marker,
   accountRef,
@@ -38,6 +40,9 @@ export async function runJoinedStudioBridge({
   manifestSha256,
   native = false,
   landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
+  // With --landing-only: the inspiration journey alone, in its own run, because the shared
+  // fixture pool has no room for it beside the landing and reload journeys.
+  inspirationOnly = process.argv.includes("--inspiration-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -319,7 +324,7 @@ export async function runJoinedStudioBridge({
         // before anything else spends the shared fixture pool. The mock reply is held
         // (LW_LANDING_HOLD_MS, default 6 s; the review run uses 140 s) with ordinary focus events
         // meanwhile, and the page it returns carries JSON escapes, like a real generated page.
-        if (landingOnly) {
+        if (landingOnly && !inspirationOnly) {
           const hold = Number(process.env.LW_LANDING_HOLD_MS ?? 6000);
           const generate = true;
           const landingAccount = createAccounts.landing[width === 1440 ? "desktop" : "mobile"];
@@ -779,7 +784,7 @@ export async function runJoinedStudioBridge({
             await lctx.close();
           }
         }
-        if (landingOnly) {
+        if (landingOnly && inspirationOnly) {
           await runInspirationJourney({
             browser,
             width,
@@ -790,6 +795,19 @@ export async function runJoinedStudioBridge({
             escapedHtml,
             providerInput: async () =>
               (await mf.dispatchFetch(fixtureOrigin + "/__fixture/last-provider-input")).json(),
+          });
+          continue;
+        }
+        if (landingOnly) {
+          await rehearseReloadDuringCreate({
+            browser,
+            listenerOrigin,
+            width,
+            db,
+            counts,
+            accounts: createAccounts.reload[width === 1440 ? "desktop" : "mobile"],
+            prompt: "A bakery called Rise & Crumb " + marker,
+            expectedHtml: escapedHtml,
           });
           continue;
         }
