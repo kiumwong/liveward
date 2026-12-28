@@ -102,14 +102,19 @@ function normalizeRevision(body) {
     revisionId:
       (typeof body.revisionId === "string" && body.revisionId ? body.revisionId : null) ??
       (typeof rev?.revisionId === "string" && rev.revisionId ? rev.revisionId : null) ??
-      (typeof rev?.id === "string" && /^rev-[0-9a-f-]{36}$/i.test(rev.id) ? rev.id.slice(4) : rev?.id) ??
+      (typeof rev?.id === "string" && /^rev-[0-9a-f-]{36}$/i.test(rev.id)
+        ? rev.id.slice(4)
+        : rev?.id) ??
       (typeof body.revision === "string" ? body.revision : null),
-    draftVersion: Number.isInteger(body.draftVersion) && body.draftVersion >= 0
-      ? body.draftVersion
-      : Number.isInteger(rev?.draftVersion) && rev.draftVersion >= 0 ? rev.draftVersion : null,
+    draftVersion:
+      Number.isInteger(body.draftVersion) && body.draftVersion >= 0
+        ? body.draftVersion
+        : Number.isInteger(rev?.draftVersion) && rev.draftVersion >= 0
+          ? rev.draftVersion
+          : null,
     manifest,
-    html: typeof body.html === "string" ? body.html
-      : typeof rev?.html === "string" ? rev.html : null,
+    html:
+      typeof body.html === "string" ? body.html : typeof rev?.html === "string" ? rev.html : null,
     structured: body.structured ?? rev?.structured ?? (manifest ? true : null),
   };
 }
@@ -120,7 +125,8 @@ function normalizeRevision(body) {
 // state, never a content conflict offering reload-and-reapply.
 const isDefinitiveRefusal = (res) =>
   (res.status === 503 && codeOf(res.body) === "capacity_unavailable") ||
-  res.status === 401 || res.status === 403 ||
+  res.status === 401 ||
+  res.status === 403 ||
   (res.status === 409 && codeOf(res.body) === "session_changed");
 
 // A manifest the client cannot address unambiguously (duplicate,
@@ -129,10 +135,17 @@ const isDefinitiveRefusal = (res) =>
 // never render duplicate controls or preview against the wrong
 // section. Server remains validation authority; this is addressing.
 export const validSections = (sections) =>
-  Array.isArray(sections) && sections.length > 0 &&
-  sections.every((s) => s && typeof s === "object" && !Array.isArray(s) &&
-    typeof s.id === "string" && s.id &&
-    (s.fields == null || (typeof s.fields === "object" && !Array.isArray(s.fields)))) &&
+  Array.isArray(sections) &&
+  sections.length > 0 &&
+  sections.every(
+    (s) =>
+      s &&
+      typeof s === "object" &&
+      !Array.isArray(s) &&
+      typeof s.id === "string" &&
+      s.id &&
+      (s.fields == null || (typeof s.fields === "object" && !Array.isArray(s.fields))),
+  ) &&
   new Set(sections.map((s) => s.id)).size === sections.length;
 
 export const isDefinitiveTransportRefusal = (err) =>
@@ -149,7 +162,7 @@ function validateReceipt(body, pending) {
   if (!r || typeof r !== "object") return { ok: false, reason: "empty-receipt" };
   const revisionId =
     r.revisionId ??
-    (typeof r.parent === "string" ? r.parent : r.parent?.revisionId ?? r.parent?.id) ??
+    (typeof r.parent === "string" ? r.parent : (r.parent?.revisionId ?? r.parent?.id)) ??
     null;
   if (!revisionId || typeof revisionId !== "string")
     return { ok: false, reason: "receipt-missing-revisionId" };
@@ -169,7 +182,7 @@ function validateReceipt(body, pending) {
           ? revisionId
           : typeof r.parent === "string"
             ? r.parent
-            : r.parent?.revisionId ?? r.parent?.id ?? null,
+            : (r.parent?.revisionId ?? r.parent?.id ?? null),
       draftVersion: r.draftVersion,
     },
   };
@@ -216,7 +229,9 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       try {
         const id = nextId();
         return typeof id === "string" && UUID_RE.test(id) ? id : null;
-      } catch { return null; }
+      } catch {
+        return null;
+      }
     },
 
     // GET revision (read-only). With an id this is the exact reopen;
@@ -254,18 +269,22 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (revisionId && rev.revisionId !== revisionId) {
         this.state = "failed";
         this.errorCode = "revision_mismatch";
-        this.message = "The version that came back isn't the one we asked for, so we didn't open it.";
+        this.message =
+          "The version that came back isn't the one we asked for, so we didn't open it.";
         return this.state; // base untouched
       }
       this.base = rev;
       // A fresh base invalidates any prior write intent: a stale
       // pending operationId must never be reused against a new
       // base/section, and a stale candidate is not this site's preview.
-      this.pending = null; this.candidate = null; this.draftChanges = null;
+      this.pending = null;
+      this.candidate = null;
+      this.draftChanges = null;
       if (this.receipt?.revisionId !== rev.revisionId) this.receipt = null;
       this.conflictInfo = null;
       this.reopenVerified = Boolean(revisionId);
-      if (!rev.manifest || rev.structured === false || !validSections(rev.manifest.sections)) return this._unsupported(true);
+      if (!rev.manifest || rev.structured === false || !validSections(rev.manifest.sections))
+        return this._unsupported(true);
       this._ensureSelection();
       this.state = "browsing";
       this.message = null;
@@ -295,33 +314,66 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // Plain-HTML Create (switch off / legacy): keep the generated
       // page visible and editable by the whole-page path; section
       // controls stay honestly unsupported, nothing is discarded.
-      if (body?.status === "completed" && typeof body?.html === "string" && body.html &&
-          (!rev || !validSections(rev.sections) ||
-           (rev.sectionContractVersion != null && rev.sectionContractVersion !== 1))) {
-        this.base = { revisionId: null, draftVersion: null, html: body.html,
-          structured: false, manifest: null };
-        this.selectedId = null; this.draftChanges = null; this.candidate = null;
-        this.receipt = null; this.pending = null; this.reopenVerified = false;
+      if (
+        body?.status === "completed" &&
+        typeof body?.html === "string" &&
+        body.html &&
+        (!rev ||
+          !validSections(rev.sections) ||
+          (rev.sectionContractVersion != null && rev.sectionContractVersion !== 1))
+      ) {
+        this.base = {
+          revisionId: null,
+          draftVersion: null,
+          html: body.html,
+          structured: false,
+          manifest: null,
+        };
+        this.selectedId = null;
+        this.draftChanges = null;
+        this.candidate = null;
+        this.receipt = null;
+        this.pending = null;
+        this.reopenVerified = false;
         return this._unsupported(true);
       }
-      if (body?.status !== "completed" || typeof body?.html !== "string" || !body.html ||
-          !rev || !Array.isArray(rev.sections) || !rev.sections.length) {
+      if (
+        body?.status !== "completed" ||
+        typeof body?.html !== "string" ||
+        !body.html ||
+        !rev ||
+        !Array.isArray(rev.sections) ||
+        !rev.sections.length
+      ) {
         const code = codeOf(body);
         this.state = code === "invalid_input" ? "unsupported" : "failed";
         this.errorCode = code ?? "bad_generate_response";
-        this.message = code === "invalid_input"
-          ? "Section editing isn't available for this site yet. Nothing was created or charged for section editing."
-          : "Generation didn't return a usable website. Nothing was saved.";
+        this.message =
+          code === "invalid_input"
+            ? "Section editing isn't available for this site yet. Nothing was created or charged for section editing."
+            : "Generation didn't return a usable website. Nothing was saved.";
         return this.state;
       }
       this.base = {
-        revisionId: "draft", draftVersion: 0, html: body.html, structured: true,
-        manifest: { sectionContractVersion: rev.sectionContractVersion ?? 1, sections: rev.sections },
+        revisionId: "draft",
+        draftVersion: 0,
+        html: body.html,
+        structured: true,
+        manifest: {
+          sectionContractVersion: rev.sectionContractVersion ?? 1,
+          sections: rev.sections,
+        },
       };
-      this.selectedId = null; this.draftChanges = null; this.candidate = null;
+      this.selectedId = null;
+      this.draftChanges = null;
+      this.candidate = null;
       this._ensureSelection(); // hidden behind the unsaved gate until firstSave
-      this.receipt = null; this.pending = null; this.reopenVerified = false;
-      this.state = "browsing"; this.message = null; this.errorCode = null;
+      this.receipt = null;
+      this.pending = null;
+      this.reopenVerified = false;
+      this.state = "browsing";
+      this.message = null;
+      this.errorCode = null;
       return this.state;
     },
 
@@ -334,26 +386,49 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async firstSave() {
       if (this._writeBusy) return this.state;
       this._writeBusy = true;
-      try { return await this._firstSaveInner(); } finally { this._writeBusy = false; }
+      try {
+        return await this._firstSaveInner();
+      } finally {
+        this._writeBusy = false;
+      }
     },
     async _firstSaveInner() {
       if (this.base?.revisionId !== "draft" || !this.base.manifest) return this.state;
       if (!this.pending || this.pending.kind !== "first-save") {
         const operationId = this._mintOperationId();
-        if (!operationId) { this.message = "Saving couldn't start on this device. Your website is still here — try Save again."; return this.state; }
-        this.pending = { kind: "first-save", operationId, baseRevisionId: null, baseDraftVersion: 0, returnState: "browsing" };
+        if (!operationId) {
+          this.message =
+            "Saving couldn't start on this device. Your website is still here — try Save again.";
+          return this.state;
+        }
+        this.pending = {
+          kind: "first-save",
+          operationId,
+          baseRevisionId: null,
+          baseDraftVersion: 0,
+          returnState: "browsing",
+        };
       }
       const pending = this.pending;
-      pending.replay = { path: paths.draft, body: {
-        operationId: pending.operationId, baseRevisionId: null, draftVersion: 0,
-        revision: { sectionContractVersion: this.base.manifest.sectionContractVersion ?? 1, sections: this.base.manifest.sections },
-      } };
+      pending.replay = {
+        path: paths.draft,
+        body: {
+          operationId: pending.operationId,
+          baseRevisionId: null,
+          draftVersion: 0,
+          revision: {
+            sectionContractVersion: this.base.manifest.sectionContractVersion ?? 1,
+            sections: this.base.manifest.sections,
+          },
+        },
+      };
       let res;
       try {
         res = await this._call("POST", pending.replay.path, pending.replay.body);
       } catch (err) {
         if (isDefinitiveTransportRefusal(err)) {
-          this.message = "Your sign-in needs checking before saving. Nothing was sent — sign in again, then Save.";
+          this.message =
+            "Your sign-in needs checking before saving. Nothing was sent — sign in again, then Save.";
           return this.state; // zero dispatch proven; same operationId retry is safe
         }
         return this._outcomeUnknown();
@@ -362,15 +437,19 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (res.status === 200 || res.status === 201) {
         const v = validateReceipt(res.body, pending);
         if (!v.ok) return this._outcomeUnknown(v.reason);
-        this.receipt = v.receipt; this.pending = null;
+        this.receipt = v.receipt;
+        this.pending = null;
         this.base = { ...this.base, revisionId: v.receipt.revisionId, draftVersion: 1 };
         this._ensureSelection();
-        this.state = "browsing"; this.message = null; this.errorCode = null;
+        this.state = "browsing";
+        this.message = null;
+        this.errorCode = null;
         return this.state;
       }
       this.pending = null;
       if (isDefinitiveRefusal(res)) return this._writeFailure(res, "first-save");
-      this.state = "failed"; this.errorCode = codeOf(res.body);
+      this.state = "failed";
+      this.errorCode = codeOf(res.body);
       this.message = "Your website couldn't be saved yet. It's still here — try Save again.";
       return this.state;
     },
@@ -383,43 +462,99 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async openProjectRevision(projectRead, { draftVersion, revisionId } = {}) {
       if (this._writeBusy) return this.state;
       this._epoch++;
-      const rev = projectRead?.revision && typeof projectRead.revision === "object" ? projectRead.revision : projectRead;
+      const rev =
+        projectRead?.revision && typeof projectRead.revision === "object"
+          ? projectRead.revision
+          : projectRead;
       // Actual project revision pointer, never the manifest id:
       // explicit pointer, else projectRead.revisionId, else strip
       // the "rev-" manifest prefix. Mismatch fails closed, no call.
-      const pointer = revisionId ?? projectRead?.revisionId ??
-        (typeof rev?.id === "string" && /^rev-[0-9a-f-]{36}$/i.test(rev.id) ? rev.id.slice(4) : rev?.id ?? null);
+      const pointer =
+        revisionId ??
+        projectRead?.revisionId ??
+        (typeof rev?.id === "string" && /^rev-[0-9a-f-]{36}$/i.test(rev.id)
+          ? rev.id.slice(4)
+          : (rev?.id ?? null));
       // Plain-HTML project read: exact html, no sections -> fallback.
-      if (!Array.isArray(rev?.sections) && typeof projectRead?.html === "string" && projectRead.html) {
-        const dv0 = Number.isInteger(draftVersion) ? draftVersion
-          : Number.isInteger(projectRead?.draftVersion) ? projectRead.draftVersion : null;
-        this.base = { revisionId: projectRead?.revisionId ?? rev?.id ?? null,
-          draftVersion: dv0, html: projectRead.html, structured: false, manifest: null };
-        this.selectedId = null; this.candidate = null; this.pending = null;
-        this.draftChanges = null; this.receipt = null; this.reopenVerified = true;
+      if (
+        !Array.isArray(rev?.sections) &&
+        typeof projectRead?.html === "string" &&
+        projectRead.html
+      ) {
+        const dv0 = Number.isInteger(draftVersion)
+          ? draftVersion
+          : Number.isInteger(projectRead?.draftVersion)
+            ? projectRead.draftVersion
+            : null;
+        this.base = {
+          revisionId: projectRead?.revisionId ?? rev?.id ?? null,
+          draftVersion: dv0,
+          html: projectRead.html,
+          structured: false,
+          manifest: null,
+        };
+        this.selectedId = null;
+        this.candidate = null;
+        this.pending = null;
+        this.draftChanges = null;
+        this.receipt = null;
+        this.reopenVerified = true;
         return this._unsupported(true);
       }
-      if (!pointer || (rev?.id && rev.id !== pointer && rev.id !== `rev-${pointer}`) ||
-          !Array.isArray(rev?.sections)) {
-        this.state = "failed"; this.errorCode = "bad_revision_response";
+      if (
+        !pointer ||
+        (rev?.id && rev.id !== pointer && rev.id !== `rev-${pointer}`) ||
+        !Array.isArray(rev?.sections)
+      ) {
+        this.state = "failed";
+        this.errorCode = "bad_revision_response";
         this.message = "The site data we received was incomplete, so editing is paused.";
         return this.state;
       }
-      const dv = Number.isInteger(draftVersion) ? draftVersion
-        : Number.isInteger(projectRead?.draftVersion) ? projectRead.draftVersion : null;
+      const dv = Number.isInteger(draftVersion)
+        ? draftVersion
+        : Number.isInteger(projectRead?.draftVersion)
+          ? projectRead.draftVersion
+          : null;
       if (typeof projectRead?.html === "string" && projectRead.html) {
-        if (!validSections(rev.sections) ||
-            (rev.sectionContractVersion != null && rev.sectionContractVersion !== 1)) {
-          this.base = { revisionId: pointer, draftVersion: dv, html: projectRead.html, structured: false, manifest: null };
-          this.selectedId = null; this.candidate = null; this.pending = null;
-          this.draftChanges = null; this.receipt = null; this.reopenVerified = true;
+        if (
+          !validSections(rev.sections) ||
+          (rev.sectionContractVersion != null && rev.sectionContractVersion !== 1)
+        ) {
+          this.base = {
+            revisionId: pointer,
+            draftVersion: dv,
+            html: projectRead.html,
+            structured: false,
+            manifest: null,
+          };
+          this.selectedId = null;
+          this.candidate = null;
+          this.pending = null;
+          this.draftChanges = null;
+          this.receipt = null;
+          this.reopenVerified = true;
           return this._unsupported(true);
         }
-        this.base = { revisionId: pointer, draftVersion: dv, html: projectRead.html, structured: true,
-          manifest: { sectionContractVersion: rev.sectionContractVersion ?? 1, sections: rev.sections } };
-        this.pending = null; this.candidate = null; this.draftChanges = null;
+        this.base = {
+          revisionId: pointer,
+          draftVersion: dv,
+          html: projectRead.html,
+          structured: true,
+          manifest: {
+            sectionContractVersion: rev.sectionContractVersion ?? 1,
+            sections: rev.sections,
+          },
+        };
+        this.pending = null;
+        this.candidate = null;
+        this.draftChanges = null;
         if (this.receipt?.revisionId !== pointer) this.receipt = null;
-        this.reopenVerified = true; this._ensureSelection(); this.state = "browsing"; this.message = null; this.errorCode = null;
+        this.reopenVerified = true;
+        this._ensureSelection();
+        this.state = "browsing";
+        this.message = null;
+        this.errorCode = null;
         return this.state;
       }
       return this.load(pointer, { draftVersion: dv ?? undefined });
@@ -430,13 +565,20 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (this.state === "unsupported" || !this.base?.manifest) return this.state;
       // Switching mid-preview/unknown/conflict would silently drop
       // the candidate or typed edit (#180 guard, all entry points).
-      if (["previewing", "applying", "outcome-unknown", "conflict", "undo-refused"].includes(this.state))
+      if (
+        ["previewing", "applying", "outcome-unknown", "conflict", "undo-refused"].includes(
+          this.state,
+        )
+      )
         return this.state;
       // Typed-but-unapplied work is never silently cleared by a switch
       // at ANY entry point (dropdown, list, tap, direct call); the
       // shell offers explicit discard (cancel) first.
-      if (sectionId !== this.selectedId && this.draftChanges &&
-          ["editing", "invalid", "reviewing", "failed"].includes(this.state))
+      if (
+        sectionId !== this.selectedId &&
+        this.draftChanges &&
+        ["editing", "invalid", "reviewing", "failed"].includes(this.state)
+      )
         return this.state;
       if (!this.base.manifest.sections.some((s) => s.id === sectionId)) {
         this.state = "invalid";
@@ -462,19 +604,37 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // No preview against an unsaved draft, during a write/unknown/
       // conflict, or concurrently: a late candidate must never be
       // labelled as the preview of different text/base/section.
-      if (this._writeBusy || this.base.revisionId === "draft" ||
-          !["browsing","editing","invalid","applied","undone","nothing-to-undo","reviewing","failed"].includes(this.state))
+      if (
+        this._writeBusy ||
+        this.base.revisionId === "draft" ||
+        ![
+          "browsing",
+          "editing",
+          "invalid",
+          "applied",
+          "undone",
+          "nothing-to-undo",
+          "reviewing",
+          "failed",
+        ].includes(this.state)
+      )
         return this.state;
-      if (!changes || typeof changes !== "object" || Array.isArray(changes) ||
-          !Object.keys(changes).length ||
-          Object.values(changes).some((v) => typeof v !== "string")) {
-        this.state = "invalid"; this.errorCode = "invalid_edit";
+      if (
+        !changes ||
+        typeof changes !== "object" ||
+        Array.isArray(changes) ||
+        !Object.keys(changes).length ||
+        Object.values(changes).some((v) => typeof v !== "string")
+      ) {
+        this.state = "invalid";
+        this.errorCode = "invalid_edit";
         this.message = "That change can't be applied. Your text is still here to fix.";
         return this.state; // zero dispatch
       }
       if (Object.values(changes).some((v) => !v.trim())) {
         this.draftChanges = { ...changes };
-        this.state = "invalid"; this.errorCode = "empty_field";
+        this.state = "invalid";
+        this.errorCode = "empty_field";
         this.message = "That text can't be empty. Your text is still here to fix.";
         return this.state; // zero dispatch; server stays authority for the rest
       }
@@ -483,30 +643,40 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (this.pending?.kind === "apply") this.pending = null;
       this.draftChanges = { ...changes }; // kept visible on every outcome
       const epoch = ++this._epoch;
-      const baseRevisionId = this.base.revisionId, sectionId = this.selectedId;
-      this._writeBusy = true; this._previewInFlight = true;
+      const baseRevisionId = this.base.revisionId,
+        sectionId = this.selectedId;
+      this._writeBusy = true;
+      this._previewInFlight = true;
       let res;
       try {
         res = await this._call("POST", paths.sectionPreview, {
-          baseRevisionId, sectionId, changes: this.draftChanges,
+          baseRevisionId,
+          sectionId,
+          changes: this.draftChanges,
         });
       } catch {
-        this._writeBusy = false; this._previewInFlight = false;
+        this._writeBusy = false;
+        this._previewInFlight = false;
         if (epoch !== this._epoch) return this.state;
         this.candidate = null;
         this.state = "editing";
         this.message = "Preview couldn't load. Your text is still here — try again.";
         return this.state;
       }
-      this._writeBusy = false; this._previewInFlight = false;
+      this._writeBusy = false;
+      this._previewInFlight = false;
       if (epoch !== this._epoch) return this.state; // stale preview dropped
       if (res.status === 200) {
         const { revision, html } = res.body ?? {};
         const candSections = revision?.sections;
-        const candidateMismatch = !Array.isArray(candSections) ||
-          (!validSections(candSections) ||
-           !candSections.some((s) => s.id === sectionId &&
-             Object.entries(this.draftChanges).every(([k, v]) => s.fields?.[k] === v)));
+        const candidateMismatch =
+          !Array.isArray(candSections) ||
+          !validSections(candSections) ||
+          !candSections.some(
+            (s) =>
+              s.id === sectionId &&
+              Object.entries(this.draftChanges).every(([k, v]) => s.fields?.[k] === v),
+          );
         if (revision == null || typeof html !== "string" || !html || candidateMismatch) {
           this.candidate = null;
           this.state = "editing";
@@ -526,8 +696,10 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     // Cancel makes NO transport call and drops only the candidate;
     // the saved draft is byte-identical because nothing was written.
     cancel() {
-      if (!this._previewInFlight &&
-          !["previewing", "editing", "invalid", "reviewing", "failed"].includes(this.state))
+      if (
+        !this._previewInFlight &&
+        !["previewing", "editing", "invalid", "reviewing", "failed"].includes(this.state)
+      )
         return this.state; // never disturb an in-flight write's epoch
       this._epoch++; // in-flight preview must not resurrect candidate
       this.pending = null; // cancelled intent never replays its operationId
@@ -545,29 +717,41 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async apply() {
       if (this._writeBusy) return this.state;
       this._writeBusy = true;
-      try { return await this._applyInner(); } finally { this._writeBusy = false; }
+      try {
+        return await this._applyInner();
+      } finally {
+        this._writeBusy = false;
+      }
     },
     async _applyInner() {
       if (this.state !== "previewing" || !this.candidate) return this.state;
       if (!Number.isInteger(this.base?.draftVersion)) {
-        this.message = "We don't know the current draft version, so applying is paused. Reload the site first — your text is still here.";
+        this.message =
+          "We don't know the current draft version, so applying is paused. Reload the site first — your text is still here.";
         return this.state;
       }
-      if (this.pending?.kind === "apply" &&
-          (this.pending.baseRevisionId !== this.base.revisionId ||
-           this.pending.sectionId !== this.selectedId ||
-           JSON.stringify(this.pending.changes) !== JSON.stringify(this.draftChanges)))
+      if (
+        this.pending?.kind === "apply" &&
+        (this.pending.baseRevisionId !== this.base.revisionId ||
+          this.pending.sectionId !== this.selectedId ||
+          JSON.stringify(this.pending.changes) !== JSON.stringify(this.draftChanges))
+      )
         this.pending = null; // stale intent: fresh id for this exact edit
       if (!this.pending || this.pending.kind !== "apply") {
         const operationId = this._mintOperationId();
-        if (!operationId) { this.message = "Applying couldn't start on this device. Your preview is still here — try again."; return this.state; }
+        if (!operationId) {
+          this.message =
+            "Applying couldn't start on this device. Your preview is still here — try again.";
+          return this.state;
+        }
         this.pending = {
           kind: "apply",
           operationId,
           baseRevisionId: this.base.revisionId,
           baseDraftVersion: this.base.draftVersion,
           returnState: "previewing",
-          sectionId: this.selectedId, changes: { ...this.draftChanges },
+          sectionId: this.selectedId,
+          changes: { ...this.draftChanges },
         };
       }
       const pending = this.pending;
@@ -584,7 +768,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       } catch (err) {
         if (isDefinitiveTransportRefusal(err)) {
           this.state = "previewing";
-          this.message = "Your sign-in needs checking before applying. Nothing was sent — sign in again, then Apply.";
+          this.message =
+            "Your sign-in needs checking before applying. Nothing was sent — sign in again, then Apply.";
           return this.state;
         }
         return this._outcomeUnknown();
@@ -604,23 +789,37 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async undo() {
       if (this._writeBusy) return this.state;
       this._writeBusy = true;
-      try { return await this._undoInner(); } finally { this._writeBusy = false; }
+      try {
+        return await this._undoInner();
+      } finally {
+        this._writeBusy = false;
+      }
     },
     async _undoInner() {
-      if (!this.base?.revisionId || this.base.revisionId === "draft" ||
-          !["browsing", "applied", "undone"].includes(this.state) || this.draftChanges)
+      if (
+        !this.base?.revisionId ||
+        this.base.revisionId === "draft" ||
+        !["browsing", "applied", "undone"].includes(this.state) ||
+        this.draftChanges
+      )
         return this.state; // no undo against unsaved/failed/typed state
       if (!Number.isInteger(this.base.draftVersion)) {
-        this.message = "We don't know the current draft version, so undo is paused. Reload the site first.";
+        this.message =
+          "We don't know the current draft version, so undo is paused. Reload the site first.";
         return this.state;
       }
-      if (this.pending?.kind === "undo" &&
-          (this.pending.baseRevisionId !== this.base.revisionId ||
-           this.pending.baseDraftVersion !== this.base.draftVersion))
+      if (
+        this.pending?.kind === "undo" &&
+        (this.pending.baseRevisionId !== this.base.revisionId ||
+          this.pending.baseDraftVersion !== this.base.draftVersion)
+      )
         this.pending = null;
       if (!this.pending || this.pending.kind !== "undo") {
         const operationId = this._mintOperationId();
-        if (!operationId) { this.message = "Undo couldn't start on this device. Nothing was changed — try again."; return this.state; }
+        if (!operationId) {
+          this.message = "Undo couldn't start on this device. Nothing was changed — try again.";
+          return this.state;
+        }
         this.pending = {
           kind: "undo",
           operationId,
@@ -630,17 +829,21 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         };
       }
       const pending = this.pending;
-      pending.replay = { path: paths.draftUndo, body: {
-        operationId: pending.operationId,
-        revisionId: pending.baseRevisionId,
-        draftVersion: pending.baseDraftVersion,
-      } };
+      pending.replay = {
+        path: paths.draftUndo,
+        body: {
+          operationId: pending.operationId,
+          revisionId: pending.baseRevisionId,
+          draftVersion: pending.baseDraftVersion,
+        },
+      };
       let res;
       try {
         res = await this._call("POST", pending.replay.path, pending.replay.body);
       } catch (err) {
         if (isDefinitiveTransportRefusal(err)) {
-          this.message = "Your sign-in needs checking before undo. Nothing was sent — sign in again, then Undo.";
+          this.message =
+            "Your sign-in needs checking before undo. Nothing was sent — sign in again, then Undo.";
           return this.state;
         }
         return this._outcomeUnknown();
@@ -680,17 +883,23 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async resolveUnknown() {
       if (this._writeBusy) return this.state;
       this._writeBusy = true;
-      try { return await this._resolveUnknownInner(); } finally { this._writeBusy = false; }
+      try {
+        return await this._resolveUnknownInner();
+      } finally {
+        this._writeBusy = false;
+      }
     },
     async _resolveUnknownInner() {
       if (this.state !== "outcome-unknown" || !this.pending) return this.state;
       const pending = this.pending;
       if (pending.kind !== "apply" && pending.replay) {
         let res;
-        try { res = await this._call("POST", pending.replay.path, pending.replay.body); }
-        catch (err) {
+        try {
+          res = await this._call("POST", pending.replay.path, pending.replay.body);
+        } catch (err) {
           if (isDefinitiveTransportRefusal(err))
-            this.message = "Your sign-in needs checking before we can confirm that change. Nothing new was sent.";
+            this.message =
+              "Your sign-in needs checking before we can confirm that change. Nothing new was sent.";
           return this.state;
         } // still unknown; no blind new id
         if (res.status >= 500 && !isDefinitiveRefusal(res)) return this.state;
@@ -698,10 +907,13 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
           const v = validateReceipt(res.body, pending);
           if (!v.ok) return this._outcomeUnknown(v.reason);
           if (pending.kind === "first-save") {
-            this.receipt = v.receipt; this.pending = null;
+            this.receipt = v.receipt;
+            this.pending = null;
             this.base = { ...this.base, revisionId: v.receipt.revisionId, draftVersion: 1 };
             this._ensureSelection();
-            this.state = "browsing"; this.message = null; this.errorCode = null;
+            this.state = "browsing";
+            this.message = null;
+            this.errorCode = null;
             return this.state;
           }
           return this._settleReceipt(v.receipt, "undone");
@@ -709,15 +921,19 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         const code = codeOf(res.body);
         this.pending = null; // definitive answer; not landed as sent
         if (pending.kind === "undo" && res.status === 409 && code === "nothing_to_undo") {
-          this.state = "nothing-to-undo"; this.errorCode = code; this._ensureSelection();
+          this.state = "nothing-to-undo";
+          this.errorCode = code;
+          this._ensureSelection();
           this.message = "There's nothing to undo yet.";
           return this.state;
         }
         if (res.status === 409) return this._conflict(res.body);
-        this.state = "failed"; this.errorCode = code;
-        this.message = pending.kind === "first-save"
-          ? "Your website couldn't be saved yet. It's still here — try Save again."
-          : "That didn't go through. Your text is still here — try again.";
+        this.state = "failed";
+        this.errorCode = code;
+        this.message =
+          pending.kind === "first-save"
+            ? "Your website couldn't be saved yet. It's still here — try Save again."
+            : "That didn't go through. Your text is still here — try again.";
         return this.state;
       }
       let res;
@@ -730,19 +946,23 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         return this.state; // still unknown; do not retry blindly
       }
       const code = codeOf(res.body);
-      if (res.body?.status === "not_recorded" || res.status === 404 ||
-          ["operation_not_found", "not_found", "unknown_operation"].includes(code)) {
+      if (
+        res.body?.status === "not_recorded" ||
+        res.status === 404 ||
+        ["operation_not_found", "not_found", "unknown_operation"].includes(code)
+      ) {
         // Confirmed not landed: same operationId is reused on retry.
-        this.state = pending.returnState === "previewing" && !this.candidate
-          ? "editing" : pending.returnState;
+        this.state =
+          pending.returnState === "previewing" && !this.candidate ? "editing" : pending.returnState;
         this.message = "That change didn't go through. You can apply it again.";
         return this.state;
       }
       if (res.status !== 200) {
         this.errorCode = code ?? "outcome_unknown";
-        this.message = (res.status === 401 || res.status === 403 || code === "session_changed")
-          ? "Your sign-in changed, so we can't confirm that change yet. Sign in again, then check."
-          : "We still couldn't confirm that change. Check again before retrying.";
+        this.message =
+          res.status === 401 || res.status === 403 || code === "session_changed"
+            ? "Your sign-in changed, so we can't confirm that change yet. Sign in again, then check."
+            : "We still couldn't confirm that change. Check again before retrying.";
         return this.state;
       }
       const body = unwrapReceipt(res.body);
@@ -763,22 +983,33 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async reloadAndReview() {
       if (this._writeBusy) return this.state;
       this._writeBusy = true;
-      try { return await this._reloadAndReviewInner(); } finally { this._writeBusy = false; }
+      try {
+        return await this._reloadAndReviewInner();
+      } finally {
+        this._writeBusy = false;
+      }
     },
     // Recovery reload for failed/unsupported-with-receipt shells:
     // exact-reopen the current base, preserving typed work for review.
     async reloadLatest() {
       if (this._writeBusy || !this.base?.revisionId || this.base.revisionId === "draft")
         return this.state;
-      if (!["failed", "unsupported", "applied", "undone", "browsing", "editing"].includes(this.state))
+      if (
+        !["failed", "unsupported", "applied", "undone", "browsing", "editing"].includes(this.state)
+      )
         return this.state;
-      const keptChanges = this.draftChanges, keptSection = this.selectedId;
-      const state = await this.load(this.base.revisionId, { draftVersion: this.base.draftVersion ?? undefined });
+      const keptChanges = this.draftChanges,
+        keptSection = this.selectedId;
+      const state = await this.load(this.base.revisionId, {
+        draftVersion: this.base.draftVersion ?? undefined,
+      });
       if (state === "browsing" && keptChanges) {
         this.draftChanges = keptChanges;
-        if (this.base.manifest.sections.some((s) => s.id === keptSection)) this.selectedId = keptSection;
+        if (this.base.manifest.sections.some((s) => s.id === keptSection))
+          this.selectedId = keptSection;
         this.state = "reviewing";
-        this.message = "Latest version loaded. Your text is still here — preview it before applying.";
+        this.message =
+          "Latest version loaded. Your text is still here — preview it before applying.";
       }
       return this.state;
     },
@@ -791,33 +1022,51 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       const priorState = this.state;
       if (!target || !Number.isInteger(targetVersion)) {
         let res;
-        try { res = await this._call("GET", paths.history); } catch { res = null; }
-        if (res?.status === 200 && typeof res.body?.revisionId === "string" &&
-            Number.isInteger(res.body?.draftVersion)) {
+        try {
+          res = await this._call("GET", paths.history);
+        } catch {
+          res = null;
+        }
+        if (
+          res?.status === 200 &&
+          typeof res.body?.revisionId === "string" &&
+          Number.isInteger(res.body?.draftVersion)
+        ) {
           target = res.body.revisionId;
           targetVersion = res.body.draftVersion;
         } else {
           this.state = priorState;
-          this.message = "We couldn't reload the latest version. Your text is still here — try again.";
+          this.message =
+            "We couldn't reload the latest version. Your text is still here — try again.";
           return this.state;
         }
       }
       if (target === this.base?.revisionId && targetVersion === this.base?.draftVersion) {
         this.state = priorState;
-        this.message = "The latest version is the one you already have, so reloading won't change anything. Your text is still here.";
+        this.message =
+          "The latest version is the one you already have, so reloading won't change anything. Your text is still here.";
         return this.state; // no conflict/reload loop
       }
       this._writeBusy = false; // load() has its own epoch guard
       let state;
-      try { state = await this.load(target, { draftVersion: targetVersion }); }
-      finally { this._writeBusy = true; }
+      try {
+        state = await this.load(target, { draftVersion: targetVersion });
+      } finally {
+        this._writeBusy = true;
+      }
       this.draftChanges = keptChanges;
       this.selectedId = keptSection;
-      if (state === "browsing" && keptSection &&
-          !this.base?.manifest?.sections?.some((s) => s.id === keptSection)) {
-        this.candidate = null; this.pending = null; this.conflictInfo = null;
+      if (
+        state === "browsing" &&
+        keptSection &&
+        !this.base?.manifest?.sections?.some((s) => s.id === keptSection)
+      ) {
+        this.candidate = null;
+        this.pending = null;
+        this.conflictInfo = null;
         this.state = "reviewing";
-        this.message = "That section isn't in the latest version. Your text is still shown — Cancel to discard it, then pick a section.";
+        this.message =
+          "That section isn't in the latest version. Your text is still shown — Cancel to discard it, then pick a section.";
         return this.state;
       }
       if (state === "failed") {
@@ -826,7 +1075,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         return this.state;
       }
       if (state === "unsupported") {
-        this.message = "The latest version doesn't support section editing yet. Your text wasn't applied — keep editing the whole page as before.";
+        this.message =
+          "The latest version doesn't support section editing yet. Your text wasn't applied — keep editing the whole page as before.";
         return this.state;
       }
       this.candidate = null;
@@ -851,42 +1101,60 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       this.conflictInfo = null;
       let verified = false;
       for (let attempt = 0; attempt < 2 && !verified; attempt++) {
-      try {
-        const res = await this._call("GET", paths.revision(receipt.revisionId));
-        if (res.status === 200) {
-          const rev = normalizeRevision(res.body);
-          if (rev?.revisionId === receipt.revisionId) {
-            verified = true;
-            if (!rev.manifest || !validSections(rev.manifest.sections)) {
-              verified = false; this._settleIssue = "unsupported-reopen";
-              rev.manifest = null; rev.structured = false; // page kept, controls honest
-            } else if (settledState === "applied" && appliedChanges) {
-              const section = rev.manifest.sections.find((s) => s.id === this.selectedId);
-              if (!section || Object.entries(appliedChanges).some(([k, v]) => section.fields?.[k] !== v)) {
-                verified = false; this._settleIssue = "content-mismatch";
+        try {
+          const res = await this._call("GET", paths.revision(receipt.revisionId));
+          if (res.status === 200) {
+            const rev = normalizeRevision(res.body);
+            if (rev?.revisionId === receipt.revisionId) {
+              verified = true;
+              if (!rev.manifest || !validSections(rev.manifest.sections)) {
+                verified = false;
+                this._settleIssue = "unsupported-reopen";
+                rev.manifest = null;
+                rev.structured = false; // page kept, controls honest
+              } else if (settledState === "applied" && appliedChanges) {
+                const section = rev.manifest.sections.find((s) => s.id === this.selectedId);
+                if (
+                  !section ||
+                  Object.entries(appliedChanges).some(([k, v]) => section.fields?.[k] !== v)
+                ) {
+                  verified = false;
+                  this._settleIssue = "content-mismatch";
+                }
               }
+              // Undo reopens the parent's content under a new
+              // draftVersion; the receipt's version is authoritative.
+              this.base = { ...rev, draftVersion: receipt.draftVersion };
             }
-            // Undo reopens the parent's content under a new
-            // draftVersion; the receipt's version is authoritative.
-            this.base = { ...rev, draftVersion: receipt.draftVersion };
           }
+        } catch {
+          /* receipt stands; one retry, then reopen() */
         }
-      } catch { /* receipt stands; one retry, then reopen() */ }
       }
       if (!this.base || this.base.revisionId !== receipt.revisionId) {
         // Receipt stands but reopen proof failed: keep the page the
         // user is looking at (candidate for apply, prior base for
         // undo) as provisional, reopenVerified=false — never blank
         // the preview or claim the exact version was reopened.
-        const provisional = settledState === "applied" && this._settleCandidate
-          ? { html: this._settleCandidate.html,
-              manifest: this._settleCandidate.revision?.sections
-                ? { sectionContractVersion: 1, sections: this._settleCandidate.revision.sections }
-                : this.base?.manifest ?? null, structured: true }
-          : { html: this.base?.html ?? null, manifest: this.base?.manifest ?? null,
-              structured: this.base?.structured ?? null };
-        this.base = { revisionId: receipt.revisionId,
-          draftVersion: receipt.draftVersion, ...provisional };
+        const provisional =
+          settledState === "applied" && this._settleCandidate
+            ? {
+                html: this._settleCandidate.html,
+                manifest: this._settleCandidate.revision?.sections
+                  ? { sectionContractVersion: 1, sections: this._settleCandidate.revision.sections }
+                  : (this.base?.manifest ?? null),
+                structured: true,
+              }
+            : {
+                html: this.base?.html ?? null,
+                manifest: this.base?.manifest ?? null,
+                structured: this.base?.structured ?? null,
+              };
+        this.base = {
+          revisionId: receipt.revisionId,
+          draftVersion: receipt.draftVersion,
+          ...provisional,
+        };
       }
       this._settleCandidate = null;
       this._ensureSelection();
@@ -894,7 +1162,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       this.appliedChanges = settledState === "applied" ? appliedChanges : null;
       this.draftChanges = null;
       this.state = settledState;
-      this.message = verified ? null
+      this.message = verified
+        ? null
         : this._settleIssue === "content-mismatch"
           ? "Saved, but the reopened version doesn't show that change yet. Reload to check before editing again."
           : this._settleIssue === "unsupported-reopen"
@@ -926,8 +1195,11 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     },
 
     _unsupported(keepBase = false, clearBase = false) {
-      if (clearBase) { this.base = null; this.selectedId = null; this.receipt = null; }
-      else if (!keepBase) this.base = this.base ?? null;
+      if (clearBase) {
+        this.base = null;
+        this.selectedId = null;
+        this.receipt = null;
+      } else if (!keepBase) this.base = this.base ?? null;
       this.state = "unsupported";
       this.errorCode = "not_structured";
       this.candidate = null;
@@ -949,16 +1221,27 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       return this.state; // draftChanges intentionally kept visible
     },
 
-    _writeFailure(res, _phase) {
+    _writeFailure(res) {
       const code = codeOf(res.body);
       if (code === "capacity_unavailable") {
-        this.candidate = null; this.state = "failed"; this.errorCode = code;
-        this.message = "Saving is temporarily unavailable because this site is at its storage limit. Your text is still here — export or remove an older version, then try again.";
+        this.candidate = null;
+        this.state = "failed";
+        this.errorCode = code;
+        this.message =
+          "Saving is temporarily unavailable because this site is at its storage limit. Your text is still here — export or remove an older version, then try again.";
         return this.state;
       }
-      if (res.status === 401 || code === "session_ended" || code === "session_changed" || res.status === 403) {
-        this.candidate = null; this.state = "failed"; this.errorCode = code ?? "session_ended";
-        this.message = "Your sign-in changed, so that change wasn't saved. Sign in again, reopen this site, and reapply your text — it's still shown here.";
+      if (
+        res.status === 401 ||
+        code === "session_ended" ||
+        code === "session_changed" ||
+        res.status === 403
+      ) {
+        this.candidate = null;
+        this.state = "failed";
+        this.errorCode = code ?? "session_ended";
+        this.message =
+          "Your sign-in changed, so that change wasn't saved. Sign in again, reopen this site, and reapply your text — it's still shown here.";
         return this.state;
       }
       if (res.status === 400) {

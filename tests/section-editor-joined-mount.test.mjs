@@ -7,28 +7,39 @@ import { createFixtureBackend, renderSections } from "./section-editor-fixture.m
 function setup(backendOpts) {
   const backend = createFixtureBackend(backendOpts);
   const listeners = {};
-  const root = { innerHTML: "",
-    addEventListener: (t, f) => { listeners[t] = f; },
-    removeEventListener: (t) => { delete listeners[t]; } };
+  const root = {
+    innerHTML: "",
+    addEventListener: (t, f) => {
+      listeners[t] = f;
+    },
+    removeEventListener: (t) => {
+      delete listeners[t];
+    },
+  };
   const frames = [];
   const mount = createJoinedSectionMount({
-    root, transport: backend.transport,
+    root,
+    transport: backend.transport,
     onPreviewHtml: (html, meta) => frames.push({ html, ...meta }),
   });
   const tick = () => new Promise((r) => setImmediate(r));
   const click = async (action, joined = false) => {
-    listeners.click({ target: { closest: (sel) =>
-      sel.includes("joined") === joined
-        ? { dataset: joined ? { joinedAction: action } : { sectionAction: action } }
-        : null } });
-    await tick(); await tick();
+    listeners.click({
+      target: {
+        closest: (sel) =>
+          sel.includes("joined") === joined
+            ? { dataset: joined ? { joinedAction: action } : { sectionAction: action } }
+            : null,
+      },
+    });
+    await tick();
+    await tick();
   };
   const select = async (value) => {
     listeners.change({ target: { dataset: { sectionSelect: "" }, value } });
     await tick();
   };
-  const type = (value) =>
-    listeners.input({ target: { dataset: { sectionTitle: "" }, value } });
+  const type = (value) => listeners.input({ target: { dataset: { sectionTitle: "" }, value } });
   return { backend, root, mount, frames, click, select, type };
 }
 const contact = { id: "contact", kind: "contact", fields: { title: "Contact", body: "Call us" } };
@@ -77,8 +88,11 @@ test("journey: Create structured -> first Save -> preview -> apply -> undo -> re
   // Save/reopen exact: project read has no html -> GET revisions/rev-1.
   const callsBefore = backend.calls.length;
   assert.equal(await mount.openProjectRevision(backend.projectRead()), "browsing");
-  assert.ok(backend.calls.slice(callsBefore)
-    .some((c) => c.method === "GET" && c.path === "revisions/rev-1"));
+  assert.ok(
+    backend.calls
+      .slice(callsBefore)
+      .some((c) => c.method === "GET" && c.path === "revisions/rev-1"),
+  );
   assert.equal(mount.previewHtml, renderSections(backend.sections));
   assert.equal(mount.session.base.draftVersion, 3);
   assert.deepEqual(mount.session.base.manifest.sections[1], contact);
@@ -88,7 +102,8 @@ test("no fake Saved: cancel is zero-call and restores base frame", async () => {
   const { backend, root, mount, click, select, type } = setup();
   await mount.acceptGenerated(backend.generateBody());
   await mount.firstSave();
-  await select("hero"); type("Draft heading");
+  await select("hero");
+  type("Draft heading");
   await click("preview");
   const calls = backend.calls.length;
   await click("cancel");
@@ -112,7 +127,8 @@ test("conflict: typed edit kept, reload/review, re-preview required, then apply"
   const { backend, root, mount, click, select, type } = setup();
   await mount.acceptGenerated(backend.generateBody());
   await mount.firstSave();
-  await select("hero"); type("My heading");
+  await select("hero");
+  type("My heading");
   await click("preview");
   backend.externalAdvance(); // another tab: rev-2 / v2
   await click("apply");
@@ -154,7 +170,10 @@ test("first-save lost ack: gate offers check, same operation, no double save", a
   const { backend, root, mount, click } = setup();
   await mount.acceptGenerated(backend.generateBody());
   backend.hooks.onCall = (call, handle) => {
-    if (call.path === "draft") { handle(); throw new Error("lost ack"); }
+    if (call.path === "draft") {
+      handle();
+      throw new Error("lost ack");
+    }
   };
   await click("first-save", true);
   assert.equal(mount.session.state, "outcome-unknown");
@@ -166,8 +185,10 @@ test("first-save lost ack: gate offers check, same operation, no double save", a
   // Operations lookup is apply-only on #244, so resolution replays the
   // identical first-Save body/operationId: 2 posts, still one save.
   assert.equal(backend.posts("draft").length, 2);
-  assert.equal(backend.posts("draft")[0].body.operationId,
-    backend.posts("draft")[1].body.operationId);
+  assert.equal(
+    backend.posts("draft")[0].body.operationId,
+    backend.posts("draft")[1].body.operationId,
+  );
   assert.equal(backend.draftVersion, 1);
   assert.equal(mount.savedLabel, "Saved · version 1");
 });
@@ -176,7 +197,8 @@ test("invalid edit through joined controls: server code, typed kept, nothing sav
   const { backend, root, mount, click, select, type } = setup();
   await mount.acceptGenerated(backend.generateBody());
   await mount.firstSave();
-  await select("hero"); type("<b>bad</b>");
+  await select("hero");
+  type("<b>bad</b>");
   await click("preview");
   assert.equal(mount.session.state, "invalid");
   assert.equal(mount.session.errorCode, "markup_field");

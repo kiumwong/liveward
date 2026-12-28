@@ -16,7 +16,9 @@ export function createSectionSignalGate({ loadFlag, fetchFn } = {}) {
   let controller = null;
 
   return {
-    get disposed() { return disposed; },
+    get disposed() {
+      return disposed;
+    },
     // Returns true only if the server signal said strict true for
     // THIS load. Single-flight: concurrent callers share one request.
     // A new workspace/account context must call reset() first, which
@@ -35,7 +37,10 @@ export function createSectionSignalGate({ loadFlag, fetchFn } = {}) {
         } catch {
           return false; // loader failure preserves legacy Studio
         } finally {
-          if (gen === generation) { inFlight = null; controller = null; }
+          if (gen === generation) {
+            inFlight = null;
+            controller = null;
+          }
         }
       })();
       return inFlight;

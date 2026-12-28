@@ -51,39 +51,42 @@ const ROUTES = [
 
 export function createSectionTransport({ fetchFn, projectId, accountRef, getAccountRef } = {}) {
   if (typeof fetchFn !== "function") throw new TypeError("fetchFn required");
-  if (!projectId || typeof projectId !== "string")
-    throw new TypeError("projectId required");
+  if (!projectId || typeof projectId !== "string") throw new TypeError("projectId required");
   return async ({ method, path, body }) => {
     if (!ROUTES.some(([m, re]) => m === method && re.test(path)))
       throw refusal(`section transport: route not allowlisted: ${method} ${path}`);
     // Snapshot per call: a signed-out / account-switched host fails
     // closed with zero dispatch, never sends as the previous account.
     let ref;
-    try { ref = typeof getAccountRef === "function" ? getAccountRef() : accountRef; }
-    catch { throw refusal("section transport: account check failed"); }
+    try {
+      ref = typeof getAccountRef === "function" ? getAccountRef() : accountRef;
+    } catch {
+      throw refusal("section transport: account check failed");
+    }
     if (typeof ref !== "string" || !ACCOUNT_REF.test(ref))
       throw refusal("section transport: verified accountRef required");
     let payload;
     if (body !== undefined) {
-      try { payload = JSON.stringify(body); } catch { throw refusal("section transport: body not serialisable"); }
+      try {
+        payload = JSON.stringify(body);
+      } catch {
+        throw refusal("section transport: body not serialisable");
+      }
     }
-    const res = await fetchFn(
-      `/api/projects/${encodeURIComponent(projectId)}/${path}`,
-      {
-        method,
-        credentials: "same-origin",
-        cache: "no-store",
-        redirect: "error",
-        referrerPolicy: "no-referrer",
-        headers: {
-          Accept: "application/json",
-          "X-Liveward-Account-Ref": ref,
-          ...(method === "GET" ? {} : { "X-Liveward-Mutation": "1" }),
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: payload }),
+    const res = await fetchFn(`/api/projects/${encodeURIComponent(projectId)}/${path}`, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      headers: {
+        Accept: "application/json",
+        "X-Liveward-Account-Ref": ref,
+        ...(method === "GET" ? {} : { "X-Liveward-Mutation": "1" }),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
-    );
+      ...(body === undefined ? {} : { body: payload }),
+    });
     if (!res || res.redirected) throw new Error("section transport: redirect refused");
     const text = await res.text();
     let parsed;
@@ -122,19 +125,20 @@ export function createStudioSectionHost({
   if (!root) throw new TypeError("root (sections panel container) required");
   const mount = createJoinedSectionMount({
     root,
-    transport: transport ?? createSectionTransport({ fetchFn, projectId, accountRef, getAccountRef }),
+    transport:
+      transport ?? createSectionTransport({ fetchFn, projectId, accountRef, getAccountRef }),
     // Dot 8123472822: canonical operation IDs (workspace-mount /
     // account-generation mintOperationId), never the fixture counter.
     idFactory: idFactory ?? (() => globalThis.crypto.randomUUID()),
     onPreviewHtml: (html) => {
-      if (html != null && previewFrame && previewFrame.srcdoc !== html)
-        previewFrame.srcdoc = html;
+      if (html != null && previewFrame && previewFrame.srcdoc !== html) previewFrame.srcdoc = html;
     },
   });
 
   let selection = null;
   let selectionKey = null;
-  let pendingTypedId = null, disposed = false;
+  let pendingTypedId = null,
+    disposed = false;
 
   // (Re)build #180 selection whenever the base revision/sections move
   // (first-Save, apply, undo, reopen, new project). Preserves mode;
@@ -145,12 +149,17 @@ export function createStudioSectionHost({
     const key = base
       ? `${base.revisionId}|${base.draftVersion}|${JSON.stringify(base.manifest?.sections ?? [])}`
       : "none";
-    if (selection && key === selectionKey &&
-        (mount.session.selectedId == null ||
-         selection.selectedId === mount.session.selectedId)) return selection;
+    if (
+      selection &&
+      key === selectionKey &&
+      (mount.session.selectedId == null || selection.selectedId === mount.session.selectedId)
+    )
+      return selection;
     const mode = selection?.mode ?? "preview";
     if (selection?.pendingId || pendingTypedId)
-      onAnnouncement?.("Your pending section switch was cleared because the site changed. Your current change is still here.");
+      onAnnouncement?.(
+        "Your pending section switch was cleared because the site changed. Your current change is still here.",
+      );
     selection = createJoinedSelection({
       session: mount.session,
       projectId,
@@ -201,23 +210,34 @@ export function createStudioSectionHost({
   const host = {
     mounted: true,
     mount,
-    get session() { return mount.session; },
-    get selection() { return syncSelection(); },
+    get session() {
+      return mount.session;
+    },
+    get selection() {
+      return syncSelection();
+    },
     // Host calls after panel actions it did not initiate (apply/undo
     // clicks inside the panel) — or observes root mutations — so the
     // #180 binding follows the new revision.
-    refresh() { if (disposed) return selection; mount.render(); return syncSelection(); },
-    async acceptGenerated(body) { if (disposed) return mount.session.state;
+    refresh() {
+      if (disposed) return selection;
+      mount.render();
+      return syncSelection();
+    },
+    async acceptGenerated(body) {
+      if (disposed) return mount.session.state;
       const s = await mount.acceptGenerated(body);
       syncSelection();
       return s;
     },
-    async firstSave() { if (disposed) return mount.session.state;
+    async firstSave() {
+      if (disposed) return mount.session.state;
       const s = await mount.firstSave();
       syncSelection();
       return s;
     },
-    async openProjectRevision(read, opts = {}) { if (disposed) return { rejected: true, reason: "disposed" };
+    async openProjectRevision(read, opts = {}) {
+      if (disposed) return { rejected: true, reason: "disposed" };
       // Dot 8123472822: reopen/Apply use the actual project revision
       // pointer (stored UUID), never the structured manifest ID
       // ("rev-<uuid>", src/workspace/http.mjs invariant). No pointer
@@ -234,22 +254,26 @@ export function createStudioSectionHost({
       syncSelection();
       return s;
     },
-    async load(revisionId, opts) { if (disposed) return mount.session.state;
+    async load(revisionId, opts) {
+      if (disposed) return mount.session.state;
       const s = await mount.load(revisionId, opts);
       syncSelection();
       return s;
     },
-    setSelectMode(on) { if (disposed) return { rejected: true, reason: "disposed" };
+    setSelectMode(on) {
+      if (disposed) return { rejected: true, reason: "disposed" };
       // Tap mode needs a bound frame; list/keyboard still work without.
       if (on && ![nonce, frameId, projectId].every((v) => typeof v === "string" && v))
         return { rejected: true, reason: "bridge-not-bound", mode: syncSelection().mode };
       return syncSelection().setMode(on ? "select" : "preview");
     },
-    selectFromList(id) { if (disposed) return { rejected: true, reason: "disposed" };
+    selectFromList(id) {
+      if (disposed) return { rejected: true, reason: "disposed" };
       syncSelection();
       return guardTyped(id) ?? finishSelect(selection.selectFromList(id));
     },
-    handleBridgeMessage(msg) { if (disposed) return { rejected: true, reason: "disposed" };
+    handleBridgeMessage(msg) {
+      if (disposed) return { rejected: true, reason: "disposed" };
       syncSelection();
       // Typed guard applies to taps too, but only for a bound message:
       // let the selection controller reject forged/stale first.
@@ -260,7 +284,9 @@ export function createStudioSectionHost({
         msg.projectId === projectId &&
         msg.revisionId === mount.session.base?.revisionId &&
         typeof msg.sectionId === "string" &&
-        Object.keys(msg).every((k) => ["nonce","projectId","revisionId","frameId","sectionId"].includes(k)) &&
+        Object.keys(msg).every((k) =>
+          ["nonce", "projectId", "revisionId", "frameId", "sectionId"].includes(k),
+        ) &&
         selection.mode === "select"
       ) {
         const blocked = guardTyped(msg.sectionId);
@@ -268,7 +294,8 @@ export function createStudioSectionHost({
       }
       return finishSelect(selection.handleBridgeMessage(msg));
     },
-    key(name) { if (disposed) return { rejected: true, reason: "disposed" };
+    key(name) {
+      if (disposed) return { rejected: true, reason: "disposed" };
       syncSelection();
       if (name === "Enter" || name === " ") {
         const rows = selection.rows();
@@ -280,7 +307,8 @@ export function createStudioSectionHost({
       }
       return finishSelect(selection.key(name));
     },
-    confirmDiscardAndSelect() { if (disposed) return { rejected: true, reason: "disposed" };
+    confirmDiscardAndSelect() {
+      if (disposed) return { rejected: true, reason: "disposed" };
       syncSelection();
       if (pendingTypedId) {
         const id = pendingTypedId;
@@ -290,19 +318,27 @@ export function createStudioSectionHost({
       }
       return finishSelect(selection.confirmDiscardAndSelect());
     },
-    keepEditing() { if (disposed) return { rejected: true, reason: "disposed" };
+    keepEditing() {
+      if (disposed) return { rejected: true, reason: "disposed" };
       pendingTypedId = null;
       return syncSelection().keepEditing();
     },
-    rows() { return disposed ? [] : syncSelection().rows(); },
+    rows() {
+      return disposed ? [] : syncSelection().rows();
+    },
     leaveGuard: () => mount.leaveGuard(),
     // Editor-shell HTML + actions Job mounts beside the preview.
     shellHtml() {
       if (disposed) return "";
       const sel = syncSelection();
       const bound = [nonce, frameId, projectId].every((v) => typeof v === "string" && v);
-      return renderSelectModeToggle({ mode: sel.mode, available: bound,
-        unsupported: mount.session.state === "unsupported" }) + renderSectionList(sel.rows());
+      return (
+        renderSelectModeToggle({
+          mode: sel.mode,
+          available: bound,
+          unsupported: mount.session.state === "unsupported",
+        }) + renderSectionList(sel.rows())
+      );
     },
     shellAction(action, id) {
       if (disposed) return { rejected: true, reason: "disposed" };
@@ -310,8 +346,16 @@ export function createStudioSectionHost({
       if (action === "select-section") return host.selectFromList(id);
       return { rejected: true, reason: "unknown-action" };
     },
-    get disposed() { return disposed; },
-    unmount() { if (disposed) return; disposed = true; selection = null; pendingTypedId = null; mount.unmount(); },
+    get disposed() {
+      return disposed;
+    },
+    unmount() {
+      if (disposed) return;
+      disposed = true;
+      selection = null;
+      pendingTypedId = null;
+      mount.unmount();
+    },
   };
   return host;
 }
@@ -320,7 +364,10 @@ export function createStudioSectionHost({
 // signal only once the workspace is mounted; anything but strict
 // true returns the inert off-host and touches no root/transport.
 export async function mountStudioSectionHostWhenSignalled({
-  loadFlag, fetchFn, workspaceMounted = false, ...hostOpts
+  loadFlag,
+  fetchFn,
+  workspaceMounted = false,
+  ...hostOpts
 } = {}) {
   const gate = createSectionSignalGate({ loadFlag, fetchFn });
   const enabled = await gate.check({ workspaceMounted });

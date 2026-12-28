@@ -18,10 +18,14 @@ const SECTIONS = [
 
 test("transport fails closed without/with stale accountRef, zero dispatch", async () => {
   let calls = 0;
-  const fetchFn = async () => { calls++; return { status: 200, redirected: false, text: async () => "{}" }; };
+  const fetchFn = async () => {
+    calls++;
+    return { status: 200, redirected: false, text: async () => "{}" };
+  };
   await assert.rejects(
     () => createSectionTransport({ fetchFn, projectId: "p" })({ method: "GET", path: "history" }),
-    /accountRef required/);
+    /accountRef required/,
+  );
   let ref = REF;
   const t = createSectionTransport({ fetchFn, projectId: "p", getAccountRef: () => ref });
   await t({ method: "GET", path: "history" });
@@ -40,20 +44,30 @@ test("adapter default operation IDs are UUIDs (#244 invalid_request otherwise)",
   const s = createSectionApiAdapter({ transport: backend.transport });
   s.acceptGenerated(backend.generateBody());
   await s.firstSave();
-  assert.match(backend.posts("draft")[0].body.operationId,
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.match(
+    backend.posts("draft")[0].body.operationId,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
 });
 
 test("adapter openProjectRevision uses pointer, never manifest rev-<uuid>", async () => {
   const calls = [];
   const transport = async (c) => {
     calls.push(c);
-    return { status: 200, body: { revisionId: POINTER,
-      revision: { id: `rev-${POINTER}`, sectionContractVersion: 1, sections: SECTIONS },
-      html: "<section>Old heading</section>" } };
+    return {
+      status: 200,
+      body: {
+        revisionId: POINTER,
+        revision: { id: `rev-${POINTER}`, sectionContractVersion: 1, sections: SECTIONS },
+        html: "<section>Old heading</section>",
+      },
+    };
   };
   const s = createSectionApiAdapter({ transport });
-  const read = { draftVersion: 3, revision: { id: `rev-${POINTER}`, sectionContractVersion: 1, sections: SECTIONS } };
+  const read = {
+    draftVersion: 3,
+    revision: { id: `rev-${POINTER}`, sectionContractVersion: 1, sections: SECTIONS },
+  };
   assert.equal(await s.openProjectRevision(read), "browsing");
   assert.equal(calls[0].path, `revisions/${POINTER}`);
   assert.equal(s.base.revisionId, POINTER);
@@ -65,9 +79,15 @@ test("adapter openProjectRevision uses pointer, never manifest rev-<uuid>", asyn
 async function previewing() {
   const backend = createFixtureBackend();
   let fail = null;
-  backend.failNext = (path, status, body) => { fail = { path, status, body }; };
+  backend.failNext = (path, status, body) => {
+    fail = { path, status, body };
+  };
   const transport = async (c) => {
-    if (fail && c.path === fail.path) { const f = fail; fail = null; return { status: f.status, body: f.body }; }
+    if (fail && c.path === fail.path) {
+      const f = fail;
+      fail = null;
+      return { status: f.status, body: f.body };
+    }
     return backend.transport(c);
   };
   const s = createSectionApiAdapter({ transport });
@@ -115,8 +135,13 @@ test("dropdown/select cannot strand preview; view locks title+select+undo", asyn
 });
 
 test("undo-refused offers reload in view (adapter already allowed it)", () => {
-  const v = sectionControlsView({ state: "undo-refused", base: { manifest: { sections: SECTIONS } },
-    selectedId: "hero", draftChanges: null, message: "refused" });
+  const v = sectionControlsView({
+    state: "undo-refused",
+    base: { manifest: { sections: SECTIONS } },
+    selectedId: "hero",
+    draftChanges: null,
+    message: "refused",
+  });
   assert.equal(v.controls.reload.disabled, false);
   assert.match(renderSectionPanel(v), /Reload latest and review/);
 });
@@ -124,8 +149,13 @@ test("undo-refused offers reload in view (adapter already allowed it)", () => {
 test("joined mount: dropdown switch blocked while typed; undo blocked while typed", async () => {
   const backend = createFixtureBackend();
   const listeners = {};
-  const root = { innerHTML: "", addEventListener: (t, f) => { listeners[t] = f; },
-    removeEventListener: () => {} };
+  const root = {
+    innerHTML: "",
+    addEventListener: (t, f) => {
+      listeners[t] = f;
+    },
+    removeEventListener: () => {},
+  };
   const mount = createJoinedSectionMount({ root, transport: backend.transport });
   await mount.acceptGenerated(backend.generateBody());
   await mount.firstSave();

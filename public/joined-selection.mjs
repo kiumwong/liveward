@@ -18,9 +18,17 @@ const BLOCKING = new Set(["previewing", "applying", "outcome-unknown", "conflict
 export function createJoinedSelection({ session, projectId, revisionId, nonce, frameId } = {}) {
   const sections = (session?.base?.manifest?.sections ?? []).map((s) => ({
     id: s.id,
-    label: typeof s.label === "string" && s.label ? s.label : (typeof s.kind === "string" && s.kind ? `${s.kind[0].toUpperCase()}${s.kind.slice(1)}` : s.id),
+    label:
+      typeof s.label === "string" && s.label
+        ? s.label
+        : typeof s.kind === "string" && s.kind
+          ? `${s.kind[0].toUpperCase()}${s.kind.slice(1)}`
+          : s.id,
   }));
-  const unsupported = !session || session.state === "unsupported" || sections.length === 0 ||
+  const unsupported =
+    !session ||
+    session.state === "unsupported" ||
+    sections.length === 0 ||
     sections.some((s) => typeof s.id !== "string" || !s.id) ||
     new Set(sections.map((s) => s.id)).size !== sections.length;
   const model = createSectionSelection({
@@ -33,8 +41,7 @@ export function createJoinedSelection({ session, projectId, revisionId, nonce, f
   let pendingId = null;
 
   const dirty = () =>
-    BLOCKING.has(session?.state) ||
-    (session?.state === "invalid" && session?.draftChanges != null);
+    BLOCKING.has(session?.state) || (session?.state === "invalid" && session?.draftChanges != null);
 
   function select(id, source) {
     if (unsupported) return { rejected: true, reason: "unsupported", selectedId: model.selectedId };
@@ -42,8 +49,13 @@ export function createJoinedSelection({ session, projectId, revisionId, nonce, f
       return { rejected: true, reason: "unknown-section", selectedId: model.selectedId };
     if (id !== model.selectedId && dirty()) {
       pendingId = id; // never silently discard pending work
-      return { requiresResolve: true, pendingId: id, state: session.state, selectedId: model.selectedId,
-        announcement: "Finish or discard your current change before switching sections." };
+      return {
+        requiresResolve: true,
+        pendingId: id,
+        state: session.state,
+        selectedId: model.selectedId,
+        announcement: "Finish or discard your current change before switching sections.",
+      };
     }
     const r = model.selectFromList(id);
     if (r.rejected) return { ...r, reason: "rejected" };
@@ -64,14 +76,24 @@ export function createJoinedSelection({ session, projectId, revisionId, nonce, f
   }
 
   return {
-    get mode() { return mode; },
-    get selectedId() { return model.selectedId; },
-    get pendingId() { return pendingId; },
+    get mode() {
+      return mode;
+    },
+    get selectedId() {
+      return model.selectedId;
+    },
+    get pendingId() {
+      return pendingId;
+    },
     setMode(next) {
-      if (next !== "select" && next !== "preview") return { rejected: true, reason: "unknown-mode" };
+      if (next !== "select" && next !== "preview")
+        return { rejected: true, reason: "unknown-mode" };
       if (unsupported && next === "select") return { rejected: true, reason: "unsupported", mode };
       mode = next;
-      return { mode, announcement: mode === "select" ? "Select a section to edit." : "Previewing your website." };
+      return {
+        mode,
+        announcement: mode === "select" ? "Select a section to edit." : "Previewing your website.",
+      };
     },
     // Bridge message from the preview iframe: {nonce, projectId,
     // revisionId, frameId, sectionId}. Anything unbound is rejected
@@ -81,18 +103,28 @@ export function createJoinedSelection({ session, projectId, revisionId, nonce, f
       // Fail closed on an incomplete binding: undefined===undefined
       // must never authenticate a tap (host created without
       // nonce/frameId/projectId, or before a revision exists).
-      if (![binding.frameId, binding.nonce, binding.projectId, binding.revisionId]
-          .every((v) => typeof v === "string" && v))
+      if (
+        ![binding.frameId, binding.nonce, binding.projectId, binding.revisionId].every(
+          (v) => typeof v === "string" && v,
+        )
+      )
         return { rejected: true, reason: "bridge-not-bound" };
       // Select/focus only: exact message shape, no action/edit fields.
-      if (!msg || typeof msg !== "object" || Array.isArray(msg) ||
-          typeof msg.sectionId !== "string" ||
-          Object.keys(msg).some((k) => !["nonce","projectId","revisionId","frameId","sectionId"].includes(k)))
+      if (
+        !msg ||
+        typeof msg !== "object" ||
+        Array.isArray(msg) ||
+        typeof msg.sectionId !== "string" ||
+        Object.keys(msg).some(
+          (k) => !["nonce", "projectId", "revisionId", "frameId", "sectionId"].includes(k),
+        )
+      )
         return { rejected: true, reason: "malformed-message" };
       if (msg.frameId !== binding.frameId || msg.nonce !== binding.nonce)
         return { rejected: true, reason: "stale-or-forged-frame" };
       if (msg.projectId !== binding.projectId) return { rejected: true, reason: "cross-project" };
-      if (msg.revisionId !== binding.revisionId) return { rejected: true, reason: "stale-revision" };
+      if (msg.revisionId !== binding.revisionId)
+        return { rejected: true, reason: "stale-revision" };
       return select(msg.sectionId, "preview-tap");
     },
     selectFromList: (id) => select(id, "list"),

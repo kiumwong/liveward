@@ -25,9 +25,15 @@ function createSyntheticServer({ structured = true } = {}) {
   const server = {
     calls,
     hooks: {}, // test injection: onCall(call) may return/throw to override
-    get draftVersion() { return draftVersion; },
-    get revisionId() { return revisions[index].id; },
-    get manifest() { return structuredClone(revisions[index].manifest); },
+    get draftVersion() {
+      return draftVersion;
+    },
+    get revisionId() {
+      return revisions[index].id;
+    },
+    get manifest() {
+      return structuredClone(revisions[index].manifest);
+    },
     posts: (path) => calls.filter((c) => c.method === "POST" && c.path === path),
 
     async transport(call) {
@@ -47,10 +53,23 @@ function createSyntheticServer({ structured = true } = {}) {
         // #244 shape: no draftVersion on revision read; caller supplies
         // it from the project draft pointer.
         if (!structured)
-          return { status: 200, body: { projectId: "p1", revisionId: rev.id, revision: { id: rev.id, document: "<p>hi</p>" }, html: "<p>hi</p>" } };
+          return {
+            status: 200,
+            body: {
+              projectId: "p1",
+              revisionId: rev.id,
+              revision: { id: rev.id, document: "<p>hi</p>" },
+              html: "<p>hi</p>",
+            },
+          };
         return {
           status: 200,
-          body: { projectId: "p1", revisionId: rev.id, revision: structuredClone(rev.manifest), html: render(rev.manifest) },
+          body: {
+            projectId: "p1",
+            revisionId: rev.id,
+            revision: structuredClone(rev.manifest),
+            html: render(rev.manifest),
+          },
         };
       }
       if (method === "GET" && path.startsWith("draft/operations/")) {
@@ -62,7 +81,14 @@ function createSyntheticServer({ structured = true } = {}) {
       if (method === "POST" && path === "draft/section-preview") {
         if (!structured) return { status: 409, body: { error: "not_structured" } };
         if (body.baseRevisionId !== revisions[index].id)
-          return { status: 409, body: { error: "conflict", currentRevisionId: revisions[index].id, currentDraftVersion: draftVersion } };
+          return {
+            status: 409,
+            body: {
+              error: "conflict",
+              currentRevisionId: revisions[index].id,
+              currentDraftVersion: draftVersion,
+            },
+          };
         const bad = validate(body);
         if (bad) return bad;
         const candidate = structuredClone(revisions[index].manifest);
@@ -70,9 +96,17 @@ function createSyntheticServer({ structured = true } = {}) {
         return { status: 200, body: { revision: candidate, html: render(candidate) } }; // unsaved
       }
       if (method === "POST" && path === "draft/section") {
-        if (receipts.has(body.operationId)) return { status: 200, body: receipts.get(body.operationId) }; // replay
+        if (receipts.has(body.operationId))
+          return { status: 200, body: receipts.get(body.operationId) }; // replay
         if (body.baseRevisionId !== revisions[index].id || body.draftVersion !== draftVersion)
-          return { status: 409, body: { error: "conflict", currentRevisionId: revisions[index].id, currentDraftVersion: draftVersion } };
+          return {
+            status: 409,
+            body: {
+              error: "conflict",
+              currentRevisionId: revisions[index].id,
+              currentDraftVersion: draftVersion,
+            },
+          };
         const bad = validate(body);
         if (bad) return bad;
         const next = structuredClone(revisions[index].manifest);
@@ -81,18 +115,34 @@ function createSyntheticServer({ structured = true } = {}) {
         revisions.push({ id: `rev-${++revSeq}`, manifest: next });
         index += 1;
         draftVersion += 1;
-        const receipt = { operationId: body.operationId, revisionId: revisions[index].id, draftVersion };
+        const receipt = {
+          operationId: body.operationId,
+          revisionId: revisions[index].id,
+          draftVersion,
+        };
         receipts.set(body.operationId, receipt);
         return { status: 200, body: receipt };
       }
       if (method === "POST" && path === "draft/undo") {
-        if (receipts.has(body.operationId)) return { status: 200, body: receipts.get(body.operationId) };
+        if (receipts.has(body.operationId))
+          return { status: 200, body: receipts.get(body.operationId) };
         if (body.revisionId !== revisions[index].id || body.draftVersion !== draftVersion)
-          return { status: 409, body: { error: "conflict", currentRevisionId: revisions[index].id, currentDraftVersion: draftVersion } };
+          return {
+            status: 409,
+            body: {
+              error: "conflict",
+              currentRevisionId: revisions[index].id,
+              currentDraftVersion: draftVersion,
+            },
+          };
         if (index === 0) return { status: 409, body: { error: "nothing_to_undo" } };
         index -= 1;
         draftVersion += 1; // undo is a new draftVersion pointing at parent
-        const receipt = { operationId: body.operationId, revisionId: revisions[index].id, draftVersion };
+        const receipt = {
+          operationId: body.operationId,
+          revisionId: revisions[index].id,
+          draftVersion,
+        };
         receipts.set(body.operationId, receipt);
         return { status: 200, body: receipt };
       }
@@ -100,7 +150,11 @@ function createSyntheticServer({ structured = true } = {}) {
 
       function validate({ sectionId, changes }) {
         const section = revisions[index].manifest.sections.find((s) => s.id === sectionId);
-        if (!section) return { status: 400, body: { error: "invalid_edit", code: "unknown_section", field: sectionId } };
+        if (!section)
+          return {
+            status: 400,
+            body: { error: "invalid_edit", code: "unknown_section", field: sectionId },
+          };
         for (const [field, value] of Object.entries(changes ?? {})) {
           if (section.kind === "hero" && field === "heading")
             return { status: 400, body: { error: "invalid_edit", code: "unknown_field", field } };
@@ -121,8 +175,10 @@ function createSyntheticServer({ structured = true } = {}) {
 const setup = async (opts) => {
   const server = createSyntheticServer(opts);
   let seq = 0;
-  const api = createSectionApiAdapter({ transport: server.transport,
-    idFactory: () => `123e4567-e89b-42d3-a456-${String(++seq).padStart(12, "0")}` });
+  const api = createSectionApiAdapter({
+    transport: server.transport,
+    idFactory: () => `123e4567-e89b-42d3-a456-${String(++seq).padStart(12, "0")}`,
+  });
   await api.load("rev-1", { draftVersion: 1 });
   return { server, api };
 };
@@ -136,7 +192,9 @@ test("ordinary workflow: preview is unsaved candidate, cancel makes no call", as
   assert.equal(api.base.revisionId, "rev-1");
   assert.equal(JSON.stringify(server.manifest), before);
   assert.deepEqual(server.posts("draft/section-preview")[0].body, {
-    baseRevisionId: "rev-1", sectionId: "hero", changes: { title: "New heading" },
+    baseRevisionId: "rev-1",
+    sectionId: "hero",
+    changes: { title: "New heading" },
   });
   const callCount = server.calls.length;
   assert.equal(api.cancel(), "editing");
@@ -152,8 +210,11 @@ test("apply: exact request shape, receipt v1->v2, exact reopen, contact identica
   await api.preview({ title: "New heading" });
   assert.equal(await api.apply(), "applied");
   assert.deepEqual(server.posts("draft/section")[0].body, {
-    operationId: "123e4567-e89b-42d3-a456-000000000001", baseRevisionId: "rev-1", draftVersion: 1,
-    sectionId: "hero", changes: { title: "New heading" },
+    operationId: "123e4567-e89b-42d3-a456-000000000001",
+    baseRevisionId: "rev-1",
+    draftVersion: 1,
+    sectionId: "hero",
+    changes: { title: "New heading" },
   });
   assert.equal(api.receipt.draftVersion, 2);
   assert.equal(api.receipt.revisionId, "rev-2");
@@ -189,7 +250,9 @@ test("preview against a not_structured site (409) keeps the typed edit", async (
   await api.load("rev-1", { draftVersion: 1 });
   api.select("hero");
   server.hooks.onCall = (call) =>
-    call.path === "draft/section-preview" ? { status: 409, body: { error: "not_structured" } } : undefined;
+    call.path === "draft/section-preview"
+      ? { status: 409, body: { error: "not_structured" } }
+      : undefined;
   assert.equal(await api.preview({ title: "Mine" }), "unsupported");
   assert.deepEqual(api.draftChanges, { title: "Mine" });
   assert.equal(server.draftVersion, 1);
@@ -201,8 +264,15 @@ test("stale apply conflicts, edit preserved, reload/review then reapply succeeds
   await api.preview({ title: "Mine" });
   // Someone else applies first (contact), moving the draft to v2.
   await server.transport({
-    method: "POST", path: "draft/section",
-    body: { operationId: "other", baseRevisionId: "rev-1", draftVersion: 1, sectionId: "contact", changes: { title: "Changed elsewhere" } },
+    method: "POST",
+    path: "draft/section",
+    body: {
+      operationId: "other",
+      baseRevisionId: "rev-1",
+      draftVersion: 1,
+      sectionId: "contact",
+      changes: { title: "Changed elsewhere" },
+    },
   });
   assert.equal(await api.apply(), "conflict");
   assert.deepEqual(api.draftChanges, { title: "Mine" });
@@ -230,7 +300,9 @@ test("undo returns parent at v3 with exact reopen; then nothing-to-undo is disti
   await api.apply();
   assert.equal(await api.undo(), "undone");
   assert.deepEqual(server.posts("draft/undo")[0].body, {
-    operationId: "123e4567-e89b-42d3-a456-000000000002", revisionId: "rev-2", draftVersion: 2,
+    operationId: "123e4567-e89b-42d3-a456-000000000002",
+    revisionId: "rev-2",
+    draftVersion: 2,
   });
   assert.equal(api.receipt.parentRevisionId, "rev-1");
   assert.equal(api.receipt.draftVersion, 3);
@@ -247,8 +319,15 @@ test("undo returns parent at v3 with exact reopen; then nothing-to-undo is disti
 test("stale undo is conflict, visibly distinct from nothing-to-undo", async () => {
   const { server, api } = await setup();
   await server.transport({
-    method: "POST", path: "draft/section",
-    body: { operationId: "other", baseRevisionId: "rev-1", draftVersion: 1, sectionId: "contact", changes: { title: "Elsewhere" } },
+    method: "POST",
+    path: "draft/section",
+    body: {
+      operationId: "other",
+      baseRevisionId: "rev-1",
+      draftVersion: 1,
+      sectionId: "contact",
+      changes: { title: "Elsewhere" },
+    },
   });
   assert.equal(await api.undo(), "conflict");
   assert.equal(api.errorCode, "conflict");
@@ -269,7 +348,10 @@ test("lost ack that landed: operations lookup settles, no second apply POST", as
   api.select("hero");
   await api.preview({ title: "New heading" });
   server.hooks.onCall = async (call, proceed) => {
-    if (call.path === "draft/section") { await proceed(); throw new Error("network"); }
+    if (call.path === "draft/section") {
+      await proceed();
+      throw new Error("network");
+    }
     return undefined;
   };
   assert.equal(await api.apply(), "outcome-unknown");
@@ -277,7 +359,12 @@ test("lost ack that landed: operations lookup settles, no second apply POST", as
   server.hooks.onCall = null;
   assert.equal(await api.resolveUnknown(), "applied");
   assert.equal(server.posts("draft/section").length, 1);
-  assert.ok(server.calls.some((c) => c.method === "GET" && c.path === "draft/operations/123e4567-e89b-42d3-a456-000000000001"));
+  assert.ok(
+    server.calls.some(
+      (c) =>
+        c.method === "GET" && c.path === "draft/operations/123e4567-e89b-42d3-a456-000000000001",
+    ),
+  );
   assert.equal(api.receipt.draftVersion, 2);
   assert.equal(server.draftVersion, 2);
 });
@@ -296,7 +383,10 @@ test("lost ack that never landed: retry reuses same operationId", async () => {
   fail = false;
   assert.equal(await api.apply(), "applied");
   const ids = server.posts("draft/section").map((c) => c.body.operationId);
-  assert.deepEqual(ids, ["123e4567-e89b-42d3-a456-000000000001", "123e4567-e89b-42d3-a456-000000000001"]);
+  assert.deepEqual(ids, [
+    "123e4567-e89b-42d3-a456-000000000001",
+    "123e4567-e89b-42d3-a456-000000000001",
+  ]);
   assert.equal(server.draftVersion, 2);
 });
 
@@ -305,7 +395,11 @@ test("replay: retry with same operationId returns same receipt, no second revisi
   api.select("hero");
   await api.preview({ title: "New heading" });
   server.hooks.onCall = async (call, proceed) => {
-    if (call.path === "draft/section" && call.body.operationId === "123e4567-e89b-42d3-a456-000000000001" && server.draftVersion === 1) {
+    if (
+      call.path === "draft/section" &&
+      call.body.operationId === "123e4567-e89b-42d3-a456-000000000001" &&
+      server.draftVersion === 1
+    ) {
       await proceed(); // lands
       throw new Error("network");
     }
@@ -328,7 +422,10 @@ test("undo lost ack replays same body/operationId to undone at v3 (operations is
   await api.preview({ title: "New heading" });
   await api.apply();
   server.hooks.onCall = async (call, proceed) => {
-    if (call.path === "draft/undo") { await proceed(); throw new Error("network"); }
+    if (call.path === "draft/undo") {
+      await proceed();
+      throw new Error("network");
+    }
     return undefined;
   };
   assert.equal(await api.undo(), "outcome-unknown");
@@ -337,8 +434,10 @@ test("undo lost ack replays same body/operationId to undone at v3 (operations is
   assert.equal(api.receipt.draftVersion, 3);
   assert.equal(api.base.manifest.sections[0].fields.title, "Old heading");
   assert.equal(server.posts("draft/undo").length, 2); // original + identical replay
-  assert.equal(server.posts("draft/undo")[0].body.operationId,
-    server.posts("draft/undo")[1].body.operationId);
+  assert.equal(
+    server.posts("draft/undo")[0].body.operationId,
+    server.posts("draft/undo")[1].body.operationId,
+  );
   assert.equal(server.draftVersion, 3); // replay did not undo twice
 });
 
@@ -404,31 +503,48 @@ test("#244 revision read carries no draftVersion: preview works, apply/undo paus
   assert.equal(await api.apply(), "applied");
 });
 
-
 // Claude #69 8108288728 + #244 8108363165 contract additions.
 const generatedBody = () => ({
-  status: "completed", html: "<section id=\"hero\"><h2>Corner Cafe</h2></section>",
-  revision: { id: "draft", sectionContractVersion: 1, sections: [
-    { id: "hero", kind: "hero", fields: { title: "Corner Cafe", body: "Coffee", ctaLabel: "Visit", ctaTarget: "contact" } },
-    { id: "contact", kind: "contact", fields: { title: "Contact", body: "Call us" } },
-  ] },
+  status: "completed",
+  html: '<section id="hero"><h2>Corner Cafe</h2></section>',
+  revision: {
+    id: "draft",
+    sectionContractVersion: 1,
+    sections: [
+      {
+        id: "hero",
+        kind: "hero",
+        fields: { title: "Corner Cafe", body: "Coffee", ctaLabel: "Visit", ctaTarget: "contact" },
+      },
+      { id: "contact", kind: "contact", fields: { title: "Contact", body: "Call us" } },
+    ],
+  },
 });
 
 test("structured Create is unsaved until first Save receipts draftVersion 1", async () => {
   const calls = [];
-  const api = createSectionApiAdapter({ transport: async (call) => {
-    calls.push(structuredClone(call));
-    return { status: 200, body: { operationId: call.body.operationId, revisionId: "rev-1", draftVersion: 1 } };
-  } });
+  const api = createSectionApiAdapter({
+    transport: async (call) => {
+      calls.push(structuredClone(call));
+      return {
+        status: 200,
+        body: { operationId: call.body.operationId, revisionId: "rev-1", draftVersion: 1 },
+      };
+    },
+  });
   assert.equal(api.acceptGenerated(generatedBody()), "browsing");
-  assert.equal(api.base.revisionId, "draft"); assert.equal(api.receipt, null);
+  assert.equal(api.base.revisionId, "draft");
+  assert.equal(api.receipt, null);
   assert.equal(await api.firstSave(), "browsing");
-  assert.equal(calls.length, 1); assert.equal(calls[0].path, "draft");
-  assert.equal(calls[0].body.baseRevisionId, null); assert.equal(calls[0].body.draftVersion, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "draft");
+  assert.equal(calls[0].body.baseRevisionId, null);
+  assert.equal(calls[0].body.draftVersion, 0);
   assert.equal(calls[0].body.revision.sectionContractVersion, 1);
   assert.equal(calls[0].body.revision.sections[0].fields.title, "Corner Cafe");
   assert.equal("html" in calls[0].body, false); // save revision, not HTML
-  assert.equal(api.base.revisionId, "rev-1"); assert.equal(api.base.draftVersion, 1);
+  assert.equal(api.base.revisionId, "rev-1");
+  assert.equal(api.base.draftVersion, 1);
 });
 
 test("structured Create with switch off (invalid_input) is unsupported, no base adopted", () => {
@@ -438,7 +554,9 @@ test("structured Create with switch off (invalid_input) is unsupported, no base 
 });
 
 test("first Save rejection preserves the generated site for retry", async () => {
-  const api = createSectionApiAdapter({ transport: async () => ({ status: 400, body: { error: "invalid_request" } }) });
+  const api = createSectionApiAdapter({
+    transport: async () => ({ status: 400, body: { error: "invalid_request" } }),
+  });
   api.acceptGenerated(generatedBody());
   assert.equal(await api.firstSave(), "failed");
   assert.equal(api.base.revisionId, "draft");
@@ -447,22 +565,61 @@ test("first Save rejection preserves the generated site for retry", async () => 
 
 test("reopen: project read without html fetches exact revision html (Job/Dot first check)", async () => {
   const calls = [];
-  const api = createSectionApiAdapter({ transport: async (call) => {
-    calls.push(call.path);
-    return { status: 200, body: { projectId: "p1", revisionId: "123e4567-e89b-42d3-a456-426614174007",
-      revision: { id: "rev-123e4567-e89b-42d3-a456-426614174007", sectionContractVersion: 1, sections: generatedBody().revision.sections },
-      html: "<section id=\"hero\"><h2>Corner Cafe</h2></section>" } };
-  } });
-  const projectRead = { revisionId: "123e4567-e89b-42d3-a456-426614174007", draftVersion: 3, revision: { id: "rev-123e4567-e89b-42d3-a456-426614174007", sectionContractVersion: 1, sections: generatedBody().revision.sections } };
+  const api = createSectionApiAdapter({
+    transport: async (call) => {
+      calls.push(call.path);
+      return {
+        status: 200,
+        body: {
+          projectId: "p1",
+          revisionId: "123e4567-e89b-42d3-a456-426614174007",
+          revision: {
+            id: "rev-123e4567-e89b-42d3-a456-426614174007",
+            sectionContractVersion: 1,
+            sections: generatedBody().revision.sections,
+          },
+          html: '<section id="hero"><h2>Corner Cafe</h2></section>',
+        },
+      };
+    },
+  });
+  const projectRead = {
+    revisionId: "123e4567-e89b-42d3-a456-426614174007",
+    draftVersion: 3,
+    revision: {
+      id: "rev-123e4567-e89b-42d3-a456-426614174007",
+      sectionContractVersion: 1,
+      sections: generatedBody().revision.sections,
+    },
+  };
   assert.equal(await api.openProjectRevision(projectRead), "browsing");
   assert.deepEqual(calls, ["revisions/123e4567-e89b-42d3-a456-426614174007"]);
   assert.match(api.base.html, /Corner Cafe/);
-  assert.equal(api.base.draftVersion, 3); assert.equal(api.reopenVerified, true);
+  assert.equal(api.base.draftVersion, 3);
+  assert.equal(api.reopenVerified, true);
 });
 
 test("reopen: html fetch returning a different revision is refused, base untouched", async () => {
-  const api = createSectionApiAdapter({ transport: async () => ({ status: 200, body: {
-    revisionId: "rev-9", revision: { id: "rev-9", sectionContractVersion: 1, sections: generatedBody().revision.sections }, html: "<p>x</p>" } }) });
-  assert.equal(await api.openProjectRevision({ revision: { id: "rev-7", sectionContractVersion: 1, sections: [] } }), "failed");
-  assert.equal(api.errorCode, "revision_mismatch"); assert.equal(api.base, null);
+  const api = createSectionApiAdapter({
+    transport: async () => ({
+      status: 200,
+      body: {
+        revisionId: "rev-9",
+        revision: {
+          id: "rev-9",
+          sectionContractVersion: 1,
+          sections: generatedBody().revision.sections,
+        },
+        html: "<p>x</p>",
+      },
+    }),
+  });
+  assert.equal(
+    await api.openProjectRevision({
+      revision: { id: "rev-7", sectionContractVersion: 1, sections: [] },
+    }),
+    "failed",
+  );
+  assert.equal(api.errorCode, "revision_mismatch");
+  assert.equal(api.base, null);
 });

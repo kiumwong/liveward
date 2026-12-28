@@ -26,21 +26,33 @@ export function createFixtureBackend({ structured = true, emitNothingToUndoCode 
   const conflict = () => ({ status: 409, body: { error: "conflict" } }); // bare, as #244
   const validate = ({ sectionId, changes }) => {
     const section = revisions[index].sections.find((s) => s.id === sectionId);
-    if (!section) return { status: 400, body: { error: "invalid_edit", code: "unknown_section", field: sectionId } };
+    if (!section)
+      return {
+        status: 400,
+        body: { error: "invalid_edit", code: "unknown_section", field: sectionId },
+      };
     for (const [field, value] of Object.entries(changes ?? {})) {
-      if (field === "heading") return { status: 400, body: { error: "invalid_edit", code: "unknown_field", field } };
+      if (field === "heading")
+        return { status: 400, body: { error: "invalid_edit", code: "unknown_field", field } };
       if (typeof value !== "string" || !value.trim())
         return { status: 400, body: { error: "invalid_edit", code: "empty_field", field } };
-      if (/[<>]/.test(value)) return { status: 400, body: { error: "invalid_edit", code: "markup_field", field } };
+      if (/[<>]/.test(value))
+        return { status: 400, body: { error: "invalid_edit", code: "markup_field", field } };
     }
     return null;
   };
   const backend = {
     calls,
     hooks: {},
-    get draftVersion() { return draftVersion; },
-    get revisionId() { return revisions[index]?.id ?? null; },
-    get sections() { return structuredClone(revisions[index]?.sections ?? []); },
+    get draftVersion() {
+      return draftVersion;
+    },
+    get revisionId() {
+      return revisions[index]?.id ?? null;
+    },
+    get sections() {
+      return structuredClone(revisions[index]?.sections ?? []);
+    },
     posts: (path) => calls.filter((c) => c.method === "POST" && c.path === path),
 
     // POST /api/generate {prompt, structured:true} completed body.
@@ -50,7 +62,8 @@ export function createFixtureBackend({ structured = true, emitNothingToUndoCode 
       if (!structured) return { status: "completed", html: "<p>legacy page</p>" };
       const sections = fixtureSections();
       return {
-        status: "completed", html: renderSections(sections),
+        status: "completed",
+        html: renderSections(sections),
         revision: { id: "draft", sectionContractVersion: 1, sections },
       };
     },
@@ -60,7 +73,11 @@ export function createFixtureBackend({ structured = true, emitNothingToUndoCode 
       const rev = revisions[index];
       return {
         draftVersion,
-        revision: { id: rev.id, sectionContractVersion: 1, sections: structuredClone(rev.sections) },
+        revision: {
+          id: rev.id,
+          sectionContractVersion: 1,
+          sections: structuredClone(rev.sections),
+        },
       };
     },
     // Another actor/tab advances the draft (conflict setup).
@@ -69,7 +86,8 @@ export function createFixtureBackend({ structured = true, emitNothingToUndoCode 
       next.find((s) => s.id === "hero").fields.title = title;
       revisions.length = index + 1;
       revisions.push({ id: `rev-${++revSeq}`, sections: next });
-      index += 1; draftVersion += 1;
+      index += 1;
+      draftVersion += 1;
       return revisions[index].id;
     },
     async transport(call) {
@@ -85,62 +103,122 @@ export function createFixtureBackend({ structured = true, emitNothingToUndoCode 
         const rev = revisions.find((r) => r.id === decodeURIComponent(path.slice(10)));
         if (!rev) return { status: 404, body: { error: "revision_not_found" } };
         if (!structured)
-          return { status: 200, body: { projectId: "p1", revisionId: rev.id, revision: { id: rev.id, document: rev.html }, html: rev.html } };
-        return { status: 200, body: { projectId: "p1", revisionId: rev.id,
-          revision: { sectionContractVersion: 1, sections: structuredClone(rev.sections) },
-          html: renderSections(rev.sections) } }; // no draftVersion (#244)
+          return {
+            status: 200,
+            body: {
+              projectId: "p1",
+              revisionId: rev.id,
+              revision: { id: rev.id, document: rev.html },
+              html: rev.html,
+            },
+          };
+        return {
+          status: 200,
+          body: {
+            projectId: "p1",
+            revisionId: rev.id,
+            revision: { sectionContractVersion: 1, sections: structuredClone(rev.sections) },
+            html: renderSections(rev.sections),
+          },
+        }; // no draftVersion (#244)
       }
       if (method === "GET" && path === "history") {
-        return { status: 200, body: { projectId: "p1",
-          revisionId: revisions[index]?.id ?? null, draftVersion,
-          revisions: revisions.map((r) => ({ revisionId: r.id, createdAt: 0 })) } };
+        return {
+          status: 200,
+          body: {
+            projectId: "p1",
+            revisionId: revisions[index]?.id ?? null,
+            draftVersion,
+            revisions: revisions.map((r) => ({ revisionId: r.id, createdAt: 0 })),
+          },
+        };
       }
       if (method === "GET" && path.startsWith("draft/operations/")) {
         // Apply only on #244: undo/first-save receipts are NOT here.
         const receipt = applyReceipts.get(decodeURIComponent(path.slice(17)));
         return receipt
-          ? { status: 200, body: { status: "recorded", revisionId: receipt.revisionId, draftVersion: receipt.draftVersion } }
+          ? {
+              status: 200,
+              body: {
+                status: "recorded",
+                revisionId: receipt.revisionId,
+                draftVersion: receipt.draftVersion,
+              },
+            }
           : { status: 200, body: { status: "not_recorded" } };
       }
-      if (method === "POST" && path === "draft") { // first Save
-        if (receipts.has(body.operationId)) return { status: 200, body: receipts.get(body.operationId) };
-        if (body.baseRevisionId !== null || body.draftVersion !== 0 || !Array.isArray(body.revision?.sections))
+      if (method === "POST" && path === "draft") {
+        // first Save
+        if (receipts.has(body.operationId))
+          return { status: 200, body: receipts.get(body.operationId) };
+        if (
+          body.baseRevisionId !== null ||
+          body.draftVersion !== 0 ||
+          !Array.isArray(body.revision?.sections)
+        )
           return { status: 400, body: { error: "invalid_request" } }; // first-Save-only (ee8ba5b)
-        revisions.push({ id: `rev-${++revSeq}`, sections: structuredClone(body.revision.sections) });
-        index = revisions.length - 1; draftVersion = 1;
-        const receipt = { operationId: body.operationId, revisionId: revisions[index].id, draftVersion };
+        revisions.push({
+          id: `rev-${++revSeq}`,
+          sections: structuredClone(body.revision.sections),
+        });
+        index = revisions.length - 1;
+        draftVersion = 1;
+        const receipt = {
+          operationId: body.operationId,
+          revisionId: revisions[index].id,
+          draftVersion,
+        };
         receipts.set(body.operationId, receipt);
         return { status: 200, body: receipt };
       }
       if (method === "POST" && path === "draft/section-preview") {
         if (!structured) return { status: 409, body: { error: "not_structured" } };
         if (body.baseRevisionId !== revisions[index].id) return conflict();
-        const bad = validate(body); if (bad) return bad;
+        const bad = validate(body);
+        if (bad) return bad;
         const candidate = structuredClone(revisions[index].sections);
         Object.assign(candidate.find((s) => s.id === body.sectionId).fields, body.changes);
-        return { status: 200, body: { revision: { sections: candidate }, html: renderSections(candidate) } };
+        return {
+          status: 200,
+          body: { revision: { sections: candidate }, html: renderSections(candidate) },
+        };
       }
       if (method === "POST" && path === "draft/section") {
-        if (receipts.has(body.operationId)) return { status: 200, body: receipts.get(body.operationId) };
-        if (body.baseRevisionId !== revisions[index].id || body.draftVersion !== draftVersion) return conflict();
-        const bad = validate(body); if (bad) return bad;
+        if (receipts.has(body.operationId))
+          return { status: 200, body: receipts.get(body.operationId) };
+        if (body.baseRevisionId !== revisions[index].id || body.draftVersion !== draftVersion)
+          return conflict();
+        const bad = validate(body);
+        if (bad) return bad;
         const next = structuredClone(revisions[index].sections);
         Object.assign(next.find((s) => s.id === body.sectionId).fields, body.changes);
         revisions.length = index + 1;
         revisions.push({ id: `rev-${++revSeq}`, sections: next });
-        index += 1; draftVersion += 1;
-        const receipt = { operationId: body.operationId, revisionId: revisions[index].id, draftVersion };
+        index += 1;
+        draftVersion += 1;
+        const receipt = {
+          operationId: body.operationId,
+          revisionId: revisions[index].id,
+          draftVersion,
+        };
         receipts.set(body.operationId, receipt);
         applyReceipts.set(body.operationId, receipt);
         return { status: 200, body: receipt };
       }
       if (method === "POST" && path === "draft/undo") {
-        if (receipts.has(body.operationId)) return { status: 200, body: receipts.get(body.operationId) };
-        if (body.revisionId !== revisions[index].id || body.draftVersion !== draftVersion) return conflict();
+        if (receipts.has(body.operationId))
+          return { status: 200, body: receipts.get(body.operationId) };
+        if (body.revisionId !== revisions[index].id || body.draftVersion !== draftVersion)
+          return conflict();
         if (index === 0)
           return { status: 409, body: emitNothingToUndoCode ? { error: "nothing_to_undo" } : {} };
-        index -= 1; draftVersion += 1;
-        const receipt = { operationId: body.operationId, revisionId: revisions[index].id, draftVersion };
+        index -= 1;
+        draftVersion += 1;
+        const receipt = {
+          operationId: body.operationId,
+          revisionId: revisions[index].id,
+          draftVersion,
+        };
         receipts.set(body.operationId, receipt);
         return { status: 200, body: receipt };
       }

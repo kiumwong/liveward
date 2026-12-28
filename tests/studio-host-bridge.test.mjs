@@ -8,24 +8,34 @@ function setup(opts = {}) {
   const listeners = {};
   const root = {
     innerHTML: "<ol id=sectionsOutline></ol>",
-    addEventListener: (t, f) => { listeners[t] = f; },
-    removeEventListener: (t) => { delete listeners[t]; },
+    addEventListener: (t, f) => {
+      listeners[t] = f;
+    },
+    removeEventListener: (t) => {
+      delete listeners[t];
+    },
   };
   const previewFrame = { srcdoc: "" };
   const host = createStudioSectionHost({
     enabled: opts.enabled ?? true,
-    root, previewFrame,
+    root,
+    previewFrame,
     transport: backend.transport,
-    projectId: "proj-1", nonce: "n-1", frameId: "frame-1",
+    projectId: "proj-1",
+    nonce: "n-1",
+    frameId: "frame-1",
   });
   const tick = () => new Promise((r) => setImmediate(r));
   const click = async (action) => {
-    listeners.click?.({ target: { closest: (sel) =>
-      sel.includes("joined") ? null : { dataset: { sectionAction: action } } } });
-    await tick(); await tick();
+    listeners.click?.({
+      target: {
+        closest: (sel) => (sel.includes("joined") ? null : { dataset: { sectionAction: action } }),
+      },
+    });
+    await tick();
+    await tick();
   };
-  const type = (value) =>
-    listeners.input?.({ target: { dataset: { sectionTitle: "" }, value } });
+  const type = (value) => listeners.input?.({ target: { dataset: { sectionTitle: "" }, value } });
   return { backend, root, previewFrame, host, click, type };
 }
 async function savedHost() {
@@ -51,7 +61,10 @@ test("transport: allowlisted same-origin JSON; bad path/non-JSON throw", async (
   };
   const REF = "w1_" + "A".repeat(43);
   const t = createSectionTransport({ fetchFn, projectId: "p 1", accountRef: REF });
-  assert.deepEqual(await t({ method: "GET", path: "history" }), { status: 200, body: { ok: true } });
+  assert.deepEqual(await t({ method: "GET", path: "history" }), {
+    status: 200,
+    body: { ok: true },
+  });
   assert.equal(seen[0].url, "/api/projects/p%201/history");
   assert.equal(seen[0].init.credentials, "same-origin");
   assert.equal(seen[0].init.redirect, "error");
@@ -62,7 +75,8 @@ test("transport: allowlisted same-origin JSON; bad path/non-JSON throw", async (
   await assert.rejects(() => t({ method: "GET", path: "../admin" }), /not allowlisted/);
   const bad = createSectionTransport({
     fetchFn: async () => ({ status: 200, redirected: false, text: async () => "<html>" }),
-    projectId: "p", accountRef: REF,
+    projectId: "p",
+    accountRef: REF,
   });
   await assert.rejects(() => bad({ method: "POST", path: "draft/undo", body: {} }), /non-JSON/);
 });
@@ -99,8 +113,11 @@ test("confirm discard switches; previewing blocks tap until discard", async () =
   assert.equal(host.session.state, "previewing");
   host.setSelectMode(true);
   const tap = host.handleBridgeMessage({
-    nonce: "n-1", frameId: "frame-1", projectId: "proj-1",
-    revisionId: "rev-1", sectionId: "contact",
+    nonce: "n-1",
+    frameId: "frame-1",
+    projectId: "proj-1",
+    revisionId: "rev-1",
+    sectionId: "contact",
   });
   assert.equal(tap.requiresResolve, true);
   assert.equal(host.session.selectedId, "hero");
@@ -112,16 +129,41 @@ test("confirm discard switches; previewing blocks tap until discard", async () =
 test("bridge binding: forged/stale/cross-project rejected, no mutation", async () => {
   const { host } = await savedHost();
   // Preview mode inert first.
-  assert.equal(host.handleBridgeMessage({
-    nonce: "n-1", frameId: "frame-1", projectId: "proj-1",
-    revisionId: "rev-1", sectionId: "contact",
-  }).reason, "preview-mode");
+  assert.equal(
+    host.handleBridgeMessage({
+      nonce: "n-1",
+      frameId: "frame-1",
+      projectId: "proj-1",
+      revisionId: "rev-1",
+      sectionId: "contact",
+    }).reason,
+    "preview-mode",
+  );
   host.setSelectMode(true);
   for (const msg of [
-    { nonce: "x", frameId: "frame-1", projectId: "proj-1", revisionId: "rev-1", sectionId: "contact" },
-    { nonce: "n-1", frameId: "frame-1", projectId: "other", revisionId: "rev-1", sectionId: "contact" },
-    { nonce: "n-1", frameId: "frame-1", projectId: "proj-1", revisionId: "rev-0", sectionId: "contact" },
-  ]) assert.equal(host.handleBridgeMessage(msg).rejected, true);
+    {
+      nonce: "x",
+      frameId: "frame-1",
+      projectId: "proj-1",
+      revisionId: "rev-1",
+      sectionId: "contact",
+    },
+    {
+      nonce: "n-1",
+      frameId: "frame-1",
+      projectId: "other",
+      revisionId: "rev-1",
+      sectionId: "contact",
+    },
+    {
+      nonce: "n-1",
+      frameId: "frame-1",
+      projectId: "proj-1",
+      revisionId: "rev-0",
+      sectionId: "contact",
+    },
+  ])
+    assert.equal(host.handleBridgeMessage(msg).rejected, true);
   assert.equal(host.session.selectedId, "hero");
 });
 
@@ -134,13 +176,19 @@ test("apply -> refresh rebinds #180 to new revision; old tap stale; terminal swi
   assert.equal(host.session.state, "applied");
   host.refresh(); // host observes panel action
   const stale = host.handleBridgeMessage({
-    nonce: "n-1", frameId: "frame-1", projectId: "proj-1",
-    revisionId: "rev-1", sectionId: "contact",
+    nonce: "n-1",
+    frameId: "frame-1",
+    projectId: "proj-1",
+    revisionId: "rev-1",
+    sectionId: "contact",
   });
   assert.equal(stale.reason, "stale-revision");
   const tap = host.handleBridgeMessage({
-    nonce: "n-1", frameId: "frame-1", projectId: "proj-1",
-    revisionId: host.session.base.revisionId, sectionId: "contact",
+    nonce: "n-1",
+    frameId: "frame-1",
+    projectId: "proj-1",
+    revisionId: host.session.base.revisionId,
+    sectionId: "contact",
   });
   assert.equal(tap.selectedId, "contact"); // applied is editable/switchable
 });
@@ -166,7 +214,7 @@ test("legacy plain-HTML: unsupported, select mode refused, no dead controls", as
 });
 
 test("Dot 8123472822: operation IDs are canonical UUIDs, not the counter", async () => {
-  const { host, backend, type, click } = await savedHost();
+  const { backend, type, click } = await savedHost();
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   assert.match(backend.posts("draft")[0].body.operationId, uuid);
   type("New heading");
@@ -185,27 +233,50 @@ test("Dot 8123472822: reopen uses revision pointer, never manifest id", async ()
   const transport = async (call) => {
     calls.push(call);
     if (call.method === "GET")
-      return { status: 200, body: { projectId: "proj-1", revisionId: pointer,
-        revision: { sectionContractVersion: 1, sections },
-        html: "<section>Old heading</section>" } };
+      return {
+        status: 200,
+        body: {
+          projectId: "proj-1",
+          revisionId: pointer,
+          revision: { sectionContractVersion: 1, sections },
+          html: "<section>Old heading</section>",
+        },
+      };
     return { status: 200, body: { revision: { sections }, html: "<p>x</p>" } };
   };
   const listeners = {};
-  const root = { innerHTML: "", addEventListener: (t, f) => { listeners[t] = f; },
-    removeEventListener: () => {} };
-  const host = createStudioSectionHost({ enabled: true, root, transport,
-    projectId: "proj-1", nonce: "n-1", frameId: "frame-1" });
-  const read = { revisionId: pointer, draftVersion: 3,
-    revision: { id: `rev-${pointer}`, sectionContractVersion: 1, sections } };
+  const root = {
+    innerHTML: "",
+    addEventListener: (t, f) => {
+      listeners[t] = f;
+    },
+    removeEventListener: () => {},
+  };
+  const host = createStudioSectionHost({
+    enabled: true,
+    root,
+    transport,
+    projectId: "proj-1",
+    nonce: "n-1",
+    frameId: "frame-1",
+  });
+  const read = {
+    revisionId: pointer,
+    draftVersion: 3,
+    revision: { id: `rev-${pointer}`, sectionContractVersion: 1, sections },
+  };
   assert.equal(await host.openProjectRevision(read), "browsing");
   assert.equal(calls[0].path, `revisions/${pointer}`); // not rev-<uuid>
   assert.equal(host.session.base.revisionId, pointer);
   // Missing / mismatched pointer fails closed, zero further calls.
-  assert.equal((await host.openProjectRevision({ revision: read.revision })).reason,
-    "revision-pointer-required");
-  assert.equal((await host.openProjectRevision(
-    { revisionId: pointer, revision: { id: "rev-other" } })).reason,
-    "revision-pointer-mismatch");
+  assert.equal(
+    (await host.openProjectRevision({ revision: read.revision })).reason,
+    "revision-pointer-required",
+  );
+  assert.equal(
+    (await host.openProjectRevision({ revisionId: pointer, revision: { id: "rev-other" } })).reason,
+    "revision-pointer-mismatch",
+  );
   assert.equal(calls.length, 1);
 });
 
