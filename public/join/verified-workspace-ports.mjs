@@ -232,5 +232,5 @@ export function connectVerifiedWorkspaceLifecycle({
   const whenIdle = async () => {
     for (let i = 0; i < 3 && pending; i++) await pending.catch(() => {});
   };
-  return Object.assign(disconnect, { initial: start ? resume() : null, whenIdle });
+  return Object.assign(disconnect, { initial: start ? resume() : null, whenIdle, recheck: resume });
 }
