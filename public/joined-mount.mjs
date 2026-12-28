@@ -29,7 +29,14 @@ const esc = (s) =>
   );
 
 let mountSeq = 0;
-export function createJoinedSectionMount({ root, transport, idFactory, ids, onPreviewHtml } = {}) {
+export function createJoinedSectionMount({
+  root,
+  transport,
+  idFactory,
+  ids,
+  onPreviewHtml,
+  onSettledReceipt,
+} = {}) {
   if (!root) throw new TypeError("joined-mount: pass { root, transport }");
   const panelIds = ids ?? { panel: `section-panel-${++mountSeq}` };
   const session = createSectionApiAdapter({ transport, idFactory });
@@ -122,12 +129,40 @@ export function createJoinedSectionMount({ root, transport, idFactory, ids, onPr
       renderSectionPanel(view, panelIds);
   }
 
+  // #69 head-update port: notify the host exactly once per validated
+  // Apply/Undo receipt (incl. resolve-unknown settling applied/
+  // undone) so it can advance the workspace canonical head.
+  // Preview/Cancel/failure/conflict/unknown never notify.
+  let notifiedReceiptKey = null;
+  const notifySettledReceipt = () => {
+    if (disposed || typeof onSettledReceipt !== "function") return;
+    if (!["applied", "undone"].includes(session.state) || !session.receipt) return;
+    if (session.base?.revisionId !== session.receipt.revisionId) return;
+    const key = `${session.state}|${session.receipt.operationId}|${session.receipt.revisionId}|${session.receipt.draftVersion}`;
+    if (key === notifiedReceiptKey) return;
+    notifiedReceiptKey = key;
+    try {
+      onSettledReceipt({
+        kind: session.state,
+        receipt: { ...session.receipt },
+        base: {
+          revisionId: session.base.revisionId,
+          draftVersion: session.base.draftVersion,
+          html: session.base.html ?? null,
+        },
+        reopenVerified: session.reopenVerified === true,
+      });
+    } catch {
+      /* host port failure never breaks the panel; head stays stale */
+    }
+  };
   const act = async (fn) => {
     try {
       await fn();
     } catch {
       /* render honest state */
     }
+    notifySettledReceipt();
     render();
   };
   const onClick = (e) => {

@@ -112,6 +112,7 @@ export function createStudioSectionHost({
   nonce,
   frameId,
   onAnnouncement,
+  onSettledReceipt,
 } = {}) {
   if (enabled !== true) {
     // Switch off (today's main): no mount, no calls, root untouched.
@@ -133,6 +134,7 @@ export function createStudioSectionHost({
     onPreviewHtml: (html) => {
       if (html != null && previewFrame && previewFrame.srcdoc !== html) previewFrame.srcdoc = html;
     },
+    onSettledReceipt,
   });
 
   let selection = null;
