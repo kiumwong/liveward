@@ -544,8 +544,9 @@ function designSignals(css, markup, external) {
   return result;
 }
 
-// Public DNS preflight for founder-only pilot. A/AAAA validation is not IP pinning:
-// Worker fetch resolves independently. Do not attach private-network bindings or open to tenants.
+// Public DNS preflight. A/AAAA validation is not IP pinning: Worker fetch resolves
+// independently. Do not attach private-network bindings: the founder accepted the
+// remaining risk for signed-in accounts (#229, DECISIONS) only without them.
 // IPv6 classification is longest-prefix against the IANA "IPv6
 // Special-Purpose Address Space" registry,
 // https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml

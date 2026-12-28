@@ -71,7 +71,7 @@ Founder decisions (Dave, project thread, 11:23 to 11:38 UTC; tracked in #112, im
 
 ## Inspiration in signed-in Create (Dec 27, 2026)
 
-Implementation of the #229 engineering decision; see [scope and limits](reference-system-roadmap.md). Off by default behind `WORKSPACE_INSPIRATION`. Links are checked before generation consent and reused unchanged by Create. The browser-rendering fallback is not offered to accounts. Switch-on needs Dot's data-handling review and separate founder approval.
+Implementation of the #229 engineering decision; see [scope and limits](reference-system-roadmap.md). Off by default behind `WORKSPACE_INSPIRATION`. Links are checked before generation consent and reused unchanged by Create. The browser-rendering fallback is not offered to accounts. Dot's review recommended leaving links unavailable because the server cannot pin a connection to the address it checked. The founder accepted that remaining risk as very low (Dec 27, 2026 ET). It holds only while the Worker has no private-network binding. Release and switch-on still need founder approval.
 
 ## Photos and AI-generated images (Dec 12, 2026)
 

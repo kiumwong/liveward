@@ -2,6 +2,7 @@
 // Synthetic responses only; no real website, provider or database is reached.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   createAccountReferenceHttp,
@@ -487,4 +488,10 @@ test("every failure the route can return has its own next step", () => {
     "permission_required",
   ])
     assert.notEqual(inspirationFailureCopy(known), generic);
+});
+
+test("the Worker has no private-network binding for a customer link to reach", () => {
+  // The founder's risk acceptance (#229, DECISIONS) depends on this.
+  const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  assert.doesNotMatch(config, /"vpc_(?:networks|services)"/);
 });
