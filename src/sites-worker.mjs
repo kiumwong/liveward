@@ -14,7 +14,8 @@
 // needs a control in front of invocation (LW62-CAPACITY-01/02).
 import { SITE_CSP } from "./site-csp.mjs";
 
-const SITE = /^[A-Za-z0-9_-]{16,128}$/;
+// The site address (publication.mjs): a DNS-label-safe name.
+const SITE = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export const PUBLIC_HEADERS = Object.freeze({
   "Cache-Control": "no-store",

@@ -1,0 +1,250 @@
+/* Review & publish screen (#62). Values are the approved Studio V8 Publish
+   page's computed styles, scoped so they can't affect other screens. */
+.lwp {
+  --ink: #1c352c;
+  --muted: #5c7067;
+  --line: #d9e2da;
+  --green: #194f40;
+  max-width: 1216px;
+  margin: 0 auto;
+  padding: 36px clamp(16px, 4vw, 48px) 60px;
+  color: var(--ink);
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+  text-align: start;
+}
+.lwp,
+.lwp * {
+  box-sizing: border-box;
+}
+.lwp [hidden] {
+  display: none !important;
+}
+.lwp :is(h1, h2, p) {
+  margin: 0;
+  color: inherit;
+  font-family: inherit;
+}
+.lwp h1 {
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -1.3px;
+  text-wrap: balance;
+}
+.lwp h2 {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+  overflow-wrap: anywhere;
+}
+.lwp p {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.lwp small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.lwp small:empty {
+  display: none;
+}
+.lwp-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.lwp-heading > div {
+  min-width: 0;
+}
+.lwp-heading p {
+  margin-top: 7px;
+}
+.lwp-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.lwp-stack {
+  display: grid;
+  gap: 16px;
+}
+.lwp-paper {
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 2px 6px #102a1903;
+}
+.lwp-panel {
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid #c6dece;
+  border-radius: 14px;
+  background: #eef6ef;
+}
+.lwp-panel > a {
+  color: var(--green);
+  font-size: clamp(17px, 2vw, 21px);
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.lwp-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lwp-line:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.lwp-spread {
+  justify-content: space-between;
+}
+.lwp-end {
+  justify-content: flex-end;
+}
+.lwp :is(button, .lwp-button) {
+  display: inline-block;
+  min-height: 42px;
+  margin: 0;
+  padding: 10px 16px;
+  border: 1px solid #cedbd2;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.lwp :is(button, .lwp-button).lwp-primary {
+  min-height: 44px;
+  padding: 11px 16px;
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+.lwp button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.lwp :is(button, a, input, h1, .lwp-panel):focus-visible,
+.lwp-panel:focus {
+  outline: 3px solid #5f9f89;
+  outline-offset: 3px;
+}
+.lwp h1:focus:not(:focus-visible) {
+  outline: none;
+}
+.lwp label {
+  display: block;
+  margin: 0;
+  font: inherit;
+}
+.lwp input {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #cbd8d0;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.lwp input:read-only {
+  background: #f6f8f5;
+}
+.lwp input[aria-invalid="true"] {
+  border-color: #963d29;
+}
+.lwp-dialog,
+.lwp-viewer {
+  border: 0;
+  border-radius: 17px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 15px 65px #142e2533;
+}
+.lwp-dialog {
+  width: min(500px, calc(100vw - 30px));
+  padding: 22px;
+}
+.lwp-dialog::backdrop,
+.lwp-viewer::backdrop {
+  background: #162b2173;
+}
+.lwp-dialog h2 {
+  margin-bottom: 7px;
+  font-size: 23px;
+}
+.lwp-dialog p {
+  margin: 10px 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.lwp-dialog .lwp-end {
+  margin-top: 16px;
+}
+.lwp-viewer {
+  width: min(1216px, calc(100vw - 30px));
+  max-width: none;
+  height: calc(100dvh - 30px);
+  max-height: none;
+  padding: 18px;
+}
+.lwp-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+}
+.lwp-viewer iframe {
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+}
+@media (max-width: 760px) {
+  .lwp {
+    padding: 24px 16px 40px;
+  }
+  .lwp-heading {
+    margin-bottom: 18px;
+  }
+  .lwp-heading p {
+    font-size: 14px;
+  }
+  .lwp-two {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .lwp-paper {
+    padding: 18px;
+    border-radius: 13px;
+  }
+  .lwp-panel .lwp-line > * {
+    flex: 1;
+  }
+}
+/* Inside Studio, the shell already sets the page width and margins. */
+#reviewStage .lwp {
+  max-width: none;
+  padding: 0 0 12px;
+}

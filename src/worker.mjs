@@ -43,9 +43,11 @@ import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-sectio
 import {
   STUDIO_INSPIRATION_CONFIG_PATH,
   STUDIO_LANDING_CONFIG_PATH,
+  STUDIO_PUBLISHING_CONFIG_PATH,
   studioInspirationConfig,
   studioInspirationEnabled,
   studioLandingConfig,
+  studioPublishingConfig,
 } from "./studio-landing-config.mjs";
 import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
 import {
@@ -773,6 +775,7 @@ async function fetchWorker(req, env, candidate = null, ctx = undefined) {
     return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
   if (path === STUDIO_INSPIRATION_CONFIG_PATH)
     return studioInspirationConfig(req, { enabled: studioInspirationEnabled(env) });
+  if (path === STUDIO_PUBLISHING_CONFIG_PATH) return studioPublishingConfig(req);
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {
       createGoogleRuntime,

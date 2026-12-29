@@ -2806,6 +2806,8 @@ async function bootstrapStudioJoinInner({
     refreshIdentity,
     liveRegion: live,
     submit,
+    holdLifecycle,
+    sectionGuard: () => sectionHost.leaveGuard(),
   });
 }
 

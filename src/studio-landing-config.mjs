@@ -25,6 +25,11 @@ export const studioLandingConfig = (request, options) =>
   flagConfig(request, STUDIO_LANDING_CONFIG_PATH, "r92LandingEnabled", options);
 export const studioInspirationConfig = (request, options) =>
   flagConfig(request, STUDIO_INSPIRATION_CONFIG_PATH, "inspirationEnabled", options);
+// Review & publish in Studio (#62). The default Worker always answers false: only
+// a router composed with the publishing requests can pass `enabled`.
+export const STUDIO_PUBLISHING_CONFIG_PATH = "/api/studio/publishing-config";
+export const studioPublishingConfig = (request, options) =>
+  flagConfig(request, STUDIO_PUBLISHING_CONFIG_PATH, "publishingEnabled", options);
 
 function flagConfig(request, path, key, { studioOrigin, enabled = false } = {}) {
   const reply = (status, value) => Response.json({ [key]: value }, { status, headers });
