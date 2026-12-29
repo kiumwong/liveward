@@ -69,12 +69,11 @@ export const REMOVAL_CHECKS_PER_RUN = 25;
 // A reconcile run also spends subrequests on the upload session, buckets and
 // PUT, so it probes fewer removals than an audit (the rest wait for the audit).
 export const RECONCILE_REMOVAL_CHECKS = 10;
-// After an upload, the public address needs time to show it. In the hosted test
-// (docs/V0.6-static-hosting.md) that took from under a second to more than 8
-// seconds, and one removed site was still visible after 30. So a run looks
-// again after these waits (about a minute in all) before calling its own
-// upload unconfirmed.
-export const VERIFY_WAITS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000];
+// After an upload, the public address needs time to show it: from under a
+// second to about a minute in the hosted test (docs/V0.6-static-hosting.md).
+// So a run looks again after these waits, 90 seconds in all, before calling
+// its own upload unconfirmed.
+export const VERIFY_WAITS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000, 30000];
 // A Workers Free invocation may make 50 outgoing requests. Another look is
 // taken only if it still fits.
 export const REQUESTS_PER_RUN = 45;
