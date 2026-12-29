@@ -262,7 +262,7 @@ async function run(width, preflight) {
       ),
       false,
     );
-    await page.getByRole("button", { name: "Open draft", exact: true }).click();
+    await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
     await page.waitForFunction(
       (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
       html("Two"),
@@ -290,7 +290,7 @@ async function run(width, preflight) {
     dropRestore = false;
     await page.reload();
     await ready();
-    await page.getByRole("button", { name: "Open draft", exact: true }).click();
+    await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
     await page.waitForFunction(
       (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
       html("One"),

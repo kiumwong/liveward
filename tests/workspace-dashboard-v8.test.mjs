@@ -126,6 +126,7 @@ test("actual V8 workspace mount uses one heading and explicit Home CTA, then ope
   const heading = document.getElementById("workspaceMountTitle");
   const subtitle = document.getElementById("workspaceV8Subtitle");
   const create = document.getElementById("workspaceV8Create");
+  assert.equal(heading.tagName, "DIV");
   assert.equal(heading.textContent, "My websites");
   assert.equal(subtitle.textContent, "Pick up where you left off.");
   assert.equal(root.dataset.v8Dashboard, "true");
@@ -158,6 +159,7 @@ test("actual V8 workspace mount uses one heading and explicit Home CTA, then ope
   listeners.get("liveward:stage")({ detail: "editor" });
   assert.equal(document.getElementById("workspaceProjectList").hidden, true);
   assert.equal(create.hidden, true);
+  assert.equal(heading.textContent, "Your websites");
   identity = null;
   await mount.refreshIdentity();
   assert.equal(document.getElementById("workspaceProjectList").hidden, true);

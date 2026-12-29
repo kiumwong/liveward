@@ -340,7 +340,9 @@ export function createStudioMount({
   section.id = "workspaceMount";
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
-    '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
+    (dashboardV8Enabled
+      ? '<div id="workspaceMountTitle" role="heading" aria-level="2" tabindex="-1">Your websites</div>'
+      : '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>') +
     '<p id="workspaceV8Subtitle" hidden>Pick up where you left off.</p>' +
     '<button id="workspaceV8Create" type="button" hidden class="primary">Create website</button>' +
     '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
