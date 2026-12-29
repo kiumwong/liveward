@@ -12,6 +12,9 @@ import { createStudioBindingController } from "../src/workspace/studio-binding-c
 import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
 import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
+import { createStudioMount } from "../public/workspace-mount.mjs";
+import { fakeDoc, findText } from "./fixtures/restore-mount-dom.mjs";
+import { fixtureRestoreJournal } from "./fixtures/project-restore-journal.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
 const origin = "https://studio.example.invalid";
@@ -19,7 +22,7 @@ const token = (n) => Buffer.alloc(32, n).toString("base64url");
 const uid = () => crypto.randomUUID();
 const document = { documentContractVersion: 1, html: "<html><body>Private</body></html>" };
 
-async function fixture(t) {
+async function fixture(t, { historyRestore = false } = {}) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec("PRAGMA foreign_keys=ON");
@@ -115,6 +118,7 @@ async function fixture(t) {
     db,
     key: new Uint8Array(32).fill(7),
     clock: () => now,
+    historyRestore,
   });
   const request = (n, ref, path, method = "GET", body) =>
     handle(
@@ -563,4 +567,185 @@ test("ordinary list carries the stored draft pointer: empty, save, list, save ag
   const detail = await (await f.request(1, f.refA, "/api/projects/" + projectId)).json();
   assert.equal(detail.project.revisionId, saved2.revisionId);
   assert.equal(detail.project.revision.html, "<html><body>Second</body></html>");
+});
+
+test("local history restore uses the actual bound router and ordinary saved-operation receipt", async (t) => {
+  const { request, refA } = await fixture(t, { historyRestore: true });
+  const created = await request(1, refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "Cafe",
+  });
+  assert.equal(created.status, 201);
+  const { project } = await created.json();
+  const path = "/api/projects/" + project.id;
+  const first = await (
+    await request(1, refA, path + "/draft", "POST", {
+      operationId: uid(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      document,
+    })
+  ).json();
+  const second = await (
+    await request(1, refA, path + "/draft", "POST", {
+      operationId: uid(),
+      baseRevisionId: first.revisionId,
+      draftVersion: 1,
+      document: { ...document, html: "<html>Later</html>" },
+    })
+  ).json();
+  const preview = await request(1, refA, path + "/history/" + first.revisionId);
+  assert.equal(preview.status, 200);
+  const earlier = await preview.json();
+  assert.equal(earlier.revision.html, document.html);
+  assert.equal(earlier.revisionId, second.revisionId);
+  assert.equal((await (await request(1, refA, path)).json()).project.revisionId, second.revisionId);
+  const operationId = uid();
+  const restored = await request(
+    1,
+    refA,
+    path + "/history/" + first.revisionId + "/restore",
+    "POST",
+    { operationId, baseRevisionId: second.revisionId, draftVersion: 2 },
+  );
+  assert.equal(restored.status, 200);
+  const receipt = await restored.json();
+  assert.equal(receipt.draftVersion, 3);
+  assert.notEqual(receipt.revisionId, first.revisionId);
+  const reopened = (await (await request(1, refA, path)).json()).project;
+  assert.equal(reopened.revisionId, receipt.revisionId);
+  assert.equal(reopened.revision.html, document.html);
+  const recorded = await (await request(1, refA, path + "/draft/operations/" + operationId)).json();
+  assert.equal(recorded.status, "recorded");
+  assert.equal(recorded.revisionId, receipt.revisionId);
+  const history = await (await request(1, refA, path + "/history")).json();
+  assert.equal(history.revisions.length, 3);
+});
+
+test("local exact Studio history mount restores through captured bound transport and then saves without reopen", async (t) => {
+  const f = await fixture(t, { historyRestore: true });
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "Cafe",
+  });
+  const { project } = await created.json();
+  const path = "/api/projects/" + project.id;
+  const first = await (
+    await f.request(1, f.refA, path + "/draft", "POST", {
+      operationId: uid(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      document,
+    })
+  ).json();
+  const second = await (
+    await f.request(1, f.refA, path + "/draft", "POST", {
+      operationId: uid(),
+      baseRevisionId: first.revisionId,
+      draftVersion: 1,
+      document: { ...document, html: "<html><body>Later</body></html>" },
+    })
+  ).json();
+  const controller = createStudioBindingController({
+    mode: "test",
+    clock: () => f.now,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    hide: () => {},
+    readBinding: async () =>
+      (await f.request(1, undefined, "/api/workspace/account-binding")).json(),
+  });
+  await controller.refresh();
+  const journal = fixtureRestoreJournal();
+  let restoreWrites = 0;
+  const captureClient = async () => {
+    const captured = captureBoundStudioTransport({
+      mode: "test",
+      controller,
+      transport: async (path, init) => {
+        if (init.method === "POST" && path.endsWith("/restore")) restoreWrites++;
+        const headers = new Headers(init.headers);
+        headers.set("Cookie", "__Host-liveward_session=" + token(1));
+        headers.set("Origin", origin);
+        return f.handle(new Request(origin + path, { ...init, headers }));
+      },
+    });
+    const client = createStudioSaveClient({
+      mode: "test",
+      ...captured,
+      journal,
+      allowTransfer: () => true,
+    });
+    return { ...captured, client, journal, restoreTransport: captured.transport };
+  };
+  const doc = fakeDoc();
+  let html = "";
+  const getIdentity = () => controller.readIdentity();
+  const mount = createStudioMount({
+    document: doc,
+    fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+    now: () => f.now,
+    events: doc.createElement("window"),
+    storage: null,
+    channel: null,
+    timers: { setTimeout: () => 1, clearTimeout: () => {} },
+    captureClient,
+    historyRestoreEnabled: true,
+    verifiedWorkspacePorts: {
+      getIdentity,
+      refresh: async () => getIdentity(),
+      refreshState: () => null,
+      readCreationPending: async () => ({ status: "none" }),
+      currentBuffer: () => null,
+    },
+    getDraftHtml: () => html,
+    setDraftHtml: (value) => {
+      html = value;
+    },
+  });
+  assert.equal((await mount.refreshIdentity()).accepted, true);
+  assert.equal((await mount.refreshProjects()).action, "accept");
+  assert.equal((await mount.open({ projectId: project.id })).action, "opened");
+  assert.equal(mount.readCanonicalHead().revisionId, second.revisionId);
+  assert.equal((await mount.history()).stale, false);
+  const root = doc.main;
+  const choose = findText(root, "Preview version");
+  assert.ok(choose);
+  choose.click();
+  const wait = async (predicate) => {
+    const deadline = Date.now() + 2000;
+    while (!predicate()) {
+      assert.ok(Date.now() < deadline, "UI did not settle");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  await wait(() => {
+    const btn = findText(root, "Restore as new draft");
+    return btn && !btn.hidden;
+  });
+  const cancel = findText(root, "Cancel");
+  assert.ok(cancel);
+  cancel.click();
+  assert.equal(restoreWrites, 0);
+  choose.click();
+  await wait(() => {
+    const btn = findText(root, "Restore as new draft");
+    return btn && !btn.hidden;
+  });
+  findText(root, "Restore as new draft").click();
+  await wait(() => mount.readCanonicalHead()?.draftVersion === 3);
+  assert.equal(html, document.html);
+  assert.equal(restoreWrites, 1);
+  assert.equal(await journal.read(project.id), null);
+  const stored = (await (await f.request(1, f.refA, path)).json()).project;
+  assert.equal(stored.revisionId, mount.readCanonicalHead().revisionId);
+  html = "<html><body>After restore</body></html>";
+  mount.edit(html);
+  const saved = await mount.save();
+  assert.equal(saved.kind, "saved");
+  assert.equal(mount.readCanonicalHead().draftVersion, 4);
+  assert.equal((await (await f.request(1, f.refA, path)).json()).project.revision.html, html);
 });

@@ -7,6 +7,8 @@
 // synthesized from UUIDs (ChatGPT decision 7913346605); the mount model
 // must learn revisionId+draftVersion — see report asks.
 
+import { createProjectRestoreClient } from "./project-restore-client.mjs";
+
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const isId = (v) => typeof v === "string" && UUID_V4.test(v);
 const isVersion = (v) => Number.isSafeInteger(v) && v >= 0 && v < Number.MAX_SAFE_INTEGER;
@@ -575,6 +577,28 @@ export function createCanonicalAdapter({
     enabled,
     fe1: false,
     publishGate: () => ({ allowed: false, reason: "publishing_off" }),
+    async captureRestorePorts(projectId) {
+      if (
+        !isId(projectId) ||
+        selectedProject !== projectId ||
+        inFlight.has(projectId) ||
+        unknown.has(projectId) ||
+        conflict.has(projectId)
+      )
+        return null;
+      const l = await ensureLease();
+      if (!l || !l.journal || typeof l.restoreTransport !== "function") return null;
+      const gen = leaseGen;
+      const selected = selection;
+      const contextIsCurrent = () =>
+        leaseStill(l, gen) && selection === selected && selectedProject === projectId;
+      if (!contextIsCurrent()) return null;
+      const client = createProjectRestoreClient({
+        transport: l.restoreTransport,
+        contextIsCurrent,
+      });
+      return Object.freeze({ ...client, journal: l.journal, contextIsCurrent });
+    },
     async refresh() {
       if (closed) return { action: "blocked", reason: "closed" };
       fenced = false;
@@ -970,12 +994,33 @@ export function createCanonicalAdapter({
           return { action: "blocked", reason: "no_client", unknown: unknown.has(projectId) };
         const gen = leaseGen;
         const head = heads.get(projectId);
-        const ctx =
-          pending.get(projectId) ??
+        const pendingBase = pending.get(projectId);
+        let ctx =
+          pendingBase ??
           (head ? { baseRevisionId: head.revisionId, draftVersion: head.draftVersion } : null);
         let result;
         try {
-          result = await settleIdentity(l, gen, await l.client.check(projectId));
+          result = await settleIdentity(
+            l,
+            gen,
+            await l.client.check(projectId, { includeContext: true }),
+          );
+          const checkedBase = result?.checkedBase;
+          // A freshly reopened editor may already show the confirmed new head.
+          // Validate Check against the same operation's captured journal base,
+          // not that newly observed head. Never replace an in-memory base.
+          if (
+            !pendingBase &&
+            checkedBase &&
+            isVersion(checkedBase.draftVersion) &&
+            (checkedBase.draftVersion === 0
+              ? checkedBase.baseRevisionId === null
+              : isId(checkedBase.baseRevisionId))
+          )
+            ctx = {
+              baseRevisionId: checkedBase.baseRevisionId,
+              draftVersion: checkedBase.draftVersion,
+            };
         } catch {
           result = null;
         }

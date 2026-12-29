@@ -16,7 +16,7 @@ import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-sectio
 // before any workspace route is served. Workspace stays disabled by default.
 export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   assetPath: "/workspace-runtime/manifest.json",
-  manifestSha256: "d7745a0bac308280cfeee9e1e64de0274f9138e6339ddca8fb78981a6c8d0204",
+  manifestSha256: "54cee95135639d9401d3f34bb9ffe37336d70b2e33569912dd847c95c521b8d4",
   schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
   receiptSchemaSha256: "aa80c9d5ba0b2e5748b61a9dedc886c7cb6fec74feb86bcd2313392d3d1a3afc",
   sourceId: "ef4a8eb7-fec6-4846-a189-a1c307f9f2c7",

@@ -141,6 +141,11 @@ export function createAccountWorkspaceCandidateRouter({
         key: localKey,
         // Off unless this exact switch is set (#69); not set anywhere.
         sectionEditing: structuredGenerationEnabled(env),
+        // The released workspace uses the same document-only restore contract.
+        // Local callers still opt in explicitly; the verified production route owns mode.
+        historyRestore:
+          Boolean(workspaceSourceFence(mode)) ||
+          (mode === "test" && env.WORKSPACE_HISTORY_RESTORE_ENABLED === "true"),
       });
       return (await handle(request)) ?? refusal(404, "not_found");
     } catch {
