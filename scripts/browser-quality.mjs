@@ -153,6 +153,10 @@ for (const name of [
   "content-csp.js",
   "photo-swap.js",
   "studio-public-auth.js",
+  "lw-photo-editor.mjs",
+  "lw-photo-slots.mjs",
+  "lw-photo-preview-bridge.mjs",
+  "lw-photo-upload.mjs",
   // Default-off workspace entry still loads its exact static module graph.
   "autosave-controller.mjs",
   "bound-request.mjs",
