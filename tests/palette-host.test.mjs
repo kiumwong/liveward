@@ -458,10 +458,16 @@ test("folded markup + allowlists carry the exact fold contract", () => {
   assert.match(markup, /<div id="paletteStudio" hidden><\/div>/);
   assert.match(markup, /id="paletteHint"/);
   assert.match(markup, /id="paletteList"/);
-  // palette-studio.mjs (byte-pinned module) is not in this tree yet; the
-  // host entry is allowlisted now, the module entry lands with the module.
+  // palette-studio.mjs (byte-pinned module) is injected by studio-join;
+  // every palette module in the static graph is allowlisted.
   for (const script of ["browser-quality.mjs", "browser-public-auth.mjs"]) {
     const allowlist = readFileSync(new URL(`../scripts/${script}`, import.meta.url), "utf8");
-    assert.ok(allowlist.includes('"join/palette-host.mjs",'), script);
+    for (const entry of [
+      '"join/palette-client-bridge.mjs",',
+      '"join/palette-host.mjs",',
+      '"join/palette-studio-host.mjs",',
+      '"join/palette-studio.mjs",',
+    ])
+      assert.ok(allowlist.includes(entry), `${script} ${entry}`);
   }
 });

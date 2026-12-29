@@ -7,7 +7,7 @@
 //   actor from an active, unrevoked, unexpired session of an active account,
 //   and touches only projects that actor owns.
 // - One canonical draft pointer: workspace_projects.revision_id plus a
-//   monotonic workspace_projects.draft_version. Apply and Undo both
+//   monotonic workspace_projects.draft_version. Apply, Undo and Redo all
 //   compare-and-swap on the pair, so an old tab can't pass after
 //   Apply -> Undo returns the pointer to an earlier revision ID. The brief's
 //   input_version stays separate.
@@ -124,17 +124,25 @@ export function createRevisionStore(
       document = 0,
       revisionId = null,
       draftVersion = null,
+      redoable = 0,
     },
     write,
   ) {
     const outcome = db
       .prepare(
-        `WITH ${scope.actor(17)}
+        `WITH ${scope.actor(18)}
         SELECT CASE
           WHEN a.id IS NULL THEN 'session_ended'
           WHEN o.operation_id IS NOT NULL THEN
             CASE WHEN o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
           WHEN p.id IS NULL THEN 'not_found'
+          WHEN ?6='redo' AND NOT (p.draft_version=?16 AND p.revision_id=?15)
+            THEN 'conflict'
+          WHEN ?6='redo' AND ?17=0 THEN 'nothing_to_redo'
+          WHEN ?6='redo' AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)>=?7
+            THEN 'capacity'
+          WHEN ?6='redo' AND NOT ${fitsBudget(9)}
+            THEN 'capacity'
           WHEN ?6='undo' AND p.draft_version=?16 AND p.revision_id=?15
             AND (SELECT r.parent_id FROM workspace_revisions r
               WHERE r.id=p.revision_id AND r.project_id=p.id) IS NULL
@@ -166,6 +174,7 @@ export function createRevisionStore(
           ...budget,
           revisionId,
           draftVersion,
+          redoable,
         ),
       );
     try {
@@ -180,9 +189,14 @@ export function createRevisionStore(
         return { status: "ok", revisionId: row.revision_id, draftVersion: row.committed_version };
       }
       if (
-        ["session_ended", "not_found", "conflict", "capacity", "nothing_to_undo"].includes(
-          row.status,
-        )
+        [
+          "session_ended",
+          "not_found",
+          "conflict",
+          "capacity",
+          "nothing_to_undo",
+          "nothing_to_redo",
+        ].includes(row.status)
       )
         return { status: row.status };
       return unconfirmed();
@@ -324,7 +338,215 @@ export function createRevisionStore(
       );
     },
 
-    // Read-only status of one document/apply operation. Absence is an
+    // Redo (#69, no migration): appends a NEW head revision copying the
+    // undone revision's content, stored as kind='apply' because the
+    // schema CHECK allows only apply/undo and no migration/attestation
+    // fixture may change. The redo fingerprint is domain-separated
+    // (["redo", ...] vs apply's ["apply", ...]), which is also how the
+    // lineage fold below tells a redo-apply from an ordinary apply:
+    // an ordinary apply's fingerprint is recomputable from its stored
+    // (project, from, base_version, content_hash), a redo's is not.
+    // Any future writer of workspace_draft_operations must keep that
+    // property or the fold fails closed (nothing_to_redo/unconfirmed).
+    //
+    // Lineage guard: fold the project's operation log (Undo pushes the
+    // undone revision, Redo pops, any ordinary apply clears) and allow
+    // only the stack top as target. The fold is read before the write
+    // but pinned by the write's (revisionId, draftVersion) CAS:
+    // draft_version is monotonic, so any intervening write makes the
+    // CAS fail as conflict and the folded lineage can never be acted
+    // on stale. A current CAS with a non-top/invented/cross-project
+    // target is nothing_to_redo, distinct from stale conflict.
+    // Replay of the same operationId+body returns the stored receipt
+    // (commit outcome checks the existing row first); because the row
+    // is kind='apply', operationStatus() also finds it for Check.
+    // Returns ok | nothing_to_redo | conflict | not_found | capacity |
+    // session_ended | invalid | outcome_unconfirmed.
+    async redo(input) {
+      if (!validContext(input)) return ended();
+      const { sessionDigest, now, operationId, projectId, revisionId, draftVersion } = input;
+      const targetRevisionId = input.targetRevisionId;
+      if (
+        !isUuid(operationId) ||
+        !isUuid(projectId) ||
+        !isUuid(revisionId) ||
+        !isUuid(targetRevisionId) ||
+        !validVersion(draftVersion) ||
+        draftVersion < 1
+      )
+        return invalid();
+      const fingerprint = await sha256(
+        JSON.stringify(["redo", projectId, revisionId, draftVersion, targetRevisionId]),
+      );
+      const id = newId();
+      if (!isUuid(id)) return invalid();
+      // Pre-read (owner-scoped, read-only): head, target size/kind for
+      // the capacity budget, and the operation log to fold. Every
+      // authoritative check is repeated or pinned in the write/commit
+      // statements below; this read only computes `redoable` + budget.
+      let bytes = 0;
+      let document = 0;
+      let redoable = 0;
+      try {
+        const headRows = rows(
+          await db
+            .prepare(
+              `WITH ${scope.actor(5)}
+              SELECT a.id AS actor_id, p.id AS project_id, p.revision_id, p.draft_version,
+                     t.id AS target_id, length(CAST(t.content AS BLOB)) AS bytes,
+                     json_extract(t.content, '$.documentContractVersion') AS document
+              FROM (SELECT 1) LEFT JOIN actor a ON 1
+              LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+              LEFT JOIN workspace_revisions t
+                ON t.id=?4 AND t.project_id=p.id AND t.owner=a.id`,
+            )
+            .bind(...scope.args(sessionDigest, now, projectId, targetRevisionId))
+            .all(),
+        );
+        if (headRows.length !== 1) return unconfirmed();
+        const head = headRows[0];
+        if (head.actor_id !== null && head.project_id === projectId && head.target_id !== null) {
+          if (!Number.isSafeInteger(head.bytes) || head.bytes < 2) return unconfirmed();
+          bytes = head.bytes;
+          document = head.document === 1 ? 1 : 0;
+        }
+        const opRows = rows(
+          await db
+            .prepare(
+              `WITH ${scope.actor(6)}
+              SELECT o.kind, o.fingerprint, o.revision_id, o.from_revision_id,
+                     o.base_version, o.committed_version, o.content_hash
+              FROM actor a JOIN workspace_draft_operations o
+                ON o.owner=a.id AND o.project_id=?3 AND o.committed_version<=?4
+              ORDER BY o.committed_version ASC LIMIT ?5`,
+            )
+            .bind(
+              ...scope.args(sessionDigest, now, projectId, draftVersion, MAX_DRAFT_OPERATIONS + 1),
+            )
+            .all(),
+        );
+        // Fold. Malformed chain => redoable stays 0; the commit
+        // outcome then answers conflict (stale CAS) or
+        // nothing_to_redo (current CAS), never a guessed write.
+        if (
+          head.actor_id !== null &&
+          head.project_id === projectId &&
+          head.revision_id === revisionId &&
+          head.draft_version === draftVersion &&
+          head.target_id === targetRevisionId &&
+          opRows.length === draftVersion
+        ) {
+          const stack = [];
+          const hashByRevision = new Map();
+          let prevHead = null;
+          let ok = true;
+          for (const op of opRows) {
+            if (
+              op.base_version !== op.committed_version - 1 ||
+              op.from_revision_id !== prevHead ||
+              !isUuid(op.revision_id)
+            ) {
+              ok = false;
+              break;
+            }
+            if (op.kind === "undo") {
+              if (!isUuid(op.from_revision_id)) {
+                ok = false;
+                break;
+              }
+              stack.push(op.from_revision_id);
+            } else if (op.kind === "apply") {
+              if (typeof op.content_hash !== "string" || !/^[0-9a-f]{64}$/.test(op.content_hash)) {
+                ok = false;
+                break;
+              }
+              const ordinary = await sha256(
+                JSON.stringify([
+                  "apply",
+                  projectId,
+                  op.from_revision_id,
+                  op.base_version,
+                  op.content_hash,
+                ]),
+              );
+              if (op.fingerprint === ordinary) {
+                stack.length = 0; // any non-Undo/Redo write clears Redo
+              } else {
+                const top = stack.pop();
+                if (!top || hashByRevision.get(top) !== op.content_hash) {
+                  ok = false;
+                  break;
+                }
+              }
+              hashByRevision.set(op.revision_id, op.content_hash);
+            } else {
+              ok = false;
+              break;
+            }
+            prevHead = op.revision_id;
+          }
+          if (ok && prevHead === revisionId && stack[stack.length - 1] === targetRevisionId)
+            redoable = 1;
+        }
+      } catch {
+        return unconfirmed();
+      }
+      const write = db
+        .prepare(
+          `WITH ${scope.actor(19)}
+          INSERT INTO workspace_draft_operations
+            (owner, operation_id, fingerprint, kind, project_id, revision_id, from_revision_id,
+             base_version, committed_version, content_hash, pending_content, written_at)
+          SELECT a.id, ?3, ?4, 'apply', p.id, ?5, p.revision_id, p.draft_version,
+                 p.draft_version+1, t.content_hash, t.content, ?2
+          FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?6
+          JOIN workspace_revisions t ON t.id=?7 AND t.project_id=p.id AND t.owner=a.id
+          WHERE p.draft_version=?8 AND p.revision_id=?9 AND ?10=1
+            AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)<?11
+            AND (SELECT COUNT(*) FROM workspace_draft_operations d WHERE d.owner=a.id)<?12
+            AND ${fitsBudget(13)}
+          ON CONFLICT(owner, operation_id) DO NOTHING`,
+        )
+        .bind(
+          ...scope.args(
+            sessionDigest,
+            now,
+            operationId,
+            fingerprint,
+            id,
+            projectId,
+            targetRevisionId,
+            draftVersion,
+            revisionId,
+            redoable,
+            MAX_REVISIONS,
+            MAX_DRAFT_OPERATIONS,
+            bytes,
+            document,
+            ...budget,
+          ),
+        );
+      return commit(
+        {
+          sessionDigest,
+          now,
+          operationId,
+          projectId,
+          fingerprint,
+          kind: "redo",
+          bytes,
+          document,
+          revisionId,
+          draftVersion,
+          redoable,
+        },
+        write,
+      );
+    },
+
+    // Read-only status of one document/apply operation (Redo rows are
+    // kind='apply', so a lost Redo acknowledgement is checked here
+    // too, never by blind replay). Absence is an
     // observation, not a promise that an in-flight request cannot commit.
     // No replay, content transfer, or additional mutation occurs here.
     async operationStatus(input) {
