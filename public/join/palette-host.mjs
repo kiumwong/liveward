@@ -1,5 +1,5 @@
-// #68 palette — Studio host wiring (Kevin, 2026-12-28, LOCAL successor
-// artifact; not folded, not pushed).
+// #68 palette — Studio host wiring (Kevin, 2026-12-28; draft PR #263,
+// switch off, not merged/live).
 //
 // Patch-ready host adapter for the byte-pinned palette module
 // (public/join/palette-studio.mjs, hash 338bf478…ed08bd6 per fold prep).

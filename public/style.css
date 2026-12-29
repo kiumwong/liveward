@@ -2566,8 +2566,8 @@ html[data-workspace-mount="on"] .section-saved {
   }
 }
 
-/* #68 palette panel — V8 values (Kevin, 2026-12-28, LOCAL successor
- * artifact; append to public/style.css at fold time).
+/* #68 palette panel — V8 values (Kevin, 2026-12-28; draft PR #263,
+ * switch off, not merged/live).
  *
  * Values: ink #1c352c, green #194f40, paper #f6f8f5, radius 13px
  * (V8 16->13), 15px/1.5, <=760px sheet widths. Every selector is scoped
@@ -2663,7 +2663,9 @@ html[data-workspace-mount="on"] #paletteStudio .palette-panel button:disabled {
 /* Dirty editor buffer: Apply is blocked by the host capture guard;
  * styling says so before the click. Not the disabled attribute — the
  * button stays focusable so keyboard users reach the explanation. */
-html[data-workspace-mount="on"] #paletteStudio.palette-host--dirty [data-palette-action="apply"] {
+html[data-workspace-mount="on"]
+  #paletteStudio.palette-host--dirty
+  button.primary[data-palette-action="apply"] {
   background: #e3eae4;
   border-color: var(--palette-line);
   color: var(--palette-muted);

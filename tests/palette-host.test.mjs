@@ -445,9 +445,11 @@ test("CSS artifact: V8 values, scoped selectors, sheet width, focus, dirty", () 
   assert.match(css, /:focus-visible/);
   assert.match(css, /palette-host--dirty/);
   // No unscoped palette selectors that could restyle legacy Studio.
-  for (const line of css.split("\n")) {
-    const trimmed = line.trim();
-    if (/^\.palette-/.test(trimmed)) assert.fail(`unscoped selector: ${trimmed}`);
+  // Parse whole selectors (Prettier may wrap long ones across lines).
+  const uncommented = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const chunk of uncommented.split("{")) {
+    const selector = chunk.split("}").pop().trim().replace(/\s+/g, " ");
+    if (/^\.palette-/.test(selector)) assert.fail(`unscoped selector: ${selector}`);
   }
 });
 
