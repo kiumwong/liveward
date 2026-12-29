@@ -1,0 +1,264 @@
+
+> liveward@0.5.9 test:browser
+> node scripts/browser-quality.mjs && node scripts/browser-model-selector.mjs && node scripts/browser-feature-picker.mjs && node scripts/browser-photo-swap.mjs && node scripts/d1-fallback-ledger.mjs && node scripts/d1-publication.mjs && node scripts/browser-sites-isolation.mjs && node scripts/browser-sites-breakout.mjs && node scripts/browser-auth-test-page.mjs && node scripts/d1-admission-two-runtime.mjs && node scripts/d1-checkpoint-recovery.mjs && node scripts/workerd-fetch-options.mjs && node scripts/d1-public-auth-safety.mjs && node scripts/browser-public-auth.mjs && node scripts/browser-workspace-journal.mjs && node scripts/browser-workspace-roundtrip.mjs && node scripts/d1-workspace-bound.mjs && node scripts/browser-workspace-bound-network.mjs && node scripts/d1-account-workspace-worker.mjs --studio-native && node scripts/d1-canonical-free-ledger.mjs && node scripts/d1-workspace-lifecycle-rehearsal.mjs && node scripts/d1-workspace-closure-candidate.mjs && node scripts/d1-workspace-closure-candidate.mjs --production-baseline && node scripts/d1-workspace-migration-review.mjs
+
+PASS: Workerd projection, Chromium desktop/mobile layout, embedded image decode, navigation repair, no unexpected local resource requests, curated dessert + florist photos render as embedded WebP with visible illustrative-stock disclosure at desktop and mobile
+PASS: Creation landing renders at 1440 and 390, 12 starter cards visible by default, stages hidden until brief, publish dialog and clarification hidden
+PASS: Creation landing, clarification, candidate gate and publish boundary at 1440
+PASS: Publish boundary, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at 1440
+PASS: Studio selector, keyboard, configured default and recovery at 1440
+PASS: Creation landing, clarification, candidate gate and publish boundary at 390
+PASS: Publish boundary, monotonic revisions, project switching keeps pending work, busy guards and delete confirmation at 390
+PASS: Studio selector, keyboard, configured default and recovery at 390
+PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, links stay in the preview, at 1440
+PASS: repeat Studio exports match and reopen offline at 1440
+PASS: Inspire feature picker in stock Chrome — detected features, ticks and note sent, this request's page visible in the preview, also after Code -> Preview, links stay in the preview, at 390
+PASS: repeat Studio exports match and reopen offline at 390
+PASS: preview fallback keeps an unrepaired other-page link inside the frame
+PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo; refinement sends a placeholder, never the photo, and restores it on preview and apply) in the Studio at 1440
+PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo; refinement sends a placeholder, never the photo, and restores it on preview and apply) in the Studio at 390
+PASS: local D1 fallback ledger — two-runtime race (5 of 12 admitted, 0 SQLITE_BUSY refusals), exact ledger totals, rolling minute across UTC midnight, single-use dispatch intent and hold across runtimes, shared app attempt cap
+  two-runtime contention: 3 SQLITE_BUSY refusal(s) replayed by key
+  D1 cost per public view (queries/rows read/written): {"live":{"queries":1,"read":1,"written":0},"blocked":{"queries":1,"read":1,"written":0},"missing":{"queries":1,"read":0,"written":0},"malformed":{"queries":0,"read":0,"written":0}}
+PASS: local D1 publication core — two databases, batch binding, cross-tenant, restart, tombstone fence, stale tab, replay truth, takedown, transfer fence, both replay directions, two-runtime contenders, sites Worker on workerd, D1 cost per view and stable URL
+PASS: Chromium on the sites Worker — hostile script, refresh, navigation, form, frame, object and subresources all blocked
+PASS: Chromium break-out clicks on the sites Worker — popup, form, ping, download, framing and subresources blocked; opaque origin; negative control fired
+PASS: Google sign-in tester page in Chromium — nonce CSP, start failure clears token, foreign URL refused, intercepted provider navigation, signed-in landing, logout and cancel failure/retry, session 503 GET-only recheck, no browser storage, 1440x900 and 390x844 layouts
+PASS: local D1 admission across two runtimes — 10 rounds, no over-admission or double charge, 8 contention unknown(s) inspected by key; before/after-commit unknowns verified read-only
+PASS: local D1 migrations and triggers, trigger rollback, shared-ledger fencing, restart reconciliation and resume
+PASS: workerd accepts the fetch options of the Google token exchange, Google keys and fallback provider; redirects are returned unfollowed; negative control (redirect: error) throws
+PASS: signed reconfirmation, wrong-session denial and single-use proof in local D1
+PASS: actual source and ledger migrations, independent freeze, closure and erasure
+PASS: local D1 DB-time expiry, replay contention, cancellation before allocation, callback/cancel ordering, canonical account preservation
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: POST /api/auth/google/public/challenge 200
+Auth fixture response: POST /api/auth/google/public/start 200
+Auth fixture response: GET /api/auth/google/callback 303
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: POST /api/auth/google/public/logout 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/callback 303
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: POST /api/auth/google/public/challenge 200
+Auth fixture response: POST /api/auth/google/public/start 200
+Auth fixture response: GET /api/auth/google/callback 303
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: POST /api/auth/google/public/logout 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/callback 303
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: POST /api/auth/google/public/cancel 200
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: POST /api/auth/google/public/challenge 200
+Auth fixture response: POST /api/auth/google/public/start 200
+Auth fixture response: POST /api/auth/google/public/cancel 200
+Auth fixture response: GET /api/auth/google/callback 303
+Auth fixture response: GET /api/auth/google/public/status 200
+Auth fixture response: GET /api/auth/google/public/session 200
+Auth fixture response: GET /api/auth/google/public/status 404
+Auth fixture response: GET /api/auth/google/public/status 404
+Auth fixture response: GET /api/auth/google/public/status 404
+Auth fixture response: GET /api/auth/google/public/status 404
+PASS: public Google sign-in Chromium, signed provider stubs, local D1 account reuse/logout/cancel/replay, mode isolation and preserved Studio brief
+PASS: browser workspace journal reserves once, stores metadata only and survives reload
+PASS: actual IndexedDB owner isolation, stale lease refusal, same-owner recovery and reload
+PASS: real IndexedDB VersionError refuses untracked Save/Check and preserves local edits and schema
+PASS: simulated browser IndexedDB getter denial fails closed before save or check
+PASS: local browser + D1 save, lost ack, fresh mobile reopen and foreign denial
+PASS: one application save, two transport sends, one new revision and receipt
+PASS: uncertain-save exit, foreign denial, renewed owner recovery
+PASS: verified binding expiry, restored-page fencing and cross-context signout at 1440
+PASS: verified binding expiry, restored-page fencing and cross-context signout at 390
+✔ real D1: wrong displayed account refuses list (1077.8129ms)
+✔ real D1: wrong displayed account refuses create (340.059413ms)
+✔ real D1: wrong displayed account refuses detail (299.140421ms)
+✔ real D1: wrong displayed account refuses history (293.136974ms)
+✔ real D1: wrong displayed account refuses brief (275.227123ms)
+✔ real D1: wrong displayed account refuses draft (306.934609ms)
+✔ real D1: wrong displayed account refuses receipt (273.34109ms)
+✔ real D1: missing reference refuses mutation (230.012128ms)
+✔ real D1: empty reference refuses mutation (241.017979ms)
+✔ real D1: malformed reference refuses mutation (206.389015ms)
+✔ real D1: ambiguous reference refuses mutation (204.818586ms)
+✔ real D1: owner change after binding refuses atomic draft (263.322792ms)
+✔ real D1: revocation after binding refuses atomic draft (303.11357ms)
+✔ real D1: unlink after binding refuses atomic draft (274.720011ms)
+✔ real D1: closure after binding refuses atomic draft (251.506995ms)
+✔ real D1: expiry by DB clock after binding refuses atomic draft (303.836525ms)
+✔ real D1: legacy unlinked cookie refuses draft (226.396798ms)
+✔ real D1: same-owner rotation writes once and reopens exact bytes (326.869141ms)
+✔ real D1: older receipt and stale read cannot move the newer saved revision (654.911234ms)
+✔ real D1: even valid B binding cannot read A or list A (310.539283ms)
+✔ real D1: committed but lost acknowledgement reconciles read-only (353.075685ms)
+✔ real D1: checking a lost R1 acknowledgement after R2 clears only the local receipt (468.327307ms)
+✔ real D1: client cookie changes at POST; neither old nor new capture replays (343.770898ms)
+✔ real D1: read-only history is bounded, metadata-only and owner-scoped (424.379857ms)
+✔ real D1: history denies session revoked between binding and SQL (282.525996ms)
+✔ real D1: inconsistent current pointer and excessive history fail closed (1020.421707ms)
+✔ actual Workerd fetch: bound identity, canonical routes, and exact save/receipt/history/reopen (330.343349ms)
+✔ actual Workerd fetch: wrong owner, wrong origin, revoked cookie and unsupported route fail closed (240.029444ms)
+✔ actual Workerd fetch: create and brief CAS are scoped and idempotent (235.326351ms)
+✔ actual Workerd fetch: captured client list/history remain scoped and stale History cannot repaint R2 (283.425908ms)
+✔ actual Workerd fetch: captured create/brief original receipt is idempotent and not current draft authority (262.000606ms)
+✔ late session revocation after authoritative read suppresses private document (252.293656ms)
+✔ late revocation after committed Save withholds receipt without undo or second write (288.344736ms)
+✔ primary unavailable after committed Save reports unconfirmed; exact receipt is recoverable (208.793217ms)
+✔ parallel account reads on shared HTTP constructor never reuse another request owner (313.307621ms)
+✔ mounted workspace rejects mixed credentials and malformed identity envelope before any write (210.054591ms)
+✔ mounted workspace denies ambiguous public session cookie before resolving identity (181.555815ms)
+✔ workspace rejects present but empty or foreign origin headers (204.309001ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12620.783123
+PASS: native HTTPS fetch, real D1, lost POST body, read-only recovery, aborted old-account and explicitly closed GET
+PASS: actual Chromium HTTPS fetch and editor/preview isolation at 1440
+PASS: actual Chromium HTTPS fetch and editor/preview isolation at 390
+PASS actual Worker config: local opt-in, default inert even with env true, query override refused
+PASS standalone Studio config client uses real default/candidate Worker response, no credential or override
+PASS frozen source does not permit private quota even with public presentation flag
+PASS exact real D1 schema attestation and independent ledger freeze reject unreviewed source and receipt state
+METER config {"source":{"queries":0,"reads":0,"writes":0,"missing":0},"receipt":{"queries":0,"reads":0,"writes":0,"missing":0}}
+METER anonymous-binding {"source":{"queries":0,"reads":0,"writes":0,"missing":0},"receipt":{"queries":0,"reads":0,"writes":0,"missing":0}}
+METER forged-binding {"source":{"queries":1,"reads":0,"writes":0,"missing":0},"receipt":{"queries":0,"reads":0,"writes":0,"missing":0}}
+METER binding {"source":{"queries":5,"reads":182,"writes":0,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+METER quota {"source":{"queries":7,"reads":196,"writes":0,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+PASS production-composition capability with exact staged release manifest and synthetic key uses real D1 account binding/quota; cross-account refused
+PASS two simultaneous first starts reserve and dispatch only once
+PASS mounted Worker refuses duplicate and cross-kind operation IDs without redispatch or debit
+PASS cross-account incomplete restore: display unknown, no admission or shared debit
+PASS six malformed restored-counter cases: no quota reason, no dispatch, no debit
+PASS typed Free refusal: personal Generate, personal Refine, shared attempts, shared compute, active, and unknown; no refusal debit
+PASS real D1 exact original creation replay returns same private project; changed intent refused, no duplicate project/AI call/debit
+PASS Studio wire contract: verified binding, exact Save and receipt fields, private no-store
+PASS missing receipts: rejected and never-sent saves remain not_recorded without writes
+PASS canonical client leaves an unconfirmed Save pending after read-only Check
+PASS older receipt prompts review of newer revision and never unlocks Save before reopen
+PASS distinct sessions: stale device save did not overwrite the confirmed revision
+PASS canonical binding reader: authenticated cookie, anonymous after logout, same verified account on return
+PASS binding controller: synchronous privacy fence, stale real response rejected, alternate owner isolated, same owner recovers its unsaved buffer without writes
+PASS normal local logout revokes the prior session; returning same account reopens exact R2 without writes
+PASS staged verified A-to-B controller plus bound editor generation refuses old A content without a Worker request, ledger mutation, or provider call
+PASS single-source staged canonical browser controller powers actual D1 correlated quota, clears immediately on switch, and re-verifies the new owner's display
+PASS exact bound captured client: simulated browser storage denial permits authorized reads but refuses Save/Check without dispatch; old account lease cannot read after replacement
+PASS lost Save response: read-only receipt recovers R2, checking R1 leaves R2 selected, no new writes or inference
+PASS confirmed receipt cannot label different local draft bytes Saved
+PASS real later receipt releases pending guard, refuses stale editor write and reopens exact saved bytes
+PASS parallel same-account sessions cannot start a second Generate or Refine
+PASS quota across sessions: same account shares personal state; another account sees only the shared debit
+PASS held local Worker provider: verified quota shows one active charge; concurrent Generate and Refine refused; settlement adds no debit and does not overwrite the saved draft
+PASS whole-site Refine explicitly saved and reopened exact bytes without a second debit
+PASS verified next-midnight UTC reset is available; unsettled identity hides the whole old view
+PASS standalone quota client: stable slow device clock, exact independent counters, stale read discarded, cookie/ref mismatch refused, no writes or debit
+PASS standalone account generation transport: actual JSON/NDJSON, stop waiting after settlement and editor change, typed limit, mismatched cookie/ref refusal, exactly three charges
+PASS thrown provider: charged unknown remains active, same-ID replay and another-kind retry cannot dispatch or debit
+PASS invalid received document: counted terminal failure, no same-ID replay, explicit next request still subject to shared cap
+PASS actual logout during provider dispatch: result withheld from revoked session, original debit settled once for remaining authorized same-account session
+PASS actual NDJSON reader cancellation: completed dispatch settles once, no refund or repeat call
+METER create {"source":{"queries":8,"reads":208,"writes":6,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+METER save {"source":{"queries":8,"reads":214,"writes":12,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+METER reopen {"source":{"queries":7,"reads":196,"writes":0,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+METER list {"source":{"queries":7,"reads":195,"writes":0,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+METER history {"source":{"queries":7,"reads":198,"writes":0,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+PASS actual production-composition HTTP create/Save/reopen with exact source and receipt schema pins, no provider invocation
+PASS 12 production-composition disabled endpoint cases: signed-in/anonymous/bearer; zero DB writes or provider/operation/quota changes; exact saved revision preserved
+PASS real D1 write-time freeze/incarnation fences: Save/create, reserve, claim and settlement refuse stale source; no provider dispatch or duplicate shared charge
+METER generate {"source":{"queries":12,"reads":278,"writes":15,"missing":0},"receipt":{"queries":2,"reads":24,"writes":0,"missing":0}}
+PASS actual production-composition token-free Generate with local mock only, exact one charge, one dispatch, replay refused
+PASS actual token-free Workspace read-only smoke against disposable Workerd/D1 and pinned asset manifest
+PASS joined Studio bridge Node preflight: actual index/CSP, all 11 manifest-pinned modules, real Workerd/D1 account binding and exact private reopen; no provider request
+PASS native Back/Forward and full reload/manual reopen restore saved synthetic editor without API writes at 1440px
+PASS native actual Studio boot 1440px, exact private editor reopen, token hidden, no overflow, no generation
+PASS native visible maintenance fence 1440px / HTTP 500
+PASS native visible maintenance fence 1440px / HTTP 503
+PASS native Back/Forward and full reload/manual reopen restore saved synthetic editor without API writes at 390px
+PASS native actual Studio boot 390px, exact private editor reopen, token hidden, no overflow, no generation
+PASS native visible maintenance fence 390px / HTTP 500
+PASS native visible maintenance fence 390px / HTTP 503
+PASS compatible flag-off rollback on populated real D1 refuses legacy bearer generation and private routes without debit or provider call
+PASS mounted actual Worker candidate: auth, no bearer/guest/publishing bypass, JSON/NDJSON, D1 Save/reopen/edit/History, account isolation and quota projection transport; canonical D1 fixture with mock provider only
+PASS atomic same-day recovery: replay read-only, one concurrently admitted operation, one personal Generate returned, shared counters never refunded
+PASS paired shared evidence: three impossible totals refuse admission without debits
+PASS canonical quota: consistent over-cap shows exhausted; inconsistent evidence stays unknown
+PASS Worker day mismatch: no refusal reason or debit; lost reservation acknowledgement replays receipt with one debit only
+PASS: canonical Free ledger fences, retries, quotas, dispatch/settlement, rollover and cleanup (real local Workerd D1)
+PASS existing closure + separate receipt + due hard erasure before candidate tables
+BLOCKER exact closure refuses linked owners once candidate tables exist (including empty owner)
+PASS stopped source restart retains exact ledger, counters, survivor revision evidence
+PASS unresolved ledger prevents entire provisional cleanup; exact prior rows, grants, draft and shared charge unchanged
+PASS terminal-only provisional cleanup and independent receipt; survivor exact, shared budget never refunded
+PASS physical local older restore re-closes erased owner, preserves survivor and charges; actual coverage refuses unfreeze with new dependencies
+PASS independent staged history review: unproven Workspace erasure refused, complete legacy-only evidence recognized, no promotion or traffic
+PASS exact frozen legacy history staged for review only: lost ack, wrong pin and atomic conflict, no source/legacy/operational receipt changes
+PASS physical and schema-role isolation: exact legacy schedule reconciled and pruned only legacy receipts; crossed ledger roles refused
+BLOCKER exact closure refuses linked owners once candidate tables exist (including empty owner)
+PASS explicit workspace close: reviewed schema and ready source only, access revoked, independent receipt, both drafts and usage preserved
+PASS independently pinned exact fixture DDL: close-only and expanded manifests are not interchangeable; same-name definition change refused
+PASS acknowledgement-only erasure recovery cannot initiate a due deletion; exact already-committed receipt is reconcilable
+PASS terminal erasure candidate: unresolved retained; both lost acknowledgements reconciled at exact source time; no repeated delete or shared refund
+PASS source-first lifecycle freeze: in-flight ready erase refused; partial ledger outage stays source-frozen; both markers confirmed on retry
+PASS drain evidence: live OAuth phases 0/1 block; expired and terminal flows do not; reads leave fixture state unchanged
+PASS read-only retention horizon: complete inventory, same-second overlap, indefinite backup and legacy pruner refusal, unchanged receipts
+PASS bounded direct verified opener rejects mismatched source, revokes duplicate token and removes unused/failed clones
+PASS reverse restore inventory blocks closed zero-project owner missing independent receipt, despite complete forward receipt replay
+PASS interleaved target-title or receipt-ledger freeze change between initial and final sweeps refuses complete packet; no target unfreeze
+PASS frozen restore replay on two byte-verified private copies: exact surviving/close-only drafts, no erased resurrection, unresolved kept frozen, unchanged independent receipts and shared quota
+PASS workspace closure with zero projects: receipt-matched delayed queue, revoked retry refused, unchanged rows and shared quota
+PASS manual operator close-only case preflight: verified founder+owner case; 14 invalid/protected/frozen cases refused, no source/receipt/quota mutation
+PASS bounded Workspace closure receipt recovery: missed acknowledgement, frozen/wrong incarnation refusal, exact immutable closure only, zero-project accounts and shared quota preserved
+PASS interrupted closure reconciliation retains committed receipt but refuses complete page on source freeze; explicit isolated retry confirms
+PASS before-backup source/independent cut detects missing zero-project receipt or unqueued inactive identity; complete only after exact reconciliation and freeze
+PASS exact 25-closure frozen inventory accepted; 26th closure refuses complete cut without deleting, thawing, or changing shared quota
+PASS explicit two-page 26-owner receipt cut; invalid bounds or ledger thaw between pages fail closed; both inventories and shared quota unchanged
+PASS isolated manual close-only fixture: trusted case consumed once, uncertain claim writes nothing, exact actor revoked, immutable receipt, protected owner and quota preserved; 27-owner cut reconciles
+PASS manual case lost source acknowledgment reconciles without re-close; lost independent receipt acknowledgment readback confirms exact commit; 29-owner cut reconciles
+PASS manual close acknowledgment refuses final source freeze and ledger DDL drift after receipt commit; does not erase, retry, or change shared quota
+PASS independent staged history review: unproven Workspace erasure refused, complete legacy-only evidence recognized, no promotion or traffic
+PASS exact frozen legacy history staged for review only: lost ack, wrong pin and atomic conflict, no source/legacy/operational receipt changes
+PASS physical and schema-role isolation: exact legacy schedule reconciled and pruned only legacy receipts; crossed ledger roles refused
+BLOCKER exact closure refuses linked owners once candidate tables exist (including empty owner)
+PASS explicit workspace close: reviewed schema and ready source only, access revoked, independent receipt, both drafts and usage preserved
+PASS independently pinned exact fixture DDL: close-only and expanded manifests are not interchangeable; same-name definition change refused
+PASS acknowledgement-only erasure recovery cannot initiate a due deletion; exact already-committed receipt is reconcilable
+PASS terminal erasure candidate: unresolved retained; both lost acknowledgements reconciled at exact source time; no repeated delete or shared refund
+PASS source-first lifecycle freeze: in-flight ready erase refused; partial ledger outage stays source-frozen; both markers confirmed on retry
+PASS drain evidence: live OAuth phases 0/1 block; expired and terminal flows do not; reads leave fixture state unchanged
+PASS read-only retention horizon: complete inventory, same-second overlap, indefinite backup and legacy pruner refusal, unchanged receipts
+PASS bounded direct verified opener rejects mismatched source, revokes duplicate token and removes unused/failed clones
+PASS reverse restore inventory blocks closed zero-project owner missing independent receipt, despite complete forward receipt replay
+PASS interleaved target-title or receipt-ledger freeze change between initial and final sweeps refuses complete packet; no target unfreeze
+PASS frozen restore replay on two byte-verified private copies: exact surviving/close-only drafts, no erased resurrection, unresolved kept frozen, unchanged independent receipts and shared quota
+PASS workspace closure with zero projects: receipt-matched delayed queue, revoked retry refused, unchanged rows and shared quota
+PASS manual operator close-only case preflight: verified founder+owner case; 14 invalid/protected/frozen cases refused, no source/receipt/quota mutation
+PASS bounded Workspace closure receipt recovery: missed acknowledgement, frozen/wrong incarnation refusal, exact immutable closure only, zero-project accounts and shared quota preserved
+PASS interrupted closure reconciliation retains committed receipt but refuses complete page on source freeze; explicit isolated retry confirms
+PASS before-backup source/independent cut detects missing zero-project receipt or unqueued inactive identity; complete only after exact reconciliation and freeze
+PASS exact 25-closure frozen inventory accepted; 26th closure refuses complete cut without deleting, thawing, or changing shared quota
+PASS explicit two-page 26-owner receipt cut; invalid bounds or ledger thaw between pages fail closed; both inventories and shared quota unchanged
+PASS isolated manual close-only fixture: trusted case consumed once, uncertain claim writes nothing, exact actor revoked, immutable receipt, protected owner and quota preserved; 27-owner cut reconciles
+PASS manual case lost source acknowledgment reconciles without re-close; lost independent receipt acknowledgment readback confirms exact commit; 29-owner cut reconciles
+PASS manual close acknowledgment refuses final source freeze and ledger DDL drift after receipt commit; does not erase, retry, or change shared quota
+PASS exact raw fixture migration drafts reproduce pinned independent source and receipt DDL, no prior quota changes, frozen roles, immutable receipts; no remote work

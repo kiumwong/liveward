@@ -1,0 +1,19 @@
+PASS 1440 compose signed-in — {"mounted":true,"wired":true}
+PASS 1440 dashboard only + focus — {"projectsHidden":false,"landingHidden":true,"focus":"workspaceMountTitle","heading":"Your websites","overflow":false}
+PASS 1440 dashboard keyboard cycles, no trap — newProjectButton > BODY > studioSkip > homeButton > lw-landing-my-websites > lw-landing-profile > newProjectButton > BODY
+PASS 1440 editor only, tabs labelled — {"editorHidden":false,"projectsHidden":true,"historyLabel":"Revision history","historyRole":"list","tabs":["tabDesign:true","tabSections:false","tabRefine:false","tabPhotos:false"],"overflow":false}
+PASS 1440 history list accessible name — {"editorHidden":false,"projectsHidden":true,"historyLabel":"Revision history","historyRole":"list","tabs":["tabDesign:true","tabSections:false","tabRefine:false","tabPhotos:false"],"overflow":false}
+PASS 1440 editor tabs arrow-key moves focus — tabSections
+PASS 1440 profile opens, focus inside — {"panelHidden":false,"focus":"profileClose","headingTab":-1,"overflow":false}
+PASS 1440 profile Escape closes + focus returns — {"panelHidden":true,"focus":"lw-landing-profile"}
+PASS 1440 no page errors
+PASS 390 compose signed-in — {"mounted":true,"wired":true}
+PASS 390 dashboard only + focus — {"projectsHidden":false,"landingHidden":true,"focus":"workspaceMountTitle","heading":"Your websites","overflow":false}
+PASS 390 dashboard keyboard cycles, no trap — newProjectButton > BODY > studioSkip > homeButton > lw-landing-my-websites > lw-landing-profile > newProjectButton > BODY
+PASS 390 editor only, tabs labelled — {"editorHidden":false,"projectsHidden":true,"historyLabel":"Revision history","historyRole":"list","tabs":["tabDesign:true","tabSections:false","tabRefine:false","tabPhotos:false"],"overflow":false}
+PASS 390 history list accessible name — {"editorHidden":false,"projectsHidden":true,"historyLabel":"Revision history","historyRole":"list","tabs":["tabDesign:true","tabSections:false","tabRefine:false","tabPhotos:false"],"overflow":false}
+PASS 390 editor tabs arrow-key moves focus — tabSections
+PASS 390 profile opens, focus inside — {"panelHidden":false,"focus":"profileClose","headingTab":-1,"overflow":false}
+PASS 390 profile Escape closes + focus returns — {"panelHidden":true,"focus":"lw-landing-profile"}
+PASS 390 no page errors
+TOTAL 18/18

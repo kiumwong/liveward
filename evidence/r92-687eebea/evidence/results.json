@@ -1,0 +1,96 @@
+{
+  "pass": 18,
+  "total": 18,
+  "results": [
+    {
+      "name": "1440 compose signed-in",
+      "ok": true,
+      "detail": "{\"mounted\":true,\"wired\":true}"
+    },
+    {
+      "name": "1440 dashboard only + focus",
+      "ok": true,
+      "detail": "{\"projectsHidden\":false,\"landingHidden\":true,\"focus\":\"workspaceMountTitle\",\"heading\":\"Your websites\",\"overflow\":false}"
+    },
+    {
+      "name": "1440 dashboard keyboard cycles, no trap",
+      "ok": true,
+      "detail": "newProjectButton > BODY > studioSkip > homeButton > lw-landing-my-websites > lw-landing-profile > newProjectButton > BODY"
+    },
+    {
+      "name": "1440 editor only, tabs labelled",
+      "ok": true,
+      "detail": "{\"editorHidden\":false,\"projectsHidden\":true,\"historyLabel\":\"Revision history\",\"historyRole\":\"list\",\"tabs\":[\"tabDesign:true\",\"tabSections:false\",\"tabRefine:false\",\"tabPhotos:false\"],\"overflow\":false}"
+    },
+    {
+      "name": "1440 history list accessible name",
+      "ok": true,
+      "detail": "{\"editorHidden\":false,\"projectsHidden\":true,\"historyLabel\":\"Revision history\",\"historyRole\":\"list\",\"tabs\":[\"tabDesign:true\",\"tabSections:false\",\"tabRefine:false\",\"tabPhotos:false\"],\"overflow\":false}"
+    },
+    {
+      "name": "1440 editor tabs arrow-key moves focus",
+      "ok": true,
+      "detail": "tabSections"
+    },
+    {
+      "name": "1440 profile opens, focus inside",
+      "ok": true,
+      "detail": "{\"panelHidden\":false,\"focus\":\"profileClose\",\"headingTab\":-1,\"overflow\":false}"
+    },
+    {
+      "name": "1440 profile Escape closes + focus returns",
+      "ok": true,
+      "detail": "{\"panelHidden\":true,\"focus\":\"lw-landing-profile\"}"
+    },
+    {
+      "name": "1440 no page errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "390 compose signed-in",
+      "ok": true,
+      "detail": "{\"mounted\":true,\"wired\":true}"
+    },
+    {
+      "name": "390 dashboard only + focus",
+      "ok": true,
+      "detail": "{\"projectsHidden\":false,\"landingHidden\":true,\"focus\":\"workspaceMountTitle\",\"heading\":\"Your websites\",\"overflow\":false}"
+    },
+    {
+      "name": "390 dashboard keyboard cycles, no trap",
+      "ok": true,
+      "detail": "newProjectButton > BODY > studioSkip > homeButton > lw-landing-my-websites > lw-landing-profile > newProjectButton > BODY"
+    },
+    {
+      "name": "390 editor only, tabs labelled",
+      "ok": true,
+      "detail": "{\"editorHidden\":false,\"projectsHidden\":true,\"historyLabel\":\"Revision history\",\"historyRole\":\"list\",\"tabs\":[\"tabDesign:true\",\"tabSections:false\",\"tabRefine:false\",\"tabPhotos:false\"],\"overflow\":false}"
+    },
+    {
+      "name": "390 history list accessible name",
+      "ok": true,
+      "detail": "{\"editorHidden\":false,\"projectsHidden\":true,\"historyLabel\":\"Revision history\",\"historyRole\":\"list\",\"tabs\":[\"tabDesign:true\",\"tabSections:false\",\"tabRefine:false\",\"tabPhotos:false\"],\"overflow\":false}"
+    },
+    {
+      "name": "390 editor tabs arrow-key moves focus",
+      "ok": true,
+      "detail": "tabSections"
+    },
+    {
+      "name": "390 profile opens, focus inside",
+      "ok": true,
+      "detail": "{\"panelHidden\":false,\"focus\":\"profileClose\",\"headingTab\":-1,\"overflow\":false}"
+    },
+    {
+      "name": "390 profile Escape closes + focus returns",
+      "ok": true,
+      "detail": "{\"panelHidden\":true,\"focus\":\"lw-landing-profile\"}"
+    },
+    {
+      "name": "390 no page errors",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

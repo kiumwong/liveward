@@ -1,0 +1,104 @@
+PASS 1440 flag-off legacy only — {"rootHidden":true,"legacyHidden":false,"mounted":null}
+PASS 1440 flag-off editor legacy regression — {"rootHidden":true,"legacyHidden":true,"editorHidden":false}
+PASS 1440 flag-off Home legacy regression — {"rootHidden":true,"legacyHidden":false,"editorHidden":true}
+PASS 1440 flag-off no errors/overflow
+PASS 390 flag-off legacy only — {"rootHidden":true,"legacyHidden":false,"mounted":null}
+PASS 390 flag-off editor legacy regression — {"rootHidden":true,"legacyHidden":true,"editorHidden":false}
+PASS 390 flag-off Home legacy regression — {"rootHidden":true,"legacyHidden":false,"editorHidden":true}
+PASS 390 flag-off no errors/overflow
+PASS 1440 compose signed-in wired — {"mounted":true,"wired":true}
+PASS 1440 keyboard reaches Create from brief — lw-landing-create > lw-landing-clarify-open > SUMMARY > SUMMARY > lw-landing-search > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template
+PASS 1440 no focus trap / body loss — lw-landing-create,lw-landing-clarify-open,SUMMARY,SUMMARY,lw-landing-search,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template
+PASS 1440 consent opens, exact reset, safe focus — {"open":true,"quota":"Free allowance: 2 of 2 generations and 3 of 3 refinements left today. Resets Thu, Dec 24, 7:00 PM EST (midnight UTC).","focus":"lw-landing-consent-cancel"}
+PASS 1440 creating status visible + aria-busy + disabled — {"visible":"Creating your website…","sr":"","busy":"true","disabled":true}
+PASS 1440 single live announcement (sr node empty/not live) — {"visible":"Creating your website…","sr":"","busy":"true","disabled":true}
+PASS 1440 ready status, editor focus, submit once, busy cleared — {"visible":"Your website draft is ready in the editor.","sr":"","focus":"editorHeading","submit":1,"busy":null}
+PASS 1440 never claims Saved — Your website draft is ready in the editor.
+PASS 1440 editor stage hides R9.2+legacy, shows editor — {"rootHidden":true,"legacyHidden":true,"editorHidden":false}
+PASS 1440 Home returns to R9.2 only — {"rootHidden":false,"legacyHidden":true,"editorHidden":true,"focus":"lw-landing-heading"}
+PASS 1440 Home focus rescued to landing heading (not body) — {"rootHidden":false,"legacyHidden":true,"editorHidden":true,"focus":"lw-landing-heading"}
+PASS 1440 projects stage hides R9.2+legacy — {"rootHidden":true,"legacyHidden":true,"projectsHidden":false,"editorHidden":true,"focus":"workspaceMountTitle"}
+PASS 1440 dashboard focus on workspace title, editor hidden — {"rootHidden":true,"legacyHidden":true,"projectsHidden":false,"editorHidden":true,"focus":"workspaceMountTitle"}
+PASS 1440 Home from projects returns R9.2 only — {"rootHidden":false,"legacyHidden":true,"projectsHidden":true,"focus":"lw-landing-heading"}
+PASS 1440 Home from dashboard focus rescued to landing heading — {"rootHidden":false,"legacyHidden":true,"projectsHidden":true,"focus":"lw-landing-heading"}
+PASS 1440 no page errors / no overflow
+1440 create outline when focused: solid/3px
+PASS 1440 failure status honest, focus back to Create, idea kept — {"visible":"That didn't generate. Your idea is kept — you can try again.","focus":"lw-landing-create","brief":"A bakery in Queens."}
+PASS 390 compose signed-in wired — {"mounted":true,"wired":true}
+PASS 390 keyboard reaches Create from brief — lw-landing-create > lw-landing-clarify-open > SUMMARY > SUMMARY > lw-landing-search > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template > lw-landing-template
+PASS 390 no focus trap / body loss — lw-landing-create,lw-landing-clarify-open,SUMMARY,SUMMARY,lw-landing-search,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template,lw-landing-template
+PASS 390 consent opens, exact reset, safe focus — {"open":true,"quota":"Free allowance: 2 of 2 generations and 3 of 3 refinements left today. Resets Thu, Dec 24, 7:00 PM EST (midnight UTC).","focus":"lw-landing-consent-cancel"}
+PASS 390 creating status visible + aria-busy + disabled — {"visible":"Creating your website…","sr":"","busy":"true","disabled":true}
+PASS 390 single live announcement (sr node empty/not live) — {"visible":"Creating your website…","sr":"","busy":"true","disabled":true}
+PASS 390 ready status, editor focus, submit once, busy cleared — {"visible":"Your website draft is ready in the editor.","sr":"","focus":"editorHeading","submit":1,"busy":null}
+PASS 390 never claims Saved — Your website draft is ready in the editor.
+PASS 390 editor stage hides R9.2+legacy, shows editor — {"rootHidden":true,"legacyHidden":true,"editorHidden":false}
+PASS 390 Home returns to R9.2 only — {"rootHidden":false,"legacyHidden":true,"editorHidden":true,"focus":"lw-landing-heading"}
+PASS 390 Home focus rescued to landing heading (not body) — {"rootHidden":false,"legacyHidden":true,"editorHidden":true,"focus":"lw-landing-heading"}
+PASS 390 projects stage hides R9.2+legacy — {"rootHidden":true,"legacyHidden":true,"projectsHidden":false,"editorHidden":true,"focus":"workspaceMountTitle"}
+PASS 390 dashboard focus on workspace title, editor hidden — {"rootHidden":true,"legacyHidden":true,"projectsHidden":false,"editorHidden":true,"focus":"workspaceMountTitle"}
+PASS 390 Home from projects returns R9.2 only — {"rootHidden":false,"legacyHidden":true,"projectsHidden":true,"focus":"lw-landing-heading"}
+PASS 390 Home from dashboard focus rescued to landing heading — {"rootHidden":false,"legacyHidden":true,"projectsHidden":true,"focus":"lw-landing-heading"}
+PASS 390 no page errors / no overflow
+390 create outline when focused: solid/3px
+PASS 390 failure status honest, focus back to Create, idea kept — {"visible":"That didn't generate. Your idea is kept — you can try again.","focus":"lw-landing-create","brief":"A bakery in Queens."}
+PASS 1440 template unsupported disclosed on select — {"status":"Restaurants & cafés starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt.","label":"Restaurants & cafésWarm editorial · menu & locationSelected prompt · template not applied yet — tap to clear","brief":531}
+PASS 1440 template unsupported blocks pre-consent zero dispatch — {"open":false,"status":"That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.","submit":0,"focusClass":"lw-landing-template"}
+PASS 1440 template clear keeps edited prompt, announced once, focus stable index — {"status":"Template selection cleared. Your edited prompt is kept and will be used as written.","focusIndex":"0","brief":531}
+PASS 1440 cleared template creates once from prompt to editor — {"status":"Your website draft is ready in the editor.","submit":1,"lastTemplate":-1,"focus":"editorHeading"}
+PASS 1440 template journey Home returns R9.2 only — {"rootHidden":false,"legacyHidden":true,"editorHidden":true}
+PASS 1440 template journey no errors
+PASS 1440 supported template dispatched exactly once — {"submit":1,"lastTemplate":1}
+PASS 1440 selected starter text present in prompt handed to submit — Create a sophisticated portfolio for my business, an independent creative studio. Palette: off-white, near-black and one muted accent. Headings in Syne, set lar
+PASS 1440 stale-quota shows unavailable no stale counts — {"open":true,"quota":"We couldn't check your remaining allowance. Creating will confirm it first."}
+PASS 1440 identity-quota shows unavailable no stale counts — {"open":true,"quota":"We couldn't check your remaining allowance. Creating will confirm it first."}
+PASS 1440 identity switch fences result, idea kept — {"status":"Your account changed while creating, so the result wasn't applied. Your idea is kept — check My websites before creating again.","submit":1,"brief":"A bakery in Queens."}
+PASS 1440 filtered gallery focus uses stable template index — {"searchWord":"Retail & boutiques","focusIndex":"5","domPos":0,"count":1,"status":"That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept."}
+PASS 1440 dashboard refresh failure stays on landing honestly — {"rootHidden":false,"projectsHidden":true,"status":"Your websites couldn't open. Your idea is kept here."}
+PASS 1440 token refresh does not false-fence quota — {"quota":"Free allowance: 2 of 2 generations and 3 of 3 refinements left today. Resets Thu, Dec 24, 7:00 PM EST (midnight UTC)."}
+PASS 390 template unsupported disclosed on select — {"status":"Restaurants & cafés starter prompt added. The template selection itself isn't applied by Create yet — clear it before creating, or keep editing the prompt.","label":"Restaurants & cafésWarm editorial · menu & locationSelected prompt · template not applied yet — tap to clear","brief":531}
+PASS 390 template unsupported blocks pre-consent zero dispatch — {"open":false,"status":"That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept.","submit":0,"focusClass":"lw-landing-template"}
+PASS 390 template clear keeps edited prompt, announced once, focus stable index — {"status":"Template selection cleared. Your edited prompt is kept and will be used as written.","focusIndex":"0","brief":531}
+PASS 390 cleared template creates once from prompt to editor — {"status":"Your website draft is ready in the editor.","submit":1,"lastTemplate":-1,"focus":"editorHeading"}
+PASS 390 template journey Home returns R9.2 only — {"rootHidden":false,"legacyHidden":true,"editorHidden":true}
+PASS 390 template journey no errors
+PASS 390 supported template dispatched exactly once — {"submit":1,"lastTemplate":1}
+PASS 390 selected starter text present in prompt handed to submit — Create a sophisticated portfolio for my business, an independent creative studio. Palette: off-white, near-black and one muted accent. Headings in Syne, set lar
+PASS 390 stale-quota shows unavailable no stale counts — {"open":true,"quota":"We couldn't check your remaining allowance. Creating will confirm it first."}
+PASS 390 identity-quota shows unavailable no stale counts — {"open":true,"quota":"We couldn't check your remaining allowance. Creating will confirm it first."}
+PASS 390 identity switch fences result, idea kept — {"status":"Your account changed while creating, so the result wasn't applied. Your idea is kept — check My websites before creating again.","submit":1,"brief":"A bakery in Queens."}
+PASS 390 filtered gallery focus uses stable template index — {"searchWord":"Retail & boutiques","focusIndex":"5","domPos":0,"count":1,"status":"That starter template isn't applied by Create yet, so nothing was sent. Tap the selected template to clear it and create from your edited prompt. Your idea is kept."}
+PASS 390 dashboard refresh failure stays on landing honestly — {"rootHidden":false,"projectsHidden":true,"status":"Your websites couldn't open. Your idea is kept here."}
+PASS 390 token refresh does not false-fence quota — {"quota":"Free allowance: 2 of 2 generations and 3 of 3 refinements left today. Resets Thu, Dec 24, 7:00 PM EST (midnight UTC)."}
+PASS landing gate exact-true only, workspace flag does not enable landing — {"exactTrue":true,"workspaceTrue":false,"falseBody":false,"globalSpoofMounted":false}
+PASS global flag spoof does not auto-mount landing — {"exactTrue":true,"workspaceTrue":false,"falseBody":false,"globalSpoofMounted":false}
+PASS focus rescued then restored to exact element on stage return — {"during":"landingHeading","after":"tabDesign"}
+PASS 1440 combined Create->editor ready focus — {"focus":"editorHeading","editorHidden":false,"status":"Your website draft is ready in the editor."}
+PASS 1440 combined Photos tab panel + upload, Design hidden — {"panelHidden":false,"selected":"true","upload":true,"designHidden":true}
+PASS 1440 combined dashboard mounts before editor, signed-out private controls hidden — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 1440 combined signed-out status honest, never Saved — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 1440 dashboard search count ordinary text, no second live region — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 1440 combined no page errors / overflow
+PASS 390 combined Create->editor ready focus — {"focus":"editorHeading","editorHidden":false,"status":"Your website draft is ready in the editor."}
+PASS 390 combined Photos tab panel + upload, Design hidden — {"panelHidden":false,"selected":"true","upload":true,"designHidden":true}
+PASS 390 combined dashboard mounts before editor, signed-out private controls hidden — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 390 combined signed-out status honest, never Saved — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 390 dashboard search count ordinary text, no second live region — {"enabled":true,"beforeEditor":true,"saveHidden":true,"searchHidden":true,"listHidden":true,"status":"Signed out — sign in to see your websites","searchStatusLive":null}
+PASS 390 combined no page errors / overflow
+PASS 1440 sliceV dashboard active, one shared live region — {"enabled":true,"searchHidden":false,"cards":2,"liveRegions":1,"searchLive":null}
+PASS 1440 sliceV typing shows visible count, not yet announced — {"count":"1 of 2 websites shown","shared":"Not saved yet"}
+PASS 1440 sliceV settled search announced via shared region once — {"count":"1 of 2 websites shown","shared":"1 of 2 websites shown","visible":1}
+PASS 1440 sliceV zero results announced settled — {"count":"No websites match your search","shared":"No websites match your search"}
+PASS 1440 sliceV clearing announced settled, all shown — {"count":"","shared":"Search cleared. 2 of 2 websites shown","visible":2}
+PASS 1440 sliceV account switch clears stale search, no stale announcement — {"q":"","count":"","shared":"Not saved yet","titles":["Beta siteRenameDelete"]}
+PASS 1440 sliceV starter text reaches canonical send, metadata echoed, capability declared (#239) — {"status":"completed","echo":1,"sentKind":"generate","promptLen":536,"sentLen":536,"same":true,"hasPalette":true,"declared":true}
+PASS 1440 sliceV no page errors
+PASS 390 sliceV dashboard active, one shared live region — {"enabled":true,"searchHidden":false,"cards":2,"liveRegions":1,"searchLive":null}
+PASS 390 sliceV typing shows visible count, not yet announced — {"count":"1 of 2 websites shown","shared":"Not saved yet"}
+PASS 390 sliceV settled search announced via shared region once — {"count":"1 of 2 websites shown","shared":"1 of 2 websites shown","visible":1}
+PASS 390 sliceV zero results announced settled — {"count":"No websites match your search","shared":"No websites match your search"}
+PASS 390 sliceV clearing announced settled, all shown — {"count":"","shared":"Search cleared. 2 of 2 websites shown","visible":2}
+PASS 390 sliceV account switch clears stale search, no stale announcement — {"q":"","count":"","shared":"Not saved yet","titles":["Beta siteRenameDelete"]}
+PASS 390 sliceV starter text reaches canonical send, metadata echoed, capability declared (#239) — {"status":"completed","echo":1,"sentKind":"generate","promptLen":536,"sentLen":536,"same":true,"hasPalette":true,"declared":true}
+PASS 390 sliceV no page errors
+101/101 PASS, defects present: 0/0
