@@ -22,6 +22,7 @@ import {
   isCanonicalQuotaView,
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
+import { createSectionStudioHost } from "../section-studio-host.mjs";
 import { createAttemptRecovery } from "../create-attempt-recovery.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 import {
@@ -2250,6 +2251,33 @@ async function bootstrapStudioJoinInner({
   doc.addEventListener?.("liveward:stage", (e) => {
     if (e?.detail === "projects" && identityHolder.get()) quotaAdapter.refresh().catch(() => {});
   });
+  // #69 section editor host wiring (Kevin, Job 8155610061 on #244):
+  // mounts into the real #sectionsPanel only when the separate
+  // section-config signal answers strict true and a verified
+  // canonical head is open; otherwise legacy Studio is untouched and
+  // no section call is made. Sync on stage changes (project open
+  // lands in the editor stage) and once now; identity loss makes
+  // readCanonicalHead return null, which tears the editor down and
+  // restores the read-only outline on the next sync.
+  const sectionHost = createSectionStudioHost({
+    document: doc,
+    fetchFn,
+    getHead: () => mount.readCanonicalHead?.() ?? null,
+    getAccountRef: () => identityHolder.get()?.accountRef ?? null,
+    onAnnouncement: (m) => live.announce(m),
+    // Validated Apply/Undo receipts advance the canonical head +
+    // adapter write base (owner-fenced in workspace-mount); a
+    // missing port fails closed and the head stays stale.
+    onHeadAdvance: (receipt) =>
+      mount.advanceCanonicalHeadFromSectionReceipt?.(receipt) ?? {
+        action: "blocked",
+        reason: "port_unavailable",
+      },
+  });
+  doc.addEventListener?.("liveward:stage", () => {
+    sectionHost.sync().catch(() => {});
+  });
+  sectionHost.sync().catch(() => {});
   // Generation: canonical client only (see section 3). Verified
   // identity from account-binding; canApply + lease double fence;
   // apply only through the seam. No canonical client = blocked.

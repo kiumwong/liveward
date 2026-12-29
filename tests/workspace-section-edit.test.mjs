@@ -1,0 +1,614 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
+import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
+import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
+import { digestToken } from "../src/auth/session.mjs";
+import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
+import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
+import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
+
+const origin = "https://studio.example.invalid";
+const token = (n) => Buffer.alloc(32, n).toString("base64url");
+const uid = () => crypto.randomUUID();
+const document = { documentContractVersion: 1, html: "<html><body>Private</body></html>" };
+
+async function fixture(t) {
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec("PRAGMA foreign_keys=ON");
+  for (const statement of [
+    ...googleAccountSchema,
+    ...publicOAuthSchema,
+    ...publicCallbackSchema,
+    ...workspaceSchema,
+    ...sectionRevisionSchema,
+  ])
+    sql.exec(statement);
+  let beforeScoped = () => {};
+  // Small synchronous SQLite adapter; an injected hook changes auth state
+  // after the HTTP resolver's two lookups but before the store's SQL action.
+  const db = {
+    withSession(mode) {
+      assert.equal(mode, "first-primary");
+      return {
+        prepare(statement) {
+          return {
+            bind(...args) {
+              const bound = db.prepare(statement).bind(...args);
+              return { all: async () => bound.run() };
+            },
+          };
+        },
+      };
+    },
+    prepare(statement) {
+      return {
+        bind(...args) {
+          const run = () => {
+            const params = Object.fromEntries(args.map((v, i) => [String(i + 1), v]));
+            const stmt = sql.prepare(statement);
+            const results = stmt.columns().length ? stmt.all(params) : (stmt.run(params), []);
+            return { success: true, results };
+          };
+          return {
+            run,
+            async first() {
+              return run().results[0] ?? null;
+            },
+            async all() {
+              beforeScoped();
+              return run();
+            },
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      beforeScoped();
+      sql.exec("BEGIN");
+      try {
+        const results = statements.map((s) => s.run());
+        sql.exec("COMMIT");
+        return results;
+      } catch (cause) {
+        sql.exec("ROLLBACK");
+        throw cause;
+      }
+    },
+  };
+  const a = uid(),
+    b = uid();
+  const now = Date.now();
+  for (const owner of [a, b])
+    sql
+      .prepare("INSERT INTO auth_accounts VALUES (?,?,?,1)")
+      .run(owner, "https://accounts.google.com", owner);
+  const digests = [];
+  for (const [n, owner, linked] of [
+    [1, a, true],
+    [2, b, true],
+    [3, a, true],
+    [4, a, false],
+  ]) {
+    const digest = await digestToken(token(n));
+    digests[n] = digest;
+    sql
+      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+      .run(digest, owner, now + 60000);
+    if (!linked) continue;
+    const state = "state-" + n;
+    sql
+      .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
+      .run(state, "challenge-" + n, "proof-" + n, "browser-" + n, "", "", now - 1000, now + 1000);
+    sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(state, digest);
+  }
+  const handle = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => now,
+    sectionEditing: true,
+  });
+  const request = (n, ref, path, method = "GET", body) =>
+    handle(
+      new Request(origin + path, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + token(n),
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          ...(ref === undefined ? {} : { "X-Liveward-Account-Ref": ref }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+  const ns = async (n) =>
+    (await (await request(n, undefined, "/api/workspace/account-binding")).json()).accountRef;
+  const refA = await ns(1),
+    refB = await ns(2);
+  return {
+    sql,
+    db,
+    now,
+    a,
+    b,
+    digests,
+    request,
+    handle,
+    refA,
+    refB,
+    ns,
+    race: (fn) => {
+      beforeScoped = fn;
+    },
+  };
+}
+
+// #69 section edit over the bound account API, on in-memory SQLite with the
+// real schema and SQL. Synthetic accounts and sessions only; no inference.
+const base = () => ({
+  id: "draft",
+  sectionContractVersion: 1,
+  sections: [
+    {
+      id: "hero",
+      kind: "hero",
+      fields: { title: "Corner Cafe", body: "Coffee", ctaLabel: "Visit", ctaTarget: "contact" },
+    },
+    { id: "contact", kind: "contact", fields: { title: "Find us", body: "1 Main St" } },
+  ],
+});
+async function seeded(t) {
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  assert.equal(created.status, 201);
+  const projectId = (await created.json()).project.id;
+  // The account API can't yet write a manifest (account generation returns
+  // HTML), so the synthetic structured site is stored directly.
+  const store = createRevisionStore(f.db, { expectedAccountId: f.a });
+  const first = await store.apply({
+    sessionDigest: f.digests[1],
+    now: f.now,
+    operationId: uid(),
+    projectId,
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: base(),
+  });
+  assert.equal(first.status, "ok");
+  const path = "/api/projects/" + projectId;
+  const count = () =>
+    f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(projectId)
+      .n;
+  const pointer = () => ({
+    ...f.sql
+      .prepare("SELECT revision_id, draft_version FROM workspace_projects WHERE id=?")
+      .get(projectId),
+  });
+  const call = async (route, method, body, n = 1, ref = f.refA) => {
+    const res = await f.request(n, ref, path + route, method, body);
+    return { status: res.status, body: await res.json(), headers: res.headers };
+  };
+  return { ...f, projectId, path, base: first.revisionId, count, pointer, call };
+}
+
+test("hero example: preview writes nothing, apply once, replay, lost ack, stale, undo, reopen", async (t) => {
+  const f = await seeded(t);
+  const B = f.base;
+  const hero = { sectionId: "hero", changes: { title: "New heading" } };
+
+  // Preview (and so Cancel) leaves the store unchanged.
+  const preview = await f.call("/draft/section-preview", "POST", { baseRevisionId: B, ...hero });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.revision.id, "rev-candidate");
+  assert.equal(preview.body.revision.sections[0].fields.title, "New heading");
+  assert.deepEqual(preview.body.revision.sections[1], base().sections[1]);
+  assert.match(preview.body.html, /New heading/);
+  assert.doesNotMatch(preview.body.html, /<script/i);
+  assert.equal(preview.headers.get("Cache-Control"), "no-store, private");
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.pointer(), { revision_id: B, draft_version: 1 });
+
+  // Apply v1 -> v2.
+  const apply = { operationId: uid(), baseRevisionId: B, draftVersion: 1, ...hero };
+  const applied = await f.call("/draft/section", "POST", apply);
+  assert.equal(applied.status, 200);
+  assert.equal(applied.body.draftVersion, 2);
+  const N = applied.body.revisionId;
+  assert.notEqual(N, B);
+  assert.equal(f.count(), 2);
+  const read = (await f.call("", "GET")).body.project;
+  assert.equal(read.revisionId, N);
+  assert.equal(read.draftVersion, 2);
+  assert.equal(read.revision.sections[0].fields.title, "New heading");
+  assert.equal(read.revision.sections[0].fields.ctaTarget, "contact");
+  assert.deepEqual(read.revision.sections[1], base().sections[1], "contact is untouched");
+
+  // Duplicate request: same receipt, nothing new written.
+  assert.deepEqual(await f.call("/draft/section", "POST", apply), applied);
+  assert.equal(f.count(), 2);
+  // Lost acknowledgement: the operation reads back as recorded.
+  assert.deepEqual((await f.call("/draft/operations/" + apply.operationId, "GET")).body, {
+    status: "recorded",
+    revisionId: N,
+    draftVersion: 2,
+  });
+  // Same operation ID with a different edit is a conflict, never a silent overwrite.
+  const reused = await f.call("/draft/section", "POST", {
+    ...apply,
+    changes: { title: "Other" },
+  });
+  assert.deepEqual([reused.status, reused.body], [409, { error: "conflict" }]);
+  // Stale edit from an old tab.
+  const stale = await f.call("/draft/section", "POST", { ...apply, operationId: uid() });
+  assert.deepEqual([stale.status, stale.body], [409, { error: "conflict" }]);
+  assert.equal(f.count(), 2);
+
+  // Reading the old revision for preview doesn't move the draft.
+  const old = await f.call("/revisions/" + B, "GET");
+  assert.equal(old.status, 200);
+  assert.equal(old.body.revision.id, "rev-" + B);
+  assert.equal(old.body.revision.sections[0].fields.title, "Corner Cafe");
+  assert.match(old.body.html, /Corner Cafe/);
+  assert.deepEqual(f.pointer(), { revision_id: N, draft_version: 2 });
+
+  // Undo v2 -> v3 restores the original revision; replay returns the same receipt.
+  const undo = { operationId: uid(), revisionId: N, draftVersion: 2 };
+  const undone = await f.call("/draft/undo", "POST", undo);
+  assert.deepEqual([undone.status, undone.body], [200, { revisionId: B, draftVersion: 3 }]);
+  assert.deepEqual(await f.call("/draft/undo", "POST", undo), undone);
+  assert.deepEqual(f.pointer(), { revision_id: B, draft_version: 3 });
+  // The old v1 edit still conflicts after Undo, even though the ID matches again.
+  const again = await f.call("/draft/section", "POST", { ...apply, operationId: uid() });
+  assert.deepEqual([again.status, again.body], [409, { error: "conflict" }]);
+  // A stale view and "nothing to undo" are distinct outcomes (#69 8102759500).
+  const staleUndo = await f.call("/draft/undo", "POST", { ...undo, operationId: uid() });
+  assert.deepEqual([staleUndo.status, staleUndo.body], [409, { error: "conflict" }]);
+  // Current view at the first revision: nothing before it.
+  const firstOp = { operationId: uid(), revisionId: B, draftVersion: 3 };
+  const first = await f.call("/draft/undo", "POST", firstOp);
+  assert.deepEqual([first.status, first.body], [409, { error: "nothing_to_undo" }]);
+  // Stable on retry, and nothing is recorded or moved.
+  assert.deepEqual(await f.call("/draft/undo", "POST", firstOp), first);
+  assert.deepEqual(f.pointer(), { revision_id: B, draft_version: 3 });
+  // A stale view of the first revision is still a conflict, not nothing_to_undo.
+  const staleFirst = await f.call("/draft/undo", "POST", {
+    ...firstOp,
+    operationId: uid(),
+    draftVersion: 1,
+  });
+  assert.deepEqual([staleFirst.status, staleFirst.body], [409, { error: "conflict" }]);
+
+  // Exact reopen from a fresh handler and session of the same account.
+  const fresh = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db: f.db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => f.now,
+    sectionEditing: true,
+  });
+  const reopened = await (
+    await fresh(
+      new Request(origin + f.path, {
+        headers: {
+          Cookie: "__Host-liveward_session=" + token(3),
+          Origin: origin,
+          "X-Liveward-Account-Ref": f.refA,
+        },
+      }),
+    )
+  ).json();
+  assert.deepEqual(reopened.project.revision, { ...base(), id: "rev-" + B });
+  assert.equal(reopened.project.draftVersion, 3);
+});
+
+test("invalid section edits are refused with fixed codes and write nothing", async (t) => {
+  const f = await seeded(t);
+  const cases = [
+    [{ sectionId: "hero", changes: { heading: "x" } }, "invalid_field"],
+    [{ sectionId: "hero", changes: { title: "<b>x</b>" } }, "invalid_text"],
+    [{ sectionId: "hero", changes: { title: " " } }, "invalid_text"],
+    [{ sectionId: "hero", changes: { ctaTarget: "nowhere" } }, "invalid_cta_target"],
+    [{ sectionId: "hero", changes: { ctaTarget: "hero" } }, "self_cta"],
+    [{ sectionId: "contact", changes: {} }, "empty_edit"],
+    [{ sectionId: "menu", changes: { title: "x" } }, "unknown_section"],
+    [{ sectionId: "Hero!", changes: { title: "x" } }, "unknown_section"],
+  ];
+  for (const [edit, code] of cases) {
+    for (const [route, extra] of [
+      ["/draft/section-preview", {}],
+      ["/draft/section", { operationId: uid(), draftVersion: 1 }],
+    ]) {
+      const res = await f.call(route, "POST", { baseRevisionId: f.base, ...extra, ...edit });
+      assert.deepEqual([res.status, res.body], [400, { error: "invalid_edit", code }], code);
+      assert.doesNotMatch(JSON.stringify(res.body), /<b>|nowhere/);
+    }
+  }
+  // Malformed requests.
+  for (const body of [
+    { baseRevisionId: f.base, sectionId: "hero" },
+    { baseRevisionId: "rev-" + f.base, sectionId: "hero", changes: { title: "x" } },
+    { baseRevisionId: f.base, sectionId: "hero", changes: { title: "x" }, extra: 1 },
+  ])
+    assert.equal((await f.call("/draft/section-preview", "POST", body)).status, 400);
+  assert.equal(
+    (
+      await f.call("/draft/section", "POST", {
+        operationId: uid(),
+        baseRevisionId: f.base,
+        draftVersion: 0,
+        sectionId: "hero",
+        changes: { title: "x" },
+      })
+    ).status,
+    400,
+  );
+  assert.equal((await f.call("/draft/section", "GET")).status, 405);
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.pointer(), { revision_id: f.base, draft_version: 1 });
+});
+
+test("section routes stay inside the owner's project and leave HTML sites alone", async (t) => {
+  const f = await seeded(t);
+  const edit = { sectionId: "hero", changes: { title: "Taken" } };
+  // Another account: not found for reads, previews and applies.
+  assert.equal((await f.call("/revisions/" + f.base, "GET", undefined, 2, f.refB)).status, 404);
+  const foreign = await f.call(
+    "/draft/section",
+    "POST",
+    { operationId: uid(), baseRevisionId: f.base, draftVersion: 1, ...edit },
+    2,
+    f.refB,
+  );
+  assert.equal(foreign.status, 404);
+  // Wrong displayed account.
+  assert.equal((await f.call("/revisions/" + f.base, "GET", undefined, 2, f.refA)).status, 409);
+  // A revision of another project of the same account is not found here.
+  const other = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Salon",
+    brief: "A salon",
+  });
+  const otherPath = "/api/projects/" + (await other.json()).project.id;
+  assert.equal((await f.request(1, f.refA, otherPath + "/revisions/" + f.base)).status, 404);
+  const crossed = await f.request(1, f.refA, otherPath + "/draft/section", "POST", {
+    operationId: uid(),
+    baseRevisionId: f.base,
+    draftVersion: 1,
+    ...edit,
+  });
+  assert.equal(crossed.status, 404);
+  // An HTML document project keeps its own path; no section structure is guessed.
+  const saved = await f.request(1, f.refA, otherPath + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    document,
+  });
+  const { revisionId } = await saved.json();
+  const html = await f.request(1, f.refA, otherPath + "/revisions/" + revisionId);
+  assert.equal((await html.json()).html, document.html);
+  for (const [route, extra] of [
+    ["/draft/section-preview", {}],
+    ["/draft/section", { operationId: uid(), draftVersion: 1 }],
+  ]) {
+    const res = await f.request(1, f.refA, otherPath + route, "POST", {
+      baseRevisionId: revisionId,
+      ...extra,
+      ...edit,
+    });
+    assert.deepEqual([res.status, await res.json()], [409, { error: "not_structured" }]);
+  }
+  assert.equal(f.count(), 1);
+});
+
+test("two tabs applying different edits on the same base: exactly one wins", async (t) => {
+  const f = await seeded(t);
+  const results = await Promise.all(
+    ["First tab", "Second tab"].map((title) =>
+      f.call("/draft/section", "POST", {
+        operationId: uid(),
+        baseRevisionId: f.base,
+        draftVersion: 1,
+        sectionId: "hero",
+        changes: { title },
+      }),
+    ),
+  );
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(f.count(), 2);
+  assert.equal(f.pointer().draft_version, 2);
+});
+
+test("section routes don't exist unless section editing is switched on", async (t) => {
+  const f = await seeded(t);
+  for (const sectionEditing of [undefined, false, "true", 1]) {
+    const off = await createBoundWorkspaceHttp({
+      mode: "test",
+      studioOrigin: origin,
+      db: f.db,
+      key: new Uint8Array(32).fill(7),
+      clock: () => f.now,
+      ...(sectionEditing === undefined ? {} : { sectionEditing }),
+    });
+    for (const [route, method, body] of [
+      ["/revisions/" + f.base, "GET"],
+      [
+        "/draft/section-preview",
+        "POST",
+        { baseRevisionId: f.base, sectionId: "hero", changes: { title: "x" } },
+      ],
+      [
+        "/draft/section",
+        "POST",
+        {
+          operationId: uid(),
+          baseRevisionId: f.base,
+          draftVersion: 1,
+          sectionId: "hero",
+          changes: { title: "x" },
+        },
+      ],
+      ["/draft/undo", "POST", { operationId: uid(), revisionId: f.base, draftVersion: 1 }],
+    ]) {
+      const res = await off(
+        new Request(origin + f.path + route, {
+          method,
+          headers: {
+            Cookie: "__Host-liveward_session=" + token(1),
+            Origin: origin,
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            "X-Liveward-Account-Ref": f.refA,
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      );
+      assert.deepEqual([res.status, await res.json()], [404, { error: "not_found" }]);
+    }
+  }
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.pointer(), { revision_id: f.base, draft_version: 1 });
+});
+
+test("first Save of a section-based site stores the section revision, then edits apply to it", async (t) => {
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const path = "/api/projects/" + projectId;
+  const { sectionContractVersion, sections } = base();
+  const revision = { sectionContractVersion, sections };
+  const save = (body, n = 1) => f.request(n, f.refA, path + "/draft", "POST", body);
+  const count = () =>
+    f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(projectId)
+      .n;
+
+  // Malformed section revisions are refused and write nothing.
+  for (const bad of [
+    { ...revision, id: "draft" },
+    { sectionContractVersion: 2, sections: revision.sections },
+    { sectionContractVersion: 1, sections: [] },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: " ", body: "" } }],
+    },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: "x", ctaLabel: "Go" } }],
+    },
+    {
+      sectionContractVersion: 1,
+      sections: [{ id: "hero", kind: "hero", fields: { title: "<b>x</b>" } }],
+    },
+  ]) {
+    const res = await save({
+      operationId: uid(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      revision: bad,
+    });
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+  // A body with both a document and a revision is refused too.
+  assert.equal(
+    (
+      await save({
+        operationId: uid(),
+        baseRevisionId: null,
+        draftVersion: 0,
+        revision,
+        document,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(count(), 0);
+
+  const operationId = uid();
+  const first = await save({ operationId, baseRevisionId: null, draftVersion: 0, revision });
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.equal(receipt.draftVersion, 1);
+  // Replay of the same operation returns the same receipt and writes nothing new.
+  const again = await save({ operationId, baseRevisionId: null, draftVersion: 0, revision });
+  assert.deepEqual(await again.json(), receipt);
+  assert.equal(count(), 1);
+
+  // Reopen returns the stored section revision exactly.
+  const reopened = await (await f.request(1, f.refA, path)).json();
+  assert.deepEqual(reopened.project.revision, { id: "rev-" + receipt.revisionId, ...revision });
+
+  // A section revision is accepted only as the first Save: later whole-revision
+  // Saves are refused and write nothing; changes go through section Apply.
+  const later = await save({
+    operationId: uid(),
+    baseRevisionId: receipt.revisionId,
+    draftVersion: 1,
+    revision,
+  });
+  assert.deepEqual([later.status, await later.json()], [400, { error: "invalid_request" }]);
+  assert.equal(count(), 1);
+
+  // The saved section site is editable section by section.
+  const applied = await f.request(1, f.refA, path + "/draft/section", "POST", {
+    operationId: uid(),
+    baseRevisionId: receipt.revisionId,
+    draftVersion: 1,
+    sectionId: "hero",
+    changes: { title: "Corner Cafe & Bakery" },
+  });
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json()).draftVersion, 2);
+});
+
+test("with section editing off, Save accepts only documents", async (t) => {
+  const f = await fixture(t);
+  const off = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db: f.db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => f.now,
+  });
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const { sectionContractVersion, sections } = base();
+  const revision = { sectionContractVersion, sections };
+  const res = await off(
+    new Request(origin + "/api/projects/" + projectId + "/draft", {
+      method: "POST",
+      headers: {
+        Cookie: "__Host-liveward_session=" + token(1),
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        "X-Liveward-Account-Ref": f.refA,
+      },
+      body: JSON.stringify({ operationId: uid(), baseRevisionId: null, draftVersion: 0, revision }),
+    }),
+  );
+  assert.equal(res.status, 400);
+  assert.equal(
+    f.sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(projectId)
+      .n,
+    0,
+  );
+});
