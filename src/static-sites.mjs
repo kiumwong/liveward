@@ -69,6 +69,14 @@ export const REMOVAL_CHECKS_PER_RUN = 25;
 // A reconcile run also spends subrequests on the upload session, buckets and
 // PUT, so it probes fewer removals than an audit (the rest wait for the audit).
 export const RECONCILE_REMOVAL_CHECKS = 10;
+// After an upload, the public address needs time to show it: from under a
+// second to about a minute in the hosted test (docs/V0.6-static-hosting.md).
+// So a run looks again after these waits, 90 seconds in all, before calling
+// its own upload unconfirmed.
+export const VERIFY_WAITS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000, 30000];
+// A Workers Free invocation may make 50 outgoing requests. Another look is
+// taken only if it still fits.
+export const REQUESTS_PER_RUN = 45;
 // Verified removal proofs kept for audit sweeps; older ones are pruned when a
 // sweep completes.
 export const MAX_REMOVAL_PROOFS = 5000;
@@ -169,6 +177,8 @@ export function headersFile() {
 const enc = new TextEncoder();
 
 const toBase64 = (bytes) => {
+  // Built in to current runtimes, and far cheaper than building a string.
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
     s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -205,7 +215,6 @@ export async function manifestDigest(entries) {
 export const fixedFiles = (generation, manifest) =>
   new Map([
     ["/404.html", { body: enc.encode(NOT_FOUND), type: "text/html" }],
-    ["/_headers", { body: enc.encode(headersFile()), type: "application/null" }],
     // Lets the verifier read which generation the public origin serves.
     [
       "/_liveward/generation.json",
@@ -494,7 +503,13 @@ export async function deployGeneration({
     compatibility_date: COMPATIBILITY_DATE,
     assets: {
       jwt: completion,
-      config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page" },
+      config: {
+        html_handling: "auto-trailing-slash",
+        not_found_handling: "404-page",
+        // The API takes the header rules here. Uploaded as a file, as Wrangler
+        // projects keep them, they do nothing and the file itself is public.
+        _headers: headersFile(),
+      },
     },
   };
   const form = new FormData();
@@ -538,6 +553,11 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   const g = await get("/_liveward/generation.json");
+  // Customer pages must never count as published without the isolation headers.
+  if (g.ok && g.headers.get("content-security-policy") !== SITE_CSP) {
+    await g.body?.cancel().catch(() => {});
+    return { verified: false, served: null, unprotected: true };
+  }
   const marker = g.ok ? await readBounded(g) : null;
   const served = marker?.generation;
   if (!Number.isSafeInteger(served)) return { verified: false, served: null };
@@ -567,10 +587,16 @@ export async function reconcile({
   accountId,
   token,
   origin,
-  fetch: fetchImpl = globalThis.fetch,
+  fetch: sendRequest = globalThis.fetch,
   now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   const start = now();
+  let requests = 0;
+  const fetchImpl = (url, init) => {
+    requests++;
+    return sendRequest(url, init);
+  };
   // Every statement on either binding counts against one invocation's limit.
   const used = { n: 0 };
   const metered = (db) => ({
@@ -661,16 +687,23 @@ export async function reconcile({
     )
   ).map((r) => r.site_id);
   let check;
-  try {
-    check = await verifyServing({
-      origin,
-      fetch: fetchImpl,
-      generation,
-      manifest: deployed.manifest,
-      removed: pending,
-    });
-  } catch {
-    check = { verified: false };
+  for (let look = 0; ; look++) {
+    try {
+      check = await verifyServing({
+        origin,
+        fetch: fetchImpl,
+        generation,
+        manifest: deployed.manifest,
+        removed: pending,
+      });
+    } catch {
+      check = { verified: false };
+    }
+    // A newer generation is an answer, not a delay.
+    if (check.verified || check.superseded || look >= VERIFY_WAITS_MS.length) break;
+    if (requests + 1 + pending.length > REQUESTS_PER_RUN) break;
+    if (now() + VERIFY_WAITS_MS[look] >= deadline) break;
+    await sleep(VERIFY_WAITS_MS[look]);
   }
   if (!check.verified) {
     // Never record this upload as deployed on another generation's evidence.

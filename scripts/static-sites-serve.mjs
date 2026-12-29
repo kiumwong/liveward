@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { fixedFiles } from "../src/static-sites.mjs";
+import { fixedFiles, headersFile } from "../src/static-sites.mjs";
 import { PUBLIC_HEADERS } from "../src/sites-worker.mjs";
 import { SITE_CSP } from "../src/site-csp.mjs";
 
@@ -27,6 +27,9 @@ for (const [path, file] of files) {
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, file.body);
 }
+// Wrangler reads this file and sends it as configuration; the deployer sends
+// the same rules in assets.config._headers.
+writeFileSync(join(dir, "public", "_headers"), headersFile());
 writeFileSync(
   join(dir, "wrangler.jsonc"),
   JSON.stringify({
