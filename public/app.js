@@ -7,12 +7,8 @@ import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curate
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { mountPhotoEditor } from "/lw-photo-editor.mjs";
 import { listPhotoSlots } from "/lw-photo-slots.mjs";
-import {
-  attachPhotoPreviewSelect,
-  applyPhotoPreviewSandbox,
-  makePreviewSecret,
-  photoPreviewDocument,
-} from "/lw-photo-preview-bridge.mjs";
+import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox } from "/lw-photo-preview-bridge.mjs";
+import { makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 // Photo editor (#165) draft: OFF by default. No mount, no customer-visible
 // change until a separate founder switch-on decision flips this gate.
