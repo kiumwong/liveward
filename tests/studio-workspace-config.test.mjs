@@ -157,3 +157,37 @@ test("local candidate section-config needs the same mount readiness and the exac
   // The workspace config is unchanged by the section switch.
   await check(await candidate(request(), { ...ready, WORKSPACE_SECTION_EDITING: "on" }), 200, true);
 });
+
+test("publishing needs the mount, the composed ports and its own exact switch (#62)", async () => {
+  const PATH = "/api/studio/publishing-config";
+  const db = { withSession() {} };
+  const options = {
+    mode: "test",
+    studioOrigin: origin,
+    key: new Uint8Array(32),
+    ledgerForRequest() {},
+    readQuota() {},
+    provider: { run() {} },
+  };
+  const ready = { DB: db, WORKSPACE_MOUNT_ENABLED: "true", WORKSPACE_PUBLISHING: "on" };
+  const read = async (publishing, env) => {
+    const router = createAccountWorkspaceCandidateRouter({ ...options, publishing });
+    const { publishingEnabled } = await (await router(request(PATH), env)).json();
+    const route = await router(
+      request("/api/projects/" + crypto.randomUUID() + "/publication"),
+      env,
+    );
+    // Off answers "disabled"; on reaches the publishing requests, which ask to sign in.
+    assert.equal(route.status, publishingEnabled ? 401 : 404);
+    return publishingEnabled;
+  };
+  const ports = { sitesOrigin: "https://sites.example.invalid" };
+  assert.equal(await read(ports, ready), true);
+  assert.equal(await read(undefined, ready), false);
+  assert.equal(await read(ports, { ...ready, WORKSPACE_PUBLISHING: "true" }), false);
+  assert.equal(await read(ports, { ...ready, WORKSPACE_MOUNT_ENABLED: undefined }), false);
+  // The released Worker never composes those ports.
+  const { default: worker } = await import("../src/worker.mjs");
+  const live = await worker.fetch(request(PATH), { WORKSPACE_PUBLISHING: "on" });
+  assert.deepEqual(await live.json(), { publishingEnabled: false });
+});

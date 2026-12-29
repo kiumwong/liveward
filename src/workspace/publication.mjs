@@ -16,14 +16,20 @@ import {
   runChange,
   SCHEMA_PUBLICATION,
 } from "../publication.mjs";
+import { validateManifest } from "../section.mjs";
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
+import { contractRevisionId } from "./revisions.mjs";
+import { revisionHtml } from "./section-edit.mjs";
 
-// One statement per entry. Only whole-document revisions can be published.
+// One statement per entry. A saved version is a whole document or a section
+// manifest; `html` holds the document or, for a manifest, its stored content.
 export const workspacePublicationSchema = [
   "CREATE VIEW projects AS SELECT id AS project_id, owner FROM workspace_projects",
   `CREATE VIEW revisions AS
-    SELECT project_id, id AS revision_id, json_extract(content,'$.html') AS html
-    FROM workspace_revisions WHERE json_extract(content,'$.documentContractVersion')=1`,
+    SELECT project_id, id AS revision_id,
+      CASE WHEN json_extract(content,'$.documentContractVersion')=1
+        THEN json_extract(content,'$.html') ELSE content END AS html
+    FROM workspace_revisions`,
   ...SCHEMA_PUBLICATION.replaceAll("IF NOT EXISTS ", "")
     .split(";")
     .map((sql) => sql.trim())
@@ -61,6 +67,22 @@ export const d1Adapter = (d1) => ({
 
 const digest = /^[A-Za-z0-9_-]{43}$/;
 
+// The page of a saved version, as Studio shows it. A stored document always
+// starts with its <html> tag or doctype, so "{" can only be a section manifest.
+function savedPage(stored, revisionId) {
+  if (!stored.startsWith("{")) return stored;
+  let html = null;
+  try {
+    const manifest = { ...JSON.parse(stored), id: contractRevisionId(revisionId) };
+    validateManifest(manifest);
+    html = revisionHtml(manifest);
+  } catch {
+    // Refused below.
+  }
+  if (html) return html;
+  throw new PublicationError("unsupported_content", "The page has content we can't publish.");
+}
+
 // `build(html, { owner, ... })` turns a saved document into the public page. `limits(owner)`
 // resolves the plan and hosting limits on the server. `check` is the hosting
 // evidence. Every call names a session, never an account: the owner is always
@@ -68,14 +90,15 @@ const digest = /^[A-Za-z0-9_-]{43}$/;
 export function createWorkspacePublisher({
   db: d1,
   projection,
-  build,
+  build: buildPage,
   limits,
   check,
   expectedAccountId,
   sourceFence,
 }) {
-  if (typeof build !== "function" || typeof limits !== "function")
+  if (typeof buildPage !== "function" || typeof limits !== "function")
     throw Error("A page builder and server limits are required");
+  const build = (stored, context) => buildPage(savedPage(stored, context.revisionId), context);
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   const db = d1Adapter(d1);
   const publicDb = d1Adapter(projection);

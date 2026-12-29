@@ -13,11 +13,17 @@ import {
   createAccountReferenceHttp,
   reserveReferenceCheck,
 } from "./account-reference-http.mjs";
-import { studioInspirationEnabled } from "./studio-landing-config.mjs";
+import {
+  STUDIO_PUBLISHING_CONFIG_PATH,
+  studioInspirationEnabled,
+  studioPublishingConfig,
+} from "./studio-landing-config.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
+import { createPublicationHttp, isPublicationPath } from "./workspace/publication-http.mjs";
+import { createWorkspacePublisher } from "./workspace/publication.mjs";
 
 const headers = {
   "Cache-Control": "no-store, private",
@@ -33,6 +39,9 @@ export function createAccountWorkspaceCandidateRouter({
   ledgerForRequest,
   readQuota,
   provider,
+  // Publishing (#62): { sitesOrigin, projection, build, limits, check }. No
+  // release supplies it, so the switch alone can't turn publishing on.
+  publishing = null,
 } = {}) {
   if (
     !workspaceModeAllowed(mode) ||
@@ -57,6 +66,9 @@ export function createAccountWorkspaceCandidateRouter({
       return studioWorkspaceConfig(request, { studioOrigin, enabled: mountReady });
     if (path === STUDIO_SECTION_CONFIG_PATH)
       return studioSectionConfig(request, { studioOrigin, workspaceReady: mountReady, env });
+    const canPublish = mountReady && !!publishing && env.WORKSPACE_PUBLISHING === "on";
+    if (path === STUDIO_PUBLISHING_CONFIG_PATH)
+      return studioPublishingConfig(request, { studioOrigin, enabled: canPublish });
     const workspace =
       path === "/api/projects" ||
       path.startsWith("/api/projects/") ||
@@ -132,6 +144,23 @@ export function createAccountWorkspaceCandidateRouter({
           // Section-based generation shares the section editing switch (#69).
           structuredGeneration: structuredGenerationEnabled(env),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
+        })(request);
+      }
+      if (isPublicationPath(path)) {
+        if (!canPublish) return refusal(404, "disabled");
+        const db = env.DB.withSession("first-primary");
+        return await createPublicationHttp({
+          mode,
+          studioOrigin,
+          sitesOrigin: publishing.sitesOrigin,
+          accountBinding: await createWorkspaceAccountBinding({ mode, db, key: localKey }),
+          bindPublisher: (expectedAccountId) =>
+            createWorkspacePublisher({
+              ...publishing,
+              db,
+              expectedAccountId,
+              sourceFence: workspaceSourceFence(mode),
+            }),
         })(request);
       }
       const handle = await createBoundWorkspaceHttp({

@@ -16,6 +16,9 @@ export const loadLandingFlag = (ports) =>
 // Inspiration in signed-in Create (#229): read only once the landing is on.
 export const loadInspirationFlag = (ports) =>
   loadFlag("/api/studio/inspiration-config", "inspirationEnabled", ports);
+// Review & publish (#62): read only once the private workspace is joined.
+export const loadPublishingFlag = (ports) =>
+  loadFlag("/api/studio/publishing-config", "publishingEnabled", ports);
 
 async function loadFlag(path, key, { fetchFn, signal, timeoutMs = LANDING_FLAG_TIMEOUT_MS } = {}) {
   // Fail-closed bound: a hung gate must not hang landing

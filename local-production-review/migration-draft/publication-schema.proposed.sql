@@ -4,8 +4,10 @@
 CREATE VIEW projects AS SELECT id AS project_id, owner FROM workspace_projects;
 
 CREATE VIEW revisions AS
-    SELECT project_id, id AS revision_id, json_extract(content,'$.html') AS html
-    FROM workspace_revisions WHERE json_extract(content,'$.documentContractVersion')=1;
+    SELECT project_id, id AS revision_id,
+      CASE WHEN json_extract(content,'$.documentContractVersion')=1
+        THEN json_extract(content,'$.html') ELSE content END AS html
+    FROM workspace_revisions;
 
 CREATE TABLE publications (
   project_id TEXT PRIMARY KEY, site_id TEXT NOT NULL UNIQUE,

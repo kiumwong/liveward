@@ -163,7 +163,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration)-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|publishing)-config)$/.test(
                 path,
               )
             ) {

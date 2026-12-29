@@ -21,6 +21,7 @@ import {
   d1Adapter,
   workspacePublicationSchema,
 } from "../src/workspace/publication.mjs";
+import { revisionHtml } from "../src/workspace/section-edit.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 
@@ -110,12 +111,19 @@ async function local(t) {
   await revision("r1", "cafe", A, { documentContractVersion: 1, html: PAGE('one "é"') });
   await revision("s1", "cafe", A, { sectionContractVersion: 1, sections: [] });
   await revision("b1", "bobs", B, { documentContractVersion: 1, html: PAGE("bob") });
-  return { db, projection, run, store: d1Adapter(db), publicStore: d1Adapter(projection) };
+  return {
+    db,
+    projection,
+    run,
+    revision,
+    store: d1Adapter(db),
+    publicStore: d1Adapter(projection),
+  };
 }
 const code = (expected) => (e) => e.code === expected;
 
 test("a session publishes its own account's saved version; everyone else is refused", async (t) => {
-  const { db, projection, run, store, publicStore } = await local(t);
+  const { db, projection, run, revision, store, publicStore } = await local(t);
   const asked = [];
   const publisher = createWorkspacePublisher({
     db,
@@ -145,11 +153,19 @@ test("a session publishes its own account's saved version; everyone else is refu
   // Revoked, expired, unknown and malformed sessions.
   for (const bad of [session("r"), session("e"), session("z"), { sessionDigest: "x", now }, {}])
     await assert.rejects(publisher.change(bad, request), code("session_ended"));
-  // Section drafts aren't pages.
+  // A section draft is published as the page Studio renders from it, or refused.
   await assert.rejects(
     publisher.review(session("a"), { projectId: "cafe", revisionId: "s1" }),
-    code("not_found"),
+    code("unsupported_content"),
   );
+  const sections = {
+    sectionContractVersion: 1,
+    sections: [{ id: "hero", kind: "hero", fields: { title: "Tea 'n' cake", body: "Daily" } }],
+  };
+  const drafted = crypto.randomUUID();
+  await revision(drafted, "cafe", A, sections);
+  const shown = await publisher.review(session("a"), { projectId: "cafe", revisionId: drafted });
+  assert.equal(shown.html, build(revisionHtml({ ...sections, id: "rev-" + drafted })));
   assert.equal((await store.first("SELECT COUNT(*) n FROM publications")).n, 0);
 
   const out = await publisher.change(session("a"), request);

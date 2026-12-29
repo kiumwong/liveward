@@ -44,6 +44,7 @@ export async function publicationApp(t) {
   const w = world();
   const c = cloud();
   const db = d1(sql);
+  db.withSession = () => db;
   const now = Date.now();
   const [a, b] = [uid(), uid()];
   const plans = { [a]: "free", [b]: "pro" };
@@ -120,6 +121,14 @@ export async function publicationApp(t) {
   const steps = { db: d1Adapter(db), projection: d1Adapter(w.db), check };
   return {
     sql,
+    db,
+    publishing: {
+      sitesOrigin: ORIGIN,
+      projection: w.db,
+      build: createPageBuilder({ planOf: async (owner) => plans[owner], badge }),
+      limits: async (owner) => ({ accountSites: plans[owner] === "pro" ? 5 : 1, totalSites: 20 }),
+      check,
+    },
     handle,
     cookie,
     w,

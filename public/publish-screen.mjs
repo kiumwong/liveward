@@ -1,5 +1,5 @@
 // Review & publish screen (#62), after the approved Studio V8 Publish page.
-// Off by default: nothing in Studio mounts it yet.
+// Studio opens it through publish-studio-host.mjs, off by default.
 //
 // What the page says about the public site comes only from the server's status,
 // which is based on a check of the public address. A request that was accepted,

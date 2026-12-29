@@ -1,4 +1,5 @@
-// Owner requests for publishing (#62). Unmounted: no route calls this.
+// Owner requests for publishing (#62). The workspace router serves them only when
+// it is composed with the publishing ports; no release does that.
 //
 //   GET  /api/projects/:id/publication                  current status
 //   POST /api/projects/:id/publication/review           the exact page to approve
@@ -71,6 +72,9 @@ function parseChange(body) {
   };
 }
 
+const PATH = /^\/api\/projects\/([^/]+)\/publication(?:\/(review)|\/operations\/([^/]+))?$/;
+export const isPublicationPath = (path) => PATH.test(path);
+
 // `accountBinding` is the workspace account binding. `bindPublisher(accountId)`
 // returns a workspace publisher that rechecks that account in SQL.
 export function createPublicationHttp({
@@ -93,10 +97,7 @@ export function createPublicationHttp({
   });
   return async function handle(request) {
     const url = new URL(request.url);
-    const match =
-      /^\/api\/projects\/([^/]+)\/publication(?:\/(review)|\/operations\/([^/]+))?$/.exec(
-        url.pathname,
-      );
+    const match = PATH.exec(url.pathname);
     if (!match) return null;
     if (!workspaceModeAllowed(mode)) return refuse("not_found", 404);
     const [, projectId, review, opKey] = match;

@@ -1823,8 +1823,9 @@ export function mountLanding({
         inProgress ||
         legacyEditor.disabled ||
         legacyEditor.hidden ||
-        (!legacyEditor.classList.contains("current") && $("flow").hidden);
-      publish.disabled = inProgress || legacyReview.disabled || $("flow").hidden;
+        (!legacyEditor.classList.contains("current") && stage !== publish && $("flow").hidden);
+      // Studio enables this only with a verified saved website open (#62).
+      publish.disabled = inProgress || legacyReview.disabled;
     };
     function home() {
       // Explicit Home cancels a pending dashboard return even on the landing page.
