@@ -101,7 +101,10 @@ export function mountLanding({
   // One live region only: visible create status announces; the sr-only
   // status node is not live, so screen readers hear each message once.
   const announce = (msg, state = "") => {
-    if (createStatus) {
+    // The Create card is hidden while Inspiration is open.
+    const pageStatus = beforeInspiration && $("lw-inspiration-status");
+    if (pageStatus) pageStatus.textContent = msg;
+    else if (createStatus) {
       createStatus.textContent = msg;
       createStatus.dataset.state = state;
     } else if (status) status.textContent = msg;
@@ -135,19 +138,40 @@ export function mountLanding({
       selectedTemplate,
       libraryFeatures,
       featureInstructions: featureText(),
-      refs: inspireRefs.map((r) => [r.url, r.trait ?? "", r.borrow ?? []]),
+      refs: committedRefs().map((r) => [r.url, r.trait ?? "", r.borrow ?? []]),
     });
   // The idea as it was when consent was asked for.
   let consentFingerprint = null;
   let checkingInspiration = false;
   let lastFocus = null;
   const inspireRefs = [];
+  // While the Inspiration page is open, inspireRefs holds the staged websites and
+  // beforeInspiration the ones in the idea. Leaving without Use inspiration parks
+  // the staged ones in stagedInspiration. Nothing staged is saved or sent to Create.
   let beforeInspiration = null;
-  let enterPage, leavePage;
+  let stagedInspiration = null;
+  const copyPicks = (ref) => ({
+    ref,
+    borrow: ref.borrow && [...ref.borrow],
+    notes: ref.notes && { ...ref.notes },
+  });
+  const showRefs = (list) =>
+    inspireRefs.splice(
+      0,
+      inspireRefs.length,
+      ...list.map(({ ref, borrow, notes }) => Object.assign(ref, { borrow, notes })),
+    );
+  const committedRefs = () =>
+    beforeInspiration
+      ? beforeInspiration.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes }))
+      : [...inspireRefs];
+  const heldPicks = () => [...(beforeInspiration ?? []), ...(stagedInspiration ?? [])];
+  const everyRef = () => [...new Set([...inspireRefs, ...heldPicks().map((held) => held.ref)])];
+  let enterPage, leavePage, showAnalyze;
   const detections = new WeakMap();
   let libraryFeatures = [];
   let libraryNotes = {};
-  const featureText = () => instructions(libraryFeatures, libraryNotes, inspireRefs);
+  const featureText = () => instructions(libraryFeatures, libraryNotes, committedRefs());
   const library = mountLibrary(
     doc,
     () => libraryFeatures,
@@ -158,7 +182,16 @@ export function mountLanding({
       library.refresh();
     },
     () => libraryNotes,
-    () => inspireRefs,
+    {
+      list: () => inspireRefs,
+      unpick: (r, id) => {
+        r.borrow = r.borrow.filter((v) => v !== id);
+        delete r.notes?.[id];
+        renderInspire();
+      },
+      checking: () => checkingInspiration,
+      committed: () => (beforeInspiration ?? inspireRefs).length > 0,
+    },
   );
 
   const durableStore = storage ?? safeStorage("localStorage");
@@ -205,13 +238,14 @@ export function mountLanding({
       return { kind: "invalid", savedAt: null };
     }
   }
-  // Never let Back or Use inspiration restore an earlier tab's choices.
+  // Another account or another tab's idea never inherits these staged choices.
   function discardStagedChoices() {
     for (const id of ["lw-note", "lw-sample"]) {
       const panel = $(id);
       if (panel?.open) panel.close();
     }
-    if (beforeInspiration) leavePage(false);
+    leavePage?.("discard");
+    stagedInspiration = null;
   }
   function applyStoredState(state) {
     discardStagedChoices();
@@ -350,6 +384,14 @@ export function mountLanding({
     try {
       const durable = durableStore ? readStored(durableStore) : { kind: "empty" };
       const session = sessionStore ? readStored(sessionStore) : { kind: "empty" };
+      // The saved idea is still the one shown here, so keep what is staged on top of it.
+      const live = [durable, session].find((copy) => copy.kind !== "empty");
+      if (
+        (beforeInspiration || stagedInspiration) &&
+        !["expired", "legacy"].includes(live?.kind) &&
+        (live?.raw ?? null) === lastKnownRaw
+      )
+        return;
       // Past the restore window (or pre-decision durable value with
       // no savedAt): remove on this visit (not a guaranteed timed
       // deletion). An expired copy never wins over a live one.
@@ -624,14 +666,14 @@ export function mountLanding({
   }
 
   // A resolver that names no failed link leaves every link unconfirmed.
-  function markFailedInspiration(result, among = inspireRefs) {
+  function markFailedInspiration(result, among = [...inspireRefs]) {
     if (result?.status === "resolved") return;
     const reported = new Set(result?.failedUrls ?? []);
     const failed = among.some((r) => reported.has(r.url))
       ? reported
       : new Set(among.map((r) => r.url));
-    for (const r of inspireRefs)
-      if (among.includes(r) && failed.has(r.url)) {
+    for (const r of among)
+      if (failed.has(r.url)) {
         r.state = "failed";
         r.code = result?.failures?.find((f) => f.url === r.url)?.code;
       }
@@ -642,6 +684,27 @@ export function mountLanding({
       doc.querySelector('.lw-landing-inspire-chip[data-state="failed"] button') ??
       doc.querySelector(".lw-landing-inspire-chip button")
     )?.focus();
+  }
+
+  function removeReference(r) {
+    const i = inspireRefs.indexOf(r);
+    if (i !== -1) inspireRefs.splice(i, 1);
+    if (!beforeInspiration)
+      stagedInspiration = stagedInspiration?.filter((held) => held.ref !== r) ?? null;
+    renderInspire();
+    sync();
+    announce("Inspiration removed.");
+  }
+  // A change made to the idea itself also applies to what is staged on top of it.
+  function carryToStaged(r, id) {
+    const held = beforeInspiration ? null : stagedInspiration?.find((h) => h.ref === r);
+    if (!held) return;
+    held.borrow = (held.borrow ?? []).filter((v) => v !== id);
+    held.notes = { ...held.notes };
+    delete held.notes[id];
+    if (!r.borrow?.includes(id)) return;
+    held.borrow.push(id);
+    if (r.notes?.[id]) held.notes[id] = r.notes[id];
   }
 
   function renderInspire() {
@@ -658,7 +721,7 @@ export function mountLanding({
       : "＋ Add inspiration · " + inspireRefs.length;
     const box = $("lw-landing-inspire-summary");
     box.innerHTML = "";
-    inspireRefs.forEach((r, i) => {
+    inspireRefs.forEach((r) => {
       const chip = doc.createElement("div");
       chip.className = "lw-landing-inspire-chip";
       const sp = doc.createElement("span");
@@ -705,11 +768,13 @@ export function mountLanding({
               selected.splice(idx, 1);
               delete notes[id];
             }
+            carryToStaged(r, id);
             sync();
             if (!chip.isConnected) renderInspire();
           },
           notes,
-          () => {
+          (id) => {
+            carryToStaged(r, id);
             sync();
             if (!chip.isConnected) renderInspire();
           },
@@ -728,11 +793,8 @@ export function mountLanding({
       x.textContent = "×";
       x.setAttribute("aria-label", "Remove inspiration website " + r.url);
       x.onclick = () => {
-        inspireRefs.splice(i, 1);
-        renderInspire();
-        sync();
-        announce("Inspiration removed.");
-        t.focus();
+        removeReference(r);
+        (beforeInspiration ? $("lw-landing-ref") : t).focus();
       };
       chip.appendChild(x);
       box.appendChild(chip);
@@ -744,6 +806,8 @@ export function mountLanding({
   function setSignedIn(v) {
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
+    // The first account answer is about the same visitor, so it replaces nobody.
+    const replaced = switched && signedIn && !(v && displayedKey === null);
     displayedKey = nextKey;
     // Changed account (#230): never keep the previous account's
     // quota copy/state on screen; consent re-checks from scratch.
@@ -758,18 +822,19 @@ export function mountLanding({
       $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
       $("lw-landing-quota-announcement").textContent = "";
     }
-    if (switched && beforeInspiration) leavePage(false);
+    if (replaced) discardStagedChoices();
     if (switched && signedIn) {
       for (const id of ["lw-sample", "lw-note"]) {
         const dialog = $(id);
         if (dialog?.open) dialog.close();
       }
-      for (const ref of inspireRefs) {
+      for (const ref of everyRef()) {
         detections.delete(ref);
         ref.state = "pending";
       }
     }
     signedIn = v;
+    if (beforeInspiration) showAnalyze();
     renderInspire();
     if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
@@ -896,6 +961,7 @@ export function mountLanding({
     if (!resumed.accepted) return;
     createAttempted = true;
     syncMinorNote();
+    leavePage?.();
     showProgress();
     void watchAttempt();
   }
@@ -936,7 +1002,7 @@ export function mountLanding({
       // Header navigation receiver; progress state (and the retry
       // block) is preserved for return.
       if (onMyWebsites) {
-        leavePage?.(false);
+        leavePage?.();
         persist();
         Promise.resolve()
           .then(() => onMyWebsites({ brief: brief.value, selectedTemplate }))
@@ -1064,11 +1130,6 @@ export function mountLanding({
     if (enterPage) enterPage(false);
     else openDlg($("lw-landing-inspire-dialog"));
   };
-  $("lw-landing-inspire-close").onclick = () => {
-    $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
-    if (leavePage) leavePage(false);
-    else closeDlg($("lw-landing-inspire-dialog"));
-  };
   // Saving a link does not contact a website. Only explicit analysis or
   // the existing pre-Create check resolves permitted sources.
   $("lw-landing-inspire-add").onclick = () => addReference(false);
@@ -1115,7 +1176,7 @@ export function mountLanding({
     renderInspire();
     sync();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
-    if (!analyzeOnAdd && leavePage) leavePage(true);
+    if (!analyzeOnAdd && leavePage) leavePage("commit");
     else if (!enterPage) closeDlg($("lw-landing-inspire-dialog"));
     if (signedIn && !checkingInspiration && analyzeOnAdd) {
       void checkInspiration(inspireRefs.at(-1));
@@ -1170,7 +1231,7 @@ export function mountLanding({
   };
   $("lw-landing-my-websites").onclick = async () => {
     if (onMyWebsites) {
-      leavePage?.(false);
+      leavePage?.();
       persist();
       try {
         await onMyWebsites({ brief: brief.value, selectedTemplate });
@@ -1198,6 +1259,7 @@ export function mountLanding({
     const startedIn = sessionChange;
     const startedKey = createController.identityKey?.() ?? null;
     const checked = target ? [target] : [...inspireRefs];
+    const startedOnPage = !!beforeInspiration;
     for (const r of checked) if (r.state !== "ready") r.state = "checking";
     renderInspire();
     start.disabled = true;
@@ -1207,7 +1269,7 @@ export function mountLanding({
     try {
       result = await createController.resolveInspiration(
         checked.map((r) => ({ url: r.url, trait: r.trait, authorized: r.authorized })),
-        inspireRefs.map((r) => ({ url: r.url })),
+        everyRef().map((r) => ({ url: r.url })),
       );
     } catch {
       result = { status: "references_unresolved", failedUrls: checked.map((r) => r.url) };
@@ -1216,8 +1278,7 @@ export function mountLanding({
       release?.();
     }
     if (startedIn !== sessionChange || startedKey !== (createController?.identityKey?.() ?? null)) {
-      for (const ref of inspireRefs) {
-        if (!checked.includes(ref)) continue;
+      for (const ref of checked) {
         detections.delete(ref);
         ref.state = "pending";
       }
@@ -1229,17 +1290,17 @@ export function mountLanding({
     }
     // A link added while the check ran was not part of it and stays pending.
     markFailedInspiration(result, checked);
-    for (const r of inspireRefs)
-      if (checked.includes(r) && r.state !== "failed") {
+    for (const r of checked)
+      if (r.state !== "failed") {
         const detected = result?.detected?.[checked.indexOf(r)];
         if (Array.isArray(detected)) {
           const allowed = normalizePicksForSource(detected);
           detections.set(r, allowed);
-          if (r.borrow) {
+          for (const { borrow, notes } of [r, ...heldPicks().filter((held) => held.ref === r)]) {
+            if (!borrow) continue;
             // A preview or note editor may still reference these containers.
-            r.borrow.splice(0, r.borrow.length, ...r.borrow.filter((id) => allowed.includes(id)));
-            for (const id of Object.keys(r.notes ?? {}))
-              if (!r.borrow.includes(id)) delete r.notes[id];
+            borrow.splice(0, borrow.length, ...borrow.filter((id) => allowed.includes(id)));
+            for (const id of Object.keys(notes ?? {})) if (!borrow.includes(id)) delete notes[id];
           }
         }
         r.state = "ready";
@@ -1248,14 +1309,31 @@ export function mountLanding({
     renderInspire();
     start.removeAttribute("aria-busy");
     sync();
+    // The person moved between Create and Inspiration meanwhile: report, never take focus.
+    const moved = startedOnPage !== !!beforeInspiration;
     if (target) {
-      if (!inspireRefs.includes(target)) return false;
+      if (!inspireRefs.includes(target)) {
+        const held = stagedInspiration?.some((h) => h.ref === target);
+        if (held)
+          announce(
+            target.state === "ready"
+              ? "Website checked. Open Inspiration to choose what to use."
+              : "We couldn't check a website in Inspiration. Open Inspiration to retry or remove it.",
+          );
+        else if (createStatus?.dataset.state === "pending") announce("");
+        return false;
+      }
       if (target.state === "ready") {
         announce("Inspiration checked and ready.");
         return true;
       }
       announce("We couldn't check this website. Retry or remove it.", "error");
-      focusInspiration();
+      if (!moved) focusInspiration();
+      return false;
+    }
+    // Create was pressed, then Inspiration opened: that press ends here.
+    if (moved) {
+      announce("");
       return false;
     }
     const unchanged =
@@ -1333,6 +1411,7 @@ export function mountLanding({
       return;
     }
     if (createController?.settleAccount && !(await accountReady())) return;
+    if (beforeInspiration) return;
     if (!signedIn) return askToSignIn();
     if (!brief.value.trim()) return sync(); // cleared while the account was being checked
     if (selectedTemplate >= 0 && createController?.templateSupported === false) {
@@ -1675,8 +1754,8 @@ export function mountLanding({
       siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
       ...(libraryFeatures.length ? { libraryFeatures: [...libraryFeatures] } : {}),
-      references: [...inspireRefs],
-      inspireRefs: [...inspireRefs],
+      references: committedRefs(),
+      inspireRefs: committedRefs(),
       signedIn,
       progress: progressView(),
     }),
@@ -1736,22 +1815,28 @@ export function mountLanding({
     }
     const site = $("lw-landing-inspire-dialog"),
       catalog = $("lw-library"),
+      bar = $("lw-inspiration-bar"),
       tabs = [$("lw-route-analyze"), $("lw-route-library")];
     const results = $("lw-landing-inspire-summary"),
       homeParent = results.parentNode,
       anchor = results.nextSibling;
+    showAnalyze = () => {
+      $("lw-landing-analyze").hidden = !signedIn || !createController?.resolveInspiration;
+      $("lw-landing-analyze").disabled = checkingInspiration;
+    };
     enterPage = (showLibrary) => {
       if (!beforeInspiration) {
         $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
-        beforeInspiration = inspireRefs.map((r) => ({
-          ref: r,
-          borrow: [...(r.borrow ?? [])],
-          notes: { ...r.notes },
-        }));
-        library.begin();
+        announce("");
+        beforeInspiration = inspireRefs.map(copyPicks);
+        if (stagedInspiration) showRefs(stagedInspiration);
+        library.begin(!!stagedInspiration);
+        stagedInspiration = null;
         $("lw-site-results").append(results);
-        inspiration.hidden = false;
+        inspiration.hidden = bar.hidden = false;
         root.classList.add("lw-exploring");
+        announce("");
+        renderInspire();
         doc.defaultView.scrollTo(0, 0);
       }
       tabs[0].disabled = $("lw-landing-inspiration-toggle").disabled;
@@ -1764,38 +1849,41 @@ export function mountLanding({
         tab.tabIndex = active ? 0 : -1;
         if (active) tab.focus();
       });
-      $("lw-landing-analyze").hidden = !signedIn || !createController?.resolveInspiration;
-      $("lw-landing-analyze").disabled = checkingInspiration;
+      showAnalyze();
     };
-    leavePage = (commit) => {
+    // "commit" adds the staged choices to the idea and "discard" drops them. Any
+    // other way out keeps them here for the next visit, without touching the idea.
+    leavePage = (outcome = "keep") => {
       if (!beforeInspiration) return;
       const initial = beforeInspiration;
+      const picks = (list) =>
+        JSON.stringify(list.map(({ ref, borrow, notes }) => [ref.url, borrow ?? [], notes ?? {}]));
+      const staged = inspireRefs.map(copyPicks);
+      const changed =
+        library.changed() ||
+        staged.some(({ ref }, i) => ref !== initial[i]?.ref) ||
+        picks(staged) !== picks(initial);
       beforeInspiration = null;
-      inspiration.hidden = true;
+      stagedInspiration = outcome === "keep" && changed ? staged : null;
+      inspiration.hidden = bar.hidden = true;
       root.classList.remove("lw-exploring");
       homeParent.insertBefore(results, anchor);
-      if (commit) library.commit();
-      else {
-        inspireRefs.splice(
-          0,
-          inspireRefs.length,
-          ...initial.map(({ ref, borrow, notes }) => {
-            ref.borrow = borrow;
-            ref.notes = notes;
-            return ref;
-          }),
-        );
-      }
+      if (outcome === "commit") library.commit();
+      else showRefs(initial);
       $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
       $("lw-landing-rights").checked = false;
       $("lw-landing-inspire-error").textContent = "";
       renderInspire();
-      sync(commit);
+      sync(outcome === "commit");
+      if (checkingInspiration) announce("Checking your inspiration websites\u2026", "pending");
+      else if (stagedInspiration)
+        announce("Staged choices kept in Inspiration. Use inspiration to add them to your idea.");
+      else if (outcome === "commit") announce("Inspiration added to your idea.");
       brief.focus();
     };
     create.onclick = () => {
       if (home()) {
-        leavePage(false);
+        leavePage();
         brief.focus();
       }
     };
@@ -1811,23 +1899,22 @@ export function mountLanding({
       };
     });
     $("lw-library-open").onclick = () => enterPage(true);
-    $("lw-route-back").onclick = catalog.querySelector("[data-cancel]").onclick = () =>
-      leavePage(false);
-    inspiration.querySelector("[data-apply]").onclick = () => leavePage(true);
+    for (const apply of doc.querySelectorAll("[data-apply]"))
+      apply.onclick = () => leavePage("commit");
     inspiration.onkeydown = (e) => {
-      if (e.key === "Escape") leavePage(false);
+      if (e.key === "Escape") leavePage();
     };
     editor.onclick = () => {
-      leavePage(false);
+      leavePage();
       legacyEditor.click();
       if (!$("editor").hidden) $("editorHeading").focus();
     };
     publish.onclick = () => {
-      leavePage(false);
+      leavePage();
       legacyReview.click();
     };
     $("lw-foot-templates").onclick = () => {
-      leavePage(false);
+      leavePage();
       $("lw-landing-search").focus();
     };
     $("lw-foot-library").onclick = () => $("lw-library-open").click();

@@ -261,7 +261,6 @@
           </p>
         </section>
         <section id="lw-inspiration" aria-labelledby="lw-inspiration-heading" hidden>
-          <button id="lw-route-back" type="button">← Back to your idea</button>
           <h1 tabindex="-1" id="lw-inspiration-heading">Inspiration</h1>
           <p>Analyze a website or pick layouts from the feature library.</p>
           <div class="lw-chooser">
@@ -284,31 +283,33 @@
                 id="lw-landing-inspire-dialog"
                 aria-labelledby="lw-landing-inspire-title"
               >
-                <h2 id="lw-landing-inspire-title">Add inspiration</h2>
-                <p>
-                  Add a public website and describe what you like about it. It is examined only with
-                  your permission.
-                </p>
+                <h2 id="lw-landing-inspire-title">Get ideas from a website you like</h2>
+                <p>Explore the layout and features of a site you like.</p>
                 <div class="lw-landing-field">
                   <label for="lw-landing-ref">Website URL</label>
                   <input id="lw-landing-ref" type="url" placeholder="https://example.com" />
                 </div>
                 <div class="lw-landing-field">
-                  <label for="lw-landing-trait">What would you like to borrow?</label>
-                  <input id="lw-landing-trait" type="text" maxlength="200" />
+                  <label for="lw-landing-trait">What do you want to borrow? (optional)</label>
+                  <input
+                    id="lw-landing-trait"
+                    type="text"
+                    maxlength="200"
+                    placeholder="E.g. menu layout, gallery, typography…"
+                  />
                 </div>
                 <label>
-                  <input id="lw-landing-rights" type="checkbox" /> I have permission to use the site
-                  as inspiration.
+                  <input id="lw-landing-rights" type="checkbox" /> I have permission to analyze this
+                  public website for design inspiration.
                 </label>
                 <p class="lw-landing-minor" id="lw-landing-inspire-error" role="alert"></p>
                 <div class="lw-landing-row">
-                  <button id="lw-landing-inspire-close" type="button">Cancel</button>
                   <button id="lw-landing-inspire-add" type="button">Add to brief</button>
                   <button id="lw-landing-analyze" type="button" class="primary" hidden>
                     Analyze website
                   </button>
                 </div>
+                <p class="lw-landing-minor" id="lw-inspiration-status" role="status"></p>
                 <div id="lw-site-results"></div>
               </section>
               <section hidden role="tabpanel" id="lw-library" aria-labelledby="lw-library-title">
@@ -321,27 +322,36 @@
                   id="lw-library-search"
                   type="search"
                   aria-label="Search features"
-                  placeholder="Search features"
+                  placeholder="Search features (menu, booking, gallery…)"
                 />
                 <div class="filters" role="group" aria-label="Categories"></div>
-                <div class="cards"></div>
-                <div class="samplefoot">
-                  <span id="lw-library-count" role="status"></span
-                  ><button type="button" data-cancel>Cancel</button>
+                <div class="lw-library-actions">
+                  <span id="lw-library-found"></span>
+                  <span id="lw-library-count" role="status"></span>
                 </div>
+                <div class="cards"></div>
+                <p class="lw-fine">
+                  Booking uses your own link or contact details. Contact and newsletter forms are
+                  layout only unless connected to a service.
+                </p>
               </section>
             </div>
             <aside class="lw-surface">
               <h2>Your inspiration</h2>
+              <p id="lw-choice-count"></p>
               <div id="lw-choices"></div>
               <button type="button" data-apply class="primary">Use inspiration</button>
-              <p>
+              <p class="lw-fine">
                 Selections guide one website draft. Your business’s own content stays the source of
                 truth.
               </p>
             </aside>
           </div>
         </section>
+        <div id="lw-inspiration-bar" hidden>
+          <span id="lw-inspiration-bar-count"></span>
+          <button type="button" data-apply class="primary">Use inspiration</button>
+        </div>
         <footer class="lw-landing-footer">
           <nav aria-label="Explore">
             <button type="button" id="lw-foot-templates">Templates</button>

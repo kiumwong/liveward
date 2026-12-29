@@ -1209,7 +1209,7 @@ html[data-workspace-mount="on"] .lw-landing input[type="url"] {
   background: #fff;
 }
 html[data-workspace-mount="on"] .lw-landing-templates {
-  max-width: 760px;
+  max-width: none;
   margin: 48px auto 0;
 }
 html[data-workspace-mount="on"] .lw-landing-templates-head {
@@ -1235,7 +1235,7 @@ html[data-workspace-mount="on"] #lw-landing-search {
 }
 html[data-workspace-mount="on"] .lw-landing-gallery {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   padding: 0;
   list-style: none;
@@ -1938,21 +1938,6 @@ html[data-workspace-mount="on"] #lw-library .cards {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 9px;
 }
-html[data-workspace-mount="on"] #lw-library .samplefoot {
-  position: sticky;
-  bottom: 0;
-  background: white;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 12px 0;
-  border-top: 1px solid #dae2d8;
-}
-html[data-workspace-mount="on"] #lw-library .samplefoot span {
-  margin-right: auto;
-  font-size: 13px;
-}
 html[data-workspace-mount="on"] #lw-library .feature .peek {
   color: inherit;
   white-space: normal;
@@ -1980,9 +1965,6 @@ html[data-workspace-mount="on"] #lw-library-summary button {
 @media (max-width: 760px) {
   html[data-workspace-mount="on"] #lw-library .cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  html[data-workspace-mount="on"] #lw-library .samplefoot span {
-    width: 100%;
   }
   html[data-workspace-mount="on"] #lw-library .filters button {
     min-height: 44px;
@@ -2112,8 +2094,7 @@ html[data-workspace-mount="on"] #lw-inspiration button:not(.peek) {
   font-size: 14px;
   white-space: normal;
 }
-html[data-workspace-mount="on"] #lw-library-open,
-html[data-workspace-mount="on"] #lw-inspiration #lw-route-back {
+html[data-workspace-mount="on"] #lw-library-open {
   border: 0;
   background: transparent;
   color: #245244;
@@ -2137,9 +2118,6 @@ html[data-workspace-mount="on"] #lw-landing-rights {
   height: 20px;
   flex: none;
 }
-html[data-workspace-mount="on"] #lw-landing-root.lw-exploring .lw-landing-footer {
-  padding-bottom: 70px;
-}
 html[data-workspace-mount="on"] #lw-inspiration h1 {
   font:
     650 clamp(28px, 3vw, 36px) / 1.15 -apple-system,
@@ -2148,7 +2126,7 @@ html[data-workspace-mount="on"] #lw-inspiration h1 {
     Arial,
     sans-serif;
   letter-spacing: -1.3px;
-  margin: 14px 0 0;
+  margin: 0;
 }
 html[data-workspace-mount="on"] #lw-inspiration h2 {
   font-size: 20px;
@@ -2208,15 +2186,98 @@ html[data-workspace-mount="on"] #lw-library {
 html[data-workspace-mount="on"] #lw-library .feature .pick input {
   z-index: auto;
 }
-html[data-workspace-mount="on"] #lw-library .samplefoot {
-  z-index: 3;
+html[data-workspace-mount="on"] #lw-choices h3 {
+  color: #526659;
+  font-size: 12px;
+  margin: 14px 0 6px;
+  overflow-wrap: anywhere;
 }
-html[data-workspace-mount="on"] #lw-choices {
-  max-height: 45vh;
-  overflow: auto;
+html[data-workspace-mount="on"] .lw-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #e8ede6;
 }
-html[data-workspace-mount="on"] #lw-choices p {
-  margin: 8px 0;
+html[data-workspace-mount="on"] .lw-choice span {
+  font-size: 12px;
+  line-height: 1.35;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+html[data-workspace-mount="on"] .lw-choice small {
+  display: block;
+  color: #526659;
+  margin-top: 3px;
+}
+html[data-workspace-mount="on"] #lw-inspiration .lw-choice button {
+  border: 0;
+  background: transparent;
+  color: #526659;
+  flex: none;
+  min-width: 44px;
+  padding: 6px;
+}
+html[data-workspace-mount="on"] .lw-choices-empty {
+  color: #526659;
+  font-size: 13px;
+  line-height: 1.45;
+  border: 1px dashed #c7d6c6;
+  border-radius: 9px;
+  background: #f6f9f4;
+  padding: 14px;
+  margin: 10px 0;
+}
+html[data-workspace-mount="on"] .lw-library-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+html[data-workspace-mount="on"] #lw-inspiration p:empty {
+  display: none;
+}
+html[data-workspace-mount="on"] #lw-inspiration .lw-fine {
+  font-size: 12px;
+  margin-top: 12px;
+}
+html[data-workspace-mount="on"] [data-apply]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+html[data-workspace-mount="on"] #lw-inspiration .filters button {
+  font-size: 12px;
+  padding: 7px 10px;
+}
+html[data-workspace-mount="on"] #lw-inspiration #lw-landing-inspire-title {
+  font-size: 14px;
+}
+html[data-workspace-mount="on"] #lw-inspiration-bar {
+  display: none;
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] #lw-inspiration-bar:not([hidden]) {
+    display: flex;
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    align-items: center;
+    justify-content: space-between;
+    gap: 9px;
+    margin: 18px -16px 0;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: white;
+    border-top: 1px solid #d8e0da;
+    font-size: 12px;
+  }
+  html[data-workspace-mount="on"] #lw-inspiration-bar button {
+    min-height: 44px;
+    padding: 11px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
 }
 html[data-workspace-mount="on"] #lw-inspiration .lw-landing-inspire-chip {
   width: 100%;
@@ -2256,26 +2317,9 @@ html[data-workspace-mount="on"] #lw-inspiration .lw-landing-field input {
   html[data-workspace-mount="on"] #lw-inspiration aside.lw-surface {
     position: static;
   }
-  html[data-workspace-mount="on"] #lw-inspiration [data-apply] {
-    position: fixed;
-    bottom: env(safe-area-inset-bottom, 0px);
-    left: 0;
-    width: 100%;
-    z-index: 5;
-    box-shadow: 0 0 0 8px white;
-  }
-  html[data-workspace-mount="on"] #lw-library .samplefoot {
-    bottom: calc(51px + env(safe-area-inset-bottom, 0px));
-  }
-  html[data-workspace-mount="on"] #lw-library .samplefoot span {
-    width: auto;
-  }
   html[data-workspace-mount="on"] #lw-inspiration input,
   html[data-workspace-mount="on"] #lw-inspiration button {
     scroll-margin-block: 110px;
-  }
-  html[data-workspace-mount="on"] #lw-inspiration {
-    padding-bottom: 60px;
   }
 }
 html[data-workspace-mount="on"] .lw-landing-footer nav {

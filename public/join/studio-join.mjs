@@ -1870,6 +1870,7 @@ export const LIVE_REGION_KEEP_IDS = Object.freeze([
   "lw-landing-clarify-error",
   "lw-landing-inspire-error",
   "lw-library-count",
+  "lw-inspiration-status",
 ]);
 export function demoteLiveRegions(doc, keepId = "joinLiveRegion", keepIds = LIVE_REGION_KEEP_IDS) {
   const keep = new Set(keepIds);

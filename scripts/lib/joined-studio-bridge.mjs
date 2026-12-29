@@ -1384,7 +1384,7 @@ async function runInspirationJourney({
     await p.fill("#lw-landing-ref", "https://ready.example.com/");
     await p.click("#lw-landing-inspire-add");
     assert.match(await p.locator("#lw-landing-inspire-error").textContent(), /Confirm permission/);
-    await p.click("#lw-landing-inspire-close");
+    await p.click("#lw-route-create");
     assert.equal(await chips.count(), 0);
 
     // Library selections and notes must survive a failed URL, retry and
@@ -1501,6 +1501,12 @@ async function runInspirationJourney({
     assert.equal(counts.generation, generated, "a changed idea generates nothing");
     await add(readyUrl, "the opening hours block");
 
+    // A choice left behind in Inspiration is not part of the idea.
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    await p.check('#lw-library input[value="newsletter-signup"]');
+    await p.click("#lw-route-create");
+
     await consent();
     await p.click("#lw-landing-consent-continue");
     await p.waitForSelector("#showCode", { state: "visible", timeout: 30000 });
@@ -1514,6 +1520,8 @@ async function runInspirationJourney({
     const sent = await providerInput();
     assert.match(sent, /the warm menu layout/);
     assert.match(sent, /Group questions by topic/);
+    assert.match(sent, /pattern\W+faq\W+variant\W+accordion/);
+    assert.doesNotMatch(sent, /pattern\W+newsletter/, "staged choices are not sent");
     assert.match(sent, /Feature Library \/ Common questions/);
     assert.match(sent, /the opening hours block/);
     assert.doesNotMatch(

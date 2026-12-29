@@ -243,7 +243,7 @@ export function instructions(picks, notes, refs) {
   refs.forEach((r, i) => add("Website " + (i + 1), r.borrow ?? [], r.notes));
   return lines.length ? "\n\nFeature instructions:\n" + lines.join("\n") : "";
 }
-export function mountLibrary(doc, read, apply, readNotes, sources) {
+export function mountLibrary(doc, read, apply, readNotes, sites) {
   const dialog = doc.getElementById("lw-library");
   if (!dialog?.querySelector) return { refresh() {} };
   const sample = doc.getElementById("lw-sample");
@@ -263,7 +263,7 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
         else delete notes[id];
         note.close();
         updateLabel();
-        save?.();
+        save?.(id);
       };
       note.showModal();
     });
@@ -286,23 +286,59 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
     return b;
   };
   let draft = new Set(),
-    category = "All",
-    baseline = "";
+    category = "All";
   const page = doc.getElementById("lw-inspiration");
+  const applyButtons = doc.querySelectorAll("[data-apply]");
+  const plural = (n) => n + (n === 1 ? " feature" : " features");
   function listChoices() {
     const list = doc.getElementById("lw-choices");
     list.replaceChildren();
-    function row(text) {
-      const item = doc.createElement("p");
-      item.textContent = text;
-      list.append(item);
+    let picked = 0;
+    function group(name, picks, notes, drop) {
+      const title = doc.createElement("h3");
+      title.textContent = name;
+      list.append(title);
+      for (const id of picks) {
+        picked++;
+        const row = doc.createElement("div");
+        row.className = "lw-choice";
+        const text = doc.createElement("span");
+        text.textContent = label(id);
+        if (notes?.[id]) {
+          const small = doc.createElement("small");
+          small.textContent = notes[id];
+          text.append(small);
+        }
+        const remove = button("×", () => {
+          drop(id);
+          (list.querySelector("button") ?? page.querySelector('[aria-selected="true"]')).focus();
+        });
+        remove.setAttribute("aria-label", "Remove " + label(id) + " from " + name);
+        row.append(text, remove);
+        list.append(row);
+      }
     }
-    for (const site of sources()) {
-      row(site.url);
-      for (const id of site.borrow ?? []) row(label(id));
+    const refs = sites.list();
+    for (const site of refs) {
+      group(new globalThis.URL(site.url).hostname, site.borrow ?? [], site.notes, (id) =>
+        sites.unpick(site, id),
+      );
     }
-    for (const id of draft) row(label(id));
-    if (!list.childElementCount) row("No features selected yet");
+    if (draft.size) group("Feature Library", draft, draftNotes, toggle);
+    if (!picked) {
+      const empty = doc.createElement("div");
+      empty.className = "lw-choices-empty";
+      empty.textContent = refs.length
+        ? "Select features to borrow, or keep the website as overall design inspiration."
+        : "Choose features from analyzed websites or Liveward’s library.";
+      list.append(empty);
+    }
+    const count = picked ? plural(picked) + " selected" : "No features selected yet";
+    for (const id of ["lw-choice-count", "lw-inspiration-bar-count"])
+      doc.getElementById(id).textContent = count;
+    // Clearing choices that are already in the idea is still something to use.
+    const usable = picked || refs.length || read().length || sites.committed();
+    for (const b of applyButtons) b.disabled = sites.checking() || !usable;
   }
   function update() {
     listChoices();
@@ -312,13 +348,13 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
       const card = box.closest(".feature");
       const existing = card.querySelector(".card-note");
       if (!box.checked) existing?.remove();
-      else if (!existing) card.append(noteButton(box.value, draftNotes));
+      else if (!existing) card.append(noteButton(box.value, draftNotes, listChoices));
       box.disabled = full && !box.checked;
       box.closest(".feature").classList.toggle("selected", box.checked);
       box.nextElementSibling.textContent = box.checked ? "Selected" : "Select";
     }
     status.textContent =
-      draft.size + " of " + max + " selected" + (full ? ". Remove one to add another." : "");
+      draft.size + " / " + max + " selected" + (full ? ". Remove one to add another." : "");
   }
   function toggle(id) {
     if (draft.has(id)) {
@@ -387,6 +423,7 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
       card.append(peek, row);
       cards.append(card);
     }
+    doc.getElementById("lw-library-found").textContent = plural(cards.childElementCount);
     if (!cards.childElementCount)
       cards.textContent = "No matching features. Try another search or category.";
     for (const b of dialog.querySelectorAll(".filters button")) {
@@ -404,17 +441,21 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
       }),
     );
   search.oninput = render;
-  function begin() {
-    draft = new Set(read());
-    draftNotes = selectedNotes(read(), readNotes());
-    baseline = JSON.stringify([read(), readNotes()]);
+  const snapshot = (picks, notes) =>
+    JSON.stringify([normalizePicks([...picks]), selectedNotes([...picks], notes)]);
+  // Staged choices from an earlier visit are picked up where they were left.
+  function begin(resume = false) {
+    if (!resume) {
+      draft = new Set(read());
+      draftNotes = selectedNotes(read(), readNotes());
+    }
     category = "All";
     search.value = "";
     render();
   }
   return {
     begin,
-    listChoices,
+    changed: () => snapshot(draft, draftNotes) !== snapshot(read(), readNotes()),
     commit() {
       apply(normalizePicks([...draft]), draftNotes);
     },
@@ -441,8 +482,14 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
         const item = doc.createElement("div");
         const drawNote = () => {
           item.querySelector(".card-note")?.remove();
-          if (selected.includes(id)) item.append(noteButton(id, notes, save));
-          else delete notes[id];
+          if (selected.includes(id)) {
+            item.append(
+              noteButton(id, notes, (saved) => {
+                save(saved);
+                listChoices();
+              }),
+            );
+          } else delete notes[id];
         };
         const b = button("", () =>
           preview(id, {
@@ -468,17 +515,14 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
     },
     refresh() {
       const selected = read();
-      if (!page.hidden && baseline !== JSON.stringify([selected, readNotes()])) {
-        note.close();
-        sample.close();
-        begin();
-      }
       open.textContent = "Browse Feature Library →";
       if (!page.hidden) listChoices();
       summary.replaceChildren();
       summary.hidden = !selected.length;
       for (const id of selected) {
         const remove = button(label(id) + " ×", () => {
+          draft.delete(id);
+          delete draftNotes[id];
           apply(
             read().filter((v) => v !== id),
             readNotes(),
@@ -492,6 +536,7 @@ export function mountLibrary(doc, read, apply, readNotes, sources) {
           remove,
           noteButton(id, readNotes(), () => {
             const values = read();
+            if (draft.has(id)) draftNotes[id] = readNotes()[id] ?? "";
             apply(values, readNotes());
             summary.querySelectorAll(".card-note")[values.indexOf(id)]?.focus();
           }),

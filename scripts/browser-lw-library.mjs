@@ -56,7 +56,8 @@ try {
     const click = async (s) => (width === 390 ? page.locator(s).tap() : page.locator(s).click());
     const launch = "#lw-library-open",
       pick = "#lw-sample [data-pick]",
-      apply = "#lw-inspiration [data-apply]";
+      apply = width === 390 ? "#lw-inspiration-bar [data-apply]" : "#lw-inspiration [data-apply]",
+      home = "#lw-route-create";
     await page.fill("#lw-landing-brief", "Café");
     assert.ok(await page.isDisabled("#lw-route-editor"));
     assert.ok(await page.isDisabled("#lw-route-publish"));
@@ -75,9 +76,13 @@ try {
       ),
       true,
     );
+    assert.equal(await page.innerText("#lw-library-found"), "19 features");
+    assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
+    assert.equal(await page.isVisible("#lw-inspiration-bar"), width === 390);
+    for (const b of await page.locator("[data-apply]").all()) assert.ok(await b.isDisabled());
     const hits = await page.evaluate(() => {
       const d = globalThis.document;
-      const footer = d.querySelector("#lw-library .samplefoot");
+      const footer = d.querySelector("#lw-inspiration-bar");
       let tested = 0,
         leaks = 0;
       for (const box of d.querySelectorAll("#lw-library .pick input")) {
@@ -94,7 +99,7 @@ try {
       globalThis.scrollTo(0, 0);
       return { tested, leaks };
     });
-    assert.ok(hits.tested > 0);
+    if (width === 390) assert.ok(hits.tested > 0);
     assert.equal(hits.leaks, 0);
 
     for (const id of ids) {
@@ -150,8 +155,16 @@ try {
     assert.deepEqual(await state(), ids.slice(0, 6));
     await click(launch);
     await click("#lw-library .feature:first-child input");
-    await click("#lw-library [data-cancel]");
+    await click(home);
     assert.deepEqual(await state(), ids.slice(0, 6));
+    assert.match(await page.innerText("#lw-landing-create-status"), /^Staged choices kept/);
+    await click(launch);
+    assert.equal(await page.isChecked("#lw-library .feature:first-child input"), false);
+    // Undoing the change by hand leaves nothing staged.
+    await click("#lw-library .feature:first-child input");
+    await editNote("#lw-library .feature:first-child .card-note", "Use warm light");
+    await click(home);
+    assert.equal(await page.innerText("#lw-landing-create-status"), "");
     assert.match(await notes(), /Use warm light/);
     await editNote("#lw-library-summary .lw-pick-row:first-child .card-note", "Use warm light");
     assert.ok(await page.locator("#lw-library-summary .card-note:focus").count());
@@ -178,17 +191,23 @@ try {
     await click("#lw-landing-analyze");
     await click(".lw-detected button");
     await click(pick);
-    assert.deepEqual(
-      await page.evaluate(() => globalThis.landing.getState().references[0].borrow),
-      ["gallery-carousel"],
-    );
+    // Staged websites and picks are not part of the idea until Use inspiration.
+    const references = () => page.evaluate(() => globalThis.landing.getState().references);
+    assert.deepEqual(await references(), []);
+    assert.match(await page.innerText("#lw-choices"), /sample\.example\s+Photo gallery: slideshow/);
     assert.deepEqual(await state(), ids.slice(1, 6));
     await editNote(".lw-detected .card-note", "Keep the gallery simple");
+    assert.match(await page.innerText("#lw-choices"), /Keep the gallery simple/);
+    assert.equal(await notes(), "");
+    await click(apply);
+    assert.deepEqual((await references())[0].borrow, ["gallery-carousel"]);
     assert.match(await notes(), /Website 1 .*Keep the gallery simple/);
+    await click("#lw-route-inspiration");
     await click('button[aria-label^="Remove inspiration website"]');
+    assert.match(await notes(), /Keep the gallery simple/);
+    await click(apply);
     assert.equal(await notes(), "");
     assert.deepEqual(await state(), ids.slice(1, 6));
-    await click(apply);
     // Exercise the actual controller and account reference client with a
     // synthetic transport. No DNS, third-party website or model calls.
     await page.evaluate(async () => {
@@ -260,7 +279,11 @@ try {
         creationContract: contract,
         onHandoff: () => true,
       });
-      w.landing.setComposition({ auth: { signedIn: true }, createController: controller });
+      w.landing.setComposition({
+        auth: { signedIn: true },
+        createController: controller,
+        onMyWebsites: async () => {},
+      });
     });
     const addWebsite = async (name) => {
       if (await page.isHidden("#lw-inspiration")) await click("#lw-landing-inspiration-toggle");
@@ -322,7 +345,7 @@ try {
       );
       if (mode === "note") {
         await click("#lw-note [data-save]");
-        assert.match(await notes(), /Retain this note/);
+        assert.match(await page.innerText("#lw-choices"), /Retain this note/);
         assert.match(await page.innerText(first + " .card-note"), /Edit note/);
       } else {
         await click(pick);
@@ -342,7 +365,92 @@ try {
     });
     await addWebsite("slow");
     await page.waitForFunction(() => !!globalThis.completeRead);
+    // Unfinished checks cannot be used yet. Leaving parks the site; the answer still arrives.
+    assert.ok(await page.isDisabled(apply));
+    await click(home);
+    const createStatus = () => page.innerText("#lw-landing-create-status");
+    assert.match(await createStatus(), /^Checking/);
+    await page.fill("#lw-landing-brief", "Café two");
+    await page.evaluate(() => globalThis.completeRead());
+    await page.waitForFunction(
+      () => !globalThis.document.getElementById("lw-landing-create").hasAttribute("aria-busy"),
+    );
+    assert.equal(await createStatus(), "Website checked. Open Inspiration to choose what to use.");
+    assert.equal(
+      await page.evaluate(() => globalThis.document.activeElement.id),
+      "lw-landing-brief",
+    );
+    assert.equal((await references()).length, 2);
+    const stored = () => page.evaluate(() => JSON.stringify({ ...globalThis.localStorage }));
+    assert.doesNotMatch(await stored(), /slow\.example/);
+    await click("#lw-route-inspiration");
+    assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="ready"]').count(), 3);
+    // Every way out keeps the parked site and its picks, and none of them reach the idea.
+    const third = ".lw-landing-inspire-chip:nth-child(3)";
+    await page
+      .locator(third + " .lw-detected button")
+      .first()
+      .click();
+    await click(pick);
+    await editNote(third + " .card-note", "Parked note");
+    await click("#lw-route-library");
+    await click("#lw-library .feature:first-child input");
+    const leave = {
+      create: () => click(home),
+      escape: () => page.press("#lw-library-search", "Escape"),
+      templates: () => click("#lw-foot-templates"),
+      websites: () => click("#lw-landing-my-websites"),
+      history: async () => {
+        await click(home);
+        await page.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("popstate")));
+      },
+    };
+    for (const [name, go] of Object.entries(leave)) {
+      await go();
+      assert.ok(await page.isHidden("#lw-inspiration"), name);
+      assert.equal((await references()).length, 2, name);
+      assert.deepEqual(await state(), ids.slice(1, 6), name);
+      assert.doesNotMatch(await notes(), /Parked note/, name);
+      assert.doesNotMatch(await stored(), /slow\.example|Parked note/, name);
+      await click(launch);
+      assert.ok(await page.isChecked("#lw-library .feature:first-child input"), name);
+      assert.match(await page.innerText("#lw-choices"), /slow\.example[^]*Parked note/, name);
+    }
+    // Changing the idea itself while choices are parked carries over to them.
+    await click(home);
+    await click("#lw-library-summary .lw-pick-row:first-child button:first-child");
+    await click('button[aria-label="Remove inspiration website https://blocked.example/"]');
+    await click(launch);
+    assert.equal(await page.isChecked("#lw-library .feature:nth-child(2) input"), false);
+    assert.doesNotMatch(await page.innerText("#lw-choices"), /blocked\.example/);
+    // Removing from the summary only touches what is staged.
+    await click(
+      '#lw-choices button[aria-label="Remove Big photo at the top from Feature Library"]',
+    );
+    assert.equal(await page.isChecked("#lw-library .feature:first-child input"), false);
+    assert.deepEqual(await state(), ids.slice(2, 6));
     await click(apply);
+    assert.deepEqual(
+      (await references()).map((r) => r.url),
+      ["https://large.example/", "https://slow.example/"],
+    );
+    assert.match(await notes(), /Parked note/);
+    assert.match(await stored(), /Parked note/);
+    await addWebsite("blocked");
+    await page.waitForFunction(
+      () => !globalThis.document.querySelector(".lw-landing-inspire-chip[data-state=checking]"),
+    );
+    await click(apply);
+    // A real account change drops what is staged and makes every site pending again.
+    await click(launch);
+    await click("#lw-library .feature:first-child input");
+    await page.evaluate(() => {
+      globalThis.completeRead = null;
+    });
+    await click("#lw-route-analyze");
+    await click('button[aria-label="Remove inspiration website https://slow.example/"]');
+    await addWebsite("slow-again");
+    await page.waitForFunction(() => !!globalThis.completeRead);
     await page.evaluate(() => {
       const w = globalThis;
       w.who = { ...w.who, accountRef: "w1_" + "b".repeat(43), epoch: 2 };
@@ -354,8 +462,13 @@ try {
     );
     assert.equal(await page.locator(".lw-detected").count(), 0);
     assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="pending"]').count(), 3);
+    assert.ok(await page.isHidden("#lw-inspiration"));
+    assert.doesNotMatch(await page.innerText("#lw-landing-inspire-summary"), /slow-again/);
     assert.equal(await page.evaluate(() => globalThis.sends.length), 0);
-    assert.deepEqual(await state(), ids.slice(1, 6));
+    assert.deepEqual(await state(), ids.slice(2, 6));
+    await click(launch);
+    assert.equal(await page.isChecked("#lw-library .feature:first-child input"), false);
+    await click(home);
     const before = (await reads()).length;
     await click(first + " button:has-text('Analyze website')");
     await page
@@ -381,6 +494,44 @@ try {
     assert.equal(await page.inputValue("#lw-landing-brief"), "");
     assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 0);
     assert.equal(await state(), undefined);
+    await click(launch);
+    assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
+
+    // The account answer can arrive after a visitor starts choosing. Same visitor: nothing moves.
+    await page.reload();
+    await page.evaluate(async () => {
+      await import("/app.js");
+    });
+    await mount();
+    await click(launch);
+    await click("#lw-library .feature:first-child input");
+    await page.evaluate(() => {
+      const key = { key: "a" };
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          inspirationSupported: true,
+          identityKey: () => key.key,
+          resolveInspiration: async () => ({ status: "resolved" }),
+        },
+      });
+      globalThis.switchAccount = (next) => {
+        key.key = next;
+        globalThis.landing.setSignedIn(!!next);
+      };
+    });
+    assert.ok(await page.isVisible("#lw-library"));
+    assert.ok(await page.isChecked("#lw-library .feature:first-child input"));
+    await click("#lw-route-analyze");
+    assert.ok(await page.isVisible("#lw-landing-analyze"));
+    // Parked choices do not follow another account, or a sign-out.
+    for (const next of ["b", null]) {
+      await click(home);
+      await page.evaluate((v) => globalThis.switchAccount(v), next);
+      await click(launch);
+      assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
+      await click("#lw-library .feature:first-child input");
+    }
     if (process.env.LW_TEST_DASHBOARD_RETURN === "1") {
       for (const choice of ["create", "inspiration", "complete", "failure"]) {
         await page.goto("https://studio.test/?scenario=" + choice + "#my-websites");
