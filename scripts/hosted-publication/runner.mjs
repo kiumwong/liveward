@@ -88,7 +88,7 @@ async function runStep(name, args, env) {
     fetch: net,
   };
   // Reads the public address until it shows what we expect, or time runs out.
-  const poll = async ({ site, status, generation, tries = 25, every = 1000 }) => {
+  const poll = async ({ site, status, contains, generation, tries = 25, every = 1000 }) => {
     const from = Date.now();
     const seen = [];
     let matches = 0;
@@ -99,8 +99,9 @@ async function runStep(name, args, env) {
         redirect: "manual",
         headers: { "Cache-Control": "no-cache" },
       });
-      const value = site ? res.status : ((await res.json().catch(() => null))?.generation ?? null);
-      if (site) await res.body?.cancel();
+      let value = site ? res.status : ((await res.json().catch(() => null))?.generation ?? null);
+      if (contains && !(await res.text()).includes(contains)) value += " other content";
+      else if (site && !contains) await res.body?.cancel();
       const ok = value === (site ? status : generation);
       if (ok) first ??= Date.now() - from;
       matches = ok ? matches + 1 : 0;

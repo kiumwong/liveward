@@ -126,5 +126,6 @@ export const args = (w, c, extra = {}) => ({
   token: TOKEN,
   origin: ORIGIN,
   fetch: c.fetch,
+  sleep: async () => {},
   ...extra,
 });

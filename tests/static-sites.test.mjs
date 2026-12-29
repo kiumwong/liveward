@@ -17,7 +17,9 @@ import {
   reconcile,
   reconcileLedger,
   releaseStatus,
+  REQUESTS_PER_RUN,
   SITES_SCRIPT,
+  VERIFY_WAITS_MS,
 } from "../src/static-sites.mjs";
 import { SITE_CSP } from "../src/site-csp.mjs";
 import { args, cloud, d1, doc, id, ORIGIN, TOKEN, world } from "./fixtures/static-cloud.mjs";
@@ -110,6 +112,71 @@ test("a deploy the origin does not reflect is unknown, never deployed", async ()
   assert.equal(out.state, "unknown");
   assert.equal(out.code, "not_verified");
   assert.equal(await needsReconcile(w.db, w.db), true);
+});
+
+test("a deploy that shows up a moment later is verified after a short wait", async () => {
+  const w = world();
+  w.put(1);
+  w.put(2);
+  let show = () => {};
+  const c = cloud({
+    hooks: {
+      put: (apply) => {
+        show = apply;
+        return Response.json({ success: true, result: { id: "v" } });
+      },
+    },
+  });
+  const waits = [];
+  const sleep = async (ms) => {
+    waits.push(ms);
+    if (waits.length === 2) show();
+  };
+  assert.equal((await reconcile(args(w, c, { sleep }))).state, "deployed");
+  assert.deepEqual(waits, VERIFY_WAITS_MS.slice(0, 2));
+  // The same for a removal: the old copy is still served at first.
+  w.put(2, "revoked", 2);
+  waits.length = 0;
+  assert.equal((await reconcile(args(w, c, { sleep }))).state, "deployed");
+  assert.equal(w.removal(2), "verified");
+});
+
+test("looking again is bounded by tries, requests and the lease", async () => {
+  const stuck = () => {
+    const w = world();
+    w.put(1);
+    return [w, cloud({ hooks: { put: () => Response.json({ success: true, result: {} }) } })];
+  };
+  const [w, c] = stuck();
+  const waits = [];
+  const out = await reconcile(args(w, c, { sleep: async (ms) => waits.push(ms) }));
+  assert.equal(out.code, "not_verified");
+  assert.deepEqual(waits, VERIFY_WAITS_MS);
+  // Ten removals still served: each look costs eleven requests.
+  const many = world();
+  for (let n = 1; n <= 10; n++) many.put(n);
+  const first = cloud();
+  await reconcile(args(many, first));
+  for (let n = 1; n <= 10; n++) many.put(n, "revoked", 2);
+  let sent = 0;
+  const partial = (url, init) => {
+    sent++;
+    return String(url).includes("/" + id(9) + "/")
+      ? Promise.resolve(new Response("old copy", { status: 200 }))
+      : first.fetch(url, init);
+  };
+  assert.equal((await reconcile(args(many, { fetch: partial }))).code, "not_verified");
+  assert.ok(sent <= REQUESTS_PER_RUN, String(sent));
+  // Close to the end of the lease there is no time to look again.
+  const [late, slow] = stuck();
+  let clock = 1_000_000;
+  let slept = 0;
+  const fetch = (url, init) => {
+    if (init?.method === "PUT") clock += LEASE_MS - LEASE_MARGIN_MS - 100;
+    return slow.fetch(url, init);
+  };
+  await reconcile(args(late, { fetch }, { now: () => clock, sleep: async () => void slept++ }));
+  assert.equal(slept, 0);
 });
 
 test("a lost response on the final deploy is unknown, and the next run settles it", async () => {

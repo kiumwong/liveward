@@ -102,7 +102,7 @@ const d1 = (...args) =>
   });
 const page = (n) => `<!doctype html><html><body><h1>Site ${n}</h1></body></html>`;
 const steps = [
-  ["reconcile", {}],
+  ["reconcile", { poll: { site: "made-up-one", status: 200, contains: "Site one" } }],
   ["audit", {}],
   ["reconcile", { poll: { site: "made-up-two", status: 404 } }],
   ["late", { site: "made-up-three" }],
@@ -159,6 +159,7 @@ try {
     JSON.stringify(r.map((x) => x.error)),
   );
   assert.equal(r[0].outcome.state, "deployed");
+  assert.ok(r[0].after.settled, "the site's own text is served");
   assert.equal(r[1].release.released, true);
   assert.equal(r[2].outcome.state, "deployed");
   assert.ok(r[2].after.settled, "the unpublished site is gone");
