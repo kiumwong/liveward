@@ -37,6 +37,7 @@ window.screen_ = mountPublishScreen({
   getSaved: () => state.saved,
   onSave: async () => { state.saved = { ...state.saved, unsaved: false }; },
   onBack: () => { state.back = true; },
+  onUpgrade: setup.upgrade && (() => { state.plans = true; }),
   onSessionLost: () => { state.lost++; },
   now: () => state.clock,
   setTimer: (f) => { timers.push(f); return f; },
@@ -46,7 +47,7 @@ await window.screen_.ready;
 document.body.dataset.ready = "1";
 `;
 
-async function open(browser, { width, title = "Sunrise Bakery", app, project, ref }) {
+async function open(browser, { width, title = "Sunrise Bakery", app, project, ref, upgrade }) {
   app ??= await publicationApp({ after: (f) => cleanup.push(f) });
   project ??= app.project(app.a, PAGE("One"));
   const context = await browser.newContext({
@@ -89,6 +90,7 @@ async function open(browser, { width, title = "Sunrise Bakery", app, project, re
         json: {
           id: project.id,
           title,
+          upgrade,
           ref: ref ?? app.refs[1],
           saved: net.saved ?? { revisionId: project.rev, unsaved: false },
         },
@@ -329,6 +331,19 @@ async function limits(browser) {
   assert.equal(await second.button("Publish website").isDisabled(), true);
   assert.equal(await second.button("Preview website").isEnabled(), true);
   await second.shot("12-limit");
+  assert.equal(await second.button("See plans").count(), 0, "no upgrade offered without one");
+  // Where plans can be upgraded, the message says so and leads there.
+  const third = await open(browser, {
+    width: 390,
+    app,
+    project: app.project(app.a, PAGE("Third")),
+    upgrade: true,
+  });
+  await third.sees("Unpublish another website or upgrade your plan to publish this one.");
+  await third.button("See plans").click();
+  assert.equal(await third.page.evaluate(() => globalThis.state.plans), true);
+  await third.shot("13-limit-upgrade");
+  assert.equal(await live.button("See plans").count(), 0);
   assert.equal(await live.button("Unpublish").isEnabled(), true);
   // Another account sees nothing of this project.
   const other = await open(browser, {
@@ -340,7 +355,7 @@ async function limits(browser) {
   other.net.session = 2;
   await other.page.evaluate(() => globalThis.screen_.refresh());
   assert.doesNotMatch(await other.text(), /sunrise-bakery\//);
-  for (const ui of [live, second, other]) await ui.context.close();
+  for (const ui of [live, second, third, other]) await ui.context.close();
 }
 
 const browser = await chromium.launch({

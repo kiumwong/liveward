@@ -40,10 +40,10 @@ const MESSAGES = {
   taken_down: "Liveward removed this website, so it can’t be published.",
   account_closed: "This account is closed, so it can’t publish.",
 };
-const limitText = (limit) =>
+const limitText = (limit, upgrade) =>
   limit === 0
-    ? "Your plan doesn’t include a live website. Your draft is saved."
-    : `Your plan includes ${limit} live ${limit === 1 ? "website" : "websites"}. Unpublish another website to publish this one. Your draft is saved.`;
+    ? `Your plan doesn’t include a live website.${upgrade ? " Upgrade to publish this one." : ""} Your draft is saved.`
+    : `Your plan includes ${limit} live ${limit === 1 ? "website" : "websites"}. Unpublish another website${upgrade ? " or upgrade your plan" : ""} to publish this one. Your draft is saved.`;
 const SESSION = new Set(["session_ended", "session_changed"]);
 
 let screens = 0;
@@ -60,6 +60,7 @@ export function mountPublishScreen({
   onBack,
   onSave,
   onExport,
+  onUpgrade, // only when there is a plan to move to
   onSessionLost = () => {},
   storage = globalThis.sessionStorage,
   clipboard = globalThis.navigator?.clipboard,
@@ -134,6 +135,7 @@ export function mountPublishScreen({
   const note = h("p", { className: "lwp-note", role: "status" });
   const retry = button("Try again", resend);
   const check = button("Check again", () => refresh(true));
+  const plans = button("See plans", () => onUpgrade());
   const saved = h("p");
   const save = button("Save private draft", saveDraft);
   const preview = button("Preview website", () => review("preview"));
@@ -197,7 +199,7 @@ export function mountPublishScreen({
         addressText,
         h("div", { className: "lwp-line lwp-spread" }, status, publish, unpublish),
         note,
-        h("div", { className: "lwp-line" }, retry, check),
+        h("div", { className: "lwp-line" }, retry, check, plans),
       ),
       h(
         "div",
@@ -305,7 +307,7 @@ export function mountPublishScreen({
       case "taken_down":
         return MESSAGES.taken_down + " You can still edit and export your draft.";
     }
-    if (site && full()) return limitText(site.slots.limit);
+    if (site && full()) return limitText(site.slots.limit, !!onUpgrade);
     if (site && !getSaved().revisionId) return "Save your draft before publishing.";
     if (getSaved().unsaved) return "Save your latest changes to include them.";
     if (site?.status === "not_published")
@@ -361,6 +363,7 @@ export function mountPublishScreen({
     const stopped = !watching && !!site && !settled && site.status !== "taken_down";
     check.hidden = ended || !(failed || stopped || (lost && lost.recorded !== false));
     check.disabled = !!busy;
+    plans.hidden = !onUpgrade || ended || failed || !!lost || !full();
     saved.textContent = unsaved
       ? "You have changes that aren’t saved."
       : revisionId
@@ -563,7 +566,7 @@ export function mountPublishScreen({
       done = null;
       message =
         result.code === "site_limit" && site?.slots
-          ? limitText(site.slots.limit)
+          ? limitText(site.slots.limit, !!onUpgrade)
           : (MESSAGES[result.code] ?? "We couldn’t do that. Nothing was changed.");
       const text = message;
       render();
