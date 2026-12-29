@@ -1,0 +1,23 @@
+{
+  // The publisher (#62): src/sites-deployer.mjs. Deployed only from `main` by
+  // its own Workers Builds connection (docs/V0.6-static-hosting.md).
+  // The secret SITES_DEPLOY_TOKEN is set in the dashboard.
+  "name": "liveward-sites-deployer",
+  "main": "src/sites-deployer.mjs",
+  // fetch() must refuse redirects, and reach the public site as a visitor does.
+  "compatibility_date": "2026-03-24",
+  "compatibility_flags": ["fetch_redirect_error", "global_fetch_strictly_public"],
+  "vars": { "CLOUDFLARE_ACCOUNT_ID": "3ebd6e1ef3ec9a510212708e40c49302" },
+  "d1_databases": [
+    {
+      "binding": "PUBLIC_SITES",
+      "database_name": "liveward-public-sites",
+      "database_id": "88e938f0-45ec-4e2f-98f2-d14add04f967",
+    },
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
+  "keep_vars": true,
+  "workers_dev": false,
+  "preview_urls": false,
+}

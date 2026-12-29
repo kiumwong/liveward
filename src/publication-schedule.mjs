@@ -1,5 +1,5 @@
-// The scheduled server work for publishing (#62). Unmounted: no cron or
-// binding calls it yet.
+// The scheduled server work for publishing (#62). Studio's cron calls
+// the first (publication-release.mjs), the deployer's the second.
 //
 // D1 limits the queries one Worker invocation may make, and a deploy uses most
 // of them, so each run does one step, chosen by the scheduled minute. The two

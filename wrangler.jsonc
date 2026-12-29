@@ -36,12 +36,22 @@
       "database_name": "liveward-workspace-receipts-v059",
       "database_id": "10c0e5bc-8d87-43af-9ee4-d24f63b0ddfe",
     },
+    // Published pages and deploy records (#62). Never customer accounts or
+    // drafts. Used only when WORKSPACE_PUBLISHING is "on" or "paused".
+    {
+      "binding": "PUBLIC_SITES",
+      "database_name": "liveward-public-sites",
+      "database_id": "88e938f0-45ec-4e2f-98f2-d14add04f967",
+      "migrations_dir": "public-sites-migrations",
+    },
   ],
   // Hourly sign-in cleanup (src/auth/public-oauth-retention.mjs), gated by
   // PUBLIC_AUTH_CLEANUP_ENABLED. Each deployment resets the live schedules to
   // this list. Account closure schedules stay out until separately approved.
+  // The every-minute run finishes publishing changes (src/publication-release.mjs)
+  // and does nothing while WORKSPACE_PUBLISHING is off.
   "triggers": {
-    "crons": ["17 * * * *"],
+    "crons": ["17 * * * *", "* * * * *"],
   },
   "keep_vars": true,
   "workers_dev": true,

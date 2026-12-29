@@ -36,6 +36,7 @@ import { createGoogleCallback } from "./auth/google-callback.mjs";
 import { createGoogleIntent } from "./auth/google-identity.mjs";
 import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
+import { PUBLISHING_CRON, runPublishingSchedule } from "./publication-release.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
@@ -745,6 +746,7 @@ const worker = {
       if (result.status === "disabled" || result.status === "completed") return;
       throw Error("Account lifecycle maintenance: " + result.status);
     }
+    if (event?.cron === PUBLISHING_CRON) return void (await runPublishingSchedule(event, env));
     if (event?.cron !== "17 * * * *") throw Error("Unknown maintenance schedule");
     const result = await runPublicAuthCleanup(env);
     if (result === "disabled" || result === "completed") return;

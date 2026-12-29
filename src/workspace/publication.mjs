@@ -1,5 +1,5 @@
-// Publishing from the private workspace (#62 over #60). Unmounted: no route,
-// binding or numbered migration uses it yet.
+// Publishing from the private workspace (#62 over #60). The router
+// serves it only on the schema of migrations/0013_publication.sql.
 //
 // The publication core reads ownership and saved versions from `projects` and
 // `revisions`. Here those are read-only views over the workspace tables, so

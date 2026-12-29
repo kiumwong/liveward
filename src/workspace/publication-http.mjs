@@ -1,5 +1,5 @@
 // Owner requests for publishing (#62). The workspace router serves them only when
-// it is composed with the publishing ports; no release does that.
+// it is composed with the publishing ports (publication-release.mjs).
 //
 //   GET  /api/projects/:id/publication                  current status
 //   POST /api/projects/:id/publication/review           the exact page to approve

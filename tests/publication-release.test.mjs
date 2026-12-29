@@ -1,0 +1,311 @@
+// Publishing as released (#62): the default Studio Worker, the deployer Worker
+// and the reviewed production schema, joined over SQLite and a fake Cloudflare.
+// Synthetic accounts and pages only.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { digestToken } from "../src/auth/session.mjs";
+import { BADGE_HTML } from "../src/badge.mjs";
+import {
+  LAUNCH_LIMITS,
+  PUBLISHING_CRON,
+  SITES_ORIGIN,
+  publishingPorts,
+  runPublishingSchedule,
+} from "../src/publication-release.mjs";
+import { SCHEMA_PROJECTION } from "../src/publication.mjs";
+import deployer from "../src/sites-deployer.mjs";
+import { MAX_STATIC_SITES, SCHEMA_STATIC } from "../src/static-sites.mjs";
+import worker from "../src/worker.mjs";
+import { RELEASE_WORKSPACE_ASSETS as release } from "../src/workspace-production-router.mjs";
+import { workspacePublicationSchema } from "../src/workspace/publication.mjs";
+import {
+  productionSchemaDigest,
+  productionSchemaQuery,
+} from "../src/workspace/schema-attestation.mjs";
+import { ACCOUNT, ORIGIN, TOKEN, cloud, d1 as shim, world } from "./fixtures/static-cloud.mjs";
+
+const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+const production = JSON.parse(read("tests/fixtures/workspace-production-schema.json"));
+const migration = read("migrations/0013_publication.sql");
+const studio = "https://studio.example.invalid";
+const uid = () => crypto.randomUUID();
+const token = Buffer.alloc(32, 1).toString("base64url");
+const PAGE = (text) => `<!doctype html><html><body><h1>${text}</h1></body></html>`;
+
+const load = (sql, rows) => {
+  for (const type of ["table", "index", "trigger"])
+    for (const row of rows) if (row.type === type) sql.exec(row.sql);
+};
+// D1 also runs a statement that was never bound.
+const d1 = (sql) => {
+  const inner = shim(sql);
+  const db = {
+    batch: inner.batch,
+    prepare(query) {
+      const statement = inner.prepare(query);
+      return { ...statement.bind(), bind: statement.bind };
+    },
+    withSession: () => db,
+  };
+  return db;
+};
+
+async function released(t, { migrated = true, flag = "on" } = {}) {
+  const sql = new DatabaseSync(":memory:");
+  const receipts = new DatabaseSync(":memory:");
+  t.after(() => (sql.close(), receipts.close()));
+  load(sql, production.rows);
+  load(receipts, production.receiptRows);
+  sql.exec("PRAGMA foreign_keys=ON");
+  if (migrated) sql.exec(migration);
+  const [owner, project, revision] = [uid(), uid(), uid()];
+  const now = Date.now();
+  sql
+    .prepare("INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com','synthetic',1)")
+    .run(owner);
+  const digest = await digestToken(token);
+  sql.prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)").run(digest, owner, now + 6e5);
+  sql
+    .prepare(
+      "INSERT INTO public_oauth_challenges(intent,browser_digest,issued_at,expires_at) VALUES ('i','b',?,?)",
+    )
+    .run(now - 1000, now + 1000);
+  sql
+    .prepare("INSERT INTO public_oauth_flows VALUES ('s','i','p','b','','',?,?,2)")
+    .run(now - 1000, now + 1000);
+  sql.prepare("INSERT INTO public_oauth_session_links VALUES ('s',?)").run(digest);
+  sql
+    .prepare(
+      "INSERT INTO workspace_projects(id,owner,title,brief,input_version,updated_at) VALUES (?,?,'Cafe','{}',1,?)",
+    )
+    .run(project, owner, now);
+  const save = (html, id = uid()) => {
+    sql
+      .prepare("INSERT INTO workspace_revisions VALUES (?,?,?,NULL,?,?,?)")
+      .run(
+        id,
+        project,
+        owner,
+        "0".repeat(64),
+        JSON.stringify({ documentContractVersion: 1, html }),
+        now,
+      );
+    return id;
+  };
+  save(PAGE("One"), revision);
+  // The identity rows the reviewed cutover wrote.
+  const protectedId = uid();
+  const authority = [release.sourceId, release.incarnation, protectedId];
+  sql.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(release.sourceId);
+  for (const target of [sql, receipts])
+    target.prepare("INSERT INTO workspace_erasure_authority VALUES (1,?,?,?)").run(...authority);
+  receipts
+    .prepare(
+      "INSERT INTO workspace_lifecycle_control(singleton,source_id,frozen,role) VALUES (1,?,0,'workspace_receipt_ledger')",
+    )
+    .run(release.sourceId);
+  const db = d1(sql);
+  const w = world();
+  const c = cloud();
+  const env = {
+    WORKSPACE_MOUNT_ENABLED: "true",
+    WORKSPACE_RELEASE_READY: "true",
+    GOOGLE_AUTH_MODE: "public",
+    PUBLIC_GOOGLE_AUTH_ENABLED: "true",
+    STUDIO_ORIGIN: studio,
+    WORKSPACE_ACCOUNT_REF_KEY: "0123456789abcdef".repeat(4),
+    WORKSPACE_PUBLISHING: flag,
+    AI: { run() {} },
+    ASSETS: {
+      fetch: async (request) =>
+        new Response(read("public" + new URL(request.url).pathname), {
+          headers: { "Content-Type": "application/json" },
+        }),
+    },
+    DB: db,
+    WORKSPACE_CLOSURE_LEDGER: d1(receipts),
+    PUBLIC_SITES: w.db,
+  };
+  w.db.batch = d1(w.sqlite).batch;
+  const real = globalThis.fetch;
+  globalThis.fetch = (url, init) => c.fetch(String(url).replace(SITES_ORIGIN, ORIGIN), init);
+  t.after(() => (globalThis.fetch = real));
+  const cookie = "__Host-liveward_session=" + token;
+  const send = (path, body, headers = {}) =>
+    worker.fetch(
+      new Request(studio + path, {
+        method: body ? "POST" : "GET",
+        headers: {
+          Cookie: cookie,
+          Origin: studio,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          ...headers,
+        },
+        ...(body && { body: JSON.stringify(body) }),
+      }),
+      env,
+    );
+  let ref;
+  const call = async (path = "", body) => {
+    ref ??= (await (await send("/api/workspace/account-binding")).json()).accountRef;
+    const res = await send("/api/projects/" + project + "/publication" + path, body, {
+      "X-Liveward-Account-Ref": ref,
+    });
+    return { code: res.status, ...(await res.json()) };
+  };
+  let minute = 0;
+  const deployerEnv = {
+    PUBLIC_SITES: w.db,
+    CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+    SITES_DEPLOY_TOKEN: TOKEN,
+  };
+  const tick = async (n = 6) => {
+    for (let i = 0; i < n; i++, minute++) {
+      const event = { cron: PUBLISHING_CRON, scheduledTime: minute * 60000 };
+      await worker.scheduled(event, env);
+      await deployer.scheduled(event, deployerEnv);
+    }
+  };
+  const visit = async (name) => {
+    const res = await c.fetch(ORIGIN + "/" + name + "/");
+    return res.status === 200 ? res.text() : res.status;
+  };
+  const publish = async (revisionId, expectedEpoch, address) => {
+    const review = await call("/review", { revisionId });
+    assert.equal(review.code, 200, JSON.stringify(review));
+    return {
+      html: review.html,
+      ...(await call("", {
+        operationId: uid(),
+        kind: "publish",
+        expectedEpoch,
+        revisionId,
+        digest: review.digest,
+        ...(address && { address }),
+      })),
+    };
+  };
+  const enabled = async () =>
+    (await (await send("/api/studio/publishing-config")).json()).publishingEnabled;
+  return {
+    sql,
+    env,
+    w,
+    c,
+    project,
+    revision,
+    save,
+    send,
+    call,
+    tick,
+    visit,
+    publish,
+    enabled,
+    deployerEnv,
+  };
+}
+
+test("the migration files are the reviewed schema, and the release pins the result", async (t) => {
+  assert.equal(migration, workspacePublicationSchema.map((s) => s + ";\n").join(""));
+  assert.equal(
+    read("public-sites-migrations/0001_public_sites.sql"),
+    (SCHEMA_PROJECTION + SCHEMA_STATIC).trimStart(),
+  );
+  const { sql } = await released(t);
+  const rows = sql.prepare(productionSchemaQuery).all();
+  assert.equal(await productionSchemaDigest(rows), release.publishingSchemaSha256);
+  // The way back leaves exactly the schema that was there before.
+  sql.exec(read("docs/sql/0013_publication.undo.sql"));
+  assert.equal(
+    await productionSchemaDigest(sql.prepare(productionSchemaQuery).all()),
+    release.schemaSha256,
+  );
+});
+
+test("a saved website is published, updated and unpublished through both released Workers", async (t) => {
+  const f = await released(t);
+  assert.equal(await f.enabled(), true);
+  assert.equal((await f.call()).site.status, "not_published");
+  const first = await f.publish(f.revision, 0, "sunrise-cafe");
+  assert.equal(first.code, 202, JSON.stringify(first));
+  assert.equal(first.site.url, SITES_ORIGIN + "/sunrise-cafe/");
+  assert.equal(first.site.status, "publishing", "never Live before the address was checked");
+  assert.deepEqual(first.site.slots, { used: 1, limit: 1 });
+  await f.tick();
+  assert.equal((await f.call()).site.status, "live");
+  assert.equal(await f.visit("sunrise-cafe"), first.html);
+  assert.ok(first.html.includes(BADGE_HTML), "Free sites carry the Liveward line");
+
+  const update = await f.publish(f.save(PAGE("Two")), 1);
+  assert.match(await f.visit("sunrise-cafe"), /One/, "the old page stays until the new one is up");
+  await f.tick();
+  assert.equal((await f.call()).site.status, "live");
+  assert.equal(await f.visit("sunrise-cafe"), update.html);
+
+  const gone = await f.call("", { operationId: uid(), kind: "unpublish", expectedEpoch: 2 });
+  assert.equal(gone.site.status, "removing");
+  await f.tick();
+  assert.equal((await f.call()).site.status, "unpublished");
+  assert.equal(await f.visit("sunrise-cafe"), 404);
+});
+
+test("pausing hides publishing but finishes an accepted removal", async (t) => {
+  const f = await released(t);
+  await f.publish(f.revision, 0, "sunrise-cafe");
+  await f.tick();
+  await f.call("", { operationId: uid(), kind: "unpublish", expectedEpoch: 1 });
+  f.env.WORKSPACE_PUBLISHING = "paused";
+  assert.equal(await f.enabled(), false);
+  assert.equal((await f.call()).code, 404);
+  await f.tick();
+  assert.equal(await f.visit("sunrise-cafe"), 404);
+  assert.equal(f.sql.prepare("SELECT served_state s FROM publications").get().s, "revoked");
+});
+
+test("the founder setting takes a site down for good", async (t) => {
+  const f = await released(t);
+  await f.publish(f.revision, 0, "sunrise-cafe");
+  await f.tick();
+  f.env.PUBLISHING_TAKEDOWNS = "unknown-name, Sunrise-Cafe";
+  await f.tick();
+  assert.equal(await f.visit("sunrise-cafe"), 404);
+  assert.equal((await f.call()).site.status, "taken_down");
+  delete f.env.PUBLISHING_TAKEDOWNS;
+  await f.tick();
+  assert.equal(await f.visit("sunrise-cafe"), 404);
+});
+
+test("without the switch, the schema or the site database, publishing stays off and drafts work", async (t) => {
+  const off = await released(t, { flag: "off" });
+  assert.equal(await off.enabled(), false);
+  assert.equal((await off.call()).code, 404);
+  assert.equal(
+    await runPublishingSchedule({ scheduledTime: 0 }, { WORKSPACE_PUBLISHING: "off" }),
+    null,
+  );
+  // Released before the database change: the workspace keeps working.
+  const early = await released(t, { migrated: false });
+  assert.equal((await early.call()).code, 404);
+  assert.equal((await early.send("/api/workspace/account-binding")).status, 200);
+  // Any other schema is refused, as before.
+  early.sql.exec("CREATE TABLE extra (id)");
+  assert.equal((await early.send("/api/workspace/account-binding")).status, 503);
+
+  const unbound = await released(t);
+  delete unbound.env.PUBLIC_SITES;
+  assert.equal(await unbound.enabled(), false);
+  assert.equal((await unbound.call()).code, 404);
+  assert.equal(publishingPorts({ DB: unbound.env.DB, PUBLIC_SITES: unbound.env.DB }), null);
+  await assert.rejects(worker.scheduled({ cron: PUBLISHING_CRON, scheduledTime: 0 }, unbound.env));
+});
+
+test("the publisher does nothing without its key, and capacity fits one deploy", async (t) => {
+  const f = await released(t);
+  await f.publish(f.revision, 0, "sunrise-cafe");
+  await deployer.scheduled({ scheduledTime: 0 }, { ...f.deployerEnv, SITES_DEPLOY_TOKEN: "" });
+  assert.equal(f.c.calls.length, 0);
+  assert.ok(LAUNCH_LIMITS.totalSites < MAX_STATIC_SITES);
+});

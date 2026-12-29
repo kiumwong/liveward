@@ -193,6 +193,12 @@ export function attachPublishing({ document: doc, fetchFn, seam, joined }) {
   // Studio's own line; the publish button now says what is possible.
   const note = doc.getElementById("workspacePublishNote");
   if (note) note.textContent = "";
+  for (const hint of doc.querySelectorAll("p.hint"))
+    if (/Publishing\s+isn't available yet\./.test(hint.textContent))
+      hint.textContent = hint.textContent
+        .replace(/Publishing\s+isn't available yet\./, "")
+        .replace(/\s+/g, " ")
+        .trim();
   let queued = false;
   new doc.defaultView.MutationObserver(() => {
     if (queued) return;
