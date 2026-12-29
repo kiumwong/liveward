@@ -264,17 +264,33 @@ const PUBLISHING_AVAILABLE = false;
 const PUBLISHING_UNAVAILABLE_COPY = PUBLIC_WORKSPACE_BOOT
   ? "Publishing isn't available yet."
   : "Publishing isn't available yet — this is a temporary workspace for this session only.";
+// #62: set only by the join layer, after the server's publishing switch answers
+// true. Usable only while a verified account has a saved website open. The
+// founder-token code below stays unreachable either way.
+let publishHost = null;
+const publishReady = () => publishHost?.available() === true;
 function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
+  const ready = publishReady();
+  if (publishHost) {
+    $("reviewButton").textContent = ready ? "Review & publish" : PUBLISHING_UNAVAILABLE_COPY;
+    $("lw-route-publish").title = ready ? "" : PUBLISHING_UNAVAILABLE_COPY;
+  }
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
     const el = $(id);
     if (!el) continue;
+    if (ready && (id === "reviewButton" || id === "flowReview")) {
+      el.disabled = busy;
+      el.removeAttribute("aria-disabled");
+      el.title = "";
+      continue;
+    }
     el.disabled = true;
     el.setAttribute("aria-disabled", "true");
     el.title = PUBLISHING_UNAVAILABLE_COPY;
   }
   $("publishDialog").hidden = true;
-  $("reviewStage").hidden = true;
+  if (!ready) $("reviewStage").hidden = true;
   pinnedPublish = null;
 }
 function publishBoundaryBlocked() {
@@ -664,9 +680,14 @@ function render(report = null) {
       });
     } else if (LW_PHOTO_EDITOR_ENABLED) window.__lwPhotoEditor.sync();
     // Async autosave label changes between renders refresh the mirror.
+    // The workspace status element may mount after the first render
+    // (signed-in workspace mount is async), so watch for it to appear
+    // instead of only attaching when it already exists; until then the
+    // editor reads null and truthfully shows "Unsaved changes".
     if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoLabelObserver && window.MutationObserver) {
-      const lwStatusEl = document.getElementById("workspaceSaveStatus");
-      if (lwStatusEl) {
+      const lwAttachLabelObserver = () => {
+        const lwStatusEl = document.getElementById("workspaceSaveStatus");
+        if (!lwStatusEl) return false;
         window.__lwPhotoLabelObserver = new MutationObserver(() =>
           window.__lwPhotoEditor?.refreshSaveLabel(),
         );
@@ -675,6 +696,14 @@ function render(report = null) {
           characterData: true,
           subtree: true,
         });
+        window.__lwPhotoEditor?.refreshSaveLabel();
+        return true;
+      };
+      if (!lwAttachLabelObserver() && document.body) {
+        const lwWaitObserver = new MutationObserver(() => {
+          if (lwAttachLabelObserver()) lwWaitObserver.disconnect();
+        });
+        lwWaitObserver.observe(document.body, { childList: true, subtree: true });
       }
     }
   } catch (e) {
@@ -1129,6 +1158,8 @@ function updateLabels() {
         ? "Current draft preview"
         : "Draft revision " + draftRevision + " (this session)"
       : "Sample preview — no draft yet";
+  // This buffer can't know what is public; the publish screen asks the server.
+  $("liveState").hidden = publishHost !== null;
   $("liveState").textContent =
     liveRevision === null
       ? "Not live"
@@ -1277,7 +1308,7 @@ function stageOfElement(el) {
   return null;
 }
 function showStage(name) {
-  if (!PUBLISHING_AVAILABLE && name === "review") {
+  if (!PUBLISHING_AVAILABLE && name === "review" && !publishReady()) {
     publishBoundaryBlocked();
     name = draftRevision > 0 ? "editor" : "landing";
   }
@@ -1829,7 +1860,7 @@ function discardCandidate() {
 }
 // --- Review & publish (P0-1) -------------------------------------------------
 function openReview() {
-  if (!PUBLISHING_AVAILABLE) return publishBoundaryBlocked();
+  if (!PUBLISHING_AVAILABLE && !publishReady()) return publishBoundaryBlocked();
   if (pendingCode !== null) {
     $("reviewBlocked").hidden = false;
     $("reviewBlocked").textContent =
@@ -1845,6 +1876,7 @@ function openReview() {
     return;
   }
   $("reviewBlocked").hidden = true;
+  if (publishHost) return publishHost.open();
   populateReview();
   showStage("review");
 }
@@ -3199,6 +3231,14 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     return true;
   },
   getHtml: () => html,
+  getTitle: () => businessName(),
+  // Typed or proposed changes that are not part of the draft yet.
+  hasPendingEdits: () => pendingCode !== null || candidate !== null,
+  setPublishHost: (host) => {
+    publishHost = host;
+    updateLabels();
+  },
+  refreshPublish: () => enforcePublishBoundary(),
   lease: () =>
     Object.freeze({
       projectId: currentProjectId,
