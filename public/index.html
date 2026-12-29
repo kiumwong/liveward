@@ -26,6 +26,7 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%23214D41'/%3E%3Cpath d='M10 9v17h17M17 9v10h10M24 9h3v3' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/lw-shell-footer.css" />
     <script type="module" src="/app.js"></script>
     <script type="module" src="/workspace-mount.mjs"></script>
     <script type="module" src="/join/studio-entry.mjs"></script>
@@ -373,14 +374,6 @@
           <span id="lw-inspiration-bar-count"></span>
           <button type="button" data-apply class="primary">Use inspiration</button>
         </div>
-        <footer class="lw-landing-footer">
-          <nav aria-label="Explore">
-            <button type="button" id="lw-foot-templates">Templates</button>
-            <button type="button" id="lw-foot-inspiration">Inspiration</button>
-            <button type="button" id="lw-foot-library">Feature library</button>
-          </nav>
-          <a href="/privacy.html">Privacy policy</a>
-        </footer>
         <div id="lw-landing-status" class="lw-landing-sr"></div>
         <div
           id="lw-landing-quota-announcement"
@@ -908,5 +901,49 @@
         </div>
       </div>
     </main>
+    <footer class="lw-studio-footer" aria-label="Liveward">
+      <div class="lw-footer-rail">
+        <div class="lw-footer-grid">
+          <div class="lw-footer-intro">
+            <div class="lw-footer-brand">
+              <svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                <rect width="36" height="36" rx="10" fill="#214D41" />
+                <path
+                  d="M10 9v17h17M17 9v10h10M24 9h3v3"
+                  fill="none"
+                  stroke="white"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="wordmark">liveward.</span>
+            </div>
+            <p>Design and edit your website in one place.</p>
+          </div>
+          <nav class="lw-footer-group" aria-label="Studio" data-lw-footer-mounted>
+            <h2>Studio</h2>
+            <button id="lw-foot-create" type="button" disabled>Create a website</button>
+            <button id="lw-foot-editor" type="button" disabled>Editor</button>
+            <button id="lw-foot-publish" type="button" disabled>Publish</button>
+          </nav>
+          <nav class="lw-footer-group" aria-label="Explore" data-lw-footer-mounted>
+            <h2>Explore</h2>
+            <button id="lw-foot-templates" type="button" disabled>Templates</button>
+            <button id="lw-foot-inspiration" type="button" disabled>Inspiration</button>
+            <button id="lw-foot-library" type="button" disabled>Feature library</button>
+          </nav>
+          <nav class="lw-footer-group" aria-label="Resources" data-lw-footer-mounted>
+            <h2>Resources</h2>
+            <button id="lw-foot-websites" type="button" disabled>My websites</button>
+          </nav>
+        </div>
+        <div class="lw-footer-base">
+          <small>© 2026 Liveward</small>
+          <a href="/privacy.html">Privacy</a>
+          <a class="lw-footer-top" href="#homeButton">Back to top ↑</a>
+        </div>
+      </div>
+    </footer>
   </body>
 </html>
