@@ -25,6 +25,7 @@ const TOKEN = "t".repeat(40);
 const blobs = new Map();
 const manifests = [];
 let served = new Map();
+let protectedBy = {};
 const fake = createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -36,9 +37,7 @@ const fake = createServer(async (req, res) => {
     new Response(body, { headers: { "Content-Type": req.headers["content-type"] } }).formData();
   if (!req.url.startsWith("/api.cloudflare.com/")) {
     const file = served.get(path.endsWith("/") ? path + "index.html" : path);
-    return res
-      .writeHead(file === undefined ? 404 : 200, { "Content-Security-Policy": SITE_CSP })
-      .end(file ?? "not found");
+    return res.writeHead(file === undefined ? 404 : 200, protectedBy).end(file ?? "not found");
   }
   const bearer = req.headers.authorization?.slice(7);
   if (path.endsWith("/assets/upload")) {
@@ -58,6 +57,10 @@ const fake = createServer(async (req, res) => {
     });
   }
   const { assets } = JSON.parse(await (await form()).get("metadata").text());
+  // Header rules count only in the configuration, as on Cloudflare.
+  protectedBy = assets.config._headers?.includes(SITE_CSP)
+    ? { "Content-Security-Policy": SITE_CSP }
+    : {};
   served = new Map(
     Object.entries(manifests[Number(assets.jwt.split("-")[1])]).map(([p, m]) => [
       p,

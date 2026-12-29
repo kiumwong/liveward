@@ -97,8 +97,11 @@ export function cloud({ hooks = {}, blobs = new Map() } = {}) {
       assert.equal(meta.main_module, undefined, "assets only, no script");
       assert.deepEqual([...init.body.keys()], ["metadata"]);
       const manifest = sessions.at(-1);
-      const apply = () =>
-        (state.served = new Map(Object.entries(manifest).map(([p, m]) => [p, blobs.get(m.hash)])));
+      const apply = () => {
+        state.served = new Map(Object.entries(manifest).map(([p, m]) => [p, blobs.get(m.hash)]));
+        // As on Cloudflare, header rules count only in the configuration.
+        state.rules = meta.assets.config._headers;
+      };
       if (hooks.put) return hooks.put(apply);
       apply();
       return Response.json({ success: true, result: { id: "v-" + sessions.length } });
@@ -109,7 +112,9 @@ export function cloud({ hooks = {}, blobs = new Map() } = {}) {
     const u = new URL(url);
     const path = u.pathname.endsWith("/") ? u.pathname + "index.html" : u.pathname;
     const text = files().get(path);
-    const headers = { "content-security-policy": SITE_CSP };
+    const headers = state.rules?.includes("  Content-Security-Policy: " + SITE_CSP + "\n")
+      ? { "content-security-policy": SITE_CSP }
+      : {};
     return text !== undefined
       ? new Response(text, { status: 200, headers })
       : new Response("not found", { status: 404, headers });

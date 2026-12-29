@@ -18,6 +18,16 @@ import {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (e) => String(e?.message ?? e).slice(0, 200);
 
+const seenHeaders = (res) =>
+  [
+    "content-security-policy",
+    "x-content-type-options",
+    "cache-control",
+    "cf-cache-status",
+    "age",
+    "cf-ray",
+  ].map((name) => res.headers.get(name)?.slice(0, 40) ?? null);
+
 const route = (url, method) => {
   const u = new URL(url);
   if (u.hostname !== "api.cloudflare.com") return "site " + u.pathname;
@@ -105,7 +115,8 @@ async function runStep(name, args, env) {
       const ok = value === (site ? status : generation);
       if (ok) first ??= Date.now() - from;
       matches = ok ? matches + 1 : 0;
-      if (seen.at(-1)?.value !== value) seen.push({ value, ms: Date.now() - from });
+      if (seen.at(-1)?.value !== value)
+        seen.push({ value, ms: Date.now() - from, headers: seenHeaders(res) });
       if (matches >= 5) break;
       await wait(every);
     }

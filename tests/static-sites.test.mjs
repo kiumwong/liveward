@@ -55,13 +55,12 @@ test("a deploy uploads live sites and fixed files to the fixed script and verifi
     [...served.keys()].sort(),
     [
       "/404.html",
-      "/_headers",
       "/_liveward/generation.json",
       "/" + id(1) + "/index.html",
       "/" + id(2) + "/index.html",
     ].sort(),
   );
-  assert.equal(served.get("/_headers"), headersFile());
+  assert.equal(c.state.rules, headersFile());
   assert.equal(served.get("/" + id(1) + "/index.html"), doc(1));
   assert.equal(JSON.parse(served.get("/_liveward/generation.json")).generation, 1);
   assert.ok(c.calls.every((x) => x.redirect === "error"));
@@ -112,6 +111,20 @@ test("a deploy the origin does not reflect is unknown, never deployed", async ()
   assert.equal(out.state, "unknown");
   assert.equal(out.code, "not_verified");
   assert.equal(await needsReconcile(w.db, w.db), true);
+});
+
+test("a deploy served without the isolation headers is never verified", async () => {
+  const w = world();
+  w.put(1);
+  const c = cloud();
+  const fetch = async (url, init) => {
+    const res = await c.fetch(url, init);
+    c.state.rules = undefined; // Cloudflare ignored the rules.
+    return res;
+  };
+  const out = await reconcile(args(w, { fetch }));
+  assert.equal(out.state, "unknown");
+  assert.equal(out.code, "not_verified");
 });
 
 test("a deploy that shows up a moment later is verified after a short wait", async () => {

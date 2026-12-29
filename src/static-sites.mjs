@@ -69,11 +69,12 @@ export const REMOVAL_CHECKS_PER_RUN = 25;
 // A reconcile run also spends subrequests on the upload session, buckets and
 // PUT, so it probes fewer removals than an audit (the rest wait for the audit).
 export const RECONCILE_REMOVAL_CHECKS = 10;
-// After an upload, the public address needs a moment to show it. The hosted test
-// (docs/V0.6-static-hosting.md) saw the previous files right after the PUT and
-// the new ones a fraction of a second later. So a run looks again after these
-// waits before calling its own upload unconfirmed.
-export const VERIFY_WAITS_MS = [500, 1000, 2000, 4000];
+// After an upload, the public address needs time to show it. In the hosted test
+// (docs/V0.6-static-hosting.md) that took from under a second to more than 8
+// seconds, and one removed site was still visible after 30. So a run looks
+// again after these waits (about a minute in all) before calling its own
+// upload unconfirmed.
+export const VERIFY_WAITS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000];
 // A Workers Free invocation may make 50 outgoing requests. Another look is
 // taken only if it still fits.
 export const REQUESTS_PER_RUN = 45;
@@ -177,6 +178,8 @@ export function headersFile() {
 const enc = new TextEncoder();
 
 const toBase64 = (bytes) => {
+  // Built in to current runtimes, and far cheaper than building a string.
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
     s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -213,7 +216,6 @@ export async function manifestDigest(entries) {
 export const fixedFiles = (generation, manifest) =>
   new Map([
     ["/404.html", { body: enc.encode(NOT_FOUND), type: "text/html" }],
-    ["/_headers", { body: enc.encode(headersFile()), type: "application/null" }],
     // Lets the verifier read which generation the public origin serves.
     [
       "/_liveward/generation.json",
@@ -502,7 +504,13 @@ export async function deployGeneration({
     compatibility_date: COMPATIBILITY_DATE,
     assets: {
       jwt: completion,
-      config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page" },
+      config: {
+        html_handling: "auto-trailing-slash",
+        not_found_handling: "404-page",
+        // The API takes the header rules here. Uploaded as a file, as Wrangler
+        // projects keep them, they do nothing and the file itself is public.
+        _headers: headersFile(),
+      },
     },
   };
   const form = new FormData();
@@ -546,6 +554,11 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   const g = await get("/_liveward/generation.json");
+  // Customer pages must never count as published without the isolation headers.
+  if (g.ok && g.headers.get("content-security-policy") !== SITE_CSP) {
+    await g.body?.cancel().catch(() => {});
+    return { verified: false, served: null, unprotected: true };
+  }
   const marker = g.ok ? await readBounded(g) : null;
   const served = marker?.generation;
   if (!Number.isSafeInteger(served)) return { verified: false, served: null };
