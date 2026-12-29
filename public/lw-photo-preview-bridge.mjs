@@ -77,10 +77,13 @@ export function applyPhotoPreviewSandbox(frame) {
 
 export function photoPreviewCsp(nonce) {
   if (!TOKEN_RE.test(nonce)) throw new Error("invalid preview nonce");
-  return "default-src 'none'; script-src 'nonce-" + nonce +
+  return (
+    "default-src 'none'; script-src 'nonce-" +
+    nonce +
     "'; style-src 'unsafe-inline'; img-src data:; font-src data:;" +
     " base-uri 'none'; form-action 'none'; object-src 'none';" +
-    " frame-src 'none'; connect-src 'none'";
+    " frame-src 'none'; connect-src 'none'"
+  );
 }
 
 // Bridge source. Slot-id derivation MUST mirror listPhotoSlots exactly:
@@ -88,7 +91,10 @@ export function photoPreviewCsp(nonce) {
 // photo-<position+1>, with -2/-3 suffixes for repeated legacy bases
 // (explicit ids do not consume the legacy counter).
 function bridgeSource(token) {
-  return "(function(){var TOKEN=" + JSON.stringify(token) + ";" +
+  return (
+    "(function(){var TOKEN=" +
+    JSON.stringify(token) +
+    ";" +
     "function slotIds(){var imgs=document.querySelectorAll('img'),seen={},out=[];" +
     "for(var i=0;i<imgs.length;i++){var id=imgs[i].getAttribute('data-lw-photo-id');" +
     "if(!id){var base=imgs[i].getAttribute('data-slot')||(i===0?'hero':'photo-'+(i+1));" +
@@ -111,7 +117,8 @@ function bridgeSource(token) {
     "if(!d||d.type!=='lw-photo-highlight'||d.token!==TOKEN)return;" +
     "if(typeof d.index!=='number'||d.index<0)return;" +
     "if(slotIds()[d.index]!==d.slotId)return;outline(d.index);});" +
-    "})();";
+    "})();"
+  );
 }
 
 // Rewrite a previewDocument() string (CSP meta first in <head>) into a
@@ -123,8 +130,10 @@ export function photoPreviewDocument(doc, { nonce, token } = {}) {
   if (!TOKEN_RE.test(token ?? "")) throw new Error("invalid preview token");
   const cspMeta = /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*">/i;
   if (!cspMeta.test(doc)) throw new Error("preview document has no CSP meta to rewrite");
-  const withCsp = doc.replace(cspMeta,
-    '<meta http-equiv="Content-Security-Policy" content="' + photoPreviewCsp(nonce) + '">');
+  const withCsp = doc.replace(
+    cspMeta,
+    '<meta http-equiv="Content-Security-Policy" content="' + photoPreviewCsp(nonce) + '">',
+  );
   const script = '<script nonce="' + nonce + '">' + bridgeSource(token) + "</script>";
   // Inject as the last thing in <body> so every <img> exists when the
   // listener attaches (it is delegated, so this is belt-and-braces) and
@@ -141,38 +150,48 @@ export function photoPreviewDocument(doc, { nonce, token } = {}) {
 export function attachPhotoPreviewSelect({ getFrame, getSlots, onSelect }) {
   let token = null;
   const stats = { accepted: 0, rejected: 0, lastReject: null };
-  const reject = (why) => { stats.rejected++; stats.lastReject = why; };
+  const reject = (why) => {
+    stats.rejected++;
+    stats.lastReject = why;
+  };
   function onMessage(e) {
     const frame = getFrame();
     if (!frame || e.source !== frame.contentWindow) return reject("source");
     if (e.origin !== "null") return reject("origin");
     const d = e.data;
-    if (!d || typeof d !== "object" || d.type !== "lw-photo-select")
-      return reject("shape");
+    if (!d || typeof d !== "object" || d.type !== "lw-photo-select") return reject("shape");
     if (!token || d.token !== token) return reject("token");
-    if (typeof d.slotId !== "string" || d.slotId.length > 64 ||
-        !Number.isInteger(d.index) || d.index < 0 || d.index > 999)
+    if (
+      typeof d.slotId !== "string" ||
+      d.slotId.length > 64 ||
+      !Number.isInteger(d.index) ||
+      d.index < 0 ||
+      d.index > 999
+    )
       return reject("fields");
-    const slot = (getSlots() ?? []).find(
-      (s) => s.id === d.slotId && s.position === d.index);
+    const slot = (getSlots() ?? []).find((s) => s.id === d.slotId && s.position === d.index);
     if (!slot) return reject("allowlist");
     stats.accepted++;
     onSelect(slot.id, slot.position);
   }
   window.addEventListener("message", onMessage);
   return {
-    setToken(next) { token = TOKEN_RE.test(next ?? "") ? next : null; },
+    setToken(next) {
+      token = TOKEN_RE.test(next ?? "") ? next : null;
+    },
     highlight(slotId, index) {
       const frame = getFrame();
       if (!frame?.contentWindow || !token) return false;
       // Opaque origin: targetOrigin must be "*". The token + the
       // bridge's source check are what authenticate this message; it
       // carries only a slot id the frame already contains.
-      frame.contentWindow.postMessage(
-        { type: "lw-photo-highlight", token, slotId, index }, "*");
+      frame.contentWindow.postMessage({ type: "lw-photo-highlight", token, slotId, index }, "*");
       return true;
     },
-    detach() { window.removeEventListener("message", onMessage); token = null; },
+    detach() {
+      window.removeEventListener("message", onMessage);
+      token = null;
+    },
     stats,
   };
 }
