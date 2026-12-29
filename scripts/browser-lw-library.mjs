@@ -441,36 +441,50 @@ try {
       () => !globalThis.document.querySelector(".lw-landing-inspire-chip[data-state=checking]"),
     );
     await click(apply);
-    // Add to brief adds that one link. Other staged choices stay staged.
+    // One website action. While a check runs it only stages, and says so.
     await click('button[aria-label="Remove inspiration website https://blocked.example/"]');
     await click(launch);
+    assert.equal(await page.getByRole("button", { name: "Add to brief" }).count(), 0);
     await click("#lw-library .feature:first-child input");
     await click("#lw-route-analyze");
-    await page.fill("#lw-landing-ref", "https://blocked.example/");
-    await page.check("#lw-landing-rights");
-    await click("#lw-landing-inspire-add");
-    assert.equal(
-      await createStatus(),
-      "Website added to your brief. Your other choices are still staged in Inspiration.",
+    await click('button[aria-label="Remove inspiration website https://slow.example/"]');
+    await page.evaluate(() => {
+      globalThis.completeRead = null;
+    });
+    await addWebsite("slow-busy");
+    await page.waitForFunction(() => !!globalThis.completeRead);
+    const readsBefore = (await reads()).length;
+    assert.equal(await page.innerText("#lw-landing-analyze"), "Add website");
+    await addWebsite("blocked");
+    assert.ok(await page.isVisible("#lw-inspiration"));
+    assert.match(await page.innerText("#lw-inspiration-status"), /hasn't been analyzed yet/);
+    assert.match(await page.innerText(third), /blocked\.example[^]*Will be checked before Create/);
+    assert.ok(await page.isDisabled(apply));
+    await page.evaluate(() => globalThis.completeRead());
+    await page.waitForFunction(
+      () => !globalThis.document.querySelector(".lw-landing-inspire-chip[data-state=checking]"),
     );
-    assert.equal((await references()).length, 3);
-    assert.match(await stored(), /blocked\.example/);
+    assert.equal((await reads()).length, readsBefore);
+    assert.equal(await page.innerText("#lw-landing-analyze"), "Analyze website");
+    await click('button[aria-label="Remove inspiration website https://slow-busy.example/"]');
+    // Nothing reaches the idea until Use inspiration, which adds links and features together.
+    const urls = async () => (await references()).map((r) => r.url);
+    assert.deepEqual(await urls(), ["https://large.example/", "https://slow.example/"]);
     assert.deepEqual(await state(), ids.slice(2, 6));
+    assert.doesNotMatch(await stored(), /blocked\.example/);
+    // A double click still applies the selection once.
+    await page.locator(apply).evaluate((el) => {
+      el.click();
+      el.click();
+    });
+    assert.ok(await page.isHidden("#lw-inspiration"));
+    assert.equal(await createStatus(), "Inspiration added to your idea.");
+    assert.deepEqual(await urls(), ["https://large.example/", "https://blocked.example/"]);
+    assert.deepEqual([...(await state())].sort(), [ids[0], ...ids.slice(2, 6)].sort());
+    assert.match(await stored(), /blocked\.example/);
     await click(launch);
-    assert.ok(await page.isChecked("#lw-library .feature:first-child input"));
-    assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 3);
-    // With three websites already in the idea, swapping one goes through Use inspiration.
     await click("#lw-library .feature:first-child input");
-    await click("#lw-route-analyze");
-    await click('button[aria-label="Remove inspiration website https://blocked.example/"]');
-    await page.fill("#lw-landing-ref", "https://other.example/");
-    await page.check("#lw-landing-rights");
-    await click("#lw-landing-inspire-add");
-    assert.match(await page.innerText("#lw-landing-inspire-error"), /already has three/);
-    await page.fill("#lw-landing-ref", "https://blocked.example/");
-    await click("#lw-landing-inspire-add");
-    assert.equal((await references()).length, 3);
-    assert.equal(await createStatus(), "Inspiration added to your brief.");
+    await click(apply);
     // A real account change drops what is staged and makes every site pending again.
     await click(launch);
     await click("#lw-library .feature:first-child input");
@@ -478,7 +492,6 @@ try {
       globalThis.completeRead = null;
     });
     await click("#lw-route-analyze");
-    await click('button[aria-label="Remove inspiration website https://slow.example/"]');
     await addWebsite("slow-again");
     await page.waitForFunction(() => !!globalThis.completeRead);
     await page.evaluate(() => {
@@ -491,7 +504,7 @@ try {
       () => !globalThis.document.getElementById("lw-landing-create").hasAttribute("aria-busy"),
     );
     assert.equal(await page.locator(".lw-detected").count(), 0);
-    assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="pending"]').count(), 3);
+    assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="pending"]').count(), 2);
     assert.ok(await page.isHidden("#lw-inspiration"));
     assert.doesNotMatch(await page.innerText("#lw-landing-inspire-summary"), /slow-again/);
     assert.equal(await page.evaluate(() => globalThis.sends.length), 0);
@@ -526,6 +539,70 @@ try {
     assert.equal(await state(), undefined);
     await click(launch);
     assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
+
+    // Signed out: the action stages without promising a check, and survives signing in.
+    const remount = async () => {
+      await page.reload();
+      await page.evaluate(async () => {
+        await import("/app.js");
+      });
+      await mount();
+    };
+    await remount();
+    await page.fill("#lw-landing-brief", "Café three");
+    await click(launch);
+    await click("#lw-library .feature:first-child input");
+    await click("#lw-route-analyze");
+    assert.equal(await page.innerText("#lw-landing-analyze"), "Add website");
+    assert.ok(await page.isVisible("#lw-landing-analyze-hint"));
+    await page.fill("#lw-landing-ref", "https://later.example/");
+    await click("#lw-landing-analyze");
+    assert.match(await page.innerText("#lw-landing-inspire-error"), /Confirm permission/);
+    await page.check("#lw-landing-rights");
+    await click("#lw-landing-analyze");
+    assert.ok(await page.isVisible("#lw-inspiration"));
+    assert.match(await page.innerText("#lw-inspiration-status"), /Use inspiration to keep it/);
+    assert.equal(
+      await page.evaluate(
+        () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth,
+      ),
+      true,
+    );
+    if (process.env.LW_LIBRARY_SHOTS)
+      await page.screenshot({
+        path: process.env.LW_LIBRARY_SHOTS + "/signed-out-" + width + ".png",
+        fullPage: true,
+      });
+    await page.press("#lw-landing-ref", "Escape");
+    assert.deepEqual(await references(), []);
+    await click("#lw-route-inspiration");
+    assert.match(await page.innerText(first), /later\.example/);
+    await click(apply);
+    await remount();
+    await page.evaluate(() => {
+      globalThis.checks = 0;
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          inspirationSupported: true,
+          resolveInspiration: async () => {
+            globalThis.checks++;
+            return { status: "resolved", detected: [["gallery-grid"]] };
+          },
+        },
+      });
+    });
+    assert.deepEqual(await urls(), ["https://later.example/"]);
+    assert.deepEqual(await state(), [ids[0]]);
+    await click("#lw-route-inspiration");
+    assert.ok(await page.isHidden("#lw-landing-analyze-hint"));
+    assert.equal(await page.innerText("#lw-landing-analyze"), "Analyze website");
+    assert.equal(await page.evaluate(() => globalThis.checks), 0);
+    await click(first + " button:has-text('Analyze website')");
+    await page.locator(first + " .lw-detected").waitFor();
+    assert.equal(await page.evaluate(() => globalThis.checks), 1);
+    await click(home);
+    await page.evaluate(() => globalThis.localStorage.clear());
 
     // The account answer can arrive after a visitor starts choosing. Same visitor: nothing moves.
     await page.reload();
