@@ -80,3 +80,7 @@ Founder decisions (Dave, project thread, Dec 12, 2026):
 - **Swap UI now, grow the catalog next.** Studio lets a customer swap, remove or upload a photo in a generated site (#121). The curated catalog grows after that (#43).
 - **Customers can upload their own photos.** An upload is compressed in the browser and embedded in the page, like curated photos. Nothing new is stored server-side.
 - **AI-generated images are for Creator and Pro plans only.** They sit behind the same paywall as AI section refinement, and are built only after plans and entitlements exist. Free and guest users get curated photos and their own uploads. Image generation needs its own cost check before switch-on (Workers AI FLUX.2 klein is about 80 neurons per 1024x768 image, inside the shared 10,000-neuron daily budget) and a founder switch-on.
+
+## Studio V8 Inspiration · #176 candidate
+
+Use the existing account-bound website checker. Keep the set of URLs whose evidence is retained separate from the URL being analyzed. Only Create requests a check of the whole brief. Keep open notes and previews connected to their original selections through asynchronous results. Discard staged choices when another tab clears or replaces the brief. Website evidence stays in memory. This change does not enable a production flag.

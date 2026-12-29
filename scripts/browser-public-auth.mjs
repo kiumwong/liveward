@@ -147,6 +147,7 @@ try {
     "account-generation-client.mjs",
     "account-quota-client.mjs",
     "cloud-draft-consent.mjs",
+    "lw-library.mjs",
     "join/creation-recovery.mjs",
     "join/kevin-account-quota-presentation.mjs",
     "join/quota-presenter.mjs",

@@ -1387,6 +1387,15 @@ async function runInspirationJourney({
     await p.click("#lw-landing-inspire-close");
     assert.equal(await chips.count(), 0);
 
+    // Library selections and notes must survive a failed URL, retry and
+    // a canceled consent before reaching the local model fixture exactly once.
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    await p.check('#lw-library input[value="faq-accordion"]');
+    await p.click("#lw-library .card-note");
+    await p.fill("#lw-note-text", "Group questions by topic");
+    await p.click("#lw-note [data-save]");
+    await p.click("#lw-inspiration [data-apply]");
     await add("https://large.example.com/", "the warm menu layout");
     await add("https://flaky.example.com/", "the opening hours block");
     await add("https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone", "colours");
@@ -1504,6 +1513,8 @@ async function runInspirationJourney({
     );
     const sent = await providerInput();
     assert.match(sent, /the warm menu layout/);
+    assert.match(sent, /Group questions by topic/);
+    assert.match(sent, /Feature Library \/ Common questions/);
     assert.match(sent, /the opening hours block/);
     assert.doesNotMatch(
       sent,

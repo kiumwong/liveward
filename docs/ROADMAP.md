@@ -53,3 +53,7 @@ Founder direction (Dec 14): first drafts keep using the reviewed, embedded curat
 - **Replace photo in Studio.** An owner searches a free licensed library (Pixabay) through a Worker proxy, picks a photo, and it is embedded as a `data:` image, so `CONTENT_CSP` is unchanged. Needs a production Worker secret for the library key (founder approval), per-user rate limiting, license and credit recording, and the 160k document budget.
 - **Upload your own photos.** Owner photos of the actual business, resized and embedded the same way. It removes the stock-photo-as-product risk. Needs size limits, content checks and storage decisions.
 - **Out of scope:** no live photo search by the model during generation (latency, unreviewed content, a shared rate limit and a production secret on every request).
+
+## Studio V8 Inspiration · #176
+
+The Create and Inspiration changes are under review. Run the browser suite at 390 and 1440 pixels, including delayed results, feature previews, footer taps, account changes and recovery. Verify compatibility with the editor and account changes before release. Independent acceptance and founder release approval are pending.

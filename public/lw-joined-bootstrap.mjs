@@ -33,7 +33,7 @@ export function createJoinedBootstrap({
         quota: controller.quota ? (...a) => controller.quota(...a) : undefined,
         clearQuota: controller.clearQuota ? () => controller.clearQuota() : undefined,
         resolveInspiration: controller.resolveInspiration
-          ? (refs) => controller.resolveInspiration(refs)
+          ? (refs, retained) => controller.resolveInspiration(refs, retained)
           : undefined,
         // Single dispatch: concurrent calls share the one in-flight
         // creation instead of dispatching a second generation.
