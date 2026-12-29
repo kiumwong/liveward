@@ -75,7 +75,7 @@ test("Kevin quota presentation: exact local reset time, stale reset cleared, sta
     /Resets \w{3}, \w{3} \d{1,2}, \d{1,2}:\d{2} [AP]M \w+ \(midnight UTC\)\./,
     "exact local reset time present",
   );
-  assert.ok(allText().includes("1 of 2 generations"), "counts still render");
+  assert.ok(allText().includes("1 generation left"), "counts still render");
   p.render(known, { status: "session_changed" });
   assert.ok(
     !allText().includes("2026-12-23") &&
@@ -108,7 +108,7 @@ test("actual joined adapter never repaints old counts or reset after a failed re
   client.refresh = async () => ({ status: "unknown" });
   assert.equal((await adapter.refresh()).known, false);
   assert.equal(reset.hidden, true);
-  assert.doesNotMatch(allText(), /1 of 2 generations|midnight UTC/);
+  assert.doesNotMatch(allText(), /1 generation left|midnight UTC/);
   client.refresh = async () => ({ status: "updated" });
   assert.equal((await adapter.refresh()).known, true);
   client.refresh = () =>
@@ -118,13 +118,13 @@ test("actual joined adapter never repaints old counts or reset after a failed re
   const pending = adapter.refresh();
   assert.equal(reset.hidden, true);
   assert.equal(reset.textContent, "");
-  assert.doesNotMatch(allText(), /1 of 2 generations|midnight UTC/);
+  assert.doesNotMatch(allText(), /1 generation left|midnight UTC/);
   adapter.identitySwitch();
   view = known;
   resolveRefresh({ status: "updated" });
   assert.equal((await pending).stale, true);
   assert.equal(reset.hidden, true);
-  assert.doesNotMatch(allText(), /1 of 2 generations|midnight UTC/);
+  assert.doesNotMatch(allText(), /1 generation left|midnight UTC/);
 });
 
 test("quota presentation rejects non-midnight reset and announces shared exhaustion once", () => {
@@ -135,7 +135,7 @@ test("quota presentation rejects non-midnight reset and announces shared exhaust
   assert.equal(allText().split("Liveward's shared daily capacity has been reached.").length - 1, 1);
   p.render({ ...known, resetAtUtc: "2026-12-23T00:01:00.000Z" });
   assert.equal(reset.hidden, true);
-  assert.doesNotMatch(allText(), /midnight UTC|1 of 2 generations/);
+  assert.doesNotMatch(allText(), /midnight UTC|1 generation left/);
 });
 
 test("checking state is neutral: no stale counts/reset/error, aria-busy, no check button", () => {
@@ -143,7 +143,7 @@ test("checking state is neutral: no stale counts/reset/error, aria-busy, no chec
   p.render(known);
   p.render(known, null, { checking: true });
   assert.match(allText(), /Checking your remaining usage/);
-  assert.doesNotMatch(allText(), /1 of 2 generations|midnight UTC|couldn't verify|Resets daily/);
+  assert.doesNotMatch(allText(), /1 generation left|midnight UTC|couldn't verify|Resets daily/);
   assert.equal(reset.hidden, true);
   assert.equal(p.element.attrs["aria-busy"], "true");
   const check = p.element.children.find((e) => e.textContent === "Check again");
@@ -177,11 +177,11 @@ test("adapter revalidation paints checking, announces final state once only", as
   });
   const pending = adapter.refresh();
   assert.match(allText(), /Checking your remaining usage/);
-  assert.doesNotMatch(allText(), /1 of 2 generations|couldn't verify/);
+  assert.doesNotMatch(allText(), /1 generation left|couldn't verify/);
   assert.equal(announcements.length, 0, "checking is not announced");
   resolveRefresh({ status: "updated" });
   await pending;
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
   assert.equal(announcements.length, 1, "final state announced once");
   client.refresh = async () => ({ status: "updated" });
   await adapter.refresh();
@@ -224,5 +224,5 @@ test("neutral checking settles to visible truthful unknown when no verified view
   adapter.renderOutcome({ status: "unknown" });
   assert.equal(p.element.attrs["aria-busy"], "false");
   assert.match(allText(), /couldn't verify/);
-  assert.doesNotMatch(allText(), /Checking your remaining usage|1 of 2 generations|midnight UTC/);
+  assert.doesNotMatch(allText(), /Checking your remaining usage|1 generation left|midnight UTC/);
 });

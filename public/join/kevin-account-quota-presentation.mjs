@@ -223,9 +223,13 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     resetDetail.textContent = resetCopy;
     const parts = [];
     if (known) {
+      // #230 (Dot 8192370228): same compact distinct buckets as
+      // consent, never summed, no x-of-y; reset stays below.
+      const bucket = (n, noun) =>
+        n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
       parts.push(
-        `${view.generateRemaining} of 2 generations and ` +
-          `${view.refineRemaining} of 3 refinements remaining today.`,
+        `${bucket(view.generateRemaining, "generation")} · ` +
+          `${bucket(view.refineRemaining, "refinement")}.`,
       );
       parts.push(COPY.policy);
       if (resetCopy) parts.push(resetCopy);

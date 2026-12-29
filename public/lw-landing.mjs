@@ -1492,8 +1492,19 @@ export function mountLanding({
         $("lw-landing-consent-dialog").open &&
         (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
       ) {
-        $("lw-landing-consent-quota").textContent = view.copy;
-        $("lw-landing-quota-announcement").textContent = view.copy;
+        // #230 (Dot 8192370228): view.copy is the compact bucket line;
+        // the exact local reset (founder ruling) is secondary text
+        // that must actually render/announce while generations
+        // remain (incl. refine=0). Exhausted copy already carries
+        // the reset and canGenerate is false, so no duplicate.
+        // Unknown/checking/sign-out/switch paths overwrite this
+        // element with no counts/reset claim.
+        const consentQuotaCopy =
+          view.known && view.canGenerate && view.resetCopy && !view.copy.includes(view.resetCopy)
+            ? `${view.copy}. ${view.resetCopy}`
+            : view.copy;
+        $("lw-landing-consent-quota").textContent = consentQuotaCopy;
+        $("lw-landing-quota-announcement").textContent = consentQuotaCopy;
         consentQuotaState = view.known
           ? view.canGenerate === false
             ? "exhausted"
