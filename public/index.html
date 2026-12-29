@@ -325,11 +325,11 @@
                 </label>
                 <p class="lw-landing-minor" id="lw-landing-inspire-error" role="alert"></p>
                 <div class="lw-landing-row">
-                  <button id="lw-landing-inspire-add" type="button">Add to brief</button>
-                  <button id="lw-landing-analyze" type="button" class="primary" hidden>
-                    Analyze website
-                  </button>
+                  <button id="lw-landing-analyze" type="button" class="primary">Add website</button>
                 </div>
+                <p class="lw-landing-minor" id="lw-landing-analyze-hint">
+                  You can add a website now. Analyzing it needs you to sign in.
+                </p>
                 <p class="lw-landing-minor" id="lw-inspiration-status" role="status"></p>
                 <div id="lw-site-results"></div>
               </section>
@@ -782,6 +782,7 @@
                 <option>culinary</option>
               </select>
               <button id="insertArtwork" disabled>Insert illustration</button>
+              <div id="lwPhotoEditorMount" hidden></div>
               <fieldset id="photoSwap" class="photo-swap" hidden>
                 <legend>Photos</legend>
                 <ul id="photoList"></ul>

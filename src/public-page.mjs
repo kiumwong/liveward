@@ -1,6 +1,6 @@
 // Builds the public page from a saved document (#62). Runs before a publish is
 // recorded; the result is what the customer reviews, and what is stored and
-// served. Unmounted.
+// served.
 import { repairDocument } from "../public/design.js";
 import { PublicationError } from "./publication.mjs";
 

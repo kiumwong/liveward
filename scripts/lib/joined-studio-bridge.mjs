@@ -1311,17 +1311,19 @@ async function runInspirationJourney({
     await context.route("**/*", (r) =>
       new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
     );
-    await context.addCookies([
-      {
-        name: "__Host-liveward_session",
-        value: account.token,
-        domain: "127.0.0.1",
-        path: "/",
-        secure: true,
-        httpOnly: true,
-        sameSite: "Strict",
-      },
-    ]);
+    const signIn = () =>
+      context.addCookies([
+        {
+          name: "__Host-liveward_session",
+          value: account.token,
+          domain: "127.0.0.1",
+          path: "/",
+          secure: true,
+          httpOnly: true,
+          sameSite: "Strict",
+        },
+      ]);
+    await signIn();
     const p = await context.newPage();
     const errors = [];
     const reads = [];
@@ -1340,13 +1342,16 @@ async function runInspirationJourney({
     };
     const chips = p.locator(".lw-landing-inspire-chip");
     const notes = () => chips.locator("small").allTextContents();
-    const add = async (url, trait) => {
-      await toggle.click();
+    // Stage a website on the Inspiration page. Only Use inspiration adds it to the idea.
+    const stage = async (url, trait) => {
+      if (await toggle.isVisible()) await toggle.click();
       await p.fill("#lw-landing-ref", url);
       await p.fill("#lw-landing-trait", trait);
       await p.check("#lw-landing-rights");
-      await p.click("#lw-landing-inspire-add");
+      await p.click("#lw-landing-analyze");
     };
+    const use = () =>
+      p.click((width < 700 ? "#lw-inspiration-bar" : "#lw-inspiration") + " [data-apply]");
     const settled = () =>
       p.waitForFunction(
         () =>
@@ -1371,18 +1376,15 @@ async function runInspirationJourney({
     assert.match(await toggle.textContent(), /isn't available yet/);
     await p.unroute(off);
 
+    // Signed out first: choices are staged without a read, then kept through sign-in.
+    await context.clearCookies();
     await open();
     const brief = "A bakery called Rise & Crumb " + marker;
     await p.fill("#lw-landing-brief", brief);
-    await p.evaluate(() => {
-      const model = globalThis.document.getElementById("model");
-      model.value = "gemma";
-      model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
-    });
     // No permission, no link.
     await toggle.click();
     await p.fill("#lw-landing-ref", "https://ready.example.com/");
-    await p.click("#lw-landing-inspire-add");
+    await p.click("#lw-landing-analyze");
     assert.match(await p.locator("#lw-landing-inspire-error").textContent(), /Confirm permission/);
     await p.click("#lw-route-create");
     assert.equal(await chips.count(), 0);
@@ -1395,10 +1397,26 @@ async function runInspirationJourney({
     await p.click("#lw-library .card-note");
     await p.fill("#lw-note-text", "Group questions by topic");
     await p.click("#lw-note [data-save]");
-    await p.click("#lw-inspiration [data-apply]");
-    await add("https://large.example.com/", "the warm menu layout");
-    await add("https://flaky.example.com/", "the opening hours block");
-    await add("https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone", "colours");
+    await p.click("#lw-route-analyze");
+    assert.equal(await p.locator("#lw-landing-analyze").textContent(), "Add website");
+    await stage("https://large.example.com/", "the warm menu layout");
+    await stage("https://flaky.example.com/", "the opening hours block");
+    await stage(
+      "https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone",
+      "colours",
+    );
+    await shot("signed-out-staged");
+    await use();
+    await signIn();
+    await open();
+    await p.locator("#lw-landing-my-websites").waitFor({ state: "visible" });
+    assert.equal(await p.inputValue("#lw-landing-brief"), brief, "the brief survives sign-in");
+    assert.equal(await chips.count(), 3, "the websites survive sign-in");
+    await p.evaluate(() => {
+      const model = globalThis.document.getElementById("model");
+      model.value = "gemma";
+      model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+    });
     assert.deepEqual(reads, [], "adding a link reads nothing");
     await p.click("#lw-landing-create");
     await settled();
@@ -1467,24 +1485,23 @@ async function runInspirationJourney({
     // Removed and added again with other notes while its check runs: that check no longer
     // applies, so it is not Ready and consent does not open.
     await removeSecond();
-    await add(readyUrl, "the old notes");
     let release;
     const held = new Promise((resolve) => (release = resolve));
     await p.route("**/api/references", async (r) => {
       await held;
       return r.continue();
     });
-    await p.click("#lw-landing-create");
+    await stage(readyUrl, "the old notes");
     await p.waitForSelector('.lw-landing-inspire-chip[data-state="checking"]');
     await removeSecond();
-    await add(readyUrl, "the opening hours block");
+    await stage(readyUrl, "the opening hours block");
     assert.equal(await p.locator("#lw-landing-create").isDisabled(), true, "still checking");
     release();
     await settled();
     await p.unroute("**/api/references");
     assert.equal((await notes())[1], "Will be checked before Create");
-    assert.equal(await p.locator("#lw-landing-consent-dialog").isVisible(), false);
     assert.deepEqual(reads.slice(4), [readyUrl]);
+    await use();
 
     // Create checks it as it stands now. A change behind the open consent sends nothing.
     await consent();
@@ -1499,7 +1516,9 @@ async function runInspirationJourney({
     await p.waitForSelector("#lw-landing-consent-dialog", { state: "hidden" });
     await p.getByText("Your idea changed before it was sent").first().waitFor();
     assert.equal(counts.generation, generated, "a changed idea generates nothing");
-    await add(readyUrl, "the opening hours block");
+    await stage(readyUrl, "the opening hours block");
+    await settled();
+    await use();
 
     // A choice left behind in Inspiration is not part of the idea.
     await p.click("#lw-route-inspiration");

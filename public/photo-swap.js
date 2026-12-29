@@ -95,7 +95,12 @@ export function listCuratedPhotos(html) {
     title: t.asset.title,
     alternatives: CURATED_CATALOG.assets
       .filter((a) => a.industry === t.asset.industry && !onPage.has(a.id))
-      .map((a) => ({ id: a.id, title: a.title })),
+      .map((a) => ({
+        id: a.id,
+        title: a.title,
+        // Smallest variant, for panel thumbnails only (swap re-resolves).
+        src: photoDataUri(a, [...a.variants].sort((x, y) => x.base64.length - y.base64.length)[0]),
+      })),
   }));
 }
 

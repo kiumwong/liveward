@@ -39,6 +39,7 @@ const validRelease = (release) =>
   release.assetPath === WORKSPACE_MANIFEST_PATH &&
   hex.test(release.schemaSha256 ?? "") &&
   hex.test(release.receiptSchemaSha256 ?? "") &&
+  (release.publishingSchemaSha256 === undefined || hex.test(release.publishingSchemaSha256)) &&
   sourceIdValid(release.sourceId) &&
   sourceIdValid(release.incarnation);
 const sha256 = async (bytes) =>
@@ -168,9 +169,13 @@ export async function verifyProductionWorkspace({
       primary.prepare(productionSchemaQuery).all(),
       receiptPrimary.prepare(productionSchemaQuery).all(),
     ]);
+    // Two reviewed schemas are accepted: before and after the publishing tables
+    // (#62). Only the second one can serve publishing requests.
+    const schema = result?.success === true ? await productionSchemaDigest(result.results) : null;
+    const publishingSchema = schema !== null && schema === release.publishingSchemaSha256;
     if (
-      result?.success !== true ||
-      (await productionSchemaDigest(result.results)) !== release.schemaSha256 ||
+      schema === null ||
+      (schema !== release.schemaSha256 && !publishingSchema) ||
       receiptSchema?.success !== true ||
       (await productionReceiptSchemaDigest(receiptSchema.results)) !== release.receiptSchemaSha256
     )
@@ -218,7 +223,14 @@ export async function verifyProductionWorkspace({
     const key = Uint8Array.from(env.WORKSPACE_ACCOUNT_REF_KEY.match(/../g), (v) =>
       Number.parseInt(v, 16),
     );
-    return { mode, studioOrigin: origin, key, manifestBytes: bytes, assetManifest };
+    return {
+      mode,
+      studioOrigin: origin,
+      key,
+      manifestBytes: bytes,
+      assetManifest,
+      publishingSchema,
+    };
   } catch {
     return null;
   }

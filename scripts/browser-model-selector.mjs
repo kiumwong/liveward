@@ -30,6 +30,10 @@ for (const name of [
   "curated-photos-data.js",
   "content-csp.js",
   "studio-public-auth.js",
+  "lw-photo-editor.mjs",
+  "lw-photo-slots.mjs",
+  "lw-photo-preview-bridge.mjs",
+  "lw-photo-upload.mjs",
 ]) {
   const bytes = await readFile(new URL("../public/" + name, import.meta.url));
   assets.set(
@@ -119,11 +123,12 @@ const server = http.createServer(async (req, res) => {
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
     if (assets.has(path)) {
-      const type = path.endsWith(".js")
-        ? "text/javascript"
-        : path.endsWith(".css")
-          ? "text/css"
-          : "text/html";
+      const type =
+        path.endsWith(".js") || path.endsWith(".mjs")
+          ? "text/javascript"
+          : path.endsWith(".css")
+            ? "text/css"
+            : "text/html";
       res.setHeader("content-type", type);
       res.end(assets.get(path));
       return;

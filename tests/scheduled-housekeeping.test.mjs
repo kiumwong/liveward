@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
+import { PUBLISHING_CRON } from "../src/publication-release.mjs";
 import { closureSchedules } from "../src/auth/closure-schedule.mjs";
 import { productionSchemaDigest } from "../src/workspace/schema-attestation.mjs";
 
@@ -53,8 +54,8 @@ const environment = (db) => ({
   PUBLIC_AUTH_SESSION_RETENTION_HOURS: "168",
 });
 
-test("only the approved hourly sign-in cleanup is scheduled", () => {
-  assert.deepEqual(crons, ["17 * * * *"]);
+test("only the approved sign-in cleanup and publishing schedules run", () => {
+  assert.deepEqual(crons, ["17 * * * *", PUBLISHING_CRON]);
   for (const cron of Object.values(closureSchedules)) assert.ok(!crons.includes(cron));
 });
 
