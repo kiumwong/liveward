@@ -2818,3 +2818,83 @@ html[data-workspace-mount="on"] #lw-landing-root .lw-landing-card textarea {
     min-height: 120px;
   }
 }
+/* #268 Studio V8 spacing refinement (Job): shared scale, spacing only.
+   Scoped to Studio mount; type, brand, structure, flags unchanged. */
+html[data-workspace-mount="on"] {
+  --lw-space-1: 4px;
+  --lw-space-2: 8px;
+  --lw-space-3: 12px;
+  --lw-space-4: 16px;
+  --lw-space-5: 24px;
+  --lw-space-6: 32px;
+}
+html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
+  padding: var(--lw-space-5) clamp(16px, 4vw, 48px) var(--lw-space-6);
+}
+html[data-workspace-mount="on"] .lw-landing-hero {
+  margin-bottom: var(--lw-space-4);
+}
+html[data-workspace-mount="on"] .lw-landing-hero h1 {
+  margin: var(--lw-space-2) 0 var(--lw-space-1);
+}
+html[data-workspace-mount="on"] .lw-landing-card,
+html[data-workspace-mount="on"] #lw-landing-root .lw-landing-card,
+html[data-workspace-mount="on"] .lw-surface {
+  padding: var(--lw-space-4);
+}
+html[data-workspace-mount="on"] .lw-landing-row,
+html[data-workspace-mount="on"] .lw-landing-actions {
+  margin: var(--lw-space-2) 0;
+  gap: var(--lw-space-2);
+}
+html[data-workspace-mount="on"] .lw-landing-templates {
+  margin-top: var(--lw-space-5);
+}
+html[data-workspace-mount="on"] .lw-landing-progress {
+  padding: var(--lw-space-5) var(--lw-space-4);
+}
+html[data-workspace-mount="on"] .lw-chooser {
+  gap: var(--lw-space-4);
+}
+html[data-workspace-mount="on"] #workspaceMount .lw-workspace-cards {
+  gap: var(--lw-space-4);
+}
+html[data-workspace-mount="on"] .card,
+html[data-workspace-mount="on"] .profile-panel {
+  padding: var(--lw-space-4);
+}
+html[data-workspace-mount="on"] .card {
+  margin: var(--lw-space-3) 0;
+}
+html[data-workspace-mount="on"] .editor-panel {
+  gap: var(--lw-space-2);
+}
+html[data-workspace-mount="on"] summary {
+  min-height: 44px;
+}
+@media (min-width: 961px) and (max-height: 800px) {
+  html[data-workspace-mount="on"] header {
+    min-height: 56px;
+    padding-block: var(--lw-space-2);
+  }
+  html[data-workspace-mount="on"]
+    #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
+    padding-top: var(--lw-space-4);
+    padding-bottom: var(--lw-space-5);
+  }
+  html[data-workspace-mount="on"] .lw-landing-hero {
+    margin-bottom: var(--lw-space-2);
+  }
+  html[data-workspace-mount="on"] .lw-landing-templates {
+    margin-top: var(--lw-space-4);
+  }
+  html[data-workspace-mount="on"] .lw-landing-progress {
+    padding: var(--lw-space-4);
+  }
+  html[data-workspace-mount="on"] .chat-shell {
+    margin: var(--lw-space-4) auto var(--lw-space-5);
+  }
+  html[data-workspace-mount="on"] .chat-shell textarea {
+    min-height: 96px;
+  }
+}
