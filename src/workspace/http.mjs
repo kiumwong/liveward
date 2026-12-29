@@ -183,7 +183,7 @@ export function createWorkspaceHttp({
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo))?|\/revisions\/([^/]+))?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
@@ -221,9 +221,12 @@ export function createWorkspaceHttp({
         action =
           method !== "POST"
             ? null
-            : { section: "applySection", "section-preview": "previewSection", undo: "undo" }[
-                match[6]
-              ];
+            : {
+                section: "applySection",
+                "section-preview": "previewSection",
+                undo: "undo",
+                redo: "redo",
+              }[match[6]];
       } else if (match[7]) {
         action = method === "GET" ? "readRevision" : null;
       } else if (match[2] === "/history") {
@@ -446,14 +449,15 @@ export function createWorkspaceHttp({
           draftVersion: result.draftVersion,
         });
       }
-      if (["readRevision", "previewSection", "applySection", "undo"].includes(action)) {
+      if (["readRevision", "previewSection", "applySection", "undo", "redo"].includes(action)) {
         // Section editing and revision reads exist only on the bound account
         // adapter, like history (#69).
         if (!bindStores) return error("not_found", 404);
         if (
           typeof revisions?.revisionAt !== "function" ||
           typeof revisions?.apply !== "function" ||
-          typeof revisions?.undo !== "function"
+          typeof revisions?.undo !== "function" ||
+          typeof revisions?.redo !== "function"
         )
           return error("capacity_unavailable", 503);
       }
@@ -537,6 +541,35 @@ export function createWorkspaceHttp({
         if (result?.status === "nothing_to_undo") return error("nothing_to_undo", 409);
         if (result?.status !== "ok") return resultResponse(result, action);
         if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      if (action === "redo") {
+        if (
+          !exactKeys(body, ["operationId", "revisionId", "draftVersion", "targetRevisionId"]) ||
+          !isRevisionUuid(body.operationId) ||
+          !isRevisionUuid(body.revisionId) ||
+          !isRevisionUuid(body.targetRevisionId) ||
+          !validDraftVersion(body.draftVersion)
+        )
+          return error("invalid_request", 400);
+        const result = await revisions.redo({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          revisionId: body.revisionId,
+          draftVersion: body.draftVersion,
+          targetRevisionId: body.targetRevisionId,
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status === "nothing_to_redo") return error("nothing_to_redo", 409);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (
+          !isRevisionUuid(result.revisionId) ||
+          result.revisionId === body.revisionId ||
+          result.revisionId === body.targetRevisionId ||
+          result.draftVersion !== body.draftVersion + 1
+        )
           return error("outcome_unconfirmed", 503);
         return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
       }

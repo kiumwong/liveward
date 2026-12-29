@@ -33,7 +33,9 @@ export function sectionControlsView(session) {
       "reviewing",
       "applied",
       "undone",
+      "redone",
       "nothing-to-undo",
+      "nothing-to-redo",
       "failed",
     ].includes(st);
   return {
@@ -66,7 +68,18 @@ export function sectionControlsView(session) {
       session.base.revisionId !== "draft" &&
       (st === "failed" ||
         (st === "unsupported" && !!session.receipt) ||
-        (["applied", "undone"].includes(st) && session.reopenVerified === false)),
+        (["applied", "undone", "redone"].includes(st) && session.reopenVerified === false)),
+    redone: st === "redone",
+    // Generic chronological history: saved versions + current
+    // marker only, never a provenance (undo/redo/restore) claim.
+    history: Array.isArray(session.historyEntries)
+      ? session.historyEntries.map((e) => ({
+          revisionId: e.revisionId,
+          label: "Saved version",
+          date: new Date(e.createdAt).toISOString().slice(0, 10),
+          isCurrent: e.isCurrent === true,
+        }))
+      : null,
     selectedId: session.selectedId,
     title,
     // Preview candidate html goes to the preview frame only, never here.
@@ -81,7 +94,9 @@ export function sectionControlsView(session) {
           BUSY.includes(st) ||
           !!session._writeBusy ||
           !sections.length ||
-          ["previewing", "outcome-unknown", "conflict", "undo-refused"].includes(st),
+          ["previewing", "outcome-unknown", "conflict", "undo-refused", "redo-refused"].includes(
+            st,
+          ),
       },
       title: { disabled: !canEdit || !!session._writeBusy },
       preview: { disabled: !canEdit || st === "previewing" || !!session._writeBusy },
@@ -96,11 +111,22 @@ export function sectionControlsView(session) {
           !session.base ||
           !!session.draftChanges ||
           !!session._writeBusy ||
-          !["browsing", "applied", "undone"].includes(st),
+          !["browsing", "applied", "undone", "redone", "nothing-to-redo"].includes(st),
+      },
+      redo: {
+        // Dirty typed work blocks Redo; no target = honest disabled.
+        disabled: !(typeof session.canRedo === "function" && session.canRedo()),
+      },
+      history: {
+        disabled:
+          !session.base ||
+          session.base.revisionId === "draft" ||
+          !!session._writeBusy ||
+          !!session._historyBusy,
       },
       reload: {
         disabled:
-          !["conflict", "undo-refused", "failed"].includes(st) &&
+          !["conflict", "undo-refused", "redo-refused", "failed"].includes(st) &&
           !(st === "unsupported" && session.receipt),
       },
       resolve: { disabled: st !== "outcome-unknown" },
@@ -110,11 +136,13 @@ export function sectionControlsView(session) {
         ? "Section change applied and saved."
         : st === "undone"
           ? "Last section change undone."
-          : st === "previewing"
-            ? "Preview ready. This preview is not saved yet."
-            : st === "applying"
-              ? "Applying and saving your change…"
-              : (session.message ?? ""), // announced once via visually-hidden live region
+          : st === "redone"
+            ? "Change redone. This is your saved draft — your published site is unchanged."
+            : st === "previewing"
+              ? "Preview ready. This preview is not saved yet."
+              : st === "applying"
+                ? "Applying and saving your change…"
+                : (session.message ?? ""), // announced once via visually-hidden live region
   };
 }
 
@@ -147,7 +175,8 @@ export function renderSectionPanel(view, ids = {}) {
   <select id="${esc(panelId)}-select" data-section-select ${view.controls.select.disabled ? "disabled" : ""}>${opts}</select>
   <label for="${esc(panelId)}-title">Heading</label>
   <input id="${esc(panelId)}-title" data-section-title value="${esc(view.title)}" autocomplete="off" ${view.state === "invalid" ? 'aria-invalid="true"' : ""} ${view.state === "invalid" && view.message ? `aria-describedby="${esc(panelId)}-msg"` : ""} ${view.controls.title.disabled ? "disabled" : ""}>
-  <div class="section-actions">${btn("preview", "Preview")}${btn("apply", "Apply and save")}${btn("cancel", "Cancel")}${btn("undo", "Undo last change")}${["conflict", "undo-refused"].includes(view.state) ? btn("reload", "Reload latest and review") : view.canReload ? btn("reload", "Reload to check") : ""}${view.state === "outcome-unknown" ? btn("resolve", "Check whether it saved") : ""}</div>
+  <div class="section-actions">${btn("preview", "Preview")}${btn("apply", "Apply and save")}${btn("cancel", "Cancel")}${btn("undo", "Undo last change")}${btn("redo", "Redo")}${btn("history", "History")}${["conflict", "undo-refused", "redo-refused"].includes(view.state) ? btn("reload", "Reload latest and review") : view.canReload ? btn("reload", "Reload to check") : ""}${view.state === "outcome-unknown" ? btn("resolve", "Check whether it saved") : ""}</div>
+  ${view.history ? `<div class="section-history"><h4>History</h4>${view.history.length ? `<ul>${view.history.map((e) => `<li>${esc(e.label)} · ${esc(e.date)}${e.isCurrent ? " · Current version" : ""}</li>`).join("")}</ul>` : `<p>No saved versions yet.</p>`}</div>` : ""}
   <p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${esc(view.announcement)}</p>
 </section>`;
 }
@@ -296,9 +325,11 @@ export function mountSectionPanel({ root, session, ids } = {}) {
       typedTitle = null;
       act(() => session.cancel());
     } else if (a === "undo") act(() => session.undo());
+    else if (a === "redo") act(() => session.redo());
+    else if (a === "history") act(() => session.loadHistory());
     else if (a === "reload")
       act(() =>
-        ["conflict", "undo-refused"].includes(session.state)
+        ["conflict", "undo-refused", "redo-refused"].includes(session.state)
           ? session.reloadAndReview()
           : session.reloadLatest?.(),
       );
@@ -333,7 +364,9 @@ export function mountSectionPanel({ root, session, ids } = {}) {
           "invalid",
           "applied",
           "undone",
+          "redone",
           "nothing-to-undo",
+          "nothing-to-redo",
           "reviewing",
           "failed",
         ].includes(session.state)
@@ -354,6 +387,7 @@ export function mountSectionPanel({ root, session, ids } = {}) {
     unmount() {
       if (disposed) return;
       disposed = true;
+      session.dispose?.(); // sign-out/teardown destroys redo state
       root.removeEventListener?.("click", onClick);
       root.removeEventListener?.("change", onChange);
       root.removeEventListener?.("input", onInput);

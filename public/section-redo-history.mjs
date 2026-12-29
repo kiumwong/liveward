@@ -1,6 +1,7 @@
 // Liveward Editor #69 — Redo / chronological-history client state machine.
-// LOCAL standalone increment only (2026-12-28). Not wired into any checkout,
-// branch, or transport. Implements the client-side rules in
+// Wired 2026-12-29 via section-api-adapter (POST draft/redo, stored
+// server-side as kind='apply' copying the undone revision into a NEW
+// head revision; no migration). Implements the client-side rules in
 // ../kevin-69-redo-history-prep-20261228.md §§2-5:
 //   - Redo = restore-the-undone-revision: appends a NEW head (draftVersion+1)
 //     whose content revision is the undone revision; history never rewritten.
@@ -11,8 +12,9 @@
 //     with no second head / history entry.
 //   - Dirty buffer blocks Redo; sign-out / project switch destroys all
 //     redo state; unknown outcome blocks competing writes until Check.
-//   - Published revision is never touched; no source-revision claim is
-//     exposed unless the caller marks it persisted (prep §2.6 / §4.2).
+//   - Published revision is never touched; history labels are generic
+//     saved-version labels with no provenance claim (the stored kind
+//     does not distinguish Redo).
 // The server remains the authority for the lineage guard (prep §2.3); the
 // exported validateRedoLineage() mirrors that guard for tests/fixtures only
 // and is NOT a substitute for server-side enforcement.
@@ -31,17 +33,18 @@ export const REDO_COPY = Object.freeze({
   "dirty-blocked": "You have unsaved changes. Save or discard them before redoing.",
   "redo-unknown":
     "We don't know yet whether Redo finished. Check before making other changes — nothing will be duplicated.",
-  "cap-refused": "You've reached 8 saved versions. Nothing was deleted to make room.",
+  "cap-refused":
+    "Redo is temporarily unavailable because this site is at its storage limit. Nothing was changed or deleted to make room.",
 });
 
 const HISTORY_LABELS = Object.freeze({
-  apply: "Edited",
-  save: "Saved",
-  "palette-apply": "Edited",
-  "photo-apply": "Edited",
-  undo: "Undid a change",
-  redo: "Redid a change",
-  restore: "Restored an earlier version",
+  apply: "Saved version",
+  save: "Saved version",
+  "palette-apply": "Saved version",
+  "photo-apply": "Saved version",
+  undo: "Saved version",
+  redo: "Saved version",
+  restore: "Saved version",
 });
 
 const WRITE_KINDS = new Set(Object.keys(HISTORY_LABELS));
@@ -151,13 +154,13 @@ export function createRedoHistory({
     return { allowed: true, reason: "redo-available", targetRevisionId: redoTarget() };
   }
 
-  function recordHistory(kind, revisionId, version, sourceRevisionId, sourcePersisted) {
+  function recordHistory(kind, revisionId, version) {
     state.history.push({
       kind,
       revisionId,
       draftVersion: version,
-      // Provenance only when persisted/returned server-side (prep §2.6).
-      sourceRevisionId: sourcePersisted ? (sourceRevisionId ?? null) : null,
+      // No provenance claim: stored kind does not distinguish Redo.
+      sourceRevisionId: null,
     });
   }
 
@@ -243,8 +246,6 @@ export function createRedoHistory({
       revisionId,
       draftVersion: version,
       unchanged = false,
-      sourceRevisionId = null,
-      sourcePersisted = false,
     } = {}) {
       if (!operationId || !WRITE_KINDS.has(kind) || kind === "undo" || kind === "redo") {
         return fail("invalid", { field: "kind" });
@@ -278,7 +279,7 @@ export function createRedoHistory({
       state.draftVersion = version;
       state.lastOutcome = null;
       state.editorState = "nothing-to-redo";
-      recordHistory(kind, revisionId, version, sourceRevisionId, sourcePersisted);
+      recordHistory(kind, revisionId, version);
       const receipt = { projectId: state.projectId, revisionId, draftVersion: version };
       storeReceipt(operationId, body, receipt);
       return { ok: true, code: kind, mutated: true, receipt };
@@ -294,7 +295,6 @@ export function createRedoHistory({
       draftVersion: baseVersion,
       parentRevisionId,
       receiptVersion,
-      sourcePersisted = false,
     } = {}) {
       if (!operationId || !parentRevisionId) return fail("invalid");
       const body = {
@@ -333,7 +333,7 @@ export function createRedoHistory({
       state.draftVersion = version;
       state.lastOutcome = "undone";
       state.editorState = "redo-available";
-      recordHistory("undo", parentRevisionId, version, undoneRevisionId, sourcePersisted);
+      recordHistory("undo", parentRevisionId, version);
       const receipt = {
         projectId: state.projectId,
         revisionId: parentRevisionId,
@@ -397,10 +397,18 @@ export function createRedoHistory({
     },
 
     /** Resolve an in-flight Redo with the server's confirmed-head receipt. */
-    resolveRedoSuccess(receipt, { sourcePersisted = false } = {}) {
+    resolveRedoSuccess(receipt) {
       if (!state.pending || state.pending.kind !== "redo") return fail("no-pending-redo");
       const pending = state.pending;
-      const mismatch = checkReceipt(receipt, pending.targetRevisionId, pending.baseDraftVersion);
+      // Receipt names the NEW head copying the target, not the target
+      // itself (legacy fixtures may name the target; adapter enforces
+      // new-head on the wire).
+      const mismatch =
+        !receipt?.revisionId || receipt.revisionId === state.headRevisionId
+          ? ((state.reopenRequired = true),
+            (state.editorState = "redo-refused"),
+            fail("receipt-mismatch", { reopenRequired: true }))
+          : checkReceipt(receipt, receipt.revisionId, pending.baseDraftVersion);
       state.pending = null;
       if (mismatch) return mismatch; // no partial advance (§4.1 / R18)
       const previousHead = state.headRevisionId;
@@ -410,13 +418,7 @@ export function createRedoHistory({
       state.draftVersion = receipt.draftVersion;
       state.retryOperationId = null;
       state.lastOutcome = "redone";
-      recordHistory(
-        "redo",
-        receipt.revisionId,
-        receipt.draftVersion,
-        pending.targetRevisionId,
-        sourcePersisted,
-      );
+      recordHistory("redo", receipt.revisionId, receipt.draftVersion);
       storeReceipt(pending.operationId, pending.body, receipt);
       state.editorState = redoTarget() ? "redo-available" : "nothing-to-redo";
       return {

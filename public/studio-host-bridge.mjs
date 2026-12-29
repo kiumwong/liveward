@@ -25,10 +25,10 @@
 //    select-preview frame (Dot 7779822294), list/keyboard works here.
 //  - #180 selection aligned to the successor session: preselected
 //    first section is the list selection, terminal states
-//    (applied/undone/nothing-to-undo/browsing) can switch, previewing
+//    (applied/undone/redone/nothing-to-undo/browsing) can switch, previewing
 //    or typed-but-unpreviewed text blocks a switch until explicit
 //    discard, and the bridge rebinds (new revisionId) after
-//    first-Save/apply/undo/reopen so stale tap messages are rejected.
+//    first-Save/apply/undo/redo/reopen so stale tap messages are rejected.
 import { createJoinedSectionMount } from "./joined-mount.mjs";
 import { createSectionSignalGate } from "./section-signal-gate.mjs";
 import { createJoinedSelection } from "./joined-selection.mjs";
@@ -46,7 +46,7 @@ const ROUTES = [
   ["GET", /^revisions\/[^/.][^/]*$/],
   ["GET", /^draft\/operations\/[^/.][^/]*$/],
   ["GET", /^history$/],
-  ["POST", /^draft(\/(section-preview|section|undo))?$/],
+  ["POST", /^draft(\/(section-preview|section|undo|redo))?$/],
 ];
 
 export function createSectionTransport({ fetchFn, projectId, accountRef, getAccountRef } = {}) {
@@ -113,6 +113,10 @@ export function createStudioSectionHost({
   frameId,
   onAnnouncement,
   onSettledReceipt,
+  // Parent-DOM tap overlay (inspector-dom) replaces the renderer
+  // bridge for tap-to-select: boolean or () => boolean, evaluated
+  // live so an absent viewport / unsupported site stays honest.
+  tapSelectAvailable = false,
 } = {}) {
   if (enabled !== true) {
     // Switch off (today's main): no mount, no calls, root untouched.
@@ -143,7 +147,7 @@ export function createStudioSectionHost({
     disposed = false;
 
   // (Re)build #180 selection whenever the base revision/sections move
-  // (first-Save, apply, undo, reopen, new project). Preserves mode;
+  // (first-Save, apply, undo, redo, reopen, new project). Preserves mode;
   // the new binding carries the new revisionId so tap messages from
   // the old frame/revision are rejected as stale.
   function syncSelection() {
@@ -218,7 +222,7 @@ export function createStudioSectionHost({
     get selection() {
       return syncSelection();
     },
-    // Host calls after panel actions it did not initiate (apply/undo
+    // Host calls after panel actions it did not initiate (apply/undo/redo
     // clicks inside the panel) — or observes root mutations — so the
     // #180 binding follows the new revision.
     refresh() {
@@ -264,8 +268,13 @@ export function createStudioSectionHost({
     },
     setSelectMode(on) {
       if (disposed) return { rejected: true, reason: "disposed" };
-      // Tap mode needs a bound frame; list/keyboard still work without.
-      if (on && ![nonce, frameId, projectId].every((v) => typeof v === "string" && v))
+      // Tap mode needs a bound frame or the parent-DOM overlay;
+      // list/keyboard still work without either.
+      const overlay =
+        typeof tapSelectAvailable === "function"
+          ? tapSelectAvailable() === true
+          : tapSelectAvailable === true;
+      if (on && !overlay && ![nonce, frameId, projectId].every((v) => typeof v === "string" && v))
         return { rejected: true, reason: "bridge-not-bound", mode: syncSelection().mode };
       return syncSelection().setMode(on ? "select" : "preview");
     },
@@ -333,7 +342,11 @@ export function createStudioSectionHost({
     shellHtml() {
       if (disposed) return "";
       const sel = syncSelection();
-      const bound = [nonce, frameId, projectId].every((v) => typeof v === "string" && v);
+      const bound =
+        (typeof tapSelectAvailable === "function"
+          ? tapSelectAvailable() === true
+          : tapSelectAvailable === true) ||
+        [nonce, frameId, projectId].every((v) => typeof v === "string" && v);
       return (
         renderSelectModeToggle({
           mode: sel.mode,

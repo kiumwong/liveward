@@ -11,18 +11,23 @@
 // (workspace-mount readCanonicalHead). Account/project/revision
 // changes rebind or tear down; sign-out restores the legacy panel.
 //
-// After a validated Apply/Undo receipt the host forwards it to the
+// After a validated Apply/Undo/Redo receipt the host forwards it to the
 // workspace-mount head-update port (onHeadAdvance) so the canonical
 // head/write base advance instead of going stale until reopen; the
 // port owner-fences and rejects stale/mismatched receipts, and
 // Preview/Cancel/failure/sign-out never advance anything.
-// Known integration gaps (owners in README): tap-to-select needs
-// Claude's select-preview frame, so the shell list/keyboard path is
-// what mounts; preview srcdoc is only written while the Sections
-// panel is visible so app.js render keeps owning the frame elsewhere.
+// Tap-to-select + inspector (inspector-dom.mjs, 2026-12-29): a
+// parent-DOM labelled-band overlay over #viewport — the preview
+// iframe sandbox is NOT relaxed and no script runs inside it.
+// Bands follow manifest order (honest order-based selection, not
+// rendered-geometry hit-testing). Mounted only with this host, so
+// signal-off creates no overlay/inspector and touches nothing.
+// Preview srcdoc is only written while the Sections panel is
+// visible so app.js render keeps owning the frame elsewhere.
 import { createStudioSectionHost } from "./studio-host-bridge.mjs";
 import { createSectionSignalGate } from "./section-signal-gate.mjs";
 import { loadSectionEditingFlag } from "./studio-section-config-client.mjs";
+import { createInspectorDom, inspectorNodesFromSections } from "./inspector-dom.mjs";
 
 export function createSectionStudioHost({
   document: doc,
@@ -32,6 +37,7 @@ export function createSectionStudioHost({
   loadFlag = loadSectionEditingFlag,
   onAnnouncement,
   onHeadAdvance,
+  onSectionPreviewPaint = null,
 } = {}) {
   if (!doc || typeof getHead !== "function" || typeof getAccountRef !== "function")
     throw new TypeError("section-studio-host: pass { document, fetchFn, getHead, getAccountRef }");
@@ -44,6 +50,7 @@ export function createSectionStudioHost({
   let container = null;
   let shellEl = null;
   let panelRoot = null;
+  let inspector = null;
   let hiddenLegacy = [];
   let pendingPreview = null;
   let disposed = false;
@@ -67,14 +74,32 @@ export function createSectionStudioHost({
       return previewFrame()?.srcdoc ?? pendingPreview ?? "";
     },
     set srcdoc(html) {
+      // Palette preview yields before a section preview paints, so
+      // the shared frame never silently switches owners.
+      try {
+        onSectionPreviewPaint?.();
+      } catch {
+        // Exclusivity hook must never block the section preview.
+      }
       pendingPreview = html;
       const frame = previewFrame();
       if (frame && panel() && !panel().hidden && frame.srcdoc !== html) frame.srcdoc = html;
     },
   };
 
+  function syncInspector() {
+    if (!inspector || !host) return;
+    const sections = host.session.base?.manifest?.sections ?? [];
+    inspector.sync({
+      sections,
+      selectedId: host.session.selectedId,
+      unsupported: host.session.state === "unsupported",
+      headingEdit: host.session.state !== "unsupported" && sections.length > 0,
+    });
+  }
   function renderShell() {
     if (shellEl && host) shellEl.innerHTML = host.shellHtml();
+    syncInspector();
   }
   function onShellClick(e) {
     const toggle = e.target?.closest?.("[data-shell-action]")?.dataset?.shellAction;
@@ -82,6 +107,8 @@ export function createSectionStudioHost({
     if (!host || (!toggle && !row)) return;
     const result = toggle ? host.shellAction(toggle) : host.shellAction("select-section", row);
     if (result?.announcement) onAnnouncement?.(result.announcement);
+    if (toggle === "toggle-select" && inspector && !result?.rejected)
+      inspector.setSelectMode(host.selection.mode === "select");
     renderShell();
   }
   function onShellKey(e) {
@@ -96,7 +123,7 @@ export function createSectionStudioHost({
     if (focused) shellEl?.querySelector?.(`[data-shell-section="${focused.id}"]`)?.focus?.();
   }
   function onPanelClick() {
-    // Panel-internal actions (preview/apply/undo/…) settle async;
+    // Panel-internal actions (preview/apply/undo/redo/…) settle async;
     // refresh the shell list after the mount re-renders.
     globalThis.queueMicrotask(() => {
       host?.refresh();
@@ -109,6 +136,8 @@ export function createSectionStudioHost({
     boundHead = null;
     boundAccount = null;
     forwardedReceiptKey = null;
+    if (inspector) inspector.dispose();
+    inspector = null;
     if (host) host.unmount();
     host = null;
     hostKey = null;
@@ -125,7 +154,7 @@ export function createSectionStudioHost({
     hiddenLegacy = [];
   }
 
-  // Forward one validated Apply/Undo receipt to the workspace head
+  // Forward one validated Apply/Undo/Redo receipt to the workspace head
   // port. Every binding is re-checked at settle time: same host
   // generation, same account, canonical head still the bound base,
   // receipt advances it by exactly one version, and the exact
@@ -199,6 +228,40 @@ export function createSectionStudioHost({
     panelRoot.className = "section-editor-panel";
     container.appendChild(shellEl);
     container.appendChild(panelRoot);
+    inspector = createInspectorDom({
+      document: doc,
+      onSelect: (id) => host.selectFromList(id),
+      onResolve: (action) =>
+        action === "discard-and-select" ? host.confirmDiscardAndSelect() : host.keepEditing(),
+      onEditHeading: () => panelRoot?.querySelector?.("[data-section-title]")?.focus?.(),
+      onAnnouncement,
+      onSelectModeChange: (on) => {
+        if (host && (host.selection.mode === "select") !== on) {
+          host.setSelectMode(on);
+          renderShell();
+        }
+      },
+      onFocusReturnFallback: () => {
+        const toggle = shellEl?.querySelector?.('[data-shell-action="toggle-select"]');
+        if (toggle && !toggle.disabled) {
+          toggle.focus?.();
+          return true;
+        }
+        return false;
+      },
+    });
+    container.insertBefore
+      ? container.insertBefore(inspector.inspectorEl, panelRoot)
+      : container.appendChild(inspector.inspectorEl);
+    const viewport = doc.getElementById?.("viewport") ?? null;
+    if (viewport?.appendChild) {
+      try {
+        if (viewport.style && !viewport.style.position) viewport.style.position = "relative";
+      } catch {
+        // Overlay still renders in flow; positioning is progressive.
+      }
+      viewport.appendChild(inspector.overlayEl);
+    }
     // Legacy read-only outline yields only while the editor mounts;
     // teardown restores it exactly (switch-off parity).
     hiddenLegacy = [...(hostPanel.children ?? [])].filter((el) => !el.hidden);
@@ -217,6 +280,16 @@ export function createSectionStudioHost({
       getAccountRef,
       onAnnouncement,
       onSettledReceipt: (settled) => forwardReceipt(gen, settled),
+      // Tap overlay is available only with a real viewport to cover
+      // and an addressable, supported section manifest.
+      tapSelectAvailable: () => {
+        const sections = host?.session.base?.manifest?.sections ?? [];
+        return (
+          !!doc.getElementById?.("viewport") &&
+          host?.session.state !== "unsupported" &&
+          (inspectorNodesFromSections(sections)?.length ?? 0) > 0
+        );
+      },
     });
     hostKey = `${accountRef}|${head.projectId}`;
     boundHead = { ...head };
@@ -299,6 +372,9 @@ export function createSectionStudioHost({
     },
     get host() {
       return host;
+    },
+    get inspector() {
+      return inspector;
     },
     leaveGuard: () => (host ? host.leaveGuard() : { blocked: false }),
     dispose() {
