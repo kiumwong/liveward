@@ -2064,7 +2064,7 @@ html[data-workspace-mount="on"] #lw-studio-nav button:disabled {
   opacity: 0.58;
   cursor: not-allowed;
 }
-html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root:not([hidden])) {
+html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
   max-width: 1216px;
   padding: 36px clamp(16px, 4vw, 48px) 60px;
 }
@@ -2291,7 +2291,7 @@ html[data-workspace-mount="on"] #lw-inspiration .lw-landing-field input {
   html[data-workspace-mount="on"] .lw-chooser {
     grid-template-columns: minmax(0, 1fr);
   }
-  html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root:not([hidden])) {
+  html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
     padding: 24px 16px 40px;
   }
   html[data-workspace-mount="on"] .lw-surface,
@@ -2525,7 +2525,7 @@ html[data-workspace-mount="on"] .section-saved {
 html[data-workspace-mount="on"]
   body:has(#lw-landing-root[data-lw-landing-mounted="true"])
   > header {
-  padding-inline: max(24px, calc((100% - 1120px) / 2));
+  padding-inline: max(clamp(16px, 4vw, 48px), calc((100% - 1120px) / 2));
   gap: 12px;
 }
 html[data-workspace-mount="on"] #homeButton .wordmark {
@@ -2552,6 +2552,7 @@ html[data-workspace-mount="on"] #lw-landing-root .lw-landing-card textarea {
     > header {
     padding-inline: 16px;
     gap: 8px;
+    flex-wrap: wrap;
   }
   html[data-workspace-mount="on"] #homeButton .wordmark {
     font-size: 20px;
