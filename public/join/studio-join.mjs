@@ -2168,6 +2168,21 @@ async function bootstrapStudioJoinInner({
     canonicalClient: saveClient,
     createCanonicalSaveClient,
   });
+  const historyRestoreEnabled =
+    !!productionWorkspace || localWorkspacePolicy?.historyRestore === true;
+  const dashboardV8Enabled = !!productionWorkspace || localWorkspacePolicy?.dashboardV8 === true;
+  if (historyRestoreEnabled && doc.head) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/project-restore-v8.css";
+    doc.head.appendChild(link);
+  }
+  if (dashboardV8Enabled && doc.head) {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/workspace-dashboard-v8.css";
+    doc.head.appendChild(link);
+  }
   mount = createStudioMount({
     document: doc,
     fetchFn,
@@ -2176,6 +2191,8 @@ async function bootstrapStudioJoinInner({
     captureClient,
     canonicalAdapter: sharedAdapter,
     verifiedWorkspacePorts: ports,
+    historyRestoreEnabled,
+    dashboardV8Enabled,
     joinedLifecycleOwnsNavigation: !!ports,
     setCanonicalBrief: (brief, projectId) => appSeam?.setCanonicalBrief?.(brief, projectId),
     getDraftHtml: () => appSeam?.getHtml?.() ?? "",

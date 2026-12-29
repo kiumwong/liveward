@@ -1,0 +1,97 @@
+/* V8 account-card presentation only. Shared Studio header remains the shared navigation owner's work. */
+body.studio-account-v8 {
+  --text: #1c352c;
+  --muted: #5c7067;
+  --line: #d9e2da;
+  --line-strong: #cedbd2;
+  --bg: #f6f8f5;
+  --accent: #194f40;
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+}
+.studio-account-v8 .account-entry {
+  max-width: 1216px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 clamp(16px, 4vw, 48px);
+}
+.studio-account-v8 .account-entry .card {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  max-width: 470px;
+  margin: 30px auto;
+  padding: 32px;
+  border: 1px solid #d9e2da;
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 2px 6px #102a1903;
+}
+.studio-account-v8 .account-entry h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -1px;
+}
+.studio-account-v8 .account-entry p {
+  margin: 0;
+}
+.studio-account-v8 .account-entry button:not([hidden]),
+.studio-account-v8 .account-entry .account-return a:not([hidden]),
+.studio-account-v8 #googleContinue:not([hidden]) {
+  width: 100%;
+  display: flex;
+  min-height: 44px;
+  padding: 10px 16px;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #cedbd2;
+  border-radius: 10px;
+  color: #1c352c;
+  background: white;
+  font:
+    600 14px/1.3 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+  text-align: center;
+  text-decoration: none;
+}
+.studio-account-v8 .account-entry #returnStudio.primary {
+  color: white;
+  background: #194f40;
+  border-color: #194f40;
+}
+.studio-account-v8 .account-return {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+}
+.studio-account-v8 .account-entry .hint,
+.studio-account-v8 .account-entry a[href="/privacy.html"] {
+  color: #5c7067;
+  font-size: 13px;
+}
+.studio-account-v8 .account-entry a[href="/privacy.html"] {
+  display: block;
+  text-align: center;
+}
+.studio-account-v8 #botChallenge:empty {
+  display: none;
+}
+@media (max-width: 760px) {
+  .studio-account-v8 .account-entry {
+    padding-inline: 16px;
+  }
+  .studio-account-v8 .account-entry .card {
+    padding: 18px;
+    border-radius: 13px;
+  }
+}

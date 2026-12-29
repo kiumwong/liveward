@@ -50,6 +50,10 @@ import {
 import { conflictPrompt, resolveFromPrompt } from "./conflict-resolution.mjs";
 import { listModel, settleRestore } from "./revisions-controller.mjs";
 import { adaptHistory } from "./history-adapter.mjs";
+import { createDashboardV8Card } from "./workspace-dashboard-v8.mjs";
+import { createProjectRestoreFlow } from "./project-restore-flow.mjs";
+import { createProjectRestoreHistory } from "./project-restore-history.mjs";
+import { previewDocument } from "./design.js";
 import { onConnectivity, planRetry, retryDue, MAX_AUTO_RETRIES } from "./connectivity-retry.mjs";
 import { expiryDecision } from "./identity-response-guard.mjs";
 import { announceSaved, announceSignedOut, onRemoteMessage } from "./tab-coordination.mjs";
@@ -245,6 +249,8 @@ export function createStudioMount({
   joinedLifecycleOwnsNavigation = false,
   setCanonicalBrief = null,
   downloadCurrentDraft = null,
+  historyRestoreEnabled = false,
+  dashboardV8Enabled = false,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -307,6 +313,18 @@ export function createStudioMount({
   let remoteRevision = null;
   let historyModel = null;
   let pendingRestore = null;
+  let restoreHistoryView = null;
+  let restoreFlow = null;
+  let restorePanelHost = null;
+  const restorePending = () =>
+    !!restoreFlow && ["applying", "checking", "unknown"].includes(restoreFlow.getState().phase);
+  function disposeHistoryRestore() {
+    restoreHistoryView?.dispose();
+    restoreHistoryView = null;
+    restoreFlow = null;
+    restorePanelHost?.remove();
+    restorePanelHost = null;
+  }
   let expiryTimer = null;
   let expiryRefreshQueued = false;
   let expiryRefreshAttempts = 0;
@@ -322,7 +340,11 @@ export function createStudioMount({
   section.id = "workspaceMount";
   section.setAttribute("aria-labelledby", "workspaceMountTitle");
   section.innerHTML =
-    '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>' +
+    (dashboardV8Enabled
+      ? '<div id="workspaceMountTitle" role="heading" aria-level="2" tabindex="-1">Your websites</div>'
+      : '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>') +
+    '<p id="workspaceV8Subtitle" hidden>Pick up where you left off.</p>' +
+    '<button id="workspaceV8Create" type="button" hidden class="primary">Create website</button>' +
     '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
@@ -361,6 +383,13 @@ export function createStudioMount({
   else (doc.querySelector("main") || doc.body).appendChild(section);
   const titleEl = section.querySelector("#workspaceMountTitle");
   const statusEl = section.querySelector("#workspaceSaveStatus");
+  const dashboardSubtitle = section.querySelector("#workspaceV8Subtitle");
+  const dashboardCreate = section.querySelector("#workspaceV8Create");
+  dashboardCreate?.addEventListener("click", () => {
+    if (!dashboardV8Enabled || dashboardCreate.hidden || dashboardCreate.disabled) return;
+    // Same explicit Home/Create route as the V8 shell; no implicit creation.
+    doc.getElementById?.("homeButton")?.click?.();
+  });
   const checkBtn = section.querySelector("#workspaceCheckSave");
   const recoverBtn = section.querySelector("#workspaceRecoverLocal");
   const imageConsent = doc.createElement("input");
@@ -636,9 +665,31 @@ export function createStudioMount({
     // #227: Save/History/publish are editor controls; they never
     // bleed into the My-websites dashboard stage (Job 8098593476).
     const onDashboard = mountStage === "projects";
+    const v8Dashboard = dashboardV8Enabled && canonicalAdapter.enabled && onDashboard;
+    if (section.dataset) section.dataset.v8Dashboard = String(v8Dashboard);
+    if (dashboardV8Enabled) {
+      titleEl.textContent = v8Dashboard ? "My websites" : "Your websites";
+      titleEl.setAttribute("aria-level", v8Dashboard ? "1" : "2");
+      dashboardSubtitle.hidden = !v8Dashboard || !identityActive;
+      dashboardCreate.hidden =
+        !v8Dashboard || !identityActive || !doc.getElementById?.("homeButton");
+      dashboardCreate.disabled = canonicalBusy || creating || saveUnknown || restorePending();
+      if (!onDashboard) {
+        listEl.hidden = true;
+        if (projectSearchLabelEl) projectSearchLabelEl.hidden = true;
+        if (projectSearchEl) projectSearchEl.hidden = true;
+        if (projectSearchStatusEl) projectSearchStatusEl.hidden = true;
+      }
+    }
     saveBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
     historyBtn.hidden = onDashboard || !identityActive || !hasActiveProject;
     historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    if (restorePanelHost) restorePanelHost.hidden = historyEl.hidden;
+    if (historyRestoreEnabled) {
+      saveBtn.disabled = restorePending();
+      historyBtn.disabled = restorePending();
+      checkBtn.disabled = restorePending();
+    }
     if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
@@ -687,7 +738,8 @@ export function createStudioMount({
     checkBtn.hidden =
       mountStage === "projects" ||
       (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
-    createBox.hidden = !canonicalAdapter.enabled || session.identity?.status !== "active";
+    createBox.hidden =
+      !canonicalAdapter.enabled || session.identity?.status !== "active" || v8Dashboard;
     consentLabel.hidden =
       mountStage === "projects" || !canonicalHead || session.identity?.status !== "active";
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
@@ -785,6 +837,7 @@ export function createStudioMount({
       }, delay) ?? null;
   };
   const hideAccountUi = () => {
+    disposeHistoryRestore();
     if (canonicalAdapter.enabled) {
       canonicalSelection += 1;
       canonicalHead = null;
@@ -1085,6 +1138,17 @@ export function createStudioMount({
       listEl.appendChild(li);
     }
     for (const p of items) {
+      if (dashboardV8Enabled && canonicalAdapter.enabled) {
+        const { card, open: button } = createDashboardV8Card({
+          document: doc,
+          project: p,
+          badge: cardBadge(session, p.projectId),
+          onOpen: open,
+        });
+        listEl.appendChild(card);
+        if (focusedId && p.projectId === focusedId) button.focus?.();
+        continue;
+      }
       const li = doc.createElement("li");
       li.className = "lw-workspace-card";
       if (li.dataset) li.dataset.lwTitle = (p.title || "Untitled website").toLowerCase();
@@ -1309,7 +1373,7 @@ export function createStudioMount({
     { discard = false, expectedRevision = null, currentView = () => true } = {},
   ) {
     if (!expectedRevision) cancelReturnView();
-    if (creating || canonicalBusy || saveUnknown)
+    if (creating || canonicalBusy || saveUnknown || restorePending())
       return { action: "blocked", reason: "check_or_wait" };
     if (
       canonicalHead &&
@@ -1332,6 +1396,7 @@ export function createStudioMount({
       (!verifiedOwner || verifiedOwner.accountRef !== binding.accountRef)
     )
       return { action: "blocked", reason: "not_signed_in" };
+    disposeHistoryRestore();
     const current = ++canonicalSelection;
     canonicalCapacity = false;
     canonicalHead = null; // no Save while the new exact reopen is pending
@@ -1657,6 +1722,7 @@ export function createStudioMount({
       (session.identity.expiresAt ?? 0) <= now()
     )
       return { action: "blocked", reason: "no_verified_editor" };
+    if (restorePending()) return { action: "blocked", reason: "restore_pending" };
     if (canonicalBusy || saveUnknown || canonicalConflict)
       return {
         action: "blocked",
@@ -2355,12 +2421,109 @@ export function createStudioMount({
   // Dot Dec 21 mounted acceptance: a History response held across a
   // Save must not move the editor off the newer saved revision; held
   // across an account switch it must not paint at all.
+  async function mountHistoryRestore(payload, head, binding, selection) {
+    if (!historyRestoreEnabled || typeof canonicalAdapter.captureRestorePorts !== "function")
+      return false;
+    const ports = await canonicalAdapter.captureRestorePorts(head.projectId);
+    if (
+      !ports ||
+      selection !== canonicalSelection ||
+      canonicalHead !== head ||
+      !identityMatches(binding) ||
+      !ports.contextIsCurrent()
+    )
+      return false;
+    disposeHistoryRestore();
+    const owner = fencedCanonicalOwner();
+    if (!owner) return false;
+    const leaseKey = String(owner.epoch) + ":" + selection;
+    const getHead = () => {
+      if (
+        fencedCanonicalOwner() !== owner ||
+        !ports.contextIsCurrent() ||
+        selection !== canonicalSelection ||
+        !canonicalHead
+      )
+        return null;
+      return {
+        ...canonicalHead,
+        leaseKey,
+        clean:
+          !canonicalBusy &&
+          !canonicalConflict &&
+          !saveUnknown &&
+          !editorBuffer.view().dirty &&
+          canonicalEditVersion === canonicalSavedVersion &&
+          getDraftHtml() === editorBuffer.view().html,
+      };
+    };
+    const host = doc.createElement("div");
+    restorePanelHost = host;
+    historyEl.parentNode.insertBefore(host, historyEl.nextSibling);
+    let preview;
+    const clearPreview = () => {
+      preview?.remove();
+      preview = null;
+    };
+    restoreFlow = createProjectRestoreFlow({ ...ports, getHead });
+    restoreHistoryView = createProjectRestoreHistory({
+      document: doc,
+      list: historyEl,
+      panelHost: host,
+      flow: restoreFlow,
+      getHead,
+      formatSavedAt,
+      renderPreview: async (revision, { isCurrent }) => {
+        if (!isCurrent() || !getHead()?.clean || revision.documentContractVersion !== 1)
+          return false;
+        clearPreview();
+        const frame = doc.createElement("iframe");
+        frame.setAttribute("title", "Preview saved website");
+        frame.setAttribute("sandbox", "");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.className = "workspace-restore-preview";
+        frame.srcdoc = previewDocument(revision.html);
+        preview = frame;
+        host.appendChild(frame);
+        return true;
+      },
+      clearPreview,
+      onStateChange: () => render(),
+      onRestored: async (result) => {
+        if (!getHead()?.clean) throw Error("Reopen to check saved version");
+        const advanced = advanceCanonicalHeadFromSectionReceipt({
+          projectId: result.projectId,
+          accountRef: owner.accountRef,
+          baseRevisionId: head.revisionId,
+          baseDraftVersion: head.draftVersion,
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+          html: result.revision.html,
+        });
+        if (advanced.action !== "accept") {
+          canonicalConflict = true;
+          externalSaveLabel = "Version saved. Reopen the website to view it.";
+          render();
+          throw Error("Reopen required");
+        }
+        clearPreview();
+        await history();
+      },
+    });
+    if (!restoreHistoryView.render(payload)) {
+      disposeHistoryRestore();
+      return false;
+    }
+    return true;
+  }
+
   async function history() {
     if (canonicalAdapter.enabled) {
       const head = canonicalHead;
       const binding = session.identity;
       const selection = canonicalSelection;
-      if (!head || canonicalBusy) return { stale: true, reason: "no_project_or_busy" };
+      if (!head || canonicalBusy || restorePending())
+        return { stale: true, reason: "no_project_or_busy" };
       const result = await canonicalAdapter.history(head.projectId);
       if (
         selection !== canonicalSelection ||
@@ -2375,6 +2538,12 @@ export function createStudioMount({
         canonicalConflict = true;
         externalSaveLabel = "A newer version exists — reopen before saving";
       }
+      if (await mountHistoryRestore(result.payload, head, binding, selection)) {
+        render();
+        return { stale: false, revisions: adapted.rows };
+      }
+      if (selection !== canonicalSelection || canonicalHead !== head || !identityMatches(binding))
+        return { stale: true, reason: "stale_selection" };
       historyEl.innerHTML = "";
       for (const row of adapted.rows) {
         const li = doc.createElement("li");
@@ -2493,7 +2662,7 @@ export function createStudioMount({
       const head = canonicalHead;
       const binding = session.identity;
       const selection = canonicalSelection;
-      if (!head || canonicalBusy || !identityMatches(binding))
+      if (!head || canonicalBusy || restorePending() || !identityMatches(binding))
         return { action: "blocked", reason: "no_project_or_busy", unknown: saveUnknown };
       canonicalBusy = true;
       let result;
