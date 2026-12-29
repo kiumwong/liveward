@@ -251,6 +251,9 @@ export function createStudioMount({
   downloadCurrentDraft = null,
   historyRestoreEnabled = false,
   dashboardV8Enabled = false,
+  // Explicit isolated candidate only; production join does not opt in.
+  savedFaviconEnabled = false,
+  applyFirstSaveHtml = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -277,6 +280,7 @@ export function createStudioMount({
     suppliedCanonicalAdapter ??
     createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml });
   let canonicalHead = null;
+  let canonicalSiteTitle = null;
   let canonicalOwner = null;
   let canonicalSelection = 0;
   let canonicalBusy = false;
@@ -841,6 +845,7 @@ export function createStudioMount({
     if (canonicalAdapter.enabled) {
       canonicalSelection += 1;
       canonicalHead = null;
+      canonicalSiteTitle = null;
       canonicalOwner = null;
       canonicalBusy = false;
       canonicalAttempt = null;
@@ -1479,6 +1484,7 @@ export function createStudioMount({
       revisionId: opened.revisionId,
       draftVersion: opened.draftVersion,
     };
+    canonicalSiteTitle = opened.title;
     canonicalEditVersion = canonicalSavedVersion = 0;
     canonicalAttempt = null;
     canonicalConflict = false;
@@ -1735,6 +1741,57 @@ export function createStudioMount({
     const head = canonicalHead;
     const binding = session.identity;
     const selection = canonicalSelection;
+    // The candidate transforms only the first saved v1 draft, before the
+    // existing buffer, consent and hash/receipt logic. Fence the async hash
+    // against changes to account, selection, head, and local edits.
+    if (
+      savedFaviconEnabled === true &&
+      head.revisionId === null &&
+      head.draftVersion === 0 &&
+      typeof applyFirstSaveHtml === "function"
+    ) {
+      const original = getDraftHtml(),
+        editVersion = canonicalEditVersion;
+      if (editorBuffer.view().dirty || original !== editorBuffer.view().html) {
+        let next = original;
+        canonicalBusy = true;
+        try {
+          const { prepareNewSavedFavicon } = await import("./v1-favicon.mjs");
+          next = await prepareNewSavedFavicon(original, { siteName: canonicalSiteTitle });
+        } catch {
+          // If the optional candidate cannot load, keep the original Save path.
+          next = original;
+        } finally {
+          if (selection === canonicalSelection) canonicalBusy = false;
+        }
+        if (
+          selection !== canonicalSelection ||
+          canonicalHead !== head ||
+          !identityMatches(binding) ||
+          !(fencedCanonicalOwner()?.expiresAt > now()) ||
+          binding.expiresAt <= now() ||
+          canonicalEditVersion !== editVersion ||
+          getDraftHtml() !== original
+        )
+          return { action: "discard", reason: "identity_or_selection_changed" };
+        if (next !== original) {
+          const applied = applyFirstSaveHtml(original, next, head.projectId) === true;
+          if (
+            selection !== canonicalSelection ||
+            canonicalHead !== head ||
+            !identityMatches(binding) ||
+            !(fencedCanonicalOwner()?.expiresAt > now())
+          )
+            return { action: "discard", reason: "identity_or_selection_changed" };
+          const after = getDraftHtml();
+          if (applied && after === next) edit(next);
+          // A pending/non-current editor may refuse the optional preparation.
+          // Unchanged original bytes remain eligible for the original Save.
+          else if (applied || after !== original)
+            return { action: "blocked", reason: "favicon_editor_unavailable" };
+        }
+      }
+    }
     const version = canonicalEditVersion;
     const html = getDraftHtml();
     editorBuffer.edit({ html });
@@ -3134,6 +3191,70 @@ export function createStudioMount({
     });
   }
 
+  async function readConfirmedFaviconArtifact(repair) {
+    const head = canonicalHead,
+      owner = fencedCanonicalOwner(),
+      selection = canonicalSelection;
+    const version = canonicalEditVersion,
+      original = getDraftHtml();
+    const current = () =>
+      head === canonicalHead &&
+      selection === canonicalSelection &&
+      owner === fencedCanonicalOwner() &&
+      owner?.expiresAt > now() &&
+      version === canonicalEditVersion &&
+      canonicalSavedVersion === version &&
+      !canonicalBusy &&
+      !saveUnknown &&
+      !canonicalConflict &&
+      !restorePending() &&
+      !editorBuffer.view().dirty &&
+      getDraftHtml() === original &&
+      editorBuffer.view().html === original;
+    if (
+      savedFaviconEnabled !== true ||
+      !head?.revisionId ||
+      !current() ||
+      typeof captureClient !== "function" ||
+      typeof repair !== "function"
+    )
+      return null;
+    let captured,
+      artifact = null;
+    try {
+      captured = await captureClient();
+      if (!current()) return { interrupted: true };
+      if (captured?.contextIsCurrent?.() !== true) return null;
+      const result = await captured.client.reopen(head.projectId);
+      if (!current() || captured.contextIsCurrent() !== true) return { interrupted: true };
+      if (
+        result?.status !== "ok" ||
+        result.project?.id !== head.projectId ||
+        result.project.revisionId !== head.revisionId ||
+        result.project.draftVersion !== head.draftVersion ||
+        result.project.revision?.html !== original
+      )
+        return null;
+      const { buildConfirmedV1FaviconExport } = await import("./v1-favicon.mjs");
+      if (!current() || captured.contextIsCurrent() !== true) return { interrupted: true };
+      const built = buildConfirmedV1FaviconExport({
+        expectedRevisionId: head.revisionId,
+        revision: result.project.revision,
+        repair,
+      });
+      artifact = built.ok ? built.html : null;
+    } catch {
+      return null;
+    } finally {
+      try {
+        await captured?.close?.();
+      } catch {
+        /* read only */
+      }
+    }
+    return current() ? artifact : { interrupted: true };
+  }
+
   render();
   return Object.freeze({
     enabled: true,
@@ -3191,6 +3312,7 @@ export function createStudioMount({
       render();
     },
     recoverCanonicalLocalDraft,
+    readConfirmedFaviconArtifact,
     authorizeCloudDraftTransfer(html) {
       if (
         !canonicalHead ||
