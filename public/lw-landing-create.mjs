@@ -154,19 +154,26 @@ export function quotaViewModel(view, options = {}) {
   if (!validCount(g, 2) || !validCount(r, 3))
     return quotaViewModel(null, { ...options, state: "unavailable" });
   const sharedOut = view.sharedAttemptsRemaining === 0 || view.sharedComputeExhausted;
+  // Compact shared line (#230, founder UX feedback 2026-12-29): the
+  // two distinct server-confirmed buckets side by side, never summed
+  // into "credits" and never shown as "x of y". Reset detail stays
+  // secondary (resetCopy) while generations remain, and moves into
+  // the line only when generation is exhausted, naming the blocked
+  // operation and when it resets.
+  const bucket = (n, noun) =>
+    n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
+  const line = `${bucket(g, "generation")} · ${bucket(r, "refinement")}`;
   return Object.freeze({
     known: true,
     generateRemaining: g,
     refineRemaining: r,
     resetAtUtc: view.resetAtUtc,
     resetCopy,
-    copy:
-      `Free allowance: ${g} of 2 generations and ${r} of 3 refinements left today. ${resetCopy}` +
-      (sharedOut
-        ? " Today's shared allowance is used up. You can create again after the reset; your idea is kept."
-        : g === 0
-          ? " You can create again after the reset; your idea is kept."
-          : ""),
+    copy: sharedOut
+      ? `${line}. Creating is unavailable — today's shared allowance is used up. ${resetCopy} Your idea is kept.`
+      : g === 0
+        ? `${line}. Creating is unavailable until the reset. ${resetCopy} Your idea is kept.`
+        : line,
     canGenerate: g > 0 && !sharedOut,
     guestGenerationEnabled: view.guestGenerationEnabled === true,
   });
