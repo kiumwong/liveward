@@ -40,6 +40,9 @@ export async function runJoinedStudioBridge({
   manifestSha256,
   native = false,
   landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
+  // With --landing-only: the inspiration journey alone, in its own run, because the shared
+  // fixture pool has no room for it beside the landing and reload journeys.
+  inspirationOnly = process.argv.includes("--inspiration-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -160,7 +163,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/landing-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration)-config)$/.test(
                 path,
               )
             ) {
@@ -321,7 +324,7 @@ export async function runJoinedStudioBridge({
         // before anything else spends the shared fixture pool. The mock reply is held
         // (LW_LANDING_HOLD_MS, default 6 s; the review run uses 140 s) with ordinary focus events
         // meanwhile, and the page it returns carries JSON escapes, like a real generated page.
-        if (landingOnly) {
+        if (landingOnly && !inspirationOnly) {
           const hold = Number(process.env.LW_LANDING_HOLD_MS ?? 6000);
           const generate = true;
           const landingAccount = createAccounts.landing[width === 1440 ? "desktop" : "mobile"];
@@ -780,6 +783,20 @@ export async function runJoinedStudioBridge({
           } finally {
             await lctx.close();
           }
+        }
+        if (landingOnly && inspirationOnly) {
+          await runInspirationJourney({
+            browser,
+            width,
+            listenerOrigin,
+            account: createAccounts.inspiration[width === 1440 ? "desktop" : "mobile"],
+            counts,
+            marker,
+            escapedHtml,
+            providerInput: async () =>
+              (await mf.dispatchFetch(fixtureOrigin + "/__fixture/last-provider-input")).json(),
+          });
+          continue;
         }
         if (landingOnly) {
           await rehearseReloadDuringCreate({
@@ -1270,5 +1287,243 @@ export async function runJoinedStudioBridge({
     if (agent) await agent.close();
     if (server) await new Promise((r) => server.close(r));
     await rm(temp, { recursive: true, force: true });
+  }
+}
+
+// Inspiration in signed-in Create (#229) through the real route, page and generation, against
+// the fixture's synthetic web: off, permission, three links with one failure, remove, retry,
+// exact brief kept, and one generation carrying the checked evidence into the editor.
+async function runInspirationJourney({
+  browser,
+  width,
+  listenerOrigin,
+  account,
+  counts,
+  marker,
+  escapedHtml,
+  providerInput,
+}) {
+  const context = await browser.newContext({
+    viewport: { width, height: 900 },
+    ignoreHTTPSErrors: true,
+  });
+  try {
+    await context.route("**/*", (r) =>
+      new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+    );
+    await context.addCookies([
+      {
+        name: "__Host-liveward_session",
+        value: account.token,
+        domain: "127.0.0.1",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "Strict",
+      },
+    ]);
+    const p = await context.newPage();
+    const errors = [];
+    const reads = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    p.on("request", (r) => {
+      if (new URL(r.url()).pathname === "/api/references") reads.push(r.postDataJSON().url);
+    });
+    const shots = process.env.LW_INSPIRATION_SHOTS;
+    const shot = async (name) => {
+      if (shots) await p.screenshot({ path: join(shots, name + "-" + width + ".png") });
+    };
+    const toggle = p.locator("#lw-landing-inspiration-toggle");
+    const open = async () => {
+      await p.goto(listenerOrigin + "/");
+      await toggle.waitFor({ state: "visible", timeout: 20000 });
+    };
+    const chips = p.locator(".lw-landing-inspire-chip");
+    const notes = () => chips.locator("small").allTextContents();
+    const add = async (url, trait) => {
+      await toggle.click();
+      await p.fill("#lw-landing-ref", url);
+      await p.fill("#lw-landing-trait", trait);
+      await p.check("#lw-landing-rights");
+      await p.click("#lw-landing-inspire-add");
+    };
+    const settled = () =>
+      p.waitForFunction(
+        () =>
+          !globalThis.document.querySelector('.lw-landing-inspire-chip[data-state="checking"]') &&
+          !globalThis.document.getElementById("lw-landing-create").hasAttribute("aria-busy"),
+        {},
+        { timeout: 20000 },
+      );
+    const generated = counts.generation;
+
+    // Switch off: the control says so, is disabled, and nothing is read.
+    const off = "**/api/studio/inspiration-config";
+    await p.route(off, (r) =>
+      r.fulfill({
+        contentType: "application/json",
+        headers: { "Cache-Control": "no-store" },
+        body: '{"inspirationEnabled":false}',
+      }),
+    );
+    await open();
+    assert.equal(await toggle.isDisabled(), true, "inspiration off: control disabled");
+    assert.match(await toggle.textContent(), /isn't available yet/);
+    await p.unroute(off);
+
+    await open();
+    const brief = "A bakery called Rise & Crumb " + marker;
+    await p.fill("#lw-landing-brief", brief);
+    await p.evaluate(() => {
+      const model = globalThis.document.getElementById("model");
+      model.value = "gemma";
+      model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+    });
+    // No permission, no link.
+    await toggle.click();
+    await p.fill("#lw-landing-ref", "https://ready.example.com/");
+    await p.click("#lw-landing-inspire-add");
+    assert.match(await p.locator("#lw-landing-inspire-error").textContent(), /Confirm permission/);
+    await p.click("#lw-landing-inspire-close");
+    assert.equal(await chips.count(), 0);
+
+    await add("https://large.example.com/", "the warm menu layout");
+    await add("https://flaky.example.com/", "the opening hours block");
+    await add("https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone", "colours");
+    assert.deepEqual(reads, [], "adding a link reads nothing");
+    await p.click("#lw-landing-create");
+    await settled();
+    assert.equal(reads.length, 3);
+    const [large, flaky, blocked] = await notes();
+    assert.match(large, /^Ready\. .*only part of its structure was read/);
+    assert.match(flaky, /blocks automated readers/);
+    assert.match(blocked, /blocks automated readers/);
+    assert.equal(await p.locator("#lw-landing-consent-dialog").isVisible(), false);
+    assert.equal(
+      await p.evaluate(() => globalThis.document.activeElement.getAttribute("aria-label")),
+      "Retry checking inspiration website https://flaky.example.com/",
+      "focus lands on the first failed link",
+    );
+    for (const note of await chips.locator("small").all())
+      assert.equal(
+        await note.evaluate((el) => el.scrollWidth <= el.clientWidth && el.offsetHeight > 0),
+        true,
+        "the reason is fully visible at " + width,
+      );
+    assert.equal(
+      await p.evaluate(
+        () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+      ),
+      false,
+      "inspiration: no horizontal overflow at " + width,
+    );
+    await shot("partial-failure");
+
+    // Remove one, retry the other: only the failed link is read again.
+    await chips
+      .nth(2)
+      .getByRole("button", { name: /^Remove/ })
+      .click();
+    await chips
+      .nth(1)
+      .getByRole("button", { name: /^Retry/ })
+      .click();
+    await settled();
+    assert.deepEqual(reads.slice(3), ["https://flaky.example.com/"]);
+    assert.equal((await notes())[1], "Ready");
+    assert.equal(await p.inputValue("#lw-landing-brief"), brief, "the brief is kept");
+    assert.equal(counts.generation, generated, "no generation before consent");
+    await shot("ready");
+
+    const readyUrl = "https://ready.example.com/";
+    const removeSecond = () =>
+      chips
+        .nth(1)
+        .getByRole("button", { name: /^Remove/ })
+        .click();
+    const consent = async () => {
+      await p.click("#lw-landing-create");
+      await p.waitForSelector("#lw-landing-consent-check", { state: "visible", timeout: 10000 });
+      await p.waitForFunction(
+        () =>
+          /^Free allowance: 2 of 2/.test(
+            globalThis.document.getElementById("lw-landing-consent-quota").textContent.trim(),
+          ),
+        {},
+        { timeout: 10000 },
+      );
+      await p.check("#lw-landing-consent-check");
+    };
+
+    // Removed and added again with other notes while its check runs: that check no longer
+    // applies, so it is not Ready and consent does not open.
+    await removeSecond();
+    await add(readyUrl, "the old notes");
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    await p.route("**/api/references", async (r) => {
+      await held;
+      return r.continue();
+    });
+    await p.click("#lw-landing-create");
+    await p.waitForSelector('.lw-landing-inspire-chip[data-state="checking"]');
+    await removeSecond();
+    await add(readyUrl, "the opening hours block");
+    assert.equal(await p.locator("#lw-landing-create").isDisabled(), true, "still checking");
+    release();
+    await settled();
+    await p.unroute("**/api/references");
+    assert.equal((await notes())[1], "Will be checked before Create");
+    assert.equal(await p.locator("#lw-landing-consent-dialog").isVisible(), false);
+    assert.deepEqual(reads.slice(4), [readyUrl]);
+
+    // Create checks it as it stands now. A change behind the open consent sends nothing.
+    await consent();
+    assert.deepEqual(reads.slice(5), [readyUrl]);
+    await p.evaluate(() =>
+      globalThis.document
+        .querySelectorAll(".lw-landing-inspire-chip")[1]
+        .querySelector('[aria-label^="Remove"]')
+        .click(),
+    );
+    await p.click("#lw-landing-consent-continue");
+    await p.waitForSelector("#lw-landing-consent-dialog", { state: "hidden" });
+    await p.getByText("Your idea changed before it was sent").first().waitFor();
+    assert.equal(counts.generation, generated, "a changed idea generates nothing");
+    await add(readyUrl, "the opening hours block");
+
+    await consent();
+    await p.click("#lw-landing-consent-continue");
+    await p.waitForSelector("#showCode", { state: "visible", timeout: 30000 });
+    assert.equal(counts.generation, generated + 1, "exactly one generation");
+    assert.equal(reads.length, 6, "the websites are not read again after consent");
+    assert.equal(
+      await p.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+      escapedHtml,
+      "the generated page is in the editor",
+    );
+    const sent = await providerInput();
+    assert.match(sent, /the warm menu layout/);
+    assert.match(sent, /the opening hours block/);
+    assert.doesNotMatch(
+      sent,
+      /old notes|colours|example\.com/,
+      "removed links and addresses are not sent",
+    );
+    // Changing the links after a draft makes a new creation possible.
+    const createLabel = () => p.locator("#lw-landing-create").textContent();
+    assert.equal(await createLabel(), "Draft created");
+    await p.evaluate(() =>
+      globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
+    );
+    assert.match(await createLabel(), /^Create website/);
+    assert.deepEqual(errors, []);
+    console.log(
+      "PASS native inspiration at " +
+        width +
+        "px: off, permission, 3 links with partial failure, remove, retry, re-added link and changed idea send nothing, brief kept, one generation with the checked evidence",
+    );
+  } finally {
+    await context.close();
   }
 }

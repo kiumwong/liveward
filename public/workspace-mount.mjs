@@ -115,6 +115,25 @@ export const mountEnabled = (flags = {}) => {
   }
 };
 
+// Saved-version labels use the viewer's local date/time, never a raw ISO
+// timestamp; an unparseable value yields no date rather than throwing.
+export function formatSavedAt(createdAt, { locale = "en-US", timeZone } = {}) {
+  const when = new Date(createdAt);
+  if (!Number.isFinite(when.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      ...(timeZone ? { timeZone } : {}),
+    }).format(when);
+  } catch {
+    return "";
+  }
+}
+
 export function saveStatusCopy(session, { unknown = false } = {}) {
   const a = session?.autosave;
   if (unknown) return "Check save status";
@@ -2359,11 +2378,9 @@ export function createStudioMount({
       historyEl.innerHTML = "";
       for (const row of adapted.rows) {
         const li = doc.createElement("li");
+        const savedAt = formatSavedAt(row.createdAt);
         li.textContent =
-          "Saved version" +
-          (row.current ? " (current)" : "") +
-          " — " +
-          new Date(row.createdAt).toISOString();
+          "Saved version" + (row.current ? " (current)" : "") + (savedAt ? ` — ${savedAt}` : "");
         historyEl.appendChild(li);
       }
       if (!adapted.rows.length) {
@@ -2455,7 +2472,7 @@ export function createStudioMount({
       li.textContent = rev.revisionId
         ? `Saved version${rev.draftVersion !== null ? " " + rev.draftVersion : ""}` +
           (rev.current ? " (current)" : "") +
-          (rev.createdAt ? ` — ${new Date(rev.createdAt).toISOString()}` : "")
+          (formatSavedAt(rev.createdAt) ? ` — ${formatSavedAt(rev.createdAt)}` : "")
         : `Revision ${rev.revision}` + (rev.revision === before ? " (current)" : "");
       if (rev.revision !== null && rev.revision !== headRevision) {
         const btn = doc.createElement("button");
