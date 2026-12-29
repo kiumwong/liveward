@@ -2520,3 +2520,257 @@ html[data-workspace-mount="on"] .section-saved {
     scroll-behavior: auto;
   }
 }
+
+/* #69 editor panel — Studio V8 alignment correction (Kevin, local successor,
+ * append/replace scoped rules in public/style.css at fold; switch OFF).
+ * Scoped vars only: global :root tokens are whole-site (Job/nav lane),
+ * not changed here. V8: ink #1c352c, green #194f40, paper #f6f8f5,
+ * radius 13px, -apple-system stack 15px/1.5, <=760px mobile sheet. */
+html[data-workspace-mount="on"] .section-editor-host {
+  --editor-ink: #1c352c;
+  --editor-green: #194f40;
+  --editor-paper: #f6f8f5;
+  color: var(--editor-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+html[data-workspace-mount="on"] .section-editor-shell [role="option"],
+html[data-workspace-mount="on"] .section-editor-panel select,
+html[data-workspace-mount="on"] .section-editor-panel input,
+html[data-workspace-mount="on"] .section-alert {
+  border-radius: 13px;
+}
+html[data-workspace-mount="on"] .section-editor-shell [role="option"][aria-selected="true"] {
+  border-color: var(--editor-green);
+}
+html[data-workspace-mount="on"]
+  .section-actions
+  button[data-section-action="apply"]:not(:disabled) {
+  border-color: var(--editor-green);
+  background: var(--editor-green);
+  color: var(--editor-paper);
+}
+html[data-workspace-mount="on"] .section-saved {
+  color: var(--editor-green);
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] .section-editor-host {
+    position: sticky;
+    bottom: 0;
+    max-height: 60dvh;
+    overflow-y: auto;
+    padding: 16px;
+    border-radius: 13px 13px 0 0;
+    background: var(--editor-paper);
+  }
+}
+
+/* #68 palette panel — V8 values (Kevin, 2026-12-28, LOCAL successor
+ * artifact; append to public/style.css at fold time).
+ *
+ * Values: ink #1c352c, green #194f40, paper #f6f8f5, radius 13px
+ * (V8 16->13), 15px/1.5, <=760px sheet widths. Every selector is scoped
+ * under html[data-workspace-mount="on"] #paletteStudio (joined-Studio
+ * CSS contract: post-marker rules are workspace-scoped) (the dedicated gate-on container) so nothing here
+ * can restyle legacy Studio or collide with editor CSS that happens to
+ * reuse palette-* names [still verify collisions on successor head].
+ * Class names are exactly those renderPalettePanel emits:
+ * palette-panel, palette-fields, palette-field, palette-swatch,
+ * palette-warnings, plus shared row/hint/primary; palette-dirty-hint
+ * and palette-host--dirty are the host adapter's (palette-host.mjs).
+ *
+ * Contrast on paper #f6f8f5 (computed 2026-12-28): ink 12.33:1,
+ * green 8.8:1, muted #43584e 7.16:1, warning text #7a3b12 on
+ * #fdf3e7 7.78:1, paper on green 8.8:1. Warnings are never colour-only:
+ * the module lists each named pair in text.
+ */
+
+html[data-workspace-mount="on"] #paletteStudio {
+  --palette-ink: #1c352c;
+  --palette-green: #194f40;
+  --palette-paper: #f6f8f5;
+  --palette-muted: #43584e;
+  --palette-line: #c9d4cc;
+  --palette-warning-ink: #7a3b12;
+  --palette-warning-bg: #fdf3e7;
+  --palette-warning-line: #b76e50;
+  color: var(--palette-ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+html[data-workspace-mount="on"] #paletteStudio[hidden] {
+  display: none;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel {
+  background: var(--palette-paper);
+  border: 1px solid var(--palette-line);
+  border-radius: 13px;
+  padding: 16px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-dirty-hint {
+  background: var(--palette-warning-bg);
+  border-left: 4px solid var(--palette-warning-line);
+  border-radius: 13px;
+  color: var(--palette-warning-ink);
+  margin: 0 0 12px;
+  padding: 10px 12px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-dirty-hint[hidden] {
+  display: none;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel .row:last-of-type {
+  margin-bottom: 0;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel button {
+  background: #ffffff;
+  border: 1px solid var(--palette-line);
+  border-radius: 13px;
+  color: var(--palette-ink);
+  cursor: pointer;
+  font: inherit;
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel button.primary {
+  background: var(--palette-green);
+  border-color: var(--palette-green);
+  color: var(--palette-paper);
+  font-weight: 600;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel button:disabled {
+  background: #e3eae4;
+  border-color: var(--palette-line);
+  color: var(--palette-muted);
+  cursor: not-allowed;
+}
+
+/* Dirty editor buffer: Apply is blocked by the host capture guard;
+ * styling says so before the click. Not the disabled attribute — the
+ * button stays focusable so keyboard users reach the explanation. */
+html[data-workspace-mount="on"] #paletteStudio.palette-host--dirty [data-palette-action="apply"] {
+  background: #e3eae4;
+  border-color: var(--palette-line);
+  color: var(--palette-muted);
+  cursor: not-allowed;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-warnings {
+  background: var(--palette-warning-bg);
+  border-left: 4px solid var(--palette-warning-line);
+  border-radius: 13px;
+  color: var(--palette-warning-ink);
+  margin: 0 0 12px;
+  padding: 10px 12px 10px 32px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-fields {
+  display: grid;
+  gap: 10px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 12px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-field {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1.2fr);
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-field label {
+  color: var(--palette-ink);
+  font-weight: 600;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-swatch {
+  border: 1px solid rgb(28 53 44 / 0.25);
+  border-radius: 8px;
+  display: inline-block;
+  height: 28px;
+  width: 28px;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-field input {
+  background: #ffffff;
+  border: 1px solid var(--palette-line);
+  border-radius: 13px;
+  color: var(--palette-ink);
+  font: inherit;
+  min-height: 44px;
+  min-width: 0;
+  padding: 8px 10px;
+  width: 100%;
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-field input:disabled {
+  background: #e3eae4;
+  color: var(--palette-muted);
+}
+
+/* Ready if the module adds aria-invalid for partial/invalid hex
+ * (currently it does not — gap recorded in README.md). */
+html[data-workspace-mount="on"] #paletteStudio .palette-field input[aria-invalid="true"] {
+  border-color: var(--palette-warning-line);
+}
+
+html[data-workspace-mount="on"] #paletteStudio .palette-panel .hint {
+  color: var(--palette-muted);
+  margin: 12px 0 0;
+}
+
+html[data-workspace-mount="on"] #paletteStudio button:focus-visible,
+html[data-workspace-mount="on"] #paletteStudio input:focus-visible,
+html[data-workspace-mount="on"] #paletteStudio .palette-dirty-hint:focus-visible {
+  outline: 3px solid var(--palette-green);
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] #paletteStudio .palette-panel {
+    border-radius: 13px;
+    padding: 16px;
+  }
+
+  html[data-workspace-mount="on"] #paletteStudio .palette-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html[data-workspace-mount="on"] #paletteStudio .palette-panel .row button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-workspace-mount="on"] #paletteStudio .palette-panel button,
+  html[data-workspace-mount="on"] #paletteStudio .palette-field input {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-workspace-mount="on"] #paletteStudio .palette-swatch {
+    border: 1px solid CanvasText;
+    forced-color-adjust: none;
+  }
+
+  html[data-workspace-mount="on"] #paletteStudio button:focus-visible,
+  html[data-workspace-mount="on"] #paletteStudio input:focus-visible {
+    outline: 3px solid Highlight;
+  }
+}
