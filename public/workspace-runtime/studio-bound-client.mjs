@@ -73,6 +73,7 @@ export async function captureBoundWorkspaceClient({
   return Object.freeze({
     client,
     journal,
+    ...(mode === "test" ? { restoreTransport: captured.transport } : {}),
     contextIsCurrent,
     close() {
       closed = true;

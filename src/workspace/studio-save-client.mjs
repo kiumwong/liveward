@@ -403,7 +403,7 @@ export function createStudioSaveClient({
         return dispatch(record, html, true);
       });
     },
-    check(projectId) {
+    check(projectId, { includeContext = false } = {}) {
       return guarded(projectId, async () => {
         const pending = await readPending(projectId);
         if (pending.status) return pending;
@@ -414,7 +414,19 @@ export function createStudioSaveClient({
         if (result.status !== "ok") return result;
         if (result.value?.status === "not_recorded") return unknown();
         if (result.value?.status !== "recorded") return unknown();
-        return confirm(record, result.value);
+        const checked = await confirm(record, result.value);
+        // The original journal record is the base of the operation, not the
+        // currently reopened head. It may already have been cleared by confirm.
+        // Return only the two existing base fields when the local adapter asks.
+        if (includeContext === true && ["confirmed", "newer_revision"].includes(checked.status))
+          return {
+            ...checked,
+            checkedBase: {
+              baseRevisionId: record.baseRevisionId,
+              draftVersion: record.draftVersion,
+            },
+          };
+        return checked;
       });
     },
     replay(projectId, html) {

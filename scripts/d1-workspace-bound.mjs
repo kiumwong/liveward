@@ -43,6 +43,7 @@ before(async () => {
     "src/workspace/d1.mjs",
     "src/workspace/document.mjs",
     "src/workspace/http.mjs",
+    "src/workspace/project-revision-restore.mjs",
     "src/workspace/revisions.mjs",
     "src/workspace/schema-attestation.mjs",
     "src/workspace/section-edit.mjs",

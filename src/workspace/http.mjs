@@ -177,12 +177,13 @@ export function createWorkspaceHttp({
   // Section editing and revision reads (#69) are off unless the caller
   // passes exactly true; off, those routes don't exist (404).
   sectionEditing = false,
+  historyRestore = false,
 }) {
   return async function handle(request) {
     const url = new URL(request.url);
-    // Groups: 1 project, 2 sub-route, 3 operation, 4 draft action, 5 revision.
+    // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo))?|\/revisions\/([^/]+))?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
@@ -196,8 +197,9 @@ export function createWorkspaceHttp({
         url.origin !== studioOrigin ||
         url.search ||
         (match?.[1] && !uuid.test(match[1])) ||
-        (match?.[3] && !REVISION_UUID.test(match[3])) ||
-        (match?.[5] && !REVISION_UUID.test(match[5]))
+        (match?.[5] && !REVISION_UUID.test(match[5])) ||
+        (match?.[7] && !REVISION_UUID.test(match[7])) ||
+        (match?.[3] && !REVISION_UUID.test(match[3]))
       )
         return error("not_found", 404);
       const method = request.method;
@@ -205,15 +207,24 @@ export function createWorkspaceHttp({
       if (bindingRoute) {
         action = method === "GET" ? "accountBinding" : null;
       } else if (match[3]) {
+        if (historyRestore !== true || !bindStores) return error("not_found", 404);
+        action = match[4]
+          ? method === "POST"
+            ? "restoreHistory"
+            : null
+          : method === "GET"
+            ? "previewHistory"
+            : null;
+      } else if (match[5]) {
         action = method === "GET" ? "operationStatus" : null;
-      } else if (match[4]) {
+      } else if (match[6]) {
         action =
           method !== "POST"
             ? null
             : { section: "applySection", "section-preview": "previewSection", undo: "undo" }[
-                match[4]
+                match[6]
               ];
-      } else if (match[5]) {
+      } else if (match[7]) {
         action = method === "GET" ? "readRevision" : null;
       } else if (match[2] === "/history") {
         action = method === "GET" ? "history" : null;
@@ -224,7 +235,7 @@ export function createWorkspaceHttp({
       } else {
         action = method === "GET" ? "list" : method === "POST" ? "create" : null;
       }
-      if ((match?.[4] || match?.[5]) && sectionEditing !== true) return error("not_found", 404);
+      if ((match?.[6] || match?.[7]) && sectionEditing !== true) return error("not_found", 404);
       if (!action) return error("method_not_allowed", 405);
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
@@ -284,6 +295,7 @@ export function createWorkspaceHttp({
       }
       let store = legacyStore;
       let revisions = legacyRevisions;
+      let restore;
       // The bound local adapter checks the displayed account before *every*
       // scoped operation. The ref is a precondition, not authorization.
       // bindStores uses the verified server owner and rechecks it in SQL.
@@ -314,7 +326,7 @@ export function createWorkspaceHttp({
           new Date(authorizedUntil).toISOString() !== result.expiresAt
         )
           return error("outcome_unconfirmed", 503);
-        ({ store, revisions } = bindStores(result.accountId));
+        ({ store, revisions, restore } = bindStores(result.accountId));
       }
       // Take the server timestamp after reading potentially slow request bodies
       // and resolving the binding; never admit a backwards clock or stale ref.
@@ -370,12 +382,54 @@ export function createWorkspaceHttp({
           return error("outcome_unconfirmed", 503);
         return json({ projectId, revisionId, draftVersion, revisions: entries });
       }
+      if (action === "previewHistory" || action === "restoreHistory") {
+        if (!restore) return error("not_found", 404);
+        const input = { ...context, projectId: match[1], sourceRevisionId: match[3] };
+        if (action === "previewHistory") {
+          const result = await restore.preview(input);
+          if (result?.status !== "ok") return resultResponse(result, action);
+          if (
+            result.projectId !== match[1] ||
+            result.sourceRevisionId !== match[3] ||
+            !isRevisionUuid(result.revisionId) ||
+            !validDraftVersion(result.draftVersion)
+          )
+            return error("outcome_unconfirmed", 503);
+          const revision = checkRevision(result.revision, match[3]);
+          return json({
+            status: "ok",
+            projectId: result.projectId,
+            sourceRevisionId: result.sourceRevisionId,
+            revisionId: result.revisionId,
+            draftVersion: result.draftVersion,
+            revision,
+          });
+        }
+        if (
+          !exactKeys(body, ["operationId", "baseRevisionId", "draftVersion"]) ||
+          !isRevisionUuid(body.operationId) ||
+          !isRevisionUuid(body.baseRevisionId) ||
+          !validDraftVersion(body.draftVersion)
+        )
+          return error("invalid_request", 400);
+        const result = await restore.restore({ ...input, ...body });
+        if (["invalid", "already_current", "unsupported_revision"].includes(result?.status))
+          return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({
+          status: "ok",
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+        });
+      }
       if (action === "operationStatus") {
         if (!revisions) return error("capacity_unavailable", 503);
         const result = await revisions.operationStatus({
           ...context,
           projectId: match[1],
-          operationId: match[3],
+          operationId: match[5],
         });
         if (result?.status === "not_recorded") return json({ status: "not_recorded" });
         if (result?.status !== "recorded") return resultResponse(result, action);
@@ -407,14 +461,14 @@ export function createWorkspaceHttp({
         const result = await revisions.revisionAt({
           ...context,
           projectId: match[1],
-          revisionId: match[5],
+          revisionId: match[7],
         });
         if (result?.status !== "ok") return resultResponse(result, action);
-        if (result.revisionId !== match[5]) return error("outcome_unconfirmed", 503);
-        const revision = checkRevision(result.revision, match[5]);
+        if (result.revisionId !== match[7]) return error("outcome_unconfirmed", 503);
+        const revision = checkRevision(result.revision, match[7]);
         const html = revisionHtml(revision);
         if (typeof html !== "string") return error("outcome_unconfirmed", 503);
-        return json({ projectId: match[1], revisionId: match[5], revision, html });
+        return json({ projectId: match[1], revisionId: match[7], revision, html });
       }
       if (action === "previewSection" || action === "applySection") {
         const keys =

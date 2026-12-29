@@ -10,10 +10,13 @@
 import { createJoinedBootstrap } from "./lw-joined-bootstrap.mjs";
 import { createLandingCreateController } from "./lw-landing-create.mjs";
 import { mountLanding } from "./lw-landing.mjs";
+import { createMyWebsitesReturn } from "./studio-return-intent.mjs";
 import {
   rollbackLandingPresentation,
   snapshotLandingPresentation,
 } from "./lw-landing-rollback.mjs";
+
+const homeHooks = new WeakMap();
 
 export function composeLandingPiece({
   document: doc = globalThis.document,
@@ -31,6 +34,7 @@ export function composeLandingPiece({
     return Object.freeze({ mounted: false, reason: "landing_init_failed" });
   const contract = creationContract ?? joined?.creationContract ?? seam?.creationContract ?? null;
   let handle = null;
+  const returnIntent = createMyWebsitesReturn({ location: win?.location, history: win?.history });
   const controller =
     contract && typeof contract.submit === "function"
       ? createLandingCreateController({
@@ -90,11 +94,17 @@ export function composeLandingPiece({
         // empty dashboard. Stage change itself routes through the
         // app.js showStage single owner via the seam (ChatGPT #234);
         // this port never hides/shows stages directly.
-        await joined.mount.refreshProjects();
-        const title = doc.getElementById("workspaceMountTitle");
-        if (!title || seam?.showStage?.("projects") !== true) throw Error("dashboard_unavailable");
-        title.scrollIntoView?.({ block: "start" });
-        title.focus?.();
+        const opened = await returnIntent.routeDashboard({
+          refresh: () => joined.mount.refreshProjects(),
+          show: () => {
+            const title = doc.getElementById("workspaceMountTitle");
+            if (!title || seam?.showStage?.("projects") !== true) return false;
+            title.scrollIntoView?.({ block: "start" });
+            title.focus?.();
+            return true;
+          },
+        });
+        if (!opened) throw Error("dashboard_unavailable");
       },
       profile: async () => {
         const panel = doc.getElementById("profilePanel");
@@ -131,9 +141,20 @@ export function composeLandingPiece({
   }
   // A fixed destination is a navigation request only. Let Studio's
   // verified identity and existing dashboard controls own access.
-  const websitesRequested = win?.location?.hash === "#my-websites";
+  if (handle?.mounted) {
+    // The shared header's Home control remains the explicit route owner.
+    // Recomposition replaces the previous hook rather than stacking listeners.
+    const previous = homeHooks.get(doc);
+    previous?.element.removeEventListener("click", previous.callback, true);
+    const element = doc.getElementById("homeButton");
+    if (element?.addEventListener && element?.removeEventListener) {
+      const callback = () => returnIntent.onHomeChosen();
+      element.addEventListener("click", callback, true);
+      homeHooks.set(doc, { element, callback });
+    } else homeHooks.delete(doc);
+  }
   const finishEntry = (note = "Sign in to open My websites. Your idea stays here.") => {
-    if (!websitesRequested) return;
+    if (returnIntent.status() !== "pending") return;
     if (identity()?.verified === true) {
       doc.getElementById("lw-landing-my-websites")?.click();
     } else {
