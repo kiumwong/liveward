@@ -15,7 +15,14 @@ const headers = {
 };
 const refuse = (status, error) => Response.json({ error }, { status, headers });
 
-export async function createBoundWorkspaceHttp({ mode, studioOrigin, db, key, clock = Date.now }) {
+export async function createBoundWorkspaceHttp({
+  mode,
+  studioOrigin,
+  db,
+  key,
+  clock = Date.now,
+  sectionEditing = false,
+}) {
   const sourceFence = workspaceSourceFence(mode);
   const accountBinding = await createWorkspaceAccountBinding({ mode, db, key, clock });
   const verifyDelivery = createAccountGenerationDelivery({ db, clock, sourceFence });
@@ -39,6 +46,7 @@ export async function createBoundWorkspaceHttp({ mode, studioOrigin, db, key, cl
       studioOrigin,
       accountBinding: binding,
       clock,
+      sectionEditing: sectionEditing === true,
       bindStores: (expectedAccountId) => {
         owner = expectedAccountId;
         return {

@@ -120,3 +120,40 @@ test("candidate constructor rejects a purported production mode", () => {
     /Explicit local candidate/,
   );
 });
+
+test("local candidate section-config needs the same mount readiness and the exact switch (#69)", async () => {
+  const db = { withSession() {} };
+  const candidate = createAccountWorkspaceCandidateRouter({
+    mode: "test",
+    studioOrigin: origin,
+    key: new Uint8Array(32),
+    ledgerForRequest() {
+      throw Error("unexpected ledger");
+    },
+    readQuota() {
+      throw Error("unexpected quota read");
+    },
+    provider: {
+      run() {
+        throw Error("unexpected inference");
+      },
+    },
+  });
+  const read = async (env) => (await candidate(request("/api/studio/section-config"), env)).json();
+  const ready = { DB: db, WORKSPACE_MOUNT_ENABLED: "true" };
+  assert.deepEqual(await read(ready), { sectionEditingEnabled: false });
+  assert.deepEqual(await read({ ...ready, WORKSPACE_SECTION_EDITING: "true" }), {
+    sectionEditingEnabled: false,
+  });
+  assert.deepEqual(await read({ ...ready, WORKSPACE_SECTION_EDITING: "on" }), {
+    sectionEditingEnabled: true,
+  });
+  assert.deepEqual(
+    await read({ WORKSPACE_MOUNT_ENABLED: "true", WORKSPACE_SECTION_EDITING: "on" }),
+    {
+      sectionEditingEnabled: false,
+    },
+  );
+  // The workspace config is unchanged by the section switch.
+  await check(await candidate(request(), { ...ready, WORKSPACE_SECTION_EDITING: "on" }), 200, true);
+});
