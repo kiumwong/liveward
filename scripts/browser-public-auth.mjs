@@ -106,6 +106,7 @@ try {
   const files = [
     "index.html",
     "style.css",
+    "lw-shell-footer.css",
     "app.js",
     "design.js",
     "reference-visual.js",

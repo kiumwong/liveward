@@ -84,7 +84,8 @@ test("usage panel: one host, before landing root, outside hideable stages", asyn
 
 test("privacy link stays last on the landing", async () => {
   const html = await read("public/index.html");
-  const footer = html.indexOf('class="lw-landing-footer"');
+  const footer = html.indexOf('class="lw-studio-footer"');
   assert.ok(footer > html.indexOf('class="lw-landing-actions"'));
-  assert.match(html.slice(footer), /href="\/privacy\.html">Privacy policy<\/a>/);
+  assert.ok(footer > html.indexOf("</main>"));
+  assert.match(html.slice(footer), /href="\/privacy\.html">Privacy<\/a>/);
 });

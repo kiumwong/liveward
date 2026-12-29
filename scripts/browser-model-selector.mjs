@@ -19,6 +19,7 @@ const assets = new Map();
 for (const name of [
   "index.html",
   "style.css",
+  "lw-shell-footer.css",
   "app.js",
   "design.js",
   "reference-visual.js",

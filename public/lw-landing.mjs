@@ -1788,6 +1788,15 @@ export function mountLanding({
     const legacyEditor = $("flowCustomize"),
       legacyReview = $("flowReview");
     const progressPanel = $("lw-landing-progress");
+    const footerRoutes = {
+      "lw-foot-create": create,
+      "lw-foot-editor": editor,
+      "lw-foot-publish": publish,
+      "lw-foot-templates": create,
+      "lw-foot-inspiration": explore,
+      "lw-foot-library": explore,
+      "lw-foot-websites": $("lw-landing-my-websites"),
+    };
     const updateRoutes = () => {
       const inProgress = !root.hidden && !progressPanel.hidden;
       const visiting = !root.hidden && !inspiration.hidden;
@@ -1812,6 +1821,11 @@ export function mountLanding({
         (!legacyEditor.classList.contains("current") && stage !== publish && $("flow").hidden);
       // Studio enables this only with a verified saved website open (#62).
       publish.disabled = inProgress || legacyReview.disabled;
+      // Footer mirrors the actual guarded routes, not a separate navigation state.
+      for (const [id, route] of Object.entries(footerRoutes)) {
+        const button = $(id);
+        if (button) button.disabled = route.disabled || route.hidden;
+      }
     };
     function home() {
       // Explicit Home cancels a pending dashboard return even on the landing page.
@@ -1913,18 +1927,30 @@ export function mountLanding({
       leavePage();
       legacyReview.click();
     };
-    $("lw-foot-templates").onclick = () => {
-      leavePage();
-      $("lw-landing-search").focus();
-    };
-    $("lw-foot-library").onclick = () => $("lw-library-open").click();
-    $("lw-foot-inspiration").onclick = () => explore.click();
+    for (const [id, route] of Object.entries(footerRoutes)) {
+      const button = $(id);
+      if (!button) continue;
+      button.onclick = () => {
+        if (button.disabled || route.disabled || route.hidden) return;
+        if (id === "lw-foot-templates") {
+          if (home()) {
+            leavePage();
+            $("lw-landing-search").focus();
+          }
+        } else if (id === "lw-foot-library") {
+          if (home()) enterPage(true);
+        } else {
+          route.click();
+        }
+      };
+    }
     const Observer = doc.defaultView?.MutationObserver;
     if (Observer) {
       const observer = new Observer(updateRoutes);
       for (const el of [
         root,
         $("homeButton"),
+        $("lw-landing-my-websites"),
         $("flow"),
         legacyEditor,
         legacyReview,

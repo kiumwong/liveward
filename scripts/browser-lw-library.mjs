@@ -61,6 +61,53 @@ try {
     await page.fill("#lw-landing-brief", "Café");
     assert.ok(await page.isDisabled("#lw-route-editor"));
     assert.ok(await page.isDisabled("#lw-route-publish"));
+    // The real shared footer and V8 hero must work on both phone and laptop,
+    // including short screens with the approved noncompact V8 spacing.
+    assert.equal(await page.locator(".lw-studio-footer").count(), 1);
+    assert.ok(await page.isVisible(".lw-studio-footer"));
+    assert.ok(await page.isDisabled("#lw-foot-editor"));
+    assert.ok(await page.isDisabled("#lw-foot-publish"));
+    assert.ok(await page.isDisabled("#lw-foot-websites"));
+    await page.locator(".lw-footer-base").scrollIntoViewIfNeeded();
+    const shellLayout = async () =>
+      page.evaluate(() => {
+        const d = globalThis.document;
+        const hero = d.querySelector(".lw-landing-hero h1");
+        const style = globalThis.getComputedStyle(hero);
+        const footer = d.querySelector(".lw-studio-footer");
+        return {
+          fontWeight: style.fontWeight,
+          fontSize: Number.parseFloat(style.fontSize),
+          overflow: d.documentElement.scrollWidth > globalThis.innerWidth,
+          footerOutsideMain: !d.querySelector("#studioMain").contains(footer),
+          minimumTarget: Math.min(
+            ...Array.from(
+              footer.querySelectorAll("button, a"),
+              (el) => el.getBoundingClientRect().height,
+            ),
+          ),
+        };
+      });
+    const layout = await shellLayout();
+    assert.equal(layout.fontWeight, "650");
+    assert.equal(layout.fontSize, width === 390 ? 32 : 56);
+    assert.equal(layout.overflow, false);
+    assert.equal(layout.footerOutsideMain, true);
+    assert.ok(layout.minimumTarget >= 44);
+    if (width === 1440) {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      const short = await shellLayout();
+      assert.equal(short.overflow, false);
+      assert.ok(short.minimumTarget >= 44);
+      await page.setViewportSize({ width, height: 900 });
+    }
+    await click("#lw-foot-templates");
+    assert.ok(await page.locator("#lw-landing-search:focus").count());
+    await click("#lw-foot-library");
+    assert.ok(await page.isVisible("#lw-library"));
+    assert.ok(await page.isHidden(".lw-landing-card"));
+    await click(home);
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
     const cardWidth = await page
       .locator(".lw-landing-card")
       .evaluate((el) => el.getBoundingClientRect().width);
@@ -592,6 +639,7 @@ try {
         },
       });
     });
+    assert.ok(await page.isEnabled("#lw-foot-websites"));
     assert.deepEqual(await urls(), ["https://later.example/"]);
     assert.deepEqual(await state(), [ids[0]]);
     await click("#lw-route-inspiration");
