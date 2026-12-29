@@ -1247,7 +1247,10 @@ function setPreview(doc) {
     frame.srcdoc = photoPreviewDocument(doc, { nonce, token });
   } else {
     frame.setAttribute("sandbox", "");
-    lwBridge().setToken(null);
+    // ChatGPT blocker 8181167888: clear only an existing bridge. Calling
+    // lwBridge() here would instantiate it (window message listener +
+    // debug handle) even with both photo switches off.
+    lwPreviewBridge?.setToken(null);
     frame.srcdoc = doc;
   }
   previewLoadedHidden = !shown(frame);
