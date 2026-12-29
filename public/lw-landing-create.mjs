@@ -190,9 +190,15 @@ export function landingIdentityKey(identity) {
 const fingerprint = (s) =>
   JSON.stringify({
     brief: s.brief,
+    featureInstructions: s.featureInstructions ?? "",
     siteName: s.siteName ?? "",
     selectedTemplate: s.selectedTemplate ?? -1,
-    references: (s.references ?? []).map((r) => [r.url ?? r.source ?? "", r.trait ?? ""]),
+    libraryFeatures: s.libraryFeatures ?? [],
+    references: (s.references ?? []).map((r) => [
+      r.url ?? r.source ?? "",
+      r.trait ?? "",
+      r.borrow ?? [],
+    ]),
   });
 
 export function createLandingCreateController({
@@ -300,14 +306,19 @@ export function createLandingCreateController({
     // the same fail-closed adapter create() uses, so pending/ready/
     // failed states are known before generation consent. Zero
     // generation dispatch; with a contract, create() then uses only what was checked here.
-    async resolveInspiration(refs) {
+    async resolveInspiration(refs, retained) {
       if (contract?.resolveInspiration) {
-        const r = await contract.resolveInspiration(refs ?? []);
+        const r = await contract.resolveInspiration(refs ?? [], retained);
         return Object.freeze({
           status: r?.status ?? "unresolved",
           failedUrls: r?.failedUrls ?? [],
           failures: r?.failures ?? [],
           limits: r?.limits ?? [],
+          // Only catalog IDs leave the account-bound cache. Never persist evidence.
+          detected:
+            r?.detected ??
+            r?.references?.map((ref) => ref.observations?.features?.map((f) => f.id) ?? []) ??
+            [],
         });
       }
       const resolution = await resolveInspiration(refs ?? [], inspirationAdapter);
@@ -327,6 +338,8 @@ export function createLandingCreateController({
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
+      const prompt = state.brief + (state.featureInstructions ?? "");
+      if (prompt.length > 4000) return Object.freeze({ status: "invalid_input" });
       // Template honesty (Kevin #226): until Claude's contract
       // declares it applies selectedTemplate, refuse before consent
       // dispatch rather than silently dropping the choice. The
@@ -361,14 +374,23 @@ export function createLandingCreateController({
         const result = contract
           ? await contract.submit({
               kind: "generate",
-              prompt: state.brief,
+              prompt,
               siteName: state.siteName ?? "",
               selectedTemplate: state.selectedTemplate ?? -1,
+              ...(state.libraryFeatures?.length
+                ? { libraryFeatures: [...state.libraryFeatures] }
+                : {}),
               ...(resolved.length ? { references: resolved } : {}),
+              ...(refs.some((ref) => ref.borrow?.length)
+                ? { borrowBySource: refs.map((ref) => ref.borrow ?? []) }
+                : {}),
             })
           : await generation.submit({
               kind: "generate",
-              prompt: state.brief,
+              prompt,
+              ...(state.libraryFeatures?.length
+                ? { libraryFeatures: [...state.libraryFeatures] }
+                : {}),
               ...(resolved.length ? { references: resolved } : {}),
             });
         if (result.status !== "completed")

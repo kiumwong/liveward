@@ -8,6 +8,7 @@ import {
 } from "./workspace-production-policy.mjs";
 import { legacyWorkspaceIngressDisabled } from "./workspace-ingress-fence.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 // Pinned by the reviewed V0.5.9 production asset build. No environment value,
 // query parameter or test fixture can replace this. The source and incarnation
 // IDs are generated offline and are written to production only by the
@@ -15,7 +16,7 @@ import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-co
 // before any workspace route is served. Workspace stays disabled by default.
 export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   assetPath: "/workspace-runtime/manifest.json",
-  manifestSha256: "d7745a0bac308280cfeee9e1e64de0274f9138e6339ddca8fb78981a6c8d0204",
+  manifestSha256: "54cee95135639d9401d3f34bb9ffe37336d70b2e33569912dd847c95c521b8d4",
   schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
   receiptSchemaSha256: "aa80c9d5ba0b2e5748b61a9dedc886c7cb6fec74feb86bcd2313392d3d1a3afc",
   sourceId: "ef4a8eb7-fec6-4846-a189-a1c307f9f2c7",
@@ -59,13 +60,17 @@ export async function productionWorkspaceRoute(
     return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (
     !productionWorkspaceRequested(env) ||
-    (path !== STUDIO_CONFIG_PATH && !protectedPath(path) && !runtimeAsset)
+    (path !== STUDIO_CONFIG_PATH &&
+      path !== STUDIO_SECTION_CONFIG_PATH &&
+      !protectedPath(path) &&
+      !runtimeAsset)
   )
     return null;
-  const config = path === STUDIO_CONFIG_PATH;
+  const sectionConfig = path === STUDIO_SECTION_CONFIG_PATH;
+  const config = path === STUDIO_CONFIG_PATH || sectionConfig;
   // Validate the request before any backend fetch or database work.
   if (config) {
-    const preflight = studioWorkspaceConfig(request, {
+    const preflight = (sectionConfig ? studioSectionConfig : studioWorkspaceConfig)(request, {
       studioOrigin: env?.STUDIO_ORIGIN,
       enabled: false,
     });
@@ -98,6 +103,15 @@ export async function productionWorkspaceRoute(
   // Public config is presentation only; no D1 rows are read for anonymous
   // clients. The immutable descriptor and explicit readiness flags still
   // must exist. Every private API independently attests both databases.
+  // Section editing presentation (#69): a separate boolean, so the exact
+  // one-key workspace config above stays unchanged. True only with the same
+  // asset-only workspace proof and WORKSPACE_SECTION_EDITING exactly "on".
+  if (sectionConfig)
+    return studioSectionConfig(request, {
+      studioOrigin: env?.STUDIO_ORIGIN,
+      workspaceReady: !!verified,
+      env,
+    });
   if (config)
     return studioWorkspaceConfig(request, {
       studioOrigin: env?.STUDIO_ORIGIN,

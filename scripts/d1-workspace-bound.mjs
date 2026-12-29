@@ -11,6 +11,7 @@ import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
 import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
+import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
 import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
@@ -31,7 +32,10 @@ before(async () => {
     "src/auth/closure-source-identity.mjs",
     "src/auth/workspace-lifecycle-schema.mjs",
     "src/auth/request-security.mjs",
+    "public/content-csp.js",
     "src/section.mjs",
+    "src/section-rules.mjs",
+    "src/section-render.mjs",
     "src/workspace-production-policy.mjs",
     "src/workspace/actor-scope.mjs",
     "src/workspace/account-binding.mjs",
@@ -39,8 +43,10 @@ before(async () => {
     "src/workspace/d1.mjs",
     "src/workspace/document.mjs",
     "src/workspace/http.mjs",
+    "src/workspace/project-revision-restore.mjs",
     "src/workspace/revisions.mjs",
     "src/workspace/schema-attestation.mjs",
+    "src/workspace/section-edit.mjs",
     "src/workspace/source-fence.mjs",
   ];
   const modules = Object.fromEntries(
@@ -1214,4 +1220,120 @@ test("workspace rejects present but empty or foreign origin headers", async () =
     }
   }
   await f.unchanged();
+});
+
+// #69 one-section edit on actual local D1 (Miniflare). Section editing is a
+// switch that defaults off: the Workerd entry above never passes it, so the
+// same routes there are 404. Synthetic accounts and sessions; no inference.
+test("real D1: one-section preview, apply, replay, stale, undo and reopen; off in Workerd", async () => {
+  const f = await fixture();
+  const manifest = {
+    id: "draft",
+    sectionContractVersion: 1,
+    sections: [
+      {
+        id: "hero",
+        kind: "hero",
+        fields: { title: "Corner Cafe", ctaLabel: "Visit", ctaTarget: "contact" },
+      },
+      { id: "contact", kind: "contact", fields: { title: "Find us", body: "1 Main St" } },
+    ],
+  };
+  const seeded = await createRevisionStore(db, { expectedAccountId: f.a }).apply({
+    sessionDigest: f.digests[1],
+    now: f.now,
+    operationId: id(),
+    projectId: f.project.id,
+    baseRevisionId: null,
+    draftVersion: 0,
+    revision: manifest,
+  });
+  assert.equal(seeded.status, "ok");
+  const B = seeded.revisionId;
+  const on = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db,
+    key: new Uint8Array(32).fill(9),
+    clock: () => f.now,
+    sectionEditing: true,
+  });
+  const call = async (route, method = "GET", body) => {
+    const res = await on(
+      new Request(origin + f.path + route, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + f.tokens[1],
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          "X-Liveward-Account-Ref": f.refA,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    return [res.status, await res.json()];
+  };
+  const revisions = async () => await f.count("workspace_revisions");
+  const hero = { sectionId: "hero", changes: { title: "New heading" } };
+  const [ps, preview] = await call("/draft/section-preview", "POST", {
+    baseRevisionId: B,
+    ...hero,
+  });
+  assert.equal(ps, 200);
+  assert.equal(preview.revision.sections[0].fields.title, "New heading");
+  assert.deepEqual(preview.revision.sections[1], manifest.sections[1]);
+  assert.equal(await revisions(), 1);
+  const apply = { operationId: id(), baseRevisionId: B, draftVersion: 1, ...hero };
+  const [as, applied] = await call("/draft/section", "POST", apply);
+  assert.deepEqual([as, applied.draftVersion], [200, 2]);
+  assert.deepEqual(await call("/draft/section", "POST", apply), [200, applied]);
+  assert.deepEqual(await call("/draft/operations/" + apply.operationId), [
+    200,
+    { status: "recorded", ...applied },
+  ]);
+  assert.deepEqual(await call("/draft/section", "POST", { ...apply, operationId: id() }), [
+    409,
+    { error: "conflict" },
+  ]);
+  assert.equal(await revisions(), 2);
+  const [rs, old] = await call("/revisions/" + B);
+  assert.equal(rs, 200);
+  assert.equal(old.revision.sections[0].fields.title, "Corner Cafe");
+  const undo = { operationId: id(), revisionId: applied.revisionId, draftVersion: 2 };
+  assert.deepEqual(await call("/draft/undo", "POST", undo), [
+    200,
+    { revisionId: B, draftVersion: 3 },
+  ]);
+  assert.deepEqual(await call("/draft/undo", "POST", undo), [
+    200,
+    { revisionId: B, draftVersion: 3 },
+  ]);
+  assert.deepEqual(await call("/draft/section", "POST", { ...apply, operationId: id() }), [
+    409,
+    { error: "conflict" },
+  ]);
+  // At the first revision: explicit nothing_to_undo; a stale view stays a conflict.
+  assert.deepEqual(
+    await call("/draft/undo", "POST", { operationId: id(), revisionId: B, draftVersion: 3 }),
+    [409, { error: "nothing_to_undo" }],
+  );
+  assert.deepEqual(
+    await call("/draft/undo", "POST", { operationId: id(), revisionId: B, draftVersion: 1 }),
+    [409, { error: "conflict" }],
+  );
+  // Exact reopen through the ordinary handler (switch off) and session 3.
+  const reopened = await (await f.request(3, f.refA, f.path)).json();
+  assert.deepEqual(reopened.project.revision, { ...manifest, id: "rev-" + B });
+  assert.equal(reopened.project.draftVersion, 3);
+  // Actual Workerd fetch loads the new modules and keeps the routes off.
+  for (const [route, method, body] of [
+    ["/revisions/" + B, "GET"],
+    ["/draft/section", "POST", { ...apply, operationId: id(), draftVersion: 3 }],
+    ["/draft/undo", "POST", { operationId: id(), revisionId: B, draftVersion: 3 }],
+  ]) {
+    const res = await f.workerRequest(1, f.refA, f.path + route, method, body);
+    assert.deepEqual([res.status, await res.json()], [404, { error: "not_found" }]);
+  }
+  assert.equal(await revisions(), 2);
 });

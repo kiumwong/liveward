@@ -6,25 +6,65 @@
     <meta name="referrer" content="no-referrer" />
     <title>Sign in — Liveward</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/studio-account-v8.css" />
     <script type="module" src="/sign-in.js"></script>
   </head>
-  <body>
+  <body class="studio-account-v8">
     <main class="account-entry">
       <section class="card" aria-labelledby="accountHeading">
-        <h1 id="accountHeading">Your Liveward account</h1>
-        <p id="signInIntro">Sign in with Google to create a website or open a saved project.</p>
+        <h1 id="accountHeading">Welcome to Liveward</h1>
+        <p id="signInIntro">
+          Sign in or create an account to save your work and pick up where you left off.
+        </p>
 
         <p id="accountStatus" role="status" aria-live="polite">Checking account availability…</p>
-        <button id="beginSignIn" type="button" hidden>Verify and continue with Google</button>
+        <button id="beginSignIn" type="button" hidden>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 18 18">
+            <path
+              fill="#4285F4"
+              d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.143 4.143 0 0 1-1.796 2.716v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.614Z"
+            />
+            <path
+              fill="#34A853"
+              d="M9 18c2.43 0 4.467-.806 5.956-2.181l-2.908-2.258c-.806.54-1.836.86-3.048.86-2.344 0-4.328-1.583-5.036-3.71H.957v2.332A9 9 0 0 0 9 18Z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M3.964 10.71a5.41 5.41 0 0 1 0-3.42V4.958H.957a9 9 0 0 0 0 8.084l3.007-2.332Z"
+            />
+            <path
+              fill="#EA4335"
+              d="M9 3.58c1.321 0 2.508.453 3.442 1.337l2.581-2.581C13.463.892 11.426 0 9 0A9 9 0 0 0 .957 4.958L3.964 7.29C4.672 5.162 6.656 3.58 9 3.58Z"
+            /></svg
+          ><span>Continue with Google</span>
+        </button>
         <div id="botChallenge"></div>
-        <a id="googleContinue" hidden>Continue with Google</a
+        <a id="googleContinue" hidden
+          ><svg aria-hidden="true" width="20" height="20" viewBox="0 0 18 18">
+            <path
+              fill="#4285F4"
+              d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.143 4.143 0 0 1-1.796 2.716v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.614Z"
+            />
+            <path
+              fill="#34A853"
+              d="M9 18c2.43 0 4.467-.806 5.956-2.181l-2.908-2.258c-.806.54-1.836.86-3.048.86-2.344 0-4.328-1.583-5.036-3.71H.957v2.332A9 9 0 0 0 9 18Z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M3.964 10.71a5.41 5.41 0 0 1 0-3.42V4.958H.957a9 9 0 0 0 0 8.084l3.007-2.332Z"
+            />
+            <path
+              fill="#EA4335"
+              d="M9 3.58c1.321 0 2.508.453 3.442 1.337l2.581-2.581C13.463.892 11.426 0 9 0A9 9 0 0 0 .957 4.958L3.964 7.29C4.672 5.162 6.656 3.58 9 3.58Z"
+            /></svg
+          ><span>Continue with Google</span></a
         ><button id="cancelSignIn" type="button" hidden>Cancel sign-in</button>
         <nav class="account-return" aria-label="Studio navigation">
           <a id="returnStudio" href="/">Back to Studio</a>
           <a id="returnProjects" href="/#my-websites" hidden>My websites</a>
         </nav>
         <p class="hint">If you started in another tab, your unsaved work stays in that tab.</p>
-        <p><a href="/privacy.html">Account privacy and support</a></p>
+        <p><a href="/privacy.html">Privacy and support</a></p>
       </section>
     </main>
   </body>

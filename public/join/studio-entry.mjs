@@ -59,6 +59,19 @@ if (
         // failure leaves the joined workspace and legacy UI
         // untouched. Never mark the workspace unavailable here.
       }
+      // Review & publish (#62): its own server switch, default off. Off or
+      // unreadable leaves "Publishing isn't available yet" as it is.
+      try {
+        const seam = globalThis.__LW_JOIN_SEAM__;
+        const { loadPublishingFlag } = await import("../studio-landing-config-client.mjs");
+        const fetchFn = globalThis.fetch.bind(globalThis);
+        if (joined.enabled && seam && (await loadPublishingFlag({ fetchFn }))) {
+          const { attachPublishing } = await import("../publish-studio-host.mjs");
+          attachPublishing({ document: globalThis.document, fetchFn, seam, joined });
+        }
+      } catch {
+        // The private workspace keeps working without it.
+      }
       return joined;
     })
     .catch(() => {

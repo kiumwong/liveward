@@ -69,7 +69,7 @@ test("revoked and blocked sites are 410; unknown or malformed paths are 404", as
     ["/site-000000000002", 410],
     ["/site-000000000003", 410],
     ["/site-999999999999", 404],
-    ["/short", 404],
+    ["/Not_An_Address", 404],
     ["/", 404],
     ["/s/" + SITE, 404],
     ["/" + SITE + "/", 404],

@@ -163,7 +163,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration)-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|publishing)-config)$/.test(
                 path,
               )
             ) {
@@ -1384,9 +1384,18 @@ async function runInspirationJourney({
     await p.fill("#lw-landing-ref", "https://ready.example.com/");
     await p.click("#lw-landing-inspire-add");
     assert.match(await p.locator("#lw-landing-inspire-error").textContent(), /Confirm permission/);
-    await p.click("#lw-landing-inspire-close");
+    await p.click("#lw-route-create");
     assert.equal(await chips.count(), 0);
 
+    // Library selections and notes must survive a failed URL, retry and
+    // a canceled consent before reaching the local model fixture exactly once.
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    await p.check('#lw-library input[value="faq-accordion"]');
+    await p.click("#lw-library .card-note");
+    await p.fill("#lw-note-text", "Group questions by topic");
+    await p.click("#lw-note [data-save]");
+    await p.click("#lw-inspiration [data-apply]");
     await add("https://large.example.com/", "the warm menu layout");
     await add("https://flaky.example.com/", "the opening hours block");
     await add("https://blocked.example.com/a/long/address/that/does/not/fit/on/a/phone", "colours");
@@ -1492,6 +1501,12 @@ async function runInspirationJourney({
     assert.equal(counts.generation, generated, "a changed idea generates nothing");
     await add(readyUrl, "the opening hours block");
 
+    // A choice left behind in Inspiration is not part of the idea.
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    await p.check('#lw-library input[value="newsletter-signup"]');
+    await p.click("#lw-route-create");
+
     await consent();
     await p.click("#lw-landing-consent-continue");
     await p.waitForSelector("#showCode", { state: "visible", timeout: 30000 });
@@ -1504,6 +1519,10 @@ async function runInspirationJourney({
     );
     const sent = await providerInput();
     assert.match(sent, /the warm menu layout/);
+    assert.match(sent, /Group questions by topic/);
+    assert.match(sent, /pattern\W+faq\W+variant\W+accordion/);
+    assert.doesNotMatch(sent, /pattern\W+newsletter/, "staged choices are not sent");
+    assert.match(sent, /Feature Library \/ Common questions/);
     assert.match(sent, /the opening hours block/);
     assert.doesNotMatch(
       sent,
@@ -1517,6 +1536,17 @@ async function runInspirationJourney({
       globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
     );
     assert.match(await createLabel(), /^Create website/);
+    // Opening the editor keeps what is staged, too. Publishing isn't available here.
+    const staged = '#lw-library input[value="newsletter-signup"]';
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    assert.ok(await p.isChecked(staged));
+    assert.ok(await p.isDisabled("#lw-route-publish"));
+    await p.click("#lw-route-editor");
+    assert.ok(await p.isHidden("#lw-inspiration"));
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    assert.ok(await p.isChecked(staged));
     assert.deepEqual(errors, []);
     console.log(
       "PASS native inspiration at " +

@@ -171,7 +171,7 @@ test("landing footer carries the existing Privacy link, no placeholder terms", (
   const landing = html.slice(html.indexOf('id="lw-landing-root"'));
   assert.match(
     landing,
-    /<footer class="lw-landing-footer">\s*<a href="\/privacy\.html">Privacy policy<\/a>\s*<\/footer>/,
+    /<footer class="lw-landing-footer">\s*<nav aria-label="Explore">\s*<button[^>]*>Templates<\/button>\s*<button[^>]*>Inspiration<\/button>\s*<button[^>]*>Feature library<\/button>\s*<\/nav>\s*<a href="\/privacy\.html">Privacy policy<\/a>\s*<\/footer>/,
   );
   assert.doesNotMatch(landing, /Terms of (service|use)/i);
   const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");

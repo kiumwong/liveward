@@ -72,7 +72,7 @@ test("clearing the composer writes a tombstone, never keeps an empty brief", asy
   const landing = await read("public/lw-landing.mjs");
   assert.match(
     landing,
-    /const empty = !brief\.value && !siteName && selectedTemplate < 0 && inspireRefs\.length/,
+    /const empty =\s+!brief\.value &&\s+!siteName &&\s+selectedTemplate < 0 &&\s+inspireRefs\.length === 0 &&\s+!libraryFeatures\.length;/,
   );
   assert.match(landing, /clearedTombstone\(Date\.now\(\), lastKnownSavedAt\)/);
   const tomb = JSON.parse(clearedTombstone(NOW, NOW - 1000));

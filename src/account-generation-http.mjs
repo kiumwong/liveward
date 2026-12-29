@@ -1,4 +1,4 @@
-// Test-only unmounted route. The production Worker does not import this file.
+// Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
 import {
   completeDocument,
@@ -21,6 +21,7 @@ import {
 import { stripInjectedFonts } from "../public/design.js";
 import { workspaceSourceFence } from "./workspace-production-policy.mjs";
 import { createAccountGenerationDelivery } from "./account-generation-delivery.mjs";
+import { exactRepair, generateSections, sectionMessages } from "./section-generation.mjs";
 
 const MAX_BODY_BYTES = 240000;
 const STREAM = "application/x-ndjson";
@@ -64,7 +65,10 @@ async function readBody(request) {
 // Server-owned preparation uses the same model registry, message constructor,
 // reference validation and conservative bound as the pilot. No expanded photo
 // catalog here: test mode uses its existing legacy/null option consistently.
-function prepare(body, configuredModel) {
+// Section-based generation (#69) is accepted only when the server switch is
+// on, and only for a new site with no catalog picks: those picks are not in
+// the section contract yet, so they are refused rather than silently dropped.
+function prepare(body, configuredModel, structuredGeneration = false) {
   if (
     !body ||
     typeof body !== "object" ||
@@ -78,8 +82,14 @@ function prepare(body, configuredModel) {
           "references",
           "libraryFeatures",
           "allowExternalFallback",
+          "structured",
         ].includes(key),
     ) ||
+    (body.structured !== undefined &&
+      (structuredGeneration !== true ||
+        body.structured !== true ||
+        body.html != null ||
+        (Array.isArray(body.libraryFeatures) && body.libraryFeatures.length > 0))) ||
     (body.allowExternalFallback !== undefined && body.allowExternalFallback !== false) ||
     typeof body.prompt !== "string" ||
     !body.prompt.trim() ||
@@ -100,17 +110,15 @@ function prepare(body, configuredModel) {
     const html = body.html == null ? null : stripInjectedFonts(body.html);
     if (html !== null && (!completeDocument(html) || html.length > 48000))
       return { status: "invalid_input" };
-    const messages = generationMessages(
-      body.prompt,
-      html,
-      model,
-      evidenceContext(references),
-      library,
-      null,
-    );
+    const structured = body.structured === true;
+    if (structured && library.length) return { status: "invalid_input" };
+    const messages = structured
+      ? sectionMessages(body.prompt, evidenceContext(references))
+      : generationMessages(body.prompt, html, model, evidenceContext(references), library, null);
     return {
       status: "prepared",
       input: {
+        ...(structured ? { structured: true } : {}),
         html,
         modelId: model.id,
         messages,
@@ -171,6 +179,15 @@ function dispatchOnce(provider) {
       },
     };
     try {
+      if (input.structured === true) {
+        // The server assigns the stored revision id at Save; "draft" marks an
+        // unsaved candidate. The renderer's own CSP meta is the only change
+        // repair may make, so any other drift fails as a counted failure.
+        const result = await generateSections(single, model, input.messages, "draft");
+        const repaired = exactRepair(result.html);
+        if (!repaired) return { status: "failed_counted" };
+        return { status: "completed", html: repaired.html, revision: result.revision };
+      }
       const result = await generateText(single, model, input.messages, undefined, null);
       return { status: "completed", html: result.html };
     } catch {
@@ -187,6 +204,7 @@ export function createAccountGenerationHttp({
   accountBinding,
   provider,
   deliveryDb,
+  structuredGeneration = false,
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -203,7 +221,7 @@ export function createAccountGenerationHttp({
     )
       return response({ status: "unavailable" });
     const body = await readBody(request);
-    const prepared = prepare(body, configuredModel);
+    const prepared = prepare(body, configuredModel, structuredGeneration === true);
     if (prepared.status !== "prepared") return response({ status: prepared.status });
     const execute = () => {
       const work = runAccountGeneration({

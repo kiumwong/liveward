@@ -2,6 +2,7 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import { structuredGenerationEnabled } from "./section-generation.mjs";
 import {
   createAccountGenerationStatusHttp,
   GENERATION_STATUS_PATH,
@@ -12,10 +13,17 @@ import {
   createAccountReferenceHttp,
   reserveReferenceCheck,
 } from "./account-reference-http.mjs";
-import { studioInspirationEnabled } from "./studio-landing-config.mjs";
+import {
+  STUDIO_PUBLISHING_CONFIG_PATH,
+  studioInspirationEnabled,
+  studioPublishingConfig,
+} from "./studio-landing-config.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 import { createWorkspaceAccountBinding } from "./workspace/account-binding.mjs";
 import { createBoundWorkspaceHttp } from "./workspace/bound-http.mjs";
+import { createPublicationHttp, isPublicationPath } from "./workspace/publication-http.mjs";
+import { createWorkspacePublisher } from "./workspace/publication.mjs";
 
 const headers = {
   "Cache-Control": "no-store, private",
@@ -31,6 +39,9 @@ export function createAccountWorkspaceCandidateRouter({
   ledgerForRequest,
   readQuota,
   provider,
+  // Publishing (#62): { sitesOrigin, projection, build, limits, check }. No
+  // release supplies it, so the switch alone can't turn publishing on.
+  publishing = null,
 } = {}) {
   if (
     !workspaceModeAllowed(mode) ||
@@ -47,14 +58,17 @@ export function createAccountWorkspaceCandidateRouter({
 
   return async (request, env, ctx) => {
     const path = new URL(request.url).pathname;
+    const mountReady =
+      env?.WORKSPACE_MOUNT_ENABLED === "true" &&
+      typeof env?.DB?.withSession === "function" &&
+      typeof readQuota === "function";
     if (path === STUDIO_CONFIG_PATH)
-      return studioWorkspaceConfig(request, {
-        studioOrigin,
-        enabled:
-          env?.WORKSPACE_MOUNT_ENABLED === "true" &&
-          typeof env?.DB?.withSession === "function" &&
-          typeof readQuota === "function",
-      });
+      return studioWorkspaceConfig(request, { studioOrigin, enabled: mountReady });
+    if (path === STUDIO_SECTION_CONFIG_PATH)
+      return studioSectionConfig(request, { studioOrigin, workspaceReady: mountReady, env });
+    const canPublish = mountReady && !!publishing && env.WORKSPACE_PUBLISHING === "on";
+    if (path === STUDIO_PUBLISHING_CONFIG_PATH)
+      return studioPublishingConfig(request, { studioOrigin, enabled: canPublish });
     const workspace =
       path === "/api/projects" ||
       path.startsWith("/api/projects/") ||
@@ -127,7 +141,26 @@ export function createAccountWorkspaceCandidateRouter({
           accountBinding,
           provider,
           deliveryDb: env.DB,
+          // Section-based generation shares the section editing switch (#69).
+          structuredGeneration: structuredGenerationEnabled(env),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
+        })(request);
+      }
+      if (isPublicationPath(path)) {
+        if (!canPublish) return refusal(404, "disabled");
+        const db = env.DB.withSession("first-primary");
+        return await createPublicationHttp({
+          mode,
+          studioOrigin,
+          sitesOrigin: publishing.sitesOrigin,
+          accountBinding: await createWorkspaceAccountBinding({ mode, db, key: localKey }),
+          bindPublisher: (expectedAccountId) =>
+            createWorkspacePublisher({
+              ...publishing,
+              db,
+              expectedAccountId,
+              sourceFence: workspaceSourceFence(mode),
+            }),
         })(request);
       }
       const handle = await createBoundWorkspaceHttp({
@@ -135,6 +168,13 @@ export function createAccountWorkspaceCandidateRouter({
         studioOrigin,
         db: env.DB,
         key: localKey,
+        // Off unless this exact switch is set (#69); not set anywhere.
+        sectionEditing: structuredGenerationEnabled(env),
+        // The released workspace uses the same document-only restore contract.
+        // Local callers still opt in explicitly; the verified production route owns mode.
+        historyRestore:
+          Boolean(workspaceSourceFence(mode)) ||
+          (mode === "test" && env.WORKSPACE_HISTORY_RESTORE_ENABLED === "true"),
       });
       return (await handle(request)) ?? refusal(404, "not_found");
     } catch {

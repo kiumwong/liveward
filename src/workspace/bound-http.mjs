@@ -5,6 +5,7 @@ import { createWorkspaceAccountBinding } from "./account-binding.mjs";
 import { createD1WorkspaceStore } from "./d1.mjs";
 import { createWorkspaceHttp } from "./http.mjs";
 import { createRevisionStore } from "./revisions.mjs";
+import { createProjectRevisionRestore } from "./project-revision-restore.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { createAccountGenerationDelivery } from "../account-generation-delivery.mjs";
 
@@ -15,7 +16,15 @@ const headers = {
 };
 const refuse = (status, error) => Response.json({ error }, { status, headers });
 
-export async function createBoundWorkspaceHttp({ mode, studioOrigin, db, key, clock = Date.now }) {
+export async function createBoundWorkspaceHttp({
+  mode,
+  studioOrigin,
+  db,
+  key,
+  clock = Date.now,
+  sectionEditing = false,
+  historyRestore = false,
+}) {
   const sourceFence = workspaceSourceFence(mode);
   const accountBinding = await createWorkspaceAccountBinding({ mode, db, key, clock });
   const verifyDelivery = createAccountGenerationDelivery({ db, clock, sourceFence });
@@ -39,11 +48,23 @@ export async function createBoundWorkspaceHttp({ mode, studioOrigin, db, key, cl
       studioOrigin,
       accountBinding: binding,
       clock,
+      sectionEditing: sectionEditing === true,
+      historyRestore: historyRestore === true,
       bindStores: (expectedAccountId) => {
         owner = expectedAccountId;
+        const revisions = createRevisionStore(db, { expectedAccountId, sourceFence });
         return {
           store: createD1WorkspaceStore(db, { expectedAccountId, sourceFence }),
-          revisions: createRevisionStore(db, { expectedAccountId, sourceFence }),
+          revisions,
+          restore:
+            historyRestore === true
+              ? createProjectRevisionRestore(db, {
+                  revisions,
+                  expectedAccountId,
+                  sourceFence,
+                  documentOnly: true,
+                })
+              : null,
         };
       },
     })(request);
