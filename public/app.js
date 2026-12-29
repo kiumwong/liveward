@@ -7,8 +7,12 @@ import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curate
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { mountPhotoEditor } from "/lw-photo-editor.mjs";
 import { listPhotoSlots } from "/lw-photo-slots.mjs";
-import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox,
-  makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
+import {
+  attachPhotoPreviewSelect,
+  applyPhotoPreviewSandbox,
+  makePreviewSecret,
+  photoPreviewDocument,
+} from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
 // Photo editor (#165) draft: OFF by default. No mount, no customer-visible
 // change until a separate founder switch-on decision flips this gate.
@@ -632,34 +636,49 @@ function render(report = null) {
       // save-state vocabulary from #workspaceSaveStatus; signed-out or
       // dashboard copy is not a save label, so it reads as null and the
       // editor truthfully shows "Unsaved changes", never a fake Saved.
-      const lwSaveLabels = new Set(["Saved", "Unsaved changes", "Saving\u2026",
-        "Check save status", "Not saved yet",
+      const lwSaveLabels = new Set([
+        "Saved",
+        "Unsaved changes",
+        "Saving\u2026",
+        "Check save status",
+        "Not saved yet",
         "Save conflict \u2014 choose which version to keep",
-        "Offline \u2014 changes not saved yet", "Couldn't save \u2014 retry",
+        "Offline \u2014 changes not saved yet",
+        "Couldn't save \u2014 retry",
         "Signed out \u2014 changes not saved",
         "Saved copy unavailable \u2014 your edits are kept here",
         "Save limit reached \u2014 unsaved changes",
-        "A newer version exists \u2014 reopen before saving", "Save unavailable"]);
+        "A newer version exists \u2014 reopen before saving",
+        "Save unavailable",
+      ]);
       $("lwPhotoEditorMount").hidden = false;
-      window.__lwPhotoEditor = mountPhotoEditor({ root: $("lwPhotoEditorMount"), getHtml: () => html,
+      window.__lwPhotoEditor = mountPhotoEditor({
+        root: $("lwPhotoEditorMount"),
+        getHtml: () => html,
         commit: (next, note) => commitDraft(next, note),
-        listCurated: listCuratedPhotos, swapCurated: swapCuratedPhoto,
+        listCurated: listCuratedPhotos,
+        swapCurated: swapCuratedPhoto,
         onSelectionChange: (id, position) => {
           if (LW_PHOTO_IFRAME_SELECT && id) lwBridge().highlight(id, position);
         },
         saveLabel: () => {
           const t = document.getElementById("workspaceSaveStatus")?.textContent?.trim();
           return lwSaveLabels.has(t) ? t : null;
-        } });
+        },
+      });
     } else if (LW_PHOTO_EDITOR_ENABLED) window.__lwPhotoEditor.sync();
     // Async autosave label changes between renders refresh the mirror.
     if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoLabelObserver && window.MutationObserver) {
       const lwStatusEl = document.getElementById("workspaceSaveStatus");
       if (lwStatusEl) {
-        window.__lwPhotoLabelObserver = new MutationObserver(
-          () => window.__lwPhotoEditor?.refreshSaveLabel());
-        window.__lwPhotoLabelObserver.observe(lwStatusEl,
-          { childList: true, characterData: true, subtree: true });
+        window.__lwPhotoLabelObserver = new MutationObserver(() =>
+          window.__lwPhotoEditor?.refreshSaveLabel(),
+        );
+        window.__lwPhotoLabelObserver.observe(lwStatusEl, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
       }
     }
   } catch (e) {
@@ -1174,7 +1193,9 @@ function lwBridge() {
     lwPreviewBridge = attachPhotoPreviewSelect({
       getFrame: () => $("preview"),
       getSlots: () => listPhotoSlots(html),
-      onSelect: (id) => { window.__lwPhotoEditor?.selectSlot(id); },
+      onSelect: (id) => {
+        window.__lwPhotoEditor?.selectSlot(id);
+      },
     });
     window.__lwPreviewBridge = lwPreviewBridge; // verify/debug handle
   }
@@ -1190,8 +1211,10 @@ function watchPreviewLoad(frame) {
     if (frame === $("preview") && LW_PHOTO_IFRAME_SELECT) {
       const st = window.__lwPhotoEditor?.state();
       if (st?.selectedId)
-        lwBridge().highlight(st.selectedId,
-          listPhotoSlots(html).find((x) => x.id === st.selectedId)?.position ?? -1);
+        lwBridge().highlight(
+          st.selectedId,
+          listPhotoSlots(html).find((x) => x.id === st.selectedId)?.position ?? -1,
+        );
     }
   };
 }
@@ -1218,7 +1241,8 @@ function setPreview(doc) {
   if (LW_PHOTO_IFRAME_SELECT) {
     // Sandbox before srcdoc: sandbox changes apply on navigation.
     applyPhotoPreviewSandbox(frame);
-    const nonce = makePreviewSecret(), token = makePreviewSecret();
+    const nonce = makePreviewSecret(),
+      token = makePreviewSecret();
     lwBridge().setToken(token);
     frame.srcdoc = photoPreviewDocument(doc, { nonce, token });
   } else {
