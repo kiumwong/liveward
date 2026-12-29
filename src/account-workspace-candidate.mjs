@@ -39,8 +39,9 @@ export function createAccountWorkspaceCandidateRouter({
   ledgerForRequest,
   readQuota,
   provider,
-  // Publishing (#62): { sitesOrigin, projection, build, limits, check }. No
-  // release supplies it, so the switch alone can't turn publishing on.
+  // Publishing (#62): { sitesOrigin, projection, build, limits, check }. The
+  // release supplies it only on the reviewed publishing schema, so the switch
+  // alone can't turn publishing on.
   publishing = null,
 } = {}) {
   if (

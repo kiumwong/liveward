@@ -150,6 +150,11 @@ async function journey(browser, width) {
     await ui.openProject();
     assert.equal(await page.locator("#reviewButton").innerText(), "Review & publish");
     assert.equal(await page.locator("#liveState").isVisible(), false);
+    assert.doesNotMatch(
+      await page.locator("body").innerText(),
+      /Publishing\s+isn.t available/,
+      "nothing says publishing is off while it is on",
+    );
 
     // First publish: private until confirmed at the public address.
     await ui.toPublish();

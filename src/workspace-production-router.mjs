@@ -9,6 +9,8 @@ import {
 import { legacyWorkspaceIngressDisabled } from "./workspace-ingress-fence.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
+import { STUDIO_PUBLISHING_CONFIG_PATH, studioPublishingConfig } from "./studio-landing-config.mjs";
+import { publishingPorts } from "./publication-release.mjs";
 // Pinned by the reviewed V0.5.9 production asset build. No environment value,
 // query parameter or test fixture can replace this. The source and incarnation
 // IDs are generated offline and are written to production only by the
@@ -18,6 +20,8 @@ export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   assetPath: "/workspace-runtime/manifest.json",
   manifestSha256: "54cee95135639d9401d3f34bb9ffe37336d70b2e33569912dd847c95c521b8d4",
   schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
+  // The same schema plus migrations/0013_publication.sql (#62).
+  publishingSchemaSha256: "b3d265e15337449905f4b3a171f9b93efceb4b10a5821a90f945986d0b142afe",
   receiptSchemaSha256: "aa80c9d5ba0b2e5748b61a9dedc886c7cb6fec74feb86bcd2313392d3d1a3afc",
   sourceId: "ef4a8eb7-fec6-4846-a189-a1c307f9f2c7",
   incarnation: "8b058b4d-f6a3-452b-a29e-c217ed2cde9d",
@@ -62,18 +66,22 @@ export async function productionWorkspaceRoute(
     !productionWorkspaceRequested(env) ||
     (path !== STUDIO_CONFIG_PATH &&
       path !== STUDIO_SECTION_CONFIG_PATH &&
+      path !== STUDIO_PUBLISHING_CONFIG_PATH &&
       !protectedPath(path) &&
       !runtimeAsset)
   )
     return null;
   const sectionConfig = path === STUDIO_SECTION_CONFIG_PATH;
-  const config = path === STUDIO_CONFIG_PATH || sectionConfig;
+  const publishingConfig = path === STUDIO_PUBLISHING_CONFIG_PATH;
+  const config = path === STUDIO_CONFIG_PATH || sectionConfig || publishingConfig;
   // Validate the request before any backend fetch or database work.
   if (config) {
-    const preflight = (sectionConfig ? studioSectionConfig : studioWorkspaceConfig)(request, {
-      studioOrigin: env?.STUDIO_ORIGIN,
-      enabled: false,
-    });
+    const answer = sectionConfig
+      ? studioSectionConfig
+      : publishingConfig
+        ? studioPublishingConfig
+        : studioWorkspaceConfig;
+    const preflight = answer(request, { studioOrigin: env?.STUDIO_ORIGIN, enabled: false });
     if (preflight.status !== 200) return preflight;
   } else if (!runtimeAsset && release) {
     const url = new URL(request.url),
@@ -112,6 +120,12 @@ export async function productionWorkspaceRoute(
       workspaceReady: !!verified,
       env,
     });
+  // Presentation only: every publishing request also checks the live schema.
+  if (publishingConfig)
+    return studioPublishingConfig(request, {
+      studioOrigin: env?.STUDIO_ORIGIN,
+      enabled: !!verified && env.WORKSPACE_PUBLISHING === "on" && publishingPorts(env) !== null,
+    });
   if (config)
     return studioWorkspaceConfig(request, {
       studioOrigin: env?.STUDIO_ORIGIN,
@@ -130,6 +144,7 @@ export async function productionWorkspaceRoute(
     ledgerForRequest: makeFreeLedgerForRequest,
     readQuota: readFreeQuota,
     provider: { run: (id, options) => env.AI.run(id, options) },
+    publishing: verified.publishingSchema ? publishingPorts(env) : null,
   });
   return (await candidate(request, env, ctx)) ?? unavailable();
 }

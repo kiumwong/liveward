@@ -1,6 +1,6 @@
 // V0.6 #62 public sites as static files. Founder decision (Dave, founder Kiu):
-// Dec 9, 2026, with the site-files-only deploy exception on Dec 10. Offline code only: no Worker, token or
-// deployment exists for it yet. See docs/V0.6-static-hosting.md.
+// Dec 9, 2026, with the site-files-only deploy exception on Dec 10. Run by the
+// deployer Worker (sites-deployer.mjs). See docs/V0.6-static-hosting.md.
 //
 // Every live site in the public projection becomes one static asset,
 // /<address>/index.html (the site_id), in a separate assets-only Worker (SITES_SCRIPT).
