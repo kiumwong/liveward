@@ -23,6 +23,11 @@ test("the generation object is bound, created once and exported by the Worker", 
   assert.ok(config.durable_objects.code_update_strategy.max_delay > 900);
 });
 
+test("workerd can start the Worker: every named export is a function", () => {
+  for (const [name, value] of Object.entries(worker))
+    if (name !== "default") assert.equal(typeof value, "function", name);
+});
+
 test("no route uses the generation object yet and it answers nothing", async () => {
   const files = readdirSync(new URL("../src", import.meta.url), { recursive: true });
   for (const file of files.filter(

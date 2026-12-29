@@ -1,11 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, {
-  extractHtml,
-  validHtml,
-  reserveGeneration,
-  DAILY_ATTEMPT_LIMIT,
-} from "../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT } from "../src/generation.mjs";
+import worker, { extractHtml, validHtml, reserveGeneration } from "../src/worker.mjs";
 const html = "<!doctype html><html><body><h1>Hello</h1></body></html>";
 const inspiration = [
   {

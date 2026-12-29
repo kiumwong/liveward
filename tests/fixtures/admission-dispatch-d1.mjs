@@ -1,5 +1,5 @@
 // Synthetic dispatch boundary only. No real provider, route or auth.
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../../src/generation.mjs";
 
 export const dispatchSchema = [
   `CREATE TABLE fixture_dispatch_session (id TEXT PRIMARY KEY, principal TEXT NOT NULL,

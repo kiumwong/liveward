@@ -85,6 +85,7 @@ export const MODELS = Object.freeze({
 // limits free throughput before the provider allowance does.
 export const DAILY_ATTEMPT_LIMIT = 25;
 export const DAILY_NEURON_LIMIT = 10000;
+export const DAILY_BROWSER_RENDERS = 30;
 export const DEFAULT_MODEL = MODELS.qwen;
 export function chooseModel(key, configured) {
   if (key !== undefined && key !== "auto") {

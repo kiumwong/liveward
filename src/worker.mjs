@@ -20,6 +20,7 @@ import {
   generateText,
   GenerationError,
   DAILY_ATTEMPT_LIMIT,
+  DAILY_BROWSER_RENDERS,
   DAILY_NEURON_LIMIT,
 } from "./generation.mjs";
 import {
@@ -53,7 +54,6 @@ import {
   legacyWorkspaceIngressDisabled,
 } from "./workspace-ingress-fence.mjs";
 import { productionWorkspaceRequested } from "./workspace-production-policy.mjs";
-export { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT };
 const MAX_HTML = 160000;
 const MAX_PROMPT = 4000;
 const base = {
@@ -119,7 +119,6 @@ function authorized(req, env) {
 // render reserves one of DAILY_BROWSER_RENDERS per UTC day in the existing
 // quota table first, so usage stays well inside the Workers Free allowance
 // (10 browser-minutes a day) and at $0 even on a paid plan's included hours.
-export const DAILY_BROWSER_RENDERS = 30;
 export async function reserveBrowserRender(db, day) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error("Invalid reservation");
   const result = await db

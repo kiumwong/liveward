@@ -8,7 +8,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, reserveGeneration } from "../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/generation.mjs";
+import { reserveGeneration } from "../src/worker.mjs";
 import { reserveAdmission, schema } from "../tests/fixtures/admission-quota-d1.mjs";
 
 const persist = mkdtempSync(join(tmpdir(), "liveward-admission-d1-"));

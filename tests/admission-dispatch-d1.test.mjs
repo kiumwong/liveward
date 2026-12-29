@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Miniflare } from "miniflare";
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/generation.mjs";
 import { reserveAdmission, schema } from "./fixtures/admission-quota-d1.mjs";
 import {
   claimFixtureDispatch,

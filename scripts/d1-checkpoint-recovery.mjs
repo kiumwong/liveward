@@ -17,7 +17,8 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { CLAIM_SQL, claimCheckpoint, finishCheckpoint } from "../src/checkpoint-store.mjs";
 import { nextGenerationStep } from "../src/resumable-generation.mjs";
-import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT, reserveGeneration } from "../src/worker.mjs";
+import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "../src/generation.mjs";
+import { reserveGeneration } from "../src/worker.mjs";
 
 const persist = mkdtempSync(join(tmpdir(), "liveward-d1-"));
 const start = () =>

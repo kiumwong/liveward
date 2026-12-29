@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inspectInspirationLink, needsBrowser, robotsAllows } from "../src/references.mjs";
-import { browserFallback, reserveBrowserRender, DAILY_BROWSER_RENDERS } from "../src/worker.mjs";
+import { DAILY_BROWSER_RENDERS } from "../src/generation.mjs";
+import { browserFallback, reserveBrowserRender } from "../src/worker.mjs";
 
 const source = "https://design.example.com/menu";
 const html = (body, status = 200) =>
