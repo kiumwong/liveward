@@ -2291,7 +2291,8 @@ html[data-workspace-mount="on"] #lw-inspiration .lw-landing-field input {
   html[data-workspace-mount="on"] .lw-chooser {
     grid-template-columns: minmax(0, 1fr);
   }
-  html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
+  html[data-workspace-mount="on"]
+    #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
     padding: 24px 16px 40px;
   }
   html[data-workspace-mount="on"] .lw-surface,
