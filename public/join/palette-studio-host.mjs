@@ -80,6 +80,37 @@ export function createPaletteStudioHost({
     return host;
   };
 
+  // ChatGPT #267 review: the head captured before an await (flag check
+  // or mount/reopen) may be closed/switched within the same account
+  // while that await is pending. Re-read and require the exact same
+  // account/project/revision/draftVersion before mounting or keeping
+  // a mounted palette; otherwise tear down and open nothing stale.
+  const headStillCurrent = (expectedHead, expectedAccountRef) => {
+    if (disposed) return false;
+    let currentHead = null;
+    let currentAccountRef = null;
+    try {
+      currentHead = getHead();
+      currentAccountRef = getAccountRef();
+    } catch {
+      return false;
+    }
+    return (
+      currentAccountRef === expectedAccountRef &&
+      currentHead !== null &&
+      typeof currentHead === "object" &&
+      currentHead.accountRef === expectedAccountRef &&
+      currentHead.projectId === expectedHead.projectId &&
+      currentHead.revisionId === expectedHead.revisionId &&
+      currentHead.draftVersion === expectedHead.draftVersion
+    );
+  };
+  const staleHead = () => {
+    host?.teardown("head-changed");
+    loadedKey = null;
+    return { mounted: false, reason: "head-changed" };
+  };
+
   async function syncOnce() {
     if (disposed) return { mounted: false, reason: "disposed" };
     let head = null;
@@ -107,11 +138,7 @@ export function createPaletteStudioHost({
       gate.reset();
       signalFor = accountRef;
       signalOn = await gate.check({ workspaceMounted: true });
-      if (disposed || getAccountRef() !== accountRef) {
-        host?.teardown("account-changed");
-        loadedKey = null;
-        return { mounted: false, reason: "account-changed" };
-      }
+      if (!headStillCurrent(head, accountRef)) return staleHead();
     }
     if (!signalOn) {
       // Gate-off touches nothing: palette-host mount({gateOn:false})
@@ -121,6 +148,7 @@ export function createPaletteStudioHost({
       loadedKey = null;
       return { mounted: false, reason: "section-editing-off" };
     }
+    if (!headStillCurrent(head, accountRef)) return staleHead();
     const paletteHost = ensureHost();
     if (!paletteHost) return { mounted: false, reason: "no-palette-root" };
     const result = await paletteHost.mount({
@@ -128,12 +156,17 @@ export function createPaletteStudioHost({
       projectId: head.projectId,
       sessionKey: accountRef,
     });
+    // Mount/reopen was async: if the project closed or switched while
+    // it was pending, do not keep (or render as current) the stale
+    // project. Teardown clears the panel and restores legacy hint.
+    if (!headStillCurrent(head, accountRef)) return staleHead();
     const key = `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`;
     if (result.mounted && result.reused && loadedKey !== null && loadedKey !== key) {
       // Head moved under a mounted palette (section Apply/Undo,
       // reopen, other save): re-open fresh so palette never previews
       // or CASes from stale bytes. Locked panels queue the refresh.
       await paletteHost.notifySectionApplied();
+      if (!headStillCurrent(head, accountRef)) return staleHead();
     }
     if (result.mounted) loadedKey = key;
     paletteHost.refreshDirty();

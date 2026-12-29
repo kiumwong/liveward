@@ -88,7 +88,7 @@ async function fireClick(root, target) {
   }
 }
 
-function makeHarness({ signal = true, structured = false, dirty = false } = {}) {
+function makeHarness({ signal = true, structured = false, dirty = false, onOpen = null } = {}) {
   const byId = {};
   const document = {
     activeElement: null,
@@ -108,6 +108,7 @@ function makeHarness({ signal = true, structured = false, dirty = false } = {}) 
   const adapter = {
     async open(projectId, { paint } = {}) {
       calls.open++;
+      onOpen?.();
       assert.equal(projectId, PROJECT);
       assert.equal(paint, false);
       if (structured)
@@ -316,4 +317,79 @@ test("studio-join injects the real palette module on the section signal", () => 
   const mount = readFileSync(new URL("../public/workspace-mount.mjs", import.meta.url), "utf8");
   assert.match(mount, /advanceCanonicalHeadFromPaletteReceipt/);
   assert.match(mount, /readCanonicalDirty/);
+});
+
+test("head closed while flag check pending: nothing opens, next valid sync mounts", async () => {
+  let resolveSignal;
+  const signal = new Promise((r) => {
+    resolveSignal = r;
+  });
+  const h = makeHarness({ signal });
+  const pending = h.host.sync();
+  h.state.head = null; // closed within same account during flag await
+  resolveSignal(true);
+  const r = await pending;
+  assert.deepEqual(r, { mounted: false, reason: "head-changed" });
+  assert.equal(h.calls.open, 0);
+  assert.equal(h.root.hidden, true);
+  // Next valid sync works (signal now cached on for this account).
+  h.state.head = {
+    projectId: PROJECT,
+    revisionId: h.server.revisionId,
+    draftVersion: 1,
+    accountRef: ACCOUNT,
+  };
+  const next = await h.host.sync();
+  assert.equal(next.mounted, true);
+  assert.equal(h.calls.open, 1);
+});
+
+test("project switched while flag check pending: stale project never opens", async () => {
+  let resolveSignal;
+  const signal = new Promise((r) => {
+    resolveSignal = r;
+  });
+  const h = makeHarness({ signal });
+  const pending = h.host.sync();
+  h.state.head = { ...h.state.head, projectId: "22222222-2222-4222-8222-222222222222" };
+  resolveSignal(true);
+  const r = await pending;
+  assert.deepEqual(r, { mounted: false, reason: "head-changed" });
+  assert.equal(h.calls.open, 0);
+  assert.equal(h.root.hidden, true);
+});
+
+test("head closed during mount/reopen: stale mount is torn down, not kept", async () => {
+  let h;
+  h = makeHarness({
+    onOpen: () => {
+      h.state.head = null;
+    },
+  });
+  const r = await h.host.sync();
+  assert.deepEqual(r, { mounted: false, reason: "head-changed" });
+  assert.equal(h.root.hidden, true);
+  assert.equal(h.host.mounted, false);
+  assert.match(h.hint.textContent, /read-only preview/);
+});
+
+test("project switched during mount/reopen: stale mount is torn down, next sync mounts new head", async () => {
+  let h;
+  let switched = false;
+  h = makeHarness({
+    onOpen: () => {
+      if (!switched) {
+        switched = true;
+        h.state.head = { ...h.state.head, revisionId: "rev-switched", draftVersion: 2 };
+        h.server.revisionId = "rev-switched";
+        h.server.draftVersion = 2;
+      }
+    },
+  });
+  const r = await h.host.sync();
+  assert.deepEqual(r, { mounted: false, reason: "head-changed" });
+  assert.equal(h.root.hidden, true);
+  const next = await h.host.sync();
+  assert.equal(next.mounted, true);
+  assert.equal(h.root.hidden, false);
 });
