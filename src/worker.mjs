@@ -39,6 +39,7 @@ import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedu
 import { digestToken, issueSession } from "./auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 import {
   STUDIO_INSPIRATION_CONFIG_PATH,
   STUDIO_LANDING_CONFIG_PATH,
@@ -765,6 +766,7 @@ async function fetchWorker(req, env, candidate = null, ctx = undefined) {
   // A real runtime env switch cannot activate the local candidate.
   // An inert public config response also avoids falling through to pilot auth.
   if (path === STUDIO_CONFIG_PATH) return studioWorkspaceConfig(req);
+  if (path === STUDIO_SECTION_CONFIG_PATH) return studioSectionConfig(req);
   // Slice R prototype: independent landing gate, default off. Setting
   // R92_FE1_ENABLED="true" is the separate activation decision.
   if (path === STUDIO_LANDING_CONFIG_PATH)

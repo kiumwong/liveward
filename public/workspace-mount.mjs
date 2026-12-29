@@ -2829,6 +2829,142 @@ export function createStudioMount({
     else chan.onmessage = onMsg;
   }
 
+  // #69: one owner fence for readCanonicalEditorOwner,
+  // readCanonicalHead and the section-receipt head-update port —
+  // same verified owner, epoch and expiry, so a signed-out or
+  // account-switched tab can never read or advance a stale head.
+  const fencedCanonicalOwner = () => {
+    if (!canonicalHead || !canonicalOwner) return null;
+    if (!verifiedWorkspacePorts) return identityMatches(canonicalOwner) ? canonicalOwner : null;
+    const active = verifiedWorkspacePorts.getIdentity();
+    return active &&
+      active.accountRef === canonicalOwner.accountRef &&
+      active.epoch === canonicalOwner.epoch &&
+      active.expiresAt === canonicalOwner.expiresAt
+      ? canonicalOwner
+      : null;
+  };
+
+  // #69 head-update port: after a section Apply/Undo receipt the
+  // canonical head (and the adapter write base) advance to the
+  // receipt revision, so a later whole-draft Save CASes against it
+  // instead of conflicting until reopen. Fail-closed throughout:
+  // owner fence above, exact project/base match, draftVersion =
+  // base + 1, reopened html required (painted through the editor
+  // seam so app.js draft state follows), no advance while a save
+  // is in flight/unknown/conflicted or whole-draft edits are
+  // unsaved (never clobber them — the stale-head conflict and
+  // reopen remedy stand). Preview/Cancel/failure never reach here:
+  // the host forwards only validated applied/undone receipts.
+  function advanceCanonicalHeadFromSectionReceipt(receipt) {
+    const blocked = (reason) => Object.freeze({ action: "blocked", reason });
+    const owner = fencedCanonicalOwner();
+    if (!owner) return blocked("no_verified_head");
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt))
+      return blocked("malformed_receipt");
+    const keys = [
+      "projectId",
+      "accountRef",
+      "baseRevisionId",
+      "baseDraftVersion",
+      "revisionId",
+      "draftVersion",
+      "html",
+    ];
+    if (Object.keys(receipt).some((k) => !keys.includes(k))) return blocked("malformed_receipt");
+    const { projectId, accountRef, baseRevisionId, baseDraftVersion, revisionId, draftVersion } =
+      receipt;
+    if (
+      accountRef !== owner.accountRef ||
+      (Number.isFinite(owner.expiresAt) && owner.expiresAt <= now())
+    )
+      return blocked("owner_mismatch");
+    if (
+      projectId !== canonicalHead.projectId ||
+      baseRevisionId !== canonicalHead.revisionId ||
+      baseDraftVersion !== canonicalHead.draftVersion ||
+      typeof revisionId !== "string" ||
+      !revisionId ||
+      revisionId === baseRevisionId ||
+      draftVersion !== baseDraftVersion + 1 ||
+      typeof receipt.html !== "string" ||
+      !receipt.html
+    )
+      return blocked("stale_or_mismatched_receipt");
+    if (canonicalBusy || creating) return blocked("save_in_flight");
+    if (saveUnknown || unresolvedReceipt) return blocked("unknown_receipt_pending");
+    if (canonicalConflict) return blocked("reopen_first");
+    if (
+      editorBuffer.view().dirty ||
+      canonicalEditVersion !== canonicalSavedVersion ||
+      getDraftHtml() !== editorBuffer.view().html
+    )
+      return blocked("unsaved_whole_draft_edits");
+    if (
+      canonicalAdapter.enabled &&
+      typeof canonicalAdapter.advanceHeadFromSectionReceipt !== "function"
+    )
+      return blocked("port_unavailable");
+    const next = openProject(session, { projectId, baseRevision: draftVersion }, now());
+    if (!["opened", "reloaded", "already_open"].includes(next.action))
+      return blocked("session_blocked");
+    if (typeof setDraftHtml !== "function") return blocked("paint_failed");
+    const previousHtml = getDraftHtml();
+    const previousHead = canonicalHead;
+    try {
+      setDraftHtml(receipt.html, { projectId, revisionId, draftVersion });
+    } catch {
+      return blocked("paint_failed");
+    }
+    // Paint reentrancy (sign-out/account switch inside the seam)
+    // must not let the advance land under a moved identity.
+    if (fencedCanonicalOwner() !== owner || canonicalHead !== previousHead) {
+      try {
+        setDraftHtml(previousHtml, {
+          projectId: previousHead.projectId,
+          revisionId: previousHead.revisionId,
+          draftVersion: previousHead.draftVersion,
+        });
+      } catch {
+        /* identity already fenced; reopen is the remedy */
+      }
+      return blocked("identity_changed");
+    }
+    if (canonicalAdapter.enabled) {
+      const advanced = canonicalAdapter.advanceHeadFromSectionReceipt({
+        projectId,
+        baseRevisionId,
+        baseDraftVersion,
+        revisionId,
+        draftVersion,
+      });
+      if (advanced?.action !== "accept") {
+        try {
+          setDraftHtml(previousHtml, {
+            projectId: previousHead.projectId,
+            revisionId: previousHead.revisionId,
+            draftVersion: previousHead.draftVersion,
+          });
+        } catch {
+          /* head unchanged; reopen is the remedy */
+        }
+        return blocked(advanced?.reason ?? "adapter_blocked");
+      }
+    }
+    session = next.session;
+    canonicalHead = { projectId, revisionId, draftVersion };
+    canonicalEditVersion = canonicalSavedVersion = 0;
+    canonicalAttempt = null;
+    editorBuffer.loadSaved({ html: receipt.html });
+    externalSaveLabel = "Saved";
+    render();
+    return Object.freeze({
+      action: "accept",
+      reason: "section_receipt",
+      head: Object.freeze({ projectId, revisionId, draftVersion, accountRef: owner.accountRef }),
+    });
+  }
+
   render();
   return Object.freeze({
     enabled: true,
@@ -2923,17 +3059,23 @@ export function createStudioMount({
     focusCreateWebsite() {
       if (!createBox.hidden) createTitle.focus?.();
     },
-    readCanonicalEditorOwner: () => {
-      if (!canonicalHead || !canonicalOwner) return null;
-      if (!verifiedWorkspacePorts) return identityMatches(canonicalOwner) ? canonicalOwner : null;
-      const active = verifiedWorkspacePorts.getIdentity();
-      return active &&
-        active.accountRef === canonicalOwner.accountRef &&
-        active.epoch === canonicalOwner.epoch &&
-        active.expiresAt === canonicalOwner.expiresAt
-        ? canonicalOwner
-        : null;
+    readCanonicalEditorOwner: () => fencedCanonicalOwner(),
+    // #69 host wiring: the open project's exact revision pointer for
+    // the section editor, owner-fenced (fencedCanonicalOwner) so a
+    // signed-out or account-switched tab can never hand the editor
+    // a stale head. Presentation/transport binding only; the #244
+    // routes re-verify.
+    readCanonicalHead: () => {
+      const owner = fencedCanonicalOwner();
+      if (!owner) return null;
+      return Object.freeze({
+        projectId: canonicalHead.projectId,
+        revisionId: canonicalHead.revisionId,
+        draftVersion: canonicalHead.draftVersion,
+        accountRef: owner.accountRef,
+      });
     },
+    advanceCanonicalHeadFromSectionReceipt,
     dashboardView: (projects) =>
       buildDashboardView({
         env: flags,

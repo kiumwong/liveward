@@ -39,3 +39,7 @@ See [dashboard scope and metric definitions](V0.4-operations.md). Private D1-bac
 ## V0.4.3 / V0.5.0 visual quality
 
 See [rendering reliability and visual reference acceptance](V0.5-quality.md). Prioritize renderability, typed browser-measured reference guidance, original assets, local Workerd/Chromium integration gate and transparent quality metrics. Full live-browser capture, screenshots and photoreal licensed assets remain deferred pending isolation, quota and quality validation. No new paid resources or automatic production migrations.
+
+## Studio V8 Inspiration · #176 candidate
+
+The Create card offers Add inspiration and a separate Browse Feature Library link. Inspiration has website and library tabs, a summary and Use inspiration. People can preview layouts, choose up to six library features, combine these with features found on up to three approved websites and add feature notes. Add to brief saves a link without reading it. Analyze website checks the selected link. Before generation, Create checks all outstanding links and asks for confirmation. An individual retry must preserve other choices and notes.

@@ -57,13 +57,16 @@ test("template count announces once, debounced; count node is not live", async (
   assert.equal(landing.match(/" shown\."/g).length, 1);
 });
 
-test("landing head is truthful while publishing is off", async () => {
+test("V8 landing copy retains the disabled publishing boundary", async () => {
   const html = await read("public/index.html");
   assert.match(html, /name="description"/);
   assert.match(html, /property="og:title"/);
   assert.match(html, /rel="icon"[\s\S]*?href="data:image\/svg\+xml/);
-  assert.match(html, /From idea to website/);
-  assert.doesNotMatch(html, /From idea to live/);
+  assert.match(html, /class="lw-landing-eyebrow">FROM IDEA TO LIVE<\/div>/);
+  assert.match(html, /Describe your idea\. We will help you turn it into an application\./);
+  for (const id of ["lw-route-publish", "flowReview", "publish", "publishConfirm"]) {
+    assert.match(html, new RegExp('<button[^>]*id="' + id + '"[^>]*\\bdisabled\\b'));
+  }
 });
 
 test("site name is trimmed at fingerprint/persist/dispatch/state boundaries", async () => {

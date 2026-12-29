@@ -4,6 +4,8 @@ import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { MAX_REVISIONS } from "./revisions.mjs";
 import { validateManifest } from "../section.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
+import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
+import { revisionProblems } from "../section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (v) => typeof v === "string" && uuid.test(v);
@@ -83,47 +85,65 @@ function projectView(value) {
 // else is malformed state: the caller answers 503 (LW60-HTTP-12).
 const REVISION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_REVISION_BYTES = 65536;
+// A stored revision crossing the HTTP boundary: its id must be "rev-" plus
+// the expected bare id, and it must be an exact private document or an exact
+// section manifest within 64 KiB. Anything else throws (answered as 503).
+function checkRevision(revision, revisionId) {
+  if (!REVISION_UUID.test(revisionId) || !revision || revision.id !== "rev-" + revisionId)
+    throw Error("Invalid revision");
+  if (Object.hasOwn(revision, "documentContractVersion")) {
+    if (
+      !exactKeys(revision, ["id", "documentContractVersion", "html"]) ||
+      !validPrivateDocument({
+        documentContractVersion: revision.documentContractVersion,
+        html: revision.html,
+      })
+    )
+      throw Error("Invalid private document");
+    return revision;
+  }
+  if (!exactKeys(revision, ["id", "sectionContractVersion", "sections"]))
+    throw Error("Invalid draft shape");
+  validateManifest(revision);
+  if (
+    revision.sections.some((s) => !exactKeys(s, ["id", "kind", "fields"])) ||
+    new TextEncoder().encode(
+      JSON.stringify({
+        sectionContractVersion: revision.sectionContractVersion,
+        sections: revision.sections,
+      }),
+    ).byteLength > MAX_REVISION_BYTES
+  )
+    throw Error("Invalid draft shape");
+  return revision;
+}
 function currentProjectView(value, project) {
   if (!validBrief(value.brief)) throw Error("Invalid brief");
   const { draftVersion, revision } = value;
   if (project.revisionId === null) {
     if (draftVersion !== 0 || revision !== null) throw Error("Invalid empty draft");
   } else {
-    if (
-      !REVISION_UUID.test(project.revisionId) ||
-      !validVersion(draftVersion) ||
-      draftVersion >= Number.MAX_SAFE_INTEGER ||
-      !revision ||
-      revision.id !== "rev-" + project.revisionId
-    )
+    if (!validVersion(draftVersion) || draftVersion >= Number.MAX_SAFE_INTEGER)
       throw Error("Invalid draft");
-    if (Object.hasOwn(revision, "documentContractVersion")) {
-      if (
-        !exactKeys(revision, ["id", "documentContractVersion", "html"]) ||
-        !validPrivateDocument({
-          documentContractVersion: revision.documentContractVersion,
-          html: revision.html,
-        })
-      )
-        throw Error("Invalid private document");
-      return { ...project, brief: value.brief, draftVersion, revision };
-    }
-    if (!exactKeys(revision, ["id", "sectionContractVersion", "sections"]))
-      throw Error("Invalid draft shape");
-    validateManifest(revision);
-    if (
-      revision.sections.some((s) => !exactKeys(s, ["id", "kind", "fields"])) ||
-      new TextEncoder().encode(
-        JSON.stringify({
-          sectionContractVersion: revision.sectionContractVersion,
-          sections: revision.sections,
-        }),
-      ).byteLength > MAX_REVISION_BYTES
-    )
-      throw Error("Invalid draft shape");
+    checkRevision(revision, project.revisionId);
   }
   return { ...project, brief: value.brief, draftVersion, revision };
 }
+// A saved section revision is exactly {sectionContractVersion, sections},
+// rebuilt from plain data, valid under the contract and the editor's rules.
+function savedSectionRevision(value) {
+  try {
+    if (!exactKeys(value, ["sectionContractVersion", "sections"])) return null;
+    const revision = { id: "draft", ...JSON.parse(JSON.stringify(value)) };
+    validateManifest(revision);
+    return revisionProblems(revision).length ? null : revision;
+  } catch {
+    return null;
+  }
+}
+const validDraftVersion = (v) => validVersion(v) && v < Number.MAX_SAFE_INTEGER;
+const isRevisionUuid = (v) => typeof v === "string" && REVISION_UUID.test(v);
+const invalidEdit = (code) => json({ error: "invalid_edit", code }, 400);
 function resultResponse(result, action, expectedProjectId = null) {
   if (result?.status === "session_ended") return error("session_ended", 401);
   if (result?.status === "not_found") return error("not_found", 404);
@@ -154,11 +174,15 @@ export function createWorkspaceHttp({
   accountBinding,
   bindStores,
   clock = Date.now,
+  // Section editing and revision reads (#69) are off unless the caller
+  // passes exactly true; off, those routes don't exist (404).
+  sectionEditing = false,
 }) {
   return async function handle(request) {
     const url = new URL(request.url);
+    // Groups: 1 project, 2 sub-route, 3 operation, 4 draft action, 5 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history|\/draft(?:\/operations\/([^/]+))?)?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
@@ -172,7 +196,8 @@ export function createWorkspaceHttp({
         url.origin !== studioOrigin ||
         url.search ||
         (match?.[1] && !uuid.test(match[1])) ||
-        (match?.[3] && !REVISION_UUID.test(match[3]))
+        (match?.[3] && !REVISION_UUID.test(match[3])) ||
+        (match?.[5] && !REVISION_UUID.test(match[5]))
       )
         return error("not_found", 404);
       const method = request.method;
@@ -181,6 +206,15 @@ export function createWorkspaceHttp({
         action = method === "GET" ? "accountBinding" : null;
       } else if (match[3]) {
         action = method === "GET" ? "operationStatus" : null;
+      } else if (match[4]) {
+        action =
+          method !== "POST"
+            ? null
+            : { section: "applySection", "section-preview": "previewSection", undo: "undo" }[
+                match[4]
+              ];
+      } else if (match[5]) {
+        action = method === "GET" ? "readRevision" : null;
       } else if (match[2] === "/history") {
         action = method === "GET" ? "history" : null;
       } else if (match[2]) {
@@ -190,6 +224,7 @@ export function createWorkspaceHttp({
       } else {
         action = method === "GET" ? "list" : method === "POST" ? "create" : null;
       }
+      if ((match?.[4] || match?.[5]) && sectionEditing !== true) return error("not_found", 404);
       if (!action) return error("method_not_allowed", 405);
       const originHeader = request.headers.get("Origin");
       const site = request.headers.get("Sec-Fetch-Site");
@@ -357,9 +392,116 @@ export function createWorkspaceHttp({
           draftVersion: result.draftVersion,
         });
       }
-      if (action === "saveDocument") {
+      if (["readRevision", "previewSection", "applySection", "undo"].includes(action)) {
+        // Section editing and revision reads exist only on the bound account
+        // adapter, like history (#69).
+        if (!bindStores) return error("not_found", 404);
         if (
-          !exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) ||
+          typeof revisions?.revisionAt !== "function" ||
+          typeof revisions?.apply !== "function" ||
+          typeof revisions?.undo !== "function"
+        )
+          return error("capacity_unavailable", 503);
+      }
+      if (action === "readRevision") {
+        const result = await revisions.revisionAt({
+          ...context,
+          projectId: match[1],
+          revisionId: match[5],
+        });
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (result.revisionId !== match[5]) return error("outcome_unconfirmed", 503);
+        const revision = checkRevision(result.revision, match[5]);
+        const html = revisionHtml(revision);
+        if (typeof html !== "string") return error("outcome_unconfirmed", 503);
+        return json({ projectId: match[1], revisionId: match[5], revision, html });
+      }
+      if (action === "previewSection" || action === "applySection") {
+        const keys =
+          action === "applySection"
+            ? ["operationId", "baseRevisionId", "draftVersion", "sectionId", "changes"]
+            : ["baseRevisionId", "sectionId", "changes"];
+        if (
+          !exactKeys(body, keys) ||
+          !isRevisionUuid(body.baseRevisionId) ||
+          typeof body.sectionId !== "string" ||
+          (action === "applySection" &&
+            (!isRevisionUuid(body.operationId) || !validDraftVersion(body.draftVersion)))
+        )
+          return error("invalid_request", 400);
+        // The edit is always made on the stored base revision, never on the
+        // current draft, so a replay of the same request yields the same
+        // content and the store returns the same receipt. Apply's
+        // compare-and-swap rejects a base that is no longer the draft.
+        const base = await revisions.revisionAt({
+          ...context,
+          projectId: match[1],
+          revisionId: body.baseRevisionId,
+        });
+        if (base?.status !== "ok") return resultResponse(base, action);
+        if (base.revisionId !== body.baseRevisionId) return error("outcome_unconfirmed", 503);
+        const stored = checkRevision(base.revision, body.baseRevisionId);
+        if (!isStructured(stored)) return error("not_structured", 409);
+        const edited = editSection(stored, body.sectionId, body.changes);
+        if (!edited.ok) return invalidEdit(edited.code);
+        if (action === "previewSection") {
+          const revision = { ...edited.revision, id: "rev-candidate" };
+          const html = revisionHtml(revision);
+          if (typeof html !== "string") return invalidEdit("invalid_text");
+          return json({ revision, html });
+        }
+        const result = await revisions.apply({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          baseRevisionId: body.baseRevisionId,
+          draftVersion: body.draftVersion,
+          revision: { ...edited.revision, id: "draft" },
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      if (action === "undo") {
+        if (
+          !exactKeys(body, ["operationId", "revisionId", "draftVersion"]) ||
+          !isRevisionUuid(body.operationId) ||
+          !isRevisionUuid(body.revisionId) ||
+          !validDraftVersion(body.draftVersion)
+        )
+          return error("invalid_request", 400);
+        const result = await revisions.undo({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          revisionId: body.revisionId,
+          draftVersion: body.draftVersion,
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status === "nothing_to_undo") return error("nothing_to_undo", 409);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      if (action === "saveDocument") {
+        // With section editing on (#69), the FIRST Save of a section-based
+        // site may carry a section revision instead of a document. Later
+        // changes go through the bounded section Apply, never a whole-revision
+        // Save.
+        const sectionSave =
+          sectionEditing === true &&
+          exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "revision"]);
+        if (sectionSave && (body.baseRevisionId !== null || body.draftVersion !== 0))
+          return error("invalid_request", 400);
+        const saved = sectionSave ? savedSectionRevision(body.revision) : null;
+        if (
+          !(sectionSave
+            ? saved !== null
+            : exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "document"]) &&
+              validPrivateDocument(body.document)) ||
           typeof body.operationId !== "string" ||
           !REVISION_UUID.test(body.operationId) ||
           !Number.isSafeInteger(body.draftVersion) ||
@@ -369,8 +511,7 @@ export function createWorkspaceHttp({
             body.baseRevisionId === null ||
             (typeof body.baseRevisionId === "string" && REVISION_UUID.test(body.baseRevisionId))
           ) ||
-          (body.baseRevisionId === null) !== (body.draftVersion === 0) ||
-          !validPrivateDocument(body.document)
+          (body.baseRevisionId === null) !== (body.draftVersion === 0)
         )
           return error("invalid_request", 400);
         if (!revisions) return error("capacity_unavailable", 503);
@@ -380,7 +521,7 @@ export function createWorkspaceHttp({
           operationId: body.operationId,
           baseRevisionId: body.baseRevisionId,
           draftVersion: body.draftVersion,
-          revision: { id: "draft", ...body.document },
+          revision: saved ?? { id: "draft", ...body.document },
         });
         if (result?.status === "invalid") return error("invalid_request", 400);
         if (result?.status !== "ok") return resultResponse(result, action);

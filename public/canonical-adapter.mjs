@@ -624,6 +624,48 @@ export function createCanonicalAdapter({
     },
     head: (projectId) => heads.get(projectId) ?? null,
     isUnknown: (projectId) => unknown.has(projectId),
+    // #69 head-update port: a validated section Apply/Undo receipt
+    // (section-api-adapter already proved draftVersion = base + 1)
+    // advances the write base so a later whole-draft Save CASes
+    // against the section revision instead of conflicting. Narrow
+    // and fail-closed: only the selected project, only from the
+    // exact current write base, only under the live lease, and
+    // never while a save/check is in flight or an unknown/conflict
+    // latch stands (those keep their reopen/check remedies). The
+    // caller (workspace-mount) owner-fences before calling; the
+    // server still re-verifies every write.
+    advanceHeadFromSectionReceipt(receipt) {
+      const blocked = (reason) => ({ action: "blocked", reason });
+      if (!enabled || closed || fenced || !current()) return blocked("no_live_lease");
+      const { projectId, baseRevisionId, baseDraftVersion, revisionId, draftVersion } =
+        receipt ?? {};
+      if (
+        !isId(projectId) ||
+        !isId(baseRevisionId) ||
+        !isId(revisionId) ||
+        revisionId === baseRevisionId ||
+        !isVersion(baseDraftVersion) ||
+        draftVersion !== baseDraftVersion + 1
+      )
+        return blocked("malformed_receipt");
+      if (selectedProject !== projectId) return blocked("wrong_editor");
+      if (inFlight.has(projectId) || pending.has(projectId)) return blocked("save_in_flight");
+      if (unknown.has(projectId)) return blocked("unknown_receipt_pending");
+      if (conflict.has(projectId)) return blocked("reopen_first");
+      const base = writeBases.get(projectId);
+      const known = heads.get(projectId);
+      if (
+        !base ||
+        base !== known ||
+        base.revisionId !== baseRevisionId ||
+        base.draftVersion !== baseDraftVersion
+      )
+        return blocked("stale_head");
+      const head = { revisionId, draftVersion };
+      heads.set(projectId, head);
+      writeBases.set(projectId, head);
+      return { action: "accept", reason: "section_receipt", head: { ...head } };
+    },
 
     async list() {
       const l = await ensureLease();

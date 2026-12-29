@@ -8,6 +8,7 @@ import {
 } from "./workspace-production-policy.mjs";
 import { legacyWorkspaceIngressDisabled } from "./workspace-ingress-fence.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
+import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
 // Pinned by the reviewed V0.5.9 production asset build. No environment value,
 // query parameter or test fixture can replace this. The source and incarnation
 // IDs are generated offline and are written to production only by the
@@ -59,13 +60,17 @@ export async function productionWorkspaceRoute(
     return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (
     !productionWorkspaceRequested(env) ||
-    (path !== STUDIO_CONFIG_PATH && !protectedPath(path) && !runtimeAsset)
+    (path !== STUDIO_CONFIG_PATH &&
+      path !== STUDIO_SECTION_CONFIG_PATH &&
+      !protectedPath(path) &&
+      !runtimeAsset)
   )
     return null;
-  const config = path === STUDIO_CONFIG_PATH;
+  const sectionConfig = path === STUDIO_SECTION_CONFIG_PATH;
+  const config = path === STUDIO_CONFIG_PATH || sectionConfig;
   // Validate the request before any backend fetch or database work.
   if (config) {
-    const preflight = studioWorkspaceConfig(request, {
+    const preflight = (sectionConfig ? studioSectionConfig : studioWorkspaceConfig)(request, {
       studioOrigin: env?.STUDIO_ORIGIN,
       enabled: false,
     });
@@ -98,6 +103,15 @@ export async function productionWorkspaceRoute(
   // Public config is presentation only; no D1 rows are read for anonymous
   // clients. The immutable descriptor and explicit readiness flags still
   // must exist. Every private API independently attests both databases.
+  // Section editing presentation (#69): a separate boolean, so the exact
+  // one-key workspace config above stays unchanged. True only with the same
+  // asset-only workspace proof and WORKSPACE_SECTION_EDITING exactly "on".
+  if (sectionConfig)
+    return studioSectionConfig(request, {
+      studioOrigin: env?.STUDIO_ORIGIN,
+      workspaceReady: !!verified,
+      env,
+    });
   if (config)
     return studioWorkspaceConfig(request, {
       studioOrigin: env?.STUDIO_ORIGIN,
