@@ -2877,7 +2877,8 @@ html[data-workspace-mount="on"] summary {
     min-height: 56px;
     padding-block: var(--lw-space-2);
   }
-  html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
+  html[data-workspace-mount="on"]
+    #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
     padding-top: var(--lw-space-4);
     padding-bottom: var(--lw-space-5);
   }
