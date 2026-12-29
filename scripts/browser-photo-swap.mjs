@@ -71,11 +71,12 @@ const server = http.createServer(async (req, res) => {
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
     if (assets.has(path)) {
-      const type = path.endsWith(".js")
-        ? "text/javascript"
-        : path.endsWith(".css")
-          ? "text/css"
-          : "text/html";
+      const type =
+        path.endsWith(".js") || path.endsWith(".mjs")
+          ? "text/javascript"
+          : path.endsWith(".css")
+            ? "text/css"
+            : "text/html";
       res.setHeader("content-type", type);
       res.end(assets.get(path));
       return;
