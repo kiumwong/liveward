@@ -5,7 +5,14 @@ import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
 import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
+import { mountPhotoEditor } from "/lw-photo-editor.mjs";
+import { listPhotoSlots } from "/lw-photo-slots.mjs";
+import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox,
+  makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
+// Photo editor (#165) draft: OFF by default. No mount, no customer-visible
+// change until a separate founder switch-on decision flips this gate.
+const LW_PHOTO_EDITOR_ENABLED = false;
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -618,6 +625,43 @@ function render(report = null) {
     $("discardCode").hidden = pendingCode === null;
     updateLabels();
     renderPhotoSwap();
+    if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoEditor) {
+      // Merged photo editor: commitDraft is the ONLY write path and the
+      // shared workspace-mount Save owns saving (no photo store, no
+      // captured projectId). saveLabel forwards only recognized
+      // save-state vocabulary from #workspaceSaveStatus; signed-out or
+      // dashboard copy is not a save label, so it reads as null and the
+      // editor truthfully shows "Unsaved changes", never a fake Saved.
+      const lwSaveLabels = new Set(["Saved", "Unsaved changes", "Saving\u2026",
+        "Check save status", "Not saved yet",
+        "Save conflict \u2014 choose which version to keep",
+        "Offline \u2014 changes not saved yet", "Couldn't save \u2014 retry",
+        "Signed out \u2014 changes not saved",
+        "Saved copy unavailable \u2014 your edits are kept here",
+        "Save limit reached \u2014 unsaved changes",
+        "A newer version exists \u2014 reopen before saving", "Save unavailable"]);
+      $("lwPhotoEditorMount").hidden = false;
+      window.__lwPhotoEditor = mountPhotoEditor({ root: $("lwPhotoEditorMount"), getHtml: () => html,
+        commit: (next, note) => commitDraft(next, note),
+        listCurated: listCuratedPhotos, swapCurated: swapCuratedPhoto,
+        onSelectionChange: (id, position) => {
+          if (LW_PHOTO_IFRAME_SELECT && id) lwBridge().highlight(id, position);
+        },
+        saveLabel: () => {
+          const t = document.getElementById("workspaceSaveStatus")?.textContent?.trim();
+          return lwSaveLabels.has(t) ? t : null;
+        } });
+    } else if (LW_PHOTO_EDITOR_ENABLED) window.__lwPhotoEditor.sync();
+    // Async autosave label changes between renders refresh the mirror.
+    if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoLabelObserver && window.MutationObserver) {
+      const lwStatusEl = document.getElementById("workspaceSaveStatus");
+      if (lwStatusEl) {
+        window.__lwPhotoLabelObserver = new MutationObserver(
+          () => window.__lwPhotoEditor?.refreshSaveLabel());
+        window.__lwPhotoLabelObserver.observe(lwStatusEl,
+          { childList: true, characterData: true, subtree: true });
+      }
+    }
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
   }
@@ -1117,12 +1161,38 @@ function updateFlow() {
 // though the page is fine. Track that case and, when the preview becomes
 // visible, swap in a fresh frame with the same document.
 let previewLoadedHidden = false;
+// Iframe photo click-select (lw-photo-preview-bridge.mjs security model):
+// sandbox="allow-scripts" only (never allow-same-origin) + per-render CSP
+// nonce, so only the injected bridge script runs; customer script and
+// inline handlers stay blocked. Kill switch: set false to restore
+// sandbox="" + script-src 'none' exactly. Validated selects can only
+// select a photo in the editor — never commit/save/read.
+const LW_PHOTO_IFRAME_SELECT = false; // ChatGPT defer 8173059472: do not relax isolation
+let lwPreviewBridge = null;
+function lwBridge() {
+  if (!lwPreviewBridge) {
+    lwPreviewBridge = attachPhotoPreviewSelect({
+      getFrame: () => $("preview"),
+      getSlots: () => listPhotoSlots(html),
+      onSelect: (id) => { window.__lwPhotoEditor?.selectSlot(id); },
+    });
+    window.__lwPreviewBridge = lwPreviewBridge; // verify/debug handle
+  }
+  return lwPreviewBridge;
+}
 const shown = (el) => typeof el.getClientRects !== "function" || el.getClientRects().length > 0;
 // Also re-check when the frame finishes loading: the preview may have been
 // hidden after srcdoc was set but before the document loaded.
 function watchPreviewLoad(frame) {
   frame.onload = () => {
     if (frame === $("preview") && !shown(frame)) previewLoadedHidden = true;
+    // Fresh preview document: re-outline the editor's selected photo.
+    if (frame === $("preview") && LW_PHOTO_IFRAME_SELECT) {
+      const st = window.__lwPhotoEditor?.state();
+      if (st?.selectedId)
+        lwBridge().highlight(st.selectedId,
+          listPhotoSlots(html).find((x) => x.id === st.selectedId)?.position ?? -1);
+    }
   };
 }
 // Changing srcdoc on a frame that already loaded a document is a navigation
@@ -1145,7 +1215,17 @@ function setPreview(doc) {
     frame = fresh;
   }
   watchPreviewLoad(frame);
-  frame.srcdoc = doc;
+  if (LW_PHOTO_IFRAME_SELECT) {
+    // Sandbox before srcdoc: sandbox changes apply on navigation.
+    applyPhotoPreviewSandbox(frame);
+    const nonce = makePreviewSecret(), token = makePreviewSecret();
+    lwBridge().setToken(token);
+    frame.srcdoc = photoPreviewDocument(doc, { nonce, token });
+  } else {
+    frame.setAttribute("sandbox", "");
+    lwBridge().setToken(null);
+    frame.srcdoc = doc;
+  }
   previewLoadedHidden = !shown(frame);
 }
 function revealPreview() {

@@ -1,0 +1,585 @@
+// Photo editor mounted in Studio #photosPanel (Job #165, local candidate,
+// merged copy Dec 28 22:20 ET, final lane Dec 28 22:34 ET: iframe
+// click-select via lw-photo-preview-bridge.mjs (nonce-CSP bridge, see that
+// file's security model), V8-parity CSS improvements, and decorative /
+// screen-reader preparation (NOT a screen-reader pass — deferred, no SR
+// run; DOM/ARIA assertions only).
+// Host contract: mountPhotoEditor({root,getHtml,commit,listCurated,
+// swapCurated,saveLabel}) — commit(nextHtml,note) is Studio commitDraft and
+// the ONLY write path: Apply/Remove/Undo/Restore = draft edit = dirty. The
+// editor owns NO store, NO Save/Check dispatch, NO receipt/baseRevision
+// (Dot shared-head ruling: one saved head, owned by workspace-mount
+// autosave/externalSave). saveState text mirrors host.saveLabel() (the
+// mount label); a legacy host.store/projectId is deliberately not read.
+// Clicking a photo inside the site-preview iframe selects it here via
+// selectSlot(), wired by the host through lw-photo-preview-bridge.mjs:
+// sandbox="allow-scripts" (never allow-same-origin) + per-render CSP
+// nonce so ONLY the injected bridge script runs and customer script /
+// inline handlers stay blocked. Thumbnail click-select in this panel is
+// the keyboard/screen-reader equivalent and remains primary. Host may
+// pass onSelectionChange(id, position) to highlight the preview photo.
+import{listPhotoSlots,applySlotEdit,removePhotoSlot,missingAltSlots,DEFAULT_FRAME}from"./lw-photo-slots.mjs";
+import{downscaleUpload,uploadBudgetChars}from"./lw-photo-upload.mjs";
+const el=(tag,attrs={},text="")=>{const e=document.createElement(tag);Object.assign(e,attrs);if(text)e.textContent=text;return e;};
+export function mountPhotoEditor(host){
+  const{root,getHtml,commit,listCurated,swapCurated,saveLabel,onSelectionChange}=host; // store/projectId deliberately not read
+  root.innerHTML="";
+  // V8 CSS (accent tokens, selected framing state, clipped preview, pill
+  // file button, equal framing pair, primary Apply, save-state pill) +
+  // clickdrag thumbnail/drag styles + sheet/thumbnail styles. V8 visual
+  // parity is NOT proven (no V8 frame locally); this is token-aligned CSS.
+  const style=el("style",{},`#lwPhotoEditor{display:grid;gap:10px;accent-color:var(--accent,#214d41)}#lwPhotoEditor h4{margin:0;font-size:16px}#lwPhotoEditor label{font-size:13px;font-weight:600}#lwPhotoEditor button,#lwPhotoEditor input,#lwPhotoEditor select{min-height:44px;box-sizing:border-box}#lwPhotoEditor select,#lwPhotoEditor input[type=text],#lwPhotoEditor input:not([type]),#lwPhotoEditor input[type=file],#lwPhotoEditor input[type=range]{width:100%}#lwPhotoEditor :focus-visible{outline:3px solid var(--accent,#214d41);outline-offset:2px}#lwPhotoEditor .row{display:flex;flex-wrap:wrap;gap:8px}#lwPhotoEditor .vpRow>button{flex:1 1 0;min-width:0;padding-inline:8px}#lwPhotoEditor .btnRow>button{flex:1 1 40%;min-width:0;padding-inline:8px}#lwPhotoEditor button[aria-pressed=true]{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoApply{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoUpload::file-selector-button{min-height:36px;margin-right:8px;padding:0 14px;border:1px solid var(--line-strong,#cbd6cd);border-radius:999px;background:var(--accent-soft,#e4eee5);color:var(--text,#22352e);font:inherit;font-weight:600;cursor:pointer}.lwPhotoPreviewWrap{overflow:hidden;border:1px solid var(--line,#dfe5df);border-radius:12px;background:var(--panel-muted,#f6f0e4);touch-action:none;cursor:grab}.lwPhotoPreviewWrap[data-dragging=true]{cursor:grabbing}#lwPhotoPreview{display:block;width:100%;aspect-ratio:16/9;max-height:220px;object-fit:cover;pointer-events:none;-webkit-user-drag:none}#lwPhotoSaveState{justify-self:start;margin:0;padding:4px 12px;border-radius:999px;background:var(--accent-soft,#e4eee5);font-size:13px;font-weight:600}#lwPhotoLive:empty{display:none}#lwPhotoEditor .btnRow{padding-top:8px;border-top:1px solid var(--line,#dfe5df)}#lwPhotoEditor [hidden],#lwPhotoSheetOpen[hidden],#lwPhotoSheetBackdrop[hidden]{display:none!important}#lwPhotoRemove{color:#9b2c2c}
+#lwPhotoEditor .sheetHead{display:flex;align-items:center;gap:8px}#lwPhotoEditor .sheetHead h4{flex:1}
+#lwPhotoSheetClose,#lwPhotoSheetOpen,#lwPhotoSheetBackdrop,.lwSheetHandle{display:none}
+#lwPhotoThumbsLabel{margin:0}
+#lwPhotoThumbs{display:flex;flex-wrap:wrap;gap:8px}
+#lwPhotoLibraryThumbs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#lwPhotoEditor .lwThumb{display:grid;gap:4px;align-content:start;padding:6px;text-align:left;font-size:12px;line-height:1.25;min-height:44px;min-width:44px;background:var(--panel-muted,#f6f0e4);border:2px solid var(--line,#dfe5df);border-radius:12px;color:var(--text,#22352e);font:inherit;font-weight:600;cursor:pointer}
+#lwPhotoThumbs .lwThumb{flex:0 1 96px}
+#lwPhotoEditor .lwThumb img{display:block;width:100%;aspect-ratio:4/3;height:auto;object-fit:cover;border-radius:8px;background:var(--panel-muted,#f6f0e4);pointer-events:none}
+#lwPhotoEditor .lwThumb .lwThumbLabel{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;min-height:2.5em}
+#lwPhotoEditor .lwThumb .lwThumbState{font-size:11px;font-weight:700;color:var(--accent,#214d41);min-height:1.25em}
+#lwPhotoEditor button:disabled,#lwPhotoEditor input:disabled,#lwPhotoEditor select:disabled{opacity:.55;cursor:not-allowed}
+@media (hover:hover){#lwPhotoEditor .lwThumb:hover{border-color:var(--accent,#214d41)}}
+#lwPhotoSaveState[data-state=saved]{background:var(--accent,#214d41);color:var(--accent-ink,#fff)}
+#lwPhotoSaveState[data-state=attention]{background:#fef3c7;color:#92400e}
+#lwPhotoEditor .lwSliderHead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+#lwPhotoEditor .lwSliderHead output{font-size:12px;font-weight:700;color:var(--muted,#62716a);font-variant-numeric:tabular-nums}
+#lwPhotoAltCount{margin:0;font-size:12px;color:var(--muted,#62716a);text-align:right}
+#lwPhotoEditor .lwThumb[aria-pressed=true]{border-color:var(--accent,#214d41);box-shadow:inset 0 0 0 2px var(--accent,#214d41);background:var(--accent-soft,#e4eee5);color:var(--text,#22352e)}
+@media (max-width:760px){
+#lwPhotoSheetBackdrop{display:block;position:fixed;inset:0;background:rgba(20,32,27,.45);z-index:59}
+#lwPhotoSheetBackdrop[hidden]{display:none}
+#lwPhotoEditor{position:fixed;left:0;right:0;bottom:0;z-index:60;max-height:82dvh;overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:64px;scroll-padding-bottom:168px;background:var(--panel,#fff);border-top:1px solid var(--line-strong,#cbd6cd);border-radius:16px 16px 0 0;box-shadow:0 -12px 32px rgba(20,32,27,.25);padding:0 16px calc(16px + env(safe-area-inset-bottom))}
+#lwPhotoEditor[data-sheet=closed]{display:none}
+#lwPhotoSheetOpen{display:block;width:100%}
+#lwPhotoSheetOpen[hidden]{display:none}
+#lwPhotoSheetClose{display:block;min-width:44px}
+.lwSheetHandle{display:block;width:44px;height:5px;border-radius:999px;background:var(--line-strong,#cbd6cd);margin:8px auto 4px}
+#lwPhotoEditor .sheetHead{position:sticky;top:0;background:var(--panel,#fff);padding:4px 0 8px;z-index:1}
+#lwPhotoEditor .btnRow{position:sticky;bottom:0;background:var(--panel,#fff);border-top:1px solid var(--line-strong,#cbd6cd);box-shadow:0 -8px 16px rgba(20,32,27,.12);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+#lwPhotoEditor .btnRow>button{flex:none;padding-inline:6px;font-size:13px}
+}
+@media (prefers-reduced-motion:no-preference) and (max-width:760px){#lwPhotoEditor{animation:lwSheetUp .22s ease-out}@keyframes lwSheetUp{from{transform:translateY(24px);opacity:.6}to{transform:none;opacity:1}}}`);
+  const backdrop=el("div",{id:"lwPhotoSheetBackdrop"});backdrop.setAttribute("aria-hidden","true");backdrop.hidden=true;
+  const openBtn=el("button",{id:"lwPhotoSheetOpen",type:"button"},"Edit a photo");openBtn.hidden=true;
+  const wrap=el("section",{id:"lwPhotoEditor"});wrap.setAttribute("aria-label","Photo editor");wrap.dataset.sheet="open";
+  const handle=el("div",{className:"lwSheetHandle"});handle.setAttribute("aria-hidden","true");
+  const title=el("h4",{id:"lwPhotoTitle",tabIndex:-1},"Edit a photo");
+  const closeBtn=el("button",{id:"lwPhotoSheetClose",type:"button"},"Close");closeBtn.setAttribute("aria-label","Close photo editor");
+  const head=el("div",{className:"sheetHead"});head.append(title,closeBtn);
+  const pickerLabel=el("label",{htmlFor:"lwPhotoPick"},"Photo to edit");
+  const picker=el("select",{id:"lwPhotoPick"});
+  const thumbsLabel=el("p",{id:"lwPhotoThumbsLabel",className:"hint"},"Placed photos — tap one to edit it");
+  const thumbs=el("div",{id:"lwPhotoThumbs",role:"group"});thumbs.setAttribute("aria-labelledby","lwPhotoThumbsLabel");
+  const preview=el("img",{id:"lwPhotoPreview",alt:"",draggable:false});preview.setAttribute("aria-hidden","true"); // preview duplicates the page photo; the description field below is the accessible source
+  const previewWrap=el("div",{className:"lwPhotoPreviewWrap",tabIndex:0});
+  previewWrap.setAttribute("role","group");
+  previewWrap.setAttribute("aria-roledescription","framing control");
+  previewWrap.setAttribute("aria-label","Photo framing preview");
+  previewWrap.setAttribute("aria-describedby","lwPhotoPreviewNote");
+  previewWrap.append(preview);
+  const previewNote=el("p",{id:"lwPhotoPreviewNote",className:"hint"},"Preview — drag to reposition, or focus the preview and use the arrow keys (Shift for bigger steps). Not saved until you Apply; it saves with your website.");
+  const libLabel=el("label",{htmlFor:"lwPhotoLibrary"},"Replace from library");
+  const libThumbs=el("div",{id:"lwPhotoLibraryThumbs"});libThumbs.setAttribute("role","group");libThumbs.setAttribute("aria-label","Library photos");
+  const library=el("select",{id:"lwPhotoLibrary"});
+  const altLabel=el("label",{htmlFor:"lwPhotoAlt"},"Describe this photo (alt text)");
+  const alt=el("input",{id:"lwPhotoAlt",maxLength:160});
+  const altHint=el("p",{id:"lwPhotoAltHint",className:"hint"},"Read aloud to screen-reader visitors. Up to 160 characters.");
+  alt.setAttribute("aria-describedby","lwPhotoAltHint");
+  const altCount=el("p",{id:"lwPhotoAltCount"});altCount.setAttribute("aria-hidden","true");
+  // Decorative is an explicit choice, never inferred from an empty field:
+  // empty + untoggled = missing description (warning, not blocking).
+  const decorativeLabel=el("label",{});decorativeLabel.style.cssText="display:flex;align-items:center;gap:10px;min-height:44px";
+  const decorative=el("input",{id:"lwPhotoDecorative",type:"checkbox"});decorative.style.cssText="width:24px;height:24px;min-height:24px;vertical-align:middle";
+  decorative.setAttribute("aria-describedby","lwPhotoDecorativeNote");
+  decorativeLabel.append(decorative,document.createTextNode(" Decorative only \u2014 this photo adds no information, so no description is needed."));
+  const decorativeNote=el("p",{id:"lwPhotoDecorativeNote",className:"hint"},
+    "Marked decorative: screen readers skip this photo, so the description field is off. Untick Decorative only to describe it instead.");
+  decorativeNote.hidden=true;
+  const altWarning=el("p",{id:"lwPhotoAltWarning",className:"hint"});altWarning.hidden=true;
+  altWarning.style.cssText="border-left:4px solid #b45309;padding-left:8px";
+  const altSummary=el("p",{id:"lwPhotoAltSummary",className:"hint"});altSummary.hidden=true;
+  // Stale-alt prompt: shown after a replacement when the previous photo had
+  // a description (or decorative marking). The old text is already cleared
+  // from the field; it comes back only if the person explicitly keeps it.
+  const altPrompt=el("div",{id:"lwPhotoAltPrompt"});altPrompt.hidden=true;
+  altPrompt.setAttribute("role","group");altPrompt.setAttribute("aria-labelledby","lwPhotoAltPromptText");
+  altPrompt.style.cssText="border:1px solid #b45309;border-radius:8px;padding:10px;display:grid;gap:8px";
+  const altPromptText=el("p",{id:"lwPhotoAltPromptText"});
+  const altPromptRow=el("div",{className:"row"});
+  const altKeep=el("button",{id:"lwPhotoAltKeep",type:"button"},"Keep previous description");
+  const altClear=el("button",{id:"lwPhotoAltClear",type:"button"},"Clear description");
+  altPromptRow.append(altKeep,altClear);altPrompt.append(altPromptText,altPromptRow);
+  const rightsLabel=el("label",{});rightsLabel.style.cssText="display:flex;align-items:center;gap:10px;min-height:44px";const rights=el("input",{id:"lwPhotoRights",type:"checkbox"});rights.style.cssText="width:24px;height:24px;min-height:24px;vertical-align:middle";
+  rightsLabel.append(rights,document.createTextNode(" I own or have permission to use photos I upload."));
+  const rightsNote=el("p",{id:"lwPhotoRightsNote",className:"hint"},"JPEG, PNG or WebP. Large photos are resized to fit the page.");
+  const uploadLabel=el("label",{htmlFor:"lwPhotoUpload"},"Or upload your photo");
+  const upload=el("input",{id:"lwPhotoUpload",type:"file",accept:"image/jpeg,image/png,image/webp"});
+  upload.setAttribute("aria-describedby","lwPhotoRightsNote");
+  const vpRow=el("div",{className:"row vpRow"});
+  const vpD=el("button",{id:"lwFrameDesktop",type:"button"},"Desktop framing");
+  const vpP=el("button",{id:"lwFramePhone",type:"button"},"Phone framing");
+  vpRow.append(vpD,vpP);
+  const sliders={};
+  const sliderRows=[];
+  for(const[k,label,min,max,step]of[["x","Horizontal position",0,100,1],["y","Vertical position",0,100,1],["zoom","Zoom",1,3,0.05]]){
+    const l=el("label",{htmlFor:"lwFrame"+k},label);
+    const out=el("output",{id:"lwFrame"+k+"Out"});out.setAttribute("aria-hidden","true");
+    const headRow=el("div",{className:"lwSliderHead"});headRow.append(l,out);
+    const s=el("input",{id:"lwFrame"+k,type:"range",min,max,step});sliders[k]=s;sliderRows.push(headRow,s);
+  }
+  const frameRow=el("div",{className:"row vpRow"});
+  const resetFrame=el("button",{id:"lwPhotoResetFrame",type:"button"},"Reset framing");
+  const removePhoto=el("button",{id:"lwPhotoRemove",type:"button"},"Remove this photo");
+  frameRow.append(resetFrame,removePhoto);
+  const saveState=el("p",{id:"lwPhotoSaveState",role:"status"},"Unsaved changes");
+  const live=el("p",{id:"lwPhotoLive",className:"hint"});live.setAttribute("aria-live","polite");live.setAttribute("aria-atomic","true");live.setAttribute("role","status");
+  const btnRow=el("div",{className:"row btnRow"});
+  const apply=el("button",{id:"lwPhotoApply",type:"button"},"Apply photo change");
+  const cancel=el("button",{id:"lwPhotoCancel",type:"button"},"Cancel");
+  const undo=el("button",{id:"lwPhotoUndo",type:"button"},"Undo photo change");
+  const restore=el("button",{id:"lwPhotoRestore",type:"button"},"Restore earlier version");
+  btnRow.append(apply,cancel,undo,restore);
+  wrap.append(style,handle,head,pickerLabel,picker,thumbsLabel,thumbs,previewWrap,previewNote,libLabel,libThumbs,library,altLabel,alt,altHint,altCount,decorativeLabel,decorativeNote,altWarning,altSummary,altPrompt,rightsLabel,rightsNote,uploadLabel,upload,vpRow,...sliderRows,frameRow,saveState,live,btnRow);
+  root.append(backdrop,openBtn,wrap);
+
+  let selectedId=null,viewport="desktop",renderedAlt=null,drafts=new Map(),undoStack=[],earlierHtml=null,lastUpload=null,uploadBusy=false;
+  let lastHtml=null,ownCommit=null;
+  // Phone bottom sheet (<=760px): dialog semantics, backdrop, scroll lock
+  // and focus trap apply only while the sheet is actually shown; desktop
+  // stays a static side panel with no dialog role or sheet chrome.
+  const phoneMq=window.matchMedia("(max-width:760px)");
+  let sheetOpen=true,priorBodyOverflow=null,thumbSig="",libThumbSig="",inerted=[];
+  const sheetActive=()=>phoneMq.matches&&sheetOpen&&!root.closest("[hidden]")&&root.getClientRects().length>0;
+  function applySheet(){
+    const phone=phoneMq.matches,active=sheetActive();
+    wrap.dataset.sheet=sheetOpen?"open":"closed";
+    backdrop.hidden=!active;
+    openBtn.hidden=!(phone&&!sheetOpen);
+    if(active){wrap.setAttribute("role","dialog");wrap.setAttribute("aria-modal","true");wrap.setAttribute("aria-labelledby","lwPhotoTitle");}
+    else{wrap.removeAttribute("role");wrap.removeAttribute("aria-modal");wrap.removeAttribute("aria-labelledby");}
+    if(active){if(priorBodyOverflow===null){priorBodyOverflow=document.body.style.overflow;document.body.style.overflow="hidden";}}
+    else if(priorBodyOverflow!==null){document.body.style.overflow=priorBodyOverflow;priorBodyOverflow=null;}
+    // Modal prep (SR pass still deferred): aria-modal alone does not stop
+    // screen-reader virtual-cursor or keyboard reach into the page behind
+    // the sheet, so inert the sheet's ancestor siblings while it is up.
+    // Restored exactly on close/desktop; elements already inert are left.
+    if(active&&!inerted.length){
+      for(let n=root;n&&n!==document.body;n=n.parentElement)
+        for(const sib of n.parentElement?.children??[])
+          if(sib!==n&&!sib.inert){sib.inert=true;inerted.push(sib);}
+    }else if(!active&&inerted.length){
+      for(const sib of inerted)sib.inert=false;
+      inerted=[];
+    }
+  }
+  function closeSheet(){if(!phoneMq.matches||!sheetOpen)return;sheetOpen=false;applySheet();openBtn.focus();}
+  function openSheet(){sheetOpen=true;applySheet();title.focus();}
+  closeBtn.onclick=closeSheet;openBtn.onclick=openSheet;backdrop.onclick=closeSheet;
+  if(phoneMq.addEventListener)phoneMq.addEventListener("change",applySheet);
+  // Tab/landing toggles hide ancestors; re-evaluate lock/backdrop then.
+  if(window.MutationObserver){const mo=new MutationObserver(()=>applySheet());
+    for(let n=root;n;n=n.parentElement)mo.observe(n,{attributes:true,attributeFilter:["hidden"]});}
+  const photoName=s=>s.id==="hero"?"Main photo":s.id.replace(/^photo-/,"Photo ").replace(/-/g," ");
+  const slots=()=>listPhotoSlots(getHtml());
+  const current=()=>slots().find(s=>s.id===selectedId)??slots()[0];
+  // Libfix: a draft is only valid for the exact slot state it started from.
+  // The editor mounts once and survives document replacement (sample ->
+  // created site, reopen, refine), slot ids repeat ("hero"), so an
+  // id-keyed draft goes stale and the first non-library Apply wrote the
+  // OLD document's src over the catalog photo, destroying catalog identity
+  // and every library alternative. Base-snapshot check discards such
+  // drafts; the person's own unapplied edits never move the slot, so they
+  // are never discarded by it.
+  const slotBase=s=>({src:s.src,alt:s.alt,decorative:s.decorative,source:s.source,
+    frameDesktop:{...s.frameDesktop},framePhone:{...s.framePhone}});
+  const baseMatches=(b,s)=>b.src===s.src&&b.alt===s.alt&&b.decorative===s.decorative
+    &&b.source===s.source
+    &&b.frameDesktop.x===s.frameDesktop.x&&b.frameDesktop.y===s.frameDesktop.y&&b.frameDesktop.zoom===s.frameDesktop.zoom
+    &&b.framePhone.x===s.framePhone.x&&b.framePhone.y===s.framePhone.y&&b.framePhone.zoom===s.framePhone.zoom;
+  function draft(){
+    const s=current();if(!s)return null;
+    const existing=drafts.get(s.id);
+    if(existing&&!baseMatches(existing.base,s))drafts.delete(s.id);
+    if(!drafts.has(s.id))drafts.set(s.id,{...slotBase(s),base:slotBase(s),libraryId:"",staleAlt:null});
+    return drafts.get(s.id);
+  }
+  // Editor commits are expected html changes; any other change is a
+  // different document/revision, so Undo/Restore must not resurrect the
+  // previous document's html into it.
+  function commitOwn(next,note){ownCommit=next;commit(next,note);}
+  function noteExternalChange(){
+    const h=getHtml();
+    if(lastHtml!==null&&h!==lastHtml&&h!==ownCommit){
+      if(undoStack.length||earlierHtml)say("The page changed outside the photo editor, so photo undo was reset.");
+      undoStack=[];earlierHtml=null;
+    }
+    if(h!==lastHtml)ownCommit=null;
+    lastHtml=h;
+  }
+  let lastSaid="";function say(m){live.textContent=m===lastSaid?m+"\u00a0":m;lastSaid=m;}
+  const draftAltState=d=>d.decorative?"decorative":d.alt.trim()?"described":"missing";
+  const missingNote=html=>{const n=missingAltSlots(html).length;
+    return n?` Note: ${n} photo${n===1?"":"s"} on this page ${n===1?"has":"have"} no description and ${n===1?"isn't":"aren't"} marked decorative \u2014 screen-reader visitors will get no description of ${n===1?"it":"them"}.`:"";};
+  // A replacement invalidates the old description AND any decorative
+  // marking. Stash them once (the first replacement's predecessor is the
+  // truthful "previous"); clear the field immediately so stale text can
+  // never ride along silently. suggestedAlt is the new photo's own
+  // description when it has one (library catalog), else "".
+  function replaceAlt(d,kind,suggestedAlt=""){
+    const prev=d.staleAlt??{alt:d.alt,decorative:d.decorative};
+    d.alt=suggestedAlt;d.decorative=false;
+    const worthAsking=(prev.alt.trim()||prev.decorative)&&!(suggestedAlt&&suggestedAlt===prev.alt&&!prev.decorative);
+    d.staleAlt=worthAsking?{...prev,kind,suggestedAlt}:null;
+    return d.staleAlt;
+  }
+  // Mirror only: the mount owns Saving/Saved/Check/conflict. Never paint
+  // our own Saved; unknown/absent host label reads as unsaved, not saved.
+  function setSaveState(){
+    let label=null;try{label=typeof saveLabel==="function"?saveLabel():null;}catch{label=null;}
+    saveState.textContent=typeof label==="string"&&label?label:"Unsaved changes";
+    saveState.dataset.state=saveState.textContent==="Saved"?"saved"
+      :/Check|conflict|Couldn't|Offline|Signed out|unavailable|limit|newer/i.test(saveState.textContent)?"attention":"unsaved";
+  }
+  let notifiedSelection=undefined;
+  function notifySelection(){
+    if(selectedId===notifiedSelection)return;
+    notifiedSelection=selectedId;
+    if(typeof onSelectionChange==="function"){
+      const s=current();
+      try{onSelectionChange(selectedId,s?s.position:-1);}catch{/* host highlight is best-effort */}
+    }
+  }
+  function sync(keepFocus=false){
+    noteExternalChange();
+    const list=slots();
+    if(!list.some(s=>s.id===selectedId))selectedId=list[0]?.id??null;
+    picker.replaceChildren(...(list.length?list.map(s=>{const dd=drafts.get(s.id);
+      const st=dd?draftAltState(dd):s.altState;
+      return el("option",{value:s.id},photoName(s)+(st==="missing"?" \u2014 no description":st==="decorative"?" \u2014 decorative":"")); })
+      :[el("option",{value:""},"No photos on this page")]));
+    picker.value=selectedId??"";
+    picker.disabled=!list.length;
+    const s=current(),d=draft();
+    // Library: curated alternatives for this position (real Studio catalog).
+    const curated=listCurated?listCurated(getHtml())[s?.position??0]:null;
+    const alts=curated?.alternatives??[];
+    library.replaceChildren(el("option",{value:""},"Keep current photo"),
+      ...(alts.map(a=>el("option",{value:a.id},a.title))));
+    library.value=d?.libraryId??"";
+    // Library choice previews immediately (sheet lane): the alternative's
+    // thumbnail src when the catalog provides one, else the draft src.
+    const previewSrc=(d?.libraryId?alts.find(a=>a.id===d.libraryId)?.src:undefined)??d?.src;
+    const empty=!s||!d;
+    if(empty){alt.value="";renderedAlt="";preview.removeAttribute("src");
+      altWarning.hidden=true;altSummary.hidden=true;altPrompt.hidden=true;decorative.checked=false;decorativeNote.hidden=true;altCount.textContent="";}
+    previewWrap.hidden=empty;
+    previewNote.textContent=empty?"No photos on this page. Undo brings the removed photo back."
+      :"Preview — drag to reposition, or focus the preview and use the arrow keys (Shift for bigger steps). Not saved until you Apply; it saves with your website.";
+    for(const c of[library,alt,decorative,rights,upload,vpD,vpP,apply,cancel,removePhoto])
+      c.disabled=empty||(uploadBusy&&(c===removePhoto||c===apply||c===upload));
+    for(const k of["x","y","zoom"])sliders[k].disabled=empty;
+    if(s&&d){
+      preview.src=previewSrc;preview.alt="";
+      const f=viewport==="desktop"?d.frameDesktop:d.framePhone;
+      preview.style.objectPosition=`${f.x}% ${f.y}%`;preview.style.transform=`scale(${f.zoom})`;
+      // Refresh the field when unfocused, or when it still shows the last
+      // rendered value (a replacement changed the draft under a focused
+      // field); never clobber text the person is actively typing.
+      if(document.activeElement!==alt||alt.value===renderedAlt)alt.value=d.alt;
+      renderedAlt=d.alt;
+      alt.disabled=d.decorative;
+      decorative.checked=d.decorative;
+      decorativeNote.hidden=!d.decorative;
+      altCount.textContent=d.alt.length+" of 160 characters";
+      const st=draftAltState(d);
+      altWarning.hidden=st!=="missing";
+      if(st==="missing")altWarning.textContent="No description yet. Add alt text above, or mark this photo decorative if it adds no information. You can still apply and save \u2014 screen-reader visitors will get no description of this photo.";
+      alt.setAttribute("aria-describedby",d.decorative?"lwPhotoAltHint lwPhotoDecorativeNote":st==="missing"?"lwPhotoAltHint lwPhotoAltWarning":"lwPhotoAltHint");
+      const others=list.filter(x=>x.id!==s.id&&(drafts.get(x.id)?draftAltState(drafts.get(x.id)):x.altState)==="missing").length;
+      altSummary.hidden=!others;
+      if(others)altSummary.textContent=`${others} other photo${others===1?"":"s"} on this page ${others===1?"has":"have"} no description and ${others===1?"isn't":"aren't"} marked decorative.`;
+      const stale=d.staleAlt;
+      altPrompt.hidden=!stale;
+      if(stale){
+        const prev=stale.decorative?"This photo was marked decorative (no description).":`The previous description was \u201c${stale.alt}\u201d.`;
+        altPromptText.textContent=stale.kind==="library"
+          ?`You replaced this photo. ${prev} The description field now shows the library photo's own description. Keep the previous one only if it still describes the new photo.`
+          :`You replaced this photo, so its old description was cleared. ${prev} Keep it only if it still describes the new photo.`;
+        altKeep.textContent=stale.decorative?"Keep decorative marking":"Keep previous description";
+        altClear.textContent=stale.kind==="library"?"Use library description":"Clear description";
+      }
+      sliders.x.value=f.x;sliders.y.value=f.y;sliders.zoom.value=f.zoom;
+      paintSliderText(f);
+    }
+    // Placed-photo thumbnails (click-select): rebuild only when
+    // identity/selection changes, so slider syncs don't churn images or
+    // drop focus; restore focus if rebuilt.
+    const effSrc=x=>x.id===selectedId&&previewSrc?previewSrc:(drafts.get(x.id)?.src??x.src);
+    const tSig=list.map(x=>x.id+":"+effSrc(x).length+":"+effSrc(x).slice(-24)).join("|")+"#"+selectedId;
+    thumbsLabel.hidden=!list.length;thumbs.hidden=!list.length;
+    if(tSig!==thumbSig){thumbSig=tSig;
+      const focusId=thumbs.contains(document.activeElement)?document.activeElement.dataset.slotId:null;
+      thumbs.replaceChildren(...list.map(x=>{
+        const b=el("button",{type:"button",className:"lwThumb"});
+        b.dataset.slotId=x.id;b.dataset.lwThumb=x.id;
+        b.setAttribute("aria-pressed",String(x.id===selectedId));
+        b.setAttribute("aria-label","Edit "+photoName(x)+(x.id===selectedId?", currently selected":""));
+        b.title=photoName(x);
+        const im=el("img",{alt:"",loading:"lazy",decoding:"async",draggable:false});im.src=effSrc(x);
+        const lab=el("span",{className:"lwThumbLabel"},photoName(x));
+        const state=el("span",{className:"lwThumbState"},x.id===selectedId?"\u2713 Selected":"");
+        state.setAttribute("aria-hidden","true");
+        b.append(im,lab,state);
+        b.onclick=()=>{selectedId=x.id;sync();say("Editing "+photoName(x)+". Preview \u2014 not saved.");
+          thumbs.querySelector(`[data-slot-id="${CSS.escape(x.id)}"]`)?.focus();};
+        return b;}));
+      if(focusId)thumbs.querySelector(`[data-slot-id="${CSS.escape(focusId)}"]`)?.focus();
+    }
+    // Library thumbnails: Keep current + alternatives, two-way synced with
+    // the select (kept for compatibility); same signature/focus rules.
+    const lSig=(s?.id??"")+"|"+alts.map(a=>a.id).join("|")+"#"+(d?.libraryId??"");
+    libThumbs.hidden=!alts.length||empty;
+    if(lSig!==libThumbSig){libThumbSig=lSig;
+      const focusLib=libThumbs.contains(document.activeElement)?document.activeElement.dataset.libraryId:null;
+      const mkThumb=(id,label,src)=>{
+        const b=el("button",{type:"button",className:"lwThumb"});b.dataset.libraryId=id;
+        b.setAttribute("aria-pressed",String((d?.libraryId??"")===id));
+        b.setAttribute("aria-label",(id?"Replace with "+label:label)+((d?.libraryId??"")===id?", currently selected":""));
+        b.title=label;
+        if(src){const im=el("img",{alt:"",loading:"lazy",decoding:"async",draggable:false});im.src=src;b.append(im);}
+        const lab=el("span",{className:"lwThumbLabel"},label);
+        const state=el("span",{className:"lwThumbState"},(d?.libraryId??"")===id?"\u2713 Selected":"");
+        state.setAttribute("aria-hidden","true");
+        b.append(lab,state);
+        b.onclick=()=>chooseLibrary(id);
+        return b;};
+      libThumbs.replaceChildren(mkThumb("","Keep current photo",s?.src),
+        ...alts.map(a=>mkThumb(a.id,a.title,a.src)));
+      if(focusLib!==null&&focusLib!==undefined)libThumbs.querySelector(`[data-library-id="${CSS.escape(focusLib)}"]`)?.focus();
+    }
+    const curFrame=d?(viewport==="desktop"?d.frameDesktop:d.framePhone):null;
+    resetFrame.textContent="Reset "+viewport+" framing";
+    resetFrame.disabled=!curFrame||(curFrame.x===DEFAULT_FRAME.x&&curFrame.y===DEFAULT_FRAME.y&&curFrame.zoom===DEFAULT_FRAME.zoom);
+    vpD.setAttribute("aria-pressed",String(viewport==="desktop"));
+    vpP.setAttribute("aria-pressed",String(viewport==="phone"));
+    undo.disabled=!undoStack.length;
+    restore.disabled=!earlierHtml||earlierHtml===getHtml();
+    setSaveState();
+    applySheet();
+    notifySelection();
+    if(keepFocus)picker.focus();
+  }
+  picker.onchange=()=>{selectedId=picker.value;sync();say("Editing "+picker.options[picker.selectedIndex].textContent+". Preview — not saved.");};
+  function chooseLibrary(id){const d=draft(),s=current();if(!d||!s)return;d.libraryId=id;
+    if(id){d.frameDesktop={...DEFAULT_FRAME};d.framePhone={...DEFAULT_FRAME};
+      // Peek at the swap to learn the library photo's own description, so
+      // the field never carries the previous photo's text into Apply
+      // (previously Apply overwrote the catalog alt with the stale one).
+      let suggested="";
+      if(swapCurated){const peek=swapCurated(getHtml(),s.position,id);
+        if(peek.ok)suggested=listPhotoSlots(peek.html)[s.position]?.alt??"";}
+      const stale=replaceAlt(d,"library",suggested);
+      say("Library photo chosen. Framing reset."+(stale?" Check the description \u2014 the previous one is not kept unless you choose it.":" Description updated for the new photo.")+" Preview \u2014 not saved.");}
+    else if(d.staleAlt?.kind==="library"){ // un-replacing restores the original description exactly
+      d.alt=d.staleAlt.alt;d.decorative=d.staleAlt.decorative;d.staleAlt=null;
+      say("Kept current photo. Its description is back as it was. Preview \u2014 not saved.");}
+    sync();}
+  library.onchange=()=>chooseLibrary(library.value);
+  alt.oninput=()=>{const d=draft();if(!d)return;d.alt=alt.value;renderedAlt=alt.value;
+    if(alt.value.trim()&&d.staleAlt)d.staleAlt=null; // typing a new description resolves the prompt
+    sync();alt.focus();};
+  decorative.onchange=()=>{const d=draft();if(!d)return;d.decorative=decorative.checked;
+    if(decorative.checked)d.staleAlt=null; // explicit decorative choice resolves the prompt; typed alt stays in the draft if un-toggled before Apply
+    say(decorative.checked?"Marked decorative. Screen readers will skip this photo. Preview \u2014 not saved."
+                           :"Decorative marking removed. Add a description, or this photo will have none. Preview \u2014 not saved.");
+    sync();decorative.focus();};
+  altKeep.onclick=()=>{const d=draft();if(!d?.staleAlt)return;
+    d.alt=d.staleAlt.alt;d.decorative=d.staleAlt.decorative;d.staleAlt=null;
+    say(d.decorative?"Kept the decorative marking for the new photo. Preview \u2014 not saved."
+                    :"Previous description kept. Check it still describes the new photo. Preview \u2014 not saved.");
+    sync();(d.decorative?decorative:alt).focus();};
+  altClear.onclick=()=>{const d=draft();if(!d?.staleAlt)return;
+    const kind=d.staleAlt.kind;d.staleAlt=null;
+    say(kind==="library"?"Using the library photo's description. Preview \u2014 not saved."
+                        :"Description cleared. Add a new one, or mark the photo decorative. Preview \u2014 not saved.");
+    sync();alt.focus();};
+  vpD.onclick=()=>{viewport="desktop";sync();};
+  vpP.onclick=()=>{viewport="phone";sync();};
+  for(const k of["x","y","zoom"])sliders[k].oninput=()=>{const d=draft();if(!d)return;
+    const f=viewport==="desktop"?d.frameDesktop:d.framePhone;f[k]=Number(sliders[k].value);sync();sliders[k].focus();};
+  // Drag framing: the photo content follows the pointer, so dragging right
+  // lowers object-position x (more of the left side shows). Sliders stay in
+  // sync; nothing is committed until Apply, exactly like slider framing.
+  let drag=null;
+  const clampFrame=f=>{f.x=Math.min(100,Math.max(0,f.x));f.y=Math.min(100,Math.max(0,f.y));};
+  function paintSliderText(f){
+    sliders.x.setAttribute("aria-valuetext",Math.round(f.x)+" percent across");
+    sliders.y.setAttribute("aria-valuetext",Math.round(f.y)+" percent down");
+    sliders.zoom.setAttribute("aria-valuetext",Number(f.zoom).toFixed(2)+" times zoom");
+    for(const k of["x","y","zoom"]){const o=document.getElementById("lwFrame"+k+"Out");
+      if(o)o.textContent=k==="zoom"?Number(f.zoom).toFixed(2)+"\u00d7":Math.round(f[k])+"%";}
+  }
+  function paintFrame(){
+    const d=draft();if(!d)return;
+    const f=viewport==="desktop"?d.frameDesktop:d.framePhone;
+    preview.style.objectPosition=`${f.x}% ${f.y}%`;preview.style.transform=`scale(${f.zoom})`;
+    sliders.x.value=f.x;sliders.y.value=f.y;sliders.zoom.value=f.zoom;
+    paintSliderText(f);
+  }
+  previewWrap.addEventListener("pointerdown",e=>{
+    const d=draft();if(!d||e.button>0)return;
+    const f=viewport==="desktop"?d.frameDesktop:d.framePhone;
+    drag={id:e.pointerId,startX:e.clientX,startY:e.clientY,x:f.x,y:f.y,
+      w:previewWrap.getBoundingClientRect().width||1,h:previewWrap.getBoundingClientRect().height||1,moved:false};
+    try{previewWrap.setPointerCapture(e.pointerId);}catch{/* inactive pointer: drag still tracked on the element */}
+    previewWrap.dataset.dragging="true";
+  });
+  previewWrap.addEventListener("pointermove",e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    const d=draft();if(!d)return;
+    const f=viewport==="desktop"?d.frameDesktop:d.framePhone;
+    f.x=drag.x-(e.clientX-drag.startX)/drag.w*100;
+    f.y=drag.y-(e.clientY-drag.startY)/drag.h*100;
+    clampFrame(f);
+    if(Math.abs(e.clientX-drag.startX)+Math.abs(e.clientY-drag.startY)>3)drag.moved=true;
+    paintFrame();
+  });
+  const endDrag=e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    const moved=drag.moved;drag=null;delete previewWrap.dataset.dragging;
+    sync();
+    if(moved)say(viewport+" framing moved. Preview — not saved until you Apply; it saves with your website.");
+  };
+  previewWrap.addEventListener("pointerup",endDrag);
+  previewWrap.addEventListener("pointercancel",endDrag);
+  previewWrap.addEventListener("keydown",e=>{
+    const step=e.shiftKey?10:2;let dx=0,dy=0;
+    if(e.key==="ArrowRight")dx=step;else if(e.key==="ArrowLeft")dx=-step;
+    else if(e.key==="ArrowDown")dy=step;else if(e.key==="ArrowUp")dy=-step;else return;
+    const d=draft();if(!d)return;
+    e.preventDefault();
+    const f=viewport==="desktop"?d.frameDesktop:d.framePhone;
+    f.x-=dx;f.y-=dy;clampFrame(f);paintFrame();sync();previewWrap.focus();
+    say(viewport+" framing moved. Preview — not saved until you Apply; it saves with your website.");
+  });
+  resetFrame.onclick=()=>{
+    const d=draft();if(!d)return;
+    if(viewport==="desktop")d.frameDesktop={...DEFAULT_FRAME};else d.framePhone={...DEFAULT_FRAME};
+    sync();resetFrame.focus();
+    say((viewport==="desktop"?"Desktop":"Phone")+" framing reset to centered, no zoom. The other framing is unchanged. Preview — not saved until you Apply; it saves with your website.");
+  };
+  removePhoto.onclick=()=>{
+    const s=current();if(!s)return;
+    const out=removePhotoSlot(getHtml(),s.id);
+    if(!out.ok){say("That photo is no longer on the page.");sync();return;}
+    const d=drafts.get(s.id);
+    const hadPreview=!!d&&(d.libraryId||d.src!==s.src||d.alt!==s.alt||d.decorative!==s.decorative||d.staleAlt||
+      JSON.stringify(d.frameDesktop)!==JSON.stringify(s.frameDesktop)||
+      JSON.stringify(d.framePhone)!==JSON.stringify(s.framePhone));
+    earlierHtml=getHtml();
+    undoStack.push(getHtml());
+    drafts.delete(s.id);upload.value="";
+    const remaining=listPhotoSlots(out.html);
+    selectedId=(remaining[s.position]??remaining[s.position-1]??remaining[0])?.id??null;
+    commitOwn(out.html,"Removed photo "+s.id);
+    say(photoName(s)+" removed from the page."+(hadPreview?" Its unapplied preview changes were discarded.":"")
+      +" Unsaved changes — Undo photo change brings it back exactly; it saves with your website."+missingNote(out.html));
+    sync();
+    if(remaining.length)picker.focus();else undo.focus();
+  };
+  upload.onchange=async()=>{
+    const file=upload.files[0];if(!file||uploadBusy)return;
+    if(!["image/jpeg","image/png","image/webp"].includes(file.type)){say("That image couldn't be used. Choose a JPEG, PNG or WebP.");upload.value="";return;}
+    if(!rights.checked){say("Confirm you have the right to use photos you upload.");rights.focus();upload.value="";return;}
+    const slotAtStart=current();if(!slotAtStart)return;
+    uploadBusy=true;upload.disabled=true;apply.disabled=true;wrap.setAttribute("aria-busy","true");
+    say("Preparing your photo\u2026");
+    try{
+      const budgetChars=uploadBudgetChars(getHtml().length,slotAtStart.src.length);
+      const out=await downscaleUpload(file,{budgetChars});
+      if(!out.ok){
+        say(out.reason==="too_large"?"That photo is over 25 MB. Choose a smaller photo."
+          :out.reason==="page_too_full"?"This page is too full for an uploaded photo. Remove something first."
+          :out.reason==="does_not_fit"?"That photo doesn't fit within the page limit of 160,000 characters, even resized. Choose a simpler photo."
+          :"That image couldn't be used. Choose a JPEG, PNG or WebP.");
+        upload.value="";return;
+      }
+      // The person may have switched photos while it was resizing: never
+      // drop the upload onto a different photo than the one they chose.
+      if(current()?.id!==slotAtStart.id){say("Photo changed while yours was preparing. Choose it again for this photo.");upload.value="";return;}
+      const d=draft();if(!d)return;
+      d.src=out.src;d.source="upload:local";d.libraryId="";
+      const staleUpload=replaceAlt(d,"upload","");
+      d.frameDesktop={...DEFAULT_FRAME};d.framePhone={...DEFAULT_FRAME};
+      lastUpload={width:out.width,height:out.height,originalWidth:out.originalWidth,originalHeight:out.originalHeight,resized:out.resized,chars:out.chars,budgetChars};
+      say((out.resized?`Uploaded photo resized to ${out.width}\u00d7${out.height} to fit the page. Framing reset.`
+                      :"Uploaded photo chosen. Framing reset.")
+        +(staleUpload?" Its old description was cleared \u2014 keep it only if it still describes this photo."
+                      :" Add a description for it, or mark it decorative.")
+        +" Apply to add it to your draft; it saves with your website.");
+      sync();
+    }finally{uploadBusy=false;wrap.removeAttribute("aria-busy");sync();}
+  };
+  apply.onclick=()=>{
+    const s=current(),d=draft();if(!s||!d)return;
+    // An unresolved upload prompt means the old description's fate was
+    // never decided; Apply must not decide it silently either way. (A
+    // library prompt may apply as-is: the field already holds the new
+    // photo's own description, not the stale one.)
+    if(d.staleAlt?.kind==="upload"&&!d.alt.trim()&&!d.decorative){
+      say("Choose whether to keep or clear the previous description first.");
+      altKeep.focus();return;}
+    let html=getHtml();
+    // Defense in depth (libfix): unless the person replaced the photo
+    // (library/upload), Apply never writes a src different from the
+    // slot's current one.
+    if(!d.libraryId&&d.source!=="upload:local"&&d.src!==s.src){d.src=s.src;d.source=s.source;}
+    if(d.libraryId&&swapCurated){
+      const out=swapCurated(html,s.position,d.libraryId);
+      if(!out.ok){say("That photo change didn't work.");return;}
+      html=out.html;
+      const swapped=listPhotoSlots(html)[s.position];
+      d.src=swapped.src;d.source="catalog:"+d.libraryId;
+    }
+    const edit={id:s.id,src:d.src,alt:d.decorative?"":d.alt,decorative:d.decorative,source:d.source,frameDesktop:d.frameDesktop,framePhone:d.framePhone};
+    // Library swap may rename data-slot; address the swapped tag by position.
+    const targetId=d.libraryId?(listPhotoSlots(html)[s.position]?.id??s.id):s.id;
+    const out=applySlotEdit(html,targetId,edit);
+    if(!out.ok){say(out.reason==="does_not_fit"?"That photo doesn't fit within the page limit of 160,000 characters.":"That photo is no longer on the page.");return;}
+    if(out.html===getHtml()){say("No change to apply.");sync();return;} // double-Apply: truthful no-op, no duplicate Undo
+    earlierHtml=getHtml();
+    undoStack.push(getHtml());
+    drafts.delete(s.id);
+    commitOwn(out.html,"Edited photo "+s.id);
+    say("Photo change applied. Unsaved changes."+missingNote(out.html));
+    sync();
+  };
+  cancel.onclick=()=>{const s=current();if(s)drafts.delete(s.id);upload.value="";picker.focus();sync();say("Photo preview cancelled. Nothing changed.");};
+  undo.onclick=()=>{const prev=undoStack.pop();if(prev===undefined)return;if(prev===earlierHtml)earlierHtml=null;drafts.clear();upload.value="";commitOwn(prev,"Undid photo change");say("Photo change undone.");sync();};
+  restore.onclick=()=>{if(!earlierHtml||earlierHtml===getHtml()){earlierHtml=null;sync();return;}
+    const target=earlierHtml;earlierHtml=null;undoStack.push(getHtml());drafts.clear();upload.value="";
+    commitOwn(target,"Restored earlier photo version");
+    say("Restored earlier version — unsaved new revision. This is not Undo and does not publish.");sync();};
+  wrap.addEventListener("keydown",e=>{
+    if(e.key==="Escape"){if(sheetActive()){e.preventDefault();closeSheet();}else cancel.onclick();return;}
+    if(e.key==="Tab"&&sheetActive()){
+      const f=[...wrap.querySelectorAll("button:not([disabled]),input:not([disabled]),select:not([disabled]),.lwPhotoPreviewWrap[tabindex]")]
+        .filter(x=>x.getClientRects().length>0);
+      if(!f.length)return;
+      const i=f.indexOf(document.activeElement);
+      if(e.shiftKey&&(i<=0)){e.preventDefault();f[f.length-1].focus();}
+      else if(!e.shiftKey&&(i===f.length-1||i<0)){e.preventDefault();f[0].focus();}
+    }});
+  sync();
+  return{sync,refreshSaveLabel:setSaveState,
+    // Iframe click-select entry point (bridge-validated id only; unknown
+    // ids are refused, never guessed). Does not steal focus: the person
+    // clicked the preview, the panel updates and announces politely.
+    selectSlot(id){const s=slots().find(x=>x.id===id);if(!s)return false;
+      selectedId=id;sync();say("Editing "+photoName(s)+". Preview \u2014 not saved.");return true;},state:()=>{const d=draft();return{selectedId,sheetOpen,sheetActive:sheetActive(),phone:phoneMq.matches,saveState:saveState.textContent,lastUpload,restoreAvailable:!!earlierHtml&&earlierHtml!==getHtml(),slots:slots().map(s=>s.id),
+    altState:d?draftAltState(d):null,decorative:!!d?.decorative,staleAltPending:!!d?.staleAlt,
+    missingAltCount:missingAltSlots(getHtml()).length,viewport,
+    frame:d?{...(viewport==="desktop"?d.frameDesktop:d.framePhone)}:null};}};
+}
