@@ -1536,6 +1536,17 @@ async function runInspirationJourney({
       globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
     );
     assert.match(await createLabel(), /^Create website/);
+    // Opening the editor keeps what is staged, too. Publishing isn't available here.
+    const staged = '#lw-library input[value="newsletter-signup"]';
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    assert.ok(await p.isChecked(staged));
+    assert.ok(await p.isDisabled("#lw-route-publish"));
+    await p.click("#lw-route-editor");
+    assert.ok(await p.isHidden("#lw-inspiration"));
+    await p.click("#lw-route-inspiration");
+    await p.click("#lw-route-library");
+    assert.ok(await p.isChecked(staged));
     assert.deepEqual(errors, []);
     console.log(
       "PASS native inspiration at " +

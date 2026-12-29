@@ -441,6 +441,36 @@ try {
       () => !globalThis.document.querySelector(".lw-landing-inspire-chip[data-state=checking]"),
     );
     await click(apply);
+    // Add to brief adds that one link. Other staged choices stay staged.
+    await click('button[aria-label="Remove inspiration website https://blocked.example/"]');
+    await click(launch);
+    await click("#lw-library .feature:first-child input");
+    await click("#lw-route-analyze");
+    await page.fill("#lw-landing-ref", "https://blocked.example/");
+    await page.check("#lw-landing-rights");
+    await click("#lw-landing-inspire-add");
+    assert.equal(
+      await createStatus(),
+      "Website added to your brief. Your other choices are still staged in Inspiration.",
+    );
+    assert.equal((await references()).length, 3);
+    assert.match(await stored(), /blocked\.example/);
+    assert.deepEqual(await state(), ids.slice(2, 6));
+    await click(launch);
+    assert.ok(await page.isChecked("#lw-library .feature:first-child input"));
+    assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 3);
+    // With three websites already in the idea, swapping one goes through Use inspiration.
+    await click("#lw-library .feature:first-child input");
+    await click("#lw-route-analyze");
+    await click('button[aria-label="Remove inspiration website https://blocked.example/"]');
+    await page.fill("#lw-landing-ref", "https://other.example/");
+    await page.check("#lw-landing-rights");
+    await click("#lw-landing-inspire-add");
+    assert.match(await page.innerText("#lw-landing-inspire-error"), /already has three/);
+    await page.fill("#lw-landing-ref", "https://blocked.example/");
+    await click("#lw-landing-inspire-add");
+    assert.equal((await references()).length, 3);
+    assert.equal(await createStatus(), "Inspiration added to your brief.");
     // A real account change drops what is staged and makes every site pending again.
     await click(launch);
     await click("#lw-library .feature:first-child input");

@@ -1161,6 +1161,14 @@ export function mountLanding({
       err.textContent = "That URL is too long.";
       return;
     }
+    // Add to brief puts this one link in the idea. Everything else staged stays staged.
+    const idea = analyzeOnAdd ? null : beforeInspiration;
+    const replaces = idea ? idea.findIndex(({ ref }) => ref.url === u.href) : -1;
+    if (idea?.length >= 3 && replaces === -1) {
+      err.textContent =
+        "Your idea already has three websites. Choose Use inspiration to apply your changes first.";
+      return;
+    }
     // Same caps restore() applies, so add/restore cannot disagree.
     inspireRefs.push({
       url: u.href,
@@ -1176,11 +1184,21 @@ export function mountLanding({
     renderInspire();
     sync();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
-    if (!analyzeOnAdd && leavePage) leavePage("commit");
-    else if (!enterPage) closeDlg($("lw-landing-inspire-dialog"));
+    if (idea) {
+      const added = copyPicks(inspireRefs.at(-1));
+      if (replaces === -1) idea.push(added);
+      else idea[replaces] = added;
+      leavePage();
+      sync();
+    } else if (!enterPage) closeDlg($("lw-landing-inspire-dialog"));
     if (signedIn && !checkingInspiration && analyzeOnAdd) {
       void checkInspiration(inspireRefs.at(-1));
-    } else announce("Inspiration added to your brief.");
+    } else
+      announce(
+        stagedInspiration
+          ? "Website added to your brief. Your other choices are still staged in Inspiration."
+          : "Inspiration added to your brief.",
+      );
   }
   $("lw-landing-site-name").addEventListener("input", (e) => {
     autoName = false;
