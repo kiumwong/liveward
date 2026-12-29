@@ -2064,7 +2064,7 @@ html[data-workspace-mount="on"] #lw-studio-nav button:disabled {
   opacity: 0.58;
   cursor: not-allowed;
 }
-html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root:not([hidden])) {
+html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
   max-width: 1216px;
   padding: 36px clamp(16px, 4vw, 48px) 60px;
 }
@@ -2291,7 +2291,8 @@ html[data-workspace-mount="on"] #lw-inspiration .lw-landing-field input {
   html[data-workspace-mount="on"] .lw-chooser {
     grid-template-columns: minmax(0, 1fr);
   }
-  html[data-workspace-mount="on"] #studioMain:has(#lw-landing-root:not([hidden])) {
+  html[data-workspace-mount="on"]
+    #studioMain:has(#lw-landing-root[data-lw-landing-mounted="true"]) {
     padding: 24px 16px 40px;
   }
   html[data-workspace-mount="on"] .lw-surface,
@@ -2774,5 +2775,46 @@ html[data-workspace-mount="on"] #paletteStudio .palette-dirty-hint:focus-visible
   html[data-workspace-mount="on"] #paletteStudio button:focus-visible,
   html[data-workspace-mount="on"] #paletteStudio input:focus-visible {
     outline: 3px solid Highlight;
+  }
+}
+
+/* V8 shared shell: keep the same brand and navigation across mounted stages. */
+html[data-workspace-mount="on"]
+  body:has(#lw-landing-root[data-lw-landing-mounted="true"])
+  > header {
+  padding-inline: max(clamp(16px, 4vw, 48px), calc((100% - 1120px) / 2));
+  gap: 12px;
+}
+html[data-workspace-mount="on"] #homeButton .wordmark {
+  color: #214d41;
+}
+html[data-workspace-mount="on"] #lw-landing-profile {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  flex: 0 0 44px;
+}
+html[data-workspace-mount="on"] #lw-studio-nav button {
+  border-radius: 10px;
+}
+html[data-workspace-mount="on"] #lw-landing-root .lw-landing-card textarea {
+  min-height: 140px;
+  padding: 12px;
+  border: 1px solid var(--lw-line);
+  border-radius: 10px;
+}
+@media (max-width: 700px) {
+  html[data-workspace-mount="on"]
+    body:has(#lw-landing-root[data-lw-landing-mounted="true"])
+    > header {
+    padding-inline: 16px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  html[data-workspace-mount="on"] #homeButton .wordmark {
+    font-size: 20px;
+  }
+  html[data-workspace-mount="on"] #lw-landing-root .lw-landing-card textarea {
+    min-height: 120px;
   }
 }

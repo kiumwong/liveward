@@ -50,7 +50,7 @@
       </button>
       <nav id="lw-studio-nav" aria-label="Studio">
         <button id="lw-route-create" type="button">Create</button>
-        <button id="lw-route-inspiration" aria-haspopup="dialog" type="button">Inspiration</button>
+        <button id="lw-route-inspiration" type="button">Inspiration</button>
         <button id="lw-route-editor" disabled type="button">Editor</button>
         <button
           id="lw-route-publish"
@@ -66,8 +66,29 @@
       <button id="lw-landing-login" type="button" hidden>Log in</button>
       <button id="lw-landing-get-started" class="primary" type="button" hidden>Get started</button>
       <button id="lw-landing-my-websites" type="button" hidden>My websites</button>
-      <button id="lw-landing-profile" type="button" aria-label="Open profile" hidden>
-        Profile
+      <button
+        id="lw-landing-profile"
+        class="profile-button"
+        type="button"
+        aria-label="Open profile"
+        title="Profile"
+        hidden
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <circle cx="12" cy="8" r="3.5" />
+          <path d="M5 20v-2a7 7 0 0 1 14 0v2" />
+        </svg>
       </button>
       <button id="projectsButton" type="button" disabled>Your websites</button>
       <button
