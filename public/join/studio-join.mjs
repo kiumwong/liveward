@@ -1019,7 +1019,7 @@ export function createMountedBoundGeneration({
   return freeze({
     stopWaiting: () => client.stopWaiting(),
     // references: checked inspiration evidence for this one generation (#229).
-    async submit(kind, { references = [] } = {}) {
+    async submit(kind, { references = [], libraryFeatures = [] } = {}) {
       if (active) return freeze({ status: "local_busy" });
       if (!["generate", "refine"].includes(kind))
         return freeze({ status: "blocked", reason: "invalid_kind" });
@@ -1029,10 +1029,11 @@ export function createMountedBoundGeneration({
       try {
         port = seam?.captureCanonicalGeneration?.(kind);
         displayed = port
-          ? createAccountEditorSnapshot(
-              owner,
-              references.length ? { ...port.input, references } : port.input,
-            )
+          ? createAccountEditorSnapshot(owner, {
+              ...port.input,
+              ...(references.length ? { references } : {}),
+              ...(kind === "generate" && libraryFeatures.length ? { libraryFeatures } : {}),
+            })
           : null;
       } catch {
         displayed = null;
@@ -1860,14 +1861,16 @@ export function createJoinedSaver({
 // Exception: the landing Create status and clarify/inspire dialog errors
 // are written only as textContent by lw-landing.mjs and are never routed
 // through #joinLiveRegion, so demoting them silences Create pending /
-// failure and dialog errors for screen-reader users. Keep those three
-// nodes live until landing announcements route through the single queue.
+// failure and dialog errors for screen-reader users. Keep those and the Library selection count
+// live until landing announcements route through the single queue.
 export const LIVE_REGION_KEEP_IDS = Object.freeze([
   "joinLiveRegion",
   "lw-landing-create-status",
   "lw-landing-progress-status",
   "lw-landing-clarify-error",
   "lw-landing-inspire-error",
+  "lw-library-count",
+  "lw-inspiration-status",
 ]);
 export function demoteLiveRegions(doc, keepId = "joinLiveRegion", keepIds = LIVE_REGION_KEEP_IDS) {
   const keep = new Set(keepIds);
@@ -2888,7 +2891,20 @@ export function createCreationContract({
         // A fresh creation never inherits an old or template name: blank clears the box,
         // so the canonical flow applies its neutral default name.
         setBox("title", name);
-        const r = await submit("generate", { references });
+        // Keep the identity check above on the original objects. Only add
+        // selected IDs that actually appeared on this source.
+        const selectedReferences = references.map((ref, i) => {
+          const picks = input.borrowBySource?.[i];
+          if (!Array.isArray(picks) || !picks.length) return ref;
+          const borrow = (ref.observations?.features ?? [])
+            .map((f) => f.id)
+            .filter((id) => picks.includes(id));
+          return borrow.length ? { ...ref, borrow } : ref;
+        });
+        const r = await submit("generate", {
+          references: selectedReferences,
+          ...(input.libraryFeatures?.length ? { libraryFeatures: [...input.libraryFeatures] } : {}),
+        });
         if (r.status !== "ok") return r;
         const projectId = appSeam?.getCurrentProjectId?.() ?? null;
         const html = appSeam?.getHtml?.();
@@ -2936,13 +2952,15 @@ export function createCreationContract({
     // returned only when every link has evidence; otherwise failures says why
     // for each one, and limits names each link read only in part. Links already checked are not read again; failed ones are,
     // so calling this again is the retry. Never generates.
-    async resolveInspiration(refs = []) {
+    async resolveInspiration(refs = [], retained = refs) {
       const settle = settleInspiration;
       if (refs.length === 0) return settle([]);
       const all = (code) => refs.map((r) => ({ url: r?.url ?? r?.source ?? "", code }));
       if (!referenceClient) return settle(all("disabled"));
       if (refs.length > MAX_INSPIRATION) return settle(all("too_many"));
-      const accountRef = identityHolder?.get?.()?.accountRef;
+      const identity = identityHolder?.get?.();
+      const accountRef = identity?.accountRef;
+      const epoch = identity?.epoch;
       if (!accountRef) return settle(all("sign_in_required"));
       const known = checkedFor(accountRef);
       const outcomes = await Promise.all(
@@ -2958,7 +2976,13 @@ export function createCreationContract({
         }),
       );
       // Another account signed in meanwhile: nothing read for the first applies.
-      if (identityHolder?.get?.()?.accountRef !== accountRef) return settle(all("session_changed"));
+      const current = identityHolder?.get?.();
+      if (
+        current?.accountRef !== accountRef ||
+        current?.epoch !== epoch ||
+        known !== checked.evidence
+      )
+        return settle(all("session_changed"));
       const evidence = checkedFor(accountRef);
       const failures = [];
       const limits = [];
@@ -2974,12 +2998,19 @@ export function createCreationContract({
             limit: pageSampled ? (stylesSampled ? "page_styles" : "page") : "styles",
           });
       });
-      forgetRemoved(evidence, refs);
-      return settle(
-        failures,
-        outcomes.map((o) => o.evidence),
-        limits,
-      );
+      forgetRemoved(evidence, retained);
+      // Show successful detections even when a different website fails.
+      // Keep the all-or-nothing evidence boundary for Create.
+      return freeze({
+        ...settle(
+          failures,
+          outcomes.map((o) => o.evidence),
+          limits,
+        ),
+        detected: outcomes.map(({ evidence }) =>
+          evidence ? (evidence.observations?.features ?? []).map((f) => f.id) : null,
+        ),
+      });
     },
     // What Create uses after consent: only links already checked with these exact notes for
     // the signed-in account. Anything else is "not_checked"; this never reads a website.

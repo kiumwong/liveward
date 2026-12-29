@@ -48,6 +48,19 @@
         </svg>
         <span class="wordmark">liveward.</span>
       </button>
+      <nav id="lw-studio-nav" aria-label="Studio">
+        <button id="lw-route-create" type="button">Create</button>
+        <button id="lw-route-inspiration" aria-haspopup="dialog" type="button">Inspiration</button>
+        <button id="lw-route-editor" disabled type="button">Editor</button>
+        <button
+          id="lw-route-publish"
+          disabled
+          type="button"
+          title="Publishing isn't available yet."
+        >
+          Publish
+        </button>
+      </nav>
       <span class="muted">Studio</span>
       <div id="health">Checking service…</div>
       <button id="lw-landing-login" type="button" hidden>Log in</button>
@@ -150,9 +163,9 @@
       <!-- Slice A R9.2 landing (Job lane, flag-off, hidden until mount) -->
       <section id="lw-landing-root" class="lw-landing" hidden aria-labelledby="lw-landing-heading">
         <div class="lw-landing-hero">
-          <div class="lw-landing-eyebrow">From idea to website</div>
+          <div class="lw-landing-eyebrow">FROM IDEA TO LIVE</div>
           <h1 id="lw-landing-heading">What do you want to bring to life?</h1>
-          <p>Describe your idea, and we&rsquo;ll bring it to life.</p>
+          <p>Describe your idea. We will help you turn it into an application.</p>
         </div>
         <section class="lw-landing-card" aria-label="Create your website">
           <label for="lw-landing-brief"><strong>Your idea</strong></label>
@@ -173,6 +186,8 @@
               Create website ↑
             </button>
           </div>
+          <button type="button" id="lw-library-open">Browse Feature Library →</button>
+          <div id="lw-library-summary" aria-live="polite" hidden></div>
           <div
             id="lw-landing-inspire-summary"
             class="lw-landing-inspire-summary"
@@ -245,7 +260,104 @@
             inspiration, not generated websites. Example businesses are fictional.
           </p>
         </section>
+        <section id="lw-inspiration" aria-labelledby="lw-inspiration-heading" hidden>
+          <h1 tabindex="-1" id="lw-inspiration-heading">Inspiration</h1>
+          <p>Analyze a website or pick layouts from the feature library.</p>
+          <div class="lw-chooser">
+            <div class="lw-surface">
+              <div class="lw-tabs" role="tablist" aria-label="Inspiration source">
+                <button
+                  id="lw-route-analyze"
+                  role="tab"
+                  aria-controls="lw-landing-inspire-dialog"
+                  type="button"
+                >
+                  Analyze a website
+                </button>
+                <button id="lw-route-library" role="tab" aria-controls="lw-library" type="button">
+                  Feature Library
+                </button>
+              </div>
+              <section
+                role="tabpanel"
+                id="lw-landing-inspire-dialog"
+                aria-labelledby="lw-landing-inspire-title"
+              >
+                <h2 id="lw-landing-inspire-title">Get ideas from a website you like</h2>
+                <p>Explore the layout and features of a site you like.</p>
+                <div class="lw-landing-field">
+                  <label for="lw-landing-ref">Website URL</label>
+                  <input id="lw-landing-ref" type="url" placeholder="https://example.com" />
+                </div>
+                <div class="lw-landing-field">
+                  <label for="lw-landing-trait">What do you want to borrow? (optional)</label>
+                  <input
+                    id="lw-landing-trait"
+                    type="text"
+                    maxlength="200"
+                    placeholder="E.g. menu layout, gallery, typography…"
+                  />
+                </div>
+                <label>
+                  <input id="lw-landing-rights" type="checkbox" /> I have permission to analyze this
+                  public website for design inspiration.
+                </label>
+                <p class="lw-landing-minor" id="lw-landing-inspire-error" role="alert"></p>
+                <div class="lw-landing-row">
+                  <button id="lw-landing-inspire-add" type="button">Add to brief</button>
+                  <button id="lw-landing-analyze" type="button" class="primary" hidden>
+                    Analyze website
+                  </button>
+                </div>
+                <p class="lw-landing-minor" id="lw-inspiration-status" role="status"></p>
+                <div id="lw-site-results"></div>
+              </section>
+              <section hidden role="tabpanel" id="lw-library" aria-labelledby="lw-library-title">
+                <h2 id="lw-library-title">Build with the Feature Library</h2>
+                <p>
+                  Tap a card to preview its layout. Select up to 6 features, with or without a
+                  website URL.
+                </p>
+                <input
+                  id="lw-library-search"
+                  type="search"
+                  aria-label="Search features"
+                  placeholder="Search features (menu, booking, gallery…)"
+                />
+                <div class="filters" role="group" aria-label="Categories"></div>
+                <div class="lw-library-actions">
+                  <span id="lw-library-found"></span>
+                  <span id="lw-library-count" role="status"></span>
+                </div>
+                <div class="cards"></div>
+                <p class="lw-fine">
+                  Booking uses your own link or contact details. Contact and newsletter forms are
+                  layout only unless connected to a service.
+                </p>
+              </section>
+            </div>
+            <aside class="lw-surface">
+              <h2>Your inspiration</h2>
+              <p id="lw-choice-count"></p>
+              <div id="lw-choices"></div>
+              <button type="button" data-apply class="primary">Use inspiration</button>
+              <p class="lw-fine">
+                Selections guide one website draft. Your business’s own content stays the source of
+                truth.
+              </p>
+            </aside>
+          </div>
+        </section>
+        <div id="lw-inspiration-bar" hidden>
+          <span id="lw-inspiration-bar-count"></span>
+          <button type="button" data-apply class="primary">Use inspiration</button>
+        </div>
         <footer class="lw-landing-footer">
+          <nav aria-label="Explore">
+            <button type="button" id="lw-foot-templates">Templates</button>
+            <button type="button" id="lw-foot-inspiration">Inspiration</button>
+            <button type="button" id="lw-foot-library">Feature library</button>
+          </nav>
           <a href="/privacy.html">Privacy policy</a>
         </footer>
         <div id="lw-landing-status" class="lw-landing-sr"></div>
@@ -255,6 +367,40 @@
           aria-live="polite"
           class="lw-landing-sr"
         ></div>
+        <dialog id="lw-note" aria-labelledby="lw-note-title">
+          <h2 id="lw-note-title">Feature note</h2>
+          <p>
+            Tell Liveward what you like about this feature. This is your own instruction, not source
+            content.
+          </p>
+          <label for="lw-note-text"></label>
+          <textarea
+            id="lw-note-text"
+            autofocus
+            rows="3"
+            maxlength="200"
+            placeholder="E.g. Larger photos, fewer columns"
+          ></textarea>
+          <div class="lw-landing-row">
+            <button type="button" data-close>Cancel</button
+            ><button type="button" class="primary" data-save>Save note</button>
+          </div>
+        </dialog>
+        <dialog id="lw-sample" aria-labelledby="lw-sample-title">
+          <div class="sampletop">
+            <div>
+              <small>Layout preview · Fictional café</small>
+              <h2 id="lw-sample-title"></h2>
+            </div>
+            <button type="button" aria-label="Close preview" data-close>✕</button>
+          </div>
+          <div class="demo"></div>
+          <p class="samplecopy"></p>
+          <div class="samplefoot">
+            <button type="button" data-close>Back</button
+            ><button type="button" data-pick class="primary">Add feature</button>
+          </div>
+        </dialog>
         <dialog id="lw-landing-clarify-dialog" aria-labelledby="lw-landing-clarify-title">
           <h2 id="lw-landing-clarify-title">Clarify your idea</h2>
           <p>
@@ -277,30 +423,7 @@
             </button>
           </div>
         </dialog>
-        <dialog id="lw-landing-inspire-dialog" aria-labelledby="lw-landing-inspire-title">
-          <h2 id="lw-landing-inspire-title">Add inspiration</h2>
-          <p>
-            Add a public website and describe what you like about it. It is examined only with your
-            permission.
-          </p>
-          <div class="lw-landing-field">
-            <label for="lw-landing-ref">Website URL</label>
-            <input id="lw-landing-ref" type="url" placeholder="https://example.com" />
-          </div>
-          <div class="lw-landing-field">
-            <label for="lw-landing-trait">What would you like to borrow?</label>
-            <input id="lw-landing-trait" type="text" maxlength="200" />
-          </div>
-          <label>
-            <input id="lw-landing-rights" type="checkbox" /> I have permission to use the site as
-            inspiration.
-          </label>
-          <p class="lw-landing-minor" id="lw-landing-inspire-error" role="alert"></p>
-          <div class="lw-landing-row">
-            <button id="lw-landing-inspire-close" type="button">Cancel</button>
-            <button id="lw-landing-inspire-add" class="primary" type="button">Add to brief</button>
-          </div>
-        </dialog>
+
         <dialog id="lw-landing-auth-dialog" aria-labelledby="lw-landing-auth-title">
           <h2 id="lw-landing-auth-title">Save your work</h2>
           <p>
@@ -325,8 +448,13 @@
             you create.
           </p>
           <p>
-            Creating sends your idea for generation. Your idea stays on this page if you cancel.
+            Creating sends your idea and selected feature notes for generation. Your idea stays on
+            this page if you cancel.
           </p>
+          <details id="lw-note-review" hidden>
+            <summary>Review feature notes</summary>
+            <p></p>
+          </details>
           <label>
             <input id="lw-landing-consent-check" type="checkbox" /> I understand my idea will be
             sent to create my website.
