@@ -167,7 +167,7 @@ export function mountLanding({
       : [...inspireRefs];
   const heldPicks = () => [...(beforeInspiration ?? []), ...(stagedInspiration ?? [])];
   const everyRef = () => [...new Set([...inspireRefs, ...heldPicks().map((held) => held.ref)])];
-  let enterPage, leavePage, showAnalyze;
+  let enterPage, leavePage;
   const detections = new WeakMap();
   let libraryFeatures = [];
   let libraryNotes = {};
@@ -707,9 +707,13 @@ export function mountLanding({
     if (r.notes?.[id]) held.notes[id] = r.notes[id];
   }
 
+  const canAnalyze = () =>
+    signedIn && !!createController?.resolveInspiration && !checkingInspiration;
   function renderInspire() {
     library.refresh();
-    $("lw-landing-analyze").disabled = checkingInspiration;
+    // The one website action says what it will do: nothing is read unless it says Analyze.
+    $("lw-landing-analyze").textContent = canAnalyze() ? "Analyze website" : "Add website";
+    $("lw-landing-analyze-hint").hidden = signedIn;
     const t = $("lw-landing-inspiration-toggle");
     // v0.5.9 canonical contract: inspiration is off (#229/#233).
     // Say so up front; restored refs stay removable, never usable.
@@ -834,7 +838,6 @@ export function mountLanding({
       }
     }
     signedIn = v;
-    if (beforeInspiration) showAnalyze();
     renderInspire();
     if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
@@ -1125,16 +1128,12 @@ export function mountLanding({
     }
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
     $("lw-landing-inspire-error").textContent = "";
-    $("lw-landing-analyze").hidden =
-      !signedIn || !createController?.resolveInspiration || checkingInspiration;
     if (enterPage) enterPage(false);
     else openDlg($("lw-landing-inspire-dialog"));
   };
   // Saving a link does not contact a website. Only explicit analysis or
   // the existing pre-Create check resolves permitted sources.
-  $("lw-landing-inspire-add").onclick = () => addReference(false);
-  $("lw-landing-analyze").onclick = () => addReference(true);
-  function addReference(analyzeOnAdd) {
+  $("lw-landing-analyze").onclick = () => {
     const err = $("lw-landing-inspire-error");
     if (inspireRefs.length >= 3) {
       err.textContent = "You can add up to three inspiration websites.";
@@ -1161,14 +1160,6 @@ export function mountLanding({
       err.textContent = "That URL is too long.";
       return;
     }
-    // Add to brief puts this one link in the idea. Everything else staged stays staged.
-    const idea = analyzeOnAdd ? null : beforeInspiration;
-    const replaces = idea ? idea.findIndex(({ ref }) => ref.url === u.href) : -1;
-    if (idea?.length >= 3 && replaces === -1) {
-      err.textContent =
-        "Your idea already has three websites. Choose Use inspiration to apply your changes first.";
-      return;
-    }
     // Same caps restore() applies, so add/restore cannot disagree.
     inspireRefs.push({
       url: u.href,
@@ -1184,22 +1175,17 @@ export function mountLanding({
     renderInspire();
     sync();
     $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
-    if (idea) {
-      const added = copyPicks(inspireRefs.at(-1));
-      if (replaces === -1) idea.push(added);
-      else idea[replaces] = added;
-      leavePage();
-      sync();
-    } else if (!enterPage) closeDlg($("lw-landing-inspire-dialog"));
-    if (signedIn && !checkingInspiration && analyzeOnAdd) {
-      void checkInspiration(inspireRefs.at(-1));
-    } else
+    if (!enterPage) closeDlg($("lw-landing-inspire-dialog"));
+    if (canAnalyze()) void checkInspiration(inspireRefs.at(-1));
+    else
       announce(
-        stagedInspiration
-          ? "Website added to your brief. Your other choices are still staged in Inspiration."
-          : "Inspiration added to your brief.",
+        !beforeInspiration
+          ? "Inspiration added to your brief."
+          : signedIn
+            ? "Website added to Your inspiration. It hasn't been analyzed yet."
+            : "Website added to Your inspiration, not analyzed yet. Choose Use inspiration to keep it when you sign in.",
       );
-  }
+  };
   $("lw-landing-site-name").addEventListener("input", (e) => {
     autoName = false;
     $("lw-landing-project-hint").textContent = e.target.value || "Optional";
@@ -1839,10 +1825,6 @@ export function mountLanding({
     const results = $("lw-landing-inspire-summary"),
       homeParent = results.parentNode,
       anchor = results.nextSibling;
-    showAnalyze = () => {
-      $("lw-landing-analyze").hidden = !signedIn || !createController?.resolveInspiration;
-      $("lw-landing-analyze").disabled = checkingInspiration;
-    };
     enterPage = (showLibrary) => {
       if (!beforeInspiration) {
         $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "true");
@@ -1868,7 +1850,6 @@ export function mountLanding({
         tab.tabIndex = active ? 0 : -1;
         if (active) tab.focus();
       });
-      showAnalyze();
     };
     // "commit" adds the staged choices to the idea and "discard" drops them. Any
     // other way out keeps them here for the next visit, without touching the idea.
