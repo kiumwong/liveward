@@ -98,7 +98,13 @@ export function createWorkspacePublisher({
 }) {
   if (typeof buildPage !== "function" || typeof limits !== "function")
     throw Error("A page builder and server limits are required");
-  const build = (stored, context) => buildPage(savedPage(stored, context.revisionId), context);
+  const build = (stored, context) =>
+    buildPage(savedPage(stored, context.revisionId), {
+      ...context,
+      // The view emits raw HTML only for stored v1 documents; sections emit
+      // their immutable JSON manifest. Do not accept this value from a request.
+      documentContractVersion: stored.startsWith("{") ? null : 1,
+    });
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   const db = d1Adapter(d1);
   const publicDb = d1Adapter(projection);

@@ -2,6 +2,7 @@ import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { LIBRARY_FEATURES as ids } from "../public/feature-labels.js";
+import { historicalStudioMarkup } from "../tests/fixtures/historical-studio-source.mjs";
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? process.env.CHROME_PATH ?? "google-chrome",
 });
@@ -27,7 +28,9 @@ try {
       if (path === "public/")
         return route.fulfill({
           contentType: "text/html",
-          body: (await readFile("public/index.html", "utf8")).replace(
+          // This harness intentionally strips browser entry scripts and mounts the
+          // landing manually. Real startup remains covered by the joined native bridge.
+          body: historicalStudioMarkup(await readFile("public/index.html", "utf8")).replace(
             /<script[^>]*><\/script>/g,
             "",
           ),

@@ -2174,6 +2174,14 @@ async function bootstrapStudioJoinInner({
   const historyRestoreEnabled =
     !!productionWorkspace || localWorkspacePolicy?.historyRestore === true;
   const dashboardV8Enabled = !!productionWorkspace || localWorkspacePolicy?.dashboardV8 === true;
+  // The released feature follows the already verified workspace composition.
+  // Older/partial app seams still Save/Download normally; unverified or
+  // disabled workspace cannot activate it. Local fixtures remain explicit.
+  const savedFaviconEnabled =
+    (!!productionWorkspace || localWorkspacePolicy?.savedFavicon === true) &&
+    typeof appSeam?.applyFirstSaveHtml === "function" &&
+    typeof appSeam?.setConfirmedFaviconExport === "function";
+
   if (historyRestoreEnabled && doc.head) {
     const link = doc.createElement("link");
     link.rel = "stylesheet";
@@ -2196,6 +2204,9 @@ async function bootstrapStudioJoinInner({
     verifiedWorkspacePorts: ports,
     historyRestoreEnabled,
     dashboardV8Enabled,
+    savedFaviconEnabled,
+    applyFirstSaveHtml: (original, prepared, projectId) =>
+      appSeam?.applyFirstSaveHtml?.(original, prepared, projectId) === true,
     joinedLifecycleOwnsNavigation: !!ports,
     setCanonicalBrief: (brief, projectId) => appSeam?.setCanonicalBrief?.(brief, projectId),
     getDraftHtml: () => appSeam?.getHtml?.() ?? "",
@@ -2645,6 +2656,9 @@ async function bootstrapStudioJoinInner({
   // Joined mode UI: token panel hidden + unused, stale session-only
   // copy replaced, publishing stays off, one live region only.
   appSeam?.setJoinedMode?.(true);
+  appSeam?.setConfirmedFaviconExport?.(
+    savedFaviconEnabled ? (repair) => mount.readConfirmedFaviconArtifact(repair) : null,
+  );
   const retiredToken = doc.getElementById?.("token");
   if (retiredToken) {
     retiredToken.hidden = true;

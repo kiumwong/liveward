@@ -1,4 +1,5 @@
 import { previewDocument, embedArtwork, repairDocument, repairSummary } from "/design.js";
+import { stripSavedFaviconMarker } from "/v1-favicon-marker.mjs";
 import { analyzeProjection } from "/reference-visual.js";
 import { STARTER_PREVIEWS } from "/starter-previews.js";
 import { FEATURE_LABELS, LIBRARY_FEATURES } from "/feature-labels.js";
@@ -348,6 +349,7 @@ let pendingStarter = -1;
 // the user switched projects (or a newer operation started) is discarded
 // instead of being committed into the wrong project.
 let operationSeq = 0;
+let confirmedFaviconExport = null;
 let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
 let workspaceBootState = "checking";
 // Two-step destructive confirmation for project deletion (project id or null).
@@ -3087,9 +3089,50 @@ $("import").onchange = async () => {
     task.finish();
   }
 };
-$("download").onclick = () => {
+$("download").onclick = async () => {
+  const original = html,
+    project = currentProjectId,
+    operation = operationSeq,
+    revision = draftRevision;
+  const pending = pendingCode,
+    proposed = candidate,
+    joined = joinedMode;
+  const exportRead = confirmedFaviconExport;
+  let artifact = null;
+  if (
+    typeof exportRead === "function" &&
+    joinedMode &&
+    pendingCode === null &&
+    candidate === null
+  ) {
+    try {
+      artifact = await exportRead(repairDocument);
+    } catch {
+      /* keep ordinary offline export */
+    }
+  }
+  // Never download a stale selection following an account/project switch.
+  if (
+    artifact?.interrupted === true ||
+    original !== html ||
+    project !== currentProjectId ||
+    operation !== operationSeq ||
+    revision !== draftRevision ||
+    pending !== pendingCode ||
+    proposed !== candidate ||
+    joined !== joinedMode ||
+    exportRead !== confirmedFaviconExport
+  )
+    return;
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([repairDocument(html).html], { type: "text/html" }));
+  // For the opt-in candidate only, keep its internal marker out of ordinary
+  // unsaved export. Legacy/default-off path is byte-for-byte unchanged.
+  const output =
+    (typeof artifact === "string" ? artifact : null) ??
+    (exportRead
+      ? stripSavedFaviconMarker(repairDocument(stripSavedFaviconMarker(original)).html)
+      : repairDocument(html).html);
+  a.href = URL.createObjectURL(new Blob([output], { type: "text/html" }));
   a.download = "liveward-website.html";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -3232,6 +3275,25 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
   },
   getHtml: () => html,
   getTitle: () => businessName(),
+  setConfirmedFaviconExport: (read) => {
+    confirmedFaviconExport = typeof read === "function" ? read : null;
+  },
+  // Explicit first-save compare-and-set. Preserve normal editor history,
+  // invalidate stale publish confirmation and never use this for dirty export.
+  applyFirstSaveHtml: (original, prepared, projectId) => {
+    if (
+      !joinedMode ||
+      busy ||
+      projectId !== currentProjectId ||
+      html !== original ||
+      pendingCode !== null ||
+      candidate !== null ||
+      typeof prepared !== "string"
+    )
+      return false;
+    commitDraft(prepared, "Prepared saved website icon");
+    return html === prepared;
+  },
   // Typed or proposed changes that are not part of the draft yet.
   hasPendingEdits: () => pendingCode !== null || candidate !== null,
   setPublishHost: (host) => {

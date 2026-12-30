@@ -1942,3 +1942,21 @@ test("each preview update is a fresh frame, so no second srcdoc navigation touch
   assert.match(second.srcdoc, /Refined site/);
   assert.match(first.srcdoc, /Generated site/, "the old frame is never navigated");
 });
+
+test("first-save favicon app seam compare-and-set retains normal editor history and refuses stale project bytes", async () => {
+  const s = studio(undefined, true);
+  const raw = "<!doctype html><html><head><title>Orchard</title></head><body>Orchard</body></html>";
+  const { prepareNewSavedFavicon } = await import("../public/v1-favicon.mjs");
+  const prepared = await prepareNewSavedFavicon(raw, { siteName: "Orchard" });
+  s.seam.setJoinedMode(true);
+  s.seam.replaceCanonicalProject(raw, { projectId: "p1", draftVersion: 0 });
+  assert.equal(s.seam.applyFirstSaveHtml(raw, prepared, "p2"), false);
+  assert.equal(s.seam.applyFirstSaveHtml("stale", prepared, "p1"), false);
+  assert.equal(s.seam.getHtml(), raw);
+  const before = s.seam.lease().draftRevision;
+  assert.equal(s.seam.applyFirstSaveHtml(raw, prepared, "p1"), true);
+  assert.equal(s.seam.getHtml(), prepared);
+  assert.equal(s.seam.lease().draftRevision, before + 1);
+  assert.equal(s.seam.applyFirstSaveHtml(raw, prepared, "p1"), false);
+  assert.equal(s.requests.length, 0);
+});

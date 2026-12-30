@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { digestToken } from "../src/auth/session.mjs";
 import { BADGE_HTML } from "../src/badge.mjs";
+import { prepareNewSavedFavicon, buildConfirmedV1FaviconExport } from "../public/v1-favicon.mjs";
+import { repairDocument } from "../public/design.js";
 import {
   LAUNCH_LIMITS,
   PUBLISHING_CRON,
@@ -14,7 +16,7 @@ import {
   publishingPorts,
   runPublishingSchedule,
 } from "../src/publication-release.mjs";
-import { SCHEMA_PROJECTION } from "../src/publication.mjs";
+import { artifactDigest, SCHEMA_PROJECTION } from "../src/publication.mjs";
 import deployer from "../src/sites-deployer.mjs";
 import { MAX_STATIC_SITES, SCHEMA_STATIC } from "../src/static-sites.mjs";
 import worker from "../src/worker.mjs";
@@ -308,4 +310,44 @@ test("the publisher does nothing without its key, and capacity fits one deploy",
   await deployer.scheduled({ scheduledTime: 0 }, { ...f.deployerEnv, SITES_DEPLOY_TOKEN: "" });
   assert.equal(f.c.calls.length, 0);
   assert.ok(LAUNCH_LIMITS.totalSites < MAX_STATIC_SITES);
+});
+
+test("released guarded publication ports include saved-v1 favicon without changing legacy or private state", async (t) => {
+  const f = await released(t);
+  const source =
+    "<!doctype html><html><head><title>Orchard</title></head><body><h1>Orchard</h1></body></html>";
+  const marked = await prepareNewSavedFavicon(source, { siteName: "Orchard" });
+  const revision = f.save(marked);
+  const download = buildConfirmedV1FaviconExport({
+    expectedRevisionId: revision,
+    revision: { id: "rev-" + revision, documentContractVersion: 1, html: marked },
+    repair: repairDocument,
+  });
+  const icon = (html) => html.match(/data:image\/png;base64,[A-Za-z0-9+/=]+/)?.[0];
+  const review = await f.call("/review", { revisionId: revision });
+  assert.equal(review.code, 200, JSON.stringify(review));
+  assert.equal(download.favicon, "embedded");
+  assert.equal(icon(review.html), icon(download.html));
+  assert.equal(review.digest, await artifactDigest(review.html));
+  assert.equal(review.html.split(BADGE_HTML).length - 1, 1);
+  assert.equal(review.html.includes("liveward-favicon-v1"), false);
+  const out = await f.publish(revision, 0, "orchard-fixture");
+  assert.equal(out.code, 202, JSON.stringify(out));
+  await f.tick();
+  assert.equal(await f.visit("orchard-fixture"), review.html);
+  assert.equal((await f.call()).site.status, "live");
+  const privateRevision = f.save(marked.replace("<h1>Orchard</h1>", "<h1>Private</h1>"));
+  const privateReview = await f.call("/review", { revisionId: privateRevision });
+  assert.equal(privateReview.code, 200);
+  assert.notEqual(privateReview.digest, review.digest);
+  assert.equal(await f.visit("orchard-fixture"), review.html);
+  const defaultLegacy = await f.call("/review", { revisionId: f.revision });
+  assert.equal(defaultLegacy.code, 200);
+  assert.equal(icon(defaultLegacy.html), undefined);
+  const none = f.save(await prepareNewSavedFavicon(source, { mode: "none" }));
+  const noneReview = await f.call("/review", { revisionId: none });
+  assert.equal(noneReview.code, 200);
+  assert.equal(icon(noneReview.html), undefined);
+  assert.equal(noneReview.html.includes("liveward-favicon-v1"), false);
+  assert.equal(await f.visit("orchard-fixture"), review.html);
 });

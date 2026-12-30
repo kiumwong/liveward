@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { finishStudioFirstPaint } from "../public/join/studio-entry.mjs";
 import { loadLandingFlagStatus } from "../public/studio-landing-config-client.mjs";
+import { historicalStudioMarkup } from "./fixtures/historical-studio-source.mjs";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const fixture = () => {
@@ -114,4 +115,16 @@ test("timeout reports unavailable, not intentionally disabled", async () => {
     }),
     "unavailable",
   );
+});
+
+// The local manual-mount harness strips the production entry scripts, so its
+// fixture must not retain a startup gate that no entry script can settle.
+test("manual and historical markup fixtures remove only the startup gate and absent entry modules", () => {
+  const markup = historicalStudioMarkup(html);
+  assert.doesNotMatch(markup, /<html[^>]*data-studio-first-paint/);
+  assert.doesNotMatch(markup, /src="\/join\/studio-entry.mjs"/);
+  assert.doesNotMatch(markup, /src="\/workspace-mount.mjs"/);
+  assert.match(markup, /id="studioStartup"/);
+  assert.match(markup, /id="lw-landing-root"/);
+  assert.match(html, /<html[^>]*data-studio-first-paint="pending"/);
 });
