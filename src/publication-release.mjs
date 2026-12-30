@@ -28,7 +28,13 @@ export function publishingPorts(env) {
   return {
     sitesOrigin: SITES_ORIGIN,
     projection,
-    build: createPageBuilder({ planOf: async () => "free", badge: publishable }),
+    // Existing guarded publishing composition owns the feature. No new
+    // release flag, binding, route or activation setting.
+    build: createPageBuilder({
+      planOf: async () => "free",
+      badge: publishable,
+      savedFavicon: true,
+    }),
     limits: async () => LAUNCH_LIMITS,
     check: (site) => siteServing(projection, site),
   };

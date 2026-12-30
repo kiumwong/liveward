@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import https from "node:https";
 import { Agent } from "undici";
 import worker from "../../src/worker.mjs";
+import { prepareNewSavedFavicon, buildConfirmedV1FaviconExport } from "../../public/v1-favicon.mjs";
+import { repairDocument } from "../../public/design.js";
 import { runSmoke } from "../smoke.mjs";
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const publicRoot = fileURLToPath(new URL("../../public", import.meta.url));
@@ -698,10 +700,40 @@ export async function runJoinedStudioBridge({
                 "X-Liveward-Account-Ref": lref,
               });
               assert.equal(saved.status, 200, "landing: saved project reads back");
+              const savedProject = (await saved.json()).project;
+              const savedEdited = await prepareNewSavedFavicon(edited, {
+                siteName: savedProject.title,
+              });
+              assert.ok(
+                savedEdited.includes("liveward-favicon-v1"),
+                "landing: new first save has deterministic marker",
+              );
               assert.equal(
-                (await saved.json()).project?.revision?.html,
-                edited,
-                "landing: the saved revision is the exact edited page",
+                savedProject.revision?.html,
+                savedEdited,
+                "landing: exact marker-prepared edited page saved",
+              );
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                savedEdited,
+                "landing: marker-prepared local buffer matches saved bytes",
+              );
+              // Actual app Export HTML button (real Chromium downloads when this
+              // hosted/local native harness is authorized and available).
+              const expectedExport = buildConfirmedV1FaviconExport({
+                expectedRevisionId: savedProject.revisionId,
+                revision: savedProject.revision,
+                repair: repairDocument,
+              });
+              assert.equal(expectedExport.favicon, "embedded");
+              await lp.click("#tabDesign");
+              const savedDownload = lp.waitForEvent("download");
+              await lp.click("#download");
+              const savedFile = await savedDownload;
+              assert.equal(
+                await readFile(await savedFile.path(), "utf8"),
+                expectedExport.html,
+                "landing: actual Download gets exact saved-revision PNG and no internal marker",
               );
               await lp.reload();
               await lp.waitForFunction(
@@ -716,17 +748,26 @@ export async function runJoinedStudioBridge({
               await reopen.evaluate((el) => el.click());
               await lp.waitForFunction(
                 (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
-                edited,
+                savedEdited,
                 { timeout: 15000 },
               );
               // An embedded image needs explicit consent: Save explains what blocks it, writes
               // nothing, and says Saved only after the exact receipt once consent is given.
-              const withImage = edited.replace(
+              const withImage = savedEdited.replace(
                 "</body>",
                 '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">\n</body>',
               );
               await lp.click("#showCode");
               await lp.fill("#code", withImage);
+              await lp.click("#tabDesign");
+              const dirtyDownload = lp.waitForEvent("download");
+              await lp.click("#download");
+              const dirtyFile = await dirtyDownload;
+              const dirtyBytes = await readFile(await dirtyFile.path(), "utf8");
+              assert.ok(
+                !dirtyBytes.includes("liveward-favicon-v1") &&
+                  !dirtyBytes.includes('data-liveward-favicon="v1"'),
+              );
               await lp.click("#workspaceSave");
               const note = lp.locator("#workspaceActionNote");
               await note.waitFor({ state: "visible", timeout: 15000 });
@@ -750,7 +791,7 @@ export async function runJoinedStudioBridge({
               });
               assert.equal(
                 (await blocked.json()).project?.revision?.html,
-                edited,
+                savedEdited,
                 "landing: nothing is written before consent",
               );
               await lp.check("#workspaceImageConsent");

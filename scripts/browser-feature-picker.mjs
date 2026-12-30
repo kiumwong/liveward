@@ -26,6 +26,8 @@ for (const name of [
   "style.css",
   "lw-shell-footer.css",
   "app.js",
+  "v1-favicon-marker.mjs",
+  "site-favicon.mjs",
   "design.js",
   "reference-visual.js",
   "starter-previews.js",
