@@ -3082,7 +3082,7 @@ export function createStudioMount({
   // unsaved (never clobber them — the stale-head conflict and
   // reopen remedy stand). Preview/Cancel/failure never reach here:
   // the host forwards only validated applied/undone receipts.
-  function advanceCanonicalHeadFromSectionReceipt(receipt) {
+  function advanceCanonicalHeadFromSectionReceipt(receipt, { paletteOwnSave = false } = {}) {
     const blocked = (reason) => Object.freeze({ action: "blocked", reason });
     const owner = fencedCanonicalOwner();
     if (!owner) return blocked("no_verified_head");
@@ -3156,7 +3156,18 @@ export function createStudioMount({
       }
       return blocked("identity_changed");
     }
-    if (canonicalAdapter.enabled) {
+    if (
+      canonicalAdapter.enabled &&
+      !(
+        paletteOwnSave &&
+        canonicalAdapter.head?.(projectId)?.revisionId === revisionId &&
+        canonicalAdapter.head?.(projectId)?.draftVersion === draftVersion
+      )
+    ) {
+      // Palette Apply saved through the adapter itself, so its write
+      // base already sits on the receipt head; advancing again would
+      // (correctly) refuse as stale. Any other palette receipt still
+      // goes through the adapter port below.
       const advanced = canonicalAdapter.advanceHeadFromSectionReceipt({
         projectId,
         baseRevisionId,
@@ -3186,7 +3197,7 @@ export function createStudioMount({
     render();
     return Object.freeze({
       action: "accept",
-      reason: "section_receipt",
+      reason: paletteOwnSave ? "palette_receipt" : "section_receipt",
       head: Object.freeze({ projectId, revisionId, draftVersion, accountRef: owner.accountRef }),
     });
   }
@@ -3367,6 +3378,15 @@ export function createStudioMount({
       });
     },
     advanceCanonicalHeadFromSectionReceipt,
+    // #68 palette: same owner-fenced advance, for a receipt the
+    // adapter's own save already landed (see paletteOwnSave above).
+    advanceCanonicalHeadFromPaletteReceipt: (receipt) =>
+      advanceCanonicalHeadFromSectionReceipt(receipt, { paletteOwnSave: true }),
+    // #68 palette dirty guard: fail closed without a verified owner.
+    readCanonicalDirty: () =>
+      !fencedCanonicalOwner() ||
+      editorBuffer.view().dirty ||
+      canonicalEditVersion !== canonicalSavedVersion,
     dashboardView: (projects) =>
       buildDashboardView({
         env: flags,

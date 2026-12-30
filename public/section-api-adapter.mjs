@@ -41,6 +41,14 @@
 //                            replays the SAME write body/operationId
 //                            for its stored receipt — the operations
 //                            lookup never proves those did not land.
+//   POST draft/redo          {operationId, revisionId, draftVersion,
+//                            targetRevisionId} -> {revisionId: NEW
+//                            head copying the undone revision,
+//                            draftVersion: base+1}; 409
+//                            nothing_to_redo vs 409 conflict are
+//                            distinct. Stored server-side as an
+//                            apply, so a lost ack is resolved via
+//                            the operations Check, never blind replay.
 //   GET  history             -> {projectId, revisionId,
 //                            draftVersion, revisions:[...]} current
 //                            draft pointer. Conflict bodies are bare
@@ -69,6 +77,7 @@ export const DEFAULT_PATHS = {
   sectionPreview: "draft/section-preview",
   draftSection: "draft/section",
   draftUndo: "draft/undo",
+  draftRedo: "draft/redo",
   draft: "draft", // first Save of a section revision (Claude #69 8108288728)
   operation: (operationId) => `draft/operations/${encodeURIComponent(operationId)}`,
   history: "history", // current draft pointer for bare-conflict reload
@@ -180,9 +189,11 @@ function validateReceipt(body, pending) {
       parentRevisionId:
         pending.kind === "undo"
           ? revisionId
-          : typeof r.parent === "string"
-            ? r.parent
-            : (r.parent?.revisionId ?? r.parent?.id ?? null),
+          : pending.kind === "redo"
+            ? pending.baseRevisionId
+            : typeof r.parent === "string"
+              ? r.parent
+              : (r.parent?.revisionId ?? r.parent?.id ?? null),
       draftVersion: r.draftVersion,
     },
   };
@@ -197,7 +208,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
   const session = {
     // browsing | editing | previewing | applying | applied | conflict |
     // reviewing | invalid | unsupported | outcome-unknown | undone |
-    // nothing-to-undo | undo-refused | failed
+    // nothing-to-undo | undo-refused | redone | nothing-to-redo |
+    // redo-refused | failed
     state: "browsing",
     base: null, // {revisionId, draftVersion, manifest, html, structured}
     selectedId: null,
@@ -211,6 +223,12 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     conflictInfo: null, // {currentRevisionId, currentDraftVersion}
     pending: null, // {kind, operationId, baseRevisionId, baseDraftVersion, returnState}
     reopenVerified: false,
+    // Session-only redo stack (undone revision ids, top last). The
+    // server fold is authoritative; this only names the target.
+    // Cleared by any ordinary write, load/open, sign-out/teardown.
+    redoStack: [],
+    historyEntries: null, // [{revisionId, createdAt, isCurrent}] generic
+    _historyBusy: false,
     _epoch: 0, // bumped on base/selection change; stale previews die
     _writeBusy: false, // single-flight for preview/undo/first-save
     _previewInFlight: false,
@@ -274,6 +292,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         return this.state; // base untouched
       }
       this.base = rev;
+      this.redoStack = []; // session-only: reload has no redo target
+      this.historyEntries = null;
       // A fresh base invalidates any prior write intent: a stale
       // pending operationId must never be reused against a new
       // base/section, and a stale candidate is not this site's preview.
@@ -334,6 +354,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         this.candidate = null;
         this.receipt = null;
         this.pending = null;
+        this.redoStack = [];
+        this.historyEntries = null;
         this.reopenVerified = false;
         return this._unsupported(true);
       }
@@ -367,6 +389,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       this.selectedId = null;
       this.draftChanges = null;
       this.candidate = null;
+      this.redoStack = [];
+      this.historyEntries = null;
       this._ensureSelection(); // hidden behind the unsaved gate until firstSave
       this.receipt = null;
       this.pending = null;
@@ -439,6 +463,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         if (!v.ok) return this._outcomeUnknown(v.reason);
         this.receipt = v.receipt;
         this.pending = null;
+        this.redoStack = [];
         this.base = { ...this.base, revisionId: v.receipt.revisionId, draftVersion: 1 };
         this._ensureSelection();
         this.state = "browsing";
@@ -498,6 +523,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         this.pending = null;
         this.draftChanges = null;
         this.receipt = null;
+        this.redoStack = [];
+        this.historyEntries = null;
         this.reopenVerified = true;
         return this._unsupported(true);
       }
@@ -566,9 +593,14 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // Switching mid-preview/unknown/conflict would silently drop
       // the candidate or typed edit (#180 guard, all entry points).
       if (
-        ["previewing", "applying", "outcome-unknown", "conflict", "undo-refused"].includes(
-          this.state,
-        )
+        [
+          "previewing",
+          "applying",
+          "outcome-unknown",
+          "conflict",
+          "undo-refused",
+          "redo-refused",
+        ].includes(this.state)
       )
         return this.state;
       // Typed-but-unapplied work is never silently cleared by a switch
@@ -613,7 +645,9 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
           "invalid",
           "applied",
           "undone",
+          "redone",
           "nothing-to-undo",
+          "nothing-to-redo",
           "reviewing",
           "failed",
         ].includes(this.state)
@@ -799,7 +833,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (
         !this.base?.revisionId ||
         this.base.revisionId === "draft" ||
-        !["browsing", "applied", "undone"].includes(this.state) ||
+        !["browsing", "applied", "undone", "redone", "nothing-to-redo"].includes(this.state) ||
         this.draftChanges
       )
         return this.state; // no undo against unsaved/failed/typed state
@@ -875,9 +909,202 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       return this._writeFailure(res, "undo");
     },
 
-    // Lost ack. Apply: operations lookup first (recorded /
-    // not_recorded, #244 http.mjs). Undo/first-Save: the lookup
-    // covers apply only, so replay the identical write body with
+    // Redo availability: session stack top + clean, settled state.
+    // Dirty typed work blocks Redo (never silently dropped); the
+    // server fold remains authoritative and can still refuse.
+    get redoTargetRevisionId() {
+      return this.redoStack.length ? this.redoStack[this.redoStack.length - 1] : null;
+    },
+    canRedo() {
+      return Boolean(
+        this.redoTargetRevisionId &&
+          this.base?.revisionId &&
+          this.base.revisionId !== "draft" &&
+          Number.isInteger(this.base.draftVersion) &&
+          !this.draftChanges &&
+          !this._writeBusy &&
+          ["browsing", "applied", "undone", "redone"].includes(this.state),
+      );
+    },
+    // Sign-out / teardown / project switch: destroy redo + history.
+    dispose() {
+      this.redoStack = [];
+      this.historyEntries = null;
+      this.pending = null;
+      this.candidate = null;
+    },
+
+    // POST draft/redo. nothing_to_redo and stale conflict are
+    // distinct visible outcomes; a code-less 409 is ambiguous.
+    // Redone shows only from a validated receipt naming a NEW head.
+    async redo() {
+      if (this._writeBusy) return this.state;
+      this._writeBusy = true;
+      try {
+        return await this._redoInner();
+      } finally {
+        this._writeBusy = false;
+      }
+    },
+    async _redoInner() {
+      if (
+        !this.base?.revisionId ||
+        this.base.revisionId === "draft" ||
+        !["browsing", "applied", "undone", "redone", "nothing-to-redo"].includes(this.state)
+      )
+        return this.state;
+      if (this.draftChanges) {
+        this.message = "You have unsaved changes. Save or discard them before redoing.";
+        return this.state; // dirty blocks; zero dispatch, stack kept
+      }
+      if (!Number.isInteger(this.base.draftVersion)) {
+        this.message =
+          "We don't know the current draft version, so redo is paused. Reload the site first.";
+        return this.state;
+      }
+      const targetRevisionId = this.redoTargetRevisionId;
+      if (!targetRevisionId) {
+        this.state = "nothing-to-redo";
+        this.errorCode = "nothing_to_redo";
+        this.message = "Nothing to redo.";
+        return this.state; // zero dispatch
+      }
+      if (
+        this.pending?.kind === "redo" &&
+        (this.pending.baseRevisionId !== this.base.revisionId ||
+          this.pending.baseDraftVersion !== this.base.draftVersion ||
+          this.pending.targetRevisionId !== targetRevisionId)
+      )
+        this.pending = null;
+      if (!this.pending || this.pending.kind !== "redo") {
+        const operationId = this._mintOperationId();
+        if (!operationId) {
+          this.message = "Redo couldn't start on this device. Nothing was changed — try again.";
+          return this.state;
+        }
+        this.pending = {
+          kind: "redo",
+          operationId,
+          baseRevisionId: this.base.revisionId,
+          baseDraftVersion: this.base.draftVersion,
+          targetRevisionId,
+          returnState: this.state === "nothing-to-redo" ? "undone" : this.state,
+        };
+      }
+      const pending = this.pending;
+      pending.replay = {
+        path: paths.draftRedo,
+        body: {
+          operationId: pending.operationId,
+          revisionId: pending.baseRevisionId,
+          draftVersion: pending.baseDraftVersion,
+          targetRevisionId: pending.targetRevisionId,
+        },
+      };
+      let res;
+      try {
+        res = await this._call("POST", pending.replay.path, pending.replay.body);
+      } catch (err) {
+        if (isDefinitiveTransportRefusal(err)) {
+          this.message =
+            "Your sign-in needs checking before redo. Nothing was sent — sign in again, then Redo.";
+          return this.state;
+        }
+        return this._outcomeUnknown();
+      }
+      if (res.status >= 500 && !isDefinitiveRefusal(res)) return this._outcomeUnknown();
+      if (res.status === 200 || res.status === 201) {
+        const v = validateReceipt(res.body, pending);
+        if (
+          !v.ok ||
+          v.receipt.revisionId === pending.baseRevisionId ||
+          v.receipt.revisionId === pending.targetRevisionId
+        )
+          return this._outcomeUnknown(v.ok ? "receipt-not-new-head" : v.reason);
+        return this._settleReceipt(v.receipt, "redone");
+      }
+      const code = codeOf(res.body);
+      this.pending = null;
+      if (res.status === 409 && code === "nothing_to_redo") {
+        this.redoStack = []; // server lineage moved on; target is gone
+        this.state = "nothing-to-redo";
+        this.errorCode = code;
+        this._ensureSelection();
+        this.message = "That change can't be redone from the current version. Nothing was changed.";
+        return this.state;
+      }
+      if (res.status === 409 && !code) {
+        this.state = "redo-refused";
+        this.errorCode = "redo_conflict_ambiguous";
+        this.message =
+          "Redo was refused, but the server didn't say whether the site changed or there's nothing to redo. Reload the latest version to check.";
+        return this.state;
+      }
+      if (res.status === 409 && code === "conflict") {
+        this.state = "redo-refused"; // target retained until reload/Check
+        this.errorCode = code;
+        this.conflictInfo = {
+          currentRevisionId: res.body?.currentRevisionId ?? null,
+          currentDraftVersion: res.body?.currentDraftVersion ?? null,
+        };
+        this.message =
+          "Your site changed since you undid this, so Redo didn't run. Reload the latest version, then try again.";
+        return this.state;
+      }
+      if (isDefinitiveRefusal(res) && code === "capacity_unavailable") {
+        this.state = pending.returnState; // lineage unchanged; retry later
+        this.errorCode = code;
+        this.message =
+          "Redo is temporarily unavailable because this site is at its storage limit. Nothing was changed or deleted to make room.";
+        return this.state;
+      }
+      return this._writeFailure(res, "redo");
+    },
+
+    // Chronological history (read-only): generic saved-version
+    // entries with a current marker. No provenance label is claimed:
+    // the stored operation kind does not distinguish Redo.
+    async loadHistory() {
+      if (this._writeBusy || this._historyBusy || !this.base?.revisionId) return this.state;
+      this._historyBusy = true;
+      try {
+        const res = await this._call("GET", paths.history);
+        const entries = res.body?.revisions;
+        if (
+          res.status !== 200 ||
+          !Array.isArray(entries) ||
+          entries.some(
+            (e) =>
+              !e ||
+              typeof e.revisionId !== "string" ||
+              !e.revisionId ||
+              !Number.isSafeInteger(e.createdAt) ||
+              e.createdAt < 0,
+          )
+        ) {
+          this.message = "We couldn't load History. Nothing was changed — try again.";
+          return this.state;
+        }
+        const current = res.body.revisionId ?? this.base.revisionId;
+        this.historyEntries = entries.map((e) => ({
+          revisionId: e.revisionId,
+          createdAt: e.createdAt,
+          isCurrent: e.revisionId === current,
+        }));
+        return this.state;
+      } catch (err) {
+        this.message = isDefinitiveTransportRefusal(err)
+          ? "Your sign-in needs checking before loading History. Nothing was sent."
+          : "We couldn't load History. Nothing was changed — try again.";
+        return this.state;
+      } finally {
+        this._historyBusy = false;
+      }
+    },
+
+    // Lost ack. Apply/Redo: operations lookup first (recorded /
+    // not_recorded; Redo rows are stored as apply). Undo/first-Save:
+    // the lookup does not cover them, so replay the identical body with
     // the same operationId — a landed write returns its stored
     // receipt, never a second revision/undo/save.
     async resolveUnknown() {
@@ -892,7 +1119,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     async _resolveUnknownInner() {
       if (this.state !== "outcome-unknown" || !this.pending) return this.state;
       const pending = this.pending;
-      if (pending.kind !== "apply" && pending.replay) {
+      if ((pending.kind === "undo" || pending.kind === "first-save") && pending.replay) {
         let res;
         try {
           res = await this._call("POST", pending.replay.path, pending.replay.body);
@@ -909,6 +1136,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
           if (pending.kind === "first-save") {
             this.receipt = v.receipt;
             this.pending = null;
+            this.redoStack = [];
             this.base = { ...this.base, revisionId: v.receipt.revisionId, draftVersion: 1 };
             this._ensureSelection();
             this.state = "browsing";
@@ -954,7 +1182,10 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         // Confirmed not landed: same operationId is reused on retry.
         this.state =
           pending.returnState === "previewing" && !this.candidate ? "editing" : pending.returnState;
-        this.message = "That change didn't go through. You can apply it again.";
+        this.message =
+          pending.kind === "redo"
+            ? "Redo didn't go through. You can redo again — nothing will be duplicated."
+            : "That change didn't go through. You can apply it again.";
         return this.state;
       }
       if (res.status !== 200) {
@@ -968,8 +1199,14 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       const body = unwrapReceipt(res.body);
       if (["pending", "processing", "in_progress"].includes(body?.status)) return this.state;
       const v = validateReceipt(res.body, pending);
-      if (!v.ok) return this._outcomeUnknown(v.reason); // bad receipt stays unknown
-      return this._settleReceipt(v.receipt, "applied");
+      if (
+        !v.ok ||
+        (pending.kind === "redo" &&
+          (v.receipt.revisionId === pending.baseRevisionId ||
+            v.receipt.revisionId === pending.targetRevisionId))
+      )
+        return this._outcomeUnknown(v.ok ? "receipt-not-new-head" : v.reason);
+      return this._settleReceipt(v.receipt, pending.kind === "redo" ? "redone" : "applied");
     },
 
     // Conflict recovery (Dot): reload the latest revision for review
@@ -995,7 +1232,16 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       if (this._writeBusy || !this.base?.revisionId || this.base.revisionId === "draft")
         return this.state;
       if (
-        !["failed", "unsupported", "applied", "undone", "browsing", "editing"].includes(this.state)
+        ![
+          "failed",
+          "unsupported",
+          "applied",
+          "undone",
+          "redone",
+          "nothing-to-redo",
+          "browsing",
+          "editing",
+        ].includes(this.state)
       )
         return this.state;
       const keptChanges = this.draftChanges,
@@ -1014,7 +1260,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       return this.state;
     },
     async _reloadAndReviewInner() {
-      if (!["conflict", "undo-refused", "reviewing"].includes(this.state)) return this.state;
+      if (!["conflict", "undo-refused", "redo-refused", "reviewing"].includes(this.state))
+        return this.state;
       const keptChanges = this.draftChanges;
       const keptSection = this.selectedId;
       let target = this.conflictInfo?.currentRevisionId ?? null;
@@ -1093,6 +1340,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     // whether the exact-reopen proof also succeeded.
     async _settleReceipt(receipt, settledState) {
       const appliedChanges = this.draftChanges;
+      const preHeadRevisionId = this.base?.revisionId ?? null;
       this._settleCandidate = this.candidate;
       this.receipt = receipt;
       this.pending = null;
@@ -1158,6 +1406,17 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       }
       this._settleCandidate = null;
       this._ensureSelection();
+      // Redo stack bookkeeping only from a validated receipt: Undo
+      // pushes the undone head, Redo pops, ordinary Apply clears.
+      if (settledState === "applied") this.redoStack = [];
+      else if (settledState === "undone" && preHeadRevisionId)
+        this.redoStack = [...this.redoStack, preHeadRevisionId];
+      else if (settledState === "redone") this.redoStack = this.redoStack.slice(0, -1);
+      if (this.historyEntries)
+        this.historyEntries = this.historyEntries.map((e) => ({
+          ...e,
+          isCurrent: e.revisionId === receipt.revisionId,
+        }));
       this.reopenVerified = verified;
       this.appliedChanges = settledState === "applied" ? appliedChanges : null;
       this.draftChanges = null;
@@ -1238,6 +1497,8 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         res.status === 403
       ) {
         this.candidate = null;
+        this.redoStack = []; // sign-out destroys redo state
+        this.historyEntries = null;
         this.state = "failed";
         this.errorCode = code ?? "session_ended";
         this.message =

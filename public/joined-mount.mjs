@@ -63,12 +63,12 @@ export function createJoinedSectionMount({
     typedDirty() ||
     (session.draftChanges?.title != null && session.draftChanges.title !== currentTitle());
   const reseedIfSettled = () => {
-    if (["applied", "undone", "browsing"].includes(session.state)) typedTitle = null;
+    if (["applied", "undone", "redone", "browsing"].includes(session.state)) typedTitle = null;
   };
   const savedLabel = () => {
     if (!session.receipt || unsavedDraft()) return null;
     if (session.receipt.revisionId !== session.base?.revisionId) return null;
-    if (!["applied", "undone", "browsing"].includes(session.state)) return null;
+    if (!["applied", "undone", "redone", "browsing"].includes(session.state)) return null;
     if (session.candidate || session.draftChanges || typedDirty()) return null;
     return `Saved · version ${session.receipt.draftVersion}`;
   };
@@ -123,20 +123,23 @@ export function createJoinedSectionMount({
       typedFor?.revisionId === session.base?.revisionId
     )
       view.title = typedTitle; // typing survives re-render, same section only
-    if (typedDirty()) view.unsavedChanges = true;
+    if (typedDirty()) {
+      view.unsavedChanges = true;
+      if (view.controls?.redo) view.controls.redo.disabled = true;
+    }
     root.innerHTML =
       (label ? `<p class="section-saved">${esc(label)}</p>` : "") +
       renderSectionPanel(view, panelIds);
   }
 
   // #69 head-update port: notify the host exactly once per validated
-  // Apply/Undo receipt (incl. resolve-unknown settling applied/
-  // undone) so it can advance the workspace canonical head.
+  // Apply/Undo/Redo receipt (incl. resolve-unknown settling applied/
+  // undone/redone) so it can advance the workspace canonical head.
   // Preview/Cancel/failure/conflict/unknown never notify.
   let notifiedReceiptKey = null;
   const notifySettledReceipt = () => {
     if (disposed || typeof onSettledReceipt !== "function") return;
-    if (!["applied", "undone"].includes(session.state) || !session.receipt) return;
+    if (!["applied", "undone", "redone"].includes(session.state) || !session.receipt) return;
     if (session.base?.revisionId !== session.receipt.revisionId) return;
     const key = `${session.state}|${session.receipt.operationId}|${session.receipt.revisionId}|${session.receipt.draftVersion}`;
     if (key === notifiedReceiptKey) return;
@@ -204,9 +207,22 @@ export function createJoinedSectionMount({
         await session.undo();
         reseedIfSettled();
       });
+    } else if (a === "redo") {
+      if (typedDirty()) {
+        render();
+        return;
+      } // dirty blocks Redo; never reseed-drop typed text
+      act(async () => {
+        await session.redo();
+        reseedIfSettled();
+      });
+    } else if (a === "history") {
+      act(async () => {
+        await session.loadHistory();
+      });
     } else if (a === "reload")
       act(async () => {
-        await (["conflict", "undo-refused"].includes(session.state)
+        await (["conflict", "undo-refused", "redo-refused"].includes(session.state)
           ? session.reloadAndReview()
           : session.reloadLatest());
         reseedIfSettled();
@@ -225,9 +241,14 @@ export function createJoinedSectionMount({
       if (
         e.target.value !== session.selectedId &&
         (typedDirty() ||
-          ["previewing", "applying", "outcome-unknown", "conflict", "undo-refused"].includes(
-            session.state,
-          ))
+          [
+            "previewing",
+            "applying",
+            "outcome-unknown",
+            "conflict",
+            "undo-refused",
+            "redo-refused",
+          ].includes(session.state))
       ) {
         render();
         return;
@@ -266,7 +287,9 @@ export function createJoinedSectionMount({
           "invalid",
           "applied",
           "undone",
+          "redone",
           "nothing-to-undo",
+          "nothing-to-redo",
           "reviewing",
           "failed",
         ].includes(session.state)
@@ -375,6 +398,7 @@ export function createJoinedSectionMount({
     unmount() {
       if (disposed) return;
       disposed = true;
+      session.dispose?.(); // sign-out/teardown destroys redo state
       root.removeEventListener?.("click", onClick);
       root.removeEventListener?.("change", onChange);
       root.removeEventListener?.("input", onInput);

@@ -23,6 +23,9 @@ import {
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
+import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
+import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
+import { createPaletteStudioHost } from "./palette-studio-host.mjs";
 import { createAttemptRecovery } from "../create-attempt-recovery.mjs";
 import { createCanonicalAdapter } from "../canonical-adapter.mjs";
 import {
@@ -2290,20 +2293,27 @@ async function bootstrapStudioJoinInner({
   // lands in the editor stage) and once now; identity loss makes
   // readCanonicalHead return null, which tears the editor down and
   // restores the read-only outline on the next sync.
+  let paletteStudioHost = null;
   const sectionHost = createSectionStudioHost({
     document: doc,
     fetchFn,
     getHead: () => mount.readCanonicalHead?.() ?? null,
     getAccountRef: () => identityHolder.get()?.accountRef ?? null,
     onAnnouncement: (m) => live.announce(m),
-    // Validated Apply/Undo receipts advance the canonical head +
+    // Validated Apply/Undo/Redo receipts advance the canonical head +
     // adapter write base (owner-fenced in workspace-mount); a
     // missing port fails closed and the head stays stale.
-    onHeadAdvance: (receipt) =>
-      mount.advanceCanonicalHeadFromSectionReceipt?.(receipt) ?? {
+    onHeadAdvance: (receipt) => {
+      const result = mount.advanceCanonicalHeadFromSectionReceipt?.(receipt) ?? {
         action: "blocked",
         reason: "port_unavailable",
-      },
+      };
+      // Shared head moved: palette re-opens fresh (or queues while
+      // locked) instead of previewing/CASing from stale bytes.
+      if (result?.action === "accept") paletteStudioHost?.notifySectionApplied().catch(() => {});
+      return result;
+    },
+    onSectionPreviewPaint: () => paletteStudioHost?.beforeSectionPreview(),
   });
   doc.addEventListener?.("liveward:stage", () => {
     sectionHost.sync().catch(() => {});
@@ -2353,6 +2363,60 @@ async function bootstrapStudioJoinInner({
       lifecycleHolds = Math.max(0, lifecycleHolds - 1);
     };
   };
+  // #68 palette host wiring (Kevin, 2026-12-29): real palette-studio
+  // injection into #paletteStudio, gated by the SAME section-config
+  // signal as section editing — signal off leaves the legacy
+  // read-only palette untouched and makes no palette call. The
+  // client is a bridge over the SAME canonical adapter (one bound
+  // save client/journal); without that adapter palette does not
+  // mount rather than inventing a second client. Legacy/token HTML
+  // edits for real; structured sites gate honestly in the panel.
+  if (sharedAdapter) {
+    let paletteStorage = null;
+    try {
+      paletteStorage = win?.localStorage ?? null;
+    } catch {
+      // Blocked storage: palette still works, without reload lock.
+    }
+    paletteStudioHost = createPaletteStudioHost({
+      document: doc,
+      fetchFn,
+      getHead: () => mount.readCanonicalHead?.() ?? null,
+      getAccountRef: () => identityHolder.get()?.accountRef ?? null,
+      createPaletteStudio,
+      mountPalettePanel,
+      client: createPaletteClientBridge({ adapter: sharedAdapter }),
+      onPreviewFrame: (html) => {
+        const frame = doc.getElementById?.("preview");
+        if (frame) frame.srcdoc = html ?? appSeam?.getHtml?.() ?? "";
+      },
+      headUpdatePort: (applied) => {
+        const head = mount.readCanonicalHead?.() ?? null;
+        const accountRef = identityHolder.get()?.accountRef ?? null;
+        const result =
+          head && accountRef
+            ? (mount.advanceCanonicalHeadFromPaletteReceipt?.({
+                projectId: head.projectId,
+                accountRef,
+                baseRevisionId: head.revisionId,
+                baseDraftVersion: head.draftVersion,
+                revisionId: applied.revisionId,
+                draftVersion: applied.draftVersion,
+                html: applied.html,
+              }) ?? { action: "blocked", reason: "port_unavailable" })
+            : { action: "blocked", reason: "no_verified_head" };
+        if (result?.action !== "accept")
+          live.announce("Colours saved. Reopen the site before saving other changes.");
+        return result;
+      },
+      isDirty: () => mount.readCanonicalDirty?.() !== false || draftNeedsProtection(),
+      storageBackend: paletteStorage,
+    });
+    doc.addEventListener?.("liveward:stage", () => {
+      paletteStudioHost.sync().catch(() => {});
+    });
+    paletteStudioHost.sync().catch(() => {});
+  }
   let tabStorage = null;
   try {
     tabStorage = win?.sessionStorage ?? null;

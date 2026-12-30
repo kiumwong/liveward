@@ -239,7 +239,7 @@ test("R12 cap refusal retains target and head, honest copy", () => {
   h.beginRedo({ operationId: "r1" });
   const r = h.resolveRedoRefusal("cap");
   assert.equal(r.code, "cap");
-  assert.match(r.copy, /Nothing was deleted/);
+  assert.match(r.copy, /Nothing was changed or deleted/);
   assert.equal(h.snapshot().redoTargetRevisionId, "revB");
   assert.equal(h.snapshot().draftVersion, 3);
   assert.equal(redoOnce(h, "r2").ok, true); // can succeed later
@@ -304,7 +304,7 @@ test("R18 receipt mismatch: no partial advance, reopen required", () => {
   for (const receipt of [
     { projectId: "p2", revisionId: "revB", draftVersion: 4 }, // wrong project
     { projectId: "p1", revisionId: "revB", draftVersion: 6 }, // version jump
-    { projectId: "p1", revisionId: "revX", draftVersion: 4 }, // wrong revision
+    { projectId: "p1", revisionId: "revA", draftVersion: 4 }, // receipt names current head, not a new head
   ]) {
     const h = undoneOnce();
     h.beginRedo({ operationId: "r1" });
@@ -360,7 +360,7 @@ test("R15 reload: session-only vs server-derived redo target (§2.5)", () => {
   assert.equal(redoOnce(derived).receipt.draftVersion, 4);
 });
 
-test("R20 history newest-first, labels, current marker, provenance gated", () => {
+test("R20 history newest-first, generic labels, current marker, no provenance", () => {
   const h = undoneOnce();
   redoOnce(h);
   const entries = h.historyEntries();
@@ -370,7 +370,7 @@ test("R20 history newest-first, labels, current marker, provenance gated", () =>
   );
   assert.deepEqual(
     entries.map((e) => e.label),
-    ["Redid a change", "Undid a change", "Edited"],
+    ["Saved version", "Saved version", "Saved version"],
   );
   assert.equal(entries[0].isCurrentHead, true);
   assert.equal(entries.filter((e) => e.isCurrentHead).length, 1);
@@ -386,6 +386,6 @@ test("R20 history newest-first, labels, current marker, provenance gated", () =>
     sourceRevisionId: "revOld",
     sourcePersisted: true,
   });
-  assert.equal(h2.historyEntries()[0].sourceRevisionId, "revOld");
-  assert.equal(h2.historyEntries()[0].label, "Restored an earlier version");
+  assert.equal(h2.historyEntries()[0].sourceRevisionId, null);
+  assert.equal(h2.historyEntries()[0].label, "Saved version");
 });

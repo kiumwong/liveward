@@ -607,8 +607,15 @@ export async function runJoinedStudioBridge({
               (await lp.locator("#lw-landing-consent-quota").textContent())?.trim() ?? "";
             assert.match(
               consentQuota,
-              /^Free allowance: [0-2] of 2 generations and [0-3] of 3 refinements left today\./,
+              /^(?:[0-2] generations? left|No generations left) · (?:[0-3] refinements? left|No refinements left)/,
               "landing consent shows the known allowance at " + width,
+            );
+            // #230 Dot 8192370228: exact local reset must render on
+            // the actual consent surface, not only in the view model.
+            assert.match(
+              consentQuota,
+              /Resets .*\(midnight UTC\)\./,
+              "landing consent shows exact local reset at " + width,
             );
             assert.equal(
               await lp.evaluate(
@@ -1174,7 +1181,7 @@ export async function runJoinedStudioBridge({
               const observed = globalThis.__fixtureReturnUi.observed;
               return (
                 doc.activeElement?.id === "tabDesign" &&
-                /of 2 generations/.test(quota?.textContent ?? "") &&
+                /generations? left ·/.test(quota?.textContent ?? "") &&
                 observed.announcements.some((message) => /^Saved\. Generations:/i.test(message))
               );
             },
@@ -1254,7 +1261,7 @@ export async function runJoinedStudioBridge({
         );
         await p.waitForFunction(
           () =>
-            /of 2 generations/.test(
+            /generations? left ·/.test(
               globalThis.document.querySelector("#joinQuota .lw-quota > p:first-of-type")
                 ?.textContent ?? "",
             ),
@@ -1514,7 +1521,7 @@ async function runInspirationJourney({
       await p.waitForSelector("#lw-landing-consent-check", { state: "visible", timeout: 10000 });
       await p.waitForFunction(
         () =>
-          /^Free allowance: 2 of 2/.test(
+          /^2 generations left ·/.test(
             globalThis.document.getElementById("lw-landing-consent-quota").textContent.trim(),
           ),
         {},

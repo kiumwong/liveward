@@ -405,9 +405,24 @@ export function mountPublishScreen({
   }
 
   let reading = null;
+  let queued = false;
   async function refresh(again = false) {
     if (again) stopWatching();
-    reading ??= read().finally(() => (reading = null));
+    // An explicit refresh during an in-flight read must not be swallowed:
+    // that read may predate a session ending, so queue one trailing read.
+    if (reading) {
+      queued = true;
+      return reading;
+    }
+    reading = (async () => {
+      do {
+        queued = false;
+        await read();
+      } while (queued && !closed);
+    })().finally(() => {
+      reading = null;
+      if (queued && !closed) refresh();
+    });
     return reading;
   }
   async function read() {

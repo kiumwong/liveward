@@ -94,20 +94,20 @@ test("same-identity refresh keeps known quota copy; failure still replaces it", 
     getIdentity: () => identity("a"),
   });
   assert.equal((await adapter.refresh()).known, true);
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
   client.refresh = () =>
     new Promise((resolve) => {
       resolveRefresh = resolve;
     });
   const pending = adapter.refresh();
   // No checking flicker while the same identity revalidates.
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
   assert.doesNotMatch(allText(), /Checking your remaining usage/);
   resolveRefresh({ status: "unknown" });
   assert.equal((await pending).known, false);
   // Genuine failure is not masked by the kept copy.
   assert.match(allText(), /couldn't verify/);
-  assert.doesNotMatch(allText(), /1 of 2 generations/);
+  assert.doesNotMatch(allText(), /1 generation left/);
 });
 
 test("identity change mid-refresh clears the previous account's counts", async () => {
@@ -128,7 +128,7 @@ test("identity change mid-refresh clears the previous account's counts", async (
     getIdentity: () => current,
   });
   await adapter.refresh();
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
   client.refresh = () =>
     new Promise((resolve) => {
       resolveRefresh = resolve;
@@ -139,7 +139,7 @@ test("identity change mid-refresh clears the previous account's counts", async (
   const result = await pending;
   assert.equal(result.stale, true);
   assert.equal(result.reason, "identity");
-  assert.doesNotMatch(allText(), /1 of 2 generations/);
+  assert.doesNotMatch(allText(), /1 generation left/);
 });
 
 test("signed-out quota notice hides and is not announced; known view unhides", async () => {
@@ -163,19 +163,21 @@ test("signed-out quota notice hides and is not announced; known view unhides", a
   });
   await adapter2.refresh();
   assert.equal(p.element.hidden, false);
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
 });
 
-test("landing footer carries the existing Privacy link, no placeholder terms", () => {
+test("shared footer carries the existing Explore and Privacy links, no placeholder terms", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  const landing = html.slice(html.indexOf('id="lw-landing-root"'));
+  const footer = html.match(/<footer class="lw-studio-footer"[\s\S]*?<\/footer>/)?.[0];
+  assert.ok(footer);
   assert.match(
-    landing,
-    /<footer class="lw-landing-footer">\s*<nav aria-label="Explore">\s*<button[^>]*>Templates<\/button>\s*<button[^>]*>Inspiration<\/button>\s*<button[^>]*>Feature library<\/button>\s*<\/nav>\s*<a href="\/privacy\.html">Privacy policy<\/a>\s*<\/footer>/,
+    footer,
+    /<nav[^>]*aria-label="Explore"[^>]*>\s*<h2>Explore<\/h2>\s*<button[^>]*>Templates<\/button>\s*<button[^>]*>Inspiration<\/button>\s*<button[^>]*>Feature library<\/button>\s*<\/nav>/,
   );
-  assert.doesNotMatch(landing, /Terms of (service|use)/i);
-  const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
-  assert.match(css, /\.lw-landing-footer a \{[^}]*min-height: 44px;/);
+  assert.match(footer, /href="\/privacy\.html">Privacy<\/a>/);
+  assert.doesNotMatch(html.slice(html.indexOf('id="lw-landing-root"')), /Terms of (service|use)/i);
+  const css = readFileSync(new URL("../public/lw-shell-footer.css", import.meta.url), "utf8");
+  assert.match(css, /\.lw-studio-footer button,\s*\.lw-studio-footer a \{[^}]*min-height: 44px;/);
 });
 
 test("initial mount starts hidden; no-identity paths render sign_in_required", async () => {
@@ -206,7 +208,7 @@ test("initial mount starts hidden; no-identity paths render sign_in_required", a
   });
   await adapter2.refresh();
   assert.equal(p.element.hidden, false);
-  assert.match(allText(), /1 of 2 generations/);
+  assert.match(allText(), /1 generation left/);
   // Regression pin (Dot 8122706818): both no-verified-identity paths
   // in studio-join must present sign_in_required, never unknown.
   const join = readFileSync(new URL("../public/join/studio-join.mjs", import.meta.url), "utf8");

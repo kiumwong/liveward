@@ -1492,8 +1492,19 @@ export function mountLanding({
         $("lw-landing-consent-dialog").open &&
         (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
       ) {
-        $("lw-landing-consent-quota").textContent = view.copy;
-        $("lw-landing-quota-announcement").textContent = view.copy;
+        // #230 (Dot 8192370228): view.copy is the compact bucket line;
+        // the exact local reset (founder ruling) is secondary text
+        // that must actually render/announce while generations
+        // remain (incl. refine=0). Exhausted copy already carries
+        // the reset and canGenerate is false, so no duplicate.
+        // Unknown/checking/sign-out/switch paths overwrite this
+        // element with no counts/reset claim.
+        const consentQuotaCopy =
+          view.known && view.canGenerate && view.resetCopy && !view.copy.includes(view.resetCopy)
+            ? `${view.copy}. ${view.resetCopy}`
+            : view.copy;
+        $("lw-landing-consent-quota").textContent = consentQuotaCopy;
+        $("lw-landing-quota-announcement").textContent = consentQuotaCopy;
         consentQuotaState = view.known
           ? view.canGenerate === false
             ? "exhausted"
@@ -1788,6 +1799,15 @@ export function mountLanding({
     const legacyEditor = $("flowCustomize"),
       legacyReview = $("flowReview");
     const progressPanel = $("lw-landing-progress");
+    const footerRoutes = {
+      "lw-foot-create": create,
+      "lw-foot-editor": editor,
+      "lw-foot-publish": publish,
+      "lw-foot-templates": create,
+      "lw-foot-inspiration": explore,
+      "lw-foot-library": explore,
+      "lw-foot-websites": $("lw-landing-my-websites"),
+    };
     const updateRoutes = () => {
       const inProgress = !root.hidden && !progressPanel.hidden;
       const visiting = !root.hidden && !inspiration.hidden;
@@ -1812,6 +1832,11 @@ export function mountLanding({
         (!legacyEditor.classList.contains("current") && stage !== publish && $("flow").hidden);
       // Studio enables this only with a verified saved website open (#62).
       publish.disabled = inProgress || legacyReview.disabled;
+      // Footer mirrors the actual guarded routes, not a separate navigation state.
+      for (const [id, route] of Object.entries(footerRoutes)) {
+        const button = $(id);
+        if (button) button.disabled = route.disabled || route.hidden;
+      }
     };
     function home() {
       // Explicit Home cancels a pending dashboard return even on the landing page.
@@ -1913,18 +1938,30 @@ export function mountLanding({
       leavePage();
       legacyReview.click();
     };
-    $("lw-foot-templates").onclick = () => {
-      leavePage();
-      $("lw-landing-search").focus();
-    };
-    $("lw-foot-library").onclick = () => $("lw-library-open").click();
-    $("lw-foot-inspiration").onclick = () => explore.click();
+    for (const [id, route] of Object.entries(footerRoutes)) {
+      const button = $(id);
+      if (!button) continue;
+      button.onclick = () => {
+        if (button.disabled || route.disabled || route.hidden) return;
+        if (id === "lw-foot-templates") {
+          if (home()) {
+            leavePage();
+            $("lw-landing-search").focus();
+          }
+        } else if (id === "lw-foot-library") {
+          if (home()) enterPage(true);
+        } else {
+          route.click();
+        }
+      };
+    }
     const Observer = doc.defaultView?.MutationObserver;
     if (Observer) {
       const observer = new Observer(updateRoutes);
       for (const el of [
         root,
         $("homeButton"),
+        $("lw-landing-my-websites"),
         $("flow"),
         legacyEditor,
         legacyReview,
