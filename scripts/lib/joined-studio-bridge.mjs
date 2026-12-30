@@ -313,7 +313,61 @@ export async function runJoinedStudioBridge({
         const p = await context.newPage(),
           errors = [];
         p.on("pageerror", (e) => errors.push(e.message));
+        // #278: hold the real server landing flag to prove the legacy UI
+        // never flashes, even after the rest of the module graph loads.
+        let gateRequests = 0;
+        let releaseGate;
+        await p.route("**/api/studio/landing-config", async (route) => {
+          gateRequests++;
+          await new Promise((resolve) => (releaseGate = resolve));
+          return route.continue();
+        });
         await p.goto(listenerOrigin + "/");
+        await p.waitForFunction(
+          () => globalThis.document.documentElement.dataset.studioFirstPaint === "pending",
+        );
+        for (let i = 0; i < 100 && !releaseGate; i++) await p.waitForTimeout(20);
+        assert.ok(releaseGate, "first paint: server flag request is held");
+        assert.equal(gateRequests, 1);
+        assert.equal(await p.locator("#studioStartup").isVisible(), true);
+        assert.equal(await p.locator("#landing").isVisible(), false);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), false);
+        assert.equal(await p.locator("#homeButton").isVisible(), false);
+        await p.locator("#studioStartupReload").focus();
+        await p.keyboard.press("Tab");
+        assert.notEqual(
+          await p.evaluate(() => globalThis.document.activeElement?.id),
+          "homeButton",
+        );
+        releaseGate();
+        await p.waitForFunction(
+          () => !globalThis.document.documentElement.dataset.studioFirstPaint,
+        );
+        assert.equal(await p.locator("#studioStartup").isVisible(), false);
+        assert.equal(gateRequests, 1);
+        assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
+        await p.unroute("**/api/studio/landing-config");
+        // A temporary server failure must not show the old home as if
+        // the current design had deliberately been disabled.
+        await p.route("**/api/studio/landing-config", (route) =>
+          route.fulfill({ status: 503, body: "{}" }),
+        );
+        await p.reload();
+        await p.waitForFunction(
+          () => globalThis.document.documentElement.dataset.studioFirstPaint === "unavailable",
+        );
+        assert.match(await p.locator("#studioStartupStatus").textContent(), /couldn't load/);
+        assert.equal(await p.locator("#landing").isVisible(), false);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), false);
+        assert.equal(await p.locator("#studioStartupReload").isVisible(), true);
+        await p.unroute("**/api/studio/landing-config");
+        await p.locator("#studioStartupReload").click();
+        await p.waitForFunction(
+          () => !globalThis.document.documentElement.dataset.studioFirstPaint,
+        );
+        assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
         await p.waitForFunction(
           () => globalThis.document.documentElement.dataset.workspaceMount === "on",
           {},

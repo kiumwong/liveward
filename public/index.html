@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-studio-first-paint="pending">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -25,6 +25,54 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%23214D41'/%3E%3Cpath d='M10 9v17h17M17 9v10h10M24 9h3v3' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
     />
+    <style>
+      /* Critical first paint: independent of the external stylesheet and module graph. */
+      html[data-studio-first-paint="pending"] body > :not(#studioStartup),
+      html[data-studio-first-paint="unavailable"] body > :not(#studioStartup),
+      html:not([data-studio-first-paint]) #studioStartup {
+        display: none !important;
+      }
+      html[data-studio-first-paint] body {
+        margin: 0;
+      }
+      #studioStartup {
+        box-sizing: border-box;
+        min-height: 100vh;
+        display: grid;
+        place-content: center;
+        text-align: center;
+        gap: 16px;
+        padding: 24px;
+        background: #f5f6f2;
+        color: #22352e;
+        font:
+          15px/1.5 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+      }
+      #studioStartup .wordmark {
+        color: #214d41;
+        font-size: 24px;
+        font-weight: 750;
+        letter-spacing: -1px;
+      }
+      #studioStartup p {
+        margin: 0;
+      }
+      #studioStartup a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        color: #214d41;
+        text-decoration: underline;
+      }
+      #studioStartup a:focus-visible {
+        outline: 3px solid #397c5c;
+        outline-offset: 2px;
+      }
+    </style>
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/lw-shell-footer.css" />
     <script type="module" src="/app.js"></script>
@@ -33,6 +81,13 @@
     <script type="module" src="/lw-landing.mjs"></script>
   </head>
   <body>
+    <section id="studioStartup" aria-labelledby="studioStartupBrand">
+      <p id="studioStartupBrand" class="wordmark">liveward.</p>
+      <p id="studioStartupStatus" role="status">Loading Studio…</p>
+      <p>If Studio doesn't open, reload this page.</p>
+      <a id="studioStartupReload" href="">Reload Studio</a>
+      <noscript><p>Studio needs JavaScript to open.</p></noscript>
+    </section>
     <a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content</a>
     <header>
       <button id="homeButton" class="brand-home" type="button" aria-label="Liveward home">
