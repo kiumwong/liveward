@@ -60,6 +60,10 @@ test("unsupported: honest copy, no dead controls", () => {
     sectionControlsView(base({ state: "unsupported", base: null, selectedId: null })),
   );
   assert.match(html, /isn't available for this version of the site/);
+  // Truthful scope (#69): photo changes keep sections; these don't.
+  assert.match(html, /Photo changes keep it/);
+  assert.match(html, /Refine, colours, HTML edits and Inspiration feature picks/);
+  assert.match(html, /older websites aren't section-based/);
   assert.doesNotMatch(html, /<button|<input|<select/);
 });
 
