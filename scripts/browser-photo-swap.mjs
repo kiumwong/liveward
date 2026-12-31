@@ -323,10 +323,17 @@ try {
     const uploaded = await evaluate(
       '({code:document.querySelector("#code").value,panel:document.querySelector("#photoSwap").hidden,credits:document.querySelector("#curatedStatus").textContent})',
     );
-    assert.match(uploaded.code, /alt="Our front counter" src="data:image\/webp;base64,/);
+    assert.match(
+      uploaded.code,
+      /alt="Our front counter" src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
+    );
     assert.doesNotMatch(uploaded.code, /Illustrative stock photo: cake/);
     assert.equal(uploaded.panel, false, "panel stays for Undo");
     assert.equal(uploaded.credits, "");
+    assert.match(
+      await evaluate('document.querySelector("#photoStatus").textContent'),
+      /Your photo replaced/,
+    );
     // A whole-site refinement never sends the photo (LW121 ChatGPT): the
     // model gets a placeholder, and the photo and its alt text come back in
     // the preview, survive Cancel, and are in the applied draft.
@@ -347,7 +354,10 @@ try {
     assert.match(outbound, /liveward-local-1/);
     assert.match(outbound, /Our front counter/, "alt text is kept for the model");
     const preview = await evaluate('document.querySelector("#preview").srcdoc');
-    assert.match(preview, /alt="Our front counter"[^>]* src="data:image\/webp;base64,/);
+    assert.match(
+      preview,
+      /alt="Our front counter"[^>]* src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
+    );
     assert.match(preview, /Refined/);
     assert.doesNotMatch(preview, /liveward-local/);
     await evaluate('document.querySelector("#candidateDiscard").click()');
@@ -360,7 +370,10 @@ try {
     assert.doesNotMatch(outbound, /base64,/);
     await evaluate('document.querySelector("#candidateApply").click()');
     const applied = await evaluate('document.querySelector("#code").value');
-    assert.match(applied, /alt="Our front counter"[^>]* src="data:image\/webp;base64,/);
+    assert.match(
+      applied,
+      /alt="Our front counter"[^>]* src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
+    );
     assert.match(applied, /id="refined"/);
     assert.doesNotMatch(applied, /liveward-local/);
     await evaluate('document.querySelector("#undoButton").click()');
