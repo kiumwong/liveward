@@ -77,10 +77,8 @@ test("explicit sign-in continuation is a bounded return transaction", () => {
   );
   // Pre-fix records (intent only, no nonce/phase) can never revive.
   assert.equal(
-    parseContinuation(
-      JSON.stringify({ brief: "x", intent: "auth-return", savedAt: NOW }),
-      NOW,
-    ).kind,
+    parseContinuation(JSON.stringify({ brief: "x", intent: "auth-return", savedAt: NOW }), NOW)
+      .kind,
     "invalid",
   );
   assert.equal(
@@ -160,7 +158,10 @@ test("continuation is saved only on explicit sign-in and consumed once", async (
   assert.match(landing, /typeof globalThis\.navigator\?\.locks\?\.request === "function"/);
   assert.doesNotMatch(signIn, /returningFromGoogle = phase === "google";/);
   assert.match(signIn, /endContinuation\(\);\s+busy = true;/); // cancel
-  assert.match(signIn, /\$\("returnProjects"\)\.addEventListener\("click", \(\) => endContinuation\(\)\)/);
+  assert.match(
+    signIn,
+    /\$\("returnProjects"\)\.addEventListener\("click", \(\) => endContinuation\(\)\)/,
+  );
   assert.doesNotMatch(signIn, /returnStudio"\)\.href|returnProjects"\)\.href/);
   const entry = await read("public/lw-landing-entry.mjs");
   assert.match(entry, /r\.status === "signed_out" \|\| r\.status === "account_changed"/);
@@ -169,18 +170,30 @@ test("continuation is saved only on explicit sign-in and consumed once", async (
 
 test("direct Home / New website fresh; Create-Inspiration session retained", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /\$\("homeButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/);
-  assert.match(landing, /\$\("newProjectButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/);
+  assert.match(
+    landing,
+    /\$\("homeButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/,
+  );
+  assert.match(
+    landing,
+    /\$\("newProjectButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/,
+  );
   // Internal route navigation reuses the Home stage guard without
   // fresh-starting, so Create<->Inspiration keeps brief/staged/notes.
   assert.match(landing, /let internalRouteHome = false;/);
   assert.match(landing, /!internalRouteHome &&/);
   const home = landing.slice(landing.indexOf("function home()"));
-  assert.match(home, /internalRouteHome = true;[\s\S]*?\$\("homeButton"\)\.click\(\);[\s\S]*?internalRouteHome = false;/);
+  assert.match(
+    home,
+    /internalRouteHome = true;[\s\S]*?\$\("homeButton"\)\.click\(\);[\s\S]*?internalRouteHome = false;/,
+  );
   // Returning via Create from another stage still starts fresh.
   assert.match(landing, /if \(returning\) freshStart\(false\);/);
   // Logout/account switch clears the visible idea and continuation.
-  assert.match(landing, /if \(replaced\) \{[\s\S]*?clearComposer\(\);[\s\S]*?clearContinuation\(\);/);
+  assert.match(
+    landing,
+    /if \(replaced\) \{[\s\S]*?clearComposer\(\);[\s\S]*?clearContinuation\(\);/,
+  );
 });
 
 test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {

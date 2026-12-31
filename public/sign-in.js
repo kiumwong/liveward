@@ -44,7 +44,9 @@ let authenticatedHere = false;
 let googleReturnPending = false;
 let googleReturnVerified = false;
 const continuationChannel =
-  typeof BroadcastChannel === "function" ? new BroadcastChannel("lw-landing-continuation-v1") : null;
+  typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("lw-landing-continuation-v1")
+    : null;
 function sessionGet(key) {
   try {
     return sessionStorage.getItem(key);
@@ -62,7 +64,9 @@ function sessionRemove(key) {
 function continuationConsumed(nonce) {
   try {
     return Boolean(
-      parseConsumedContinuations(localStorage.getItem(CONTINUATION_CONSUMED_KEY), Date.now())[nonce],
+      parseConsumedContinuations(localStorage.getItem(CONTINUATION_CONSUMED_KEY), Date.now())[
+        nonce
+      ],
     );
   } catch {
     return false;
@@ -97,10 +101,7 @@ function setContinuationPhase(phase) {
   try {
     const parsed = parseContinuation(sessionGet(CONTINUATION_KEY), Date.now());
     if (parsed.kind === "state" && parsed.nonce === adoptedNonce)
-      sessionStorage.setItem(
-        CONTINUATION_KEY,
-        JSON.stringify({ ...parsed.state, phase }),
-      );
+      sessionStorage.setItem(CONTINUATION_KEY, JSON.stringify({ ...parsed.state, phase }));
   } catch {
     void 0;
   }

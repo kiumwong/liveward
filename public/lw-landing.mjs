@@ -339,7 +339,11 @@ export function mountLanding({
     try {
       durableStore?.setItem(
         CONTINUATION_CONSUMED_KEY,
-        addConsumedContinuation(durableStore?.getItem(CONTINUATION_CONSUMED_KEY), nonce, Date.now()),
+        addConsumedContinuation(
+          durableStore?.getItem(CONTINUATION_CONSUMED_KEY),
+          nonce,
+          Date.now(),
+        ),
       );
     } catch {
       void 0;
@@ -405,9 +409,7 @@ export function mountLanding({
       // not save a continuation it could never honour. The
       // customer still signs in and returns to a fresh homepage.
       const nonce =
-        typeof globalThis.navigator?.locks?.request === "function"
-          ? newContinuationNonce()
-          : null;
+        typeof globalThis.navigator?.locks?.request === "function" ? newContinuationNonce() : null;
       if (!nonce) {
         sessionStore?.removeItem(CONTINUATION_KEY);
         tombstoneContinuation(previousNonce);
@@ -487,13 +489,9 @@ export function mountLanding({
         const locks = globalThis.navigator?.locks;
         if (locks?.request) {
           locks
-            .request(
-              "lw-landing-continuation-" + recordNonce,
-              { ifAvailable: true },
-              (lock) => {
-                if (lock) tombstoneContinuation(recordNonce);
-              },
-            )
+            .request("lw-landing-continuation-" + recordNonce, { ifAvailable: true }, (lock) => {
+              if (lock) tombstoneContinuation(recordNonce);
+            })
             .catch(() => tombstoneContinuation(recordNonce));
         } else tombstoneContinuation(recordNonce);
       }
