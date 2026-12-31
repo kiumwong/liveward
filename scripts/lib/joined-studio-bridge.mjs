@@ -318,6 +318,7 @@ export async function runJoinedStudioBridge({
         // #278: hold the real server landing flag to prove the legacy UI
         // never flashes, even after the rest of the module graph loads.
         let gateRequests = 0;
+        const startupGenerations = counts.generation;
         let releaseGate;
         await p.route("**/api/studio/landing-config", async (route) => {
           gateRequests++;
@@ -350,26 +351,59 @@ export async function runJoinedStudioBridge({
         assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
         assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
         await p.unroute("**/api/studio/landing-config");
-        // A temporary server failure must not show the old home as if
-        // the current design had deliberately been disabled.
-        await p.route("**/api/studio/landing-config", (route) =>
-          route.fulfill({ status: 503, body: "{}" }),
-        );
-        await p.reload();
-        await p.waitForFunction(
-          () => globalThis.document.documentElement.dataset.studioFirstPaint === "unavailable",
-        );
-        assert.match(await p.locator("#studioStartupStatus").textContent(), /couldn't load/);
-        assert.equal(await p.locator("#landing").isVisible(), false);
-        assert.equal(await p.locator("#lw-landing-root").isVisible(), false);
-        assert.equal(await p.locator("#studioStartupReload").isVisible(), true);
-        await p.unroute("**/api/studio/landing-config");
-        await p.locator("#studioStartupReload").click();
-        await p.waitForFunction(
-          () => !globalThis.document.documentElement.dataset.studioFirstPaint,
-        );
-        assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
-        assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
+        // A temporary server failure or a bounded timeout must not show the old
+        // home as if the current design had deliberately been disabled. Exercise
+        // all outcomes on the actual module/CSP graph, at both widths.
+        for (const failure of [500, 503, "timeout"]) {
+          let releaseLate = () => {};
+          if (failure === "timeout") {
+            const held = new Promise((resolve) => (releaseLate = resolve));
+            await p.route("**/api/studio/landing-config", async (route) => {
+              await held;
+              // A late canonical answer must not revive the expired gate.
+              return route.continue().catch(() => {});
+            });
+          } else {
+            await p.route("**/api/studio/landing-config", (route) =>
+              route.fulfill({ status: failure, body: "{}" }),
+            );
+          }
+          try {
+            await p.reload();
+            await p.waitForFunction(
+              () => globalThis.document.documentElement.dataset.studioFirstPaint === "unavailable",
+              {},
+              { timeout: 15000 },
+            );
+            assert.match(await p.locator("#studioStartupStatus").textContent(), /couldn't load/);
+            assert.equal(await p.locator("#studioStartup").isVisible(), true, String(failure));
+            for (const id of ["landing", "lw-landing-root", "homeButton", "generate"]) {
+              assert.equal(await p.locator("#" + id).isVisible(), false, String(failure));
+            }
+            assert.equal(await p.locator("#studioStartupReload").isVisible(), true);
+            releaseLate();
+            if (failure === "timeout") {
+              await p.waitForTimeout(250);
+              assert.equal(
+                await p.evaluate(
+                  () => globalThis.document.documentElement.dataset.studioFirstPaint,
+                ),
+                "unavailable",
+                "a late answer does not reopen the gate",
+              );
+            }
+            assert.equal(counts.generation, startupGenerations);
+          } finally {
+            releaseLate();
+          }
+          await p.unroute("**/api/studio/landing-config");
+          await p.locator("#studioStartupReload").click();
+          await p.waitForFunction(
+            () => !globalThis.document.documentElement.dataset.studioFirstPaint,
+          );
+          assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
+          assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
+        }
         await p.waitForFunction(
           () => globalThis.document.documentElement.dataset.workspaceMount === "on",
           {},
@@ -1380,10 +1414,18 @@ export async function runJoinedStudioBridge({
           const page = await failureContext.newPage();
           await page.goto(listenerOrigin + "/");
           await page.waitForFunction(
-            () => globalThis.document.documentElement.dataset.workspaceMount === "off",
+            () =>
+              globalThis.document.documentElement.dataset.workspaceMount === "off" &&
+              !globalThis.document.documentElement.dataset.studioFirstPaint,
             {},
             { timeout: 15000 },
           );
+          // This suite explicitly returns canonical false for the independent
+          // landing gate. Only after that verified result may the intended
+          // legacy maintenance surface be visible; workspaceMount=off alone
+          // is not proof the first-paint shell has released.
+          assert.equal(await page.locator("#studioStartup").isVisible(), false);
+          assert.equal(await page.locator("#lw-landing-root").isVisible(), false);
           const banner = page.locator("#workspaceAvailability");
           assert.equal(await banner.isVisible(), true, width + "px / " + status);
           assert.match(await banner.textContent(), /temporarily unavailable/i);

@@ -2886,3 +2886,246 @@ html[data-workspace-mount="on"] .inspector-actions {
   gap: 8px;
   margin-top: 8px;
 }
+/* #281 Editor — Studio V8 alignment (Kevin, 2026-12-30).
+ * Append to public/style.css. Every selector is workspace-scoped per the
+ * joined-Studio CSS contract, so legacy/inactive Studio is untouched.
+ * Founder finding: live editor is the legacy left-panel tab card
+ * (Design/Sections/Refine/Photos) with preview on the right, diagnostics
+ * and import/export clutter, and no visible Apply until a saved head is
+ * bound + Preview is clicked. V8 is preview-first with a right-hand
+ * inspector on desktop and a bottom sheet on mobile.
+ * Tokens: ink #1c352c, green #194f40, paper #f6f8f5, radius 13px,
+ * -apple-system stack 15px/1.5, rail 1216px, gutters clamp(16px,4vw,48px),
+ * <=760px sheet with 16px gutters. No density change beyond V8 values;
+ * founder visual review at 1440/390 is required before merge/release. */
+html[data-workspace-mount="on"] #editor {
+  --editor-ink: #1c352c;
+  --editor-green: #194f40;
+  --editor-paper: #f6f8f5;
+  --editor-line: #dfe5df;
+  max-width: 1216px;
+  margin: 0 auto;
+  padding: 0 clamp(16px, 4vw, 48px);
+  color: var(--editor-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+/* Editor top bar: title/state left, Undo/Redo, Publish right. */
+html[data-workspace-mount="on"] #editor .editor-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 0 12px;
+}
+html[data-workspace-mount="on"] #editor #editorHeading {
+  margin: 0 auto 0 0;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+html[data-workspace-mount="on"] #editor #liveState {
+  color: var(--editor-green);
+  font-weight: 650;
+}
+html[data-workspace-mount="on"] #editor .editor-head button {
+  min-height: 44px;
+  border-radius: 13px;
+  padding: 8px 16px;
+}
+html[data-workspace-mount="on"] #editor #reviewButton:not(:disabled) {
+  border-color: var(--editor-green);
+  background: var(--editor-green);
+  color: var(--editor-paper);
+  font-weight: 650;
+}
+/* V8 exact: inspector LEFT 296px, canvas RIGHT. DOM order already
+ * matches; grid order only flips on mobile (canvas first). */
+html[data-workspace-mount="on"] #editor .split {
+  display: grid;
+  grid-template-columns: 296px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+html[data-workspace-mount="on"] #editor .split > .editor-panel {
+  order: 1;
+  position: sticky;
+  top: 12px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--editor-line);
+  border-radius: 16px;
+  background: #ffffff;
+}
+html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
+  order: 2;
+  min-width: 0;
+}
+/* Segmented inspector tabs, 44px targets. */
+html[data-workspace-mount="on"] #editor .editor-panel .tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--editor-line);
+  border-radius: 13px;
+  background: #ffffff;
+  overflow-x: auto;
+}
+html[data-workspace-mount="on"] #editor .editor-panel .tabs button {
+  flex: 1 0 auto;
+  min-height: 44px;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: transparent;
+  font-size: 14px;
+}
+html[data-workspace-mount="on"] #editor .editor-panel .tabs [aria-selected="true"] {
+  background: var(--editor-green);
+  color: var(--editor-paper);
+  font-weight: 650;
+}
+html[data-workspace-mount="on"] #editor .editor-panel h3 {
+  margin: 8px 0 4px;
+  font-size: 16px;
+}
+html[data-workspace-mount="on"] #editor .editor-panel input,
+html[data-workspace-mount="on"] #editor .editor-panel textarea,
+html[data-workspace-mount="on"] #editor .editor-panel select {
+  border-radius: 13px;
+  background: #ffffff;
+  color: var(--editor-ink);
+}
+/* Legacy utilities (import/sample/export) sink below the inspector
+ * panels instead of interrupting them. */
+html[data-workspace-mount="on"] #editor .editor-panel > hr,
+html[data-workspace-mount="on"] #editor .editor-panel > .upload,
+html[data-workspace-mount="on"] #editor .editor-panel > #import,
+html[data-workspace-mount="on"] #editor .editor-panel > #sample,
+html[data-workspace-mount="on"] #editor .editor-panel > #download {
+  order: 10;
+}
+html[data-workspace-mount="on"] #editor .editor-panel > #sample,
+html[data-workspace-mount="on"] #editor .editor-panel > #download {
+  min-height: 44px;
+  border-radius: 13px;
+  background: transparent;
+}
+/* Preview canvas: V8 radius, quiet toolbar. */
+html[data-workspace-mount="on"] #editor .toolbar {
+  border: 1px solid var(--editor-line);
+  border-bottom: 0;
+  border-radius: 13px 13px 0 0;
+  background: var(--editor-paper);
+  padding: 8px 12px;
+}
+html[data-workspace-mount="on"] #editor .toolbar .tabs button {
+  min-height: 44px;
+  border-radius: 10px;
+}
+html[data-workspace-mount="on"] #editor #viewport {
+  border: 1px solid var(--editor-line);
+  border-radius: 0 0 13px 13px;
+  background: var(--editor-paper);
+  padding: 16px;
+}
+html[data-workspace-mount="on"] #editor #preview,
+html[data-workspace-mount="on"] #editor #code {
+  border-radius: 13px;
+}
+/* Diagnostics are not part of V8; keep them only when they carry text. */
+html[data-workspace-mount="on"]
+  #editor
+  .activity-panel:not(#activityPanel):has(#qualityReport:empty):has(#curatedStatus:empty) {
+  display: none;
+}
+html[data-workspace-mount="on"] #editor .activity-panel {
+  border-radius: 13px;
+  background: var(--editor-paper);
+}
+/* Apply must be findable: sticky action bar at the inspector foot.
+ * Preview -> Apply and save saves the section change; the header Save (#280) saves the whole draft. */
+html[data-workspace-mount="on"] #editor .section-actions {
+  position: sticky;
+  bottom: -16px;
+  margin: 12px -16px -16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--editor-line);
+  background: var(--editor-paper);
+}
+html[data-workspace-mount="on"] #editor .section-actions button {
+  min-height: 44px;
+  border-radius: 13px;
+}
+html[data-workspace-mount="on"]
+  #editor
+  .section-actions
+  button[data-section-action="apply"]:not(:disabled) {
+  flex: 1 1 auto;
+  border-color: var(--editor-green);
+  background: var(--editor-green);
+  color: var(--editor-paper);
+  font-weight: 650;
+}
+/* Truthful no-saved-site guidance (index.html snippet in packet). */
+html[data-workspace-mount="on"] #editor .editor-open-saved-hint {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--editor-line);
+  border-radius: 13px;
+  background: #ffffff;
+  color: var(--editor-ink);
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] #editor {
+    padding: 0 16px;
+  }
+  html[data-workspace-mount="on"] #editor .split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  /* Mobile sheet: preview stays visible above the inspector sheet. */
+  html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
+    order: 1;
+  }
+  html[data-workspace-mount="on"] #editor .split > .editor-panel {
+    order: 2;
+    position: sticky;
+    bottom: 0;
+    top: auto;
+    max-height: 54dvh;
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -8px 24px rgb(28 53 44 / 14%);
+  }
+  html[data-workspace-mount="on"] #editor #viewport {
+    padding: 8px;
+  }
+  html[data-workspace-mount="on"] #editor .editor-head button {
+    flex: 1 1 auto;
+  }
+}
+/* Real palette mounted: hide legacy read-only swatches above it. */
+html[data-workspace-mount="on"]
+  #editor
+  #designPanel:has(#paletteStudio:not([hidden]))
+  #paletteList {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  html[data-workspace-mount="on"] #editor .split {
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 12px;
+  }
+  html[data-workspace-mount="on"] #editor .split > .editor-panel {
+    padding: 12px;
+  }
+}
+
+/* #280 Save beside Review & publish: keep both findable in V8 head. */
+html[data-workspace-mount="on"] #editor #editorSaveButton:not([hidden]) {
+  border-color: var(--editor-green);
+  font-weight: 650;
+}
