@@ -1070,6 +1070,60 @@ export async function runJoinedStudioBridge({
                 !dirtyBytes.includes("liveward-favicon-v1") &&
                   !dirtyBytes.includes('data-liveward-favicon="v1"'),
               );
+              // The same verified page must also survive a hidden return with a real unsaved edit.
+              holding = true;
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "hidden",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                "",
+                "dirty private document is hidden synchronously",
+              );
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "visible",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              await heldCheck();
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                null,
+                "dirty return must wait on current binding",
+              );
+              release();
+              await lp.waitForFunction(
+                (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
+                withImage,
+                { timeout: 15000 },
+              );
+              assert.equal(await lp.locator("#editor").isVisible(), true);
+              assert.equal(
+                await lp.locator("#workspaceSaveStatus").textContent(),
+                "Unsaved changes",
+              );
+              const stillSaved = await get("/api/projects/" + landed.id, {
+                ...lck,
+                "X-Liveward-Account-Ref": lref,
+              });
+              assert.equal(
+                (await stillSaved.json()).project?.revision?.html,
+                savedEdited,
+                "dirty return is not an automatic Save",
+              );
+              await lp.evaluate(() => {
+                delete globalThis.document.visibilityState;
+              });
+              console.log(
+                "PASS native dirty editor hidden-return same account, no automatic Save at " +
+                  width,
+              );
               await lp.click("#workspaceSave");
               await lp.waitForFunction(
                 () =>

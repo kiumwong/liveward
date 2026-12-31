@@ -2843,8 +2843,9 @@ async function bootstrapStudioJoinInner({
     doc?.addEventListener?.(
       "visibilitychange",
       () => {
-        // Capture only the exact confirmed clean saved view before the normal hidden
-        // event fences identity. No draft bytes or authorization survive this boundary.
+        // Capture the confirmed saved base before the normal hidden fence.
+        // Unsaved bytes stay in the bounded owner buffer, inaccessible until
+        // a new verified same-account lease; no draft in the return intent.
         if (doc.visibilityState === "hidden") rememberReturnView();
       },
       true,
