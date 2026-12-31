@@ -350,6 +350,77 @@ export async function runJoinedStudioBridge({
                 /Resets .*midnight UTC/,
               );
               assert.equal(await usagePage.locator("#workspaceQuotaNote").isVisible(), false);
+              assert.equal(await usagePage.locator("#joinQuota").count(), 1);
+              assert.equal(
+                await banner.locator(".lw-quota-label").textContent(),
+                "Remaining today",
+              );
+              const visual = await usagePage.evaluate(() => {
+                const d = globalThis.document;
+                const panel = d.querySelector("#joinQuota .lw-quota");
+                const composer = d.querySelector(".lw-landing-card").getBoundingClientRect();
+                const hero = d.querySelector(".lw-landing-hero").getBoundingClientRect();
+                const rect = panel.getBoundingClientRect();
+                const css = globalThis.getComputedStyle(panel);
+                return {
+                  background: css.backgroundColor,
+                  radius: css.borderRadius,
+                  marginBottom: css.marginBottom,
+                  resetFont: globalThis.getComputedStyle(panel.querySelector(".lw-quota-reset"))
+                    .fontSize,
+                  beforeComposer: rect.bottom <= composer.top,
+                  afterHero: hero.bottom <= rect.top,
+                  sameRail:
+                    Math.abs(rect.left - composer.left) < 2 &&
+                    Math.abs(rect.width - composer.width) < 2,
+                };
+              });
+              assert.equal(visual.background, "rgb(233, 240, 231)", stage + ": approved green");
+              assert.equal(visual.radius, "13px");
+              assert.equal(visual.marginBottom, "16px");
+              assert.equal(visual.resetFont, "11px", stage + ": approved secondary reset type");
+              if (stage === "initial Create") {
+                assert.equal(
+                  visual.beforeComposer && visual.afterHero && visual.sameRail,
+                  true,
+                  "V8 usage belongs between hero and composer on same rail",
+                );
+              }
+              if (stage === "Editor") {
+                assert.equal(await usagePage.locator("#editor #workspaceMount").count(), 1);
+                for (const id of [
+                  "workspaceMountTitle",
+                  "workspaceCreateBox",
+                  "workspaceCreate",
+                  "workspaceProjectList",
+                  "workspaceCheckSave",
+                  "workspacePublishNote",
+                ]) {
+                  assert.equal(
+                    await usagePage.locator("#" + id).isVisible(),
+                    false,
+                    id + " must not duplicate dashboard/normal Save controls in Editor",
+                  );
+                }
+                assert.equal(
+                  await usagePage.locator("#editor .editor-head #workspaceHistory").isVisible(),
+                  true,
+                );
+                assert.equal(await usagePage.locator("#editorTabs").isVisible(), true);
+                assert.equal(
+                  await usagePage.locator("#workspaceSaveStatus").textContent(),
+                  "Saved",
+                );
+              }
+              const shots = process.env.LW_V8_LAYOUT_SHOTS;
+              if (shots && founder && (stage === "initial Create" || stage === "Editor")) {
+                await usagePage.screenshot({
+                  path: join(
+                    shots,
+                    "v8-" + (stage === "Editor" ? "editor" : "create") + "-" + width + ".png",
+                  ),
+                });
+              }
             };
             await usagePage.goto(listenerOrigin + "/");
             await usagePage
@@ -391,6 +462,12 @@ export async function runJoinedStudioBridge({
             await project.click();
             await usagePage.locator("#editorHeading").waitFor({ state: "visible", timeout: 15000 });
             await assertUsage("Editor");
+            await usagePage.locator("#workspaceHistory").click();
+            await usagePage.waitForFunction(
+              () => globalThis.document.getElementById("workspaceHistoryList")?.children.length > 0,
+              {},
+              { timeout: 15000 },
+            );
             assert.equal(counts.generation, before, "usage display must not dispatch generation");
             console.log(
               "PASS native #310 first-paint compact allowance, consent, dashboard and editor " +

@@ -1335,23 +1335,48 @@ html[data-workspace-mount="on"] .lw-landing-template-note {
   margin-top: 10px;
   color: var(--lw-muted);
 }
-/* One shared, non-sticky usage panel before the active work area. */
+/* Approved V8 usage strip: full content rail, muted green, label,
+ * verified compact allowance and secondary reset. No duplicate card. */
 html[data-workspace-mount="on"] #joinQuota {
-  max-width: 760px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 html[data-workspace-mount="on"] #joinQuota > .lw-quota:not([hidden]) {
-  margin: 0 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  padding: 12px 16px;
-  color: var(--text);
+  margin: 0 0 16px;
+  border: 1px solid #dbe5d9;
+  border-radius: 13px;
+  background: #e9f0e7;
+  padding: 14px 18px;
+  color: #1c352c;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+html[data-workspace-mount="on"] #joinQuota .lw-quota-label {
+  font-weight: 750;
 }
 html[data-workspace-mount="on"] #joinQuota > .lw-quota p {
-  flex-basis: auto;
-  font-size: 13px;
+  flex: 0 1 auto;
+  font-size: inherit;
   line-height: 1.5;
+}
+html[data-workspace-mount="on"] #joinQuota > .lw-quota p.lw-quota-reset {
+  color: #64756a;
+  font-size: 11px;
+  text-align: right;
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] #joinQuota > .lw-quota:not([hidden]) {
+    font-size: 11px;
+  }
+  html[data-workspace-mount="on"] #joinQuota > .lw-quota p.lw-quota-reset {
+    text-align: left;
+  }
 }
 html[data-workspace-mount="on"] #joinQuota:focus-visible {
   outline: 2px solid var(--focus);
@@ -2968,6 +2993,31 @@ html[data-workspace-mount="on"] #editor {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 15px;
   line-height: 1.5;
+}
+/* Mounted account controller is not a second editor header. Its
+ * recovery/history results remain in the editor, with the existing
+ * action nodes in the approved header. Quiet save text is still
+ * available to the canonical state/announcement observers. */
+html[data-workspace-mount="on"] #workspaceMount[data-v8-editor="true"] {
+  padding: 0;
+}
+html[data-workspace-mount="on"]
+  #workspaceMount[data-v8-editor="true"]
+  > :empty:not(button):not(input):not(textarea) {
+  display: none;
+}
+html[data-workspace-mount="on"]
+  body:has(#editorSaveButton:not([hidden]))
+  #workspaceMount[data-v8-editor="true"][data-quiet-save="true"]
+  #workspaceSaveStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 /* Editor top bar: title/state left, Undo/Redo, Publish right. */
 html[data-workspace-mount="on"] #editor .editor-head {
