@@ -6,7 +6,7 @@ import {
 } from "../public/curated-detection.js";
 import { fontMenuText, injectFonts } from "./fonts/inject.mjs";
 import { scrubInventedFacts, userSourceText } from "./facts.mjs";
-import { resolveCuratedPhotosAsync } from "./curated-preresolve.mjs";
+import { PAGE_ROOM_CHARS, photoName, resolveCuratedPhotosAsync } from "./curated-preresolve.mjs";
 import { adaptPixabayCatalog } from "./pixabay-catalog-adapter.mjs";
 import { PIXABAY_PHOTO_CATALOG } from "../public/pixabay-photos.js";
 // Central model registry (issue #33). Every entry is verified against the
@@ -141,30 +141,39 @@ export const NO_PHOTOS_GUIDANCE =
 export const hasAssetsPhotoOptions = (photoOptions) =>
   Boolean(photoOptions && photoOptions.assets && typeof photoOptions.assets.fetch === "function");
 
-// Slots the ASSETS resolver can actually serve today: the adapted
-// Pixabay catalog (30 assets, 10 industries). CURATED_SLOT_ORDER lists
-// 37 slots across 12 industries; dessert-cafe (4) and florist (3)
-// resolve only via the legacy bundle, which the ASSETS pre-resolver
-// does not serve. Expanded guidance must therefore advertise only
-// slots with an adapted catalog asset (#165 P0) — otherwise it
-// promises photos that render as illustrations. When the step-3
-// unified catalog lands, this set grows with it and cafe/florist
-// guidance returns automatically. Flag-off guidance is untouched:
-// legacy detection plus the full legacy slot list, byte-identical.
-const ASSETS_ELIGIBLE_SLOTS = new Set(
-  adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets.map((a) => a.id),
-);
+// Every photo the resolver can serve, validated once.
+const PHOTO_CATALOG = adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets;
+
+// The photo menu, one line per kind of business. The model picks by name, so
+// it matches photos to any business in any language; no keyword list decides.
+// Each name says what the photo shows, so the choice rests on the picture and
+// not on a slot number.
+export const PHOTO_MENU = [...new Set(PHOTO_CATALOG.map((a) => a.industry))]
+  .map((group) => {
+    const names = PHOTO_CATALOG.filter((a) => a.industry === group).map((a) => photoName(a));
+    return group + ": " + names.join(", ");
+  })
+  .join("\n");
+
+// Replaces the IMAGES rule of DESIGN_BRIEF when the photo catalog is on.
+export const PHOTO_BRIEF =
+  'IMAGES: use real photographs from the PHOTOS list, never drawings. Write each one as <img data-liveward-asset="NAME" alt=""> with an exact photo name from the list and no src; the photo is filled in for you. Put 2 to 4 images on the whole page, every one a different photo, and never repeat a photo; size galleries to match: the one that shows this business most specifically goes large in the hero, the others in sections whose text they match. Pick from every line, not only the closest kind of business. A photo must show what the words beside it describe: never a different product, such as soap beside text about honey. Use fewer photos rather than an unrelated one. If nothing in the list fits this business, use one general photo in the hero. Set width:100%, a CSS aspect-ratio and object-fit:cover on every image, and give its container a background color. Never write captions that say a photo shows this business, its staff or its products. Never write a photo URL, logo.png or any other image file name; use a text wordmark or inline SVG for logos. Only if the user asks for illustrations instead of photos, use an img src exactly liveward-asset:landscape, liveward-asset:abstract, liveward-asset:architecture, liveward-asset:botanical, liveward-asset:product or liveward-asset:culinary. When revising existing HTML, keep its img tags as they are unless the user asks to change the pictures.';
+
+const designBrief = (photoOptions) =>
+  hasAssetsPhotoOptions(photoOptions)
+    ? DESIGN_BRIEF.split("\n\n")
+        .map((rule) => (rule.startsWith("IMAGES:") ? PHOTO_BRIEF : rule))
+        .join("\n\n")
+    : DESIGN_BRIEF;
 
 export function photoGuidance(prompt, photoOptions = null) {
-  const expanded = hasAssetsPhotoOptions(photoOptions);
-  const industry = detectCuratedIndustry(typeof prompt === "string" ? prompt : "", {
-    expanded,
-  });
+  if (hasAssetsPhotoOptions(photoOptions))
+    return "\n\nPHOTOS (kind of business: photo names):\n" + PHOTO_MENU;
+  const industry = detectCuratedIndustry(typeof prompt === "string" ? prompt : "");
   // Without curated photos a data-slot image renders as an empty box, so
   // steer the hero to an embedded illustration instead.
   if (!industry) return NO_PHOTOS_GUIDANCE;
   const slots = (CURATED_SLOT_ORDER[industry] ?? [])
-    .filter((slot) => !expanded || ASSETS_ELIGIBLE_SLOTS.has(industry + "." + slot))
     .map((slot) => {
       const phrases = CURATED_SUBJECT_PHRASES[industry + "." + slot] ?? [];
       if (!phrases.length) return null;
@@ -177,7 +186,7 @@ export function photoGuidance(prompt, photoOptions = null) {
       return `data-slot="${slot}" data-subject="${phrases[0]}" (alt words: ${altWords})`;
     })
     .filter(Boolean);
-  if (!slots.length) return expanded ? NO_PHOTOS_GUIDANCE : "";
+  if (!slots.length) return "";
   return (
     "\n\nPHOTOS AVAILABLE for this business: " +
     slots.join("; ") +
@@ -206,7 +215,7 @@ export function generationMessages(
     {
       role: "system",
       content:
-        DESIGN_BRIEF +
+        designBrief(photoOptions) +
         FONT_GUIDANCE +
         photoGuidance(prompt, photoOptions) +
         "\n\n" +
@@ -380,7 +389,7 @@ export async function generateText(
     // bundled-catalog path byte-for-byte, with zero fetches.
     const curated = hasAssetsPhotoOptions(photoOptions)
       ? await resolveCuratedPhotosAsync(extracted, {
-          catalog: adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets,
+          catalog: PHOTO_CATALOG,
           assets: photoOptions.assets,
           baseUrl: photoOptions.baseUrl,
         })
@@ -392,7 +401,7 @@ export async function generateText(
     repaired.html = facts.html;
     if (Object.values(facts.report).some((n) => n > 0)) repaired.report.facts = facts.report;
     // Embed the chosen heading font after repair, only if it still fits.
-    repaired.html = injectFonts(repaired.html, 160000).html;
+    repaired.html = injectFonts(repaired.html, curated ? 160000 - PAGE_ROOM_CHARS : 160000).html;
     if (repaired.html.length > 160000)
       throw new GenerationError(
         "document_limit",

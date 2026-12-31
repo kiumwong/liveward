@@ -371,8 +371,7 @@ test("flag on: worker threads one photoOptions into guidance and resolver (#165 
     } else {
       // Flag on: the same validated option reaches generationMessages
       // (expanded guidance) and generateText (ASSETS pre-resolution).
-      assert.match(system, /PHOTOS AVAILABLE/);
-      assert.match(system, /data-subject="kitchen plumber tap"/);
+      assert.match(system, /plumber-fixing-a-kitchen-tap/);
       assert.ok(calls.length > 0, "resolver invoked");
       for (const path of calls) assert.match(path, /^\/photos\/home-services\//);
       const { html } = await res.json();

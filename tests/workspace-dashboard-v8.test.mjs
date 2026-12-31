@@ -286,3 +286,176 @@ test("bounded bitmap data requires matching raster signature; SVG, HTML, mismatc
   ])
     assert.equal(savedPreviewBitmap(src), false);
 });
+
+// The native publishing fixture previously selected the first partial match
+// for "Cafe". Both actions carry that name; only Open changes editor state.
+test("saved and idea-only cards have distinct exact action names independent of DOM order", async () => {
+  const document = fakeDoc();
+  const create = document.createElement;
+  document.createElement = (tag) => {
+    const el = create(tag);
+    const orig = el.setAttribute.bind(el);
+    el.setAttribute = (name, value) => {
+      orig(name, value);
+      if (name === "aria-label") el.accessibleName = value;
+    };
+    return el;
+  };
+  const actions = [];
+  const saved = createDashboardV8Card({
+    document,
+    project: { projectId, title: "Cafe", revisionId },
+    onOpen: (project) => actions.push(["open", project.projectId]),
+    onPreview: async (project) => {
+      actions.push(["preview", project.projectId]);
+      return null;
+    },
+  });
+  const buttons = (root) => [
+    ...(root.tagName === "BUTTON" ? [root] : []),
+    ...root.children.flatMap(buttons),
+  ];
+  const cafeMatches = buttons(saved.card).filter((button) =>
+    button.accessibleName.includes("Cafe"),
+  );
+  assert.deepEqual(
+    cafeMatches.map((button) => button.accessibleName),
+    ["Preview saved website: Cafe", "Open draft: Cafe"],
+  );
+  cafeMatches.find((button) => button.accessibleName === "Preview saved website: Cafe").click();
+  await Promise.resolve();
+  assert.deepEqual(actions, [["preview", projectId]]);
+  const exactOpen = cafeMatches.filter((button) => button.accessibleName === "Open draft: Cafe");
+  assert.equal(exactOpen.length, 1);
+  assert.equal(exactOpen[0].dataset.projectId, projectId);
+  exactOpen[0].click();
+  assert.deepEqual(actions, [
+    ["preview", projectId],
+    ["open", projectId],
+  ]);
+  const empty = createDashboardV8Card({
+    document,
+    project: { projectId: emptyId, title: "Cafe", revisionId: null },
+    onOpen: (project) => actions.push(["open", project.projectId]),
+    onPreview: async () => assert.fail("empty project must not preview"),
+  });
+  const emptyButtons = buttons(empty.card);
+  assert.deepEqual(
+    emptyButtons.map((button) => button.accessibleName),
+    ["Open website: Cafe"],
+  );
+  emptyButtons[0].click();
+  assert.deepEqual(actions.at(-1), ["open", emptyId]);
+});
+
+test("an identical dashboard refresh preserves a selected preview in flight; newer revision invalidates it", async () => {
+  const document = fakeDoc();
+  installPreviewTemplate(document, [element("h1", {}, [txt("Exact website")])], "Exact website");
+  const events = new Map();
+  document.addEventListener = (name, handler) => events.set(name, handler);
+  document.getElementById = (id) => document.main.querySelector("#" + id);
+  let owner = { accountRef: "w1_" + "a".repeat(43), epoch: 1, expiresAt: now + 3600000 };
+  let listedRevision = revisionId;
+  let release;
+  let started = 0;
+  const client = {
+    list: async () => ({
+      status: "ok",
+      projects: [{ id: projectId, title: "Cafe", inputVersion: 1, revisionId: listedRevision }],
+    }),
+    reopen: async () => {
+      started++;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+  };
+  const mount = createStudioMount({
+    document,
+    flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+    now: () => now,
+    fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+    events: document.createElement("window"),
+    storage: null,
+    channel: null,
+    timers: { setTimeout: () => 1, clearTimeout: () => {} },
+    captureClient: async () => ({ client, contextIsCurrent: () => true, close: async () => {} }),
+    verifiedWorkspacePorts: {
+      getIdentity: () => owner,
+      refresh: async () => owner,
+      refreshState: () => null,
+      readCreationPending: async () => ({ status: "none" }),
+      currentBuffer: () => null,
+    },
+    getDraftHtml: () => "",
+    setDraftHtml: () => assert.fail("preview must never open editor"),
+    dashboardV8Enabled: true,
+  });
+  assert.equal((await mount.refreshIdentity()).accepted, true);
+  events.get("liveward:stage")({ detail: "projects" });
+  await mount.refreshProjects();
+  const list = document.getElementById("workspaceProjectList");
+  const first = list.children[0];
+  findText(first, "Preview").click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started, 1);
+  await mount.refreshProjects();
+  assert.ok(list.children[0] === first, "same verified card must not be rebuilt mid-preview");
+  release({
+    status: "ok",
+    project: {
+      id: projectId,
+      revisionId,
+      draftVersion: 1,
+      revision: { id: "rev-" + revisionId, documentContractVersion: 1, html },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(first.textContent, /Exact website.*Simplified site preview/);
+  assert.equal(mount.readCanonicalHead(), null);
+  await mount.refreshProjects();
+  assert.ok(list.children[0] === first);
+  assert.match(first.textContent, /Exact website.*Simplified site preview/);
+  assert.equal(started, 1, "identical refresh must not fetch document again");
+  listedRevision = emptyId;
+  await mount.refreshProjects();
+  const changed = list.children[0];
+  assert.notEqual(changed, first);
+  findText(changed, "Preview").click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started, 2);
+  listedRevision = revisionId;
+  await mount.refreshProjects();
+  release({
+    status: "ok",
+    project: {
+      id: projectId,
+      revisionId: emptyId,
+      draftVersion: 2,
+      revision: { id: "rev-" + emptyId, documentContractVersion: 1, html },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.doesNotMatch(list.children[0].textContent, /Exact website/);
+  assert.match(document.getElementById("workspaceActionNote").textContent, /Choose Preview again/);
+  assert.equal(mount.readCanonicalHead(), null);
+  // A pending exact preview must also be discarded when the verified
+  // owner signs out, with no retained private title or frame.
+  findText(list.children[0], "Preview").click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started, 3);
+  owner = null;
+  await mount.refreshIdentity();
+  release({
+    status: "ok",
+    project: {
+      id: projectId,
+      revisionId,
+      draftVersion: 1,
+      revision: { id: "rev-" + revisionId, documentContractVersion: 1, html },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(list.children.length, 0);
+  assert.equal(mount.readCanonicalHead(), null);
+});

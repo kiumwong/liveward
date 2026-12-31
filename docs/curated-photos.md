@@ -11,6 +11,31 @@ They follow as separate reviewable slices once safe storage and free
 provider quota/rights are verified. Do not claim them released with the
 curated slice.
 
+## Photo catalog for every business (Dec 31, 2026)
+
+With `ASSETS_PHOTOS_ENABLED` set to `"true"`, generation uses the 130 Pixabay
+photos in `public/photos` (metadata in `public/pixabay-photos.js`) instead of
+the bundled set described below.
+
+- The prompt lists the photos by name (`PHOTO_MENU` in `src/generation.mjs`).
+  The model writes `<img data-liveward-asset="jars-of-honey" alt="">`.
+- `src/curated-preresolve.mjs` embeds that photo, sets the alt text to the
+  photo's title and adds the credit. At most four photos per page. A repeat, a
+  fifth photo or a failed read is left out. An unknown name takes a photo from
+  the same kind of business, or a neutral `general` one.
+- Photos and fonts stop at 154,000 characters, so the page can still be edited
+  and published under the 160,000 limit.
+- Refining sends the photo ids, never the photos. In the Photos panel these
+  photos can be removed or replaced with an upload. Swapping one for another
+  catalog photo needs a Worker route and isn't available yet; asking for a
+  different photo in a refinement works.
+- To add photos: look at each one, add it to `scripts/pixabay-picks.json`, then
+  run `scripts/add-pixabay-photos.py`. It refuses anything Pixabay doesn't list
+  as a photo or marks as AI generated. The title is what the model reads and
+  what visitors' screen readers announce, so it must say what the photo shows.
+
+The rest of this page describes the bundled set, used while the switch is off.
+
 ## How it works
 
 The generation brief directs the model to emit photographs as

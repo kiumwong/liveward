@@ -19,6 +19,9 @@
   "vars": {
     "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
     "BROWSER_REFERENCES": "on",
+    // Real photos from the catalog in public/photos, picked per site by the
+    // model (#165). Set back to "false" to return to café and florist only.
+    "ASSETS_PHOTOS_ENABLED": "true",
   },
   "d1_databases": [
     {

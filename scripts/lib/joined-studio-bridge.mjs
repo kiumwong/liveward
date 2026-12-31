@@ -749,9 +749,61 @@ export async function runJoinedStudioBridge({
               await lp.locator("#lw-landing-my-websites").click();
               await reopen.waitFor({ state: "visible", timeout: 15000 });
               const savedCard = reopen.locator("..");
-              await savedCard.getByRole("button", { name: /^Preview saved website:/ }).click();
+              // Hold the selected document read while a routine same-owner
+              // list refresh completes. It must preserve the pending exact
+              // Preview action, rather than replacing the card with a fresh
+              // button that silently forgets the user's click.
+              const previewPath = "/api/projects/" + landed.id;
+              const previewPattern = "**" + previewPath;
+              let releasePreview;
+              const previewHold = new Promise((resolve) => (releasePreview = resolve));
+              const holdPreview = async (route) => {
+                if (route.request().method() === "GET") await previewHold;
+                return route.continue();
+              };
+              await lp.route(previewPattern, holdPreview);
+              const previewStarted = lp.waitForRequest(
+                (request) =>
+                  request.method() === "GET" && new URL(request.url()).pathname === previewPath,
+              );
+              const previewButton = savedCard.getByRole("button", {
+                name: /^Preview saved website:/,
+              });
+              try {
+                await previewButton.click();
+                await previewStarted;
+                const refreshed = lp.waitForResponse(
+                  (response) =>
+                    response.request().method() === "GET" &&
+                    new URL(response.url()).pathname === "/api/projects",
+                );
+                await lp.evaluate(() =>
+                  globalThis.document.dispatchEvent(
+                    new CustomEvent("liveward:stage", { detail: "projects" }),
+                  ),
+                );
+                const listResponse = await refreshed;
+                assert.equal(listResponse.status(), 200);
+                await listResponse.finished();
+                await lp.evaluate(
+                  () =>
+                    new Promise((resolve) =>
+                      globalThis.requestAnimationFrame(() =>
+                        globalThis.requestAnimationFrame(resolve),
+                      ),
+                    ),
+                );
+                assert.equal(
+                  await previewButton.isDisabled(),
+                  true,
+                  "equivalent refresh retains overdue Preview",
+                );
+              } finally {
+                releasePreview();
+              }
               const thumbnail = savedCard.locator("iframe.lw-v8-project-preview");
               await thumbnail.waitFor({ state: "visible", timeout: 15000 });
+              await lp.unroute(previewPattern, holdPreview);
               assert.equal(await thumbnail.getAttribute("sandbox"), "");
               assert.equal(await thumbnail.getAttribute("referrerpolicy"), "no-referrer");
               assert.match(await savedCard.textContent(), /Rise & Crumb.*Simplified site preview/s);

@@ -22,6 +22,8 @@ import {
   photoDataUri,
   resolveCuratedPhotos,
 } from "./curated-photos.js";
+import { MAX_DOCUMENT_CHARS, pickedPhoto } from "./curated-detection.js";
+import { removePhotoCredit } from "./curated-credits.js";
 
 const byUri = new Map();
 for (const asset of CURATED_CATALOG.assets)
@@ -44,10 +46,23 @@ function curatedTags(html) {
   if (typeof html !== "string") return out;
   for (const m of html.matchAll(IMG)) {
     const src = srcOf(m[0]);
-    const asset = src.startsWith(DATA_URI_PREFIX) ? byUri.get(src) : undefined;
-    if (asset) out.push({ tag: m[0], index: m.index, asset });
+    // Photos from the Worker's catalog can be removed or replaced with an
+    // upload; the browser holds no alternatives for them.
+    const picked = pickedPhoto(m[0]);
+    const asset = picked ?? (src.startsWith(DATA_URI_PREFIX) ? byUri.get(src) : undefined);
+    if (asset) out.push({ tag: m[0], index: m.index, asset, picked: Boolean(picked) });
   }
   return out;
+}
+
+// Rebuilds credits after a change to `target`. The bundled resolver knows only
+// bundled photos, so a page with catalog photos just drops the one credit.
+function settle(next, tags, target) {
+  if (!tags.some((t) => t.picked)) return resolveCuratedPhotos(next);
+  const html = removePhotoCredit(next, target.asset.title);
+  return html.length > MAX_DOCUMENT_CHARS
+    ? { html: "", used: [], unavailable: [] }
+    : { html, used: [], unavailable: [] };
 }
 
 // Every non-curated image on the page (the person's uploads, artwork,
@@ -59,7 +74,7 @@ function otherSources(html) {
   if (typeof html !== "string") return out;
   for (const m of html.matchAll(IMG)) {
     const src = srcOf(m[0]);
-    if (!(src.startsWith(DATA_URI_PREFIX) && byUri.has(src))) out.push(src);
+    if (!pickedPhoto(m[0]) && !(src.startsWith(DATA_URI_PREFIX) && byUri.has(src))) out.push(src);
   }
   return out;
 }
@@ -93,7 +108,7 @@ export function listCuratedPhotos(html) {
     slot: t.asset.slot,
     src: srcOf(t.tag),
     title: t.asset.title,
-    alternatives: CURATED_CATALOG.assets
+    alternatives: (t.picked ? [] : CURATED_CATALOG.assets)
       .filter((a) => a.industry === t.asset.industry && !onPage.has(a.id))
       .map((a) => ({
         id: a.id,
@@ -114,7 +129,7 @@ export function swapCuratedPhoto(html, position, assetId) {
   let replacement = "";
   if (assetId !== null) {
     const asset = CURATED_CATALOG.assets.find((a) => a.id === assetId);
-    if (!asset || asset.industry !== target.asset.industry)
+    if (!asset || target.picked || asset.industry !== target.asset.industry)
       return { ok: false, reason: "not_allowed" };
     if (asset.id !== target.asset.id && tags.some((t) => t.asset.id === asset.id))
       return { ok: false, reason: "already_used" };
@@ -122,7 +137,7 @@ export function swapCuratedPhoto(html, position, assetId) {
     // that describes the photo.
     const kept = target.tag
       .replace(
-        /\s+(?:src|srcset|width|height|alt|data-slot|data-subject)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        /\s+(?:src|srcset|width|height|alt|data-slot|data-subject|data-liveward-asset)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
         "",
       )
       .replace(/\s*\/?>$/, "");
@@ -138,7 +153,7 @@ export function swapCuratedPhoto(html, position, assetId) {
     target.index,
     assetId === null,
   );
-  const resolved = resolveCuratedPhotos(next);
+  const resolved = settle(next, tags, target);
   // Every other photo must survive, in order, next to the requested one:
   // near the size cap the resolver may evict a different image instead
   // (ChatGPT on #121). Then the swap doesn't fit and the draft is kept.
@@ -167,7 +182,7 @@ export function replaceWithUpload(html, position, dataUri, { alt = "", width, he
     return { ok: false, reason: "invalid_image" };
   const kept = target.tag
     .replace(
-      /\s+(?:src|srcset|width|height|alt|data-slot|data-subject)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+      /\s+(?:src|srcset|width|height|alt|data-slot|data-subject|data-liveward-asset)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
       "",
     )
     .replace(/\s*\/?>$/, "");
@@ -182,7 +197,7 @@ export function replaceWithUpload(html, position, dataUri, { alt = "", width, he
     target.index,
     false,
   );
-  const resolved = resolveCuratedPhotos(next);
+  const resolved = settle(next, tags, target);
   const expected = tags.map((t) => t.asset.id);
   expected.splice(position, 1);
   const actual = curatedTags(resolved.html).map((t) => t.asset.id);

@@ -45,6 +45,23 @@ export function curatedCreditsFooter(assets) {
   );
 }
 
+// Takes one photo's credit out of the footer, for a photo the person removed
+// or replaced with their own. Every other credit stays as written; the footer
+// goes when nothing is left to credit.
+export function removePhotoCredit(html, title) {
+  const footer = extractCreditsFooter(html);
+  if (!footer) return html;
+  const m = footer.match(
+    /^([\s\S]*?Illustrative stock photos: )([\s\S]*)(\. These licensed [\s\S]*)$/,
+  );
+  if (!m) return html;
+  const parts = m[2].split(" \u00b7 ");
+  const at = parts.findIndex((part) => part.startsWith(`\u201c${escapeHtml(title)}\u201d `));
+  if (at < 0) return html;
+  parts.splice(at, 1);
+  return html.replace(footer, () => (parts.length ? m[1] + parts.join(" \u00b7 ") + m[3] : ""));
+}
+
 const FOOTER_PATTERN = new RegExp(
   `<footer\\b[^>]*${CREDITS_ATTRIBUTE}[^>]*>[\\s\\S]*?<\\/footer\\s*>`,
   "gi",
