@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { SCHEMA_STATIC, SITES_SCRIPT } from "../../src/static-sites.mjs";
 import { SCHEMA_PROJECTION } from "../../src/publication.mjs";
-import { SITE_CSP } from "../../src/site-csp.mjs";
 
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 export const TOKEN = "t".repeat(40);
@@ -112,9 +111,8 @@ export function cloud({ hooks = {}, blobs = new Map() } = {}) {
     const u = new URL(url);
     const path = u.pathname.endsWith("/") ? u.pathname + "index.html" : u.pathname;
     const text = files().get(path);
-    const headers = state.rules?.includes("  Content-Security-Policy: " + SITE_CSP + "\n")
-      ? { "content-security-policy": SITE_CSP }
-      : {};
+    const csp = /^ {2}Content-Security-Policy: (.+)$/m.exec(state.rules ?? "")?.[1];
+    const headers = csp ? { "content-security-policy": csp } : {};
     return text !== undefined
       ? new Response(text, { status: 200, headers })
       : new Response("not found", { status: 404, headers });

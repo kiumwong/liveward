@@ -29,7 +29,7 @@ import {
   holdProvider,
   claimDispatch,
 } from "./providers.mjs";
-import { LEGACY_SITE_CSP } from "./site-csp.mjs";
+import { SITE_CSP } from "./site-csp.mjs";
 import { createGoogleRuntime, isGoogleAuthPath } from "./auth/google-runtime.mjs";
 import { createAuthDispatcher, isPublicGoogleAuthPath } from "./auth/public-google-runtime.mjs";
 import { createGoogleCallback } from "./auth/google-callback.mjs";
@@ -347,7 +347,7 @@ async function handle(req, env, progress = () => {}, observe = () => {}) {
         headers: {
           ...base,
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": LEGACY_SITE_CSP,
+          "Content-Security-Policy": SITE_CSP,
           "X-Robots-Tag": "noindex, nofollow",
         },
       });

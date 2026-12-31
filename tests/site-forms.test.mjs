@@ -8,10 +8,12 @@ import worker, { handleForm, MAX_REPLY_BYTES } from "../src/forms-worker.mjs";
 import { createPageBuilder } from "../src/public-page.mjs";
 import { applyToProjection, SCHEMA_PROJECTION, SCHEMA_PUBLIC_FORMS } from "../src/publication.mjs";
 import { publishingPorts } from "../src/publication-release.mjs";
-import { FORMS_ORIGIN, SITE_CSP } from "../src/site-csp.mjs";
+import { FORMS_ORIGIN, FORMS_SITE_CSP, SITE_CSP } from "../src/site-csp.mjs";
 import { formIdFor, publicForms } from "../src/site-forms.mjs";
 import { d1Adapter } from "../src/workspace/publication.mjs";
-import { d1 } from "./fixtures/static-cloud.mjs";
+import deployer from "../src/sites-deployer.mjs";
+import { auditServing, needsReconcile, reconcile } from "../src/static-sites.mjs";
+import { args, cloud, d1, world } from "./fixtures/static-cloud.mjs";
 
 const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const PROJECT = "8f6a3a0e-5a0f-4b66-9a43-0d3f0c9a1b11";
@@ -52,9 +54,13 @@ test("a form is published working, with the forms service as its only destinatio
     { n: "f5", t: "checkbox", l: "I need the bus", o: ["Yes"] },
     { n: "f6", t: "textarea", l: "Songs" },
   ]);
-  assert.match(SITE_CSP, /^sandbox allow-forms; /);
-  assert.ok(SITE_CSP.includes("; form-action " + FORMS_ORIGIN + ";"));
-  assert.match(SITE_CSP, /script-src 'none'/);
+  // The two headers differ only in where a form may go.
+  assert.ok(FORMS_SITE_CSP.startsWith("sandbox allow-forms; "));
+  assert.ok(FORMS_SITE_CSP.includes("; form-action " + FORMS_ORIGIN + ";"));
+  assert.equal(
+    FORMS_SITE_CSP.replace(" allow-forms", "").replace(FORMS_ORIGIN, "'none'"),
+    SITE_CSP,
+  );
 });
 
 test("a form Liveward can't receive stays switched off", async () => {
@@ -259,4 +265,53 @@ test("empty forms and long answers are refused; the schema matches its migration
     read("public-sites-migrations/0002_public_forms.sql"),
     SCHEMA_PUBLIC_FORMS.trimStart(),
   );
+});
+
+test("live sites keep the strict header until forms are switched on, and get it back after", async () => {
+  const w = world();
+  const c = cloud();
+  w.put(1);
+  const audit = (csp) => auditServing({ ...args(w, c), csp });
+  assert.equal((await reconcile(args(w, c))).state, "deployed");
+  assert.ok(c.state.rules.includes("Policy: " + SITE_CSP + "\n"));
+  await audit(SITE_CSP);
+  assert.equal(await needsReconcile(w.db, w.db), false, "forms off: nothing to redeploy");
+  for (const csp of [FORMS_SITE_CSP, SITE_CSP]) {
+    await audit(csp);
+    assert.equal(await needsReconcile(w.db, w.db), true);
+    assert.equal((await reconcile(args(w, c, { csp }))).state, "deployed");
+    assert.ok(c.state.rules.includes("Policy: " + csp + "\n"));
+    await audit(csp);
+    assert.equal(await needsReconcile(w.db, w.db), false);
+  }
+});
+
+test("only the publisher's own switch changes the header", async (t) => {
+  const sent = async (SITE_FORMS) => {
+    const w = world();
+    const c = cloud();
+    w.put(1);
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const target = String(url).replace(
+        "liveward-sites.liveward-studio.",
+        "liveward-sites.example.",
+      );
+      return c.fetch(target, init);
+    });
+    t.mock.method(console, "log", () => {});
+    const { accountId, token } = args(w, c);
+    await deployer.scheduled(
+      { scheduledTime: 0 },
+      {
+        PUBLIC_SITES: w.db,
+        CLOUDFLARE_ACCOUNT_ID: accountId,
+        SITES_DEPLOY_TOKEN: token,
+        ...(SITE_FORMS && { SITE_FORMS }),
+      },
+    );
+    return /Content-Security-Policy: (.+)/.exec(c.state.rules)[1];
+  };
+  assert.equal(await sent(), SITE_CSP);
+  assert.equal(await sent("off"), SITE_CSP);
+  assert.equal(await sent("on"), FORMS_SITE_CSP);
 });

@@ -10,7 +10,7 @@ import { publishable } from "../src/badge.mjs";
 import { handleForm } from "../src/forms-worker.mjs";
 import { createPageBuilder } from "../src/public-page.mjs";
 import { applyToProjection, SCHEMA_PROJECTION } from "../src/publication.mjs";
-import { FORMS_ORIGIN, SITE_CSP, SITES_ORIGIN } from "../src/site-csp.mjs";
+import { FORMS_ORIGIN, FORMS_SITE_CSP, SITES_ORIGIN } from "../src/site-csp.mjs";
 import { PUBLIC_HEADERS } from "../src/sites-worker.mjs";
 import { d1Adapter } from "../src/workspace/publication.mjs";
 import { d1 } from "../tests/fixtures/static-cloud.mjs";
@@ -87,7 +87,7 @@ try {
       if (url.href === SITES_ORIGIN + "/ana-and-tom/")
         return route.fulfill({
           contentType: "text/html; charset=utf-8",
-          headers: { ...PUBLIC_HEADERS, "Content-Security-Policy": SITE_CSP },
+          headers: { ...PUBLIC_HEADERS, "Content-Security-Policy": FORMS_SITE_CSP },
           body: page,
         });
       if (url.origin === FORMS_ORIGIN) {
