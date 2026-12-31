@@ -1,5 +1,24 @@
 import { bootstrapStudioJoin } from "./studio-join.mjs";
 
+// Presentation only: CSS hides every competing Studio surface until the
+// server-owned landing result is known. Never set feature flags here.
+export function finishStudioFirstPaint(doc, status) {
+  const root = doc?.documentElement;
+  if (!root?.dataset || !root.dataset.studioFirstPaint) return;
+  const startup = doc.getElementById("studioStartup");
+  const focused = startup?.contains?.(doc.activeElement);
+  if (status === "enabled" || status === "disabled") {
+    delete root.dataset.studioFirstPaint;
+    // If the user tabbed to Reload while loading, don't strand focus.
+    // The existing stage owner retains any focus already handed to it.
+    if (focused) doc.getElementById("studioMain")?.focus?.();
+  } else {
+    root.dataset.studioFirstPaint = "unavailable";
+    const line = doc.getElementById("studioStartupStatus");
+    if (line) line.textContent = "Studio couldn't load. Reload to try again.";
+  }
+}
+
 // Browser entry (no-op under Node tests). Dot blocker 2: capture the
 // actual canonical Save/generation/quota factories, not just mount.
 if (
@@ -7,6 +26,12 @@ if (
   typeof globalThis.fetch === "function" &&
   typeof globalThis.window !== "undefined"
 ) {
+  const doc = globalThis.document;
+  const reload = doc.getElementById("studioStartupReload");
+  reload?.addEventListener("click", (event) => {
+    event.preventDefault();
+    globalThis.window.location.reload();
+  });
   Promise.all([
     import("../workspace-mount.mjs"),
     import("../account-generation-client.mjs"),
@@ -26,15 +51,17 @@ if (
       });
       // Slice R prototype: landing piece composes only when the
       // server landing-config gate (independent of workspace mount)
-      // returns exact true. Absent/false/error = legacy untouched,
-      // no landing module loaded. No global/query/storage override.
+      // returns exact true. A confirmed false keeps the legacy stage;
+      // unknown/error stays on the neutral recovery shell.
+      // No global/query/storage override.
       // Create dispatch is joined.creationContract only.
       try {
-        const { loadLandingFlag, loadInspirationFlag } = await import(
+        const { loadLandingFlagStatus, loadInspirationFlag } = await import(
           "../studio-landing-config-client.mjs"
         );
         const fetchFn = globalThis.fetch.bind(globalThis);
-        if (await loadLandingFlag({ fetchFn })) {
+        const landingStatus = await loadLandingFlagStatus({ fetchFn });
+        if (landingStatus === "enabled") {
           // Inspiration (#229) has its own server switch. Off or
           // unreadable keeps the composer's "not available yet" state.
           if (joined.creationContract && (await loadInspirationFlag({ fetchFn }))) {
@@ -46,18 +73,19 @@ if (
             );
           }
           const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
-          composeLandingPiece({
+          const result = composeLandingPiece({
             document: globalThis.document,
             window: globalThis.window,
             env: { R92_FE1_ENABLED: "true" },
             joined,
             seam: globalThis.__LW_JOIN_SEAM__ ?? null,
           });
-        }
+          finishStudioFirstPaint(doc, result.mounted ? "enabled" : "unavailable");
+        } else finishStudioFirstPaint(doc, landingStatus);
       } catch {
-        // Landing is presentation-only: a landing import/compose
-        // failure leaves the joined workspace and legacy UI
-        // untouched. Never mark the workspace unavailable here.
+        // Landing is presentation-only: don't tear down the joined
+        // workspace. Show an honest reload path, not old clickable UI.
+        finishStudioFirstPaint(doc, "unavailable");
       }
       // Review & publish (#62): its own server switch, default off. Off or
       // unreadable leaves "Publishing isn't available yet" as it is.
@@ -77,5 +105,6 @@ if (
     .catch(() => {
       globalThis.window?.__LW_JOIN_SEAM__?.setWorkspaceUnavailable?.();
       globalThis.document.documentElement.dataset.workspaceMount = "off";
+      finishStudioFirstPaint(doc, "unavailable");
     });
 }

@@ -1810,7 +1810,7 @@ test("public startup shows visible maintenance outside the account panel and pre
   );
   assert.match(
     markup,
-    /<body>\s*<a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content<\/a>\s*<header>/,
+    /<body>\s*<section id="studioStartup"[^>]*>[\s\S]*?<\/section>\s*<a id="studioSkip" class="skip-link" href="#studioMain">Skip to main content<\/a>\s*<header>/,
   );
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /Checking private workspace/);

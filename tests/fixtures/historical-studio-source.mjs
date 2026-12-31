@@ -13,6 +13,7 @@ export function historicalStudioSource(source) {
 // account boot modules; production static/native checks load the full graph.
 export function historicalStudioMarkup(source) {
   return String(source)
+    .replace(' data-studio-first-paint="pending"', "")
     .replace('    <script type="module" src="/workspace-mount.mjs"></script>\n', "")
     .replace('    <script type="module" src="/join/studio-entry.mjs"></script>\n', "");
 }
