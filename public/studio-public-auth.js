@@ -1,6 +1,7 @@
 // Public availability is distinct from the legacy test session endpoint.
 const mutation = { "Content-Type": "application/json", "X-Liveward-Mutation": "1" };
 const secret = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const challengeLifetime = 300000;
 const unavailable = () => ({ status: "unavailable" });
 export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date.now }) {
   async function request(path, body) {
@@ -89,16 +90,18 @@ export function createPublicAuthClient({ fetchImpl = fetch, origin, clock = Date
         !/^[A-Za-z0-9_-]{1,128}$/.test(value.siteKey ?? "") ||
         value.action !== "google_signin" ||
         !Number.isSafeInteger(value.expiresAt) ||
-        value.expiresAt <= clock() ||
-        value.expiresAt - clock() > 300000
+        value.expiresAt <= 0
       )
         return unavailable();
+      // expiresAt is server time and the server enforces it. Never compare it
+      // with this device's clock: one even slightly slow would refuse sign-in.
+      // Keep a local deadline of the same maximum length instead.
       return {
         status: "challenge",
         intent: value.intent,
         siteKey: value.siteKey,
         action: value.action,
-        expiresAt: value.expiresAt,
+        expiresAt: clock() + challengeLifetime,
       };
     } catch {
       return unavailable();

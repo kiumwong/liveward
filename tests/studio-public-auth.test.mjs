@@ -73,12 +73,31 @@ test("founder session cannot appear public", async () => {
   ]);
   assert.deepEqual(await client.session(), { status: "unavailable" });
 });
-test("challenge checks exact action and expiry and sends no bearer", async () => {
+test("challenge checks exact action and sends no bearer", async () => {
   const { client, calls } = setup([available, challenge]);
-  assert.deepEqual(await client.challenge(), challenge);
+  assert.deepEqual(await client.challenge(), { ...challenge, expiresAt: now + 300000 });
   assert.equal(calls[1].options.headers["X-Liveward-Mutation"], "1");
   assert.equal(calls[1].options.headers.Authorization, undefined);
   assert.equal(calls[1].options.body, "{}");
+});
+test("a device clock ahead of or behind the server does not block sign-in", async () => {
+  // Offsets are server time minus device time, in milliseconds.
+  for (const offset of [1, 500, 120000, 3600000, -120000, -3600000]) {
+    const { client } = setup([
+      available,
+      { ...challenge, expiresAt: now + offset + 300000 },
+      { status: "allocated", authorizationUrl: url.href },
+    ]);
+    const issued = await client.challenge();
+    assert.equal(issued.status, "challenge", `offset ${offset}`);
+    assert.equal((await client.start(issued, "token")).status, "allocated", `offset ${offset}`);
+  }
+});
+test("challenge with a malformed action or expiry is refused", async () => {
+  for (const bad of [{ action: "other" }, { expiresAt: null }, { expiresAt: 0 }]) {
+    const { client } = setup([available, { ...challenge, ...bad }]);
+    assert.deepEqual(await client.challenge(), { status: "unavailable" });
+  }
 });
 test("expired challenge denied before provider request", async () => {
   const { client, calls } = setup([]);
