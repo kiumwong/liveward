@@ -814,7 +814,10 @@ export async function runJoinedStudioBridge({
                 repair: repairDocument,
               });
               assert.equal(expectedExport.favicon, "embedded");
-              await lp.click("#tabDesign");
+              await lp.evaluate(() => {
+                const d = globalThis.document.querySelector(".editor-overflow");
+                if (d && !d.open) d.querySelector("summary")?.click();
+              });
               const savedDownload = lp.waitForEvent("download");
               await lp.click("#download");
               const savedFile = await savedDownload;
@@ -919,7 +922,10 @@ export async function runJoinedStudioBridge({
               );
               await lp.click("#showCode");
               await lp.fill("#code", withImage);
-              await lp.click("#tabDesign");
+              await lp.evaluate(() => {
+                const d = globalThis.document.querySelector(".editor-overflow");
+                if (d && !d.open) d.querySelector("summary")?.click();
+              });
               const dirtyDownload = lp.waitForEvent("download");
               await lp.click("#download");
               const dirtyFile = await dirtyDownload;
@@ -1276,7 +1282,11 @@ export async function runJoinedStudioBridge({
         const skipRect = await skip.boundingBox();
         assert.ok(skipRect && skipRect.width >= 44 && skipRect.height >= 44, "44px skip target");
         for (const direction of ["back", "forward", "synthetic-pageshow"]) {
-          const editorTab = p.locator("#tabDesign");
+          await p.evaluate(() => {
+            const d = globalThis.document.querySelector(".editor-overflow");
+            if (d && !d.open) d.querySelector("summary")?.click();
+          });
+          const editorTab = p.locator("#download");
           await editorTab.waitFor({ state: "visible" });
           await editorTab.focus();
           assert.equal(
@@ -1353,7 +1363,7 @@ export async function runJoinedStudioBridge({
               const quota = doc.querySelector("#joinQuota .lw-quota > p:first-of-type");
               const observed = globalThis.__fixtureReturnUi.observed;
               return (
-                doc.activeElement?.id === "tabDesign" &&
+                doc.activeElement?.id === "download" &&
                 /generations? left ·/.test(quota?.textContent ?? "") &&
                 observed.announcements.some((message) => /^Saved\. Generations:/i.test(message))
               );

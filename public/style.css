@@ -1019,6 +1019,9 @@ html[data-workspace-mount="on"] .lw-landing-progress-actions button {
 #lw-studio-nav {
   display: none;
 }
+#editor .inspector-group > summary {
+  display: none;
+}
 /* Joined Studio accessibility: preserve the inactive/legacy layout. */
 /* Saved status and quota are both visible in their own controls. Keep the
    combined return announcement in the accessibility tree, not a second row. */
@@ -2460,7 +2463,9 @@ html[data-workspace-mount="on"] .section-editor-shell [role="option"][aria-disab
 html[data-workspace-mount="on"] .section-editor-shell [role="option"]:focus-visible,
 html[data-workspace-mount="on"] .section-editor-panel button:focus-visible,
 html[data-workspace-mount="on"] .section-editor-panel select:focus-visible,
-html[data-workspace-mount="on"] .section-editor-panel input:focus-visible {
+html[data-workspace-mount="on"] .section-editor-panel input:focus-visible,
+html[data-workspace-mount="on"] .section-editor-panel textarea:focus-visible,
+html[data-workspace-mount="on"] .section-editor-panel select:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -2473,7 +2478,8 @@ html[data-workspace-mount="on"] .section-editor-panel label {
   font-weight: 650;
 }
 html[data-workspace-mount="on"] .section-editor-panel select,
-html[data-workspace-mount="on"] .section-editor-panel input {
+html[data-workspace-mount="on"] .section-editor-panel input,
+html[data-workspace-mount="on"] .section-editor-panel textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
@@ -2483,7 +2489,24 @@ html[data-workspace-mount="on"] .section-editor-panel input {
   color: var(--text);
   font: inherit;
 }
-html[data-workspace-mount="on"] .section-editor-panel input[aria-invalid="true"] {
+html[data-workspace-mount="on"] .section-editor-panel textarea {
+  resize: vertical;
+}
+html[data-workspace-mount="on"] .section-editor-panel .section-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+html[data-workspace-mount="on"] .section-editor-panel .section-cta legend {
+  font-weight: 650;
+  padding: 0;
+}
+html[data-workspace-mount="on"] .section-editor-panel input[aria-invalid="true"],
+html[data-workspace-mount="on"] .section-editor-panel textarea[aria-invalid="true"],
+html[data-workspace-mount="on"] .section-editor-panel select[aria-invalid="true"] {
   border-color: var(--error);
 }
 html[data-workspace-mount="on"] .section-actions {
@@ -2572,6 +2595,7 @@ html[data-workspace-mount="on"] .section-editor-host {
 html[data-workspace-mount="on"] .section-editor-shell [role="option"],
 html[data-workspace-mount="on"] .section-editor-panel select,
 html[data-workspace-mount="on"] .section-editor-panel input,
+html[data-workspace-mount="on"] .section-editor-panel textarea,
 html[data-workspace-mount="on"] .section-alert {
   border-radius: 13px;
 }
@@ -3162,4 +3186,76 @@ html[data-workspace-mount="on"]
 html[data-workspace-mount="on"] #editor #editorSaveButton:not([hidden]) {
   border-color: var(--editor-green);
   font-weight: 650;
+}
+
+/* #281 unified inspector: stacked V8 regions, no legacy tabs workspace-on. */
+html[data-workspace-mount="on"] #editor #editorTabs {
+  display: none;
+}
+/* Mobile sheet is height-capped and scrolls; children must not flex-shrink
+ * (live v149 squished the tabs to a thin pill on iPhone, #281). */
+html[data-workspace-mount="on"] #editor .editor-panel > * {
+  flex: 0 0 auto;
+}
+html[data-workspace-mount="on"] #editor .inspector-group [role="region"] {
+  padding: 16px 0;
+  border-top: 1px solid var(--editor-line);
+}
+html[data-workspace-mount="on"] #editor .inspector-group > #sectionsPanel {
+  padding-top: 0;
+  border-top: 0;
+}
+html[data-workspace-mount="on"] #editor .inspector-group [role="region"] > h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--editor-ink);
+}
+html[data-workspace-mount="on"] #editor .editor-overflow {
+  border-top: 1px solid var(--editor-line);
+  padding: 8px 0;
+}
+html[data-workspace-mount="on"] #editor .editor-overflow > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--editor-ink);
+}
+html[data-workspace-mount="on"] #editor #download {
+  min-height: 44px;
+  border-radius: 10px;
+}
+
+/* Headings already name these regions workspace-on; avoid duplicate hints. */
+html[data-workspace-mount="on"] #editor .section-legacy-hint,
+html[data-workspace-mount="on"] #editor #paletteHint {
+  display: none;
+}
+/* V8 hierarchy (#281): compact disclosure groups; Export lives in More,
+ * not atop the inspector. */
+html[data-workspace-mount="on"] #editor .inspector-group {
+  border-top: 1px solid var(--editor-line);
+  padding: 4px 0;
+}
+html[data-workspace-mount="on"] #editor .inspector-group:first-of-type {
+  border-top: 0;
+}
+html[data-workspace-mount="on"] #editor .inspector-group > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--editor-ink);
+}
+html[data-workspace-mount="on"] #editor .inspector-group [role="region"] > h3 {
+  display: none;
+}
+html[data-workspace-mount="on"] #editor #addSection {
+  min-height: 44px;
+  width: 100%;
+  border-radius: 10px;
 }

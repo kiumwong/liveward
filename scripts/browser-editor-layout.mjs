@@ -1,6 +1,14 @@
 /* global document, DOMParser */
 // Layout-only regression using the real Studio markup and stylesheet.
 // No script bootstrap, API calls, account data or generated website content.
+//
+// Two editor surfaces share this markup (#281):
+// - workspace-off: the legacy Design/Sections/Refine/Photos tab row is
+//   visible and must keep its one-row, 44px, non-squished geometry.
+// - workspace-on: the V8 inspector intentionally hides that row and shows
+//   disclosure summaries instead, so asserting tab geometry there tests a
+//   surface customers never see. Assert the summaries are visible, at
+//   least 44px, and actually expand to their controls.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
@@ -11,115 +19,165 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? "google-chrome",
   headless: true,
 });
-try {
-  for (const mount of ["on", "off"]) {
-    for (const [width, height] of [
-      [1440, 900],
-      [1440, 480],
-      [1024, 600],
-      [800, 600],
-      [760, 600],
-      [390, 844],
-      [390, 600],
-      [361, 600],
-      [360, 600],
-      [320, 600],
-    ]) {
-      const page = await browser.newPage({ viewport: { width, height } });
-      await page.setContent('<main id="studioMain"></main>');
-      await page.addStyleTag({ content: css });
-      await page.evaluate(
-        ({ source, mount }) => {
-          const doc = new DOMParser().parseFromString(source, "text/html");
-          const editor = doc.querySelector("#editor");
-          document.documentElement.dataset.workspaceMount = mount;
-          document.querySelector("main").append(editor);
-          editor.hidden = false;
-        },
-        { source: markup, mount },
-      );
-      for (const id of ["Photos", "Refine", "Sections", "Design"]) {
-        const result = await page.evaluate((active) => {
-          const panel = document.querySelector("#editor .editor-panel");
-          const tabs = document.querySelector("#editor > #editorTabs");
-          const split = panel.parentElement;
-          const hint = tabs.previousElementSibling;
-          const buttons = [...tabs.querySelectorAll("button")];
-          // Reproduce the existing tab-selection DOM state without invoking APIs.
-          for (const button of buttons) {
-            const selected = button.id === "tab" + active;
-            button.setAttribute("aria-selected", String(selected));
-            document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
-          }
-          panel.scrollTop = 0;
-          const row = tabs.getBoundingClientRect();
-          const bounds = split.getBoundingClientRect();
-          const rows = new Set(
-            buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
-          ).size;
-          const spansPanes =
-            tabs.nextElementSibling === split &&
-            hint.matches("p.hint") &&
-            hint.textContent.includes("Private website saving requires") &&
-            Math.abs(row.left - bounds.left) <= 1 &&
-            Math.abs(row.right - bounds.right) <= 1 &&
-            row.bottom <= bounds.top &&
-            hint.getBoundingClientRect().bottom <= row.top;
-          const safe = buttons.every((button) => {
-            const r = button.getBoundingClientRect();
-            const textRange = document.createRange();
-            textRange.selectNodeContents(button);
-            const label = textRange.getBoundingClientRect();
-            return (
-              label.left >= r.left &&
-              label.right <= r.right + 1 &&
-              r.height >= 44 &&
-              r.top >= row.top &&
-              r.bottom <= row.bottom + 1 &&
-              r.left >= row.left &&
-              r.right <= row.right + 1
-            );
-          });
-          return {
-            safe,
-            spansPanes,
-            rows,
-            rowHeight: Math.round(row.height),
-            scrollable: panel.scrollHeight > panel.clientHeight,
-            panelWidth: panel.clientWidth,
-            contentWidth: panel.scrollWidth,
-            uploadHidden: document.querySelector("#photosPanel").hidden,
-          };
-        }, id);
-        assert.ok(result.safe, `${width}x${height} ${id}: ${JSON.stringify(result)}`);
-        assert.ok(
-          result.spansPanes,
-          `${mount} ${width}x${height}: toolbar does not span both panes`,
-        );
-        assert.equal(result.rows, width <= 360 ? 2 : 1);
-        if (mount === "on") {
-          assert.ok(
-            result.contentWidth <= result.panelWidth + 1,
-            `${width}x${height} panel overflows`,
-          );
-        }
-        // A realistic pointer action must be possible, not merely a nonzero box.
-        await page.locator("#tab" + id).click({ trial: true });
-        if (id === "Photos") {
-          assert.equal(result.uploadHidden, false);
-          assert.ok(await page.locator("#imageUpload").isVisible());
-        }
-        if (id === "Refine") {
-          // Even on short screens, the bottom utility remains reachable.
-          await page.locator("#download").scrollIntoViewIfNeeded();
-          assert.ok(await page.locator("#download").isVisible());
-        }
-        console.log(
-          `Editor layout ${mount} ${width}x${height} ${id}: ${result.rows} row(s), ${result.rowHeight}px toolbar`,
-        );
+
+async function openEditor(width, height, mount) {
+  const page = await browser.newPage({ viewport: { width, height } });
+  await page.setContent('<main id="studioMain"></main>');
+  await page.addStyleTag({ content: css });
+  await page.evaluate(
+    ({ source, mount }) => {
+      const doc = new DOMParser().parseFromString(source, "text/html");
+      const editor = doc.querySelector("#editor");
+      document.documentElement.dataset.workspaceMount = mount;
+      document.querySelector("main").append(editor);
+      editor.hidden = false;
+      if (mount === "off") {
+        // Mirror syncEditorPanels() workspace-off: groups forced open so
+        // the legacy tabs alone control panel visibility.
+        for (const group of editor.querySelectorAll(".inspector-group")) group.open = true;
       }
-      await page.close();
+    },
+    { source: markup, mount },
+  );
+  return page;
+}
+
+try {
+  for (const [width, height] of [
+    [1440, 900],
+    [1440, 480],
+    [1024, 600],
+    [800, 600],
+    [760, 600],
+    [390, 844],
+    [390, 600],
+    [361, 600],
+    [360, 600],
+    [320, 600],
+  ]) {
+    // Workspace-off: legacy tab row geometry (the #297 squished-controls
+    // regression) must stay covered where customers can actually see it.
+    const legacy = await openEditor(width, height, "off");
+    for (const id of ["Photos", "Refine", "Sections", "Design"]) {
+      const result = await legacy.evaluate((active) => {
+        const panel = document.querySelector("#editor .editor-panel");
+        const tabs = document.querySelector("#editor > #editorTabs");
+        const split = panel.parentElement;
+        const hint = tabs.previousElementSibling;
+        const buttons = [...tabs.querySelectorAll("button")];
+        // Reproduce the existing tab-selection DOM state without invoking APIs.
+        for (const button of buttons) {
+          const selected = button.id === "tab" + active;
+          button.setAttribute("aria-selected", String(selected));
+          document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
+        }
+        panel.scrollTop = 0;
+        const row = tabs.getBoundingClientRect();
+        const bounds = split.getBoundingClientRect();
+        const rows = new Set(
+          buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
+        ).size;
+        // #300: workspace-off keeps the full-width toolbar above both panes.
+        const spansPanes =
+          tabs.nextElementSibling === split &&
+          hint.matches("p.hint") &&
+          hint.textContent.includes("Private website saving requires") &&
+          Math.abs(row.left - bounds.left) <= 1 &&
+          Math.abs(row.right - bounds.right) <= 1 &&
+          row.bottom <= bounds.top &&
+          hint.getBoundingClientRect().bottom <= row.top;
+        const safe = buttons.every((button) => {
+          const r = button.getBoundingClientRect();
+          const textRange = document.createRange();
+          textRange.selectNodeContents(button);
+          const label = textRange.getBoundingClientRect();
+          return (
+            label.left >= r.left &&
+            label.right <= r.right + 1 &&
+            r.height >= 44 &&
+            r.top >= row.top &&
+            r.bottom <= row.bottom + 1 &&
+            r.left >= row.left &&
+            r.right <= row.right + 1
+          );
+        });
+        return {
+          safe,
+          spansPanes,
+          rows,
+          rowHeight: Math.round(row.height),
+          panelWidth: panel.clientWidth,
+          contentWidth: panel.scrollWidth,
+          uploadHidden: document.querySelector("#photosPanel").hidden,
+        };
+      }, id);
+      assert.ok(result.safe, `off ${width}x${height} ${id}: ${JSON.stringify(result)}`);
+      assert.ok(result.spansPanes, `off ${width}x${height}: toolbar does not span both panes`);
+      assert.equal(result.rows, width <= 360 ? 2 : 1);
+      assert.ok(
+        result.contentWidth <= result.panelWidth + 1,
+        `off ${width}x${height} panel overflows`,
+      );
+      // A realistic pointer action must be possible, not merely a nonzero box.
+      await legacy.locator("#tab" + id).click({ trial: true });
+      if (id === "Photos") {
+        assert.equal(result.uploadHidden, false);
+        assert.ok(await legacy.locator("#imageUpload").isVisible());
+      }
+      console.log(`Editor layout off ${width}x${height} ${id}: ${result.rowHeight}px tabs`);
     }
+    await legacy.close();
+
+    // Workspace-on: legacy row hidden by design; the disclosure summaries
+    // are the visible controls and must expand to real, actionable content.
+    const page = await openEditor(width, height, "on");
+    assert.equal(
+      await page.locator("#editorTabs").isVisible(),
+      false,
+      `on ${width}x${height}: legacy tab row must stay hidden in the inspector`,
+    );
+    const summaries = page.locator("#editor .inspector-group > summary");
+    assert.equal(await summaries.count(), 4, `on ${width}x${height}: four inspector groups`);
+    for (let index = 0; index < 4; index += 1) {
+      const summary = summaries.nth(index);
+      const box = await summary.boundingBox();
+      assert.ok(box, `on ${width}x${height}: summary ${index} has no box`);
+      assert.ok(
+        box.height >= 44,
+        `on ${width}x${height}: summary ${index} is ${Math.round(box.height)}px, under 44px`,
+      );
+      await summary.click({ trial: true });
+    }
+    // Components expands to the photo upload; Refine expands to its input.
+    await page.locator('[data-inspector-group="components"] > summary').click();
+    assert.ok(
+      await page.locator("#imageUpload").isVisible(),
+      `on ${width}x${height}: photo upload not visible after expanding Components`,
+    );
+    await page.locator('[data-inspector-group="refine"] > summary').click();
+    assert.ok(
+      await page.locator("#refineInput").isVisible(),
+      `on ${width}x${height}: refine input not visible after expanding Refine`,
+    );
+    // Export lives in More and must stay reachable, including short screens.
+    await page.locator("#editor .editor-overflow > summary").click();
+    await page.locator("#download").scrollIntoViewIfNeeded();
+    assert.ok(
+      await page.locator("#download").isVisible(),
+      `on ${width}x${height}: Export HTML not reachable from More`,
+    );
+    const overflow = await page.evaluate(() => {
+      const panel = document.querySelector("#editor .editor-panel");
+      return { panelWidth: panel.clientWidth, contentWidth: panel.scrollWidth };
+    });
+    assert.ok(
+      overflow.contentWidth <= overflow.panelWidth + 1,
+      `on ${width}x${height} panel overflows: ${JSON.stringify(overflow)}`,
+    );
+    console.log(
+      `Editor layout on ${width}x${height}: inspector summaries expand, Export reachable`,
+    );
+    await page.close();
   }
 } finally {
   await browser.close();

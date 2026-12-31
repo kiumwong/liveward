@@ -20,6 +20,9 @@ import {
   renderSectionPanel,
   captureFocus,
   restoreFocus,
+  buildSectionChanges,
+  sectionFieldValues,
+  SECTION_TEXT_FIELDS,
 } from "./section-view.mjs";
 
 const esc = (s) =>
@@ -40,7 +43,7 @@ export function createJoinedSectionMount({
   if (!root) throw new TypeError("joined-mount: pass { root, transport }");
   const panelIds = ids ?? { panel: `section-panel-${++mountSeq}` };
   const session = createSectionApiAdapter({ transport, idFactory });
-  let typedTitle = null,
+  let typedFields = {},
     typedFor = null; // bound to section+revision
   let previewHtml = null,
     lastPreviewKey = undefined,
@@ -52,18 +55,34 @@ export function createJoinedSectionMount({
   // field reseeds from the verified selected revision after a
   // successful Apply/Undo/reopen (never reusing a stale pre-Undo
   // edit in Preview), while conflict/unknown/invalid retain it.
-  const currentTitle = () =>
-    session.base?.manifest?.sections?.find((x) => x.id === session.selectedId)?.fields?.title ?? "";
-  const typedDirty = () =>
-    typedTitle != null &&
-    typedFor?.sectionId === session.selectedId &&
-    typedFor?.revisionId === session.base?.revisionId &&
-    typedTitle !== currentTitle();
-  const dirty = () =>
-    typedDirty() ||
-    (session.draftChanges?.title != null && session.draftChanges.title !== currentTitle());
+  const currentFields = () =>
+    session.base?.manifest?.sections?.find((x) => x.id === session.selectedId)?.fields ?? {};
+  const typedHere = () =>
+    typedFor?.sectionId === session.selectedId && typedFor?.revisionId === session.base?.revisionId
+      ? typedFields
+      : {};
+  const clearTyped = () => {
+    typedFields = {};
+    typedFor = null;
+  };
+  const noteTyped = (key, value) => {
+    if (!Object.keys(typedHere()).length && typedFor?.sectionId !== session.selectedId)
+      typedFields = {};
+    typedFields = { ...typedHere(), [key]: value };
+    typedFor = { sectionId: session.selectedId, revisionId: session.base?.revisionId };
+  };
+  // Dirty is any typed/attempted field differing from the saved
+  // revision (absent optional fields read as ""), not just the heading.
+  const fieldsDirty = (values) =>
+    SECTION_TEXT_FIELDS.some(
+      (key) =>
+        typeof values?.[key] === "string" &&
+        values[key] !== (typeof currentFields()[key] === "string" ? currentFields()[key] : ""),
+    );
+  const typedDirty = () => fieldsDirty(typedHere());
+  const dirty = () => typedDirty() || fieldsDirty(session.draftChanges);
   const reseedIfSettled = () => {
-    if (["applied", "undone", "redone", "browsing"].includes(session.state)) typedTitle = null;
+    if (["applied", "undone", "redone", "browsing"].includes(session.state)) clearTyped();
   };
   const savedLabel = () => {
     if (!session.receipt || unsavedDraft()) return null;
@@ -117,12 +136,13 @@ export function createJoinedSectionMount({
     }
     const label = savedLabel();
     const view = sectionControlsView(session);
-    if (
-      typedTitle != null &&
-      typedFor?.sectionId === session.selectedId &&
-      typedFor?.revisionId === session.base?.revisionId
-    )
-      view.title = typedTitle; // typing survives re-render, same section only
+    // Typing survives re-render, same section+revision only. Title
+    // keeps the view's legacy fallback unless actually typed.
+    const typedValues = sectionFieldValues(session, typedHere());
+    view.body = typedValues.body;
+    view.ctaLabel = typedValues.ctaLabel;
+    view.ctaTarget = typedValues.ctaTarget;
+    if (typeof typedHere().title === "string") view.title = typedValues.title;
     if (typedDirty()) {
       view.unsavedChanges = true;
       if (view.controls?.redo) view.controls.redo.disabled = true;
@@ -188,15 +208,14 @@ export function createJoinedSectionMount({
       });
     const a = e.target?.closest?.("[data-section-action]")?.dataset?.sectionAction;
     if (!a) return;
-    if (a === "preview")
-      act(() => session.preview({ title: typedTitle ?? sectionControlsView(session).title }));
+    if (a === "preview") act(() => session.preview(buildSectionChanges(session, typedHere())));
     else if (a === "apply")
       act(async () => {
         await session.apply();
         reseedIfSettled();
       });
     else if (a === "cancel") {
-      typedTitle = null;
+      clearTyped();
       act(() => session.cancel());
     } else if (a === "undo") {
       if (typedDirty()) {
@@ -253,26 +272,37 @@ export function createJoinedSectionMount({
         render();
         return;
       }
-      typedTitle = null;
+      clearTyped();
       act(() => session.select(e.target.value));
+    } else if (e.target?.dataset && "sectionCtaTarget" in e.target.dataset) {
+      const wasDirty = typedDirty();
+      noteTyped("ctaTarget", e.target.value);
+      if (typedDirty() !== wasDirty) render();
     }
   };
   const onInput = (e) => {
-    if (e.target?.dataset && "sectionTitle" in e.target.dataset) {
-      const wasDirty = typedDirty();
-      typedTitle = e.target.value;
-      typedFor = { sectionId: session.selectedId, revisionId: session.base?.revisionId };
-      // Saved label must withdraw/return as dirty flips; re-render
-      // only on the flip (typed title preserved above, focus restored).
-      if (typedDirty() !== wasDirty) render();
-    }
+    const d = e.target?.dataset ?? {};
+    const key =
+      "sectionTitle" in d
+        ? "title"
+        : "sectionBody" in d
+          ? "body"
+          : "sectionCtaLabel" in d
+            ? "ctaLabel"
+            : null;
+    if (!key) return;
+    const wasDirty = typedDirty();
+    noteTyped(key, e.target.value);
+    // Saved label must withdraw/return as dirty flips; re-render
+    // only on the flip (typed fields preserved above, focus restored).
+    if (typedDirty() !== wasDirty) render();
   };
   const onKey = (e) => {
     if (
       e.key === "Escape" &&
       ["previewing", "editing", "invalid", "reviewing", "failed"].includes(session.state)
     ) {
-      typedTitle = null;
+      clearTyped();
       act(() => session.cancel());
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       if (session.state === "previewing")
@@ -294,7 +324,7 @@ export function createJoinedSectionMount({
           "failed",
         ].includes(session.state)
       )
-        act(() => session.preview({ title: typedTitle ?? sectionControlsView(session).title }));
+        act(() => session.preview(buildSectionChanges(session, typedHere())));
     }
   };
   root.addEventListener?.("click", onClick);
@@ -315,8 +345,7 @@ export function createJoinedSectionMount({
       const st = session.select(id);
       // Clear only when the switch actually happened (incl. selection
       // layer already moved it); a blocked switch keeps typed text.
-      if (session.selectedId === id && (before !== id || typedFor?.sectionId !== id))
-        typedTitle = null;
+      if (session.selectedId === id && (before !== id || typedFor?.sectionId !== id)) clearTyped();
       render();
       return st;
     },
@@ -344,10 +373,13 @@ export function createJoinedSectionMount({
       return { blocked: false };
     },
     clearTyped() {
-      typedTitle = null;
+      clearTyped();
     },
     get typedTitle() {
-      return typedTitle;
+      return typedHere().title ?? null;
+    },
+    get typedFields() {
+      return { ...typedHere() };
     },
     get previewHtml() {
       return previewHtml;
@@ -357,6 +389,9 @@ export function createJoinedSectionMount({
     },
     get dirty() {
       return dirty();
+    },
+    get typedDirty() {
+      return typedDirty();
     },
     async acceptGenerated(body) {
       if (disposed) return session.state;
