@@ -548,6 +548,13 @@ function markUnpublishUnknown(projectId, targetRelease) {
 }
 let currentStage = "landing";
 let currentProjectId = null;
+// Photo-editor isolation epoch (#291 P0): increments on every project
+// switch/reset/reopen/document replacement below, so the singleton photo
+// editor discards pending Add/Replace drafts, the rights tick, and any
+// in-flight upload instead of carrying a private photo into the next
+// website — even one with byte-identical HTML, or the same project
+// reopened. Ordinary edits/saves within a project do not increment it.
+let photoProjectEpoch = 0;
 let projects = [];
 function escapeHtml(value) {
   return String(value ?? "")
@@ -650,8 +657,11 @@ function render(report = null) {
     renderPhotoSwap();
     if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoEditor) {
       // Merged photo editor: commitDraft is the ONLY write path and the
-      // shared workspace-mount Save owns saving (no photo store, no
-      // captured projectId). saveLabel forwards only recognized
+      // shared workspace-mount Save owns saving (no photo store).
+      // projectKey is an isolation fence only: epoch + current id, read
+      // live on every editor sync so a switch/reset discards pending
+      // photo drafts instead of leaking them into the next website.
+      // saveLabel forwards only recognized
       // save-state vocabulary from #workspaceSaveStatus; signed-out or
       // dashboard copy is not a save label, so it reads as null and the
       // editor truthfully shows "Unsaved changes", never a fake Saved.
@@ -684,6 +694,7 @@ function render(report = null) {
         commit: (next, note) => commitDraft(next, note),
         listCurated: listCuratedPhotos,
         swapCurated: swapCuratedPhoto,
+        projectKey: () => photoProjectEpoch + ":" + (currentProjectId ?? ""),
         onSelectionChange: (id, position) => {
           if (LW_PHOTO_IFRAME_SELECT && id) lwBridge().highlight(id, position);
         },
@@ -1679,6 +1690,7 @@ function hideCorrupt() {
   $("corruptMessage").textContent = "";
 }
 function recoverLastGood() {
+  photoProjectEpoch++;
   if (!complete(lastGoodHtml)) {
     status("No last good draft is available. Load the sample or start fresh.");
     return;
@@ -1691,6 +1703,7 @@ function recoverLastGood() {
   status("Restored the last good draft.");
 }
 function recoverSample() {
+  photoProjectEpoch++;
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -1705,6 +1718,7 @@ function recoverSample() {
   status("Sample loaded.");
 }
 function recoverFresh() {
+  photoProjectEpoch++;
   html = BLANK_DOC;
   committedHtml = html;
   pendingCode = null;
@@ -2731,6 +2745,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  photoProjectEpoch++;
   invalidateEditorFileTask();
   photoAltDrafts.clear();
   photoUndo = null;
@@ -2786,6 +2801,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  photoProjectEpoch++;
   invalidateEditorFileTask();
   photoAltDrafts.clear();
   photoUndo = null;
@@ -3051,6 +3067,7 @@ $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);
 $("desktop").onclick = () => mobile(false);
 $("sample").onclick = () => {
+  photoProjectEpoch++;
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -3446,6 +3463,7 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     return true;
   },
   setWorkspaceUnavailable: () => {
+    photoProjectEpoch++;
     invalidateEditorFileTask();
     workspaceBootState = "unavailable";
     joinedMode = false;
@@ -3455,7 +3473,10 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     enforcePublishBoundary();
   },
   setJoinedMode: (on) => {
-    if (joinedMode !== (on === true)) invalidateEditorFileTask();
+    if (joinedMode !== (on === true)) {
+      photoProjectEpoch++;
+      invalidateEditorFileTask();
+    }
     workspaceBootState = on === true ? "available" : "unavailable";
     joinedMode = on === true;
     // The landing H1 is hidden in the editor stage; promote its existing title

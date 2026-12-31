@@ -5,12 +5,18 @@
 // screen-reader preparation (NOT a screen-reader pass — deferred, no SR
 // run; DOM/ARIA assertions only).
 // Host contract: mountPhotoEditor({root,getHtml,commit,listCurated,
-// swapCurated,saveLabel}) — commit(nextHtml,note) is Studio commitDraft and
+// swapCurated,saveLabel,projectKey}) — commit(nextHtml,note) is Studio
+// commitDraft and
 // the ONLY write path: Apply/Remove/Undo/Restore = draft edit = dirty. The
 // editor owns NO store, NO Save/Check dispatch, NO receipt/baseRevision
 // (Dot shared-head ruling: one saved head, owned by workspace-mount
 // autosave/externalSave). saveState text mirrors host.saveLabel() (the
 // mount label); a legacy host.store/projectId is deliberately not read.
+// projectKey() is read only as an isolation fence (see fenceProject): the
+// editor is a singleton that survives project switches, so pending
+// Add/Replace drafts, the rights tick and in-flight uploads are bound to
+// the project identity/epoch they started in and discarded on any change,
+// even when the next project's HTML is byte-identical.
 // Clicking a photo inside the site-preview iframe selects it here via
 // selectSlot(), wired by the host through lw-photo-preview-bridge.mjs:
 // sandbox="allow-scripts" (never allow-same-origin) + per-render CSP
@@ -35,7 +41,16 @@ const el = (tag, attrs = {}, text = "") => {
   return e;
 };
 export function mountPhotoEditor(host) {
-  const { root, getHtml, commit, listCurated, swapCurated, saveLabel, onSelectionChange } = host; // store/projectId deliberately not read
+  const {
+    root,
+    getHtml,
+    commit,
+    listCurated,
+    swapCurated,
+    saveLabel,
+    onSelectionChange,
+    projectKey,
+  } = host; // store/projectId deliberately not read; projectKey is an isolation fence only
   root.innerHTML = "";
   // V8 CSS (accent tokens, selected framing state, clipped preview, pill
   // file button, equal framing pair, primary Apply, save-state pill) +
@@ -291,7 +306,10 @@ export function mountPhotoEditor(host) {
     lastUpload = null,
     uploadBusy = false;
   let lastHtml = null,
-    ownCommit = null;
+    ownCommit = null,
+    drag = null,
+    uploadSeq = 0,
+    projectEpoch = 0;
   // Phone bottom sheet (<=760px): dialog semantics, backdrop, scroll lock
   // and focus trap apply only while the sheet is actually shown; desktop
   // stays a static side panel with no dialog role or sheet chrome.
@@ -424,6 +442,7 @@ export function mountPhotoEditor(host) {
     b.framePhone.y === s.framePhone.y &&
     b.framePhone.zoom === s.framePhone.zoom;
   function draft() {
+    fenceProject();
     if (adding) return addDraft;
     const s = current();
     if (!s) return null;
@@ -471,6 +490,79 @@ export function mountPhotoEditor(host) {
     live.dataset.error = "true";
     live.style.cssText = "color:#9b2c2c;font-weight:600";
     live.scrollIntoView({ block: "nearest" });
+  }
+  // Project isolation fence (#291 P0). The host key is "epoch:projectId":
+  // the epoch increments on every switch/reset/reopen, so returning to the
+  // same project — or opening a different project with byte-identical
+  // HTML — is still a new binding. An id minted for the same workspace
+  // (null -> id, same epoch) is adopted without discarding work; any other
+  // identity change discards every pending/private thing: Add/Replace
+  // drafts (incl. descriptions and stale-alt prompts), the rights tick,
+  // the chosen file, Undo/Restore history, and any in-flight upload
+  // (uploadSeq bump makes its completion a silent no-op, and uploadBusy
+  // is released so the new project is not locked by the old upload).
+  const parseProjectKey = () => {
+    if (typeof projectKey !== "function") return null;
+    let raw = null;
+    try {
+      raw = projectKey();
+    } catch {
+      raw = null;
+    }
+    // Fail closed: a host that provides projectKey but returns nothing
+    // (or throws) is its own binding, so pending work is discarded on
+    // entering and leaving that state instead of riding through it.
+    if (raw === null || raw === undefined) return { epoch: "\0none", id: "" };
+    const text = String(raw);
+    const split = text.indexOf(":");
+    return split < 0
+      ? { epoch: text, id: "" }
+      : { epoch: text.slice(0, split), id: text.slice(split + 1) };
+  };
+  let boundProject = parseProjectKey();
+  function fenceProject() {
+    const next = parseProjectKey();
+    if (!next) return false;
+    if (!boundProject) {
+      boundProject = next;
+      return false;
+    }
+    const changed =
+      next.epoch !== boundProject.epoch || (boundProject.id !== "" && next.id !== boundProject.id);
+    if (!changed) {
+      if (!boundProject.id && next.id) boundProject = next;
+      return false;
+    }
+    boundProject = next;
+    projectEpoch++;
+    adding = false;
+    addDraft = null;
+    anchorId = null;
+    drafts.clear();
+    undoStack = [];
+    earlierHtml = null;
+    lastUpload = null;
+    selectedId = null;
+    renderedAlt = null;
+    thumbSig = "";
+    libThumbSig = "";
+    drag = null;
+    uploadSeq++;
+    uploadBusy = false;
+    wrap.removeAttribute("aria-busy");
+    rights.checked = false;
+    upload.value = "";
+    alt.value = "";
+    decorative.checked = false;
+    preview.removeAttribute("src");
+    commitSaveHold = false;
+    ownCommit = null;
+    lastHtml = null;
+    live.textContent = "";
+    lastSaid = "";
+    delete live.dataset.error;
+    live.style.cssText = "";
+    return true;
   }
   const draftAltState = (d) =>
     d.decorative ? "decorative" : d.alt.trim() ? "described" : "missing";
@@ -531,6 +623,7 @@ export function mountPhotoEditor(host) {
     }
   }
   function sync(keepFocus = false) {
+    fenceProject();
     noteExternalChange();
     const list = slots();
     if (!list.some((s) => s.id === selectedId)) selectedId = list[0]?.id ?? null;
@@ -789,6 +882,7 @@ export function mountPhotoEditor(host) {
     if (keepFocus) picker.focus();
   }
   addBtn.onclick = () => {
+    fenceProject();
     anchorId = current()?.id ?? null;
     adding = true;
     addDraft = {
@@ -922,7 +1016,6 @@ export function mountPhotoEditor(host) {
   // Drag framing: the photo content follows the pointer, so dragging right
   // lowers object-position x (more of the left side shows). Sliders stay in
   // sync; nothing is committed until Apply, exactly like slider framing.
-  let drag = null;
   const clampFrame = (f) => {
     f.x = Math.min(100, Math.max(0, f.x));
     f.y = Math.min(100, Math.max(0, f.y));
@@ -950,6 +1043,7 @@ export function mountPhotoEditor(host) {
     paintSliderText(f);
   }
   previewWrap.addEventListener("pointerdown", (e) => {
+    fenceProject();
     const d = draft();
     if (!d || e.button > 0) return;
     const f = viewport === "desktop" ? d.frameDesktop : d.framePhone;
@@ -1032,6 +1126,7 @@ export function mountPhotoEditor(host) {
     );
   };
   removePhoto.onclick = () => {
+    fenceProject();
     const s = current();
     if (!s) return;
     const creditTitle = curatedCreditTitle(getHtml(), s);
@@ -1071,6 +1166,7 @@ export function mountPhotoEditor(host) {
     else undo.focus();
   };
   upload.onchange = async () => {
+    fenceProject();
     const file = upload.files[0];
     if (!file || uploadBusy) return;
     if (!isSupportedUpload(file)) {
@@ -1086,6 +1182,10 @@ export function mountPhotoEditor(host) {
     }
     const slotAtStart = current();
     if (!slotAtStart) return;
+    const seqAtStart = ++uploadSeq;
+    const epochAtStart = projectEpoch;
+    const htmlAtStart = getHtml();
+    const addingAtStart = adding;
     uploadBusy = true;
     upload.disabled = true;
     apply.disabled = true;
@@ -1094,6 +1194,20 @@ export function mountPhotoEditor(host) {
     try {
       const budgetChars = uploadBudgetChars(getHtml().length, adding ? 0 : slotAtStart.src.length);
       const out = await downscaleUpload(file, { budgetChars });
+      // Stale-callback fence: a project switch/reset while preparing
+      // discards this upload silently — it must not stage, preview, or
+      // even announce itself on the next project. A document/mode/slot
+      // change within the same project is announced and also discarded.
+      if (fenceProject() || seqAtStart !== uploadSeq || epochAtStart !== projectEpoch) return;
+      if (
+        getHtml() !== htmlAtStart ||
+        adding !== addingAtStart ||
+        current()?.id !== slotAtStart.id
+      ) {
+        say("Photo changed while yours was preparing. Choose it again for this photo.");
+        upload.value = "";
+        return;
+      }
       if (!out.ok) {
         sayError(
           out.reason === "too_large"
@@ -1110,13 +1224,6 @@ export function mountPhotoEditor(host) {
                       ? "That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo."
                       : "That image couldn't be opened. Choose a JPEG, PNG, WebP or iPhone HEIC photo.",
         );
-        upload.value = "";
-        return;
-      }
-      // The person may have switched photos while it was resizing: never
-      // drop the upload onto a different photo than the one they chose.
-      if (current()?.id !== slotAtStart.id) {
-        say("Photo changed while yours was preparing. Choose it again for this photo.");
         upload.value = "";
         return;
       }
@@ -1167,12 +1274,17 @@ export function mountPhotoEditor(host) {
       );
       sync();
     } finally {
-      uploadBusy = false;
-      wrap.removeAttribute("aria-busy");
-      sync();
+      // Only the current upload releases the busy state; a stale
+      // completion must not unlock or repaint the new project's editor.
+      if (seqAtStart === uploadSeq) {
+        uploadBusy = false;
+        wrap.removeAttribute("aria-busy");
+        sync();
+      }
     }
   };
   apply.onclick = () => {
+    fenceProject();
     if (adding) {
       const d = addDraft;
       if (!d?.src) {
@@ -1220,6 +1332,23 @@ export function mountPhotoEditor(host) {
     const s = current(),
       d = draft();
     if (!s || !d) return;
+    // Apply with an untouched draft is a truthful no-op: it must not
+    // canonicalize the slot into a new unsaved revision (this also means
+    // a stray Apply after a project switch changes nothing at all).
+    if (
+      !d.libraryId &&
+      !d.staleAlt &&
+      d.src === s.src &&
+      d.alt === s.alt &&
+      d.decorative === s.decorative &&
+      d.source === s.source &&
+      JSON.stringify(d.frameDesktop) === JSON.stringify(s.frameDesktop) &&
+      JSON.stringify(d.framePhone) === JSON.stringify(s.framePhone)
+    ) {
+      say("No change to apply.");
+      sync();
+      return;
+    }
     // An unresolved upload prompt means the old description's fate was
     // never decided; Apply must not decide it silently either way. (A
     // library prompt may apply as-is: the field already holds the new
@@ -1289,6 +1418,7 @@ export function mountPhotoEditor(host) {
     sync();
   };
   cancel.onclick = () => {
+    fenceProject();
     if (adding) {
       adding = false;
       addDraft = null;
@@ -1306,6 +1436,7 @@ export function mountPhotoEditor(host) {
     say("Photo preview cancelled. Nothing changed.");
   };
   undo.onclick = () => {
+    fenceProject();
     const prev = undoStack.pop();
     if (prev === undefined) return;
     if (prev === earlierHtml) earlierHtml = null;
@@ -1316,6 +1447,7 @@ export function mountPhotoEditor(host) {
     sync();
   };
   restore.onclick = () => {
+    fenceProject();
     if (!earlierHtml || earlierHtml === getHtml()) {
       earlierHtml = null;
       sync();
@@ -1363,6 +1495,7 @@ export function mountPhotoEditor(host) {
     // ids are refused, never guessed). Does not steal focus: the person
     // clicked the preview, the panel updates and announces politely.
     selectSlot(id) {
+      fenceProject();
       const s = slots().find((x) => x.id === id);
       if (!s) return false;
       selectedId = id;
@@ -1374,6 +1507,7 @@ export function mountPhotoEditor(host) {
       const d = draft();
       return {
         adding,
+        projectEpoch,
         pendingAdd: adding ? !!addDraft?.src : false,
         selectedId,
         sheetOpen,

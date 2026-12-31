@@ -243,6 +243,168 @@ try {
       '(()=>{const b=document.querySelector("#lwPhotoLibrary").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width}})()',
     );
     assert.ok(box.width > 0 && box.left >= 0 && box.right <= width + 1, JSON.stringify(box));
+    // Project isolation (#291 P0): the editor is a singleton that survives
+    // project switches, so a pending Add/Replace draft, the rights tick, or
+    // an in-flight upload from one website must never appear on, or apply
+    // to, another — including a second website whose HTML is byte-identical.
+    // Project A is the generated cafe page above; project B is generated
+    // from the same mock, so both documents are exactly the same string.
+    const isoPng = join(dir, "isolation-photo.png");
+    await writeFile(
+      isoPng,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const setIsoUploadFile = async () => {
+      const { root } = await send("DOM.getDocument", { depth: -1 });
+      const { nodeId } = await send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: "#lwPhotoUpload",
+      });
+      assert.ok(nodeId, "Missing editor upload input");
+      await send("DOM.setFileInputFiles", { nodeId, files: [isoPng] });
+    };
+    const openPhotosPanel = async () => {
+      await evaluate(
+        '(()=>{document.querySelector("#tabPhotos").click();const o=document.querySelector("#lwPhotoSheetOpen");if(o&&o.getClientRects().length)o.click();})()',
+      );
+    };
+    const openProjectCard = async (index) => {
+      await evaluate('document.querySelector("#projectsButton").click()');
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelectorAll("#projectsList .card").length >= 2 && !document.querySelector("#projectsView").hidden',
+          ),
+        "Project list did not open",
+      );
+      await evaluate(
+        `document.querySelectorAll("#projectsList .card")[${index}].querySelector("button").click()`,
+      );
+      await waitFor(
+        () => evaluate('document.querySelectorAll("#lwPhotoThumbs .lwThumb").length === 2'),
+        "Opened project did not render its photos",
+      );
+      await openPhotosPanel();
+    };
+    const editorSnapshot = () =>
+      evaluate(
+        '({code:document.querySelector("#code").value,adding:window.__lwPhotoEditor.state().adding,pendingAdd:window.__lwPhotoEditor.state().pendingAdd,rights:document.querySelector("#lwPhotoRights").checked,alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,uploadFiles:document.querySelector("#lwPhotoUpload").files.length,live:document.querySelector("#lwPhotoLive").textContent,applyDisabled:document.querySelector("#lwPhotoApply").disabled})',
+      );
+    const assertIsolated = async (label, stagedPreview, codeBefore) => {
+      const snap = await editorSnapshot();
+      assert.equal(snap.code, codeBefore, label + ": document untouched");
+      assert.equal(snap.adding, false, label + ": Add mode cleared");
+      assert.equal(snap.pendingAdd, false, label + ": no pending Add draft");
+      assert.equal(snap.rights, false, label + ": rights tick cleared");
+      assert.doesNotMatch(snap.alt, /Private/, label + ": private description cleared");
+      assert.notEqual(snap.preview, stagedPreview, label + ": private preview cleared");
+      assert.equal(snap.uploadFiles, 0, label + ": chosen file cleared");
+      assert.equal(snap.applyDisabled, false, label + ": editor usable on the new website");
+      await evaluate('document.querySelector("#lwPhotoApply").click()');
+      const codeAfterApply = await evaluate('document.querySelector("#code").value');
+      assert.doesNotMatch(
+        codeAfterApply,
+        /Private/,
+        label + ": Apply cannot insert the other website's photo",
+      );
+      if (stagedPreview)
+        assert.ok(
+          !codeAfterApply.includes(stagedPreview),
+          label + ": Apply cannot embed the other website's upload",
+        );
+      assert.equal(
+        await evaluate('document.querySelectorAll("#lwPhotoThumbs .lwThumb").length'),
+        2,
+        label + ": Apply adds no photo to this website",
+      );
+    };
+    const sameHtml = await evaluate('document.querySelector("#code").value');
+    // Create project B with byte-identical HTML (same mock generation).
+    await evaluate('document.querySelector("#projectsButton").click()');
+    await waitFor(
+      () => evaluate('!document.querySelector("#projectsView").hidden'),
+      "Project list did not open for project B setup",
+    );
+    await evaluate('document.querySelector("#newProjectButton").click()');
+    await evaluate(
+      '(()=>{document.querySelector("#token").value="x".repeat(40);const p=document.querySelector("#prompt");p.value="A bakery cafe";p.dispatchEvent(new Event("input"));})()',
+    );
+    const generationsBeforeB = generationCount;
+    await evaluate('document.querySelector("#generate").click()');
+    await waitFor(() => generationCount > generationsBeforeB, "Project B generation was not sent");
+    await waitFor(
+      () => evaluate('document.querySelectorAll("#lwPhotoThumbs .lwThumb").length === 2'),
+      "Project B photos did not render",
+    );
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      sameHtml,
+      "project B HTML is byte-identical to project A",
+    );
+    await openPhotosPanel();
+    // Stage an un-applied Add on B, then switch to A (identical HTML).
+    await evaluate('document.querySelector("#lwPhotoAdd").click()');
+    await evaluate('document.querySelector("#lwPhotoRights").checked = true');
+    await setIsoUploadFile();
+    await waitFor(
+      () =>
+        evaluate(
+          'document.querySelector("#lwPhotoLive").textContent.includes("Photo ready") && window.__lwPhotoEditor.state().pendingAdd',
+        ),
+      "Staged Add did not reach its preview on project B",
+    );
+    await evaluate(
+      '(()=>{const a=document.querySelector("#lwPhotoAlt");a.value="Private B photo";a.dispatchEvent(new Event("input"));})()',
+    );
+    const stagedAddPreview = (await editorSnapshot()).preview;
+    assert.match(stagedAddPreview, /^data:image\//, "staged Add preview is the private upload");
+    await openProjectCard(0);
+    await assertIsolated("Add B->A same-HTML", stagedAddPreview, sameHtml);
+    // Stage an un-applied Replace on A, then switch to B (identical HTML).
+    await evaluate('document.querySelector("#lwPhotoRights").checked = true');
+    await setIsoUploadFile();
+    await waitFor(
+      () =>
+        evaluate('document.querySelector("#lwPhotoLive").textContent.includes("Apply to add it")'),
+      "Staged Replace did not reach its preview on project A",
+    );
+    await evaluate(
+      '(()=>{const a=document.querySelector("#lwPhotoAlt");a.value="Private replace photo";a.dispatchEvent(new Event("input"));})()',
+    );
+    const stagedReplacePreview = (await editorSnapshot()).preview;
+    assert.match(stagedReplacePreview, /^data:image\//, "staged Replace preview is the upload");
+    await openProjectCard(1);
+    await assertIsolated("Replace A->B same-HTML", stagedReplacePreview, sameHtml);
+    // In-flight upload on B that finishes after switching to A must be
+    // discarded, not staged onto A. Decode is delayed deterministically.
+    await evaluate(
+      "(()=>{window.__lwOrigCreateImageBitmap=window.createImageBitmap;window.createImageBitmap=(...args)=>new Promise((resolve,reject)=>setTimeout(()=>window.__lwOrigCreateImageBitmap(...args).then(resolve,reject),800));})()",
+    );
+    try {
+      await evaluate('document.querySelector("#lwPhotoAdd").click()');
+      await evaluate('document.querySelector("#lwPhotoRights").checked = true');
+      await setIsoUploadFile();
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoLive").textContent.includes("Preparing your photo")',
+          ),
+        "Delayed upload did not start preparing",
+      );
+      await openProjectCard(0);
+      await delay(1200);
+      const snap = await editorSnapshot();
+      assert.doesNotMatch(snap.live, /Photo ready/, "stale upload completion stays silent on A");
+      await assertIsolated("Async Add B->A same-HTML", "", sameHtml);
+    } finally {
+      await evaluate(
+        "(()=>{if(window.__lwOrigCreateImageBitmap)window.createImageBitmap=window.__lwOrigCreateImageBitmap;delete window.__lwOrigCreateImageBitmap;})()",
+      );
+    }
+    console.log("PASS: photo editor project isolation (Add/Replace/async, same-HTML) at " + width);
     // Curated swap through the editor: choosing a library photo previews
     // only; nothing on the page changes until Apply.
     await evaluate(
