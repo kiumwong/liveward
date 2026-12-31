@@ -5,16 +5,42 @@
 // Two editor surfaces share this markup (#281):
 // - workspace-off: the legacy Design/Sections/Refine/Photos tab row is
 //   visible and must keep its one-row, 44px, non-squished geometry.
-// - workspace-on: the V8 inspector intentionally hides that row and shows
-//   disclosure summaries instead, so asserting tab geometry there tests a
-//   surface customers never see. Assert the summaries are visible, at
-//   least 44px, and actually expand to their controls.
+// - workspace-on: the same #300 full-width row stays visible above the
+//   stacked V8 inspector (founder regression 2026-12-31 hid it); assert
+//   its geometry too, plus disclosure summaries visible, at least 44px,
+//   and actually expanding to their controls.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 
 const markup = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
 const css = await readFile(new URL("../public/style.css", import.meta.url), "utf8");
+// ChatGPT #312 preflight: click the real toolbar controls, not only
+// geometry. Extract the shipped syncEditorPanels/selectTab/keyboard
+// wiring verbatim from app.js (only $ and renderSectionsOutline are
+// stubbed; no APIs, account data or draft persistence involved).
+const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+function sliceBetween(source, start, end) {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `app.js slice missing: ${start}`);
+  return source.slice(from, to);
+}
+const toolbarHarness = [
+  "const $ = (id) => document.getElementById(id);",
+  "const renderSectionsOutline = () => {};",
+  sliceBetween(appSource, "function syncEditorPanels()", "// Workspace mount flips"),
+  sliceBetween(appSource, "function selectTab(name)", "// --- Session projects"),
+  sliceBetween(
+    appSource,
+    'for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {\n  $("tab" + tabName).addEventListener("keydown"',
+    '$("profilePanel")',
+  ),
+  '$("tabDesign").onclick = () => selectTab("Design");',
+  '$("tabSections").onclick = () => selectTab("Sections");',
+  '$("tabRefine").onclick = () => selectTab("Refine");',
+  '$("tabPhotos").onclick = () => selectTab("Photos");',
+].join("\n");
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? "google-chrome",
   headless: true,
@@ -128,14 +154,113 @@ try {
     }
     await legacy.close();
 
-    // Workspace-on: legacy row hidden by design; the disclosure summaries
-    // are the visible controls and must expand to real, actionable content.
+    // Workspace-on: the #300 toolbar row must stay visible and keep its
+    // one-row (two-row at <=360px), 44px geometry; the disclosure
+    // summaries below it must expand to real, actionable content.
     const page = await openEditor(width, height, "on");
     assert.equal(
       await page.locator("#editorTabs").isVisible(),
-      false,
-      `on ${width}x${height}: legacy tab row must stay hidden in the inspector`,
+      true,
+      `on ${width}x${height}: #300 toolbar must stay visible workspace-on`,
     );
+    const toolbar = await page.evaluate(() => {
+      const tabs = document.querySelector("#editor > #editorTabs");
+      const buttons = [...tabs.querySelectorAll("button")];
+      return {
+        rows: new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top))).size,
+        minHeight: Math.min(...buttons.map((b) => b.getBoundingClientRect().height)),
+        labels: buttons.map((b) => b.textContent.trim()),
+        spansPanes: (() => {
+          const split = document.querySelector("#editor .editor-panel").parentElement;
+          const hint = tabs.previousElementSibling;
+          const row = tabs.getBoundingClientRect();
+          const bounds = split.getBoundingClientRect();
+          return (
+            tabs.nextElementSibling === split &&
+            hint.matches("p.hint") &&
+            hint.textContent.includes("Private website saving requires") &&
+            Math.abs(row.left - bounds.left) <= 1 &&
+            Math.abs(row.right - bounds.right) <= 1 &&
+            row.bottom <= bounds.top &&
+            hint.getBoundingClientRect().bottom <= row.top
+          );
+        })(),
+      };
+    });
+    assert.deepEqual(toolbar.labels, ["Design", "Sections", "Refine", "Photos"]);
+    assert.equal(toolbar.rows, width <= 360 ? 2 : 1, `on ${width}x${height}: toolbar rows`);
+    assert.ok(toolbar.minHeight >= 44, `on ${width}x${height}: toolbar under 44px`);
+    assert.equal(
+      toolbar.spansPanes,
+      true,
+      `on ${width}x${height}: toolbar does not span editor + preview`,
+    );
+    if ([1440, 390, 360].includes(width)) {
+      // Real clicks on all four controls with the shipped handler: each
+      // opens/focuses its group (Photos -> Components), keeps every
+      // panel stacked, and retains draft text and the editor route.
+      await page.addScriptTag({ content: toolbarHarness });
+      await page.locator("#tabRefine").click();
+      assert.equal(
+        await page.locator('[data-inspector-group="refine"]').evaluate((el) => el.open),
+        true,
+      );
+      assert.equal(
+        await page
+          .locator('[data-inspector-group="refine"] > summary')
+          .evaluate((el) => el === document.activeElement),
+        true,
+      );
+      await page.locator("#refineInput").fill("draft text stays");
+      for (const [tab, group] of [
+        ["Design", "design"],
+        ["Sections", "sections"],
+        ["Refine", "refine"],
+        ["Photos", "components"],
+      ]) {
+        await page.locator("#tab" + tab).click();
+        const state = await page.evaluate((groupName) => {
+          const group = document.querySelector(`[data-inspector-group="${groupName}"]`);
+          return {
+            open: group.open,
+            focused: document.activeElement === group.querySelector("summary"),
+            selected: document.querySelector('[aria-selected="true"]')?.id,
+            panelsVisible: ["design", "sections", "refine", "photos"].every(
+              (name) => !document.getElementById(name + "Panel").hidden,
+            ),
+            draft: document.getElementById("refineInput").value,
+            editorVisible: !document.getElementById("editor").hidden,
+          };
+        }, group);
+        assert.deepEqual(
+          state,
+          {
+            open: true,
+            focused: true,
+            selected: "tab" + tab,
+            panelsVisible: true,
+            draft: "draft text stays",
+            editorVisible: true,
+          },
+          `on ${width}x${height}: toolbar ${tab} click ${JSON.stringify(state)}`,
+        );
+      }
+      // Keyboard: ArrowRight from Design selects Sections and moves focus.
+      await page.locator("#tabDesign").focus();
+      await page.keyboard.press("ArrowRight");
+      const keyboard = await page.evaluate(() => ({
+        active: document.activeElement?.id,
+        sectionsOpen: document.querySelector('[data-inspector-group="sections"]').open,
+      }));
+      assert.deepEqual(keyboard, { active: "tabSections", sectionsOpen: true });
+      // Restore default group state for the summary assertions below.
+      await page.evaluate(() => {
+        for (const group of document.querySelectorAll(".inspector-group")) {
+          delete group.dataset.userOpen;
+          group.open = group.dataset.inspectorGroup === "sections";
+        }
+      });
+    }
     const summaries = page.locator("#editor .inspector-group > summary");
     assert.equal(await summaries.count(), 4, `on ${width}x${height}: four inspector groups`);
     for (let index = 0; index < 4; index += 1) {
