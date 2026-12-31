@@ -2706,7 +2706,21 @@ async function bootstrapStudioJoinInner({
     // unexpired. Any difference, failure or invalidation falls through to the full refresh below,
     // which fences exactly as before. Pausing (hidden, pagehide, navigation) already cleared the
     // identity, so those paths never take this branch.
-    if (ports && (lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0 || draftNeedsProtection())) {
+    // A verified editor is not a navigation request. File choosers, browser chrome and
+    // ordinary focus can fire after a saved site was reopened (outside Create's hold).
+    // Reuse the same exact bounded binding check, never an email or client hint.
+    const editorHead = mount.readCanonicalHead?.();
+    const protectingEditor =
+      doc.getElementById?.("editor")?.hidden === false &&
+      !!editorHead &&
+      appSeam?.getCurrentProjectId?.() === editorHead.projectId &&
+      ports?.getIdentity()?.accountRef === editorHead.accountRef;
+    if (
+      ports &&
+      (lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0 ||
+        draftNeedsProtection() ||
+        protectingEditor)
+    ) {
       const held = ports.getIdentity();
       if (held) {
         let kept = false;
@@ -2829,7 +2843,9 @@ async function bootstrapStudioJoinInner({
     doc?.addEventListener?.(
       "visibilitychange",
       () => {
-        if (doc.visibilityState === "hidden") markNavigationPresentation();
+        // Capture only the exact confirmed clean saved view before the normal hidden
+        // event fences identity. No draft bytes or authorization survive this boundary.
+        if (doc.visibilityState === "hidden") rememberReturnView();
       },
       true,
     );
