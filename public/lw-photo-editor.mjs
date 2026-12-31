@@ -27,6 +27,7 @@ import {
   DEFAULT_FRAME,
 } from "./lw-photo-slots.mjs";
 import { downscaleUpload, isSupportedUpload, uploadBudgetChars } from "./lw-photo-upload.mjs";
+import { removePhotoCredit } from "./curated-credits.js";
 const el = (tag, attrs = {}, text = "") => {
   const e = document.createElement(tag);
   Object.assign(e, attrs);
@@ -365,6 +366,21 @@ export function mountPhotoEditor(host) {
   }
   const photoName = (s) =>
     s.id === "hero" ? "Main photo" : s.id.replace(/^photo-/, "Photo ").replace(/-/g, " ");
+  // Truthful credits (#165): the in-page credits footer must name only the
+  // curated photos actually on the page. A library swap rebuilds it inside
+  // swapCurated, but Remove and own-photo Apply commit through the slot
+  // layer, which knows nothing of the catalog — so the editor drops the
+  // departing photo's credit line itself, exactly as the legacy swap panel
+  // did (photo-swap.js settle/removePhotoCredit). The photo is identified
+  // by its exact src against the host catalog list, never by position: an
+  // upload or external photo earlier on the page must not shift the match
+  // onto a different curated photo, and a non-curated photo matches nothing
+  // and drops nothing. Undo/Restore need no credit handling: they commit
+  // the exact prior HTML, footer included. Add-a-photo inserts an own
+  // photo and likewise leaves every credit line truthful as-is.
+  const curatedCreditTitle = (html, slot) =>
+    listCurated && slot ? (listCurated(html).find((c) => c.src === slot.src)?.title ?? null) : null;
+  const dropCredit = (html, title) => (title ? removePhotoCredit(html, title) : html);
   const slots = () => listPhotoSlots(getHtml());
   const current = () =>
     adding
@@ -1018,12 +1034,14 @@ export function mountPhotoEditor(host) {
   removePhoto.onclick = () => {
     const s = current();
     if (!s) return;
-    const out = removePhotoSlot(getHtml(), s.id);
-    if (!out.ok) {
+    const creditTitle = curatedCreditTitle(getHtml(), s);
+    const removed = removePhotoSlot(getHtml(), s.id);
+    if (!removed.ok) {
       say("That photo is no longer on the page.");
       sync();
       return;
     }
+    const out = { ...removed, html: dropCredit(removed.html, creditTitle) };
     const d = drafts.get(s.id);
     const hadPreview =
       !!d &&
@@ -1212,6 +1230,11 @@ export function mountPhotoEditor(host) {
       return;
     }
     let html = getHtml();
+    // Own-photo replace: the replaced curated photo's credit line leaves
+    // with it (library swaps rebuild the footer inside swapCurated, so
+    // they need no drop here). Captured before any commit, by exact src.
+    const replacedCreditTitle =
+      !d.libraryId && d.source === "upload:local" ? curatedCreditTitle(html, s) : null;
     // Defense in depth (libfix): unless the person replaced the photo
     // (library/upload), Apply never writes a src different from the
     // slot's current one.
@@ -1241,7 +1264,10 @@ export function mountPhotoEditor(host) {
     };
     // Library swap may rename data-slot; address the swapped tag by position.
     const targetId = d.libraryId ? (listPhotoSlots(html)[s.position]?.id ?? s.id) : s.id;
-    const out = applySlotEdit(html, targetId, edit);
+    const edited = applySlotEdit(html, targetId, edit);
+    const out = edited.ok
+      ? { ...edited, html: dropCredit(edited.html, replacedCreditTitle) }
+      : edited;
     if (!out.ok) {
       say(
         out.reason === "does_not_fit"

@@ -1,4 +1,9 @@
-// Real Chromium check of the curated photo swap in the Studio (#117 item 12).
+// Real Chromium check of the photo editor in the Studio (#117 item 12, #165):
+// curated swap, remove/undo and own-photo replace through the editor, with
+// the legacy swap rows hidden while the editor is on. The in-page credits
+// footer must follow the photos throughout: swap updates the credit,
+// remove and own-photo replace drop the departing photo's credit line,
+// and Undo restores the exact prior document, footer included.
 // Local fixtures only: the generate API is stubbed with a resolved cafe page.
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -186,7 +191,11 @@ try {
       () => evaluate('document.readyState === "complete" && !!document.querySelector("#generate")'),
       "Studio did not load",
     );
+    // Editor on (#165): the legacy curated-swap rows and bare upload are
+    // hidden duplicates; the editor mount is the one photo experience.
     assert.equal(await evaluate('document.querySelector("#photoSwap").hidden'), true);
+    assert.equal(await evaluate('document.querySelector("#legacyPhotoUpload").hidden'), true);
+    assert.equal(await evaluate('document.querySelector("#lwPhotoEditorMount").hidden'), false);
     const previousGenerationCount = generationCount;
     await evaluate(
       '(()=>{document.querySelector("#token").value="x".repeat(40);const p=document.querySelector("#prompt");p.value="A bakery cafe";p.dispatchEvent(new Event("input"));})()',
@@ -202,147 +211,263 @@ try {
       "Historical fixture did not send its mock generation request",
     );
     await waitFor(
-      () => evaluate('!document.querySelector("#photoSwap").hidden'),
-      "Photo swap panel did not appear",
+      () =>
+        evaluate(
+          '!document.querySelector("#lwPhotoEditorMount").hidden && !!document.querySelector("#lwPhotoAdd") && document.querySelectorAll("#lwPhotoThumbs .lwThumb").length === 2',
+        ),
+      "Photo editor did not appear with the generated photos",
     );
-    // LW58: photo controls live in the Photos tab; open it before layout/focus checks.
+    // LW58: photo controls live in the Photos tab; open it before layout checks.
     await evaluate('document.querySelector("#tabPhotos").click()');
+    const visibility = await evaluate(
+      '({mount:document.querySelector("#lwPhotoEditorMount").getClientRects().length>0,add:document.querySelector("#lwPhotoAdd").getClientRects().length>0,legacy:document.querySelector("#legacyPhotoUpload").getClientRects().length,swap:document.querySelector("#photoSwap").getClientRects().length})',
+    );
+    assert.equal(visibility.mount, true, "editor mount visible");
+    assert.equal(visibility.add, true, "Add a photo visible");
+    assert.equal(visibility.legacy, 0, "legacy bare upload hidden");
+    assert.equal(visibility.swap, 0, "legacy swap rows hidden");
     const before = await evaluate(
-      '[...document.querySelectorAll("#photoList select")].map(s=>({value:s.value,label:s.labels[0].textContent,options:[...s.options].map(o=>o.value)}))',
+      '({picker:[...document.querySelectorAll("#lwPhotoPick option")].map(o=>({value:o.value,label:o.textContent})),library:[...document.querySelectorAll("#lwPhotoLibrary option")].map(o=>o.value),thumbs:document.querySelectorAll("#lwPhotoThumbs .lwThumb").length,thumbSrc:document.querySelector("#lwPhotoThumbs .lwThumb img")?.src??"",addText:document.querySelector("#lwPhotoAdd").textContent})',
     );
     assert.deepEqual(
-      before.map((s) => s.value),
-      ["dessert-cafe.hero", "dessert-cafe.product-1"],
+      before.picker.map((o) => o.value),
+      ["hero", "product-1"],
     );
-    assert.equal(before[0].label, "Main photo");
-    assert.equal(before[1].label, "Product photo 1");
-    assert.match(
-      await evaluate('document.querySelector("#photoList .photo-thumb").src'),
-      /^data:image\/webp;base64,/,
-      "thumbnail of the current photo",
-    );
-    assert.deepEqual(before[0].options, [
-      "dessert-cafe.hero",
-      "dessert-cafe.product-2",
-      "dessert-cafe.product-3",
-      "",
-    ]);
-    // Layout: the selects fit the viewport.
+    assert.equal(before.picker[0].label, "Main photo");
+    assert.deepEqual(before.library, ["", "dessert-cafe.product-2", "dessert-cafe.product-3"]);
+    assert.equal(before.thumbs, 2);
+    assert.match(before.thumbSrc, /^data:image\/webp;base64,/, "thumbnail of the current photo");
+    assert.equal(before.addText, "Add a photo");
+    // Layout: the editor controls fit the viewport.
     const box = await evaluate(
-      '(()=>{const b=document.querySelector("#photoList select").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width}})()',
+      '(()=>{const b=document.querySelector("#lwPhotoLibrary").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width}})()',
     );
     assert.ok(box.width > 0 && box.left >= 0 && box.right <= width + 1, JSON.stringify(box));
-    // Swap the first photo through a real change event.
+    // Curated swap through the editor: choosing a library photo previews
+    // only; nothing on the page changes until Apply.
     await evaluate(
-      '(()=>{const s=document.querySelector("#photoList select");s.value="dessert-cafe.product-2";s.dispatchEvent(new Event("change"));})()',
+      '(()=>{const s=document.querySelector("#lwPhotoLibrary");s.value="dessert-cafe.product-2";s.dispatchEvent(new Event("change"));})()',
     );
     await waitFor(
+      () => evaluate('document.querySelector("#lwPhotoAlt").value.includes("cake")'),
+      "Library choice did not preview its description",
+    );
+    const previewOnly = await evaluate(
+      '({code:document.querySelector("#code").value,live:document.querySelector("#lwPhotoLive").textContent,altPromptHidden:document.querySelector("#lwPhotoAltPrompt").hidden})',
+    );
+    assert.match(previewOnly.code, /Croissant Coffee/, "page unchanged before Apply");
+    assert.doesNotMatch(previewOnly.code, /Illustrative stock photo: cake/);
+    assert.match(previewOnly.live, /Library photo chosen/);
+    assert.equal(previewOnly.altPromptHidden, false, "stale-description prompt shown");
+    await evaluate('document.querySelector("#lwPhotoApply").click()');
+    await waitFor(
       () =>
-        evaluate('document.querySelector("#photoList select")?.value === "dessert-cafe.product-2"'),
-      "Swap did not re-render",
+        evaluate(
+          'document.querySelector("#code").value.includes("Illustrative stock photo: cake")',
+        ),
+      "Apply did not swap the photo",
     );
     const after = await evaluate(
-      '({status:document.querySelector("#status").textContent,code:document.querySelector("#code").value,credits:document.querySelector("#curatedStatus").textContent})',
+      '({live:document.querySelector("#lwPhotoLive").textContent,code:document.querySelector("#code").value,credits:document.querySelector("#curatedStatus").textContent,saveState:document.querySelector("#lwPhotoSaveState").textContent})',
     );
-    assert.match(after.status, /Photo swapped/);
-    assert.equal(await evaluate("document.activeElement.id"), "photoSwap0", "focus restored");
+    assert.match(after.live, /Photo change applied/);
     assert.equal(
-      await evaluate('document.querySelector("#status").getAttribute("aria-live")'),
+      await evaluate('document.querySelector("#lwPhotoLive").getAttribute("aria-live")'),
       "polite",
     );
     assert.match(after.code, /alt="Illustrative stock photo: cake"/);
     assert.match(after.credits, /cake/);
     assert.doesNotMatch(after.credits, /Croissant Coffee/);
+    // In-page credits footer: the swapped-in photo is credited, the
+    // swapped-out photo's credit line is gone from the saved HTML.
+    assert.match(after.code, /\u201ccake\u201d/, "footer credits the swapped-in photo");
+    assert.doesNotMatch(after.code, /Croissant Coffee/, "swapped-out credit dropped");
+    assert.equal(after.saveState, "Unsaved changes");
     // The sandboxed preview (opaque origin) gets the swapped document.
     const srcdoc = await evaluate('document.querySelector("#preview").srcdoc');
     assert.match(srcdoc, /Illustrative stock photo: cake/);
     assert.doesNotMatch(srcdoc, /Illustrative stock photo: Croissant Coffee/);
-    // Remove the second photo.
-    await evaluate(
-      '(()=>{const s=document.querySelectorAll("#photoList select")[1];s.value="";s.dispatchEvent(new Event("change"));})()',
+    // Remove the second photo through the editor.
+    const removeSecond = async () => {
+      await evaluate(
+        '(()=>{const s=document.querySelector("#lwPhotoPick");s.value="product-1";s.dispatchEvent(new Event("change"));})()',
+      );
+      await evaluate('document.querySelector("#lwPhotoRemove").click()');
+      await waitFor(
+        () => evaluate('document.querySelectorAll("#lwPhotoThumbs .lwThumb").length === 1'),
+        "Remove did not re-render",
+      );
+    };
+    const codeBeforeRemove = await evaluate('document.querySelector("#code").value');
+    await removeSecond();
+    // The removed photo's credit line leaves with it; the remaining
+    // photo's credit stays. Whole-document matching: neither the alt nor
+    // a stale footer line may keep the removed title in the saved HTML.
+    const codeAfterRemove = await evaluate('document.querySelector("#code").value');
+    assert.doesNotMatch(codeAfterRemove, /Homemade cookies/, "removed photo and credit gone");
+    assert.match(codeAfterRemove, /\u201ccake\u201d/, "remaining photo still credited");
+    assert.match(
+      await evaluate('document.querySelector("#lwPhotoLive").textContent'),
+      /removed from the page/,
     );
+    assert.equal(await evaluate("document.activeElement.id"), "lwPhotoPick", "focus on picker");
+    assert.equal(await evaluate('document.querySelector("#lwPhotoUndo").disabled'), false);
+    // Undo brings the removed photo back exactly, then remove it again.
+    await evaluate('document.querySelector("#lwPhotoUndo").click()');
     await waitFor(
-      () => evaluate('document.querySelectorAll("#photoList select").length === 1'),
-      "Remove did not re-render",
-    );
-    assert.doesNotMatch(
-      await evaluate('document.querySelector("#code").value'),
-      /Homemade cookies/,
-    );
-    assert.equal(await evaluate("document.activeElement.id"), "photoUndo", "focus on Undo");
-    // One-step undo brings the removed photo back, then remove it again.
-    await evaluate('document.querySelector("#photoUndo").click()');
-    await waitFor(
-      () => evaluate('document.querySelectorAll("#photoList select").length === 2'),
+      () => evaluate('document.querySelectorAll("#lwPhotoThumbs .lwThumb").length === 2'),
       "Undo did not restore the photo",
     );
-    assert.match(await evaluate('document.querySelector("#code").value'), /Homemade cookies/);
-    assert.equal(await evaluate('document.querySelector("#photoUndo").disabled'), true);
-    await evaluate(
-      '(()=>{const s=document.querySelectorAll("#photoList select")[1];s.value="";s.dispatchEvent(new Event("change"));})()',
-    );
-    await waitFor(
-      () => evaluate('document.querySelectorAll("#photoList select").length === 1'),
-      "Second remove did not re-render",
-    );
-    // Upload needs a description and the rights confirmation first.
-    await evaluate('document.querySelector("#photoSwap0UploadButton").click()');
     assert.match(
-      await evaluate('document.querySelector("#status").textContent'),
-      /Describe your photo first/,
+      await evaluate('document.querySelector("#code").value'),
+      /alt="Illustrative stock photo: Homemade cookies"/,
     );
-    assert.equal(await evaluate("document.activeElement.id"), "photoSwap0Alt");
-    await evaluate('document.querySelector("#photoSwap0Alt").value = "Our front counter"');
-    await evaluate('document.querySelector("#photoSwap0UploadButton").click()');
+    // Undo restores the exact prior document, credits footer included.
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      codeBeforeRemove,
+      "undo restores photo and credits exactly",
+    );
     assert.match(
-      await evaluate('document.querySelector("#status").textContent'),
-      /right to use photos/,
+      await evaluate('document.querySelector("#lwPhotoLive").textContent'),
+      /Photo change undone/,
     );
-    await evaluate('document.querySelector("#photoRights").checked = true');
-    // Replace the remaining photo with the person's own (real file input).
+    await removeSecond();
+    // Own-photo replace: the rights confirmation comes first, then the
+    // upload previews (page unchanged) until alt is decided and Apply runs.
+    const ownPhotoBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
     const png = join(dir, "own-photo.png");
-    await writeFile(
-      png,
-      Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==",
-        "base64",
-      ),
-    );
-    const { root } = await send("DOM.getDocument", { depth: -1 });
-    const { nodeId } = await send("DOM.querySelector", {
-      nodeId: root.nodeId,
-      selector: "#photoSwap0Upload",
-    });
-    assert.ok(nodeId, "Missing upload input");
-    await send("DOM.setFileInputFiles", { nodeId, files: [png] });
+    await writeFile(png, Buffer.from(ownPhotoBase64, "base64"));
+    const setUploadFile = async () => {
+      const { root } = await send("DOM.getDocument", { depth: -1 });
+      const { nodeId } = await send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: "#lwPhotoUpload",
+      });
+      assert.ok(nodeId, "Missing editor upload input");
+      await send("DOM.setFileInputFiles", { nodeId, files: [png] });
+    };
+    const applyOwnPhoto = async () => {
+      await setUploadFile();
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoLive").textContent.includes("Apply to add it")',
+          ),
+        "Upload did not reach its preview",
+      );
+      const staged = await evaluate(
+        '({code:document.querySelector("#code").value,preview:document.querySelector("#lwPhotoPreview").src,alt:document.querySelector("#lwPhotoAlt").value,altPromptHidden:document.querySelector("#lwPhotoAltPrompt").hidden})',
+      );
+      assert.match(staged.code, /Illustrative stock photo: cake/, "page unchanged pre-Apply");
+      assert.match(staged.preview, /^data:image\//, "uploaded photo previewed");
+      assert.equal(staged.alt, "", "old description cleared, not carried over");
+      assert.equal(staged.altPromptHidden, false);
+      await evaluate('document.querySelector("#lwPhotoAltClear").click()');
+      await evaluate(
+        '(()=>{const a=document.querySelector("#lwPhotoAlt");a.value="Our front counter";a.dispatchEvent(new Event("input"));})()',
+      );
+      await evaluate('document.querySelector("#lwPhotoApply").click()');
+      await waitFor(
+        () => evaluate('document.querySelector("#code").value.includes("Our front counter")'),
+        "Apply did not replace the photo with the upload",
+      );
+      return evaluate(
+        '({code:document.querySelector("#code").value,mountHidden:document.querySelector("#lwPhotoEditorMount").hidden,legacyHidden:document.querySelector("#legacyPhotoUpload").hidden,credits:document.querySelector("#curatedStatus").textContent,live:document.querySelector("#lwPhotoLive").textContent})',
+      );
+    };
+    assert.equal(await evaluate('document.querySelector("#lwPhotoRights").checked'), false);
+    await setUploadFile();
     await waitFor(
       () =>
-        evaluate('document.querySelector("#status").textContent.includes("Your photo replaced")'),
-      "Upload did not replace the photo",
+        evaluate(
+          'document.querySelector("#lwPhotoLive").textContent.includes("right to use photos")',
+        ),
+      "Upload without rights confirmation was not refused",
     );
-    const uploaded = await evaluate(
-      '({code:document.querySelector("#code").value,panel:document.querySelector("#photoSwap").hidden,credits:document.querySelector("#curatedStatus").textContent})',
-    );
+    assert.equal(await evaluate("document.activeElement.id"), "lwPhotoRights");
     assert.match(
-      uploaded.code,
-      /alt="Our front counter" src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
+      await evaluate('document.querySelector("#code").value'),
+      /Illustrative stock photo: cake/,
+      "refused upload changed nothing",
     );
+    await evaluate('document.querySelector("#lwPhotoRights").checked = true');
+    // First upload: Apply must not silently decide the old description.
+    await setUploadFile();
+    await waitFor(
+      () =>
+        evaluate('document.querySelector("#lwPhotoLive").textContent.includes("Apply to add it")'),
+      "Upload did not reach its preview",
+    );
+    await evaluate('document.querySelector("#lwPhotoApply").click()');
+    assert.match(
+      await evaluate('document.querySelector("#lwPhotoLive").textContent'),
+      /keep or clear the previous description/,
+    );
+    assert.equal(await evaluate("document.activeElement.id"), "lwPhotoAltKeep");
+    assert.match(
+      await evaluate('document.querySelector("#code").value'),
+      /Illustrative stock photo: cake/,
+      "blocked Apply changed nothing",
+    );
+    await evaluate('document.querySelector("#lwPhotoCancel").click()');
+    const codeBeforeUpload = await evaluate('document.querySelector("#code").value');
+    assert.match(codeBeforeUpload, /\u201ccake\u201d/, "curated credit present pre-upload");
+    let uploaded = await applyOwnPhoto();
+    // Metadata strip: the upload is re-encoded from pixels, so the exact
+    // original bytes (and any EXIF/text chunks in them) never reach the page.
+    const uploadedSrc = uploaded.code.match(/src="(data:image\/[^"]+)"/)?.[1] ?? "";
+    assert.match(uploaded.code, /alt="Our front counter"/);
+    assert.match(uploadedSrc, /^data:image\/(webp|jpeg|png);base64,/);
+    assert.notEqual(uploadedSrc, "data:image/png;base64," + ownPhotoBase64);
+    assert.doesNotMatch(uploaded.code, new RegExp(ownPhotoBase64.replace(/[+/]/g, "\\$&")));
     assert.doesNotMatch(uploaded.code, /Illustrative stock photo: cake/);
-    assert.equal(uploaded.panel, false, "panel stays for Undo");
+    // No curated photos remain, so no credits footer may remain either,
+    // and the upload must not keep the replaced photo's stock markers.
+    assert.doesNotMatch(uploaded.code, /liveward-photo-credits/, "credits footer gone");
+    assert.doesNotMatch(uploaded.code, /Illustrative stock photos/, "no stale credit line");
+    assert.doesNotMatch(uploaded.code, /data-slot=/, "upload keeps no stock slot marker");
+    assert.doesNotMatch(uploaded.code, /data-liveward-asset=/, "upload keeps no catalog id");
+    assert.equal(uploaded.mountHidden, false, "editor stays for Undo");
+    assert.equal(uploaded.legacyHidden, true, "legacy upload stays hidden");
     assert.equal(uploaded.credits, "");
-    assert.match(
-      await evaluate('document.querySelector("#photoStatus").textContent'),
-      /Your photo replaced/,
+    assert.match(uploaded.live, /Photo change applied/);
+    // Undo the upload: the curated photo and its credit return. Then upload
+    // again so the refinement placeholder check below covers an own photo.
+    await evaluate('document.querySelector("#lwPhotoUndo").click()');
+    await waitFor(
+      () =>
+        evaluate(
+          'document.querySelector("#code").value.includes("Illustrative stock photo: cake")',
+        ),
+      "Undo did not restore the curated photo",
+    );
+    assert.match(await evaluate('document.querySelector("#curatedStatus").textContent'), /cake/);
+    // Undo restores the exact pre-upload document, credit line included.
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      codeBeforeUpload,
+      "undo restores curated photo and credit exactly",
+    );
+    uploaded = await applyOwnPhoto();
+    assert.doesNotMatch(uploaded.code, /liveward-photo-credits/, "re-upload drops footer again");
+    const uploadedCode = uploaded.code;
+    const ownSrc = uploadedCode.match(/src="(data:image\/[^"]+)"/)?.[1] ?? "";
+    assert.ok(ownSrc, "re-uploaded photo embedded");
+    // Phone sheet: close it so the refinement controls behind it are live.
+    await evaluate(
+      '(()=>{const c=document.querySelector("#lwPhotoSheetClose");if(c.getClientRects().length)c.click();})()',
     );
     // A whole-site refinement never sends the photo (LW121 ChatGPT): the
     // model gets a placeholder, and the photo and its alt text come back in
     // the preview, survive Cancel, and are in the applied draft.
     const refineOnce = async () => {
-      const before = refineBodies.length;
+      const beforeRefine = refineBodies.length;
       await evaluate(
         '(()=>{const r=document.querySelector("#refineInput");r.value="Make it warmer.";r.dispatchEvent(new Event("input"));document.querySelector("#refine").click();})()',
       );
-      await waitFor(() => refineBodies.length > before, "No refine request was sent");
+      await waitFor(() => refineBodies.length > beforeRefine, "No refine request was sent");
       await waitFor(
         () => evaluate('document.querySelector("#candidatePanel").hidden === false'),
         "Refinement candidate did not appear",
@@ -354,42 +479,31 @@ try {
     assert.match(outbound, /liveward-local-1/);
     assert.match(outbound, /Our front counter/, "alt text is kept for the model");
     const preview = await evaluate('document.querySelector("#preview").srcdoc');
-    assert.match(
-      preview,
-      /alt="Our front counter"[^>]* src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
-    );
+    assert.match(preview, /alt="Our front counter"/);
+    assert.ok(preview.includes(ownSrc), "preview restores the exact re-encoded photo");
     assert.match(preview, /Refined/);
     assert.doesNotMatch(preview, /liveward-local/);
     await evaluate('document.querySelector("#candidateDiscard").click()');
     assert.equal(
       await evaluate('document.querySelector("#code").value'),
-      uploaded.code,
+      uploadedCode,
       "Cancel keeps the original draft",
     );
     outbound = await refineOnce();
     assert.doesNotMatch(outbound, /base64,/);
     await evaluate('document.querySelector("#candidateApply").click()');
     const applied = await evaluate('document.querySelector("#code").value');
-    assert.match(
-      applied,
-      /alt="Our front counter"[^>]* src="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="/,
-    );
+    assert.match(applied, /alt="Our front counter"/);
+    assert.ok(applied.includes(ownSrc), "applied draft keeps the exact re-encoded photo");
     assert.match(applied, /id="refined"/);
     assert.doesNotMatch(applied, /liveward-local/);
     await evaluate('document.querySelector("#undoButton").click()');
-    assert.equal(await evaluate('document.querySelector("#code").value'), uploaded.code);
-    // Undo the upload: the curated photo and its credit return.
-    await evaluate('document.querySelector("#photoUndo").click()');
-    await waitFor(
-      () => evaluate('document.querySelectorAll("#photoList select").length === 1'),
-      "Undo did not restore the curated photo",
-    );
-    assert.match(
-      await evaluate('document.querySelector("#code").value'),
-      /Illustrative stock photo: cake/,
-    );
+    assert.equal(await evaluate('document.querySelector("#code").value'), uploadedCode);
+    // The refinement was an external change, so the editor reset its own
+    // Undo stack rather than resurrecting a pre-refinement document.
+    assert.equal(await evaluate('document.querySelector("#lwPhotoUndo").disabled'), true);
     console.log(
-      "PASS: curated photo swap, remove and own-photo upload (alt text, rights, focus, undo; refinement sends a placeholder, never the photo, and restores it on preview and apply) in the Studio at " +
+      "PASS: photo editor curated swap (preview, Apply), remove and undo, and own-photo upload (rights, alt decision, metadata re-encode, undo; credits footer follows the photos and Undo restores it exactly; refinement sends a placeholder, never the photo, and restores it on preview and apply) in the Studio at " +
         width,
     );
   }

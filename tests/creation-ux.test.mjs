@@ -187,6 +187,12 @@ function studio(
     listCuratedPhotos,
     swapCuratedPhoto,
     replaceWithUpload,
+    // Photo editor is switched on (#165): app.js mounts it on first render
+    // and stores the handle on window. Imports are stripped above, so supply
+    // the host-contract stub the render path calls; the real editor journey
+    // is covered by scripts/browser-photo-swap.mjs, not this vm fixture.
+    window: {},
+    mountPhotoEditor: () => ({ sync() {}, refreshSaveLabel() {} }),
     createPublicAuthClient: () => ({}),
     mountPublicAccount: () => {},
     STARTER_PREVIEWS,
@@ -590,6 +596,11 @@ test("creation saves the brief and labels the four states", async () => {
   );
   assert.equal(s.get("unsavedBrief").hidden, true);
   assert.equal(s.get("liveState").textContent, "Not live");
+  // Editor on: its mount is shown and the legacy duplicate photo controls
+  // stay hidden (one photo experience, #165).
+  assert.equal(s.get("lwPhotoEditorMount").hidden, false);
+  assert.equal(s.get("legacyPhotoUpload").hidden, true);
+  assert.equal(s.get("photoSwap").hidden, true);
   s.typeBrief("Create a premium website for Crumb & Craft, an independent café and bakery.");
   assert.equal(s.get("unsavedBrief").hidden, false);
 });

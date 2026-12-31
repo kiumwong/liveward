@@ -114,8 +114,10 @@ function setAttr(tag, name, value) {
   return re.test(tag) ? tag.replace(re, () => a) : tag.replace(/\s*\/?>$/, () => a + ">");
 }
 function removeAttr(tag, name) {
+  // Global: a duplicated attribute's first occurrence wins in HTML, so
+  // leaving a second copy behind would keep the removed value in effect.
   return tag.replace(
-    new RegExp("\\s" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "i"),
+    new RegExp("\\s" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
     "",
   );
 }
@@ -184,6 +186,19 @@ export function applySlotEdit(html, id, edit) {
     }
   }
   if (edit.source !== undefined) tag = setAttr(tag, "data-lw-photo-source", edit.source);
+  if (edit.source === "upload:local") {
+    // The person's own photo must not keep the replaced curated photo's
+    // identity markers: data-slot/data-subject would let a later resolver
+    // pass treat the upload as a stock slot, and data-liveward-asset
+    // (with a WebP upload src) would still identify it as the catalog
+    // photo it replaced — in the Studio credits status and anywhere else
+    // pickedPhoto is consulted. The legacy upload replace stripped the
+    // same markers (photo-swap.js replaceWithUpload). Undo restores the
+    // exact prior tag, markers included.
+    tag = removeAttr(tag, "data-slot");
+    tag = removeAttr(tag, "data-subject");
+    tag = removeAttr(tag, "data-liveward-asset");
+  }
   const fd = edit.frameDesktop ?? slot.frameDesktop,
     fp = edit.framePhone ?? slot.framePhone;
   tag = setAttr(tag, "data-lw-frame-desktop", formatFrame(fd));
