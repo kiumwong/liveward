@@ -275,8 +275,15 @@ test("account-changed recheck holds draft unshown; confirmed switch discards", a
   // the composer and disables Create, so page return itself
   // settles the account check and resolves the hold; a repeat
   // account-changed answer never discards it as a sign-out.
-  assert.match(landing, /async function recheckHeldSessionDraft\(\)/);
+  assert.match(landing, /async function recheckHeldSessionDraft\(attempt = 0\)/);
   assert.match(landing, /createController\.settleAccount\(\{\}\)/);
+  // Dot 8264178717: a focus/pageshow recheck settling "ready"
+  // under the other account must keep the draft held, never
+  // discard it; only the owner's identity (or a guest draft's
+  // first signed-in account) restores, signed-out discards.
+  assert.match(landing, /owner === heldOwner \|\| heldOwner === GUEST_OWNER/);
+  assert.doesNotMatch(landing, /else if \(r\?\.status === "ready"\) setSignedIn\(true\)/);
+  assert.match(landing, /attempt < 3/);
   assert.match(landing, /void recheckHeldSessionDraft\(\);/);
   assert.match(
     landing,

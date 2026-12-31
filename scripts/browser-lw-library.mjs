@@ -708,11 +708,36 @@ try {
     assert.deepEqual(await state(), ids.slice(2, 6));
     assert.deepEqual(await urls(), ["https://large.example/"]);
     assert.equal(await page.isDisabled("#lw-landing-create"), false);
+    // Joined bridge regression (Dot 8264178717): an ordinary
+    // focus recheck settling under the other account must not
+    // discard the held idea — that transient answer is what the
+    // hold exists for. It stays unshown, then the owner's
+    // return restores it and re-enables Create.
     await page.evaluate(() => globalThis.landing.setSignedIn(false, "account_changed"));
     assert.equal(await page.inputValue("#lw-landing-brief"), "");
     await page.evaluate(() => {
       const w = globalThis;
       w.who = { ...w.who, accountRef: "w1_" + "c".repeat(43), epoch: 3 };
+      w.dispatchEvent(new w.Event("focus"));
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.match(await sessionStored(), /Café two/);
+    await page.evaluate(() => {
+      const w = globalThis;
+      w.who = { ...w.who, accountRef: "w1_" + "b".repeat(43), epoch: 4 };
+      w.dispatchEvent(new w.Event("pagehide"));
+      w.dispatchEvent(new w.Event("pageshow"));
+    });
+    await page.waitForFunction(
+      () => globalThis.document.getElementById("lw-landing-brief").value === "Café two",
+    );
+    assert.equal(await page.isDisabled("#lw-landing-create"), false);
+    await page.evaluate(() => globalThis.landing.setSignedIn(false, "account_changed"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    await page.evaluate(() => {
+      const w = globalThis;
+      w.who = { ...w.who, accountRef: "w1_" + "c".repeat(43), epoch: 5 };
       w.landing.setSignedIn(true);
     });
     assert.equal(await page.inputValue("#lw-landing-brief"), "");

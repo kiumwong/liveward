@@ -1224,28 +1224,74 @@ export function mountLanding({
   // can press would ever ask for the answer that restores it
   // (Dot 8263566300, joined actual entry). Returning to the
   // page must ask: settle the running account check and apply
-  // its answer. Ready restores only for the draft's owner (a
-  // confirmed other account discards it unshown inside
-  // resolveSessionDraft); signed-out discards it; a repeat
-  // account-changed or still-pending answer keeps it held for
-  // the next return. One recheck at a time, and a draft that
-  // was superseded/discarded while waiting is never revived.
+  // its answer. Only the draft owner's return restores it (a
+  // guest draft is adopted by the first signed-in account);
+  // signed-out discards it. A recheck that settles under the
+  // other account — an ordinary focus/pageshow while that
+  // account's cookie is still current — is NOT a confirmed
+  // switch: the hold exists precisely because that answer may
+  // be transient, so it keeps the draft held unshown for its
+  // owner instead of discarding it (Dot 8264178717: the joined
+  // bridge's focus recheck under the other account discarded
+  // the held idea, leaving Create disabled with no way back).
+  // A confirmed switch still discards through the explicit
+  // signed-in answer (entry/Create) or a new idea superseding
+  // the hold. A still-pending answer retries a bounded number
+  // of times so one slow check cannot strand the composer.
+  // One recheck at a time, and a draft that was
+  // superseded/discarded while waiting is never revived.
   let heldRecheckInFlight = false;
-  async function recheckHeldSessionDraft() {
+  let heldRecheckTimer = null;
+  async function recheckHeldSessionDraft(attempt = 0) {
     if (!heldSessionDraft || heldRecheckInFlight || !createController?.settleAccount) return;
+    if (heldRecheckTimer !== null && attempt === 0) return;
     heldRecheckInFlight = true;
     const heldId = heldSessionDraft.draftId;
+    const heldOwner = heldSessionDraft.owner;
+    let retry = false;
     try {
+      // Let the workspace's own page-return recheck start first,
+      // so settle waits for that answer instead of reading the
+      // previous check's signed-out/changed state as current.
+      await new Promise((resolve) => {
+        if (typeof globalThis.setTimeout === "function") globalThis.setTimeout(resolve, 0);
+        else resolve();
+      });
       const r = await createController.settleAccount({});
       if (!heldSessionDraft || heldSessionDraft.draftId !== heldId) return;
-      if (r?.status === "ready") setSignedIn(true);
-      else if (r?.status === "signed_out") setSignedIn(false);
-      else if (r?.status === "account_changed") setSignedIn(false, "account_changed");
+      // The settle label is relative to the account last
+      // displayed, which the account-changed check itself moved
+      // to the other account: the owner's return can still read
+      // "account_changed", and the other account can read
+      // "ready". Resolve by the actual verified identity
+      // against the held draft's owner instead of the label.
+      const key = identityKeyNow();
+      const owner = key ? sessionDraftOwner(key) : null;
+      if (owner && (owner === heldOwner || heldOwner === GUEST_OWNER)) setSignedIn(true);
+      else if (r?.status === "signed_out" && !key) setSignedIn(false);
+      else if (!key && attempt < 3) retry = true;
+      // Other account / account-changed with an identity: keep
+      // held unshown; the owner's return (or sign-out, or a new
+      // idea) resolves it. Never discard on this answer.
     } catch {
       // Unanswered check: keep the draft held, never discard on
-      // a failure; the next page return asks again.
+      // a failure; retry bounded, then the next return asks.
+      retry = attempt < 3;
     } finally {
       heldRecheckInFlight = false;
+      if (
+        retry &&
+        heldSessionDraft?.draftId === heldId &&
+        typeof globalThis.setTimeout === "function"
+      ) {
+        heldRecheckTimer = globalThis.setTimeout(
+          () => {
+            heldRecheckTimer = null;
+            void recheckHeldSessionDraft(attempt + 1);
+          },
+          1000 * (attempt + 1),
+        );
+      }
     }
   }
 
