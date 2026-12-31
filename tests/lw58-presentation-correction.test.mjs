@@ -30,12 +30,10 @@ test("dashboard with no active project is neutral; unknown usage stays off it", 
   assert.match(mount, /quota\?\.mounted && quota\.known && !joinedQuotaVisible/);
 });
 
-test("consent visible label equals accessible name and instruction quote", () => {
+test("Save includes embedded images without a separate choice", () => {
   const mount = read("public/workspace-mount.mjs");
-  assert.doesNotMatch(mount, /Include embedded images in private cloud save/);
-  assert.match(mount, /aria-label", "Include embedded images in my private saved website"/);
-  const bridge = read("scripts/lib/joined-studio-bridge.mjs");
-  assert.doesNotMatch(bridge, /Include embedded images in private cloud save/);
+  assert.doesNotMatch(mount, /Include embedded images/);
+  assert.match(mount, /cloudDraftConsent\(html, \{ includeImages: true \}\)/);
 });
 
 test("editor to My websites return refreshes list, no editor-control bleed", () => {
@@ -45,7 +43,6 @@ test("editor to My websites return refreshes list, no editor-control bleed", () 
   assert.match(mount, /addEventListener\?\.\("liveward:stage"/);
   assert.match(mount, /mountStage === "projects"\)\s*\n?\s*refreshProjects\(\)/);
   assert.match(mount, /saveBtn\.hidden = onDashboard \|\|/);
-  assert.match(mount, /consentLabel\.hidden =\s*\n?\s*mountStage === "projects"/);
   // Failed refresh under matched identity keeps the loaded list.
   assert.doesNotMatch(
     mount,
