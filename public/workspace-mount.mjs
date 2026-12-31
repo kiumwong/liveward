@@ -1546,9 +1546,23 @@ export function createStudioMount({
       )
         return { action: "discard", reason: "stale_selection" };
     }
+    let recoveredHtml = null;
+    if (expectedRevision?.dirty === true) {
+      // The fresh account and exact saved revision have been verified above.
+      // Only that account's existing memory-buffer record can restore edits.
+      const retained = verifiedWorkspacePorts?.currentBuffer()?.read(opened.projectId);
+      if (
+        retained?.status !== "ok" ||
+        retained.draft.projectId !== opened.projectId ||
+        retained.draft.baseRevisionId !== opened.revisionId ||
+        retained.draft.draftVersion !== opened.draftVersion
+      )
+        return { action: "blocked", reason: "local_draft_unavailable" };
+      recoveredHtml = retained.draft.html;
+    }
     try {
       if (typeof setDraftHtml !== "function") throw Error("missing editor port");
-      setDraftHtml(opened.html, opened);
+      setDraftHtml(recoveredHtml ?? opened.html, opened);
     } catch {
       canonicalHead = null;
       return { action: "blocked", reason: "paint_failed" };
@@ -1588,7 +1602,15 @@ export function createStudioMount({
     canonicalConflict = false;
     canonicalCapacity = false;
     editorBuffer.loadSaved({ html: opened.html });
-    externalSaveLabel = opened.draftVersion === 0 ? "Not saved yet" : "Saved";
+    if (recoveredHtml !== null && recoveredHtml !== opened.html) {
+      // Recovery is display only. An explicit Save is still required; never
+      // autosave merely because a hidden tab or picker returned.
+      editorBuffer.edit({ html: recoveredHtml });
+      canonicalEditVersion = 1;
+      externalSaveLabel = "Unsaved changes";
+    } else {
+      externalSaveLabel = opened.draftVersion === 0 ? "Not saved yet" : "Saved";
+    }
     saveUnknown = false;
     historyEl.innerHTML = "";
     showNote(actionNoteEl, "");
@@ -1616,12 +1638,28 @@ export function createStudioMount({
       creating ||
       saveUnknown ||
       canonicalConflict ||
-      canonicalEditVersion !== canonicalSavedVersion ||
-      externalSaveLabel !== "Saved" ||
-      !canonicalHead.revisionId ||
-      getDraftHtml() !== editorBuffer.view().html
+      restorePending() ||
+      !canonicalHead.revisionId
     )
       return null;
+    const html = getDraftHtml();
+    const dirty =
+      canonicalEditVersion !== canonicalSavedVersion ||
+      editorBuffer.view().dirty ||
+      html !== editorBuffer.view().html;
+    if (!dirty && externalSaveLabel !== "Saved") return null;
+    if (dirty) {
+      // Keep only the current verified owner's draft in the existing bounded
+      // memory buffer. The hidden fence still invalidates every read/paint port.
+      // No localStorage, network Save, or draft bytes in the return intent.
+      const retained = verifiedWorkspacePorts.currentBuffer()?.retain({
+        projectId: canonicalHead.projectId,
+        baseRevisionId: canonicalHead.revisionId,
+        draftVersion: canonicalHead.draftVersion,
+        html,
+      });
+      if (retained?.status !== "retained") return null;
+    }
     returnChecking = true;
     return Object.freeze({
       viewVersion: ++returnViewVersion,
@@ -1630,6 +1668,7 @@ export function createStudioMount({
       revisionId: canonicalHead.revisionId,
       draftVersion: canonicalHead.draftVersion,
       expiresAt: current.expiresAt,
+      dirty,
       focusId: captureReturnFocus(doc),
     });
   }
