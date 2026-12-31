@@ -26,13 +26,16 @@ import {
 } from "/lw-create-progress.mjs";
 
 import {
-  LANDING_STATE_KEY as STATE_KEY,
-  clearedTombstone,
-  decidePersist,
-  decideRestore,
-  decideStorageEvent,
-  nextSavedAt,
-  parseStoredLandingState,
+  CONTINUATION_CONSUMED_KEY,
+  CONTINUATION_KEY,
+  CONTINUATION_PROOF_KEY,
+  LANDING_STATE_KEY as LEGACY_STATE_KEY,
+  addConsumedContinuation,
+  continuationNonce,
+  makeContinuation,
+  parseConsumedContinuations,
+  parseContinuation,
+  parseReturnProof,
 } from "/lw-landing-state.mjs";
 
 // An unresolved attempt is checked at 2 s, then less and less often, up to
@@ -163,7 +166,11 @@ export function mountLanding({
     );
   const committedRefs = () =>
     beforeInspiration
-      ? beforeInspiration.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes }))
+      ? beforeInspiration.map(({ ref, borrow, notes }) => ({
+          ...ref,
+          borrow,
+          notes,
+        }))
       : [...inspireRefs];
   const heldPicks = () => [...(beforeInspiration ?? []), ...(stagedInspiration ?? [])];
   const everyRef = () => [...new Set([...inspireRefs, ...heldPicks().map((held) => held.ref)])];
@@ -195,16 +202,7 @@ export function mountLanding({
   );
 
   const durableStore = storage ?? safeStorage("localStorage");
-  const sessionStore = storage ? null : safeStorage("sessionStorage");
-  // "durable" = restorable for up to 7 days; "session" = durable
-  // storage failed/unavailable, kept only for this browser session;
-  // "none" = nothing could be saved. Copy must match the mode.
-  let persistenceMode = durableStore ? "durable" : sessionStore ? "session" : "none";
-  // Two-tab guard: savedAt + exact bytes this tab last wrote,
-  // restored, or adopted. A newer (or same-millisecond different)
-  // stored value is another tab's latest intent and wins.
-  let lastKnownSavedAt = null;
-  let lastKnownRaw = null;
+  const sessionStore = storage ?? safeStorage("sessionStorage");
   function safeStorage(name) {
     try {
       return globalThis[name] ?? null;
@@ -213,10 +211,7 @@ export function mountLanding({
     }
   }
   function retentionCopy() {
-    if (persistenceMode === "durable")
-      return "your idea can be restored in this browser for up to 7 days";
-    if (persistenceMode === "session") return "your idea is kept only for this browser session";
-    return "your idea can't be saved in this browser, so keep this tab open";
+    return "your idea stays in this tab; signing in keeps it for that return";
   }
   function refreshRetentionNote() {
     const note = $("lw-landing-minor-note");
@@ -226,16 +221,16 @@ export function mountLanding({
       : "Sign in to create — " + retentionCopy() + ".";
     syncMinorNote();
   }
-  function setPersistenceMode(mode) {
-    if (mode === persistenceMode) return;
-    persistenceMode = mode;
-    refreshRetentionNote();
-  }
-  function readStored(store) {
-    try {
-      return parseStoredLandingState(store?.getItem(STATE_KEY), Date.now());
-    } catch {
-      return { kind: "invalid", savedAt: null };
+  // #228: the former global 7-day draft is retired. Remove it from
+  // both stores whenever seen; never restore or adopt it, including
+  // writes from an older tab still running the previous build.
+  function retireLegacyDraft() {
+    for (const store of [durableStore, sessionStore]) {
+      try {
+        if (store?.getItem(LEGACY_STATE_KEY) != null) store.removeItem(LEGACY_STATE_KEY);
+      } catch {
+        void 0;
+      }
     }
   }
   // Another account or another tab's idea never inherits these staged choices.
@@ -300,207 +295,222 @@ export function mountLanding({
     inspireRefs.length = 0;
     autoName = false;
   }
-  function adoptStored(decision) {
-    const stored = decision.stored;
-    lastKnownSavedAt = stored.savedAt;
-    lastKnownRaw = stored.raw;
-    if (decision.action === "adopt-clear") clearComposer();
-    else applyStoredState(stored.state);
+  function composerState() {
+    return {
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value.trim(),
+      selectedTemplate,
+      inspireRefs: committedRefs(),
+      ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
+    };
+  }
+  const composerEmpty = () => {
+    const c = composerState();
+    return (
+      !c.brief &&
+      !c.siteName &&
+      c.selectedTemplate < 0 &&
+      !c.inspireRefs.length &&
+      !libraryFeatures.length
+    );
+  };
+  // Typing lives in this tab only. persist() is kept for existing
+  // call sites; it deliberately writes no global draft.
+  function persist() {
+    retireLegacyDraft();
+  }
+  // Explicit Create -> sign-in return transaction only (Dot
+  // 8238778815): session-scoped record + random single-use nonce.
+  // The record alone never revives a brief: sign-in.html must
+  // adopt the transaction in this tab and mint a short-lived
+  // return proof on its authenticated Continue CTA. A plain
+  // homepage visit discards the record; consumed/discarded nonces
+  // are tombstoned in local storage (nonce only) and broadcast so
+  // a duplicated tab's copied session storage cannot consume the
+  // same transaction afterwards.
+  let pendingContinuation = null;
+  let pendingContinuationNonce = null;
+  const continuationChannel =
+    typeof globalThis.BroadcastChannel === "function"
+      ? new globalThis.BroadcastChannel("lw-landing-continuation-v1")
+      : null;
+  function tombstoneContinuation(nonce) {
+    if (!nonce) return;
+    try {
+      durableStore?.setItem(
+        CONTINUATION_CONSUMED_KEY,
+        addConsumedContinuation(durableStore?.getItem(CONTINUATION_CONSUMED_KEY), nonce, Date.now()),
+      );
+    } catch {
+      void 0;
+    }
+    try {
+      continuationChannel?.postMessage({ type: "discard", nonce });
+    } catch {
+      void 0;
+    }
+  }
+  function continuationConsumed(nonce) {
+    try {
+      return Boolean(
+        parseConsumedContinuations(durableStore?.getItem(CONTINUATION_CONSUMED_KEY), Date.now())[
+          nonce
+        ],
+      );
+    } catch {
+      return false;
+    }
+  }
+  // Another tab ended this transaction (consume/cancel/plain
+  // discard): drop any held-but-unapplied copy here too. An idea
+  // already applied and visible in this live tab is untouched.
+  continuationChannel?.addEventListener?.("message", (e) => {
+    const nonce = e?.data?.nonce;
+    if (!nonce || e.data.type !== "discard") return;
+    if (pendingContinuationNonce === nonce) {
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+    }
+    try {
+      if (continuationNonce(sessionStore?.getItem(CONTINUATION_KEY)) === nonce) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+      }
+    } catch {
+      void 0;
+    }
+  });
+  function newContinuationNonce() {
+    try {
+      const bytes = new Uint8Array(16);
+      globalThis.crypto.getRandomValues(bytes);
+      return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null; // No strong randomness: fail fresh, save nothing.
+    }
+  }
+  function saveContinuation() {
+    retireLegacyDraft();
+    let previousNonce = null;
+    try {
+      previousNonce = continuationNonce(sessionStore?.getItem(CONTINUATION_KEY));
+      sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+      if (composerEmpty()) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        tombstoneContinuation(previousNonce);
+        return null;
+      }
+      // No Web Locks: sign-in.html cannot prove transaction
+      // ownership against a copied tab and fails closed, so do
+      // not save a continuation it could never honour. The
+      // customer still signs in and returns to a fresh homepage.
+      const nonce =
+        typeof globalThis.navigator?.locks?.request === "function"
+          ? newContinuationNonce()
+          : null;
+      if (!nonce) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        tombstoneContinuation(previousNonce);
+        return null;
+      }
+      sessionStore?.setItem(CONTINUATION_KEY, makeContinuation(composerState(), Date.now(), nonce));
+      // A superseded transaction can never be consumed by a copy.
+      if (previousNonce && previousNonce !== nonce) tombstoneContinuation(previousNonce);
+      return nonce;
+    } catch {
+      return null;
+    }
+  }
+  function clearContinuation() {
+    pendingContinuation = null;
+    const heldNonce = pendingContinuationNonce;
+    pendingContinuationNonce = null;
+    let storedNonce = null;
+    try {
+      storedNonce = continuationNonce(sessionStore?.getItem(CONTINUATION_KEY));
+      sessionStore?.removeItem(CONTINUATION_KEY);
+      sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+    } catch {
+      void 0;
+    }
+    tombstoneContinuation(heldNonce ?? storedNonce);
+  }
+  function restoreContinuation() {
+    retireLegacyDraft();
+    let raw = null;
+    let proofRaw = null;
+    try {
+      raw = sessionStore?.getItem(CONTINUATION_KEY);
+      proofRaw = sessionStore?.getItem(CONTINUATION_PROOF_KEY);
+      // Consume/discard once on this mount whatever the outcome:
+      // a later direct homepage visit must never resurrect it.
+      if (raw != null) sessionStore?.removeItem(CONTINUATION_KEY);
+      if (proofRaw != null) sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+    } catch {
+      void 0;
+    }
+    const now = Date.now();
+    const parsed = parseContinuation(raw, now);
+    const proof = parseReturnProof(proofRaw, now);
+    const recordNonce = continuationNonce(raw);
+    pendingContinuation = null;
+    pendingContinuationNonce = null;
+    if (
+      parsed.kind === "state" &&
+      proof.kind === "state" &&
+      proof.nonce === parsed.nonce &&
+      !continuationConsumed(parsed.nonce)
+    ) {
+      // Genuine sign-in return in the owning tab. Spend the
+      // transaction immediately (tombstone + broadcast) and hold
+      // the idea in memory only, applied on the first confirmed
+      // signed-in answer; a signed-out/account-changed answer
+      // discards it (see setSignedIn).
+      pendingContinuation = parsed.state;
+      pendingContinuationNonce = parsed.nonce;
+      tombstoneContinuation(parsed.nonce);
+    } else if (recordNonce && !continuationConsumed(recordNonce)) {
+      if (proofRaw != null || parsed.kind !== "state") {
+        // A proof was presented but is invalid/expired/mismatched,
+        // or the record itself is expired/invalid: end the
+        // transaction everywhere, including copied tabs.
+        tombstoneContinuation(recordNonce);
+        if (proof.kind === "state" && proof.nonce !== recordNonce)
+          tombstoneContinuation(proof.nonce);
+      } else {
+        // Plain homepage visit with a still-valid record and no
+        // return proof: discard this tab's copy. If the owning
+        // tab is currently on sign-in.html it holds the transaction
+        // lock, and this mount is a duplicated/other tab, so do
+        // not kill the owner's in-flight return; otherwise the
+        // transaction was abandoned and is ended everywhere.
+        const locks = globalThis.navigator?.locks;
+        if (locks?.request) {
+          locks
+            .request(
+              "lw-landing-continuation-" + recordNonce,
+              { ifAvailable: true },
+              (lock) => {
+                if (lock) tombstoneContinuation(recordNonce);
+              },
+            )
+            .catch(() => tombstoneContinuation(recordNonce));
+        } else tombstoneContinuation(recordNonce);
+      }
+    }
+    clearComposer();
+  }
+  // Direct Home / New website: a genuinely fresh composer. The
+  // existing saved website (editor/dashboard state) is untouched.
+  function freshStart(announceIt = true) {
+    clearComposer();
+    createdFingerprint = null;
+    clearContinuation();
+    retireLegacyDraft();
     renderGallery($("lw-landing-search").value);
     renderInspire();
     sync(false);
-    announce(
-      decision.action === "adopt-clear"
-        ? "Updated in another tab. The saved idea was cleared there, so this tab is cleared too."
-        : "Updated in another tab. Your latest saved idea is shown here.",
-    );
-  }
-  function persist() {
-    if (beforeInspiration) return;
-    // Re-read durable storage first: if another tab wrote newer
-    // work or cleared the brief since this tab last knew, adopt
-    // that intent instead of overwriting/resurrecting it.
-    if (durableStore) {
-      const decision = decidePersist({
-        lastKnownSavedAt,
-        lastKnownRaw,
-        stored: readStored(durableStore),
-      });
-      if (decision.action !== "write") {
-        adoptStored(decision);
-        return;
-      }
-    }
-    const siteName = $("lw-landing-site-name").value.trim();
-    // Clearing the composer writes a timestamped tombstone (no
-    // brief content) so an older tab cannot resurrect the brief;
-    // an empty brief itself is never kept in the browser.
-    const empty =
-      !brief.value &&
-      !siteName &&
-      selectedTemplate < 0 &&
-      inspireRefs.length === 0 &&
-      !libraryFeatures.length;
-    const savedAt = nextSavedAt(Date.now(), lastKnownSavedAt);
-    const raw = empty
-      ? clearedTombstone(Date.now(), lastKnownSavedAt)
-      : JSON.stringify({
-          brief: brief.value,
-          siteName,
-          selectedTemplate,
-          inspireRefs,
-          ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
-          savedAt,
-        });
-    const writtenSavedAt = empty ? JSON.parse(raw).savedAt : savedAt;
-    try {
-      if (!durableStore) throw new Error("durable storage unavailable");
-      durableStore.setItem(STATE_KEY, raw);
-      lastKnownSavedAt = writtenSavedAt;
-      lastKnownRaw = raw;
-      setPersistenceMode("durable");
-      // Only drop the session copy once the durable write
-      // succeeded, so a failed migration never loses the brief.
-      try {
-        sessionStore?.removeItem(STATE_KEY);
-      } catch {
-        void 0;
-      }
-      return;
-    } catch {
-      void 0;
-    }
-    try {
-      if (!sessionStore) throw new Error("session storage unavailable");
-      sessionStore.setItem(STATE_KEY, raw);
-      lastKnownSavedAt = writtenSavedAt;
-      lastKnownRaw = raw;
-      setPersistenceMode("session");
-    } catch {
-      setPersistenceMode("none");
-    }
-  }
-  function restore() {
-    try {
-      const durable = durableStore ? readStored(durableStore) : { kind: "empty" };
-      const session = sessionStore ? readStored(sessionStore) : { kind: "empty" };
-      // The saved idea is still the one shown here, so keep what is staged on top of it.
-      const live = [durable, session].find((copy) => copy.kind !== "empty");
-      if (
-        (beforeInspiration || stagedInspiration) &&
-        !["expired", "legacy"].includes(live?.kind) &&
-        (live?.raw ?? null) === lastKnownRaw
-      )
-        return;
-      // Past the restore window (or pre-decision durable value with
-      // no savedAt): remove on this visit (not a guaranteed timed
-      // deletion). An expired copy never wins over a live one.
-      if (durable.kind === "expired" || durable.kind === "legacy") {
-        try {
-          durableStore?.removeItem(STATE_KEY);
-        } catch {
-          void 0;
-        }
-      }
-      if (session.kind === "expired") {
-        try {
-          sessionStore?.removeItem(STATE_KEY);
-        } catch {
-          void 0;
-        }
-      }
-      // The session copy is the durable-failure fallback (or legacy
-      // state), so it can be newer than the durable copy; whichever
-      // copy is latest wins, including clear tombstones.
-      const decision = decideRestore({ durable, session });
-      if (decision.source === "durable") {
-        lastKnownSavedAt = durable.savedAt;
-        lastKnownRaw = durable.raw;
-        if (durable.kind === "cleared") clearComposer();
-        else applyStoredState(durable.state);
-        setPersistenceMode("durable");
-        // The durable copy (or its clear tombstone) won, so any
-        // session copy is stale: discard it now, or an
-        // un-timestamped legacy copy could be restored again once
-        // the durable window expires (Dot #58 QA, 8140970374).
-        if (session.kind !== "empty") {
-          try {
-            sessionStore?.removeItem(STATE_KEY);
-          } catch {
-            void 0;
-          }
-        }
-        return;
-      }
-      if (decision.source === "session") {
-        const stored = decision.stored;
-        lastKnownSavedAt = stored.savedAt;
-        lastKnownRaw = stored.raw;
-        if (stored.kind === "cleared") clearComposer();
-        else applyStoredState(stored.state);
-        // Truthful copy first: until a durable write actually
-        // succeeds this brief is only kept for the session, even
-        // when a localStorage object exists but throws on writes.
-        setPersistenceMode("session");
-        // Attempt migration now (mount included, not only on the
-        // next edit), preserving the original savedAt so the
-        // 7-day window does not slide; legacy state starts its
-        // window at migration. Keep the session copy until the
-        // durable write succeeds, so failure never loses it.
-        if (durableStore) {
-          const fresh = readStored(durableStore);
-          const freshDecision = decideRestore({ durable: fresh, session: stored });
-          if (freshDecision.source === "durable") {
-            lastKnownSavedAt = fresh.savedAt;
-            lastKnownRaw = fresh.raw;
-            if (fresh.kind === "cleared") clearComposer();
-            else applyStoredState(fresh.state);
-            setPersistenceMode("durable");
-            // Same stale-session discard as the durable-winner
-            // branch above: the session copy lost, so it must not
-            // outlive the durable window and restore later.
-            try {
-              sessionStore?.removeItem(STATE_KEY);
-            } catch {
-              void 0;
-            }
-            return;
-          }
-          const migratedSavedAt = stored.kind === "legacy" ? Date.now() : stored.savedAt;
-          const migratedRaw =
-            stored.kind === "legacy"
-              ? JSON.stringify({ ...stored.state, savedAt: migratedSavedAt })
-              : stored.raw;
-          try {
-            durableStore.setItem(STATE_KEY, migratedRaw);
-            lastKnownSavedAt = migratedSavedAt;
-            lastKnownRaw = migratedRaw;
-            setPersistenceMode("durable");
-            try {
-              sessionStore?.removeItem(STATE_KEY);
-            } catch {
-              void 0;
-            }
-          } catch {
-            void 0; // stays session-only; copy already says so
-          }
-        }
-        return;
-      }
-      // No live copy anywhere: absent/expired state is the latest
-      // intent (cleared or expiry-removed elsewhere), so clear
-      // stale fields unless nothing could be saved in this tab.
-      const settled = (k) => k === "empty" || k === "expired" || k === "legacy";
-      if (persistenceMode !== "none" && settled(durable.kind) && settled(session.kind)) {
-        clearComposer();
-        if (durable.kind === "empty" && session.kind === "empty") {
-          lastKnownSavedAt = null;
-          lastKnownRaw = null;
-        }
-      }
-    } catch {
-      void 0;
-    }
+    if (announceIt) announce("New website. Start with a fresh idea.");
   }
 
   function sync(persistState = true) {
@@ -808,6 +818,15 @@ export function mountLanding({
   let sessionChange = 0;
   let displayedKey = null;
   function setSignedIn(v) {
+    // A confirmed signed-out / account-changed answer ends an
+    // explicit sign-in continuation (Google cancel return): the
+    // held idea is discarded, never applied on a later sign-in.
+    if (!v && pendingContinuation) {
+      // Signed-out / account-changed answer ends the transaction.
+      tombstoneContinuation(pendingContinuationNonce);
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+    }
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
     // The first account answer is about the same visitor, so it replaces nobody.
@@ -826,7 +845,14 @@ export function mountLanding({
       $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
       $("lw-landing-quota-announcement").textContent = "";
     }
-    if (replaced) discardStagedChoices();
+    if (replaced) {
+      // Logout / account switch: the previous account's idea must
+      // not stay visible or be inherited by the next account.
+      clearComposer();
+      createdFingerprint = null;
+      clearContinuation();
+      retireLegacyDraft();
+    }
     if (switched && signedIn) {
       for (const id of ["lw-sample", "lw-note"]) {
         const dialog = $(id);
@@ -838,6 +864,20 @@ export function mountLanding({
       }
     }
     signedIn = v;
+    if (v && pendingContinuation && composerEmpty()) {
+      applyStoredState(pendingContinuation);
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+      renderGallery($("lw-landing-search").value);
+      sync(false);
+    } else if (v) {
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+    }
+    if (replaced) {
+      renderGallery($("lw-landing-search").value);
+      sync(false);
+    }
     renderInspire();
     if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
@@ -1196,7 +1236,7 @@ export function mountLanding({
     $(id).onclick = () => openDlg($("lw-landing-auth-dialog"));
   $("lw-landing-auth-dismiss").onclick = () => closeDlg($("lw-landing-auth-dialog"));
   $("lw-landing-google-continue").onclick = async () => {
-    persist();
+    const continuationNonceValue = saveContinuation();
     $("lw-landing-auth-dialog").close();
     if (auth?.signIn) {
       let r = null;
@@ -1206,15 +1246,22 @@ export function mountLanding({
         r = null; // fall through to the real sign-in page
       }
       if (r?.signedIn) {
+        clearContinuation();
         setSignedIn(true);
         announce("Signed in. Your idea is kept — nothing was created.");
         (brief.value.trim() ? start : brief).focus();
         return;
       }
     }
-    // Real entry: existing sign-in page; state persisted for return.
-    if (navigate) navigate("/sign-in.html");
-    else globalThis.location?.assign("/sign-in.html");
+    // Real entry: existing sign-in page, carrying the bounded
+    // return-transaction nonce in the hash (never sent to a
+    // server; sign-in.html strips it on adoption). Without a
+    // nonce there is no continuation to return to.
+    const signInUrl = continuationNonceValue
+      ? "/sign-in.html#lw-return=" + continuationNonceValue
+      : "/sign-in.html";
+    if (navigate) navigate(signInUrl);
+    else globalThis.location?.assign(signInUrl);
   };
   $("lw-landing-profile").onclick = async () => {
     // Profile opens Account settings (Kevin dashboard/profile in the
@@ -1272,11 +1319,18 @@ export function mountLanding({
     let result;
     try {
       result = await createController.resolveInspiration(
-        checked.map((r) => ({ url: r.url, trait: r.trait, authorized: r.authorized })),
+        checked.map((r) => ({
+          url: r.url,
+          trait: r.trait,
+          authorized: r.authorized,
+        })),
         everyRef().map((r) => ({ url: r.url })),
       );
     } catch {
-      result = { status: "references_unresolved", failedUrls: checked.map((r) => r.url) };
+      result = {
+        status: "references_unresolved",
+        failedUrls: checked.map((r) => r.url),
+      };
     } finally {
       checkingInspiration = false;
       release?.();
@@ -1380,7 +1434,7 @@ export function mountLanding({
       consentIdentityKey = null;
       consentQuotaState = "checking";
       createController.clearQuota?.();
-      announce("Your account changed, so nothing was created. Your idea is kept.");
+      announce("Your account changed, so nothing was created. The previous idea was cleared.");
       return false;
     }
     if (account.status === "account_check_pending") {
@@ -1570,7 +1624,7 @@ export function mountLanding({
       consentQuotaState = "checking";
       createController?.clearQuota?.();
       closeDlg($("lw-landing-consent-dialog"));
-      announce("Your account changed, so nothing was created. Your idea is kept.");
+      announce("Your account changed, so nothing was created. The previous idea was cleared.");
       return;
     }
     if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
@@ -1704,13 +1758,11 @@ export function mountLanding({
   }
   // Escape (cancel) likewise keeps the typed goal for reopening.
 
-  // Back/Forward + BFCache/reload: re-read persisted landing state,
-  // never re-mount or duplicate listeners.
+  // Back/Forward + BFCache: never rehydrate from storage. What is
+  // in this live tab stays (explicit sign-in return, interrupted
+  // Create recovery); a stored stale draft cannot reappear.
   const onPageShow = () => {
-    // Re-read only: a bare pageshow/popstate must never re-save,
-    // or a stale tab would resurrect a cleared/expired brief and
-    // every visit would slide the 7-day window forward.
-    restore();
+    retireLegacyDraft();
     renderGallery($("lw-landing-search").value);
     renderInspire();
     sync(false);
@@ -1718,47 +1770,37 @@ export function mountLanding({
   };
   globalThis.addEventListener?.("pageshow", onPageShow);
   globalThis.addEventListener?.("popstate", onPageShow);
-  // Another tab wrote/cleared the saved brief: adopt at once.
-  // Injected storage (tests) has no cross-tab events to follow.
+  // Another tab must not populate this composer. The only shared
+  // key an older build may still write is the retired legacy
+  // draft: remove it, adopt nothing.
   if (!storage && durableStore)
     globalThis.addEventListener?.("storage", (e) => {
-      if (e.key !== STATE_KEY) return;
-      if (e.storageArea && e.storageArea !== durableStore) return;
-      if (e.newValue == null) {
-        // Key removed elsewhere (clear/expiry cleanup in an older
-        // tab): adopt the empty intent if this tab had known
-        // stored state; never wipe a never-saved local brief.
-        if (!Number.isFinite(lastKnownSavedAt)) return;
-        clearComposer();
-        lastKnownSavedAt = null;
-        lastKnownRaw = null;
-        renderGallery($("lw-landing-search").value);
-        renderInspire();
-        sync(false);
-        announce(
-          "Updated in another tab. The saved idea was cleared there, so this tab is cleared too.",
-        );
-        return;
-      }
-      const decision = decideStorageEvent({
-        lastKnownSavedAt,
-        lastKnownRaw,
-        stored: parseStoredLandingState(e.newValue, Date.now()),
-      });
-      if (decision.action !== "ignore") adoptStored(decision);
+      if (e.key === LEGACY_STATE_KEY && e.newValue != null) retireLegacyDraft();
     });
+  // Explicit Home / New website starts fresh, unless a Create
+  // attempt/recovery is in flight (that flow owns the screen).
+  // Internal Create/Inspiration route navigation also clicks the
+  // Home control to reuse its stage guard, but that is movement
+  // inside the same creation session and must keep the idea,
+  // staged/committed inspiration and notes (#228).
+  let internalRouteHome = false;
+  const freshUnlessCreating = () => {
+    if (
+      !internalRouteHome &&
+      !creating &&
+      progress.status === "idle" &&
+      !attemptRecovery()?.pending()
+    )
+      freshStart();
+  };
+  $("homeButton")?.addEventListener?.("click", freshUnlessCreating);
+  $("newProjectButton")?.addEventListener?.("click", freshUnlessCreating);
 
-  restore();
-  // Restored manual name must be visible in the collapsed summary,
-  // not hidden behind "Optional" after sign-in return (#228).
+  restoreContinuation();
   $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
   renderGallery();
   renderInspire();
   sync(false);
-  // Derive retention copy from the detected durable/session/none
-  // mode even when signed out at mount; setSignedIn only runs for
-  // a signed-in mount, so without this the static note can claim
-  // 7-day restore in a session-only/blocked-storage browser.
   refreshRetentionNote();
   if (auth?.signedIn) setSignedIn(true);
   const handle = Object.freeze({
@@ -1839,8 +1881,15 @@ export function mountLanding({
       }
     };
     function home() {
-      // Explicit Home cancels a pending dashboard return even on the landing page.
-      $("homeButton").click();
+      // Route navigation reuses the Home control's stage guard (and
+      // cancels a pending dashboard return) without fresh-starting:
+      // only an explicit Home / New website choice clears the idea.
+      internalRouteHome = true;
+      try {
+        $("homeButton").click();
+      } finally {
+        internalRouteHome = false;
+      }
       return !root.hidden && progressPanel.hidden;
     }
     const site = $("lw-landing-inspire-dialog"),
@@ -1907,8 +1956,10 @@ export function mountLanding({
       brief.focus();
     };
     create.onclick = () => {
+      const returning = root.hidden;
       if (home()) {
         leavePage();
+        if (returning) freshStart(false);
         brief.focus();
       }
     };

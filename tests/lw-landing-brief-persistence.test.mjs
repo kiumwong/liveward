@@ -2,15 +2,26 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+  CONTINUATION_CONSUMED_KEY,
+  CONTINUATION_KEY,
+  CONTINUATION_PROOF_KEY,
+  CONTINUATION_PROOF_TTL_MS,
+  CONTINUATION_TTL_MS,
   FUTURE_TOLERANCE_MS,
   LANDING_STATE_KEY,
-  LANDING_STATE_RETENTION_MS,
   clearedTombstone,
   decidePersist,
   decideRestore,
   decideStorageEvent,
+  addConsumedContinuation,
+  continuationNonce,
   landingStateExpired,
+  makeContinuation,
+  makeReturnProof,
   nextSavedAt,
+  parseConsumedContinuations,
+  parseContinuation,
+  parseReturnProof,
   parseStoredLandingState,
 } from "../public/lw-landing-state.mjs";
 
@@ -19,48 +30,161 @@ const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
 const state = (savedAt, brief = "bakery") => JSON.stringify({ brief, savedAt });
 
-test("brief retention is exactly 7 days", () => {
-  assert.equal(LANDING_STATE_RETENTION_MS, 7 * DAY);
-  assert.equal(landingStateExpired(NOW, NOW), false);
-  assert.equal(landingStateExpired(NOW - 7 * DAY, NOW), false);
-  assert.equal(landingStateExpired(NOW - 7 * DAY - 1, NOW), true);
-  assert.equal(landingStateExpired(NOW - 30 * DAY, NOW), true);
-});
+// #228 founder correction (2026-12-29): a direct homepage / New
+// website visit starts empty. The former global 7-day browser
+// draft is retired and removed on sight, never restored. Typing
+// lives in the live tab; the only persisted copy is an explicit
+// sign-in continuation (session-scoped, intent-tagged, 30-minute
+// window, consumed once, applied only on confirmed sign-in).
 
-test("missing, invalid, or far-future savedAt never restores", () => {
-  for (const bad of [undefined, null, "yesterday", NaN, Infinity, NOW + FUTURE_TOLERANCE_MS + 1])
-    assert.equal(landingStateExpired(bad, NOW), true, String(bad));
-  assert.equal(landingStateExpired(NOW, NaN), true);
-  // Monotonic-bump values slightly ahead of the clock stay live.
-  assert.equal(landingStateExpired(NOW + 1, NOW), false);
-});
-
-test("landing persists to localStorage with savedAt, migrates legacy session", async () => {
+test("legacy 7-day draft key is retired, never restored or adopted", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /const durableStore = storage \?\? safeStorage\("localStorage"\)/);
-  assert.match(landing, /const sessionStore = storage \? null : safeStorage\("sessionStorage"\)/);
-  assert.match(landing, /savedAt,/);
-  assert.match(landing, /parseStoredLandingState\(store\?\.getItem\(STATE_KEY\), Date\.now\(\)\)/);
-  // Session copy is dropped only after the durable write succeeds,
-  // so a failed migration never loses the existing brief.
-  const durableWrite = landing.indexOf("durableStore.setItem(STATE_KEY, raw)");
-  const sessionDrop = landing.indexOf("sessionStore?.removeItem(STATE_KEY)", durableWrite);
-  assert.ok(durableWrite >= 0 && sessionDrop > durableWrite);
   assert.equal(LANDING_STATE_KEY, "lw-landing-state-v1");
+  assert.match(landing, /LANDING_STATE_KEY as LEGACY_STATE_KEY/);
+  assert.match(landing, /function retireLegacyDraft\(\)/);
+  assert.match(landing, /store\.removeItem\(LEGACY_STATE_KEY\)/);
+  // No code path writes or restores the legacy global draft.
+  assert.doesNotMatch(landing, /setItem\(LEGACY_STATE_KEY/);
+  assert.doesNotMatch(landing, /parseStoredLandingState/);
+  assert.doesNotMatch(landing, /decideRestore|decidePersist|decideStorageEvent/);
+  // Cross-tab legacy writes from an older build are removed, not adopted.
+  assert.match(landing, /e\.key === LEGACY_STATE_KEY && e\.newValue != null/);
 });
 
-test("durable-storage failure falls back to session-only with truthful copy", async () => {
+test("typing writes no global draft; persist() only retires legacy", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /sessionStore\.setItem\(STATE_KEY, raw\)/);
-  assert.match(landing, /setPersistenceMode\("session"\)/);
-  assert.match(landing, /setPersistenceMode\("none"\)/);
-  assert.match(landing, /your idea is kept only for this browser session/);
-  assert.match(landing, /your idea can't be saved in this browser, so keep this tab open/);
+  assert.match(landing, /function persist\(\) \{\s+retireLegacyDraft\(\);\s+\}/);
+  assert.doesNotMatch(landing, /durableStore\.setItem/);
+  assert.doesNotMatch(landing, /localStorage.*setItem|setItem.*brief/);
+});
+
+const NONCE = "0123456789abcdef0123456789abcdef";
+
+test("explicit sign-in continuation is a bounded return transaction", () => {
+  assert.equal(CONTINUATION_KEY, "lw-landing-continuation-v1");
+  assert.equal(CONTINUATION_TTL_MS, 30 * 60 * 1000);
+  const raw = makeContinuation({ brief: "bakery", siteName: "Crumb" }, NOW, NONCE);
+  const parsed = parseContinuation(raw, NOW + 1000);
+  assert.equal(parsed.kind, "state");
+  assert.equal(parsed.state.brief, "bakery");
+  assert.equal(parsed.nonce, NONCE);
+  assert.equal(parsed.state.phase, "to-signin");
+  assert.equal(parseContinuation(raw, NOW + CONTINUATION_TTL_MS + 1).kind, "expired");
+  assert.equal(parseContinuation(state(NOW), NOW).kind, "invalid"); // legacy, no intent
+  assert.equal(
+    parseContinuation(JSON.stringify({ brief: "x", intent: "other", savedAt: NOW }), NOW).kind,
+    "invalid",
+  );
+  // Pre-fix records (intent only, no nonce/phase) can never revive.
+  assert.equal(
+    parseContinuation(
+      JSON.stringify({ brief: "x", intent: "auth-return", savedAt: NOW }),
+      NOW,
+    ).kind,
+    "invalid",
+  );
+  assert.equal(
+    parseContinuation(makeContinuation({ brief: "x" }, NOW + 3600_000, NONCE), NOW).kind,
+    "expired",
+  );
+  assert.equal(parseContinuation("{nope", NOW).kind, "invalid");
+  assert.equal(parseContinuation(null, NOW).kind, "empty");
+  assert.equal(continuationNonce(raw), NONCE);
+});
+
+test("return proof is short-lived and nonce-bound; tombstones prune", () => {
+  assert.equal(CONTINUATION_PROOF_KEY, "lw-landing-return-proof-v1");
+  assert.equal(CONTINUATION_CONSUMED_KEY, "lw-landing-continuation-consumed-v1");
+  assert.equal(CONTINUATION_PROOF_TTL_MS, 2 * 60 * 1000);
+  const proof = makeReturnProof(NONCE, NOW);
+  assert.deepEqual(parseReturnProof(proof, NOW + 1000), {
+    kind: "state",
+    nonce: NONCE,
+    mintedAt: NOW,
+  });
+  assert.equal(parseReturnProof(proof, NOW + CONTINUATION_PROOF_TTL_MS + 1).kind, "expired");
+  assert.equal(parseReturnProof(null, NOW).kind, "empty");
+  assert.equal(parseReturnProof("{nope", NOW).kind, "invalid");
+  const consumed = addConsumedContinuation(null, NONCE, NOW);
+  assert.ok(parseConsumedContinuations(consumed, NOW + 1000)[NONCE]);
+  // Tombstone carries the nonce only, never brief content, and
+  // expires with the transaction window.
+  assert.doesNotMatch(consumed, /bakery/);
+  assert.deepEqual(
+    parseConsumedContinuations(consumed, NOW + CONTINUATION_TTL_MS + CONTINUATION_PROOF_TTL_MS + 1),
+    {},
+  );
+});
+
+test("continuation is saved only on explicit sign-in and consumed once", async () => {
+  const landing = await read("public/lw-landing.mjs");
+  // Saved in the Google-continue handler, nowhere on typing/sync.
+  assert.equal(landing.match(/saveContinuation\(\);/g).length, 1);
+  assert.match(landing, /sessionStore\?\.setItem\(CONTINUATION_KEY, makeContinuation/);
+  assert.doesNotMatch(landing, /durableStore\?\.setItem\(CONTINUATION_KEY/);
+  // The nonce travels to sign-in.html in the hash only.
+  assert.match(landing, /"\/sign-in\.html#lw-return=" \+ continuationNonceValue/);
+  // Consumed (removed) before parse/apply at mount.
+  const restore = landing.slice(landing.indexOf("function restoreContinuation()"));
+  const removeAt = restore.indexOf("sessionStore?.removeItem(CONTINUATION_KEY)");
+  const parseAt = restore.indexOf("parseContinuation(raw, now)");
+  assert.ok(removeAt >= 0 && parseAt > removeAt);
+  // A record alone never revives: a matching, unexpired return
+  // proof for the same nonce, not tombstoned, is required. A
+  // plain homepage visit discards the copy (lock probe decides
+  // whether a copied tab may end the owner's transaction).
+  assert.match(restore, /proof\.kind === "state" &&\s+proof\.nonce === parsed\.nonce/);
+  assert.match(restore, /!continuationConsumed\(parsed\.nonce\)/);
+  assert.match(restore, /"lw-landing-continuation-" \+ recordNonce/);
+  assert.match(restore, /\{ ifAvailable: true \}/);
+  // Applied only on the first confirmed signed-in answer; a
+  // confirmed signed-out/account-changed answer discards it.
+  assert.match(landing, /if \(!v && pendingContinuation\) \{/);
+  assert.match(landing, /if \(v && pendingContinuation && composerEmpty\(\)\)/);
+  // sign-in.html adopts only the owning tab's transaction and
+  // mints the proof only on the server's Google success redirect
+  // (#complete) with a verified authenticated session in the
+  // lock-holding tab; stored phase "google" on a plain arrival
+  // (copied tab while the owner is away at Google) discards only
+  // that copy, #signin-failed/cancel end the transaction, and
+  // missing Web Locks fails closed on both pages. Hrefs stay
+  // plain/independent.
+  const signIn = await read("public/sign-in.js");
+  assert.match(signIn, /hashNonce === nonce && phase === "to-signin"/);
+  assert.match(signIn, /phase === "google" && arrivalHash === "#complete"/);
+  assert.match(signIn, /phase === "google" && arrivalHash === "#signin-failed"/);
+  assert.match(signIn, /googleReturnVerified && adoptedNonce && adoptedPhase === "google"/);
+  assert.match(signIn, /current\.profile\?\.email_verified === true/);
+  assert.match(signIn, /makeReturnProof\(adoptedNonce, Date\.now\(\)\)/);
+  assert.match(signIn, /typeof navigator\.locks\?\.request !== "function"/);
+  assert.match(landing, /typeof globalThis\.navigator\?\.locks\?\.request === "function"/);
+  assert.doesNotMatch(signIn, /returningFromGoogle = phase === "google";/);
+  assert.match(signIn, /endContinuation\(\);\s+busy = true;/); // cancel
+  assert.match(signIn, /\$\("returnProjects"\)\.addEventListener\("click", \(\) => endContinuation\(\)\)/);
+  assert.doesNotMatch(signIn, /returnStudio"\)\.href|returnProjects"\)\.href/);
+  const entry = await read("public/lw-landing-entry.mjs");
+  assert.match(entry, /r\.status === "signed_out" \|\| r\.status === "account_changed"/);
+  assert.match(entry, /handle\.setSignedIn\(false\)/);
+});
+
+test("direct Home / New website fresh; Create-Inspiration session retained", async () => {
+  const landing = await read("public/lw-landing.mjs");
+  assert.match(landing, /\$\("homeButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/);
+  assert.match(landing, /\$\("newProjectButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/);
+  // Internal route navigation reuses the Home stage guard without
+  // fresh-starting, so Create<->Inspiration keeps brief/staged/notes.
+  assert.match(landing, /let internalRouteHome = false;/);
+  assert.match(landing, /!internalRouteHome &&/);
+  const home = landing.slice(landing.indexOf("function home()"));
+  assert.match(home, /internalRouteHome = true;[\s\S]*?\$\("homeButton"\)\.click\(\);[\s\S]*?internalRouteHome = false;/);
+  // Returning via Create from another stage still starts fresh.
+  assert.match(landing, /if \(returning\) freshStart\(false\);/);
+  // Logout/account switch clears the visible idea and continuation.
+  assert.match(landing, /if \(replaced\) \{[\s\S]*?clearComposer\(\);[\s\S]*?clearContinuation\(\);/);
 });
 
 test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
   const landing = await read("public/lw-landing.mjs");
-  // Only a successful Apply clears the goal; open/dismiss/cancel do not.
   assert.equal(landing.match(/lw-landing-clarify-goal"\)\.value = ""/g).length, 1);
   assert.match(
     landing,
@@ -68,47 +192,33 @@ test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
   );
 });
 
-test("clearing the composer writes a tombstone, never keeps an empty brief", async () => {
-  const landing = await read("public/lw-landing.mjs");
-  assert.match(
-    landing,
-    /const empty =\s+!brief\.value &&\s+!siteName &&\s+selectedTemplate < 0 &&\s+inspireRefs\.length === 0 &&\s+!libraryFeatures\.length;/,
-  );
-  assert.match(landing, /clearedTombstone\(Date\.now\(\), lastKnownSavedAt\)/);
-  const tomb = JSON.parse(clearedTombstone(NOW, NOW - 1000));
-  assert.equal(tomb.cleared, true);
-  assert.equal("brief" in tomb, false);
-});
-
-test("copy states the 7-day restore window, not guaranteed deletion", async () => {
-  const [html, landing] = await Promise.all([
+test("copy is truthful: tab-only idea, no 7-day restore claim anywhere public", async () => {
+  const [html, landing, privacy] = await Promise.all([
     read("public/index.html"),
     read("public/lw-landing.mjs"),
+    read("public/privacy.html"),
   ]);
-  assert.match(html, /your idea can be restored in this browser for up to 7 days/);
-  assert.match(landing, /your idea can be restored in this browser for up to 7 days/);
-  assert.doesNotMatch(html + landing, /kept in this browser for 7 days/);
-  assert.doesNotMatch(html + landing, /your idea stays right here/);
+  assert.match(html, /your idea stays in this tab; signing in keeps it for that return/);
+  assert.match(landing, /your idea stays in this tab; signing in keeps it for that return/);
+  assert.doesNotMatch(html + landing, /restored in this browser for up to 7 days/);
+  assert.doesNotMatch(html + landing, /kept only for this browser session/);
+  // #64 privacy copy reconciliation: the privacy page makes no
+  // brief-restore claim; its seven-day line is expired sessions.
+  assert.doesNotMatch(privacy, /brief|idea.*restored|draft.*browser/i);
+  assert.match(privacy, /Expired public sessions are targeted for cleanup after seven days/);
 });
 
-test("mount/pageshow restore without re-saving; storage event adopts", async () => {
-  const landing = await read("public/lw-landing.mjs");
-  // Bare pageshow/popstate and initial mount sync without persist,
-  // so a stale tab cannot resurrect a cleared/expired brief and
-  // visits do not slide the 7-day window.
-  assert.equal(landing.match(/sync\(false\)/g).length, 4);
-  assert.match(landing, /addEventListener\?\.\("storage", \(e\) => \{/);
-  assert.match(landing, /if \(e\.key !== STATE_KEY\) return;/);
-  assert.match(landing, /decideStorageEvent\(\{/);
-  assert.match(landing, /Updated in another tab\./);
-  // Absent stored state clears stale fields (Job two-tab HOLD),
-  // unless nothing could be saved in this tab.
-  assert.match(
-    landing,
-    /persistenceMode !== "none" && settled\(durable\.kind\) && settled\(session\.kind\)/,
-  );
-  assert.match(landing, /if \(e\.newValue == null\) \{/);
+test("missing, invalid, or far-future legacy savedAt is classified expired", () => {
+  for (const bad of [undefined, null, "yesterday", NaN, Infinity, NOW + FUTURE_TOLERANCE_MS + 1])
+    assert.equal(landingStateExpired(bad, NOW), true, String(bad));
+  assert.equal(landingStateExpired(NOW, NaN), true);
+  assert.equal(landingStateExpired(NOW + 1, NOW), false);
 });
+
+// Legacy classification helpers below are retained so an older
+// tab's value is classified (and retired) exactly; landing no
+// longer adopts any of these outcomes. Assertions retained from
+// the former 7-day persistence suite, reframed for retirement.
 
 // Two-tab guard cases (acceptance addition 8129616777), ported
 // from the verified standalone model into the integrated module.
@@ -318,41 +428,22 @@ test("legacy session migrates only without a live durable copy", () => {
   assert.equal(decideRestore({ durable: expired, session: expired }).source, "none");
 });
 
-test("restore sets session mode before migration and preserves savedAt", async () => {
+test("mount/pageshow retire legacy without rehydrating storage", async () => {
   const landing = await read("public/lw-landing.mjs");
-  const restore = landing.slice(landing.indexOf("function restore()"));
-  const sessionMode = restore.indexOf('setPersistenceMode("session")');
-  const migrateWrite = restore.indexOf("durableStore.setItem(STATE_KEY, migratedRaw)");
-  assert.ok(sessionMode >= 0 && migrateWrite > sessionMode);
-  // Migration copies the exact session bytes (original savedAt kept,
-  // window does not slide); session copy dropped only after success.
-  assert.match(restore, /stored\.kind === "legacy"[\s\S]*?: stored\.raw;/);
-  const sessionDrop = restore.indexOf("sessionStore?.removeItem(STATE_KEY)", migrateWrite);
-  assert.ok(sessionDrop > migrateWrite);
-  // No durable-object-exists shortcut claiming durable retention.
-  assert.doesNotMatch(landing, /if \(!durableStore\) persistenceMode = "session"/);
+  assert.match(landing, /function restoreContinuation\(\) \{\s+retireLegacyDraft\(\);/);
+  assert.doesNotMatch(landing, /function restore\(\)/);
+  // No durable-object shortcut claiming retention.
+  assert.doesNotMatch(landing, /persistenceMode/);
 });
 
-test("durable winner discards the losing stale session copy", async () => {
-  // Dot #58 QA (8140970374): when a validated durable copy or clear
-  // wins over a stale legacy session copy, restore must remove the
-  // losing session copy, or the un-timestamped legacy brief could
-  // restore again after the durable window expires. Both
-  // durable-winner branches discard; a winning session copy is
-  // still kept when migration fails (asserted above).
+test("legacy copies in either store are discarded, never migrated", async () => {
+  // Former durable/session winner + migration behaviour is gone:
+  // both stores' legacy values are removed on sight, so a stale
+  // session copy cannot restore after any window.
   const landing = await read("public/lw-landing.mjs");
-  const restore = landing.slice(landing.indexOf("function restore()"));
-  const durableBranch = restore.indexOf('if (decision.source === "durable")');
-  const sessionBranch = restore.indexOf('if (decision.source === "session")');
-  const firstDiscard = restore.indexOf("sessionStore?.removeItem(STATE_KEY)", durableBranch);
-  assert.ok(durableBranch >= 0 && firstDiscard > durableBranch && firstDiscard < sessionBranch);
-  assert.match(restore, /if \(session\.kind !== "empty"\) \{/);
-  const freshBranch = restore.indexOf('if (freshDecision.source === "durable")');
-  const migrateWrite = restore.indexOf("durableStore.setItem(STATE_KEY, migratedRaw)");
-  const freshDiscard = restore.indexOf("sessionStore?.removeItem(STATE_KEY)", freshBranch);
-  assert.ok(freshBranch >= 0 && freshDiscard > freshBranch && freshDiscard < migrateWrite);
-  // Pure decision behind it: live durable beats legacy session, and
-  // a durable clear tombstone beats a stale session state.
+  assert.match(landing, /for \(const store of \[durableStore, sessionStore\]\)/);
+  assert.doesNotMatch(landing, /migrat/);
+  // Pure classification behind it is unchanged.
   const legacy = parseStoredLandingState(JSON.stringify({ brief: "legacy" }), NOW);
   const live = parseStoredLandingState(state(NOW - 1000), NOW);
   const cleared = parseStoredLandingState(clearedTombstone(NOW, NOW - 1000), NOW);

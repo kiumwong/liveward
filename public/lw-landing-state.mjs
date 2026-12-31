@@ -1,9 +1,11 @@
-// Landing composer persistence (founder decision 2026-12-27): the
-// brief can be restored in this browser for up to 7 days
-// (localStorage), not session-only. State older than the retention
-// window, or with a missing/invalid/far-future savedAt, is removed
-// on a later visit and never restored; removal is not a guaranteed
-// timed deletion while the browser stays closed.
+// Landing composer state (#228, founder correction 2026-12-29):
+// a direct homepage / New website visit starts empty. The former
+// global 7-day browser draft (LANDING_STATE_KEY) is retired and
+// removed on sight, never restored. The only persisted composer
+// copy is an explicit sign-in continuation: session-scoped,
+// intent-tagged, short-lived and consumed once on return. The
+// decide*/retention helpers below remain for the legacy value's
+// classification and existing tests; landing no longer adopts it.
 //
 // Two-tab guard (#58 acceptance addition 8129616777): an older open
 // tab must not restore an intentionally cleared brief or replace
@@ -64,7 +66,10 @@ export function nextSavedAt(nowMs, lastKnownSavedAt) {
 }
 
 export function clearedTombstone(nowMs, lastKnownSavedAt) {
-  return JSON.stringify({ cleared: true, savedAt: nextSavedAt(nowMs, lastKnownSavedAt) });
+  return JSON.stringify({
+    cleared: true,
+    savedAt: nextSavedAt(nowMs, lastKnownSavedAt),
+  });
 }
 
 // Decide what a tab may do when it wants to persist, given the
@@ -144,4 +149,147 @@ export function decideRestore({ durable, session }) {
   if (session && session.kind === "legacy")
     return { source: "session", stored: session, migrate: true };
   return { source: "none", stored: null, migrate: false };
+}
+
+export const CONTINUATION_KEY = "lw-landing-continuation-v1";
+export const CONTINUATION_TTL_MS = 30 * 60 * 1000;
+// Bounded return transaction (Dot reviews 8238778815, 8239904302):
+// the record alone is never proof of returning from sign-in, and
+// neither is stored phase "google" (the owner releases its Web
+// Lock leaving for Google, so a copied/plain tab could inherit
+// that phase while the owner is away). Landing mints a random
+// single-use nonce when the customer explicitly chooses Google
+// sign-in; sign-in.html adopts that transaction only in the tab
+// that arrives with the nonce, reloads at sign-in holding the tab
+// lock, or arrives on the server's Google success redirect
+// (#complete) in that tab, and mints a short-lived return proof
+// on its Continue CTA only after the resulting session verifies
+// as an authenticated, email-verified account. Plain/failed
+// (#signin-failed)/cancel arrivals, a plain homepage visit, a
+// duplicated tab's copied session storage, expiry, an account
+// change, or missing Web Locks discard the record instead of
+// reviving it.
+// Consumed/discarded nonces are tombstoned in local storage (nonce
+// only, never brief content) so a copied tab cannot consume the
+// same transaction after the owner tab has ended it.
+export const CONTINUATION_PROOF_KEY = "lw-landing-return-proof-v1";
+export const CONTINUATION_CONSUMED_KEY = "lw-landing-continuation-consumed-v1";
+export const CONTINUATION_PROOF_TTL_MS = 2 * 60 * 1000;
+export const CONTINUATION_PHASES = ["to-signin", "at-signin", "google", "returning"];
+
+export function validContinuationNonce(nonce) {
+  return typeof nonce === "string" && /^[0-9a-f]{32}$/.test(nonce);
+}
+
+export function makeContinuation(state, nowMs, nonce) {
+  return JSON.stringify({
+    ...state,
+    intent: "auth-return",
+    nonce,
+    phase: "to-signin",
+    savedAt: nowMs,
+  });
+}
+
+// Lenient nonce extraction so an expired/invalid record can still
+// be tombstoned (killing copied-tab copies) on discard.
+export function continuationNonce(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    return validContinuationNonce(parsed?.nonce) ? parsed.nonce : null;
+  } catch {
+    return null;
+  }
+}
+
+// Valid only for the exact explicit intent, a well-formed nonce, a
+// known transaction phase, inside the short window, with no
+// far-future stamp. Anything else is discarded. Records written
+// before the return-transaction fix have no nonce and are invalid,
+// so a stale pre-fix record can never revive a brief.
+export function parseContinuation(raw, nowMs) {
+  if (raw == null || raw === "") return { kind: "empty" };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "invalid" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "invalid" };
+  if (
+    parsed.intent !== "auth-return" ||
+    parsed.cleared === true ||
+    !validContinuationNonce(parsed.nonce) ||
+    !CONTINUATION_PHASES.includes(parsed.phase)
+  )
+    return { kind: "invalid" };
+  if (
+    !Number.isFinite(parsed.savedAt) ||
+    !Number.isFinite(nowMs) ||
+    parsed.savedAt > nowMs + FUTURE_TOLERANCE_MS ||
+    nowMs - parsed.savedAt > CONTINUATION_TTL_MS
+  )
+    return { kind: "expired" };
+  return { kind: "state", state: parsed, savedAt: parsed.savedAt, nonce: parsed.nonce };
+}
+
+export function makeReturnProof(nonce, nowMs) {
+  return JSON.stringify({ intent: "auth-return-proof", nonce, mintedAt: nowMs });
+}
+
+// The proof is minted only by sign-in.html's authenticated
+// Continue CTA in the transaction-owning tab; it is short-lived
+// and must name the same nonce as the continuation record.
+export function parseReturnProof(raw, nowMs) {
+  if (raw == null || raw === "") return { kind: "empty" };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "invalid" };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    parsed.intent !== "auth-return-proof" ||
+    !validContinuationNonce(parsed.nonce)
+  )
+    return { kind: "invalid" };
+  if (
+    !Number.isFinite(parsed.mintedAt) ||
+    !Number.isFinite(nowMs) ||
+    parsed.mintedAt > nowMs + FUTURE_TOLERANCE_MS ||
+    nowMs - parsed.mintedAt > CONTINUATION_PROOF_TTL_MS
+  )
+    return { kind: "expired" };
+  return { kind: "state", nonce: parsed.nonce, mintedAt: parsed.mintedAt };
+}
+
+// Tombstone set: { nonce: expiryMs }, pruned on every read/write
+// and capped so it cannot grow without bound. Nonces only.
+export function parseConsumedContinuations(raw, nowMs) {
+  const out = {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return out;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+  for (const [nonce, expiry] of Object.entries(parsed)) {
+    if (validContinuationNonce(nonce) && Number.isFinite(expiry) && expiry > nowMs)
+      out[nonce] = expiry;
+  }
+  return out;
+}
+
+export function addConsumedContinuation(raw, nonce, nowMs) {
+  const set = parseConsumedContinuations(raw, nowMs);
+  if (validContinuationNonce(nonce))
+    set[nonce] = nowMs + CONTINUATION_TTL_MS + CONTINUATION_PROOF_TTL_MS;
+  const entries = Object.entries(set)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20);
+  return JSON.stringify(Object.fromEntries(entries));
 }
