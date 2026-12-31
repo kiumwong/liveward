@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 80" role="img" aria-label="Liveward">
+  <g transform="translate(10 13) scale(1.5)">
+    <rect width="36" height="36" rx="10" fill="#214D41"/>
+    <path d="M10 9v17h17M17 9v10h10M24 9h3v3" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="76" y="52" font-family="system-ui, sans-serif" font-size="37" font-weight="750" letter-spacing="-1.8" fill="#214D41">liveward.</text>
+</svg>
