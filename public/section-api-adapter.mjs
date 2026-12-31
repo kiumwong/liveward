@@ -680,6 +680,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // A new preview is a new intent: a retained apply operationId
       // (zero-dispatch refusal) must never be replayed with new text.
       if (this.pending?.kind === "apply") this.pending = null;
+      this.pendingAdd = null; // an edit preview supersedes any add intent
       this.draftChanges = { ...changes }; // kept visible on every outcome
       const epoch = ++this._epoch;
       const baseRevisionId = this.base.revisionId,
@@ -874,6 +875,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         return this.state; // never disturb an in-flight write's epoch
       this._epoch++; // in-flight preview must not resurrect candidate
       this.pending = null; // cancelled intent never replays its operationId
+      this.pendingAdd = null; // a cancelled add must not route a later Apply
       this.draftChanges = null;
       this.candidate = null;
       this.errorCode = null;

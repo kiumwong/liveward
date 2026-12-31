@@ -115,6 +115,9 @@ test("adapter previewAdd/applyAdd selects the new section and undo removes it", 
   await session.load("rev-1", { draftVersion: 1 });
   assert.equal(await session.previewAdd("about"), "previewing");
   assert.equal(head.revisionId, "rev-1"); // preview wrote nothing
+  session.cancel();
+  assert.equal(session.pendingAdd, null); // cancelled add never routes Apply
+  assert.equal(await session.previewAdd("about"), "previewing");
   assert.equal(await session.applyAdd(), "applied");
   assert.equal(session.selectedId, "about");
   assert.deepEqual(
