@@ -214,7 +214,7 @@ async function firstSave(browser, width, lostReply) {
     await ui.shot("studio-0-saved");
     await page.evaluate(
       (next) => globalThis.__LW_JOIN_SEAM__.applyGenerated(next, "refine"),
-      PAGE("Edited"),
+      PAGE("Edited").replace("</body>", "<form><input><button>Send</button></form></body>"),
     );
     await save.getByText("Save", { exact: true }).waitFor();
     await save.click();
@@ -228,6 +228,10 @@ async function firstSave(browser, width, lostReply) {
     await app.tick();
     await ui.sees("Website published");
     assert.match(await app.visit(ui.url("fresh-cafe")), /<h1>Edited<\/h1>/);
+    // Forms can't receive answers yet, so they are public switched off.
+    const live = await app.visit(ui.url("fresh-cafe"));
+    assert.match(live, /<input disabled><button disabled>Send<\/button>/);
+    assert.match(live, /This form isn’t available yet\./);
     assert.deepEqual(net.errors, []);
   } finally {
     await ui.context.close();

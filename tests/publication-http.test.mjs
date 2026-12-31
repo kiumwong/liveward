@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPageBuilder } from "../src/public-page.mjs";
+import { createPageBuilder, switchOffForms } from "../src/public-page.mjs";
 import { createPublicationHttp } from "../src/workspace/publication-http.mjs";
 import { badge, publicationApp as fixture, studio, uid } from "./fixtures/publication-app.mjs";
 import { ORIGIN } from "./fixtures/static-cloud.mjs";
@@ -218,6 +218,31 @@ test("closing an account takes its sites down on schedule, then its ID is cleare
     "sunrise-cafe",
     "the address stays taken",
   );
+});
+
+test("a form is published switched off and says so", async () => {
+  const build = createPageBuilder({ planOf: async () => "free", badge });
+  const page = (body) => build(`<html><body>${body}</body></html>`, { owner: "a" });
+  const out = await page(
+    '<form class="rsvp" onsubmit="return false;" action="https://evil.example/x"><label>Name <input name="n" title="a > b"></label><select><option>1</option></select><textarea></textarea><button>Send</button></form><button>Menu</button>',
+  );
+  assert.doesNotMatch(out, /<\/?form\b|evil\.example/i);
+  assert.match(out, /<div data-liveward-form class="rsvp"/);
+  for (const tag of ["input", "select", "textarea", "button"])
+    assert.match(out, new RegExp(`<${tag} disabled`));
+  assert.match(out, /<button>Menu<\/button>/);
+  assert.equal(out.split("This form isn’t available yet.").length, 2);
+  // Unclosed, nested and stray tags never leave a working form behind.
+  for (const body of [
+    "<form><input>",
+    "<FORM><form><input></form></form>",
+    "</form><form/><input>",
+  ])
+    assert.match(await page(body), /<div data-liveward-form>.*<input disabled>.*<\/div>/s);
+  assert.equal(switchOffForms("<p>No forms</p>"), "<p>No forms</p>");
+  await assert.rejects(page('<form></form><p src="javascript:x">'), {
+    code: "unsupported_content",
+  });
 });
 
 test("the page builder refuses unsupported content and needs a plan and badge step", async () => {
