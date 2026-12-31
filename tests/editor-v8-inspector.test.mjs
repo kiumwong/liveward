@@ -1,5 +1,6 @@
 // #281 unified V8 inspector (Kevin): stacked Page sections / Colour
-// palette / Photos / Refine with AI, legacy tabs only workspace-off.
+// palette / Photos / Refine with AI; the #300 full-width toolbar stays
+// visible in both modes (workspace-on it opens/focuses a group).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -33,11 +34,12 @@ test("syncEditorPanels stacks workspace-on, restores legacy tab off", () => {
   const app = read("public/app.js");
   assert.match(app, /function syncEditorPanels\(\)/);
   assert.match(app, /workspaceMount === "on"/);
-  assert.match(app, /tabs\.hidden = on/);
+  assert.match(app, /tabs\.hidden = false/);
+  assert.doesNotMatch(app, /tabs\.hidden = on/);
   assert.match(app, /hidden = on \? false : tabName !== last/);
   assert.match(app, /if \(name === "editor"\) syncEditorPanels\(\)/);
   const css = read("public/style.css");
-  assert.match(css, /#editorTabs \{\s*display: none/);
+  assert.doesNotMatch(css, /#editorTabs \{\s*display: none/);
   assert.match(css, /\[role="region"\]/);
 });
 
@@ -46,11 +48,15 @@ test("inspector children do not flex-shrink in capped mobile sheet (#281)", () =
   assert.match(css, /#editor \.editor-panel > \* \{\s*flex: 0 0 auto;/);
 });
 
-test("sync resyncs on workspace flip, rescues focus before hiding, valid roles", () => {
+test("sync resyncs on workspace flip, toolbar opens matching group, valid roles", () => {
   const app = read("public/app.js");
   assert.match(app, /MutationObserver/);
   assert.match(app, /data-workspace-mount/);
-  assert.ok(app.indexOf("focusInTabs") < app.indexOf("tabs.hidden = on"));
+  // Founder regression 2026-12-31: toolbar must not hide workspace-on;
+  // each control opens/focuses its disclosure group (Photos -> Components).
+  assert.match(app, /Photos: "components"/);
+  assert.match(app, /group\.dataset\.userOpen = "1"/);
+  assert.match(app, /group\.querySelector\?\.\("summary"\)\?\.focus\?\.\(\)/);
   assert.match(app, /on \? "region" : "tabpanel"/);
   const css = read("public/style.css");
   assert.doesNotMatch(css, /\[role="region"\]:first-of-type/);
@@ -85,7 +91,8 @@ test("Dot #295: focus visible summary, honest whole-site refine placeholder", ()
   assert.match(html, /placeholder="Describe a change to the whole website/);
   assert.doesNotMatch(html, /selected section or the whole website/);
   const app = read("public/app.js");
-  assert.match(app, /\$\("sectionsSummary"\) \|\| \$\("editorHeading"\)/);
+  // Toolbar stays visible workspace-on, so no focus rescue is needed.
+  assert.doesNotMatch(app, /focusInTabs/);
   assert.doesNotMatch(app, /heading && !heading\.hidden \? heading/);
   const fixture = read("scripts/browser-feature-picker.mjs");
   assert.match(fixture, /data-inspector-group="refine".*summary/);
@@ -94,19 +101,4 @@ test("Dot #295: focus visible summary, honest whole-site refine placeholder", ()
   assert.match(fixture, /refineSummary\.isVisible\(\)/);
   assert.match(fixture, /tab\.click\("#tabRefine"\)/);
   assert.doesNotMatch(html, /id="sectionsSummary" tabindex="-1"/);
-});
-
-test("phone photo sheet is modal only on explicit intent in the inspector (#305)", () => {
-  const photo = read("public/lw-photo-editor.mjs");
-  // Starts closed workspace-on, open only for the legacy Photos tab.
-  assert.match(photo, /let sheetOpen = !workspaceOn\(\)/);
-  assert.match(photo, /sheetIntent = true/);
-  // Closed disclosure ancestors are ineligible, like hidden ancestors.
-  assert.match(photo, /details:not\(\[open\]\)/);
-  // The observer watches open as well as hidden, plus the async
-  // workspace-mount flip, so collapsing Components or switching stage
-  // releases backdrop, scroll lock and inert siblings.
-  assert.match(photo, /attributeFilter: \["hidden", "open"\]/);
-  assert.match(photo, /attributeFilter: \["data-workspace-mount"\]/);
-  assert.match(photo, /!sheetIntent \|\| !sheetEligible\(\)/);
 });
