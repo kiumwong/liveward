@@ -14,6 +14,7 @@ Mission: bring any vision to life through creation and managed deployment. Read 
 
 - Start with the repo digest instead of listing PRs, issues and CI runs: `gh api "repos/kiumwong/liveward/issues?labels=repo-digest&state=open" --jq '.[] | select(.user.login == "github-actions[bot]") | .body'`. It is a snapshot, so recheck the one PR you are about to change or merge on its exact head.
 - Never load a full CI log (about 800 KB). Get the failed step first, then only the failing lines: `gh api repos/kiumwong/liveward/actions/jobs/<job id>/logs | grep -E -B12 -A12 "not ok |Error( \[[A-Z_]+\])?:|\[warn\]|##\[error\]" | cut -c30-250 | head -80`.
+- Follow the token rules on issue #84 (Dec 31, 2026): one owner per feature, and one final independent review on the exact head. Review the changed paths, not the whole repository. Do not re-review accepted scope that has not changed. Move minor, nonblocking findings to the next iteration.
 - Pass `--jq` with only the fields you need on every `gh api` list call, and wait for PR events rather than polling.
 
 ## Required code quality gate
