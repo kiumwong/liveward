@@ -39,3 +39,20 @@ export function cloudDraftConsent(html, { includeImages = false } = {}) {
   }
   return false;
 }
+
+// Autosave does not grant consent to transfer newly introduced embedded data.
+// Literal data URLs must already occur verbatim in the confirmed document.
+// Ambiguous or encoded data URLs stay explicit-save-only.
+export function cloudAutosaveConsent(html, confirmedHtml) {
+  if (typeof confirmedHtml !== "string" || !cloudDraftConsent(html, { includeImages: true }))
+    return false;
+  if (cloudDraftConsent(html)) return true;
+  const literalData = /data:[^\s"'<>\x60)]+/gi;
+  const prior = new Set(confirmedHtml.match(literalData) ?? []);
+  let permitted = true;
+  const withoutKnown = html.replace(literalData, (url) => {
+    if (!prior.has(url)) permitted = false;
+    return "";
+  });
+  return permitted && cloudDraftConsent(withoutKnown);
+}

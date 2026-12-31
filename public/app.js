@@ -1548,6 +1548,16 @@ function saveBrief() {
 // confirmation, because the confirmation names the old revision.
 // baseHtml is the pre-change draft (the code editor mutates `html` on input,
 // so the change handler passes the last committed value as the base).
+function notifyCanonicalDraftCommitted() {
+  if (
+    joinedMode &&
+    currentProjectId &&
+    pendingCode === null &&
+    candidate === null &&
+    typeof CustomEvent === "function"
+  )
+    document.dispatchEvent?.(new CustomEvent("liveward:draft-committed"));
+}
 function commitDraft(newHtml, note, baseHtml = html) {
   if (newHtml === baseHtml) {
     pendingCode = null;
@@ -1566,6 +1576,7 @@ function commitDraft(newHtml, note, baseHtml = html) {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
 }
 function undo() {
   if (busy || !draftHistory.length) return;
@@ -1586,6 +1597,7 @@ function undo() {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
   status("Restored draft revision " + draftRevision + ".");
 }
 function redo() {
@@ -1607,6 +1619,7 @@ function redo() {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
   status("Restored draft revision " + draftRevision + ".");
 }
 // Explicit restore appends a new revision (it does not rewrite history).

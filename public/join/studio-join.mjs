@@ -2207,6 +2207,11 @@ async function bootstrapStudioJoinInner({
     verifiedWorkspacePorts: ports,
     historyRestoreEnabled,
     dashboardV8Enabled,
+    canonicalAutosaveEnabled: !!ports,
+    canAutosaveCanonical: (projectId) =>
+      appSeam?.getCurrentProjectId?.() === projectId &&
+      appSeam?.hasPendingEdits?.() === false &&
+      sectionHost.leaveGuard().blocked !== true,
     savedFaviconEnabled,
     applyFirstSaveHtml: (original, prepared, projectId) =>
       appSeam?.applyFirstSaveHtml?.(original, prepared, projectId) === true,
@@ -2882,6 +2887,15 @@ async function bootstrapStudioJoinInner({
     await quotaAdapter.refresh().catch(() => {});
   }
   // Quota adapter announces only its verified or unknown state.
+  doc?.addEventListener?.("liveward:draft-committed", () => {
+    const head = mount.readCanonicalHead?.();
+    if (
+      head &&
+      appSeam?.getCurrentProjectId?.() === head.projectId &&
+      appSeam.hasPendingEdits?.() === false
+    )
+      mount.edit();
+  });
   const creationContract = createCreationContract({
     submit,
     quotaAdapter,

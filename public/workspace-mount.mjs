@@ -29,7 +29,7 @@
 // - edit() marks dirty and debounces autosave; focus is restored
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
-import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
+import { cloudDraftConsent, cloudAutosaveConsent } from "./cloud-draft-consent.mjs";
 import {
   createSession,
   acceptIdentityRead,
@@ -234,6 +234,9 @@ export function createStudioMount({
   storage = undefined,
   channel = undefined,
   autosaveMs = 1500,
+  canonicalAutosaveEnabled = false,
+  canonicalAutosaveMs = 10000,
+  canAutosaveCanonical = () => false,
   timers = null,
   tabId = null,
   online = undefined,
@@ -300,6 +303,10 @@ export function createStudioMount({
   let quotaPresentationOwner = null;
   let returnViewVersion = 0;
   let autosaveTimer = null;
+  let canonicalAutosaveTimer = null;
+  let canonicalAutosaveGeneration = 0;
+  let canonicalAutosaveBaseHtml = null;
+  let canonicalAutosaveArmed = false;
   let lastToken = null;
   // Studio-fix round (Dec 21): signed-out notice only after a live
   // identity ends (initial paint keeps "Not saved yet"); conflict
@@ -367,6 +374,7 @@ export function createStudioMount({
     '<button id="workspaceConflictKeep" type="button" hidden>Keep my changes</button>' +
     '<button id="workspaceConflictTake" type="button" hidden>Use the newer version and discard my changes</button>' +
     '<button id="workspaceConflictLater" type="button" hidden>Decide later</button>' +
+    '<p id="workspaceAutosaveNote" class="hint" hidden>Edits to saved websites save automatically when possible. Use Save for new embedded images.</p>' +
     '<p id="workspaceActionNote" role="note" hidden></p>' +
     '<p id="workspaceListNote" role="note" hidden></p>' +
     '<button id="workspaceListRetry" type="button" hidden>Retry loading your websites</button>' +
@@ -691,6 +699,13 @@ export function createStudioMount({
       checkBtn.disabled = restorePending();
     }
     if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    const autosaveNote = section.querySelector("#workspaceAutosaveNote");
+    if (autosaveNote)
+      autosaveNote.hidden =
+        !canonicalAutosaveEnabled ||
+        !identityActive ||
+        !canonicalHead?.revisionId ||
+        (mountStage !== null && mountStage !== "editor");
     const saveLabel = returnChecking
       ? "Checking saved website…"
       : checking || !session.identity
@@ -837,6 +852,9 @@ export function createStudioMount({
   const hideAccountUi = () => {
     disposeHistoryRestore();
     if (canonicalAdapter.enabled) {
+      cancelCanonicalAutosave();
+      canonicalAutosaveBaseHtml = null;
+      canonicalAutosaveArmed = false;
       canonicalSelection += 1;
       canonicalHead = null;
       canonicalSiteTitle = null;
@@ -1501,6 +1519,9 @@ export function createStudioMount({
     )
       return { action: "blocked", reason: "not_signed_in" };
     disposeHistoryRestore();
+    cancelCanonicalAutosave();
+    canonicalAutosaveBaseHtml = null;
+    canonicalAutosaveArmed = false;
     const current = ++canonicalSelection;
     canonicalCapacity = false;
     canonicalHead = null; // no Save while the new exact reopen is pending
@@ -1602,6 +1623,7 @@ export function createStudioMount({
     canonicalConflict = false;
     canonicalCapacity = false;
     editorBuffer.loadSaved({ html: opened.html });
+    canonicalAutosaveBaseHtml = opened.revisionId ? opened.html : null;
     if (recoveredHtml !== null && recoveredHtml !== opened.html) {
       // Recovery is display only. An explicit Save is still required; never
       // autosave merely because a hidden tab or picker returned.
@@ -1791,19 +1813,83 @@ export function createStudioMount({
         projectId: canonicalHead.projectId,
         draftVersion: canonicalHead.draftVersion,
       });
-      return edit(draft.html);
+      return edit(draft.html, { autosave: false });
     } catch {
       return { action: "blocked", reason: "paint_failed" };
     }
   }
 
-  function edit(html) {
+  function cancelCanonicalAutosave() {
+    canonicalAutosaveGeneration += 1;
+    if (canonicalAutosaveTimer !== null) clearT?.(canonicalAutosaveTimer);
+    canonicalAutosaveTimer = null;
+  }
+
+  function canonicalAutosaveEligible() {
+    if (
+      !canonicalAutosaveEnabled ||
+      !canonicalAutosaveArmed ||
+      !canonicalAdapter.enabled ||
+      !canonicalHead?.revisionId ||
+      !isOnline ||
+      canonicalBusy ||
+      creating ||
+      checking ||
+      returnChecking ||
+      saveUnknown ||
+      canonicalConflict ||
+      canonicalCapacity ||
+      restorePending() ||
+      (mountStage !== null && mountStage !== "editor") ||
+      !identityMatches(session.identity) ||
+      !(fencedCanonicalOwner()?.expiresAt > now())
+    )
+      return false;
+    try {
+      const draft = editorBuffer.view();
+      return (
+        draft.dirty &&
+        draft.html === getDraftHtml() &&
+        canAutosaveCanonical(canonicalHead.projectId) === true &&
+        cloudAutosaveConsent(draft.html, canonicalAutosaveBaseHtml)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function queueCanonicalAutosave() {
+    cancelCanonicalAutosave();
+    if (!canonicalAutosaveEligible()) return false;
+    const head = canonicalHead,
+      owner = fencedCanonicalOwner(),
+      selection = canonicalSelection;
+    const generation = canonicalAutosaveGeneration;
+    canonicalAutosaveTimer =
+      setT?.(() => {
+        if (generation !== canonicalAutosaveGeneration) return;
+        canonicalAutosaveTimer = null;
+        if (
+          canonicalHead !== head ||
+          canonicalSelection !== selection ||
+          fencedCanonicalOwner() !== owner ||
+          !canonicalAutosaveEligible()
+        )
+          return;
+        saveCanonical({ auto: true }).catch(() => {});
+      }, canonicalAutosaveMs) ?? null;
+    return canonicalAutosaveTimer !== null;
+  }
+
+  function edit(html, { autosave = true } = {}) {
     cancelReturnView();
     if (canonicalAdapter.enabled) {
       if (!canonicalHead || !identityMatches(session.identity))
         return { action: "blocked", reason: "no_verified_editor" };
-      canonicalEditVersion += 1;
       const draft = typeof html === "string" ? html : getDraftHtml();
+      if (editorBuffer.view().html === draft) return { action: "none", reason: "unchanged" };
+      canonicalEditVersion += 1;
+      canonicalAutosaveArmed = autosave;
       editorBuffer.edit({ html: draft });
       if (verifiedWorkspacePorts && editorBuffer.view().dirty) {
         const kept = verifiedWorkspacePorts.currentBuffer()?.retain({
@@ -1820,6 +1906,11 @@ export function createStudioMount({
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
+      if (!editorBuffer.view().dirty && !canonicalBusy && !saveUnknown && !canonicalConflict) {
+        canonicalSavedVersion = canonicalEditVersion;
+        externalSaveLabel = canonicalHead.revisionId ? "Saved" : "Not saved yet";
+      }
+      queueCanonicalAutosave();
       render();
       return { action: saveUnknown ? "held_unknown_receipt" : "dirty" };
     }
@@ -1858,7 +1949,10 @@ export function createStudioMount({
     return r;
   }
 
-  async function saveCanonical() {
+  async function saveCanonical({ auto = false } = {}) {
+    cancelCanonicalAutosave();
+    if (auto && !canonicalAutosaveEligible())
+      return { action: "blocked", reason: "autosave_ineligible" };
     if (
       !canonicalHead ||
       !identityMatches(session.identity) ||
@@ -1929,6 +2023,7 @@ export function createStudioMount({
         }
       }
     }
+    canonicalAutosaveArmed = false;
     const version = canonicalEditVersion;
     const html = getDraftHtml();
     editorBuffer.edit({ html });
@@ -1940,6 +2035,7 @@ export function createStudioMount({
       version,
       seq: plan.seq,
       html,
+      auto,
     };
     externalSaveLabel = "Saving…";
     render();
@@ -1959,6 +2055,7 @@ export function createStudioMount({
         draftVersion: result.draftVersion,
       };
       canonicalSavedVersion = version;
+      canonicalAutosaveBaseHtml = html;
       verifiedWorkspacePorts?.currentBuffer()?.discard({
         projectId: head.projectId,
         baseRevisionId: head.revisionId,
@@ -1969,6 +2066,16 @@ export function createStudioMount({
       const state = editorBuffer.settleSave({ kind: "saved", confirmed: true, seq: plan.seq });
       externalSaveLabel = state.dirty ? "Unsaved changes" : state.saveState;
       canonicalAttempt = null;
+      // Rebase a newer locally retained edit onto the just-confirmed private head.
+      if (state.dirty) {
+        verifiedWorkspacePorts?.currentBuffer()?.retain({
+          projectId: canonicalHead.projectId,
+          baseRevisionId: canonicalHead.revisionId,
+          draftVersion: canonicalHead.draftVersion,
+          html: editorBuffer.view().html,
+        });
+        if (canonicalEditVersion !== version) queueCanonicalAutosave();
+      }
     } else if (result.unknown) {
       canonicalCapacity = false;
       saveUnknown = true;
@@ -2865,6 +2972,7 @@ export function createStudioMount({
           draftVersion: result.draftVersion,
         };
         canonicalSavedVersion = canonicalAttempt.version;
+        canonicalAutosaveBaseHtml = canonicalAttempt.html;
         editorBuffer.edit({ html: getDraftHtml() });
         externalSaveLabel = editorBuffer.resolveUnknown({ outcome: "saved" }).saveState;
         canonicalAttempt = null;
@@ -3100,6 +3208,8 @@ export function createStudioMount({
   // only refresh before); editor re-entry restores editor controls.
   doc?.addEventListener?.("liveward:stage", (e) => {
     mountStage = typeof e?.detail === "string" ? e.detail : null;
+    if (mountStage !== "editor") cancelCanonicalAutosave();
+    else queueCanonicalAutosave();
     render();
     if (mountStage === "projects")
       refreshProjects()
@@ -3119,6 +3229,7 @@ export function createStudioMount({
   // connectivity model, with bounded auto-retry after failures.
   ev?.addEventListener?.("offline", () => {
     isOnline = false;
+    cancelCanonicalAutosave();
     const r = onConnectivity(session.autosave, false, session.identity?.epoch ?? 0);
     if (r.action === "hold") showNote(actionNoteEl, r.copy);
     render();
@@ -3141,6 +3252,11 @@ export function createStudioMount({
       return;
     }
     showNote(actionNoteEl, "");
+    if (canonicalAdapter.enabled) {
+      queueCanonicalAutosave();
+      render();
+      return;
+    }
     const r = onConnectivity(session.autosave, true, session.identity?.epoch ?? 0);
     if (r.action === "dispatch") save().catch(() => {});
     else render();
@@ -3319,6 +3435,9 @@ export function createStudioMount({
     canonicalHead = { projectId, revisionId, draftVersion };
     canonicalEditVersion = canonicalSavedVersion = 0;
     canonicalAttempt = null;
+    cancelCanonicalAutosave();
+    canonicalAutosaveBaseHtml = receipt.html;
+    canonicalAutosaveArmed = false;
     editorBuffer.loadSaved({ html: receipt.html });
     externalSaveLabel = "Saved";
     render();
@@ -3469,7 +3588,12 @@ export function createStudioMount({
       )
         return false;
       // Pressing Save includes the page's pictures (founder, December 30, 2026).
-      return cloudDraftConsent(html, { includeImages: true });
+      return canonicalAttempt.auto
+        ? isOnline &&
+            (mountStage === null || mountStage === "editor") &&
+            canAutosaveCanonical(canonicalHead.projectId) === true &&
+            cloudAutosaveConsent(html, canonicalAutosaveBaseHtml)
+        : cloudDraftConsent(html, { includeImages: true });
     },
     authorizeCloudBriefTransfer(input) {
       const owner = verifiedWorkspacePorts?.getIdentity();

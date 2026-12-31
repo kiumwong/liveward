@@ -1256,6 +1256,59 @@ export async function runJoinedStudioBridge({
                 false,
                 "landing: no horizontal overflow after reopen at " + width,
               );
+              // Actual committed editor change triggers one autosave without explicit Save.
+              const oldRevision = (
+                await (
+                  await get("/api/projects/" + landed.id, {
+                    ...lck,
+                    "X-Liveward-Account-Ref": lref,
+                  })
+                ).json()
+              ).project;
+              const autoHtml = withImage.replace(
+                "</body>",
+                "<!-- committed actual autosave -->\n</body>",
+              );
+              if (!(await lp.locator("#code").isVisible())) await lp.click("#showCode");
+              await lp.fill("#code", autoHtml);
+              await lp.click("#sectionsSummary");
+              await lp.waitForFunction(
+                () =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  "Unsaved changes",
+                {},
+                { timeout: 4000 },
+              );
+              await lp.waitForFunction(
+                () =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  "Saved",
+                {},
+                { timeout: 20000 },
+              );
+              const autoProject = (
+                await (
+                  await get("/api/projects/" + landed.id, {
+                    ...lck,
+                    "X-Liveward-Account-Ref": lref,
+                  })
+                ).json()
+              ).project;
+              assert.equal(
+                autoProject.revision?.html,
+                autoHtml,
+                "actual app commit event autosaved exact bytes with approved existing image",
+              );
+              assert.equal(
+                autoProject.draftVersion,
+                oldRevision.draftVersion + 1,
+                "exactly one new revision",
+              );
+              console.log(
+                "PASS Dot actual Studio committed edit autosaved exact D1 revision at " +
+                  width +
+                  "px with existing saved embedded image",
+              );
               // A real different-account result still clears the active editor and its private HTML.
               await lctx.addCookies([sessionCookie(other.token)]);
               await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
