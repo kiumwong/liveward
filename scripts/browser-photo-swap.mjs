@@ -291,7 +291,7 @@ try {
     };
     const editorSnapshot = () =>
       evaluate(
-        '({code:document.querySelector("#code").value,adding:window.__lwPhotoEditor.state().adding,pendingAdd:window.__lwPhotoEditor.state().pendingAdd,rights:document.querySelector("#lwPhotoRights").checked,alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,uploadFiles:document.querySelector("#lwPhotoUpload").files.length,live:document.querySelector("#lwPhotoLive").textContent,applyDisabled:document.querySelector("#lwPhotoApply").disabled})',
+        '({code:document.querySelector("#code").value,adding:window.__lwPhotoEditor.state().adding,pendingAdd:window.__lwPhotoEditor.state().pendingAdd,rights:document.querySelector("#lwPhotoRights").checked,alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,uploadFiles:document.querySelector("#lwPhotoUpload").files.length,live:document.querySelector("#lwPhotoLive").textContent,applyDisabled:document.querySelector("#lwPhotoApply").disabled,uploadDisabled:document.querySelector("#lwPhotoUpload").disabled,ariaBusy:document.querySelector("#lwPhotoEditor").getAttribute("aria-busy"),selectedId:window.__lwPhotoEditor.state().selectedId})',
       );
     const assertIsolated = async (label, stagedPreview, codeBefore) => {
       const snap = await editorSnapshot();
@@ -405,6 +405,120 @@ try {
       );
     }
     console.log("PASS: photo editor project isolation (Add/Replace/async, same-HTML) at " + width);
+    // Cancel / new selection invalidation (#291, Dot Dec 31): Cancel stays
+    // enabled while an upload is preparing, so cancelling — or starting a
+    // new Add / choosing another photo or library photo — must invalidate
+    // the in-flight resize and release the busy state at once. A cancelled
+    // import must never repopulate a later preview (Cancel then a fresh
+    // Add has the same mode, slot id "__add" and HTML, so only the
+    // sequence fence can tell them apart). Decode is delayed as above.
+    const delayDecode = () =>
+      evaluate(
+        "(()=>{window.__lwOrigCreateImageBitmap=window.createImageBitmap;window.createImageBitmap=(...args)=>new Promise((resolve,reject)=>setTimeout(()=>window.__lwOrigCreateImageBitmap(...args).then(resolve,reject),800));})()",
+      );
+    const restoreDecode = () =>
+      evaluate(
+        "(()=>{if(window.__lwOrigCreateImageBitmap)window.createImageBitmap=window.__lwOrigCreateImageBitmap;delete window.__lwOrigCreateImageBitmap;})()",
+      );
+    const startDelayedUpload = async (label) => {
+      await evaluate('document.querySelector("#lwPhotoRights").checked = true');
+      await setIsoUploadFile();
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoLive").textContent.includes("Preparing your photo") && document.querySelector("#lwPhotoUpload").disabled',
+          ),
+        label + ": delayed upload did not start preparing",
+      );
+    };
+    const assertBusyReleased = async (label) => {
+      const snap = await editorSnapshot();
+      assert.equal(snap.uploadDisabled, false, label + ": upload input released at once");
+      assert.equal(snap.ariaBusy, null, label + ": aria-busy released at once");
+      assert.equal(snap.code, sameHtml, label + ": document untouched");
+      return snap;
+    };
+    await delayDecode();
+    try {
+      // Ordinary Cancel of an in-flight Replace. (Catalog photos are
+      // data URIs too, so staged-vs-not is an exact preview comparison.)
+      const replacePreviewBefore = (await editorSnapshot()).preview;
+      await startDelayedUpload("Cancel Replace");
+      await evaluate('document.querySelector("#lwPhotoCancel").click()');
+      let snap = await assertBusyReleased("Cancel Replace");
+      assert.match(snap.live, /Photo preview cancelled/, "Cancel Replace: cancel announced");
+      await delay(1200);
+      snap = await editorSnapshot();
+      assert.match(snap.live, /Photo preview cancelled/, "Cancel Replace: late completion silent");
+      assert.equal(snap.preview, replacePreviewBefore, "Cancel Replace: no staged upload");
+      assert.equal(snap.uploadFiles, 0, "Cancel Replace: chosen file cleared");
+      assert.equal(snap.code, sameHtml, "Cancel Replace: document still untouched");
+      // Cancel an in-flight Add, then immediately start a new Add: the
+      // cancelled import must not stage into the fresh Add draft.
+      await evaluate('document.querySelector("#lwPhotoAdd").click()');
+      await startDelayedUpload("Cancel Add then restart");
+      await evaluate('document.querySelector("#lwPhotoCancel").click()');
+      snap = await assertBusyReleased("Cancel Add");
+      assert.match(snap.live, /Add a photo cancelled/, "Cancel Add: cancel announced");
+      assert.equal(snap.adding, false, "Cancel Add: Add mode cleared");
+      await evaluate('document.querySelector("#lwPhotoAdd").click()');
+      await delay(1200);
+      snap = await editorSnapshot();
+      assert.equal(snap.adding, true, "Restart Add: still in the new Add");
+      assert.equal(snap.pendingAdd, false, "Restart Add: cancelled import did not repopulate");
+      assert.doesNotMatch(snap.live, /Photo ready/, "Restart Add: late completion silent");
+      assert.equal(snap.code, sameHtml, "Restart Add: document untouched");
+      // The restarted Add still works: choosing the photo again stages it.
+      await startDelayedUpload("Restart Add re-choose");
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoLive").textContent.includes("Photo ready") && window.__lwPhotoEditor.state().pendingAdd',
+          ),
+        "Restart Add: re-chosen photo did not stage",
+      );
+      await evaluate('document.querySelector("#lwPhotoCancel").click()');
+      snap = await editorSnapshot();
+      assert.equal(snap.adding, false, "Restart Add: staged Add cancelled cleanly");
+      assert.equal(snap.code, sameHtml, "Restart Add: cancel left document untouched");
+      // New selection: choosing another photo mid-Replace invalidates it.
+      const firstSlot = snap.selectedId;
+      await startDelayedUpload("Picker change");
+      await evaluate(
+        '(()=>{const p=document.querySelector("#lwPhotoPick");p.selectedIndex=1;p.dispatchEvent(new Event("change"));})()',
+      );
+      snap = await assertBusyReleased("Picker change");
+      assert.notEqual(snap.selectedId, firstSlot, "Picker change: other photo selected");
+      const pickerPreview = snap.preview;
+      await delay(1200);
+      snap = await editorSnapshot();
+      assert.match(snap.live, /Editing /, "Picker change: late completion silent");
+      assert.equal(snap.preview, pickerPreview, "Picker change: no staged upload");
+      assert.equal(snap.code, sameHtml, "Picker change: document still untouched");
+      await evaluate(
+        '(()=>{const p=document.querySelector("#lwPhotoPick");p.selectedIndex=0;p.dispatchEvent(new Event("change"));})()',
+      );
+      // New selection: choosing a library photo mid-Replace supersedes it.
+      await startDelayedUpload("Library choice");
+      await evaluate(
+        '(()=>{const s=document.querySelector("#lwPhotoLibrary");s.value="dessert-cafe.product-2";s.dispatchEvent(new Event("change"));})()',
+      );
+      snap = await assertBusyReleased("Library choice");
+      assert.match(snap.live, /Library photo chosen/, "Library choice: choice announced");
+      const libraryPreview = snap.preview;
+      await delay(1200);
+      snap = await editorSnapshot();
+      assert.match(snap.live, /Library photo chosen/, "Library choice: late completion silent");
+      assert.equal(snap.preview, libraryPreview, "Library choice: upload did not overwrite");
+      assert.equal(snap.code, sameHtml, "Library choice: document still untouched");
+      await evaluate('document.querySelector("#lwPhotoCancel").click()');
+    } finally {
+      await restoreDecode();
+      await evaluate('document.querySelector("#lwPhotoRights").checked = false');
+    }
+    console.log(
+      "PASS: photo editor Cancel/new Add/new selection invalidate in-flight upload at " + width,
+    );
     // Curated swap through the editor: choosing a library photo previews
     // only; nothing on the page changes until Apply.
     await evaluate(

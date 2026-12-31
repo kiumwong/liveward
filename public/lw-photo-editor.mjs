@@ -501,6 +501,28 @@ export function mountPhotoEditor(host) {
   // the chosen file, Undo/Restore history, and any in-flight upload
   // (uploadSeq bump makes its completion a silent no-op, and uploadBusy
   // is released so the new project is not locked by the old upload).
+  //
+  // Cancel/new-selection invalidation (#291, Dot Dec 31): Cancel stays
+  // enabled while an upload is preparing, and a fresh Add after Cancel
+  // has the same mode, slot id ("__add") and HTML as the cancelled one,
+  // so mode/slot/HTML fences cannot tell them apart. Any action that
+  // supersedes the pending import — Cancel, a new Add, choosing another
+  // photo or a library photo, Remove, Undo/Restore, iframe selection —
+  // bumps the sequence (the in-flight completion becomes a silent no-op
+  // and cannot repopulate a later preview) and releases the busy state
+  // at once, so the editor is never locked by work the person abandoned
+  // and a fresh upload cannot be unlocked by the stale completion
+  // (its finally only releases when its sequence is still current).
+  function invalidateUpload() {
+    uploadSeq++;
+    // Clear the chosen file too: otherwise re-choosing the same photo
+    // after Cancel/a new selection fires no change event and the
+    // restart silently does nothing.
+    upload.value = "";
+    if (!uploadBusy) return;
+    uploadBusy = false;
+    wrap.removeAttribute("aria-busy");
+  }
   const parseProjectKey = () => {
     if (typeof projectKey !== "function") return null;
     let raw = null;
@@ -547,9 +569,7 @@ export function mountPhotoEditor(host) {
     thumbSig = "";
     libThumbSig = "";
     drag = null;
-    uploadSeq++;
-    uploadBusy = false;
-    wrap.removeAttribute("aria-busy");
+    invalidateUpload();
     rights.checked = false;
     upload.value = "";
     alt.value = "";
@@ -813,6 +833,7 @@ export function mountPhotoEditor(host) {
           state.setAttribute("aria-hidden", "true");
           b.append(im, lab, state);
           b.onclick = () => {
+            invalidateUpload();
             selectedId = x.id;
             sync();
             say("Editing " + photoName(x) + ". Preview \u2014 not saved.");
@@ -883,6 +904,7 @@ export function mountPhotoEditor(host) {
   }
   addBtn.onclick = () => {
     fenceProject();
+    invalidateUpload();
     anchorId = current()?.id ?? null;
     adding = true;
     addDraft = {
@@ -909,14 +931,19 @@ export function mountPhotoEditor(host) {
     placement.focus();
   };
   picker.onchange = () => {
+    invalidateUpload();
     selectedId = picker.value;
     sync();
     say("Editing " + picker.options[picker.selectedIndex].textContent + ". Preview — not saved.");
   };
   function chooseLibrary(id) {
+    invalidateUpload();
     const d = draft(),
       s = current();
-    if (!d || !s) return;
+    if (!d || !s) {
+      sync();
+      return;
+    }
     d.libraryId = id;
     if (id) {
       d.frameDesktop = { ...DEFAULT_FRAME };
@@ -1127,8 +1154,12 @@ export function mountPhotoEditor(host) {
   };
   removePhoto.onclick = () => {
     fenceProject();
+    invalidateUpload();
     const s = current();
-    if (!s) return;
+    if (!s) {
+      sync();
+      return;
+    }
     const creditTitle = curatedCreditTitle(getHtml(), s);
     const removed = removePhotoSlot(getHtml(), s.id);
     if (!removed.ok) {
@@ -1194,9 +1225,10 @@ export function mountPhotoEditor(host) {
     try {
       const budgetChars = uploadBudgetChars(getHtml().length, adding ? 0 : slotAtStart.src.length);
       const out = await downscaleUpload(file, { budgetChars });
-      // Stale-callback fence: a project switch/reset while preparing
-      // discards this upload silently — it must not stage, preview, or
-      // even announce itself on the next project. A document/mode/slot
+      // Stale-callback fence: a project switch/reset, Cancel, or new
+      // selection while preparing discards this upload silently — it
+      // must not stage, preview, or even announce itself afterwards.
+      // A document/mode/slot
       // change within the same project is announced and also discarded.
       if (fenceProject() || seqAtStart !== uploadSeq || epochAtStart !== projectEpoch) return;
       if (
@@ -1419,6 +1451,7 @@ export function mountPhotoEditor(host) {
   };
   cancel.onclick = () => {
     fenceProject();
+    invalidateUpload();
     if (adding) {
       adding = false;
       addDraft = null;
@@ -1437,8 +1470,12 @@ export function mountPhotoEditor(host) {
   };
   undo.onclick = () => {
     fenceProject();
+    invalidateUpload();
     const prev = undoStack.pop();
-    if (prev === undefined) return;
+    if (prev === undefined) {
+      sync();
+      return;
+    }
     if (prev === earlierHtml) earlierHtml = null;
     drafts.clear();
     upload.value = "";
@@ -1448,6 +1485,7 @@ export function mountPhotoEditor(host) {
   };
   restore.onclick = () => {
     fenceProject();
+    invalidateUpload();
     if (!earlierHtml || earlierHtml === getHtml()) {
       earlierHtml = null;
       sync();
@@ -1498,6 +1536,7 @@ export function mountPhotoEditor(host) {
       fenceProject();
       const s = slots().find((x) => x.id === id);
       if (!s) return false;
+      invalidateUpload();
       selectedId = id;
       sync();
       say("Editing " + photoName(s) + ". Preview \u2014 not saved.");
