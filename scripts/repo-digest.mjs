@@ -3,6 +3,7 @@
 // Usage: node scripts/repo-digest.mjs            print only
 //        node scripts/repo-digest.mjs --publish  update the digest issue
 import { execFile } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -33,6 +34,17 @@ export function ciState(headSha, runs) {
   return { text: `CI ${clean(match.conclusion, 20)}`, run: match };
 }
 
+// GitHub recalculates conflicts after every merge to main and answers "unknown"
+// meanwhile. Ask again, and never report "unknown" as conflict-free.
+export async function hasConflict(readState, wait = () => sleep(4000)) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt) await wait();
+    const state = await readState();
+    if (state && state !== "unknown") return state === "dirty";
+  }
+  return null;
+}
+
 export function overlaps(active) {
   const owners = new Map();
   for (const pr of active) {
@@ -56,6 +68,7 @@ export function buildDigest({ repo, now, active, stale, issues, merged }) {
     if (pr.ci.step) facts.push(`failed step: ${clean(pr.ci.step, 60)}`);
     if (pr.ci.job) facts.push(`job ${pr.ci.job}`);
     if (pr.conflict) facts.push("has conflicts");
+    if (pr.conflict === null) facts.push("conflicts not known yet");
     lines.push(`- #${pr.number} ${clean(pr.title)} (${facts.join("; ")}; ${pr.sha.slice(0, 8)})`);
   }
   const shared = overlaps(active);
@@ -120,8 +133,11 @@ async function collect(repo, workflow, now) {
         "[.workflow_runs[] | {id, head_sha, status, conclusion}]",
       );
       const ci = ciState(pr.sha, runs);
-      const [detail, files, failed] = await Promise.all([
-        gh(`${base}/pulls/${pr.number}`, "--jq", "{state: .mergeable_state}"),
+      const [conflict, files, failed] = await Promise.all([
+        hasConflict(
+          async () =>
+            (await gh(`${base}/pulls/${pr.number}`, "--jq", "{state: .mergeable_state}")).state,
+        ),
         gh(`${base}/pulls/${pr.number}/files?per_page=100`, "--jq", "[.[].filename]"),
         ci.run?.conclusion === "failure"
           ? gh(
@@ -132,7 +148,7 @@ async function collect(repo, workflow, now) {
           : [],
       ]);
       if (failed[0]) Object.assign(ci, { step: failed[0].step, job: failed[0].id });
-      return { ...pr, ci, files, conflict: detail.state === "dirty" };
+      return { ...pr, ci, files, conflict };
     }),
   );
   const shown = new Set(active.map((pr) => pr.number));

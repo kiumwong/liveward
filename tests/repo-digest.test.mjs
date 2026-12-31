@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildDigest, ciState, clean, overlaps, publish } from "../scripts/repo-digest.mjs";
+import {
+  buildDigest,
+  ciState,
+  clean,
+  hasConflict,
+  overlaps,
+  publish,
+} from "../scripts/repo-digest.mjs";
 
 const sha = "a".repeat(40);
 const pr = (number, extra = {}) => ({
@@ -49,6 +56,26 @@ test("digest reports failed steps, conflicts and overlapping files", () => {
   assert.match(out, /failed step: Lint \(ESLint\); job 7/);
   assert.match(out, /a\.js: #1, #2/);
   assert.match(out, /and 10 more/);
+});
+
+test("digest waits for GitHub's conflict check and never reports unknown as clean", async () => {
+  const answers = (...states) => {
+    return async () => (states.length > 1 ? states.shift() : states[0]);
+  };
+  const noWait = async () => {};
+  assert.equal(await hasConflict(answers("unknown", "unknown", "dirty"), noWait), true);
+  assert.equal(await hasConflict(answers("unknown", "clean"), noWait), false);
+  assert.equal(await hasConflict(answers("unknown"), noWait), null);
+  const out = buildDigest({
+    repo: "o/r",
+    now: new Date("2026-12-31T00:00:00Z"),
+    active: [pr(1, { conflict: null }), pr(2, { conflict: false })],
+    stale: [],
+    issues: [],
+    merged: [],
+  });
+  assert.match(out, /#1 .*conflicts not known yet/);
+  assert.doesNotMatch(out, /#2 .*conflicts/);
 });
 
 function fakeRepo({ issues = [], raceOnLabel = false, dropLabel = false } = {}) {
