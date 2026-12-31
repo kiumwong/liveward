@@ -1196,10 +1196,13 @@ export function mountLanding({
       // Guest draft already on screen: rebind it to this account
       // so a later sign-out/switch fences it.
       if (!heldSessionDraft && !composerEmpty()) persist();
-    } else if (!replaced) {
+    } else if (!replaced && reason !== "account_changed") {
       // Confirmed signed-out (incl. Google cancel return): a
       // guest unfinished idea persists for the session; an
-      // account-owned held draft is discarded, never shown.
+      // account-owned held draft is discarded, never shown. A
+      // repeat account-changed answer while already signed out
+      // is not a sign-out: the held draft stays held for its
+      // owner until a ready/signed-out answer resolves it.
       resolveSessionDraft({ kind: "signed-out" });
     }
     if (replaced) {
@@ -1213,6 +1216,37 @@ export function mountLanding({
     $("lw-landing-my-websites").hidden = !v;
     $("lw-landing-profile").hidden = !v;
     refreshRetentionNote();
+  }
+
+  // A held draft (account-changed recheck, or an account-owned
+  // session draft awaiting its identity answer) clears the
+  // composer, which disables Create — so nothing the customer
+  // can press would ever ask for the answer that restores it
+  // (Dot 8263566300, joined actual entry). Returning to the
+  // page must ask: settle the running account check and apply
+  // its answer. Ready restores only for the draft's owner (a
+  // confirmed other account discards it unshown inside
+  // resolveSessionDraft); signed-out discards it; a repeat
+  // account-changed or still-pending answer keeps it held for
+  // the next return. One recheck at a time, and a draft that
+  // was superseded/discarded while waiting is never revived.
+  let heldRecheckInFlight = false;
+  async function recheckHeldSessionDraft() {
+    if (!heldSessionDraft || heldRecheckInFlight || !createController?.settleAccount) return;
+    heldRecheckInFlight = true;
+    const heldId = heldSessionDraft.draftId;
+    try {
+      const r = await createController.settleAccount({});
+      if (!heldSessionDraft || heldSessionDraft.draftId !== heldId) return;
+      if (r?.status === "ready") setSignedIn(true);
+      else if (r?.status === "signed_out") setSignedIn(false);
+      else if (r?.status === "account_changed") setSignedIn(false, "account_changed");
+    } catch {
+      // Unanswered check: keep the draft held, never discard on
+      // a failure; the next page return asks again.
+    } finally {
+      heldRecheckInFlight = false;
+    }
   }
 
   // #245 dedicated progress screen (joined flow): consent Continue
@@ -2184,10 +2218,15 @@ export function mountLanding({
     renderInspire();
     sync(false);
     refreshRetentionNote();
+    // Returning to the page is the moment the account is
+    // rechecked; a held draft resolves on that answer instead
+    // of leaving Create disabled with no way to ask.
+    void recheckHeldSessionDraft();
   };
   globalThis.addEventListener?.("pageshow", onPageShow);
   globalThis.addEventListener?.("pagehide", () => persist());
   globalThis.addEventListener?.("popstate", onPageShow);
+  globalThis.addEventListener?.("focus", () => void recheckHeldSessionDraft());
   // Another tab must not populate this composer. The only shared
   // key an older build may still write is the retired legacy
   // draft: remove it, adopt nothing.
@@ -2243,6 +2282,7 @@ export function mountLanding({
       if (next.onProfile) onProfile = next.onProfile;
       if (next.onEditorFocus) onEditorFocus = next.onEditorFocus;
       if (auth?.signedIn) setSignedIn(true);
+      else void recheckHeldSessionDraft();
     },
   });
   // Use existing Studio controls so Home, draft access and publishing keep their guards.

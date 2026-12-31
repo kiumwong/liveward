@@ -271,6 +271,19 @@ test("account-changed recheck holds draft unshown; confirmed switch discards", a
   assert.match(landing, /setSignedIn\(false, "account_changed"\)/);
   assert.doesNotMatch(landing, /previous idea was cleared/);
   assert.match(landing, /progress\.attemptId === attemptId/);
+  // Joined actual entry (Dot 8263566300): the held draft clears
+  // the composer and disables Create, so page return itself
+  // settles the account check and resolves the hold; a repeat
+  // account-changed answer never discards it as a sign-out.
+  assert.match(landing, /async function recheckHeldSessionDraft\(\)/);
+  assert.match(landing, /createController\.settleAccount\(\{\}\)/);
+  assert.match(landing, /void recheckHeldSessionDraft\(\);/);
+  assert.match(
+    landing,
+    /addEventListener\?\.\("focus", \(\) => void recheckHeldSessionDraft\(\)\)/,
+  );
+  assert.match(landing, /!replaced && reason !== "account_changed"/);
+  assert.match(landing, /heldSessionDraft\.draftId !== heldId/);
 });
 
 test("Home/navigation keeps session idea; only New website fresh", async () => {

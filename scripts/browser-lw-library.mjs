@@ -687,7 +687,23 @@ try {
     assert.deepEqual(await urls(), []);
     assert.ok(await page.isDisabled("#lw-landing-create"));
     assert.match(await sessionStored(), /Café two/);
-    await page.evaluate(() => globalThis.landing.setSignedIn(true));
+    // A repeat account-changed answer while held is not a
+    // sign-out: the draft stays held, still unshown.
+    await page.evaluate(() => globalThis.landing.setSignedIn(false, "account_changed"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.match(await sessionStored(), /Café two/);
+    // Actual-entry restore (Dot 8263566300): nobody calls
+    // setSignedIn by hand in the joined app, and the cleared
+    // composer disables Create, so returning to the page must
+    // settle the account check itself and restore the owner's
+    // idea (re-enabling Create) on the ready answer.
+    await page.evaluate(() => {
+      globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+      globalThis.dispatchEvent(new globalThis.Event("pageshow"));
+    });
+    await page.waitForFunction(
+      () => globalThis.document.getElementById("lw-landing-brief").value === "Café two",
+    );
     assert.equal(await page.inputValue("#lw-landing-brief"), "Café two");
     assert.deepEqual(await state(), ids.slice(2, 6));
     assert.deepEqual(await urls(), ["https://large.example/"]);
