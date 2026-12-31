@@ -2972,10 +2972,16 @@ html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
   order: 2;
   min-width: 0;
 }
-/* Segmented inspector tabs, 44px targets. */
+/* #281: the height-capped inspector scrolls, rather than compressing its
+ * tab bar or panel content. Keep the temporary legacy controls reachable
+ * until the unified inspector replaces them. */
+html[data-workspace-mount="on"] #editor .editor-panel > * {
+  flex: 0 0 auto;
+}
+/* Keep one row, with compact horizontal padding and a scroll fallback at high zoom. */
 html[data-workspace-mount="on"] #editor .editor-panel .tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   padding: 4px;
   border: 1px solid var(--editor-line);
   border-radius: 13px;
@@ -2987,7 +2993,8 @@ html[data-workspace-mount="on"] #editor .editor-panel .tabs button {
   min-height: 44px;
   border: 0;
   border-radius: 10px;
-  padding: 8px 12px;
+  padding: 8px 2px;
+  white-space: nowrap;
   background: transparent;
   font-size: 14px;
 }
