@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS public_sites (
 export const SCHEMA_PUBLIC_FORMS = `
 CREATE TABLE IF NOT EXISTS public_forms (
   form_id TEXT NOT NULL, form_no INTEGER NOT NULL, site_id TEXT NOT NULL,
-  epoch INTEGER NOT NULL, fields TEXT NOT NULL, PRIMARY KEY (form_id, form_no));
+  epoch INTEGER NOT NULL, fields TEXT NOT NULL, contact TEXT NOT NULL,
+  PRIMARY KEY (form_id, form_no));
 `;
 
 // Binds exactly the numbered parameters a statement uses (?1..?N), so one
@@ -185,14 +186,18 @@ export async function artifactDigest(html) {
 // recording. `build(html, { owner, projectId, revisionId })` returns the public
 // page or throws PublicationError.
 // Returns null when the caller has no such project or revision.
-export async function prepareArtifact(db, { owner, projectId, revisionId }, build = (h) => h) {
+export async function prepareArtifact(
+  db,
+  { owner, projectId, revisionId, form },
+  build = (h) => h,
+) {
   const rev = await db.first(
     `SELECT r.html FROM revisions r JOIN projects p ON p.project_id = r.project_id
             WHERE r.project_id = ?1 AND r.revision_id = ?2 AND p.owner = ?3`,
     [projectId, revisionId, owner],
   );
   if (!rev) return null;
-  const html = await build(rev.html, { owner, projectId, revisionId });
+  const html = await build(rev.html, { owner, projectId, revisionId, ...(form && { form }) });
   if (!validDocument(html))
     throw new PublicationError("invalid_document", "The page is not a complete HTML document.");
   return { html, digest: await artifactDigest(html) };
@@ -409,14 +414,14 @@ export async function applyToProjection(projection, op, html) {
             FROM public_sites WHERE site_id = ?1`,
       [op.site_id, content],
     ),
-    ...(live ? publicForms(html) : []).map(({ formId, no, fields }) =>
+    ...(live ? publicForms(html) : []).map(({ formId, no, fields, contact }) =>
       stmt(
-        `INSERT INTO public_forms (form_id, form_no, site_id, epoch, fields)
-            SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM public_sites
+        `INSERT INTO public_forms (form_id, form_no, site_id, epoch, fields, contact)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM public_sites
               WHERE site_id = ?3 AND epoch = ?4 AND state = 'live')
             ON CONFLICT (form_id, form_no) DO UPDATE SET site_id = excluded.site_id,
-              epoch = excluded.epoch, fields = excluded.fields`,
-        [formId, no, op.site_id, op.epoch, fields],
+              epoch = excluded.epoch, fields = excluded.fields, contact = excluded.contact`,
+        [formId, no, op.site_id, op.epoch, fields, contact],
       ),
     ),
   ]);

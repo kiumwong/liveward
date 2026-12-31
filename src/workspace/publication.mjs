@@ -16,8 +16,10 @@ import {
   runChange,
   SCHEMA_PUBLICATION,
 } from "../publication.mjs";
+import { formIdFor, markForms, validContact } from "../site-forms.mjs";
 import { validateManifest } from "../section.mjs";
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
+import { createFormReplies } from "./form-replies.mjs";
 import { contractRevisionId } from "./revisions.mjs";
 import { revisionHtml } from "./section-edit.mjs";
 
@@ -86,13 +88,17 @@ function savedPage(stored, revisionId) {
 // `build(html, { owner, ... })` turns a saved document into the public page. `limits(owner)`
 // resolves the plan and hosting limits on the server. `check` is the hosting
 // evidence. Every call names a session, never an account: the owner is always
-// the active account that session belongs to.
+// the active account that session belongs to. `replies` is the database of
+// form replies, once there is one, and `forms` says whether a page may have a
+// working form (docs/V0.6-forms.md).
 export function createWorkspacePublisher({
   db: d1,
   projection,
   build: buildPage,
   limits,
   check,
+  replies = null,
+  forms = false,
   expectedAccountId,
   sourceFence,
 }) {
@@ -108,6 +114,17 @@ export function createWorkspacePublisher({
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   const db = d1Adapter(d1);
   const publicDb = d1Adapter(projection);
+  const inbox = replies && createFormReplies({ replies, projection });
+  // The website's ID in the replies database, for its owner only.
+  async function ownForm(session, projectId) {
+    const owner = await account(session);
+    const mine = await db.first(
+      "SELECT 1 AS found FROM projects WHERE project_id = ?1 AND owner = ?2",
+      [projectId, owner],
+    );
+    if (!inbox || !mine) throw new PublicationError("not_found", "Project not found.");
+    return formIdFor(projectId);
+  }
   async function account({ sessionDigest, now } = {}) {
     if (
       typeof sessionDigest !== "string" ||
@@ -124,12 +141,32 @@ export function createWorkspacePublisher({
     return row.id;
   }
   return {
-    // The page to review, and the digest a publish of it must name.
-    async review(session, { projectId, revisionId }) {
+    // The page to review, and the digest a publish of it must name. `form` is
+    // the owner's choice to turn the page's form on, { contact }. Without it,
+    // `forms` says how many forms could be turned on.
+    async review(session, { projectId, revisionId, form }) {
       const owner = await account(session);
-      const page = await prepareArtifact(db, { owner, projectId, revisionId }, build);
+      if (form && !validContact(form.contact))
+        throw new PublicationError("invalid_contact", "Check the contact address.");
+      let ready = 0;
+      const page = await prepareArtifact(
+        db,
+        { owner, projectId, revisionId, form },
+        (stored, context) => {
+          if (forms && inbox) ready = markForms(savedPage(stored, revisionId), "").forms.length;
+          return build(stored, context);
+        },
+      );
       if (!page) throw new PublicationError("not_found", "Project not found.");
-      return page;
+      return { ...page, forms: ready };
+    },
+    async replies(session, { projectId, before }) {
+      const formId = await ownForm(session, projectId);
+      return inbox.list(formId, before);
+    },
+    async changeReplies(session, { projectId, ...change }) {
+      const formId = await ownForm(session, projectId);
+      return inbox.change(formId, change);
     },
     async change(session, request) {
       const owner = await account(session);
@@ -149,6 +186,8 @@ export function createWorkspacePublisher({
       const site = await publicationStatus(db, { owner, projectId }, check);
       return {
         ...site,
+        forms: forms && !!inbox,
+        form: inbox && site.epoch > 0 ? await inbox.summary(await formIdFor(projectId)) : null,
         slots: { used: await accountSites(db, owner), limit: (await limits(owner)).accountSites },
       };
     },

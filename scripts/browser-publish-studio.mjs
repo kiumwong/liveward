@@ -6,8 +6,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { createAccountWorkspaceCandidateRouter } from "../src/account-workspace-candidate.mjs";
+import { storeReply } from "../src/form-reply.mjs";
+import { formIdFor } from "../src/site-forms.mjs";
 import worker from "../src/worker.mjs";
 import { publicationApp, studio } from "../tests/fixtures/publication-app.mjs";
+import { d1 } from "../tests/fixtures/static-cloud.mjs";
 
 const shots = process.argv[2];
 const ORIGIN = "https://liveward-sites.example.workers.dev";
@@ -17,9 +20,9 @@ const PAGE = (text) =>
 const type = (path) =>
   path.endsWith(".css") ? "text/css" : /\.m?js$/.test(path) ? "text/javascript" : "text/html";
 
-async function open(browser, { width, publishing = true, project = true }) {
-  const app = await publicationApp({ after: (f) => cleanup.push(f) });
-  const site = project && app.project(app.a, PAGE("One"));
+async function open(browser, { width, publishing = true, project = true, forms = false, html }) {
+  const app = await publicationApp({ after: (f) => cleanup.push(f) }, { forms });
+  const site = project && app.project(app.a, html ?? PAGE("One"));
   // Saved once, as Studio's own Save would leave it.
   if (site)
     app.sql
@@ -95,6 +98,8 @@ async function open(browser, { width, publishing = true, project = true }) {
     const change = request.method() === "POST" && url.pathname.endsWith("/publication");
     if (change) net.changes.push(request.postDataJSON());
     if (url.pathname.startsWith("/api/")) net.paths.push(request.method() + " " + url.pathname);
+    if (net.slow && request.method() === "GET" && url.pathname.endsWith("/replies"))
+      await new Promise((done) => setTimeout(done, 500));
     const headers = new Headers(await request.allHeaders());
     headers.set("Cookie", net.session ? app.cookie(net.session) : "");
     const init = { method: request.method(), headers, body: request.postData() ?? undefined };
@@ -355,6 +360,164 @@ async function journey(browser, width) {
   await ui.context.close();
 }
 
+// Turning the form on, reading what visitors sent, and turning it off again.
+async function formReplies(browser, width) {
+  const ui = await open(browser, {
+    width,
+    forms: true,
+    html: PAGE("Ana and Tom").replace(
+      "</body>",
+      "<form><label>Name <input></label><button>Send RSVP</button></form></body>",
+    ),
+  });
+  const { app, page, net, site } = ui;
+  const formId = await formIdFor(site.id);
+  const evil = '<img src=x onerror="window.ran=1">';
+  const add = (n, name, note = "") =>
+    storeReply(d1(app.replies), {
+      id: n.toString(16).padStart(32, "0"),
+      formId,
+      no: 1,
+      answers: [
+        ["Your name", name],
+        ["Email", `guest${n}@example.com`],
+        ["Will you come?", n % 2 ? "Yes, of course" : "Sorry, no"],
+        ["Message", note],
+      ],
+      now: Date.now() - (40 - n) * 3600000,
+    });
+  const reply = (name) => page.locator(".lwp-replies > li", { hasText: name });
+  const visit = () => app.visit(ui.url("ana-and-tom"));
+  const fits = async () =>
+    assert.equal(
+      await page.evaluate(
+        () =>
+          globalThis.document.documentElement.scrollWidth -
+          globalThis.document.documentElement.clientWidth,
+      ),
+      0,
+      "no sideways scrolling at " + width,
+    );
+  try {
+    await ui.openProject();
+    await ui.toPublish();
+    await ui.sees("Private draft");
+    assert.equal(await page.getByText("Form replies").isVisible(), false);
+    await page.locator(".lwp").getByLabel("Website name").fill("ana-and-tom");
+    // The choice comes first, and needs an address visitors can write to.
+    await ui.button("Publish website").click();
+    await ui.sees("Turn on your form?");
+    await ui.dialog("Turn on form").click();
+    await ui.sees("Enter an email address");
+    await page.getByLabel("Contact email shown next to the form").fill("ana@example.com");
+    await ui.shot("forms-1-choice");
+    await ui.dialog("Turn on form").click();
+    await ui.sees("Your form will be on. Visitors see ana@example.com next to it.");
+    await ui.shot("forms-2-confirm");
+    assert.equal(net.changes.length, 0, "nothing is sent before the last question");
+    await ui.dialog("Publish website").click();
+    await ui.sees("Publishing…");
+    await app.tick();
+    await ui.sees("Website published");
+    assert.match(await visit(), /<form data-liveward-form-id/);
+    await ui.sees("No replies yet.");
+
+    for (let n = 1; n <= 28; n++) await add(n, n === 3 ? evil : "Guest " + n);
+    await add(29, "Priya Shah", "Can’t wait!\nIs there parking near the hall?");
+    await ui.button("Back to editor").click();
+    await ui.toPublish();
+    await ui.sees("29 new. 29 replies in all.");
+    await page.locator(".lwp-side").scrollIntoViewIfNeeded();
+    await ui.shot("forms-3-publish-page");
+    await ui.button("Read replies").click();
+    await ui.sees("29 replies");
+    await fits();
+    await ui.shot("forms-4-replies");
+    assert.equal(await page.locator(".lwp-replies > li").count(), 25);
+    await ui.button("Show older replies").click();
+    await reply("guest1@example.com").waitFor();
+    assert.equal(await page.locator(".lwp-replies > li").count(), 29);
+    assert.equal(await reply(evil).count(), 1, "an answer is only ever text");
+    assert.equal(await page.evaluate(() => globalThis.ran), undefined);
+
+    const [file] = await Promise.all([
+      page.waitForEvent("download"),
+      ui.button("Download spreadsheet").click(),
+    ]);
+    assert.equal(file.suggestedFilename(), "Cafe replies.csv");
+    const csv = await readFile(await file.path(), "utf8");
+    assert.equal(csv.match(/@example\.com/g).length, 29);
+
+    await reply("guest28@example.com").getByRole("button").click();
+    await ui.shot("forms-5-delete");
+    await ui.dialog("Delete").click();
+    await ui.sees("28 replies");
+    assert.equal(await reply("guest28@example.com").count(), 0);
+    await ui.button("Stop taking replies").click();
+    await ui.sees("nobody can send it");
+    assert.equal(await add(30, "Late"), "none");
+    await ui.button("Take replies again").click();
+    await ui.button("Stop taking replies").waitFor();
+
+    // Another tab for a moment, and back to the same replies.
+    for (const state of ["hidden", "visible"])
+      await page.evaluate((value) => {
+        Object.defineProperty(globalThis.document, "visibilityState", {
+          configurable: true,
+          get: () => value,
+        });
+        globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+      }, state);
+    await ui.sees("28 replies");
+    assert.equal(await page.locator(".lwp-new").count(), 0, "new only until they were shown");
+    await add(31, "Just in time");
+    await ui.button("Delete all").click();
+    net.slow = true;
+    await ui.dialog("Delete all").click();
+    await ui.sees("1 reply");
+    assert.equal(await page.locator(".lwp-replies > li").count(), 0, "deleted replies are gone");
+    // One that was never shown is kept.
+    await reply("Just in time").waitFor();
+    net.slow = false;
+    // Every reply on screen was deleted while another arrived: show it first.
+    await add(32, "Even later");
+    await reply("Just in time").getByRole("button").click();
+    await ui.dialog("Delete").click();
+    await ui.button("Show new replies").click();
+    await reply("Even later").waitFor();
+
+    // Off again without another edit, then the replies' last date.
+    await ui.button("Back to publish").click();
+    await ui.button("Form settings").click();
+    assert.equal(
+      await page.getByLabel("Contact email shown next to the form").inputValue(),
+      "ana@example.com",
+    );
+    await ui.dialog("Leave it off").click();
+    await ui.sees("The replies you have are deleted after 30 days.");
+    await ui.dialog("Update website").click();
+    await ui.sees("Updating…");
+    await app.tick();
+    await ui.sees("Website updated");
+    assert.doesNotMatch(await visit(), /<form/);
+    await ui.sees("The form is offline.");
+    await ui.button("Turn on form").waitFor();
+
+    await ui.button("Read replies").click();
+    await ui.sees("deleted 30 days after it stopped");
+    net.session = 0;
+    await ui.button("Download spreadsheet").click();
+    await ui.sees("Sign in again to continue.");
+    assert.equal(await page.locator(".lwp-replies > li").count(), 0);
+    assert.deepEqual([net.errors, net.outside], [[], []]);
+  } catch (e) {
+    await ui.shot("fail-forms");
+    console.log(width, net);
+    throw e;
+  }
+  await ui.context.close();
+}
+
 // Without the server's switch, Studio is as it was.
 async function off(browser) {
   const ui = await open(browser, { width: 1440, publishing: false });
@@ -384,10 +547,12 @@ try {
     firstSave(browser, 1440, false),
     firstSave(browser, 390, false),
     firstSave(browser, 390, true),
+    formReplies(browser, 1440),
+    formReplies(browser, 390),
     off(browser),
   ]);
   console.log(
-    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out and switched off, each checked against the public address",
+    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out, form replies and switched off, each checked against the public address",
   );
 } finally {
   await browser.close();

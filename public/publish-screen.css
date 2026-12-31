@@ -74,6 +74,11 @@
   align-items: start;
   gap: 20px;
 }
+.lwp-side {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
 .lwp-stack {
   display: grid;
   gap: 16px;
@@ -247,6 +252,60 @@
   }
   .lwp-panel .lwp-line > * {
     flex: 1;
+  }
+}
+/* Form replies (replies-screen.mjs), in the same style. */
+.lwp-replies {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+}
+.lwp-replies > li {
+  padding: 18px 24px;
+}
+.lwp-replies dl {
+  display: grid;
+  grid-template-columns: minmax(110px, 200px) minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 12px 0 0;
+}
+.lwp-replies dt {
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.lwp-replies dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lwp-replies a {
+  color: var(--green);
+}
+.lwp-new {
+  margin-inline-start: 8px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: #dcece0;
+  color: var(--green);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+@media (max-width: 760px) {
+  .lwp-side {
+    gap: 12px;
+  }
+  .lwp-replies > li {
+    padding: 16px 18px;
+  }
+  .lwp-replies dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .lwp-replies dd {
+    margin-bottom: 10px;
   }
 }
 /* Inside Studio, the shell already sets the page width and margins. */

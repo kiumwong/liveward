@@ -26,17 +26,27 @@ export const LAUNCH_LIMITS = Object.freeze({ accountSites: 1, totalSites: 10 });
 export function publishingPorts(env) {
   const projection = env?.PUBLIC_SITES;
   if (typeof projection?.prepare !== "function" || projection === env.DB) return null;
+  // Bound only once the forms service exists (docs/V0.6-forms.md). Stored
+  // replies stay readable, and are still erased, with forms switched off.
+  const replies =
+    typeof env.FORM_REPLIES?.prepare === "function" &&
+    env.FORM_REPLIES !== env.DB &&
+    env.FORM_REPLIES !== projection
+      ? env.FORM_REPLIES
+      : null;
+  const forms = replies !== null && env.SITE_FORMS === "on";
   return {
     sitesOrigin: SITES_ORIGIN,
     projection,
+    replies,
+    forms,
     // Existing guarded publishing composition owns the feature. No new
     // release flag, binding, route or activation setting.
     build: createPageBuilder({
       planOf: async () => "free",
       badge: publishable,
       savedFavicon: true,
-      // Off unless the forms service is live too (docs/V0.6-forms.md).
-      forms: env.SITE_FORMS === "on",
+      forms,
     }),
     limits: async () => LAUNCH_LIMITS,
     check: (site) => siteServing(projection, site),
@@ -77,6 +87,7 @@ export async function runPublishingSchedule(event, env, log = console.log) {
       db,
       projection,
       check: ports.check,
+      replies: ports.replies,
     })),
   };
   if (takenDown || result.failed?.length || result.unknown)

@@ -7,6 +7,7 @@
 // or Restore. Editing or saving never touches the public site.
 import { createPublishClient } from "./publish-client.mjs";
 import { mountPublishScreen } from "./publish-screen.mjs";
+import { mountRepliesScreen } from "./replies-screen.mjs";
 
 // `seam`: Studio's stage owner. `mount`: the private workspace mount.
 // `getIdentity()`: the verified account, or null. `sectionGuard()`: whether a
@@ -22,13 +23,14 @@ export function createPublishStudioHost({
   holdLifecycle = () => () => {},
   createClient = createPublishClient,
   mountScreen = mountPublishScreen,
+  mountReplies = mountRepliesScreen,
 }) {
   const stage = doc.getElementById("reviewStage");
   if (!stage || typeof seam?.setPublishHost !== "function" || !mount?.readCanonicalHead)
     return null;
   const root = doc.createElement("div");
   let screen = null;
-  let bound = null; // { projectId, accountRef } on screen
+  let bound = null; // { projectId, accountRef, replies } on screen
   let resume = null; // the same, when a tab switch closed the website
   let reopening = false;
   let release = null;
@@ -162,9 +164,25 @@ export function createPublishStudioHost({
         return !unsaved() && (result?.kind === "saved" || result?.reason === "clean");
       },
       onExport: () => doc.getElementById("download")?.click(),
+      onReplies: openReplies,
+      hasForm: () => /<form\b/i.test(seam.getHtml() ?? ""),
     });
     screen.focus();
     return true;
+  }
+  // The replies take the publish screen's place, for the same website.
+  function openReplies() {
+    if (!bound) return;
+    screen?.close();
+    bound.replies = true;
+    screen = mountReplies({
+      root,
+      client,
+      projectId: bound.projectId,
+      title: seam.getTitle(),
+      onBack: open,
+    });
+    screen.focus();
   }
 
   // Studio closes the website whenever the tab is hidden, such as after "Open
@@ -174,7 +192,8 @@ export function createPublishStudioHost({
     if (!resume || bound) return;
     const at = head();
     if (at) {
-      if (same(at, resume)) open();
+      const { replies } = resume;
+      if (same(at, resume) && open() && replies) openReplies();
       resume = null;
       return;
     }
@@ -225,7 +244,7 @@ export function createPublishStudioHost({
       comeBack();
       seam.refreshPublish();
       paintSave();
-      screen?.draftChanged();
+      screen?.draftChanged?.();
     },
     get screen() {
       return screen;

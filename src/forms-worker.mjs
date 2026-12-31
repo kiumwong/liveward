@@ -4,27 +4,28 @@
 // reaches Studio, accounts or drafts.
 //
 // A published page runs no script, so the spam check can't be on it. The page
-// posts here (1), this shows a short check page that carries the answers along,
-// and that page posts again with proof that a person is there (2). Nothing is
-// stored before the proof is verified.
+// posts here (1), this shows a short check page that carries the answers along
+// encrypted (form-seal.mjs), and that page posts again with proof that a person
+// is there (2). Nothing is stored before the proof is verified.
 //
 // Logs carry fixed codes only: never an answer, address or visitor.
 import { verifyTurnstile } from "./auth/turnstile.mjs";
-import { readReply, replyExists, storeReply } from "./form-reply.mjs";
+import { expireReplies, findReply, isPaused, readReply, storeReply } from "./form-reply.mjs";
+import { openReply, sealReply } from "./form-seal.mjs";
 import { FORMS_ORIGIN, SITES_ORIGIN } from "./site-csp.mjs";
 import { escapeHtml, fieldsVersion, TRAP } from "./site-forms.mjs";
 
 export const MAX_REPLY_BYTES = 65536;
-export const REPLY_DAYS = 365;
+// The sealed answers also hold the questions, and are longer as text.
+const MAX_SEALED_BYTES = 3 * MAX_REPLY_BYTES;
 const PATH = /^\/f\/([0-9a-f]{32})\/([1-3])\/([0-9a-f]{32})$/;
-const REPLY_ID = /^[0-9a-f]{32}$/;
 const ACTION = "site-form";
 const TURNSTILE = "https://challenges.cloudflare.com";
 
 const STYLE =
   "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f4f0;color:#1f2421;" +
   "font:17px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}main{box-sizing:border-box;width:100%;" +
-  "max-width:520px;padding:32px 24px}h1{font-size:28px;line-height:1.2;margin:0 0 12px}p,ul{margin:0 0 16px}" +
+  "max-width:520px;padding:32px 24px}h1{font-size:28px;line-height:1.2;margin:0 0 12px}h2{font-size:19px;margin:24px 0 4px}p,ul{margin:0 0 16px}" +
   "a{color:#1f2421}";
 
 const hex = (n) =>
@@ -68,21 +69,30 @@ const changed = (site) =>
     "This form has changed",
     "<p>Your answers were not sent. Open the current form and fill it in again.</p>" + backTo(site),
   );
+const expired = (site) =>
+  page(
+    400,
+    "Please send your answers again",
+    "<p>This page can’t be used any more, and your answers were not sent. Go back to the form and send it again.</p>" +
+      backTo(site),
+  );
+const tooLong = () =>
+  page(413, "Your answers are too long", "<p>Go back, shorten them and send again.</p>");
 const thanks = (site) => page(200, "Thank you", "<p>Your answers were sent.</p>" + backTo(site));
 
-// Returns the text, or null when it is too long or not text.
+// Returns { text, size }, or null when it is too long or not text.
 async function readBody(request) {
   const reader = request.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return { text: "", size: 0 };
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let size = 0;
   let text = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
+      if (done) return { text: text + decoder.decode(), size };
       size += value.byteLength;
-      if (size > MAX_REPLY_BYTES) break;
+      if (size > MAX_SEALED_BYTES) break;
       text += decoder.decode(value, { stream: true });
     }
   } catch {
@@ -104,16 +114,15 @@ const findForm = (db, formId, no) =>
     .bind(formId, no)
     .first();
 
-function checkPage(fields, params, siteKey, id) {
-  let hidden = `<input type="hidden" name="reply" value="${id}">`;
-  for (const { n } of fields)
-    for (const value of params.getAll(n))
-      if (value) hidden += `<input type="hidden" name="${n}" value="${escapeHtml(value)}">`;
+async function checkPage(env, form, answers, now) {
+  const id = hex(16);
+  const sealed = await sealReply(env.TURNSTILE_SECRET_KEY, form, { id, answers }, now);
   return page(
     200,
     "One quick check",
     `<p>We’re making sure you’re a person. This usually takes a moment, and then your answers are sent.</p>` +
-      `<form method="post" id="reply">${hidden}<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}"` +
+      `<form method="post" id="reply"><input type="hidden" name="sealed" value="${sealed}">` +
+      `<div class="cf-turnstile" data-sitekey="${escapeHtml(env.TURNSTILE_SITE_KEY)}"` +
       ` data-action="${ACTION}" data-cdata="${id}" data-callback="lwSend" data-error-callback="lwFail"></div></form>` +
       `<p id="problem" role="alert"></p><noscript><p>Turn on JavaScript to send your answers.</p></noscript>`,
     "<script>let sent=false;" +
@@ -122,6 +131,37 @@ function checkPage(fields, params, siteKey, id) {
       `</script><script src="${TURNSTILE}/turnstile/v0/api.js" async defer></script>`,
   );
 }
+
+// The guest's answers, before the check: read, sealed and shown nowhere.
+async function firstStep(env, { fields, params, binding, formId, site, now }) {
+  // A bot filled in the field people can't see. Don't tell it.
+  if (params.get(TRAP)) return thanks(site);
+  if (await isPaused(env.FORM_REPLIES, formId)) return closed();
+  const { answers, problems } = readReply(fields, params);
+  if (problems)
+    return page(
+      422,
+      "Check your answers",
+      `<ul>${problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` +
+        "<p>Your answers were not sent. Go back to change them.</p>",
+    );
+  return checkPage(env, binding, answers, now);
+}
+
+// Linked beside every working form. It is served here, not by Studio, so it is
+// public only once forms are.
+const privacy = () =>
+  page(
+    200,
+    "Form privacy",
+    "<p>This page is about forms on websites made with Liveward.</p>" +
+      "<h2>Who gets your answers</h2><p>The owner of the website you sent the form from. They decide how to use your answers. Their contact address is next to the form. Ask them to see, correct or delete what you sent.</p>" +
+      "<h2>What Liveward does</h2><p>We store your answers and the time you sent them, so the owner can read, download and delete them. We don’t use them for anything else.</p>" +
+      "<p>Our hosting provider, Cloudflare, processes them for us. Its Turnstile check confirms you’re a person. We use your network address for a moment to limit spam, and don’t store it with your answers.</p>" +
+      "<h2>How long we keep them</h2><p>Up to 12 months. We delete them sooner if the owner does, or 30 days after the form goes offline. Deleted answers can stay in backups for up to 30 more days. The owner may keep their own copy.</p>" +
+      "<h2>What not to send</h2><p>Never send passwords, card or bank details, or identity numbers through these forms.</p>" +
+      '<h2>Contact Liveward</h2><p>Email <a href="mailto:job1000@muse.ai">job1000@muse.ai</a> if you can’t reach the owner, or to report a form.</p>',
+  );
 
 const ready = (env) =>
   env?.SITE_FORMS === "on" &&
@@ -134,6 +174,7 @@ const ready = (env) =>
 
 export async function handleForm(request, env, { now = Date.now, fetch: send } = {}) {
   const url = new URL(request.url);
+  if (url.pathname === "/privacy" && request.method === "GET") return privacy();
   const match = PATH.exec(url.pathname);
   if (!match || url.search) return closed();
   if (request.method !== "POST") {
@@ -153,31 +194,28 @@ export async function handleForm(request, env, { now = Date.now, fetch: send } =
   const type = request.headers.get("Content-Type") ?? "";
   if (!/^application\/x-www-form-urlencoded\s*(?:;|$)/i.test(type)) return closed(415);
   const body = await readBody(request);
-  if (body === null)
-    return page(413, "Your answers are too long", "<p>Go back, shorten them and send again.</p>");
+  if (body === null) return tooLong();
   const form = await findForm(env.PUBLIC_SITES, formId, no);
   if (!form) return closed();
   const site = form.site_id;
   // The owner changed the questions after this guest opened the page.
   if ((await fieldsVersion(form.fields)) !== version) return changed(site);
   const fields = JSON.parse(form.fields);
-  const params = new URLSearchParams(body);
-  // A bot filled in the field people can't see. Don't tell it.
-  if (params.get(TRAP)) return thanks(site);
-  const { answers, problems } = readReply(fields, params);
-  if (problems)
-    return page(
-      422,
-      "Check your answers",
-      `<ul>${problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` +
-        "<p>Your answers were not sent. Go back to change them.</p>",
-    );
-  const id = params.get("reply");
+  const params = new URLSearchParams(body.text);
+  const binding = `${formId}/${no}/${version}`;
+  const sealed = params.get("sealed");
+  if (sealed === null) {
+    if (body.size > MAX_REPLY_BYTES) return tooLong();
+    return firstStep(env, { fields, params, binding, formId, site, now: now() });
+  }
+  const opened = await openReply(env.TURNSTILE_SECRET_KEY, binding, sealed, now());
+  if (!opened) return expired(site);
+  const { id, answers } = opened;
+  const reply = { id, formId, no, answers };
   const proof = params.get("cf-turnstile-response");
-  if (!REPLY_ID.test(id ?? "") || !proof)
-    return checkPage(fields, params, env.TURNSTILE_SITE_KEY, hex(16));
+  if (!proof) return checkPage(env, binding, answers, now());
   // Sent twice, for example by a double tap: already stored.
-  if (await replyExists(env.FORM_REPLIES, id)) return thanks(site);
+  if ((await findReply(env.FORM_REPLIES, reply)) === "stored") return thanks(site);
   const check = await verifyTurnstile(proof, {
     secret: env.TURNSTILE_SECRET_KEY,
     studioOrigin: FORMS_ORIGIN,
@@ -192,16 +230,18 @@ export async function handleForm(request, env, { now = Date.now, fetch: send } =
   }
   if (check.status !== "verified") {
     // The proof works once, so the second of two fast sends is refused.
-    if (await replyExists(env.FORM_REPLIES, id)) return thanks(site);
-    return checkPage(fields, params, env.TURNSTILE_SITE_KEY, hex(16));
+    if ((await findReply(env.FORM_REPLIES, reply)) === "stored") return thanks(site);
+    return checkPage(env, binding, answers, now());
   }
   // The page may have changed or gone while the check ran. The two databases
   // share no transaction, so a change in the instant after this read is missed.
   const current = await findForm(env.PUBLIC_SITES, formId, no);
   if (!current) return closed();
   if (current.fields !== form.fields) return changed(site);
-  if (await storeReply(env.FORM_REPLIES, { id, formId, no, answers, now: now() }))
-    return thanks(site);
+  const outcome = await storeReply(env.FORM_REPLIES, { ...reply, now: now() });
+  if (outcome === "stored") return thanks(site);
+  if (outcome === "conflict") return expired(site);
+  if (await isPaused(env.FORM_REPLIES, formId)) return closed();
   console.log(JSON.stringify({ forms: "limit_reached" }));
   return later(site);
 }
@@ -215,12 +255,13 @@ export default {
       return later(null);
     }
   },
-  // Daily: replies are kept for at most a year, as the form's notice says.
-  // It runs with forms off too.
+  // Daily, with forms off too: what the form's notice says about how long
+  // replies are kept.
   async scheduled(event, env) {
-    if (typeof env?.FORM_REPLIES?.prepare !== "function") return;
-    await env.FORM_REPLIES.prepare("DELETE FROM form_replies WHERE received_at < ?1")
-      .bind(event.scheduledTime - REPLY_DAYS * 86400000)
-      .run();
+    if (
+      typeof env?.FORM_REPLIES?.prepare === "function" &&
+      typeof env.PUBLIC_SITES?.prepare === "function"
+    )
+      await expireReplies(env.FORM_REPLIES, env.PUBLIC_SITES, event.scheduledTime);
   },
 };
