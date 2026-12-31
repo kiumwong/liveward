@@ -1,0 +1,35 @@
+{
+  // The forms service: src/forms-worker.mjs (docs/V0.6-forms.md). NOT DEPLOYED.
+  // It needs founder approval, its own Workers Builds connection from `main`,
+  // the FORM_REPLIES database created (its ID goes below) and the secret
+  // TURNSTILE_SECRET_KEY plus the variable TURNSTILE_SITE_KEY set in the
+  // dashboard. SITE_FORMS must be "on" here and in Studio.
+  "name": "liveward-forms",
+  "main": "src/forms-worker.mjs",
+  "compatibility_date": "2026-03-24",
+  "d1_databases": [
+    // Read only by this Worker: which forms are on live pages.
+    {
+      "binding": "PUBLIC_SITES",
+      "database_name": "liveward-public-sites",
+      "database_id": "88e938f0-45ec-4e2f-98f2-d14add04f967",
+    },
+    {
+      "binding": "FORM_REPLIES",
+      "database_name": "liveward-form-replies",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "form-replies-migrations",
+    },
+  ],
+  // Approximate, and counted separately in each Cloudflare location. One reply
+  // is two requests.
+  "ratelimits": [
+    { "name": "VISITOR_LIMIT", "namespace_id": "6201", "simple": { "limit": 20, "period": 60 } },
+    { "name": "FORM_LIMIT", "namespace_id": "6202", "simple": { "limit": 120, "period": 60 } },
+  ],
+  "triggers": { "crons": ["41 4 * * *"] },
+  "observability": { "enabled": true },
+  "keep_vars": true,
+  "workers_dev": true,
+  "preview_urls": false,
+}

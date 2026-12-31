@@ -165,11 +165,11 @@ const NOT_FOUND =
   "<body><p>This site is not available.</p></body></html>";
 
 // One rule for every path; well inside the 100-rule and 2,000-character limits.
-export function headersFile() {
+export function headersFile(csp = SITE_CSP) {
   const lines = [
     "/*",
     ...Object.entries(PUBLIC_HEADERS).map(([k, v]) => "  " + k + ": " + v),
-    "  Content-Security-Policy: " + SITE_CSP,
+    "  Content-Security-Policy: " + csp,
   ];
   return lines.join("\n") + "\n";
 }
@@ -409,6 +409,7 @@ function apiClient({ accountId, token, fetch: fetchImpl, deadline, now }) {
 // target. Returns { files, uploaded } or throws StaticDeployError; a throw
 // from the final PUT is "deploy_*" and its outcome is unknown.
 export async function deployGeneration({
+  csp = SITE_CSP,
   api,
   store,
   projection,
@@ -508,7 +509,7 @@ export async function deployGeneration({
         not_found_handling: "404-page",
         // The API takes the header rules here. Uploaded as a file, as Wrangler
         // projects keep them, they do nothing and the file itself is public.
-        _headers: headersFile(),
+        _headers: headersFile(csp),
       },
     },
   };
@@ -539,7 +540,14 @@ export async function deployGeneration({
 // returns 404 with the fixed headers. A newer generation on the origin is
 // reported as superseded and is never attributed to this upload.
 const DIGEST = /^[0-9a-f]{64}$/;
-export async function verifyServing({ origin, fetch: fetchImpl, generation, manifest, removed }) {
+export async function verifyServing({
+  origin,
+  fetch: fetchImpl,
+  generation,
+  manifest,
+  removed,
+  csp = SITE_CSP,
+}) {
   if (!ORIGIN.test(String(origin))) throw new StaticDeployError("invalid_origin");
   // Two absent or malformed digests must never compare equal as "verified".
   if (typeof manifest !== "string" || !DIGEST.test(manifest))
@@ -554,7 +562,7 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
     });
   const g = await get("/_liveward/generation.json");
   // Customer pages must never count as published without the isolation headers.
-  if (g.ok && g.headers.get("content-security-policy") !== SITE_CSP) {
+  if (g.ok && g.headers.get("content-security-policy") !== csp) {
     await g.body?.cancel().catch(() => {});
     return { verified: false, served: null, unprotected: true };
   }
@@ -573,7 +581,7 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
     const res = await get("/" + siteId + "/");
     // Only status and headers matter; release the body.
     await res.body?.cancel().catch(() => {});
-    if (res.status !== 404 || res.headers.get("content-security-policy") !== SITE_CSP)
+    if (res.status !== 404 || res.headers.get("content-security-policy") !== csp)
       return { verified: false, served, stillServed: siteId };
   }
   return { verified: true, served };
@@ -582,6 +590,9 @@ export async function verifyServing({ origin, fetch: fetchImpl, generation, mani
 // One reconcile run: take the lease, deploy the current projection, verify,
 // then record the outcome only if this run still owns the generation.
 export async function reconcile({
+  // The header every site is served with. A site served with another one is
+  // not confirmed, so changing it redeploys them.
+  csp = SITE_CSP,
   store: appStore,
   projection: appProjection,
   accountId,
@@ -662,6 +673,7 @@ export async function reconcile({
     }
     const api = apiClient({ accountId, token, fetch: fetchImpl, deadline, now });
     deployed = await deployGeneration({
+      csp,
       api,
       store,
       projection,
@@ -690,6 +702,7 @@ export async function reconcile({
   for (let look = 0; ; look++) {
     try {
       check = await verifyServing({
+        csp,
         origin,
         fetch: fetchImpl,
         generation,
@@ -854,7 +867,12 @@ export async function needsReconcile(store, projection) {
 // Anything wrong, such as a stale upload that landed late, marks the state
 // unknown so the next reconcile redeploys. The audit never uploads and is
 // fenced: it never overrides a newer run.
-export async function auditServing({ store, origin, fetch: fetchImpl = globalThis.fetch }) {
+export async function auditServing({
+  store,
+  origin,
+  fetch: fetchImpl = globalThis.fetch,
+  csp = SITE_CSP,
+}) {
   const [s] = await all(
     store,
     "SELECT generation, deployed_generation, state, manifest FROM static_deploy WHERE id = 1",
@@ -902,6 +920,7 @@ export async function auditServing({ store, origin, fetch: fetchImpl = globalThi
   let check;
   try {
     check = await verifyServing({
+      csp,
       origin,
       fetch: fetchImpl,
       generation: s.deployed_generation,
@@ -911,6 +930,7 @@ export async function auditServing({ store, origin, fetch: fetchImpl = globalThi
     // The marker must still be this generation after the page was checked.
     if (check.verified)
       check = await verifyServing({
+        csp,
         origin,
         fetch: fetchImpl,
         generation: s.deployed_generation,

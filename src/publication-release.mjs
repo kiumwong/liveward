@@ -10,10 +10,11 @@ import { publishable } from "./badge.mjs";
 import { createPageBuilder } from "./public-page.mjs";
 import { runStudioPublicationStep } from "./publication-schedule.mjs";
 import { takedown } from "./publication.mjs";
+import { SITES_ORIGIN } from "./site-csp.mjs";
 import { siteServing } from "./static-sites.mjs";
 import { d1Adapter } from "./workspace/publication.mjs";
 
-export const SITES_ORIGIN = "https://liveward-sites.liveward-studio.workers.dev";
+export { SITES_ORIGIN };
 export const PUBLISHING_CRON = "* * * * *";
 // Launch capacity. Every account is Free until plans are sold: one live
 // website, with the "Made with Liveward" line. The total stays well under
@@ -34,6 +35,8 @@ export function publishingPorts(env) {
       planOf: async () => "free",
       badge: publishable,
       savedFavicon: true,
+      // Off unless the forms service is live too (docs/V0.6-forms.md).
+      forms: env.SITE_FORMS === "on",
     }),
     limits: async () => LAUNCH_LIMITS,
     check: (site) => siteServing(projection, site),
