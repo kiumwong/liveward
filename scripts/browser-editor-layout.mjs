@@ -20,6 +20,7 @@ try {
     [760, 600],
     [390, 844],
     [390, 600],
+    [320, 600],
   ]) {
     const page = await browser.newPage({ viewport: { width, height } });
     await page.setContent('<main id="studioMain"></main>');
@@ -44,9 +45,16 @@ try {
         }
         panel.scrollTop = 0;
         const row = tabs.getBoundingClientRect();
+        const firstTop = buttons[0].getBoundingClientRect().top;
         const safe = buttons.every((button) => {
           const r = button.getBoundingClientRect();
+          const textRange = document.createRange();
+          textRange.selectNodeContents(button);
+          const label = textRange.getBoundingClientRect();
           return (
+            Math.abs(r.top - firstTop) <= 1 &&
+            label.left >= r.left &&
+            label.right <= r.right + 1 &&
             r.height >= 44 &&
             r.top >= row.top &&
             r.bottom <= row.bottom + 1 &&
