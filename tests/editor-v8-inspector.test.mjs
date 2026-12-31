@@ -78,3 +78,17 @@ test("disclosure choice is user-only: no toggle listener, closed stays closed", 
   assert.match(app, /group\.open = group\.dataset\.userOpen === "1"/);
   assert.match(app, /group\.dataset\?\.inspectorGroup === "sections"/);
 });
+
+test("Dot #295: focus visible summary, honest whole-site refine placeholder", () => {
+  const html = read("public/index.html");
+  assert.match(html, /id="sectionsSummary"[^>]*>Page sections</);
+  assert.match(html, /placeholder="Describe a change to the whole website/);
+  assert.doesNotMatch(html, /selected section or the whole website/);
+  const app = read("public/app.js");
+  assert.match(app, /\$\("sectionsSummary"\) \|\| \$\("editorHeading"\)/);
+  assert.doesNotMatch(app, /heading && !heading\.hidden \? heading/);
+  const fixture = read("scripts/browser-feature-picker.mjs");
+  assert.match(fixture, /data-inspector-group="refine".*summary/);
+  assert.match(fixture, /summaryBox\.height >= 44/);
+  assert.doesNotMatch(fixture, /#tabRefine/);
+});

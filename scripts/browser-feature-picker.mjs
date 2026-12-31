@@ -248,7 +248,14 @@ try {
     // the code tab; revealing the preview must show that new page.
     const firstMarker = lastMarker;
     await tab.click("#showCode");
-    await tab.evaluate(() => document.querySelector("#tabRefine").click()); // #281 unified inspector: tabs hidden workspace-on, Refine region stacked
+    // #281/Dot: click the visible Refine disclosure summary (real pointer),
+    // verify 44px geometry + expansion; no hidden-tab programmatic click.
+    const refineSummary = tab.locator('[data-inspector-group="refine"] > summary');
+    await refineSummary.scrollIntoViewIfNeeded();
+    const summaryBox = await refineSummary.boundingBox();
+    assert.ok(summaryBox && summaryBox.height >= 44, "Refine summary under 44px");
+    await refineSummary.click();
+    await tab.locator("#refineInput").waitFor({ state: "visible" });
     await tab.fill("#refineInput", "Make the menu warmer.");
     await tab.click("#refine");
     await tab.locator("#candidateApply").waitFor({ state: "visible" });

@@ -2689,8 +2689,9 @@ function syncEditorPanels() {
   if (on) {
     renderSectionsOutline();
     if (focusInTabs) {
-      const heading = $("sectionsHeading");
-      (heading && !heading.hidden ? heading : $("editorHeading"))?.focus?.();
+      // #sectionsHeading is display:none workspace-on; focus the visible
+      // Page sections summary instead (Dot #295 correction).
+      ($("sectionsSummary") || $("editorHeading"))?.focus?.();
     }
   }
 }
@@ -2711,7 +2712,8 @@ $("addSection") &&
   ($("addSection").onclick = () => {
     $("addSectionStatus").textContent =
       "Adding new sections isn't available yet. Select an existing section above to edit it.";
-    $("sectionsHeading")?.focus?.();
+    const on = document.documentElement?.dataset?.workspaceMount === "on";
+    (on ? $("sectionsSummary") : $("sectionsHeading"))?.focus?.();
   });
 function selectTab(name) {
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {

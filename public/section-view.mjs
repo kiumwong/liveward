@@ -11,11 +11,93 @@ const esc = (s) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
 
+// Editable fields per section kind, mirroring the server contract in
+// src/section.mjs (the browser cannot import src/). The server stays
+// the validation authority: body is capped at 2000 chars, title and
+// ctaLabel at 160, no field may be emptied (there is no delete in the
+// edit contract), and ctaLabel/ctaTarget always travel as a pair
+// whose target is another section's id (src/section-rules.mjs).
+export const SECTION_FIELDS_BY_KIND = Object.freeze({
+  header: Object.freeze(["title", "ctaLabel", "ctaTarget"]),
+  hero: Object.freeze(["title", "body", "ctaLabel", "ctaTarget"]),
+  services: Object.freeze(["title", "body"]),
+  menu: Object.freeze(["title", "body"]),
+  about: Object.freeze(["title", "body"]),
+  gallery: Object.freeze(["title", "body"]),
+  contact: Object.freeze(["title", "body"]),
+  footer: Object.freeze(["title", "body"]),
+});
+export const SECTION_TEXT_FIELDS = Object.freeze(["title", "body", "ctaLabel", "ctaTarget"]);
+
+const selectedSection = (session) =>
+  session.base?.manifest?.sections?.find((s) => s.id === session.selectedId) ?? null;
+
+// Effective field values for the selected section: a typed value wins,
+// then an attempted (draftChanges) value, then the saved field. Absent
+// fields read as "" so optional Description/button controls can render
+// empty without claiming the field exists on the saved revision.
+export function sectionFieldValues(session, typed = {}) {
+  const fields = selectedSection(session)?.fields ?? {};
+  const values = {};
+  for (const key of SECTION_TEXT_FIELDS)
+    values[key] =
+      typeof typed?.[key] === "string"
+        ? typed[key]
+        : typeof session.draftChanges?.[key] === "string"
+          ? session.draftChanges[key]
+          : typeof fields[key] === "string"
+            ? fields[key]
+            : "";
+  return values;
+}
+
+// The changes payload for Preview: only fields that differ from the
+// saved revision, restricted to what this kind supports. Sending an
+// untouched optional field would fail server-side (empty text, or a
+// field the kind does not have), and a half-filled button must reach
+// the adapter as a pair so its empty-field guard blocks it with the
+// typed text kept, instead of silently dropping one half here. With
+// nothing changed, re-preview the heading (the previous behaviour);
+// a body-only section falls back to its first saved field.
+export function buildSectionChanges(session, typed = {}) {
+  const selected = selectedSection(session);
+  const supported = SECTION_FIELDS_BY_KIND[selected?.kind] ?? ["title"];
+  const fields = selected?.fields ?? {};
+  const values = sectionFieldValues(session, typed);
+  const changes = {};
+  for (const key of supported)
+    if (values[key] !== (typeof fields[key] === "string" ? fields[key] : ""))
+      changes[key] = values[key];
+  if ("ctaLabel" in changes || "ctaTarget" in changes) {
+    changes.ctaLabel = values.ctaLabel;
+    changes.ctaTarget = values.ctaTarget;
+  }
+  if (!Object.keys(changes).length) {
+    const fallback = supported.find((key) => values[key]) ?? "title";
+    changes[fallback] = values[fallback];
+  }
+  return changes;
+}
+
 const BUSY = ["applying"]; // + session write/preview in-flight below
 export function sectionControlsView(session) {
   const sections = session.base?.manifest?.sections ?? [];
   const selected = sections.find((s) => s.id === session.selectedId) ?? null;
   const title = session.draftChanges?.title ?? selected?.fields?.title ?? selected?.title ?? "";
+  const values = sectionFieldValues(session);
+  const supported = SECTION_FIELDS_BY_KIND[selected?.kind] ?? ["title"];
+  const sectionLabel = (s, i) => {
+    const raw =
+      typeof s.label === "string" && s.label
+        ? s.label
+        : typeof s.kind === "string" && s.kind
+          ? `${s.kind[0].toUpperCase()}${s.kind.slice(1)}`
+          : s.id;
+    const dup =
+      sections.filter((x) => (typeof x.label === "string" && x.label ? x.label : x.id) === raw)
+        .length > 1;
+    return dup ? `${raw} (${i + 1})` : raw;
+  };
   const st = session.state;
   // Terminal/entry states stay editable with the selection retained
   // (Job #69 8122590522): browsing (entry), applied, undone and
@@ -45,22 +127,27 @@ export function sectionControlsView(session) {
       (sections.length > 0 &&
         (sections.some((s) => typeof s.id !== "string" || !s.id) ||
           new Set(sections.map((s) => s.id)).size !== sections.length)),
-    sections: sections.map((s, i) => {
-      const raw =
-        typeof s.label === "string" && s.label
-          ? s.label
-          : typeof s.kind === "string" && s.kind
-            ? `${s.kind[0].toUpperCase()}${s.kind.slice(1)}`
-            : s.id;
-      const dup =
-        sections.filter((x) => (typeof x.label === "string" && x.label ? x.label : x.id) === raw)
-          .length > 1;
-      return {
-        id: s.id,
-        label: dup ? `${raw} (${i + 1})` : raw,
-        selected: s.id === session.selectedId,
-      };
-    }),
+    sections: sections.map((s, i) => ({
+      id: s.id,
+      label: sectionLabel(s, i),
+      selected: s.id === session.selectedId,
+    })),
+    kind: selected?.kind ?? null,
+    body: values.body,
+    ctaLabel: values.ctaLabel,
+    ctaTarget: values.ctaTarget,
+    supportsBody: supported.includes("body"),
+    supportsCta: supported.includes("ctaLabel"),
+    // A saved button exists only when both halves are on the revision;
+    // a half-typed pair is an attempt, not a button yet.
+    hasCta:
+      typeof selected?.fields?.ctaLabel === "string" &&
+      typeof selected?.fields?.ctaTarget === "string",
+    // Button destinations: every other section (a button never targets
+    // its own section), labelled the same way as the section picker.
+    ctaTargets: sections
+      .map((s, i) => ({ id: s.id, label: sectionLabel(s, i) }))
+      .filter((s) => s.id !== session.selectedId),
     busy: st === "applying" || !!session._writeBusy || !!session._previewInFlight,
     unsavedChanges: !!session.draftChanges && st !== "previewing",
     canReload:
@@ -99,6 +186,13 @@ export function sectionControlsView(session) {
           ),
       },
       title: { disabled: !canEdit || !!session._writeBusy },
+      body: { disabled: !canEdit || !!session._writeBusy },
+      ctaLabel: {
+        disabled: !canEdit || !!session._writeBusy || !sections.some((s) => s.id !== selected?.id),
+      },
+      ctaTarget: {
+        disabled: !canEdit || !!session._writeBusy || !sections.some((s) => s.id !== selected?.id),
+      },
       preview: { disabled: !canEdit || st === "previewing" || !!session._writeBusy },
       apply: { disabled: st !== "previewing" || !!session._writeBusy },
       cancel: {
@@ -146,6 +240,49 @@ export function sectionControlsView(session) {
   };
 }
 
+// Description (body) and button (ctaLabel/ctaTarget) controls, shown
+// only for kinds whose contract carries those fields — a header has no
+// description and most sections have no button, so offering the boxes
+// there would be a dead control the server rejects. Optional fields
+// render empty when absent; leaving both button boxes empty adds no
+// button, and the hint says a saved button cannot be removed here
+// because the edit contract has no delete.
+function renderDescription(view, panelId) {
+  if (!view.supportsBody) return "";
+  const invalid = view.state === "invalid" ? ' aria-invalid="true"' : "";
+  const describedBy =
+    view.state === "invalid" && view.message ? ` aria-describedby="${esc(panelId)}-msg"` : "";
+  return `
+  <label for="${esc(panelId)}-body">Description</label>
+  <textarea id="${esc(panelId)}-body" data-section-body rows="4" maxlength="2000" autocomplete="off"${invalid}${describedBy} ${view.controls.body.disabled ? "disabled" : ""}>${esc(view.body)}</textarea>`;
+}
+function renderCta(view, panelId) {
+  if (!view.supportsCta) return "";
+  const invalid = view.state === "invalid" ? ' aria-invalid="true"' : "";
+  const hint = !view.ctaTargets.length
+    ? "A button needs another section to link to."
+    : view.hasCta
+      ? "Button text and where it goes change together. A button can't be removed here yet."
+      : "Optional. Fill in both to add a button to this section.";
+  const opts =
+    `<option value="" ${view.ctaTarget ? "" : "selected"}>Choose a section</option>` +
+    view.ctaTargets
+      .map(
+        (s) =>
+          `<option value="${esc(s.id)}" ${s.id === view.ctaTarget ? "selected" : ""}>${esc(s.label)}</option>`,
+      )
+      .join("");
+  return `
+  <fieldset class="section-cta">
+  <legend>Button</legend>
+  <label for="${esc(panelId)}-cta-label">Button text</label>
+  <input id="${esc(panelId)}-cta-label" data-section-cta-label value="${esc(view.ctaLabel)}" maxlength="160" autocomplete="off"${invalid} aria-describedby="${esc(panelId)}-cta-hint" ${view.controls.ctaLabel.disabled ? "disabled" : ""}>
+  <label for="${esc(panelId)}-cta-target">Button goes to</label>
+  <select id="${esc(panelId)}-cta-target" data-section-cta-target${invalid} aria-describedby="${esc(panelId)}-cta-hint" ${view.controls.ctaTarget.disabled ? "disabled" : ""}>${opts}</select>
+  <p class="section-note" id="${esc(panelId)}-cta-hint">${esc(hint)}</p>
+  </fieldset>`;
+}
+
 export function renderSectionPanel(view, ids = {}) {
   const panelId = ids.panel ?? "section-panel";
   if (view.unsupported)
@@ -174,7 +311,7 @@ export function renderSectionPanel(view, ids = {}) {
   <label for="${esc(panelId)}-select">Section</label>
   <select id="${esc(panelId)}-select" data-section-select ${view.controls.select.disabled ? "disabled" : ""}>${opts}</select>
   <label for="${esc(panelId)}-title">Heading</label>
-  <input id="${esc(panelId)}-title" data-section-title value="${esc(view.title)}" autocomplete="off" ${view.state === "invalid" ? 'aria-invalid="true"' : ""} ${view.state === "invalid" && view.message ? `aria-describedby="${esc(panelId)}-msg"` : ""} ${view.controls.title.disabled ? "disabled" : ""}>
+  <input id="${esc(panelId)}-title" data-section-title value="${esc(view.title)}" autocomplete="off" ${view.state === "invalid" ? 'aria-invalid="true"' : ""} ${view.state === "invalid" && view.message ? `aria-describedby="${esc(panelId)}-msg"` : ""} ${view.controls.title.disabled ? "disabled" : ""}>${renderDescription(view, panelId)}${renderCta(view, panelId)}
   <div class="section-actions">${btn("preview", "Preview")}${btn("apply", "Apply and save")}${btn("cancel", "Cancel")}${btn("undo", "Undo last change")}${btn("redo", "Redo")}${btn("history", "History")}${["conflict", "undo-refused", "redo-refused"].includes(view.state) ? btn("reload", "Reload latest and review") : view.canReload ? btn("reload", "Reload to check") : ""}${view.state === "outcome-unknown" ? btn("resolve", "Check whether it saved") : ""}</div>
   ${view.history ? `<div class="section-history"><h4>History</h4>${view.history.length ? `<ul>${view.history.map((e) => `<li>${esc(e.label)} · ${esc(e.date)}${e.isCurrent ? " · Current version" : ""}</li>`).join("")}</ul>` : `<p>No saved versions yet.</p>`}</div>` : ""}
   <p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${esc(view.announcement)}</p>
@@ -231,9 +368,15 @@ export function captureFocus(root) {
           ? `[data-shell-action="${q(d.shellAction)}"]`
           : "sectionTitle" in d
             ? "[data-section-title]"
-            : "sectionSelect" in d
-              ? "[data-section-select]"
-              : null;
+            : "sectionBody" in d
+              ? "[data-section-body]"
+              : "sectionCtaLabel" in d
+                ? "[data-section-cta-label]"
+                : "sectionCtaTarget" in d
+                  ? "[data-section-cta-target]"
+                  : "sectionSelect" in d
+                    ? "[data-section-select]"
+                    : null;
   if (!selector) return null;
   // Carry the caret: re-render on the dirty flip otherwise drops it
   // to the start/end of the heading while the user is typing.
@@ -287,20 +430,34 @@ export function restoreFocus(root, captured) {
 }
 
 // Controller: wraps adapter actions, re-renders after each settles.
-// Title typing is local until Preview (adapter keeps typed edit on failure).
+// Field typing is local until Preview (adapter keeps typed edit on failure).
 let panelSeq = 0;
 export function mountSectionPanel({ root, session, ids } = {}) {
   if (!root || !session) throw new TypeError("section-view: pass { root, session }");
   const panelIds = ids ?? { panel: `section-panel-${++panelSeq}` };
-  let typedTitle = null,
+  let typedFields = {},
     typedFor = null,
     disposed = false;
   const typed = () =>
     typedFor &&
     typedFor.sectionId === session.selectedId &&
     typedFor.revisionId === session.base?.revisionId
-      ? typedTitle
-      : null;
+      ? typedFields
+      : {};
+  const clearTyped = () => {
+    typedFields = {};
+    typedFor = null;
+  };
+  const noteTyped = (key, value) => {
+    if (
+      !typedFor ||
+      typedFor.sectionId !== session.selectedId ||
+      typedFor.revisionId !== session.base?.revisionId
+    )
+      typedFields = {};
+    typedFields = { ...typedFields, [key]: value };
+    typedFor = { sectionId: session.selectedId, revisionId: session.base?.revisionId };
+  };
   const render = () => {
     if (disposed) return;
     const focus = captureFocus(root);
@@ -318,11 +475,10 @@ export function mountSectionPanel({ root, session, ids } = {}) {
   const onClick = (e) => {
     const a = e.target?.closest?.("[data-section-action]")?.dataset?.sectionAction;
     if (!a) return;
-    if (a === "preview")
-      act(() => session.preview({ title: typed() ?? sectionControlsView(session).title }));
+    if (a === "preview") act(() => session.preview(buildSectionChanges(session, typed())));
     else if (a === "apply") act(() => session.apply());
     else if (a === "cancel") {
-      typedTitle = null;
+      clearTyped();
       act(() => session.cancel());
     } else if (a === "undo") act(() => session.undo());
     else if (a === "redo") act(() => session.redo());
@@ -339,21 +495,23 @@ export function mountSectionPanel({ root, session, ids } = {}) {
     if (e.target?.dataset && "sectionSelect" in e.target.dataset) {
       const before = session.selectedId;
       act(() => session.select(e.target.value));
-      if (session.selectedId !== before) typedTitle = null; // blocked switch keeps typed text
+      if (session.selectedId !== before) clearTyped(); // blocked switch keeps typed text
+    } else if (e.target?.dataset && "sectionCtaTarget" in e.target.dataset) {
+      noteTyped("ctaTarget", e.target.value);
     }
   };
   const onInput = (e) => {
-    if (e.target?.dataset && "sectionTitle" in e.target.dataset) {
-      typedTitle = e.target.value;
-      typedFor = { sectionId: session.selectedId, revisionId: session.base?.revisionId };
-    }
+    const d = e.target?.dataset ?? {};
+    if ("sectionTitle" in d) noteTyped("title", e.target.value);
+    else if ("sectionBody" in d) noteTyped("body", e.target.value);
+    else if ("sectionCtaLabel" in d) noteTyped("ctaLabel", e.target.value);
   };
   const onKey = (e) => {
     if (
       e.key === "Escape" &&
       ["previewing", "editing", "invalid", "reviewing", "failed"].includes(session.state)
     ) {
-      typedTitle = null;
+      clearTyped();
       act(() => session.cancel());
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       if (session.state === "previewing") act(() => session.apply());
@@ -371,7 +529,7 @@ export function mountSectionPanel({ root, session, ids } = {}) {
           "failed",
         ].includes(session.state)
       )
-        act(() => session.preview({ title: typed() ?? sectionControlsView(session).title }));
+        act(() => session.preview(buildSectionChanges(session, typed())));
     }
   };
   root.addEventListener?.("click", onClick);

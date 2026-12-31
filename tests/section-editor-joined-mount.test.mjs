@@ -40,7 +40,7 @@ function setup(backendOpts) {
     await tick();
   };
   const type = (value) => listeners.input({ target: { dataset: { sectionTitle: "" }, value } });
-  return { backend, root, mount, frames, click, select, type };
+  return { backend, root, mount, frames, click, select, type, listeners };
 }
 const contact = { id: "contact", kind: "contact", fields: { title: "Contact", body: "Call us" } };
 
@@ -217,4 +217,51 @@ test("reopen of missing revision refused, current base untouched", async () => {
   assert.equal(await mount.openProjectRevision(read), "failed");
   assert.equal(mount.session.base, before);
   assert.match(mount.previewHtml, /Old heading/);
+});
+
+test("Description + button journey: diff preview, apply saves pair, contact untouched", async () => {
+  const { backend, root, mount, click, select, listeners } = setup();
+  await mount.acceptGenerated(backend.generateBody());
+  await mount.firstSave();
+  await select("hero");
+  assert.match(root.innerHTML, /data-section-body/);
+  assert.match(root.innerHTML, /Fill in both to add a button/);
+  listeners.input({ target: { dataset: { sectionBody: "" }, value: "Fresh tea daily" } });
+  listeners.input({ target: { dataset: { sectionCtaLabel: "" }, value: "Visit us" } });
+  listeners.change({ target: { dataset: { sectionCtaTarget: "" }, value: "contact" } });
+  assert.equal(mount.dirty, true);
+  assert.equal(mount.savedLabel, null); // typing withdraws Saved
+  assert.equal(mount.leaveGuard().blocked, true);
+  assert.equal(backend.posts("draft/section-preview").length, 0); // typing local
+  await click("preview");
+  assert.equal(mount.session.state, "previewing");
+  assert.deepEqual(backend.posts("draft/section-preview")[0].body.changes, {
+    body: "Fresh tea daily",
+    ctaLabel: "Visit us",
+    ctaTarget: "contact",
+  });
+  await click("apply");
+  assert.equal(mount.session.state, "applied");
+  assert.equal(mount.session.reopenVerified, true);
+  assert.equal(backend.sections[0].fields.body, "Fresh tea daily");
+  assert.equal(backend.sections[0].fields.ctaLabel, "Visit us");
+  assert.equal(backend.sections[0].fields.ctaTarget, "contact");
+  assert.deepEqual(backend.sections[1], contact);
+  assert.match(root.innerHTML, /data-section-body[^>]*>Fresh tea daily<\/textarea>/);
+  assert.match(root.innerHTML, /can't be removed here yet/);
+});
+
+test("half a button: preview blocked before dispatch, typed text kept", async () => {
+  const { backend, root, mount, click, select, listeners } = setup();
+  await mount.acceptGenerated(backend.generateBody());
+  await mount.firstSave();
+  await select("hero");
+  listeners.input({ target: { dataset: { sectionCtaLabel: "" }, value: "Visit us" } });
+  await click("preview");
+  assert.equal(mount.session.state, "invalid");
+  assert.equal(mount.session.errorCode, "empty_field");
+  assert.equal(backend.posts("draft/section-preview").length, 0); // zero dispatch
+  assert.match(root.innerHTML, /data-section-cta-label value="Visit us"/);
+  assert.equal(backend.draftVersion, 1);
+  assert.equal(backend.sections[0].fields.ctaLabel, undefined);
 });

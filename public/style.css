@@ -2430,7 +2430,9 @@ html[data-workspace-mount="on"] .section-editor-shell [role="option"][aria-disab
 html[data-workspace-mount="on"] .section-editor-shell [role="option"]:focus-visible,
 html[data-workspace-mount="on"] .section-editor-panel button:focus-visible,
 html[data-workspace-mount="on"] .section-editor-panel select:focus-visible,
-html[data-workspace-mount="on"] .section-editor-panel input:focus-visible {
+html[data-workspace-mount="on"] .section-editor-panel input:focus-visible,
+html[data-workspace-mount="on"] .section-editor-panel textarea:focus-visible,
+html[data-workspace-mount="on"] .section-editor-panel select:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -2443,7 +2445,8 @@ html[data-workspace-mount="on"] .section-editor-panel label {
   font-weight: 650;
 }
 html[data-workspace-mount="on"] .section-editor-panel select,
-html[data-workspace-mount="on"] .section-editor-panel input {
+html[data-workspace-mount="on"] .section-editor-panel input,
+html[data-workspace-mount="on"] .section-editor-panel textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
@@ -2453,7 +2456,24 @@ html[data-workspace-mount="on"] .section-editor-panel input {
   color: var(--text);
   font: inherit;
 }
-html[data-workspace-mount="on"] .section-editor-panel input[aria-invalid="true"] {
+html[data-workspace-mount="on"] .section-editor-panel textarea {
+  resize: vertical;
+}
+html[data-workspace-mount="on"] .section-editor-panel .section-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+html[data-workspace-mount="on"] .section-editor-panel .section-cta legend {
+  font-weight: 650;
+  padding: 0;
+}
+html[data-workspace-mount="on"] .section-editor-panel input[aria-invalid="true"],
+html[data-workspace-mount="on"] .section-editor-panel textarea[aria-invalid="true"],
+html[data-workspace-mount="on"] .section-editor-panel select[aria-invalid="true"] {
   border-color: var(--error);
 }
 html[data-workspace-mount="on"] .section-actions {
@@ -2542,6 +2562,7 @@ html[data-workspace-mount="on"] .section-editor-host {
 html[data-workspace-mount="on"] .section-editor-shell [role="option"],
 html[data-workspace-mount="on"] .section-editor-panel select,
 html[data-workspace-mount="on"] .section-editor-panel input,
+html[data-workspace-mount="on"] .section-editor-panel textarea,
 html[data-workspace-mount="on"] .section-alert {
   border-radius: 13px;
 }
@@ -2975,10 +2996,16 @@ html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
   order: 2;
   min-width: 0;
 }
-/* Segmented inspector tabs, 44px targets. */
+/* #281: the height-capped inspector scrolls, rather than compressing its
+ * tab bar or panel content. Keep the temporary legacy controls reachable
+ * until the unified inspector replaces them. */
+html[data-workspace-mount="on"] #editor .editor-panel > * {
+  flex: 0 0 auto;
+}
+/* Keep one row, with compact horizontal padding and a scroll fallback at high zoom. */
 html[data-workspace-mount="on"] #editor .editor-panel .tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   padding: 4px;
   border: 1px solid var(--editor-line);
   border-radius: 13px;
@@ -2990,7 +3017,8 @@ html[data-workspace-mount="on"] #editor .editor-panel .tabs button {
   min-height: 44px;
   border: 0;
   border-radius: 10px;
-  padding: 8px 12px;
+  padding: 8px 2px;
+  white-space: nowrap;
   background: transparent;
   font-size: 14px;
 }

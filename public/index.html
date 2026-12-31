@@ -770,7 +770,7 @@
               </button>
             </div>
             <details class="inspector-group" data-inspector-group="sections" open>
-              <summary>Page sections</summary>
+              <summary id="sectionsSummary" tabindex="-1">Page sections</summary>
               <div id="sectionsPanel" role="region" aria-labelledby="sectionsHeading">
                 <h3 id="sectionsHeading" tabindex="-1">Page sections</h3>
                 <p class="hint section-legacy-hint">Page sections</p>
@@ -850,7 +850,7 @@
                   id="refineInput"
                   rows="4"
                   maxlength="4000"
-                  placeholder="Describe a change to the selected section or the whole website…"
+                  placeholder="Describe a change to the whole website…"
                 ></textarea>
                 <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
                 <button id="refine" type="button" disabled>Preview refinement</button>
