@@ -36,7 +36,7 @@ function setup(opts = {}) {
     await tick();
   };
   const type = (value) => listeners.input?.({ target: { dataset: { sectionTitle: "" }, value } });
-  return { backend, root, previewFrame, host, click, type };
+  return { backend, root, previewFrame, host, click, type, listeners };
 }
 async function savedHost() {
   const s = setup();
@@ -308,4 +308,17 @@ test("Dot 8123506423: reseed after Apply/Undo; dirty truthful; conflict retains"
   await click("apply");
   assert.equal(host.session.state, "conflict");
   assert.equal(host.mount.typedTitle, "Typed kept");
+});
+
+test("typed Description (not just heading) blocks a section switch", async () => {
+  const { host, listeners } = await savedHost();
+  listeners.input({ target: { dataset: { sectionBody: "" }, value: "Fresh tea" } });
+  assert.equal(host.mount.typedDirty, true);
+  const blocked = host.selectFromList("contact");
+  assert.equal(blocked.requiresResolve, true);
+  assert.equal(blocked.state, "typed-unpreviewed");
+  assert.equal(host.session.selectedId, "hero"); // typed Description not dropped
+  host.confirmDiscardAndSelect();
+  assert.equal(host.session.selectedId, "contact");
+  assert.equal(host.mount.typedDirty, false);
 });

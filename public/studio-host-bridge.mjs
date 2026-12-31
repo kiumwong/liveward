@@ -179,14 +179,9 @@ export function createStudioSectionHost({
     return selection;
   }
 
-  const typedDirty = () => {
-    const t = mount.typedTitle;
-    if (t == null) return false;
-    const cur = mount.session.base?.manifest?.sections?.find(
-      (s) => s.id === mount.session.selectedId,
-    );
-    return t !== (cur?.fields?.title ?? "");
-  };
+  // Any typed field (heading, Description, button) blocks a switch:
+  // checking only the heading would silently drop the rest.
+  const typedDirty = () => mount.typedDirty === true;
 
   function finishSelect(result) {
     if (result && !result.rejected && !result.requiresResolve) {

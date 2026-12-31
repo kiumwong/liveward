@@ -796,104 +796,123 @@
         </div>
         <div class="split">
           <div class="card editor-panel">
-            <div id="designPanel" role="tabpanel" aria-labelledby="tabDesign">
-              <h3>Design</h3>
-              <p class="hint" id="paletteHint">Colour palette</p>
-              <p class="hint editor-open-saved-hint">
-                To edit colours, save your website with Save above, then open it from My websites.
-                Palette changes preview first, then Apply and save.
-              </p>
-              <div id="paletteList" class="row"></div>
-              <div id="paletteStudio" hidden></div>
-            </div>
-            <div id="sectionsPanel" role="tabpanel" aria-labelledby="tabSections" hidden>
-              <h3>Sections</h3>
-              <p class="hint section-legacy-hint">Page sections</p>
-              <p class="hint editor-open-saved-hint">
-                To edit sections, save your website with Save above, then open it from My websites,
-                select a section, make your change, then Preview and Apply and save.
-              </p>
-              <ol id="sectionsOutline"></ol>
-            </div>
-            <div id="refinePanel" role="tabpanel" aria-labelledby="tabRefine" hidden>
-              <h3>Refine this website</h3>
-              <label for="refineInput">Describe a change</label>
-              <textarea
-                id="refineInput"
-                rows="4"
-                maxlength="4000"
-                placeholder="Describe a change to the whole website…"
-              ></textarea>
-              <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
-              <button id="refine" type="button" disabled>Preview refinement</button>
-              <p id="refineError" class="error" role="alert"></p>
-              <p class="hint">
-                Refinement creates a candidate you preview first. Nothing changes until you apply
-                it. Section-scoped refinement isn't available yet.
-              </p>
-              <div id="candidatePanel" hidden>
-                <p id="candidateLabel" role="status">
-                  <strong>Candidate — not yet applied.</strong>
-                  <span id="candidateDetail"></span>
+            <details class="inspector-group" data-inspector-group="sections" open>
+              <summary id="sectionsSummary">Page sections</summary>
+              <div id="sectionsPanel" role="region" aria-labelledby="sectionsHeading">
+                <h3 id="sectionsHeading" tabindex="-1">Page sections</h3>
+                <p class="hint section-legacy-hint">Page sections</p>
+                <p class="hint editor-open-saved-hint">
+                  To edit sections, save your website with Save above, then open it from My
+                  websites, select a section, make your change, then Preview and Apply and save.
                 </p>
-                <div class="row">
-                  <button id="candidateApply" type="button" class="primary">Apply candidate</button>
-                  <button id="candidateDiscard" type="button">Discard candidate</button>
+                <ol id="sectionsOutline"></ol>
+                <button id="addSection" type="button">Add section</button>
+                <p id="addSectionStatus" class="hint" role="status"></p>
+              </div>
+            </details>
+            <details class="inspector-group" data-inspector-group="design">
+              <summary>Colour palette</summary>
+              <div id="designPanel" role="region" aria-labelledby="designHeading">
+                <h3 id="designHeading">Colour palette</h3>
+                <p class="hint" id="paletteHint">Colour palette</p>
+                <p class="hint editor-open-saved-hint">
+                  To edit colours, save your website with Save above, then open it from My websites.
+                  Palette changes preview first, then Apply and save.
+                </p>
+                <div id="paletteList" class="row"></div>
+                <div id="paletteStudio" hidden></div>
+              </div>
+            </details>
+            <details class="inspector-group" data-inspector-group="components">
+              <summary>Components</summary>
+              <div id="photosPanel" role="region" aria-labelledby="photosHeading">
+                <h3 id="photosHeading">Photos</h3>
+                <p id="photoStatus" class="hint" aria-live="polite"></p>
+                <div id="legacyPhotoUpload">
+                  <label for="imageUpload">Add your image (embedded)</label>
+                  <input
+                    id="imageUpload"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+                  />
+                  <p class="hint">
+                    JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the
+                    page.
+                  </p>
                 </div>
-                <p id="candidateError" class="error" role="alert"></p>
-              </div>
-              <h3>Revision history</h3>
-              <div id="historyList" role="list" aria-label="Revision history"></div>
-            </div>
-            <hr />
-            <label class="upload" for="import">Import HTML</label>
-            <input id="import" type="file" accept=".html,.htm,text/html" />
-            <div id="photosPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
-              <h3>Photos</h3>
-              <p id="photoStatus" class="hint" aria-live="polite"></p>
-              <div id="legacyPhotoUpload">
-                <label for="imageUpload">Add your image (embedded)</label>
-                <input
-                  id="imageUpload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
-                />
+                <label for="artwork">Free original artwork</label>
+                <select id="artwork">
+                  <option value="" selected>Match my brief</option>
+                  <option>botanical</option>
+                  <option>landscape</option>
+                  <option>architecture</option>
+                  <option>abstract</option>
+                  <option>product</option>
+                  <option>culinary</option>
+                </select>
+                <button id="insertArtwork" disabled>Insert illustration</button>
+                <div id="lwPhotoEditorMount" hidden></div>
+                <fieldset id="photoSwap" class="photo-swap" hidden>
+                  <legend>Photos</legend>
+                  <ul id="photoList"></ul>
+                  <label
+                    ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
+                    permission to use photos I upload.</label
+                  >
+                  <button id="photoUndo" type="button" disabled>Undo last photo change</button>
+                </fieldset>
                 <p class="hint">
-                  JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the
-                  page.
+                  Photos and images you add here stay in this browser while you edit: AI refinements
+                  get a placeholder instead, and the image is put back in the result. The photo's
+                  description is sent so the AI knows what belongs there. Images you paste into the
+                  HTML yourself (for example in CSS) are sent as written. Everything is included
+                  when you export or publish. Document limit: 160,000 characters.
                 </p>
               </div>
-              <label for="artwork">Free original artwork</label>
-              <select id="artwork">
-                <option value="" selected>Match my brief</option>
-                <option>botanical</option>
-                <option>landscape</option>
-                <option>architecture</option>
-                <option>abstract</option>
-                <option>product</option>
-                <option>culinary</option>
-              </select>
-              <button id="insertArtwork" disabled>Insert illustration</button>
-              <div id="lwPhotoEditorMount" hidden></div>
-              <fieldset id="photoSwap" class="photo-swap" hidden>
-                <legend>Photos</legend>
-                <ul id="photoList"></ul>
-                <label
-                  ><input id="photoRights" type="checkbox" style="width: auto" /> I own or have
-                  permission to use photos I upload.</label
-                >
-                <button id="photoUndo" type="button" disabled>Undo last photo change</button>
-              </fieldset>
-              <p class="hint">
-                Photos and images you add here stay in this browser while you edit: AI refinements
-                get a placeholder instead, and the image is put back in the result. The photo's
-                description is sent so the AI knows what belongs there. Images you paste into the
-                HTML yourself (for example in CSS) are sent as written. Everything is included when
-                you export or publish. Document limit: 160,000 characters.
-              </p>
-            </div>
-            <button id="sample" type="button">Load sample</button>
-            <button id="download" type="button">Export HTML</button>
+            </details>
+            <details class="inspector-group" data-inspector-group="refine">
+              <summary>Refine with AI</summary>
+              <div id="refinePanel" role="region" aria-labelledby="refineHeading">
+                <h3 id="refineHeading">Refine with AI</h3>
+                <label for="refineInput">Describe a change</label>
+                <textarea
+                  id="refineInput"
+                  rows="4"
+                  maxlength="4000"
+                  placeholder="Describe a change to the whole website…"
+                ></textarea>
+                <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
+                <button id="refine" type="button" disabled>Preview refinement</button>
+                <p id="refineError" class="error" role="alert"></p>
+                <p class="hint">
+                  Refinement creates a candidate you preview first. Nothing changes until you apply
+                  it. Refinement applies to the whole website; section-scoped refinement isn't
+                  available yet.
+                </p>
+                <div id="candidatePanel" hidden>
+                  <p id="candidateLabel" role="status">
+                    <strong>Candidate — not yet applied.</strong>
+                    <span id="candidateDetail"></span>
+                  </p>
+                  <div class="row">
+                    <button id="candidateApply" type="button" class="primary">
+                      Apply candidate
+                    </button>
+                    <button id="candidateDiscard" type="button">Discard candidate</button>
+                  </div>
+                  <p id="candidateError" class="error" role="alert"></p>
+                </div>
+                <h3>Revision history</h3>
+                <div id="historyList" role="list" aria-label="Revision history"></div>
+              </div>
+            </details>
+            <details class="editor-overflow">
+              <summary>More</summary>
+              <label class="upload" for="import">Import HTML</label>
+              <input id="import" type="file" accept=".html,.htm,text/html" />
+              <button id="sample" type="button">Load sample</button>
+              <button id="download" type="button">Export HTML</button>
+            </details>
           </div>
           <div>
             <div class="toolbar">
