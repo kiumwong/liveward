@@ -185,9 +185,60 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     );
     if (process.env.LW_SECTION_SHOTS)
       await p.screenshot({ path: `${process.env.LW_SECTION_SHOTS}/sections-${width}.png` });
+
+    // 7. A whole-page edit (the same commit path as photos, Refine and
+    // colours) is saved as a whole page, never refused, and reopens exactly;
+    // Sections then truthfully report that they are unavailable.
+    const whole = exact.replace("Evening Cafe", "Evening Cafe and Bakery");
+    assert.notEqual(whole, exact);
+    await p.evaluate((next) => {
+      const code = globalThis.document.getElementById("code");
+      code.value = next;
+      code.dispatchEvent(new Event("input"));
+      code.dispatchEvent(new Event("change"));
+    }, whole);
+    await waitHtml(/Evening Cafe and Bakery/);
+    const beforeWhole = writes.length;
+    await p.locator("#workspaceSave").click();
+    await saved();
+    assert.deepEqual(
+      writes.slice(beforeWhole).filter((w) => w.includes("/draft")),
+      ["/api/projects/:id/draft"],
+      label + ": one whole-page Save",
+    );
+    const asPage = await current();
+    assert.equal(asPage.draftVersion, 5, label + ": whole-page Save stored");
+    assert.equal(asPage.revision.documentContractVersion, 1);
+    assert.equal(asPage.revision.html, whole);
+    await p.reload();
+    await p.waitForFunction(
+      () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+      {},
+      { timeout: 20000 },
+    );
+    const again = p.locator(`#workspaceProjectList button[data-project-id='${id}']`).first();
+    if (!(await again.isVisible())) await p.locator("#projectsButton").click();
+    await again.waitFor({ state: "visible", timeout: 20000 });
+    await again.click();
+    await p.waitForFunction((e) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === e, whole, {
+      timeout: 20000,
+    });
+    await p.evaluate(() => {
+      const d = globalThis.document.querySelector('[data-inspector-group="sections"]');
+      if (d && !d.open) d.open = true;
+    });
+    await p.waitForFunction(
+      () =>
+        /isn't available for this version of the site/.test(
+          globalThis.document.getElementById("sectionsPanel")?.textContent ?? "",
+        ),
+      {},
+      { timeout: 20000 },
+    );
+    assert.equal(counts.generation, generations + 1, label + ": still no further generation");
     assert.equal(errors.length, 0, errors.join("; ").slice(0, 300));
     console.log(
-      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> reload and reopen, still editable`,
+      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
     );
   } finally {
     await context.close();

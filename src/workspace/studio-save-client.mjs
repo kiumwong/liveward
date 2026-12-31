@@ -461,12 +461,12 @@ export function createStudioSaveClient({
         const pending = await readPending(projectId);
         if (pending.status) return pending;
         if (pending.record) return { status: "pending_operation" };
-        // A section revision is changed only through the section routes;
-        // a document Save never silently overwrites it (no conversion).
+        // A whole-page Save over a section head (photo, Refine, palette,
+        // autosave) is stored as a whole page; sections then report
+        // unavailable for that site rather than refusing the edit (#69).
         const access = await current(projectId, { render: false });
-        if (access.status === "structured")
-          return { status: "unsupported_revision", project: access.project };
-        if (access.status !== "ok" && access.status !== "empty") return access;
+        if (access.status !== "ok" && access.status !== "empty" && access.status !== "structured")
+          return access;
         if (
           access.project.revisionId !== baseRevisionId ||
           access.project.draftVersion !== draftVersion
@@ -531,12 +531,10 @@ export function createStudioSaveClient({
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
         // Revalidate the current account's access before sending the original
         // bytes. A different signed-in account must not replay a private draft.
-        // A section revision is changed only through the section routes;
-        // a document Save never silently overwrites it (no conversion).
+        // As in save(): a whole-page replay over a section head is stored.
         const access = await current(projectId, { render: false });
-        if (access.status === "structured")
-          return { status: "unsupported_revision", project: access.project };
-        if (access.status !== "ok" && access.status !== "empty") return access;
+        if (access.status !== "ok" && access.status !== "empty" && access.status !== "structured")
+          return access;
         return dispatch(record, html);
       });
     },

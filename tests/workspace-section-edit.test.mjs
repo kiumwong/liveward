@@ -702,16 +702,23 @@ test("Create page saved unchanged keeps its sections and reopens in Studio (#69 
   assert.match(after.project.revision.html, /Evening Cafe/);
   assert.doesNotMatch(after.project.revision.html, /Content-Security-Policy/);
 
-  // A whole-page document Save never silently overwrites the sections.
+  // A whole-page Save (photo, Refine, colours) is kept as a whole page, and
+  // the site then reports that sections are unavailable instead of refusing it.
   const before = posts.length;
-  const refused = await client.save({
+  const whole = after.project.revision.html.replace("Evening", "Late");
+  const wholeSaved = await client.save({
     projectId,
     baseRevisionId: after.project.revisionId,
     draftVersion: 2,
-    html: after.project.revision.html.replace("Evening", "Late"),
+    html: whole,
   });
-  assert.equal(refused.status, "unsupported_revision");
-  assert.equal(posts.length, before);
+  assert.equal(wholeSaved.status, "confirmed");
+  assert.equal(posts.length, before + 1);
+  const asPage = await client.reopen(projectId);
+  assert.equal(asPage.status, "ok");
+  assert.equal(asPage.project.draftVersion, 3);
+  assert.equal(asPage.project.structured, undefined);
+  assert.equal(asPage.project.revision.html, whole);
 });
 
 test("a Create page changed before its first Save is saved as HTML (#69 P0)", async (t) => {

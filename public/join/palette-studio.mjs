@@ -291,7 +291,7 @@ export function createPaletteStudio({ client, projectId, onPreview, onApplied, s
         message: "Your saved website could not be loaded. Nothing has changed.",
       });
     }
-    if (res?.status === "unsupported_revision" || res?.project?.structured === true)
+    if (res?.status === "unsupported_revision")
       return set({
         name: "unsupported",
         message: "Colour editing isn't available for this site yet. Your site is unchanged.",

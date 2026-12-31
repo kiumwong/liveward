@@ -59,7 +59,7 @@ test("unsupported: honest copy, no dead controls", () => {
   const html = renderSectionPanel(
     sectionControlsView(base({ state: "unsupported", base: null, selectedId: null })),
   );
-  assert.match(html, /isn't available for this site yet/);
+  assert.match(html, /isn't available for this version of the site/);
   assert.doesNotMatch(html, /<button|<input|<select/);
 });
 
