@@ -1360,3 +1360,134 @@ test("two-tab revision mismatch: reopen action, dirty edits kept", async () => {
   assert.equal($(doc, "workspaceListReopen").hidden, true);
   assert.equal($(doc, "workspaceListNote").hidden, true);
 });
+
+function canonicalAutoFixture(over = {}) {
+  const pending = new Map();
+  let sequence = 0;
+  const timer = {
+    setTimeout(fn, ms) {
+      const id = ++sequence;
+      pending.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      pending.delete(id);
+    },
+  };
+  const c = canonicalFixture(over, {
+    canonicalAutosaveEnabled: true,
+    canonicalAutosaveMs: 10000,
+    canAutosaveCanonical: () => true,
+    timers: timer,
+  });
+  return {
+    ...c,
+    pending,
+    autoTimers: () => [...pending].filter(([, t]) => t.ms === 10000),
+    async flushAuto() {
+      const auto = this.autoTimers();
+      assert.equal(auto.length, 1);
+      pending.delete(auto[0][0]);
+      auto[0][1].fn();
+      await tick(6);
+    },
+  };
+}
+
+test("canonical autosave coalesces committed edits after explicit first save and never duplicates manual save", async () => {
+  const c = canonicalAutoFixture();
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>First edit</h1>");
+  c.m.edit();
+  const stale = c.autoTimers()[0][1].fn;
+  c.setHtml("<h1>Second edit</h1>");
+  c.m.edit();
+  assert.equal(c.autoTimers().length, 1);
+  stale(); // already queued callback must not steal the new timer
+  await tick();
+  assert.equal(c.calls.filter(Array.isArray).length, 0);
+  await c.flushAuto();
+  const writes = c.calls.filter(Array.isArray);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][1].html, "<h1>Second edit</h1>");
+  assert.equal(writes[0][1].baseRevisionId, CR1);
+  assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Saved");
+  assert.equal((await c.m.save()).reason, "clean");
+  assert.equal(c.calls.filter(Array.isArray).length, 1);
+});
+
+test("canonical autosave cancels on signout/offline, blocks new embedded data, and never silently retries unknown", async () => {
+  const c = canonicalAutoFixture({ save: async () => ({ status: "outcome_unconfirmed" }) });
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml('<h1>New photo</h1><img src="data:image/png;base64,AAAA">');
+  c.m.edit();
+  assert.equal(c.autoTimers().length, 0);
+  c.setHtml("<h1>Text edit</h1>");
+  c.m.edit();
+  assert.equal(c.autoTimers().length, 1);
+  c.events.dispatch("offline");
+  assert.equal(c.autoTimers().length, 0);
+  c.events.dispatch("online");
+  await c.flushAuto();
+  assert.equal(c.m.saveUnknown, true);
+  c.setHtml("<h1>Newer text</h1>");
+  c.m.edit();
+  assert.equal(c.autoTimers().length, 0);
+  assert.equal((await c.m.save()).reason, "unknown_receipt_pending");
+  c.m.invalidateCanonicalIdentity();
+  assert.equal(c.autoTimers().length, 0);
+});
+
+test("canonical autosave explicit Save cancels queued callback", async () => {
+  const c = canonicalAutoFixture();
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>Manual save</h1>");
+  c.m.edit();
+  const stale = c.autoTimers()[0][1].fn;
+  assert.equal((await c.m.save()).kind, "saved");
+  stale();
+  await tick();
+  assert.equal(c.calls.filter(Array.isArray).length, 1);
+});
+
+test("canonical autosave waits for the exact confirmed head before sending a newer edit", async () => {
+  const inputs = [];
+  let release;
+  const held = new Promise((r) => {
+    release = r;
+  });
+  const cr3 = "44444444-4444-4444-8444-444444444444";
+  const c = canonicalAutoFixture({
+    save: async (input) => {
+      inputs.push(input);
+      if (inputs.length === 1) {
+        await held;
+        return { status: "confirmed", revisionId: CR2, draftVersion: 2 };
+      }
+      return { status: "confirmed", revisionId: cr3, draftVersion: 3 };
+    },
+  });
+  await c.m.refreshIdentity();
+  await c.m.open({ projectId: CP });
+  c.setHtml("<h1>First</h1>");
+  c.m.edit();
+  await c.flushAuto();
+  assert.equal(inputs.length, 1);
+  c.setHtml("<h1>Newer</h1>");
+  c.m.edit();
+  assert.equal(c.autoTimers().length, 0);
+  assert.equal((await c.m.save()).reason, "save_in_flight");
+  release();
+  await tick(6);
+  assert.equal(c.autoTimers().length, 1);
+  assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Unsaved changes");
+  await c.flushAuto();
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[1].html, "<h1>Newer</h1>");
+  assert.equal(inputs[1].baseRevisionId, CR2);
+  assert.equal(inputs[1].draftVersion, 2);
+  assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Saved");
+});
