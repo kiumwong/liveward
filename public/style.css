@@ -2905,7 +2905,8 @@ html[data-workspace-mount="on"] #editor {
   --editor-line: #dfe5df;
   max-width: 1216px;
   margin: 0 auto;
-  padding: 0 clamp(16px, 4vw, 48px);
+  /* Gutter owned once by parent #studioMain; no second child gutter. */
+  padding: 0;
   color: var(--editor-ink);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 15px;
@@ -2921,8 +2922,16 @@ html[data-workspace-mount="on"] #editor .editor-head {
 }
 html[data-workspace-mount="on"] #editor #editorHeading {
   margin: 0 auto 0 0;
-  font-size: 20px;
-  letter-spacing: -0.01em;
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 650;
+  letter-spacing: -1.3px;
+  line-height: 1.15;
+}
+html[data-workspace-mount="on"] #editor #draftState {
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: normal;
+  color: var(--muted);
 }
 html[data-workspace-mount="on"] #editor #liveState {
   color: var(--editor-green);
@@ -3080,7 +3089,7 @@ html[data-workspace-mount="on"] #editor .editor-open-saved-hint {
 }
 @media (max-width: 760px) {
   html[data-workspace-mount="on"] #editor {
-    padding: 0 16px;
+    padding: 0;
   }
   html[data-workspace-mount="on"] #editor .split {
     grid-template-columns: minmax(0, 1fr);
@@ -3107,14 +3116,24 @@ html[data-workspace-mount="on"] #editor .editor-open-saved-hint {
   }
 }
 /* Real palette mounted: hide legacy read-only swatches above it. */
+html[data-workspace-mount="on"] #editor #designPanel:has(#paletteStudio:not([hidden])) #paletteList,
+html[data-workspace-mount="on"] #editor #designPanel:has(#paletteStudio:not([hidden])) #paletteHint,
 html[data-workspace-mount="on"]
   #editor
   #designPanel:has(#paletteStudio:not([hidden]))
-  #paletteList {
+  .editor-open-saved-hint,
+html[data-workspace-mount="on"]
+  #editor
+  #sectionsPanel:has(.section-editor-host)
+  .section-legacy-hint,
+html[data-workspace-mount="on"]
+  #editor
+  #sectionsPanel:has(.section-editor-host)
+  .editor-open-saved-hint {
   display: none;
 }
 
-@media (max-width: 900px) {
+@media (min-width: 761px) and (max-width: 900px) {
   html[data-workspace-mount="on"] #editor .split {
     grid-template-columns: 248px minmax(0, 1fr);
     gap: 12px;
