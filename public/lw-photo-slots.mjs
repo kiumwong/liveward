@@ -114,8 +114,10 @@ function setAttr(tag, name, value) {
   return re.test(tag) ? tag.replace(re, () => a) : tag.replace(/\s*\/?>$/, () => a + ">");
 }
 function removeAttr(tag, name) {
+  // Global: a duplicated attribute's first occurrence wins in HTML, so
+  // leaving a second copy behind would keep the removed value in effect.
   return tag.replace(
-    new RegExp("\\s" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "i"),
+    new RegExp("\\s" + name + "\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi"),
     "",
   );
 }
@@ -184,6 +186,19 @@ export function applySlotEdit(html, id, edit) {
     }
   }
   if (edit.source !== undefined) tag = setAttr(tag, "data-lw-photo-source", edit.source);
+  if (edit.source === "upload:local") {
+    // The person's own photo must not keep the replaced curated photo's
+    // identity markers: data-slot/data-subject would let a later resolver
+    // pass treat the upload as a stock slot, and data-liveward-asset
+    // (with a WebP upload src) would still identify it as the catalog
+    // photo it replaced — in the Studio credits status and anywhere else
+    // pickedPhoto is consulted. The legacy upload replace stripped the
+    // same markers (photo-swap.js replaceWithUpload). Undo restores the
+    // exact prior tag, markers included.
+    tag = removeAttr(tag, "data-slot");
+    tag = removeAttr(tag, "data-subject");
+    tag = removeAttr(tag, "data-liveward-asset");
+  }
   const fd = edit.frameDesktop ?? slot.frameDesktop,
     fp = edit.framePhone ?? slot.framePhone;
   tag = setAttr(tag, "data-lw-frame-desktop", formatFrame(fd));
@@ -221,6 +236,70 @@ export function removePhotoSlot(html, id) {
   );
   return { ok: true, html: next, removed: slot };
 }
+
+// Insert a NEW placed photo (Add-a-photo, #165 V8 UX). Placement is explicit
+// and named, never a surprise append the person must hunt for:
+//   "after-selected" — right after the selected photo's tag (anchorId)
+//   "top"            — first thing in <body>
+//   "end"            — last thing in <body> (only when chosen)
+// The new <img> is a canonical slot from birth (id/source/frame attrs), so
+// it is immediately selectable/editable and survives Save/reopen/export.
+// Framing uses a 4:3 cover frame so position/zoom mean the same thing in
+// the editor preview and on the page. Returns {ok,html,id} or
+// {ok:false,reason:"does_not_fit"|"no_body"|"no_anchor"}.
+export function insertPhotoSlot(
+  html,
+  {
+    src,
+    alt = "",
+    decorative = false,
+    frameDesktop,
+    framePhone,
+    placement = "end",
+    anchorId = null,
+  } = {},
+) {
+  const doc = String(html ?? "");
+  if (!src) return { ok: false, reason: "no_photo" };
+  const existing = new Set(listPhotoSlots(doc).map((x) => x.id));
+  let n = existing.size + 1;
+  while (existing.has("photo-" + n)) n++;
+  const id = "photo-" + n;
+  const fd = frameDesktop ?? DEFAULT_FRAME;
+  const fp = framePhone ?? fd;
+  const wantAlt = decorative ? "" : String(alt ?? "");
+  let tag =
+    `<figure style="max-width:1120px;margin:48px auto;padding:0 24px;overflow:hidden">` +
+    `<img data-lw-photo-id="${id}" data-lw-photo-source="upload:local"` +
+    ` data-lw-frame-desktop="${formatFrame(fd)}" data-lw-frame-phone="${formatFrame(fp)}"` +
+    ` alt="${esc(wantAlt)}"` +
+    (decorative ? ` data-lw-photo-decorative="true" role="presentation"` : "") +
+    ` src="${esc(src)}"` +
+    ` style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover;object-position:${Math.round(fd.x)}% ${Math.round(fd.y)}%;transform:scale(${Number(fd.zoom).toFixed(2)})">` +
+    `</figure>`;
+  let at = -1;
+  if (placement === "after-selected") {
+    const anchor = listPhotoSlots(doc).find((x) => x.id === anchorId);
+    if (!anchor) return { ok: false, reason: "no_anchor" };
+    // Land after the anchor's wrapping </figure> when it directly follows,
+    // so the new photo is a sibling, not nested inside the old figure.
+    at = anchor.index + anchor.tag.length;
+    const tail = doc.slice(at).match(/^\s*<\/figure>/i);
+    if (tail) at += tail[0].length;
+  } else if (placement === "top") {
+    const m = doc.match(/<body\b[^>]*>/i);
+    if (!m) return { ok: false, reason: "no_body" };
+    at = m.index + m[0].length;
+  } else {
+    const m = doc.match(/<\/body\s*>/i);
+    if (!m) return { ok: false, reason: "no_body" };
+    at = m.index;
+  }
+  const next = emitPhoneFrameCss(doc.slice(0, at) + tag + doc.slice(at));
+  if (next.length > 160000) return { ok: false, reason: "does_not_fit" };
+  return { ok: true, html: next, id };
+}
+
 export const slotManifest = (html) =>
   listPhotoSlots(html).map(
     ({ id, source, alt, altState, decorative, frameDesktop, framePhone }) => ({
