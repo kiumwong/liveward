@@ -676,6 +676,33 @@ try {
     assert.match(await sessionStored(), /Café two/);
     assert.match(await sessionStored(), /large\.example/);
 
+    // Account-changed recheck (Dot 8262324810): the idea is held
+    // owner-fenced and unshown, not tombstoned; the same account
+    // returning restores brief + picks and re-enables Create, a
+    // confirmed different account discards it never shown.
+    await click(home);
+    await page.evaluate(() => globalThis.landing.setSignedIn(false, "account_changed"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.ok(await page.isDisabled("#lw-landing-create"));
+    assert.match(await sessionStored(), /Café two/);
+    await page.evaluate(() => globalThis.landing.setSignedIn(true));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café two");
+    assert.deepEqual(await state(), ids.slice(2, 6));
+    assert.deepEqual(await urls(), ["https://large.example/"]);
+    assert.equal(await page.isDisabled("#lw-landing-create"), false);
+    await page.evaluate(() => globalThis.landing.setSignedIn(false, "account_changed"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    await page.evaluate(() => {
+      const w = globalThis;
+      w.who = { ...w.who, accountRef: "w1_" + "c".repeat(43), epoch: 3 };
+      w.landing.setSignedIn(true);
+    });
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await sessionKey(SESSION_DRAFT_KEY), null);
+    assert.doesNotMatch(await sessionStored(), /Café two|large\.example/);
+
     // Signed out: the action stages without promising a check, and
     // survives signing in. A reload now restores the previous
     // account's idea, so end it explicitly first: sign out, assert

@@ -256,8 +256,21 @@ test("continuation is saved only on explicit sign-in and consumed once", async (
   );
   assert.doesNotMatch(signIn, /returnStudio"\)\.href|returnProjects"\)\.href/);
   const entry = await read("public/lw-landing-entry.mjs");
-  assert.match(entry, /r\.status === "signed_out" \|\| r\.status === "account_changed"/);
+  assert.match(entry, /r\.status === "signed_out"\) handle\.setSignedIn\(false\)/);
+  assert.match(
+    entry,
+    /r\.status === "account_changed"\) handle\.setSignedIn\(false, "account_changed"\)/,
+  );
   assert.match(entry, /handle\.setSignedIn\(false\)/);
+});
+
+test("account-changed recheck holds draft unshown; confirmed switch discards", async () => {
+  const landing = await read("public/lw-landing.mjs");
+  assert.match(landing, /function holdSessionDraft\(priorOwner\)/);
+  assert.match(landing, /reason === "account_changed" && holdSessionDraft\(priorOwner\)/);
+  assert.match(landing, /setSignedIn\(false, "account_changed"\)/);
+  assert.doesNotMatch(landing, /previous idea was cleared/);
+  assert.match(landing, /progress\.attemptId === attemptId/);
 });
 
 test("Home/navigation keeps session idea; only New website fresh", async () => {

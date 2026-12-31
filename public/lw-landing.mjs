@@ -725,6 +725,7 @@ export function mountLanding({
     if (decision === "discard" || sessionDraftConsumed(held.draftId)) {
       deleteSessionDraft();
       tombstoneSessionDraft(held.draftId);
+      createdFingerprint = null;
       return;
     }
     if (!composerEmpty()) {
@@ -1062,7 +1063,35 @@ export function mountLanding({
 
   let sessionChange = 0;
   let displayedKey = null;
-  function setSignedIn(v) {
+  // Account-changed recheck (Dot 8262324810): the answer may be a
+  // transient other-account cookie; the original account can
+  // return. Hold its unassociated draft owner-fenced and unshown
+  // instead of tombstoning it: same account restores it, a
+  // confirmed other account / sign-out discards it via
+  // resolveSessionDraft. No discard broadcast on hold.
+  function holdSessionDraft(priorOwner) {
+    if (heldSessionDraft || composerEmpty() || !priorOwner) return false;
+    const draftId = sessionDraftId || newContinuationNonce();
+    if (!draftId) return false;
+    const state = composerState();
+    heldSessionDraft = {
+      kind: "state",
+      state: { ...state, intent: "home-session-draft", owner: priorOwner, draftId },
+      owner: priorOwner,
+      draftId,
+    };
+    sessionDraftId = draftId;
+    try {
+      sessionStore?.setItem(
+        SESSION_DRAFT_KEY,
+        makeSessionDraft(state, priorOwner, draftId, Date.now()),
+      );
+    } catch {
+      void 0;
+    }
+    return true;
+  }
+  function setSignedIn(v, reason = null) {
     // A confirmed signed-out / account-changed answer ends an
     // explicit sign-in continuation (Google cancel return): the
     // held idea is discarded, never applied on a later sign-in.
@@ -1096,25 +1125,42 @@ export function mountLanding({
       $("lw-landing-quota-announcement").textContent = "";
     }
     if (replaced) {
+      discardStagedChoices();
+      // The old account's pending confirmation/menu must not survive an
+      // identity change or an actual signed-out transition.
+      const accountDialog = $("accountSignOutDialog");
+      if (accountDialog?.open) accountDialog.close();
+      if ($("profilePanel") && !$("profilePanel").hidden) $("profileClose")?.click?.();
       // Logout / account switch: the previous account's idea must
       // not stay visible or be inherited by the next account, in
       // this tab or a copied one (owner broadcast + tombstone).
+      // An account-changed recheck instead holds it unshown for
+      // its owner (see holdSessionDraft); createdFingerprint is
+      // held with it so a restored already-created brief cannot
+      // duplicate the generation.
       const priorOwner = sessionDraftOwner(displayedKeyBefore);
+      const held = reason === "account_changed" && holdSessionDraft(priorOwner);
       clearComposer();
-      createdFingerprint = null;
+      if (!held) createdFingerprint = null;
       clearContinuation();
-      consumeSessionDraft();
-      if (priorOwner) {
-        try {
-          continuationChannel?.postMessage({
-            type: "discard-session-draft",
-            owner: priorOwner,
-          });
-        } catch {
-          void 0;
+      if (!held) {
+        consumeSessionDraft();
+        if (priorOwner) {
+          try {
+            continuationChannel?.postMessage({
+              type: "discard-session-draft",
+              owner: priorOwner,
+            });
+          } catch {
+            void 0;
+          }
         }
       }
       retireLegacyDraft();
+    }
+    if (switched && $("lw-account-menu")) {
+      $("lw-account-menu").hidden = true;
+      $("lw-landing-profile").setAttribute("aria-expanded", "false");
     }
     if (switched && signedIn) {
       for (const id of ["lw-sample", "lw-note"]) {
@@ -1546,13 +1592,12 @@ export function mountLanding({
     else globalThis.location?.assign(signInUrl);
   };
   $("lw-landing-profile").onclick = async () => {
-    // Profile opens Account settings (Kevin dashboard/profile in the
-    // combined candidate); it never signs out immediately. Confirmed
-    // sign-out lives inside Account settings only.
+    // The profile entry opens account actions; sign-out always requires
+    // explicit confirmation and never happens from opening the menu.
     if (onProfile || auth?.openProfile) {
       try {
         await (onProfile ?? auth.openProfile)();
-        announce("Account settings. Your idea is kept.");
+        announce("Account actions. Your idea is kept.");
       } catch {
         announce("Account settings couldn't open. Your idea is kept.");
       }
@@ -1712,11 +1757,13 @@ export function mountLanding({
       start.removeAttribute("aria-busy");
     }
     if (account.status === "account_changed") {
-      setSignedIn(false);
+      setSignedIn(false, "account_changed");
       consentIdentityKey = null;
       consentQuotaState = "checking";
       createController.clearQuota?.();
-      announce("Your account changed, so nothing was created. The previous idea was cleared.");
+      announce(
+        "Your account changed, so nothing was created. Your idea is kept for your account and is not shown.",
+      );
       return false;
     }
     if (account.status === "account_check_pending") {
@@ -1728,7 +1775,11 @@ export function mountLanding({
     }
     announce("");
     const active = account.status === "ready";
-    if (signedIn !== active || (active && displayedKey !== createController.identityKey?.()))
+    if (
+      signedIn !== active ||
+      (active && displayedKey !== createController.identityKey?.()) ||
+      (!active && heldSessionDraft)
+    )
       setSignedIn(active);
     if (active) consentIdentityKey = account.key;
     // The answer can bring back an interrupted Create (#245). Its recovery
@@ -1910,7 +1961,10 @@ export function mountLanding({
       consentQuotaState = "checking";
       createController?.clearQuota?.();
       closeDlg($("lw-landing-consent-dialog"));
-      announce("Your account changed, so nothing was created. The previous idea was cleared.");
+      setSignedIn(false, "account_changed");
+      announce(
+        "Your account changed, so nothing was created. Your idea is kept for your account and is not shown.",
+      );
       return;
     }
     if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
@@ -2018,11 +2072,15 @@ export function mountLanding({
         if (rejected.accepted && sameIdentity(identityKeyNow(), dispatchedIdentityKey))
           showProgress();
       } finally {
-        for (const t of progressTimers) globalThis.clearTimeout?.(t);
-        progressTimers = [];
-        creating = false;
-        start.removeAttribute("aria-busy");
-        sync();
+        // A stale attempt must not clear a newer attempt's timers
+        // or creating flag (Dot 8260472171 fence completion).
+        if (progress.attemptId === attemptId) {
+          for (const t of progressTimers) globalThis.clearTimeout?.(t);
+          progressTimers = [];
+          creating = false;
+          start.removeAttribute("aria-busy");
+          sync();
+        }
         // Focus stays on the progress heading (or editor); never
         // steal it back to the hidden composer.
       }
