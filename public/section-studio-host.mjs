@@ -27,6 +27,13 @@
 import { createStudioSectionHost } from "./studio-host-bridge.mjs";
 import { createSectionSignalGate } from "./section-signal-gate.mjs";
 import { loadSectionEditingFlag } from "./studio-section-config-client.mjs";
+import { CONTENT_CSP } from "./content-csp.js";
+
+// The editor holds a section page exactly as Studio reopens it: the
+// rendered page without the renderer's CSP meta (#69).
+const RENDERER_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">`;
+const editorHtml = (html) =>
+  html.split(RENDERER_CSP_META).length === 2 ? html.replace(RENDERER_CSP_META, "") : html;
 import { createInspectorDom, inspectorNodesFromSections } from "./inspector-dom.mjs";
 
 export function createSectionStudioHost({
@@ -199,7 +206,7 @@ export function createSectionStudioHost({
         baseDraftVersion: boundHead.draftVersion,
         revisionId: receipt.revisionId,
         draftVersion: receipt.draftVersion,
-        html: base.html,
+        html: editorHtml(base.html),
       });
     } catch {
       result = null;

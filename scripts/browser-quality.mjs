@@ -220,6 +220,7 @@ for (const name of [
   "joined-selection.mjs",
   "studio-host-bridge.mjs",
   "studio-section-config-client.mjs",
+  "section-generated.mjs",
   "lw-landing.mjs",
   "lw-landing-data.mjs",
   "lw-landing-create.mjs",

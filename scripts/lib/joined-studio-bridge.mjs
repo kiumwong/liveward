@@ -45,6 +45,8 @@ export async function runJoinedStudioBridge({
   // With --landing-only: the inspiration journey alone, in its own run, because the shared
   // fixture pool has no room for it beside the landing and reload journeys.
   inspirationOnly = process.argv.includes("--inspiration-only"),
+  // #69 P0: the section editing journey alone, with section editing on.
+  sectionsOnly = process.argv.includes("--sections-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -147,6 +149,7 @@ export async function runJoinedStudioBridge({
           if (
             path.startsWith("/workspace-runtime/") ||
             path === "/api/studio/config" ||
+            path === "/api/studio/section-config" ||
             path === "/api/health" ||
             path.startsWith("/api/projects") ||
             path.startsWith("/api/workspace/") ||
@@ -157,6 +160,7 @@ export async function runJoinedStudioBridge({
             path === "/api/metrics"
           ) {
             headers.set("X-Fixture-Production", "1");
+            if (sectionsOnly) headers.set("X-Fixture-Sections", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
             response = await mf.dispatchFetch(sameFixture, init);
@@ -401,6 +405,18 @@ export async function runJoinedStudioBridge({
       }
     }
     for (const width of [1440, 390]) {
+      if (sectionsOnly) {
+        const { runSectionJourney } = await import("./section-journey.mjs");
+        await runSectionJourney({
+          browser,
+          width,
+          listenerOrigin,
+          get,
+          counts,
+          account: createAccounts[width === 1440 ? "desktop" : "mobile"].ok,
+        });
+        continue;
+      }
       const context = await browser.newContext({
         viewport: { width, height: 900 },
         ignoreHTTPSErrors: true,

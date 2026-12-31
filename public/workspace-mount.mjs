@@ -29,6 +29,7 @@
 // - edit() marks dirty and debounces autosave; focus is restored
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
+import { generatedSectionsFor } from "./section-generated.mjs";
 import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
 import {
   createSession,
@@ -1885,7 +1886,10 @@ export function createStudioMount({
       savedFaviconEnabled === true &&
       head.revisionId === null &&
       head.draftVersion === 0 &&
-      typeof applyFirstSaveHtml === "function"
+      typeof applyFirstSaveHtml === "function" &&
+      // #69: an unchanged section-based Create page is saved as its
+      // sections (the renderer owns that page), so it is not rewritten.
+      !generatedSectionsFor(getDraftHtml())
     ) {
       const original = getDraftHtml(),
         editVersion = canonicalEditVersion;
@@ -1931,6 +1935,7 @@ export function createStudioMount({
     }
     const version = canonicalEditVersion;
     const html = getDraftHtml();
+    let headSaved = false;
     editorBuffer.edit({ html });
     if (!editorBuffer.view().dirty) return { action: "none", reason: "clean" };
     const plan = editorBuffer.planSave();
@@ -1969,6 +1974,7 @@ export function createStudioMount({
       const state = editorBuffer.settleSave({ kind: "saved", confirmed: true, seq: plan.seq });
       externalSaveLabel = state.dirty ? "Unsaved changes" : state.saveState;
       canonicalAttempt = null;
+      headSaved = true;
     } else if (result.unknown) {
       canonicalCapacity = false;
       saveUnknown = true;
@@ -1992,6 +1998,17 @@ export function createStudioMount({
       }
     }
     render();
+    // #69: a confirmed Save moved the head (a first Save gives the website
+    // its first revision), so editors bound to it, like Sections, re-sync
+    // while the person stays in the editor.
+    if (headSaved) {
+      try {
+        const Event = doc?.defaultView?.CustomEvent ?? globalThis.CustomEvent;
+        doc?.dispatchEvent?.(new Event("liveward:canonical-saved"));
+      } catch {
+        /* a listener failure never changes the Save result */
+      }
+    }
     return result;
   }
   async function save() {
