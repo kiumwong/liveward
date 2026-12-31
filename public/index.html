@@ -731,7 +731,7 @@
         </p>
         <div class="split">
           <div class="card editor-panel">
-            <div class="tabs" role="tablist" aria-label="Editor panels">
+            <div class="tabs" id="editorTabs" role="tablist" aria-label="Editor panels">
               <button
                 id="tabDesign"
                 type="button"
@@ -769,8 +769,17 @@
                 Photos
               </button>
             </div>
-            <div id="designPanel" role="tabpanel" aria-labelledby="tabDesign">
-              <h3>Design</h3>
+            <div id="sectionsPanel" role="region" aria-labelledby="sectionsHeading">
+              <h3 id="sectionsHeading" tabindex="-1">Page sections</h3>
+              <p class="hint section-legacy-hint">Page sections</p>
+              <p class="hint editor-open-saved-hint">
+                To edit sections, save your website with Save above, then open it from My websites,
+                select a section, make your change, then Preview and Apply and save.
+              </p>
+              <ol id="sectionsOutline"></ol>
+            </div>
+            <div id="designPanel" role="region" aria-labelledby="designHeading">
+              <h3 id="designHeading">Colour palette</h3>
               <p class="hint" id="paletteHint">Colour palette</p>
               <p class="hint editor-open-saved-hint">
                 To edit colours, save your website with Save above, then open it from My websites.
@@ -779,50 +788,8 @@
               <div id="paletteList" class="row"></div>
               <div id="paletteStudio" hidden></div>
             </div>
-            <div id="sectionsPanel" role="tabpanel" aria-labelledby="tabSections" hidden>
-              <h3>Sections</h3>
-              <p class="hint section-legacy-hint">Page sections</p>
-              <p class="hint editor-open-saved-hint">
-                To edit sections, save your website with Save above, then open it from My websites,
-                select a section, make your change, then Preview and Apply and save.
-              </p>
-              <ol id="sectionsOutline"></ol>
-            </div>
-            <div id="refinePanel" role="tabpanel" aria-labelledby="tabRefine" hidden>
-              <h3>Refine this website</h3>
-              <label for="refineInput">Describe a change</label>
-              <textarea
-                id="refineInput"
-                rows="4"
-                maxlength="4000"
-                placeholder="Describe a change to the whole website…"
-              ></textarea>
-              <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
-              <button id="refine" type="button" disabled>Preview refinement</button>
-              <p id="refineError" class="error" role="alert"></p>
-              <p class="hint">
-                Refinement creates a candidate you preview first. Nothing changes until you apply
-                it. Section-scoped refinement isn't available yet.
-              </p>
-              <div id="candidatePanel" hidden>
-                <p id="candidateLabel" role="status">
-                  <strong>Candidate — not yet applied.</strong>
-                  <span id="candidateDetail"></span>
-                </p>
-                <div class="row">
-                  <button id="candidateApply" type="button" class="primary">Apply candidate</button>
-                  <button id="candidateDiscard" type="button">Discard candidate</button>
-                </div>
-                <p id="candidateError" class="error" role="alert"></p>
-              </div>
-              <h3>Revision history</h3>
-              <div id="historyList" role="list" aria-label="Revision history"></div>
-            </div>
-            <hr />
-            <label class="upload" for="import">Import HTML</label>
-            <input id="import" type="file" accept=".html,.htm,text/html" />
-            <div id="photosPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
-              <h3>Photos</h3>
+            <div id="photosPanel" role="region" aria-labelledby="photosHeading">
+              <h3 id="photosHeading">Photos</h3>
               <p id="photoStatus" class="hint" aria-live="polite"></p>
               <label for="imageUpload">Add your image (embedded)</label>
               <input
@@ -863,7 +830,42 @@
                 you export or publish. Document limit: 160,000 characters.
               </p>
             </div>
-            <button id="sample" type="button">Load sample</button>
+            <div id="refinePanel" role="region" aria-labelledby="refineHeading">
+              <h3 id="refineHeading">Refine with AI</h3>
+              <label for="refineInput">Describe a change</label>
+              <textarea
+                id="refineInput"
+                rows="4"
+                maxlength="4000"
+                placeholder="Describe a change to the whole website…"
+              ></textarea>
+              <p id="unsavedRefine" class="hint" hidden>Edited — refinement not yet submitted.</p>
+              <button id="refine" type="button" disabled>Preview refinement</button>
+              <p id="refineError" class="error" role="alert"></p>
+              <p class="hint">
+                Refinement creates a candidate you preview first. Nothing changes until you apply
+                it. Section-scoped refinement isn't available yet.
+              </p>
+              <div id="candidatePanel" hidden>
+                <p id="candidateLabel" role="status">
+                  <strong>Candidate — not yet applied.</strong>
+                  <span id="candidateDetail"></span>
+                </p>
+                <div class="row">
+                  <button id="candidateApply" type="button" class="primary">Apply candidate</button>
+                  <button id="candidateDiscard" type="button">Discard candidate</button>
+                </div>
+                <p id="candidateError" class="error" role="alert"></p>
+              </div>
+              <h3>Revision history</h3>
+              <div id="historyList" role="list" aria-label="Revision history"></div>
+            </div>
+            <details class="editor-overflow">
+              <summary>More</summary>
+              <label class="upload" for="import">Import HTML</label>
+              <input id="import" type="file" accept=".html,.htm,text/html" />
+              <button id="sample" type="button">Load sample</button>
+            </details>
             <button id="download" type="button">Export HTML</button>
           </div>
           <div>
