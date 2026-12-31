@@ -153,7 +153,10 @@ const mf = new Miniflare({
           // run (--landing-only); every other run keeps the flag off, as on production.
           R92_FE1_ENABLED: {
             type: "json",
-            value: process.argv.includes("--landing-only") ? "true" : "false",
+            value:
+              process.argv.includes("--landing-only") || process.argv.includes("--sections-landing")
+                ? "true"
+                : "false",
           },
           // Inspiration in Create (#229) follows the same rule: on only in the landing run.
           WORKSPACE_INSPIRATION: {

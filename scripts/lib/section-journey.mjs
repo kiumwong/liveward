@@ -14,8 +14,16 @@ const PHOTO_PNG = Buffer.from(
   "base64",
 );
 
-export async function runSectionJourney({ browser, width, listenerOrigin, get, counts, account }) {
-  const label = `sections ${width}px`;
+export async function runSectionJourney({
+  browser,
+  width,
+  listenerOrigin,
+  get,
+  counts,
+  account,
+  landing = false,
+}) {
+  const label = `sections${landing ? " + landing" : ""} ${width}px`;
   const context = await browser.newContext({
     viewport: { width, height: 900 },
     ignoreHTTPSErrors: true,
@@ -102,9 +110,40 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
       { timeout: 20000 },
     );
     const generations = counts.generation;
-    await p.fill("#prompt", "A corner cafe called Corner Cafe");
-    await p.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
-    await p.click("#generate");
+    // Section-based Create is an explicit, unchecked choice (#69 release
+    // review); the person ticks it on the Create surface they see.
+    const choose = async (id) => {
+      const box = p.locator("#" + id);
+      await box.waitFor({ state: "visible", timeout: 20000 });
+      assert.equal(await box.isChecked(), false, label + ": sections choice starts unchecked");
+      assert.match(
+        await box.locator("xpath=..").textContent(),
+        /simpler layout[\s\S]*Save it before making other changes/,
+        label + ": the choice explains the layout and Save-first rule",
+      );
+      await box.check();
+    };
+    if (landing) {
+      // R92_FE1_ENABLED with section editing: the visible landing Create and consent.
+      await p.locator("#lw-landing-brief").waitFor({ state: "visible", timeout: 20000 });
+      assert.equal(await p.locator("#sectionsChoice").isVisible(), false);
+      await p.fill("#lw-landing-brief", "A corner cafe called Corner Cafe");
+      await p.waitForFunction(
+        () => !globalThis.document.getElementById("lw-landing-create").disabled,
+        {},
+        { timeout: 10000 },
+      );
+      await p.click("#lw-landing-create");
+      await p.locator("#lw-landing-consent-check").waitFor({ state: "visible", timeout: 20000 });
+      await choose("lw-sections-choice");
+      await p.check("#lw-landing-consent-check");
+      await p.click("#lw-landing-consent-continue");
+    } else {
+      await p.fill("#prompt", "A corner cafe called Corner Cafe");
+      await p.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
+      await choose("sectionsChoice");
+      await p.click("#generate");
+    }
     await waitHtml(/Corner Cafe/, 30000);
     assert.equal(counts.generation, generations + 1, label + ": one generation");
     assert.match(await html(), /liveward-sections\//, label + ": a section-based page");
@@ -276,7 +315,8 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
       { timeout: 20000 },
     );
     const card = p.locator(`#workspaceProjectList button[data-project-id='${id}']`).first();
-    if (!(await card.isVisible())) await p.locator("#projectsButton").click();
+    if (!(await card.isVisible()))
+      await p.locator(landing ? "#lw-landing-my-websites" : "#projectsButton").click();
     await card.waitFor({ state: "visible", timeout: 20000 });
     await card.click();
     await p.waitForFunction((e) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === e, exact, {
@@ -332,7 +372,8 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
       { timeout: 20000 },
     );
     const again = p.locator(`#workspaceProjectList button[data-project-id='${id}']`).first();
-    if (!(await again.isVisible())) await p.locator("#projectsButton").click();
+    if (!(await again.isVisible()))
+      await p.locator(landing ? "#lw-landing-my-websites" : "#projectsButton").click();
     await again.waitFor({ state: "visible", timeout: 20000 });
     await again.click();
     await p.waitForFunction((e) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === e, whole, {
@@ -353,7 +394,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(counts.generation, generations + 1, label + ": still no further generation");
     assert.equal(errors.length, 0, errors.join("; ").slice(0, 300));
     console.log(
-      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> photo Replace and Add saved as sections -> section edit again -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
+      `PASS #69 section journey ${landing ? "with landing (R92_FE1_ENABLED) " : ""}${width}px: opt-in ticked -> Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> photo Replace and Add saved as sections -> section edit again -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
     );
   } finally {
     await context.close();
