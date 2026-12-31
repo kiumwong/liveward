@@ -29,13 +29,22 @@ import {
   CONTINUATION_CONSUMED_KEY,
   CONTINUATION_KEY,
   CONTINUATION_PROOF_KEY,
+  GUEST_OWNER,
   LANDING_STATE_KEY as LEGACY_STATE_KEY,
+  SESSION_DRAFT_CONSUMED_KEY,
+  SESSION_DRAFT_KEY,
   addConsumedContinuation,
+  addConsumedSessionDraft,
   continuationNonce,
+  decideSessionDraft,
   makeContinuation,
+  makeSessionDraft,
   parseConsumedContinuations,
+  parseConsumedSessionDrafts,
   parseContinuation,
   parseReturnProof,
+  parseSessionDraft,
+  sessionDraftOwner,
 } from "/lw-landing-state.mjs";
 
 // An unresolved attempt is checked at 2 s, then less and less often, up to
@@ -211,7 +220,7 @@ export function mountLanding({
     }
   }
   function retentionCopy() {
-    return "your idea stays in this tab; signing in keeps it for that return";
+    return "your unfinished idea stays in this browser session until you create it";
   }
   function refreshRetentionNote() {
     const note = $("lw-landing-minor-note");
@@ -283,6 +292,36 @@ export function mountLanding({
             // pending again until checked before Create (#229).
             state: "pending",
           });
+    // Staged (not yet applied) inspiration choices are part of the
+    // unfinished idea and survive the session too; they stay
+    // staged, never silently committed by a restore.
+    if (Array.isArray(state.stagedRefs) && state.stagedRefs.length) {
+      const staged = [];
+      for (const r of state.stagedRefs)
+        if (
+          r &&
+          typeof r.url === "string" &&
+          staged.length < 3 &&
+          !staged.some((x) => x.ref.url === r.url)
+        )
+          staged.push({
+            ref: {
+              url: r.url,
+              trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+              ...(Array.isArray(r.borrow)
+                ? {
+                    borrow: normalizePicksForSource(r.borrow),
+                    notes: selectedNotes(r.borrow, r.notes),
+                  }
+                : {}),
+              authorized: r.authorized === true,
+              state: "pending",
+            },
+            borrow: Array.isArray(r.borrow) ? normalizePicksForSource(r.borrow) : undefined,
+            notes: selectedNotes(r.borrow, r.notes),
+          });
+      if (staged.length) stagedInspiration = staged;
+    }
   }
   function clearComposer() {
     discardStagedChoices();
@@ -295,12 +334,18 @@ export function mountLanding({
     inspireRefs.length = 0;
     autoName = false;
   }
+  function stagedRefs() {
+    const staged = beforeInspiration ? inspireRefs.map(copyPicks) : (stagedInspiration ?? []);
+    return staged.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes, state: undefined }));
+  }
   function composerState() {
+    const staged = stagedRefs();
     return {
       brief: brief.value,
       siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
       inspireRefs: committedRefs(),
+      ...(staged.length ? { stagedRefs: staged } : {}),
       ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
     };
   }
@@ -311,13 +356,124 @@ export function mountLanding({
       !c.siteName &&
       c.selectedTemplate < 0 &&
       !c.inspireRefs.length &&
+      !c.stagedRefs?.length &&
       !libraryFeatures.length
     );
   };
-  // Typing lives in this tab only. persist() is kept for existing
-  // call sites; it deliberately writes no global draft.
+  // Session home draft (founder correction 2026-12-31): a genuine
+  // NEW unassociated unfinished idea persists in sessionStorage
+  // for this browser session (refresh / navigation / sign-in
+  // continuation in this tab), identity-fenced guest-or-one-
+  // account. Never localStorage: a fresh browser session and the
+  // retired 7-day draft both start empty. Consumed (deleted +
+  // tombstoned + broadcast) once a project is created/associated,
+  // on explicit New website, and on sign-out/account switch.
+  let sessionDraftId = null;
+  let heldSessionDraft = null; // parsed draft awaiting identity answer
+  function identityKeyNow() {
+    try {
+      return createController?.identityKey?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function ownerForWrite() {
+    if (!signedIn) return GUEST_OWNER;
+    // Signed in without a verifiable identity key: fail closed,
+    // write no session draft that could outlive the account.
+    return sessionDraftOwner(identityKeyNow());
+  }
+  function sessionDraftConsumed(draftId) {
+    try {
+      return Boolean(
+        parseConsumedSessionDrafts(durableStore?.getItem(SESSION_DRAFT_CONSUMED_KEY), Date.now())[
+          draftId
+        ],
+      );
+    } catch {
+      return false;
+    }
+  }
+  function tombstoneSessionDraft(draftId) {
+    if (!draftId) return;
+    try {
+      durableStore?.setItem(
+        SESSION_DRAFT_CONSUMED_KEY,
+        addConsumedSessionDraft(
+          durableStore?.getItem(SESSION_DRAFT_CONSUMED_KEY),
+          draftId,
+          Date.now(),
+        ),
+      );
+    } catch {
+      void 0;
+    }
+    try {
+      continuationChannel?.postMessage({ type: "discard-session-draft", draftId });
+    } catch {
+      void 0;
+    }
+  }
+  function deleteSessionDraft() {
+    try {
+      sessionStore?.removeItem(SESSION_DRAFT_KEY);
+    } catch {
+      void 0;
+    }
+  }
+  // End the home draft lineage everywhere it was copied: project
+  // association, explicit fresh start, sign-out/switch.
+  function consumeSessionDraft() {
+    const ids = new Set([sessionDraftId, heldSessionDraft?.draftId].filter(Boolean));
+    try {
+      const stored = parseSessionDraft(sessionStore?.getItem(SESSION_DRAFT_KEY), Date.now());
+      if (stored.kind === "state") ids.add(stored.draftId);
+    } catch {
+      void 0;
+    }
+    sessionDraftId = null;
+    heldSessionDraft = null;
+    deleteSessionDraft();
+    for (const id of ids) tombstoneSessionDraft(id);
+  }
   function persist() {
     retireLegacyDraft();
+    if (composerEmpty()) {
+      // An empty composer while a draft is held for the identity
+      // answer is the hold state, not the customer clearing it.
+      if (!heldSessionDraft) {
+        deleteSessionDraft();
+        sessionDraftId = null;
+      }
+      return;
+    }
+    if (heldSessionDraft) {
+      // Typing a new idea before the identity answer supersedes
+      // the held draft; tombstone it so a copied tab cannot
+      // revive the previous lineage.
+      tombstoneSessionDraft(heldSessionDraft.draftId);
+      heldSessionDraft = null;
+      sessionDraftId = null;
+    }
+    const owner = ownerForWrite();
+    if (!owner) {
+      // Signed in but identity unverifiable: never leave a stale
+      // guest-labelled copy that a later sign-out could expose.
+      // The in-memory idea stays; the next verifiable persist
+      // rewrites it bound to the account.
+      deleteSessionDraft();
+      return;
+    }
+    if (!sessionDraftId) sessionDraftId = newContinuationNonce();
+    if (!sessionDraftId) return; // no strong randomness: keep tab-only
+    try {
+      sessionStore?.setItem(
+        SESSION_DRAFT_KEY,
+        makeSessionDraft(composerState(), owner, sessionDraftId, Date.now()),
+      );
+    } catch {
+      void 0;
+    }
   }
   // Explicit Create -> sign-in return transaction only (Dot
   // 8238778815): session-scoped record + random single-use nonce.
@@ -369,6 +525,27 @@ export function mountLanding({
   // discard): drop any held-but-unapplied copy here too. An idea
   // already applied and visible in this live tab is untouched.
   continuationChannel?.addEventListener?.("message", (e) => {
+    // A copied tab's draft lineage was consumed elsewhere
+    // (project created, fresh start, sign-out): drop it here too
+    // so prior private content is not left on screen.
+    if (e?.data?.type === "discard-session-draft") {
+      const { draftId, owner } = e.data;
+      const mine =
+        (draftId && (draftId === sessionDraftId || draftId === heldSessionDraft?.draftId)) ||
+        (owner && owner !== GUEST_OWNER && owner === sessionDraftOwner(identityKeyNow())) ||
+        (owner && owner !== GUEST_OWNER && heldSessionDraft?.owner === owner);
+      if (mine) {
+        sessionDraftId = null;
+        heldSessionDraft = null;
+        deleteSessionDraft();
+        clearComposer();
+        createdFingerprint = null;
+        renderGallery($("lw-landing-search").value);
+        renderInspire();
+        sync(false);
+      }
+      return;
+    }
     const nonce = e?.data?.nonce;
     if (!nonce || e.data.type !== "discard") return;
     if (pendingContinuationNonce === nonce) {
@@ -394,6 +571,7 @@ export function mountLanding({
     }
   }
   function saveContinuation() {
+    persist();
     retireLegacyDraft();
     let previousNonce = null;
     try {
@@ -497,13 +675,69 @@ export function mountLanding({
       }
     }
     clearComposer();
+    restoreSessionDraft();
   }
-  // Direct Home / New website: a genuinely fresh composer. The
-  // existing saved website (editor/dashboard state) is untouched.
+  // Session draft restore: guest drafts restore at once (or hold
+  // behind a pending sign-in continuation, which is fresher);
+  // account-owned drafts hold unapplied until the identity answer
+  // proves the same account, so a refresh after sign-out/switch
+  // in another tab never flashes the prior account's idea.
+  function restoreSessionDraft() {
+    let raw = null;
+    try {
+      raw = sessionStore?.getItem(SESSION_DRAFT_KEY);
+    } catch {
+      void 0;
+    }
+    if (raw == null) return;
+    const parsed = parseSessionDraft(raw, Date.now());
+    if (parsed.kind !== "state" || sessionDraftConsumed(parsed.draftId)) {
+      deleteSessionDraft();
+      return;
+    }
+    if (parsed.owner === GUEST_OWNER && !pendingContinuation) {
+      sessionDraftId = parsed.draftId;
+      applyStoredState(parsed.state);
+      return;
+    }
+    heldSessionDraft = parsed;
+  }
+  // Resolve a held session draft on the identity answer.
+  // identity: {kind:"signed-out"} | {kind:"account", owner}.
+  function resolveSessionDraft(identity) {
+    if (!heldSessionDraft) return;
+    const held = heldSessionDraft;
+    heldSessionDraft = null;
+    const decision = decideSessionDraft(held.owner, identity);
+    if (decision === "discard" || sessionDraftConsumed(held.draftId)) {
+      deleteSessionDraft();
+      tombstoneSessionDraft(held.draftId);
+      return;
+    }
+    if (!composerEmpty()) {
+      // A live idea already on screen wins; the held copy ends.
+      deleteSessionDraft();
+      tombstoneSessionDraft(held.draftId);
+      return;
+    }
+    sessionDraftId = held.draftId;
+    applyStoredState(held.state);
+    renderGallery($("lw-landing-search").value);
+    renderInspire();
+    // Rebind a guest draft to the account that just signed in
+    // (adopt-rebind); a same-account restore rewrites as itself.
+    persist();
+    sync(false);
+  }
+  // Explicit New website: a genuinely fresh composer; the
+  // unfinished session draft is discarded. Ordinary Home /
+  // navigation is NOT fresh: the unassociated idea persists for
+  // the session. Saved websites (editor/dashboard) untouched.
   function freshStart(announceIt = true) {
     clearComposer();
     createdFingerprint = null;
     clearContinuation();
+    consumeSessionDraft();
     retireLegacyDraft();
     renderGallery($("lw-landing-search").value);
     renderInspire();
@@ -829,6 +1063,7 @@ export function mountLanding({
     const switched = v !== signedIn || displayedKey !== nextKey;
     // The first account answer is about the same visitor, so it replaces nobody.
     const replaced = switched && signedIn && !(v && displayedKey === null);
+    const displayedKeyBefore = displayedKey;
     displayedKey = nextKey;
     // Changed account (#230): never keep the previous account's
     // quota copy/state on screen; consent re-checks from scratch.
@@ -845,10 +1080,23 @@ export function mountLanding({
     }
     if (replaced) {
       // Logout / account switch: the previous account's idea must
-      // not stay visible or be inherited by the next account.
+      // not stay visible or be inherited by the next account, in
+      // this tab or a copied one (owner broadcast + tombstone).
+      const priorOwner = sessionDraftOwner(displayedKeyBefore);
       clearComposer();
       createdFingerprint = null;
       clearContinuation();
+      consumeSessionDraft();
+      if (priorOwner) {
+        try {
+          continuationChannel?.postMessage({
+            type: "discard-session-draft",
+            owner: priorOwner,
+          });
+        } catch {
+          void 0;
+        }
+      }
       retireLegacyDraft();
     }
     if (switched && signedIn) {
@@ -866,11 +1114,30 @@ export function mountLanding({
       applyStoredState(pendingContinuation);
       pendingContinuation = null;
       pendingContinuationNonce = null;
+      // The continuation is the fresher copy; any held session
+      // draft of the same lineage is superseded, then the idea
+      // persists rebound to this account for the session.
+      if (heldSessionDraft) {
+        sessionDraftId = heldSessionDraft.draftId;
+        heldSessionDraft = null;
+      }
       renderGallery($("lw-landing-search").value);
+      persist();
       sync(false);
     } else if (v) {
       pendingContinuation = null;
       pendingContinuationNonce = null;
+      // No identity key yet: identity is still unknown, so an
+      // account-owned draft stays held rather than discarded.
+      if (nextKey) resolveSessionDraft({ kind: "account", owner: sessionDraftOwner(nextKey) });
+      // Guest draft already on screen: rebind it to this account
+      // so a later sign-out/switch fences it.
+      if (!heldSessionDraft && !composerEmpty()) persist();
+    } else if (!replaced) {
+      // Confirmed signed-out (incl. Google cancel return): a
+      // guest unfinished idea persists for the session; an
+      // account-owned held draft is discarded, never shown.
+      resolveSessionDraft({ kind: "signed-out" });
     }
     if (replaced) {
       renderGallery($("lw-landing-search").value);
@@ -1668,14 +1935,27 @@ export function mountLanding({
         const mapped = mapCreateOutcome(r, { attemptId });
         applyProgress(mapped.event);
         showProgress();
-        if (mapped.classification === "completed") {
-          // Dispatched fingerprint, not recomputed (Dot #3).
-          createdFingerprint = dispatchedFingerprint;
+        if (mapped.classification === "completed" || r?.handoff?.projectId || r?.projectId) {
+          // Project created/associated: consume the home draft.
+          // Content lives only in the project now; home is empty
+          // and reopening restores project state. A completed-
+          // without-draft / unconfirmed result has no proven
+          // association and keeps the unfinished idea.
           lastCompletedResult = r;
-          // Create success lands/focuses the editor (ChatGPT gate);
-          // finally must not steal focus back to Create. A failed
-          // editor open shows the truthful recovery screen (Dot #2).
-          await openEditorFromProgress();
+          clearComposer();
+          createdFingerprint = null;
+          clearContinuation();
+          consumeSessionDraft();
+          renderGallery($("lw-landing-search").value);
+          renderInspire();
+          if (mapped.classification === "completed") {
+            // Create success lands/focuses the editor (ChatGPT
+            // gate); finally must not steal focus back to Create.
+            // A failed editor open shows the truthful recovery
+            // screen (Dot #2). Handoff-declined keeps its recovery
+            // screen; the project is reachable via My websites.
+            await openEditorFromProgress();
+          }
         }
         if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
@@ -1725,6 +2005,14 @@ export function mountLanding({
         references: [...inspireRefs],
         selectedTemplate,
       });
+      if (r?.ok && (r.projectId || r.handedOff)) {
+        clearComposer();
+        createdFingerprint = null;
+        clearContinuation();
+        consumeSessionDraft();
+        renderGallery($("lw-landing-search").value);
+        renderInspire();
+      }
       announce(
         r?.ok
           ? "Your website draft is ready in the editor."
@@ -1761,12 +2049,22 @@ export function mountLanding({
   // Create recovery); a stored stale draft cannot reappear.
   const onPageShow = () => {
     retireLegacyDraft();
+    // BFCache/copied tab that missed the consumption broadcast:
+    // a tombstoned lineage must not stay on screen.
+    if (sessionDraftId && sessionDraftConsumed(sessionDraftId)) {
+      sessionDraftId = null;
+      heldSessionDraft = null;
+      deleteSessionDraft();
+      clearComposer();
+      createdFingerprint = null;
+    }
     renderGallery($("lw-landing-search").value);
     renderInspire();
     sync(false);
     refreshRetentionNote();
   };
   globalThis.addEventListener?.("pageshow", onPageShow);
+  globalThis.addEventListener?.("pagehide", () => persist());
   globalThis.addEventListener?.("popstate", onPageShow);
   // Another tab must not populate this composer. The only shared
   // key an older build may still write is the retired legacy
@@ -1775,12 +2073,10 @@ export function mountLanding({
     globalThis.addEventListener?.("storage", (e) => {
       if (e.key === LEGACY_STATE_KEY && e.newValue != null) retireLegacyDraft();
     });
-  // Explicit Home / New website starts fresh, unless a Create
+  // Ordinary Home / navigation keeps the unassociated unfinished
+  // idea for the browser session (founder 2026-12-31). Only an
+  // explicit New website starts fresh, unless a Create
   // attempt/recovery is in flight (that flow owns the screen).
-  // Internal Create/Inspiration route navigation also clicks the
-  // Home control to reuse its stage guard, but that is movement
-  // inside the same creation session and must keep the idea,
-  // staged/committed inspiration and notes (#228).
   let internalRouteHome = false;
   const freshUnlessCreating = () => {
     if (
@@ -1791,7 +2087,6 @@ export function mountLanding({
     )
       freshStart();
   };
-  $("homeButton")?.addEventListener?.("click", freshUnlessCreating);
   $("newProjectButton")?.addEventListener?.("click", freshUnlessCreating);
 
   restoreContinuation();
@@ -1946,7 +2241,7 @@ export function mountLanding({
       $("lw-landing-rights").checked = false;
       $("lw-landing-inspire-error").textContent = "";
       renderInspire();
-      sync(outcome === "commit");
+      sync();
       if (checkingInspiration) announce("Checking your inspiration websites\u2026", "pending");
       else if (stagedInspiration)
         announce("Staged choices kept in Inspiration. Use inspiration to add them to your idea.");
@@ -1954,10 +2249,8 @@ export function mountLanding({
       brief.focus();
     };
     create.onclick = () => {
-      const returning = root.hidden;
       if (home()) {
         leavePage();
-        if (returning) freshStart(false);
         brief.focus();
       }
     };

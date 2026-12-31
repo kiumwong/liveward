@@ -4,13 +4,13 @@ import test from "node:test";
 
 const read = (p) => readFile(new URL("../" + p, import.meta.url), "utf8");
 
-// #228 founder correction (2026-12-29) supersedes the 7-day
-// retention model this file originally pinned: direct homepage /
-// New website starts empty, typing stays in the live tab, and the
-// only persisted copy is the explicit sign-in continuation.
+// #228/#293 founder corrections (2026-12-29, 2026-12-31)
+// supersede the 7-day retention model: an unassociated unfinished
+// idea persists in this browser session only (identity-fenced);
+// a fresh browser session starts empty.
 // Mobile layout assertions below are retained unchanged.
 
-test("mount starts fresh and derives truthful copy before signed-in branch", async () => {
+test("mount restores session draft and derives truthful copy before signed-in branch", async () => {
   const landing = await read("public/lw-landing.mjs");
   const mount = landing.slice(landing.lastIndexOf("\n  restoreContinuation();"));
   const syncAt = mount.indexOf("sync(false);");
@@ -26,10 +26,10 @@ test("pageshow retires legacy without rehydrating or persisting", async () => {
   assert.doesNotMatch(landing, /restored in this browser for up to 7 days/);
 });
 
-test("retention copy stays truthful: tab-only, sign-in return only", async () => {
+test("retention copy stays truthful: browser-session only", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /your idea stays in this tab; signing in keeps it for that return/);
-  assert.doesNotMatch(landing, /kept only for this browser session/);
+  assert.match(landing, /your unfinished idea stays in this browser session until you create it/);
+  assert.doesNotMatch(landing, /stays in this tab/);
   assert.doesNotMatch(landing, /can't be saved in this browser, so keep this tab open/);
   assert.match(landing, /"Sign in to create — " \+ retentionCopy\(\)/);
 });

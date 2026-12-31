@@ -1,11 +1,19 @@
-// Landing composer state (#228, founder correction 2026-12-29):
-// a direct homepage / New website visit starts empty. The former
-// global 7-day browser draft (LANDING_STATE_KEY) is retired and
-// removed on sight, never restored. The only persisted composer
-// copy is an explicit sign-in continuation: session-scoped,
-// intent-tagged, short-lived and consumed once on return. The
-// decide*/retention helpers below remain for the legacy value's
-// classification and existing tests; landing no longer adopts it.
+// Landing composer state (#228/#293, founder corrections
+// 2026-12-29 and 2026-12-31): a genuine NEW, unassociated,
+// unfinished brief + inspiration persists within the current
+// browser session only (sessionStorage: survives refresh,
+// in-session navigation and the sign-in continuation in this tab;
+// a fresh browser session / new tab starts empty). There is no
+// 7-day generic draft: the former global draft (LANDING_STATE_KEY)
+// is retired and removed on sight, never restored. Once a project
+// is created/associated the home draft is consumed (content lives
+// only in the project; home is empty; reopening restores project
+// state, not the composer). The session draft is identity-fenced
+// (guest, or one account) so sign-out / account switch never
+// exposes a prior account's unfinished idea. The explicit sign-in
+// continuation below remains the bounded proof for the guest ->
+// signed-in transfer. The decide*/retention helpers remain for
+// the legacy value's classification and existing tests.
 //
 // Two-tab guard (#58 acceptance addition 8129616777): an older open
 // tab must not restore an intentionally cleared brief or replace
@@ -288,6 +296,137 @@ export function addConsumedContinuation(raw, nonce, nowMs) {
   const set = parseConsumedContinuations(raw, nowMs);
   if (validContinuationNonce(nonce))
     set[nonce] = nowMs + CONTINUATION_TTL_MS + CONTINUATION_PROOF_TTL_MS;
+  const entries = Object.entries(set)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20);
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
+// --- Session home draft (founder correction 2026-12-31) ---
+// sessionStorage only: this tab's browser session. Never written
+// to localStorage, so a fresh browser session starts empty and
+// there is no 7-day (or any multi-day) generic retention. No TTL
+// inside the session: the session itself is the boundary (a tab
+// left open keeps its unfinished idea; sessionStorage copied by
+// tab duplication is fenced by identity + consumption tombstones
+// in the landing, not by expiry).
+export const SESSION_DRAFT_KEY = "lw-home-session-draft-v1";
+// Nonce-only tombstones (localStorage, no brief content) so a
+// copied tab cannot revive a draft lineage already consumed by
+// project creation, explicit fresh start, or sign-out/switch.
+export const SESSION_DRAFT_CONSUMED_KEY = "lw-home-session-draft-consumed-v1";
+export const SESSION_DRAFT_CONSUMED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const GUEST_OWNER = "guest";
+
+// Owner fencing token for an account identity key
+// (JSON {ref, epoch} from landingIdentityKey). Epoch is ignored:
+// a same-account token refresh must not fence out its own draft.
+// The ref itself is never stored; two cyrb53 hashes (~106 bits)
+// are a mismatch detector, not a security boundary against
+// same-origin script (which could read sessionStorage anyway).
+function cyrb53(str, seed) {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+}
+export function sessionDraftOwner(identityKey) {
+  if (typeof identityKey !== "string" || !identityKey) return null;
+  let ref = identityKey;
+  try {
+    const parsed = JSON.parse(identityKey);
+    if (parsed && typeof parsed.ref === "string" && parsed.ref) ref = parsed.ref;
+  } catch {
+    void 0;
+  }
+  return "acct:" + cyrb53(ref, 0) + cyrb53(ref, 0x9e3779b9);
+}
+export function validSessionDraftOwner(owner) {
+  return owner === GUEST_OWNER || (typeof owner === "string" && /^acct:[0-9a-f]{32}$/.test(owner));
+}
+
+export function makeSessionDraft(state, owner, draftId, nowMs) {
+  return JSON.stringify({
+    ...state,
+    intent: "home-session-draft",
+    owner,
+    draftId,
+    savedAt: nowMs,
+  });
+}
+
+export function parseSessionDraft(raw, nowMs) {
+  if (raw == null || raw === "") return { kind: "empty" };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "invalid" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "invalid" };
+  if (
+    parsed.intent !== "home-session-draft" ||
+    parsed.cleared === true ||
+    !validSessionDraftOwner(parsed.owner) ||
+    !validContinuationNonce(parsed.draftId)
+  )
+    return { kind: "invalid" };
+  if (
+    !Number.isFinite(parsed.savedAt) ||
+    !Number.isFinite(nowMs) ||
+    parsed.savedAt > nowMs + FUTURE_TOLERANCE_MS
+  )
+    return { kind: "invalid" };
+  return {
+    kind: "state",
+    state: parsed,
+    owner: parsed.owner,
+    draftId: parsed.draftId,
+    savedAt: parsed.savedAt,
+  };
+}
+
+// Decide a stored session draft against the identity answer.
+// identity: {kind:"unknown"} (account check not settled: an
+// account-owned draft is held unapplied, never shown on spec),
+// {kind:"signed-out"}, or {kind:"account", owner}.
+// A guest draft may be adopted by the first signed-in account in
+// this session (the sign-in continuation); it is then rebound to
+// that account so a later sign-out/switch fences it. An
+// account-owned draft restores only for that same account.
+export function decideSessionDraft(owner, identity) {
+  if (!validSessionDraftOwner(owner)) return "discard";
+  if (owner === GUEST_OWNER) return identity?.kind === "account" ? "adopt-rebind" : "restore";
+  if (!identity || identity.kind === "unknown") return "hold";
+  if (identity.kind === "account" && identity.owner === owner) return "restore";
+  return "discard";
+}
+
+// Tombstone set for consumed draft lineages: { draftId: expiryMs },
+// pruned/capped like continuation tombstones. Ids only.
+export function parseConsumedSessionDrafts(raw, nowMs) {
+  const out = {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return out;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+  for (const [id, expiry] of Object.entries(parsed)) {
+    if (validContinuationNonce(id) && Number.isFinite(expiry) && expiry > nowMs) out[id] = expiry;
+  }
+  return out;
+}
+export function addConsumedSessionDraft(raw, draftId, nowMs) {
+  const set = parseConsumedSessionDrafts(raw, nowMs);
+  if (validContinuationNonce(draftId)) set[draftId] = nowMs + SESSION_DRAFT_CONSUMED_TTL_MS;
   const entries = Object.entries(set)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 20);

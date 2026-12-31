@@ -242,8 +242,9 @@ function clearWidget() {
 }
 async function cancel() {
   if (busy) return;
-  // Explicit cancel ends the return transaction (#228): a later
-  // sign-in, here or elsewhere, starts from a fresh homepage.
+  // Explicit cancel ends the return transaction (#228). The
+  // unfinished guest idea itself persists in this browser
+  // session (#293, 2026-12-31) and is back on the homepage.
   endContinuation();
   busy = true;
   $("cancelSignIn").disabled = true;
@@ -285,8 +286,9 @@ $("returnStudio").addEventListener("click", () => {
     return;
   }
   // Back to Studio, or Continue after signing in elsewhere /
-  // without this tab's Google round trip: plain homepage, and
-  // the stale idea is discarded rather than revived.
+  // without this tab's Google round trip: plain homepage. The
+  // continuation proof ends; the session draft's identity fence
+  // decides what the homepage may show.
   endContinuation();
 });
 // Opening saved websites is independent of the brief (#60): the

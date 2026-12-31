@@ -23,6 +23,15 @@ import {
   parseContinuation,
   parseReturnProof,
   parseStoredLandingState,
+  GUEST_OWNER,
+  SESSION_DRAFT_CONSUMED_KEY,
+  SESSION_DRAFT_KEY,
+  addConsumedSessionDraft,
+  decideSessionDraft,
+  makeSessionDraft,
+  parseConsumedSessionDrafts,
+  parseSessionDraft,
+  sessionDraftOwner,
 } from "../public/lw-landing-state.mjs";
 
 const read = (p) => readFile(new URL("../" + p, import.meta.url), "utf8");
@@ -30,12 +39,14 @@ const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
 const state = (savedAt, brief = "bakery") => JSON.stringify({ brief, savedAt });
 
-// #228 founder correction (2026-12-29): a direct homepage / New
-// website visit starts empty. The former global 7-day browser
-// draft is retired and removed on sight, never restored. Typing
-// lives in the live tab; the only persisted copy is an explicit
-// sign-in continuation (session-scoped, intent-tagged, 30-minute
-// window, consumed once, applied only on confirmed sign-in).
+// #228/#293 founder corrections (2026-12-29, 2026-12-31): a
+// genuine NEW unassociated unfinished brief + inspiration
+// persists within the current browser session only
+// (sessionStorage, identity-fenced), across refresh/navigation/
+// sign-in continuation; a fresh browser session starts empty and
+// there is no 7-day generic draft (legacy key retired on sight).
+// Project creation/association consumes the home draft; sign-out/
+// switch never exposes a prior account's idea.
 
 test("legacy 7-day draft key is retired, never restored or adopted", async () => {
   const landing = await read("public/lw-landing.mjs");
@@ -51,11 +62,54 @@ test("legacy 7-day draft key is retired, never restored or adopted", async () =>
   assert.match(landing, /e\.key === LEGACY_STATE_KEY && e\.newValue != null/);
 });
 
-test("typing writes no global draft; persist() only retires legacy", async () => {
+test("typing writes a session-only identity-fenced draft, never a global draft", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /function persist\(\) \{\s+retireLegacyDraft\(\);\s+\}/);
-  assert.doesNotMatch(landing, /durableStore\.setItem/);
+  assert.equal(SESSION_DRAFT_KEY, "lw-home-session-draft-v1");
+  assert.match(landing, /sessionStore\?\.setItem\(\s+SESSION_DRAFT_KEY,/);
+  // Brief content never reaches durable storage; localStorage
+  // holds nonce/id tombstones only.
+  assert.doesNotMatch(landing, /durableStore\?\.setItem\(SESSION_DRAFT_KEY/);
   assert.doesNotMatch(landing, /localStorage.*setItem|setItem.*brief/);
+  assert.match(landing, /function consumeSessionDraft\(\)/);
+  assert.match(landing, /function restoreSessionDraft\(\)/);
+  assert.match(landing, /function resolveSessionDraft\(identity\)/);
+});
+
+test("session draft: owner fencing, hold/discard, consumption tombstones", () => {
+  const keyA = JSON.stringify({ ref: "acct-a", epoch: 1 });
+  const keyA2 = JSON.stringify({ ref: "acct-a", epoch: 2 });
+  const keyB = JSON.stringify({ ref: "acct-b", epoch: 1 });
+  const ownerA = sessionDraftOwner(keyA);
+  assert.equal(ownerA, sessionDraftOwner(keyA2)); // epoch refresh keeps own draft
+  assert.notEqual(ownerA, sessionDraftOwner(keyB));
+  assert.equal(sessionDraftOwner(null), null);
+  assert.doesNotMatch(ownerA, /acct-a/); // raw ref never stored
+  const raw = makeSessionDraft({ brief: "bakery" }, ownerA, NONCE, NOW);
+  const parsed = parseSessionDraft(raw, NOW + 8 * DAY); // no 7-day expiry inside session
+  assert.equal(parsed.kind, "state");
+  assert.equal(parsed.owner, ownerA);
+  assert.equal(
+    parseSessionDraft(makeSessionDraft({}, "acct:xyz", NONCE, NOW), NOW).kind,
+    "invalid",
+  );
+  assert.equal(parseSessionDraft(state(NOW), NOW).kind, "invalid"); // legacy shape
+  assert.equal(parseSessionDraft(null, NOW).kind, "empty");
+  // Identity decisions.
+  assert.equal(decideSessionDraft(GUEST_OWNER, { kind: "unknown" }), "restore");
+  assert.equal(decideSessionDraft(GUEST_OWNER, { kind: "signed-out" }), "restore");
+  assert.equal(decideSessionDraft(GUEST_OWNER, { kind: "account", owner: ownerA }), "adopt-rebind");
+  assert.equal(decideSessionDraft(ownerA, { kind: "unknown" }), "hold");
+  assert.equal(decideSessionDraft(ownerA, { kind: "account", owner: ownerA }), "restore");
+  assert.equal(
+    decideSessionDraft(ownerA, { kind: "account", owner: sessionDraftOwner(keyB) }),
+    "discard",
+  );
+  assert.equal(decideSessionDraft(ownerA, { kind: "signed-out" }), "discard");
+  // Consumption tombstone: id only, no content.
+  assert.equal(SESSION_DRAFT_CONSUMED_KEY, "lw-home-session-draft-consumed-v1");
+  const consumed = addConsumedSessionDraft(null, NONCE, NOW);
+  assert.ok(parseConsumedSessionDrafts(consumed, NOW + 1000)[NONCE]);
+  assert.doesNotMatch(consumed, /bakery/);
 });
 
 const NONCE = "0123456789abcdef0123456789abcdef";
@@ -168,9 +222,10 @@ test("continuation is saved only on explicit sign-in and consumed once", async (
   assert.match(entry, /handle\.setSignedIn\(false\)/);
 });
 
-test("direct Home / New website fresh; Create-Inspiration session retained", async () => {
+test("Home/navigation keeps session idea; only New website fresh", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(
+  // Ordinary Home is navigation, not a fresh start.
+  assert.doesNotMatch(
     landing,
     /\$\("homeButton"\)\?\.addEventListener\?\.\("click", freshUnlessCreating\)/,
   );
@@ -187,13 +242,16 @@ test("direct Home / New website fresh; Create-Inspiration session retained", asy
     home,
     /internalRouteHome = true;[\s\S]*?\$\("homeButton"\)\.click\(\);[\s\S]*?internalRouteHome = false;/,
   );
-  // Returning via Create from another stage still starts fresh.
-  assert.match(landing, /if \(returning\) freshStart\(false\);/);
-  // Logout/account switch clears the visible idea and continuation.
+  // Returning via Create from another stage keeps the idea.
+  assert.doesNotMatch(landing, /if \(returning\) freshStart\(false\);/);
+  // Logout/account switch clears idea, continuation, session draft.
   assert.match(
     landing,
-    /if \(replaced\) \{[\s\S]*?clearComposer\(\);[\s\S]*?clearContinuation\(\);/,
+    /if \(replaced\) \{[\s\S]*?clearComposer\(\);[\s\S]*?clearContinuation\(\);[\s\S]*?consumeSessionDraft\(\);/,
   );
+  // Project association consumes the home draft.
+  assert.match(landing, /r\?\.handoff\?\.projectId/);
+  assert.match(landing, /Project created\/associated: consume the home draft/);
 });
 
 test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
@@ -205,16 +263,16 @@ test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
   );
 });
 
-test("copy is truthful: tab-only idea, no 7-day restore claim anywhere public", async () => {
+test("copy is truthful: session-only idea, no 7-day restore claim anywhere public", async () => {
   const [html, landing, privacy] = await Promise.all([
     read("public/index.html"),
     read("public/lw-landing.mjs"),
     read("public/privacy.html"),
   ]);
-  assert.match(html, /your idea stays in this tab; signing in keeps it for that return/);
-  assert.match(landing, /your idea stays in this tab; signing in keeps it for that return/);
+  assert.match(html, /your unfinished idea stays in this browser session until you create\s+it/);
+  assert.match(landing, /your unfinished idea stays in this browser session until you create it/);
   assert.doesNotMatch(html + landing, /restored in this browser for up to 7 days/);
-  assert.doesNotMatch(html + landing, /kept only for this browser session/);
+  assert.doesNotMatch(html + landing, /stays in this tab/);
   // #64 privacy copy reconciliation: the privacy page makes no
   // brief-restore claim; its seven-day line is expired sessions.
   assert.doesNotMatch(privacy, /brief|idea.*restored|draft.*browser/i);

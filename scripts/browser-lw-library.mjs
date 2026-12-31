@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { LIBRARY_FEATURES as ids } from "../public/feature-labels.js";
 import { historicalStudioMarkup } from "../tests/fixtures/historical-studio-source.mjs";
+import {
+  CONTINUATION_KEY,
+  CONTINUATION_PROOF_KEY,
+  LANDING_STATE_KEY,
+  SESSION_DRAFT_KEY,
+} from "../public/lw-landing-state.mjs";
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? process.env.CHROME_PATH ?? "google-chrome",
 });
@@ -191,18 +197,57 @@ try {
     await page.keyboard.press("Escape");
     await click(apply);
     const state = () => page.evaluate(() => globalThis.landing.getState().libraryFeatures);
+    // Founder rule 2026-12-31: a genuine new unassociated idea lives in
+    // the browser session (sessionStorage, survives refresh), never in
+    // durable localStorage (a fresh session starts empty).
+    const stored = () => page.evaluate(() => JSON.stringify({ ...globalThis.localStorage }));
+    const sessionStored = () =>
+      page.evaluate(() => JSON.stringify({ ...globalThis.sessionStorage }));
+    const sessionKey = (key) => page.evaluate((k) => globalThis.sessionStorage.getItem(k), key);
     assert.deepEqual(await state(), ids.slice(0, 6));
     assert.match(await notes(), /Use warm light/);
     await page.fill("#lw-landing-brief", "x".repeat(4000));
     assert.ok(await page.isDisabled("#lw-landing-create"));
     await page.fill("#lw-landing-brief", "Café");
     assert.ok(await page.isEnabled("#lw-landing-create"));
+    // Moving Create <-> Inspiration inside this document keeps the idea:
+    // all six picks and the brief survive the round trip, and the idea
+    // is written to the session draft (never durable storage).
+    await click(launch);
+    assert.equal(
+      await page.innerText("#lw-library-count"),
+      "6 / 6 selected. Remove one to add another.",
+    );
+    await click(home);
+    assert.deepEqual(await state(), ids.slice(0, 6));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
+    assert.match(await sessionStored(), /Café/);
+    assert.match(await sessionStored(), /Use warm light/);
+    assert.doesNotMatch(await stored(), /Café|Use warm light/);
+    // An ordinary reload restores the genuine new unassociated idea
+    // for this browser session (founder rule 2026-12-31): brief, all
+    // six picks and the note come back exactly, with no reselecting.
+    // The flows below run on the restored idea.
     await page.reload();
     await page.evaluate(async () => {
       await import("/app.js");
     });
     await mount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
     assert.deepEqual(await state(), ids.slice(0, 6));
+    assert.match(await notes(), /Use warm light/);
+    assert.equal(await page.locator("#lw-library-summary .lw-pick-row").count(), 6);
+    assert.match(await sessionStored(), /Café/);
+    assert.match(await sessionStored(), /Use warm light/);
+    assert.doesNotMatch(await stored(), /Café|Use warm light/);
+    await click(launch);
+    assert.equal(
+      await page.innerText("#lw-library-count"),
+      "6 / 6 selected. Remove one to add another.",
+    );
+    await click(home);
+    assert.deepEqual(await state(), ids.slice(0, 6));
+    assert.match(await notes(), /Use warm light/);
     await click(launch);
     await click("#lw-library .feature:first-child input");
     await click(home);
@@ -431,8 +476,10 @@ try {
       "lw-landing-brief",
     );
     assert.equal((await references()).length, 2);
-    const stored = () => page.evaluate(() => JSON.stringify({ ...globalThis.localStorage }));
     assert.doesNotMatch(await stored(), /slow\.example/);
+    // The committed idea is in the session draft, not durable storage.
+    assert.match(await sessionStored(), /Café two/);
+    assert.match(await sessionStored(), /large\.example/);
     await click("#lw-route-inspiration");
     assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="ready"]').count(), 3);
     // Every way out keeps the parked site and its picks, and none of them reach the idea.
@@ -462,6 +509,8 @@ try {
       assert.deepEqual(await state(), ids.slice(1, 6), name);
       assert.doesNotMatch(await notes(), /Parked note/, name);
       assert.doesNotMatch(await stored(), /slow\.example|Parked note/, name);
+      // Leaving never drops the session draft of the committed idea.
+      assert.match(await sessionStored(), /Café two/, name);
       await click(launch);
       assert.ok(await page.isChecked("#lw-library .feature:first-child input"), name);
       assert.match(await page.innerText("#lw-choices"), /slow\.example[^]*Parked note/, name);
@@ -485,7 +534,13 @@ try {
       ["https://large.example/", "https://slow.example/"],
     );
     assert.match(await notes(), /Parked note/);
-    assert.match(await stored(), /Parked note/);
+    // Applied choices persist in the browser session (refresh keeps
+    // them) with no durable copy: present in sessionStorage, absent
+    // from localStorage.
+    assert.doesNotMatch(await stored(), /Parked note|slow\.example/);
+    assert.match(await sessionStored(), /Parked note/);
+    assert.match(await sessionStored(), /slow\.example/);
+    assert.match(await sessionStored(), /Café two/);
     await addWebsite("blocked");
     await page.waitForFunction(
       () => !globalThis.document.querySelector(".lw-landing-inspire-chip[data-state=checking]"),
@@ -531,7 +586,8 @@ try {
     assert.equal(await createStatus(), "Inspiration added to your idea.");
     assert.deepEqual(await urls(), ["https://large.example/", "https://blocked.example/"]);
     assert.deepEqual([...(await state())].sort(), [ids[0], ...ids.slice(2, 6)].sort());
-    assert.match(await stored(), /blocked\.example/);
+    assert.doesNotMatch(await stored(), /blocked\.example/);
+    assert.match(await sessionStored(), /blocked\.example/);
     await click(launch);
     await click("#lw-library .feature:first-child input");
     await click(apply);
@@ -554,43 +610,77 @@ try {
       () => !globalThis.document.getElementById("lw-landing-create").hasAttribute("aria-busy"),
     );
     assert.equal(await page.locator(".lw-detected").count(), 0);
-    assert.equal(await page.locator('.lw-landing-inspire-chip[data-state="pending"]').count(), 2);
+    // A real account change clears the previous account's whole
+    // idea: brief, picks and websites never carry over to the next
+    // account, staged or applied, and the session draft is purged
+    // so a refresh cannot expose it either.
+    assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 0);
     assert.ok(await page.isHidden("#lw-inspiration"));
     assert.doesNotMatch(await page.innerText("#lw-landing-inspire-summary"), /slow-again/);
     assert.equal(await page.evaluate(() => globalThis.sends.length), 0);
-    assert.deepEqual(await state(), ids.slice(2, 6));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.equal(await sessionKey(SESSION_DRAFT_KEY), null);
+    assert.doesNotMatch(await sessionStored(), /Café two|large\.example|blocked\.example/);
+    assert.doesNotMatch(await stored(), /Café two|large\.example|blocked\.example/);
     await click(launch);
+    assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
     assert.equal(await page.isChecked("#lw-library .feature:first-child input"), false);
+    // Rebuild the same idea under the new account for the flows
+    // below: brief, the same four picks, and the large website
+    // analyzed fresh (nothing was inherited to re-check).
     await click(home);
+    await page.fill("#lw-landing-brief", "Café two");
+    await click(launch);
+    for (let i = 3; i <= 6; i++) await click("#lw-library .feature:nth-child(" + i + ") input");
+    await click(apply);
+    assert.deepEqual(await state(), ids.slice(2, 6));
     const before = (await reads()).length;
-    await click(first + " button:has-text('Analyze website')");
+    await addWebsite("large");
     await page
       .locator(first + " [aria-pressed]")
       .first()
       .waitFor();
     assert.deepEqual((await reads()).slice(before), ["https://large.example/"]);
-    // A second tab clearing the idea must also discard the open staged selection.
+    await click(apply);
+    assert.deepEqual(await urls(), ["https://large.example/"]);
+    assert.deepEqual(await state(), ids.slice(2, 6));
+    // Another tab (or an older build) writing the retired durable
+    // draft must not populate or clear this tab: the legacy key is
+    // removed on sight, nothing is adopted, and this tab's live
+    // idea, staged selection and genuine session draft are
+    // untouched.
     await click(launch);
     await click("#lw-library .feature:first-child input");
-    await page.evaluate(async () => {
+    assert.doesNotMatch(await stored(), /large\.example/);
+    assert.match(await sessionStored(), /Café two/);
+    assert.match(await sessionStored(), /large\.example/);
+    await page.evaluate((key) => {
       const w = globalThis;
-      const key = Object.keys(w.localStorage).find((k) =>
-        w.localStorage.getItem(k)?.includes("large.example"),
-      );
-      if (!key) throw Error("Expected a saved brief");
-      w.localStorage.removeItem(key);
+      const foreign = JSON.stringify({ brief: "Foreign idea", savedAt: Date.now() });
+      w.localStorage.setItem(key, foreign);
       w.dispatchEvent(
-        new w.StorageEvent("storage", { key, storageArea: w.localStorage, newValue: null }),
+        new w.StorageEvent("storage", { key, storageArea: w.localStorage, newValue: foreign }),
       );
-    });
-    assert.ok(await page.isHidden("#lw-inspiration"));
-    assert.equal(await page.inputValue("#lw-landing-brief"), "");
-    assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 0);
-    assert.equal(await state(), undefined);
-    await click(launch);
-    assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
+    }, LANDING_STATE_KEY);
+    assert.equal(
+      await page.evaluate((key) => globalThis.localStorage.getItem(key), LANDING_STATE_KEY),
+      null,
+    );
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café two");
+    assert.deepEqual(await state(), ids.slice(2, 6));
+    assert.ok(await page.isVisible("#lw-library"));
+    assert.ok(await page.isChecked("#lw-library .feature:first-child input"));
+    assert.doesNotMatch(await stored(), /Foreign idea|large\.example/);
+    assert.match(await sessionStored(), /Café two/);
+    assert.match(await sessionStored(), /large\.example/);
 
-    // Signed out: the action stages without promising a check, and survives signing in.
+    // Signed out: the action stages without promising a check, and
+    // survives signing in. A reload now restores the previous
+    // account's idea, so end it explicitly first: sign out, assert
+    // the whole draft (DOM, state, session store) is purged, then
+    // remount and assert the signed-out flow starts empty.
     const remount = async () => {
       await page.reload();
       await page.evaluate(async () => {
@@ -598,7 +688,17 @@ try {
       });
       await mount();
     };
+    await page.evaluate(() => globalThis.landing.setSignedIn(false));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.equal(await sessionKey(SESSION_DRAFT_KEY), null);
+    assert.doesNotMatch(await sessionStored(), /Café two|large\.example/);
     await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.doesNotMatch(await sessionStored(), /Café two|large\.example/);
     await page.fill("#lw-landing-brief", "Café three");
     await click(launch);
     await click("#lw-library .feature:first-child input");
@@ -628,13 +728,63 @@ try {
     await click("#lw-route-inspiration");
     assert.match(await page.innerText(first), /later\.example/);
     await click(apply);
+    assert.deepEqual(await urls(), ["https://later.example/"]);
+    assert.deepEqual(await state(), [ids[0]]);
+    // The signed-out idea already persists in the session draft.
+    assert.match(await sessionStored(), /Café three/);
+    assert.match(await sessionStored(), /later\.example/);
+    assert.doesNotMatch(await stored(), /Café three|later\.example/);
+    // Signing in is one entry path into the session draft, not the
+    // only keeper: the explicit continuation record plus the proof
+    // sign-in.html mints on its verified Continue CTA. Seed exactly
+    // that transaction (the real sign-in page is covered by its own
+    // mounted tests), then reload: the idea is held, not shown,
+    // until the signed-in answer below confirms the return.
+    await page.evaluate(
+      async (nonce) => {
+        const s = await import("/lw-landing-state.mjs");
+        globalThis.sessionStorage.setItem(
+          s.CONTINUATION_KEY,
+          s.makeContinuation(
+            {
+              brief: "Café three",
+              siteName: "",
+              selectedTemplate: -1,
+              libraryFeatures: ["hero-media"],
+              libraryNotes: {},
+              inspireRefs: [{ url: "https://later.example/", trait: "", authorized: true }],
+            },
+            Date.now(),
+            nonce,
+          ),
+        );
+        globalThis.sessionStorage.setItem(
+          s.CONTINUATION_PROOF_KEY,
+          s.makeReturnProof(nonce, Date.now()),
+        );
+      },
+      "a".repeat(31) + (width === 390 ? "1" : "2"),
+    );
     await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    // Held, not lost: the draft is still in the session store, and
+    // the return transaction (record + proof) is already consumed.
+    assert.match(await sessionStored(), /Café three/);
+    assert.match(await sessionStored(), /later\.example/);
+    assert.equal(await sessionKey(CONTINUATION_KEY), null);
+    assert.equal(await sessionKey(CONTINUATION_PROOF_KEY), null);
     await page.evaluate(() => {
       globalThis.checks = 0;
       globalThis.landing.setComposition({
         auth: { signedIn: true },
         createController: {
           inspirationSupported: true,
+          // A verifiable identity, so the restored idea rebinds to
+          // this account in the session draft instead of failing
+          // closed and being deleted.
+          identityKey: () => JSON.stringify({ ref: "return-account", epoch: 1 }),
           resolveInspiration: async () => {
             globalThis.checks++;
             return { status: "resolved", detected: [["gallery-grid"]] };
@@ -643,8 +793,12 @@ try {
       });
     });
     assert.ok(await page.isEnabled("#lw-foot-websites"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café three");
     assert.deepEqual(await urls(), ["https://later.example/"]);
     assert.deepEqual(await state(), [ids[0]]);
+    assert.match(await sessionStored(), /Café three/);
+    assert.match(await sessionStored(), /later\.example/);
+    assert.doesNotMatch(await stored(), /Café three|later\.example/);
     await click("#lw-route-inspiration");
     assert.ok(await page.isHidden("#lw-landing-analyze-hint"));
     assert.equal(await page.innerText("#lw-landing-analyze"), "Analyze website");
@@ -653,16 +807,74 @@ try {
     await page.locator(first + " .lw-detected").waitFor();
     assert.equal(await page.evaluate(() => globalThis.checks), 1);
     await click(home);
-    await page.evaluate(() => globalThis.localStorage.clear());
-
-    // The account answer can arrive after a visitor starts choosing. Same visitor: nothing moves.
-    await page.reload();
-    await page.evaluate(async () => {
-      await import("/app.js");
+    // Only the return proof is consumed once. After a verified
+    // return the idea is a genuine unassociated session draft, so
+    // an ordinary reload restores it again: held unshown until the
+    // same account's identity answer, then brief, pick and website
+    // are back, with the proof keys still gone.
+    await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.match(await sessionStored(), /Café three/);
+    assert.match(await sessionStored(), /later\.example/);
+    assert.equal(await sessionKey(CONTINUATION_KEY), null);
+    assert.equal(await sessionKey(CONTINUATION_PROOF_KEY), null);
+    await page.evaluate(() => {
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          inspirationSupported: true,
+          identityKey: () => JSON.stringify({ ref: "return-account", epoch: 1 }),
+          resolveInspiration: async () => ({ status: "resolved", detected: [["gallery-grid"]] }),
+        },
+      });
     });
-    await mount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café three");
+    assert.deepEqual(await state(), [ids[0]]);
+    assert.deepEqual(await urls(), ["https://later.example/"]);
+    assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 1);
+    assert.match(await sessionStored(), /Café three/);
+    assert.doesNotMatch(await stored(), /Café three|later\.example/);
+    // Cleanup must end the session draft too, not just durable
+    // storage, or the next block would start with this idea
+    // restored. Sign out (purges the draft), assert it, then clear
+    // both stores for a clean precondition.
+    await page.evaluate(() => globalThis.landing.setSignedIn(false));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.deepEqual(await urls(), []);
+    assert.equal(await sessionKey(SESSION_DRAFT_KEY), null);
+    assert.doesNotMatch(await sessionStored(), /Café three|later\.example/);
+    await page.evaluate(() => {
+      globalThis.localStorage.clear();
+      globalThis.sessionStorage.clear();
+    });
+    assert.equal(await sessionKey(SESSION_DRAFT_KEY), null);
+
+    // The account answer can arrive after a visitor starts choosing.
+    // Start from a restored applied draft (brief + pick), stage one
+    // more pick, then the answer arrives. Same visitor: nothing
+    // moves, and the draft rebinds to that account.
+    await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.equal(await state(), undefined);
+    assert.doesNotMatch(await sessionStored(), /Café three|later\.example/);
+    await page.fill("#lw-landing-brief", "Café four");
     await click(launch);
     await click("#lw-library .feature:first-child input");
+    await click(apply);
+    assert.deepEqual(await state(), [ids[0]]);
+    assert.match(await sessionStored(), /Café four/);
+    assert.doesNotMatch(await stored(), /Café four/);
+    await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café four");
+    assert.deepEqual(await state(), [ids[0]]);
+    assert.match(await sessionStored(), /Café four/);
+    await click(launch);
+    await click("#lw-library .feature:nth-child(2) input");
+    assert.ok(await page.isChecked("#lw-library .feature:nth-child(2) input"));
+    assert.deepEqual(await state(), [ids[0]]);
     await page.evaluate(() => {
       const key = { key: "a" };
       globalThis.landing.setComposition({
@@ -679,16 +891,50 @@ try {
       };
     });
     assert.ok(await page.isVisible("#lw-library"));
-    assert.ok(await page.isChecked("#lw-library .feature:first-child input"));
+    assert.ok(await page.isChecked("#lw-library .feature:nth-child(2) input"));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café four");
+    assert.deepEqual(await state(), [ids[0]]);
+    assert.match(await sessionStored(), /Café four/);
     await click("#lw-route-analyze");
     assert.ok(await page.isVisible("#lw-landing-analyze"));
-    // Parked choices do not follow another account, or a sign-out.
+    // Neither the applied draft nor parked choices follow another
+    // account, or a sign-out: DOM, state and session store purge.
     for (const next of ["b", null]) {
       await click(home);
       await page.evaluate((v) => globalThis.switchAccount(v), next);
+      assert.equal(await page.inputValue("#lw-landing-brief"), "", String(next));
+      assert.equal(await state(), undefined, String(next));
+      assert.deepEqual(await urls(), [], String(next));
+      assert.equal(await sessionKey(SESSION_DRAFT_KEY), null, String(next));
+      assert.doesNotMatch(await sessionStored(), /Café four/, String(next));
+      assert.doesNotMatch(await stored(), /Café four/, String(next));
       await click(launch);
-      assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected");
-      await click("#lw-library .feature:first-child input");
+      assert.equal(await page.innerText("#lw-library-count"), "0 / 6 selected", String(next));
+      assert.equal(
+        await page.isChecked("#lw-library .feature:first-child input"),
+        false,
+        String(next),
+      );
+      assert.equal(
+        await page.isChecked("#lw-library .feature:nth-child(2) input"),
+        false,
+        String(next),
+      );
+      if (next) {
+        // Rebuild an applied draft plus a staged pick under the new
+        // account, so the sign-out purge below also starts from a
+        // restored-style applied draft, not staged choices alone.
+        await click(home);
+        await page.fill("#lw-landing-brief", "Café four");
+        await click(launch);
+        await click("#lw-library .feature:first-child input");
+        await click(apply);
+        assert.deepEqual(await state(), [ids[0]]);
+        assert.match(await sessionStored(), /Café four/);
+        await click(launch);
+        await click("#lw-library .feature:nth-child(2) input");
+        assert.ok(await page.isChecked("#lw-library .feature:nth-child(2) input"));
+      }
     }
     if (process.env.LW_TEST_DASHBOARD_RETURN === "1") {
       for (const choice of ["create", "inspiration", "complete", "failure"]) {
