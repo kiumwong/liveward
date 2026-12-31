@@ -873,7 +873,10 @@ export async function runJoinedStudioBridge({
                 repair: repairDocument,
               });
               assert.equal(expectedExport.favicon, "embedded");
-              await lp.click("#tabDesign");
+              await lp.evaluate(() => {
+                const d = globalThis.document.querySelector(".editor-overflow");
+                if (d && !d.open) d.querySelector("summary")?.click();
+              });
               const savedDownload = lp.waitForEvent("download");
               await lp.click("#download");
               const savedFile = await savedDownload;
@@ -971,6 +974,83 @@ export async function runJoinedStudioBridge({
                 savedEdited,
                 { timeout: 15000 },
               );
+              // Native regression: ordinary window focus after opening a confirmed saved site.
+              // Hold the actual account-binding response; a focus hint must not clear the editor.
+              holding = true;
+              await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              await heldCheck();
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                landed.id,
+                "saved project survives ordinary visible focus",
+              );
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                savedEdited,
+                "same saved HTML after ordinary focus",
+              );
+              assert.equal(
+                await lp.locator("#editor").isVisible(),
+                true,
+                "editor stays visible instead of Create",
+              );
+              const focusRead = lp.waitForResponse(
+                (response) => new URL(response.url()).pathname === "/api/workspace/account-binding",
+              );
+              release();
+              await (await focusRead).finished();
+              await lp.waitForTimeout(150);
+              assert.equal(
+                await lp.locator("#editor").isVisible(),
+                true,
+                "verified same-account focus keeps Editor",
+              );
+              // A real hidden lifecycle fence must hide private content immediately, then reopen only
+              // the matching confirmed revision after a fresh verified return read.
+              holding = true;
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "hidden",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                null,
+                "hidden event fences private editor immediately",
+              );
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "visible",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              await heldCheck();
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                null,
+                "pending hidden return never shows private editor",
+              );
+              release();
+              await lp.waitForFunction(
+                (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
+                savedEdited,
+                { timeout: 15000 },
+              );
+              assert.equal(
+                await lp.locator("#editor").isVisible(),
+                true,
+                "verified hidden return restores Editor",
+              );
+              await lp.evaluate(() => {
+                delete globalThis.document.visibilityState;
+              });
+              console.log(
+                "PASS native saved editor ordinary focus and hidden-return identity fence, exact reopen at " +
+                  width,
+              );
               // Save includes embedded images, and says Saved only after the exact receipt.
               const withImage = savedEdited.replace(
                 "</body>",
@@ -978,7 +1058,10 @@ export async function runJoinedStudioBridge({
               );
               await lp.click("#showCode");
               await lp.fill("#code", withImage);
-              await lp.click("#tabDesign");
+              await lp.evaluate(() => {
+                const d = globalThis.document.querySelector(".editor-overflow");
+                if (d && !d.open) d.querySelector("summary")?.click();
+              });
               const dirtyDownload = lp.waitForEvent("download");
               await lp.click("#download");
               const dirtyFile = await dirtyDownload;
@@ -986,6 +1069,60 @@ export async function runJoinedStudioBridge({
               assert.ok(
                 !dirtyBytes.includes("liveward-favicon-v1") &&
                   !dirtyBytes.includes('data-liveward-favicon="v1"'),
+              );
+              // The same verified page must also survive a hidden return with a real unsaved edit.
+              holding = true;
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "hidden",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                "",
+                "dirty private document is hidden synchronously",
+              );
+              await lp.evaluate(() => {
+                Object.defineProperty(globalThis.document, "visibilityState", {
+                  configurable: true,
+                  value: "visible",
+                });
+                globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
+              });
+              await heldCheck();
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                null,
+                "dirty return must wait on current binding",
+              );
+              release();
+              await lp.waitForFunction(
+                (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
+                withImage,
+                { timeout: 15000 },
+              );
+              assert.equal(await lp.locator("#editor").isVisible(), true);
+              assert.equal(
+                await lp.locator("#workspaceSaveStatus").textContent(),
+                "Unsaved changes",
+              );
+              const stillSaved = await get("/api/projects/" + landed.id, {
+                ...lck,
+                "X-Liveward-Account-Ref": lref,
+              });
+              assert.equal(
+                (await stillSaved.json()).project?.revision?.html,
+                savedEdited,
+                "dirty return is not an automatic Save",
+              );
+              await lp.evaluate(() => {
+                delete globalThis.document.visibilityState;
+              });
+              console.log(
+                "PASS native dirty editor hidden-return same account, no automatic Save at " +
+                  width,
               );
               await lp.click("#workspaceSave");
               await lp.waitForFunction(
@@ -1010,6 +1147,28 @@ export async function runJoinedStudioBridge({
                 ),
                 false,
                 "landing: no horizontal overflow after reopen at " + width,
+              );
+              // A real different-account result still clears the active editor and its private HTML.
+              await lctx.addCookies([sessionCookie(other.token)]);
+              await lp.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              await lp.waitForFunction(
+                () => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.() === null,
+                {},
+                { timeout: 15000 },
+              );
+              assert.equal(
+                await lp.locator("#editor").isVisible(),
+                false,
+                "different account cannot see previous editor",
+              );
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getHtml?.()),
+                "",
+                "different account clears old draft bytes",
+              );
+              console.log(
+                "PASS native editor focus after verified identity change clears old draft at " +
+                  width,
               );
               console.log(
                 "PASS native landing consent → Create → editor → edit → Save → exact reopen at " +
@@ -1335,7 +1494,11 @@ export async function runJoinedStudioBridge({
         const skipRect = await skip.boundingBox();
         assert.ok(skipRect && skipRect.width >= 44 && skipRect.height >= 44, "44px skip target");
         for (const direction of ["back", "forward", "synthetic-pageshow"]) {
-          const editorTab = p.locator("#tabDesign");
+          await p.evaluate(() => {
+            const d = globalThis.document.querySelector(".editor-overflow");
+            if (d && !d.open) d.querySelector("summary")?.click();
+          });
+          const editorTab = p.locator("#download");
           await editorTab.waitFor({ state: "visible" });
           await editorTab.focus();
           assert.equal(
@@ -1412,7 +1575,7 @@ export async function runJoinedStudioBridge({
               const quota = doc.querySelector("#joinQuota .lw-quota > p:first-of-type");
               const observed = globalThis.__fixtureReturnUi.observed;
               return (
-                doc.activeElement?.id === "tabDesign" &&
+                doc.activeElement?.id === "download" &&
                 /generations? left ·/.test(quota?.textContent ?? "") &&
                 observed.announcements.some((message) => /^Saved\. Generations:/i.test(message))
               );

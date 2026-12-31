@@ -1360,3 +1360,109 @@ test("two-tab revision mismatch: reopen action, dirty edits kept", async () => {
   assert.equal($(doc, "workspaceListReopen").hidden, true);
   assert.equal($(doc, "workspaceListNote").hidden, true);
 });
+
+test("dirty editor return never restores another account or a changed saved revision", async () => {
+  let account = REF_A;
+  let version = 1;
+  let displayed = "";
+  let m;
+  const otherId = "55555555-5555-4555-8555-555555555555";
+  const dirty = "<html><body>A unsaved</body></html>";
+  const methods = [];
+  const fetchFn = async (url, init = {}) => {
+    methods.push(init.method ?? "GET");
+    if (url === "/api/workspace/account-binding")
+      return Response.json(
+        {
+          status: "authenticated",
+          accountRef: account,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+    const projectId = account === REF_A ? CP : otherId;
+    const revisionId = version === 1 ? CR1 : CR2;
+    assert.equal(new Headers(init.headers).get("X-Liveward-Account-Ref"), account);
+    const title = account === REF_A ? "A website" : "B website";
+    if (url === "/api/projects")
+      return Response.json({ projects: [{ id: projectId, title, inputVersion: 1, revisionId }] });
+    if (url === "/api/projects/" + projectId)
+      return Response.json({
+        project: {
+          id: projectId,
+          title,
+          draftVersion: version,
+          revisionId,
+          revision: {
+            id: "rev-" + revisionId,
+            documentContractVersion: 1,
+            html: "<html><body>" + title + " saved " + version + "</body></html>",
+          },
+        },
+      });
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+  const ports = createVerifiedWorkspacePorts({
+    mode: "test",
+    generated: staged,
+    fetchFn,
+    hide: () => m?.invalidateCanonicalIdentity(),
+    readIndexedDB: () => undefined,
+    allowTransfer: () => false,
+    allowBriefTransfer: () => false,
+  });
+  try {
+    const c = mount(
+      { fetch: fetchFn },
+      {
+        now: Date.now,
+        flags: { workspaceMountEnabled: true, canonicalClientEnabled: true },
+        captureClient: ports.captureClient,
+        verifiedWorkspacePorts: ports,
+        joinedLifecycleOwnsNavigation: true,
+        getDraftHtml: () => displayed,
+        setDraftHtml: (h) => {
+          displayed = h;
+        },
+      },
+    );
+    m = c.m;
+    const refresh = async () => {
+      ports.resume();
+      assert.equal((await m.refreshIdentity()).accepted, true);
+      assert.equal((await m.refreshProjects()).action, "accept");
+    };
+    await refresh();
+    assert.equal((await m.open({ projectId: CP })).action, "opened");
+    displayed = dirty;
+    const changedAccount = m.captureReturnView();
+    assert.equal(changedAccount.dirty, true);
+    assert.equal("html" in changedAccount, false);
+    ports.pause();
+    assert.equal(displayed, "");
+    account = REF_B;
+    await refresh();
+    assert.equal(await m.restoreReturnView(changedAccount, () => true), false);
+    assert.equal(displayed, "");
+    assert.equal(ports.currentBuffer().read(CP).status, "empty");
+    assert.equal((await m.open({ projectId: otherId })).action, "opened");
+    assert.match(displayed, /B website saved/);
+    account = REF_A;
+    await refresh();
+    assert.equal((await m.open({ projectId: CP })).action, "opened");
+    displayed = dirty;
+    const changedRevision = m.captureReturnView();
+    ports.pause();
+    assert.equal(displayed, "");
+    version = 2;
+    await refresh();
+    assert.equal(await m.restoreReturnView(changedRevision, () => true), false);
+    assert.equal(displayed, "");
+    assert.equal((await m.open({ projectId: CP })).action, "opened");
+    assert.match(displayed, /A website saved 2/);
+    assert.equal(m.recoverCanonicalLocalDraft().reason, "newer_revision");
+    assert.ok(methods.every((method) => method === "GET"));
+  } finally {
+    ports.dispose();
+  }
+});

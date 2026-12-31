@@ -371,6 +371,12 @@ export function mountLanding({
   // on explicit New website, and on sign-out/account switch.
   let sessionDraftId = null;
   let heldSessionDraft = null; // parsed draft awaiting identity answer
+  // Last verified identity key shown in this tab. The workspace
+  // lifecycle fences identity synchronously on pagehide (pause
+  // invalidates it) before this piece's pagehide persist runs, so
+  // at reload the live key is already gone; the last verified key
+  // is what binds the dispatched/unassociated brief to its owner.
+  let displayedKey = null;
   function identityKeyNow() {
     try {
       return createController?.identityKey?.() ?? null;
@@ -392,9 +398,14 @@ export function mountLanding({
   }
   function ownerForWrite() {
     if (!signedIn) return GUEST_OWNER;
-    // Signed in without a verifiable identity key: fail closed,
-    // write no session draft that could outlive the account.
-    return sessionDraftOwner(identityKeyNow());
+    // A temporarily fenced identity (pagehide pause, account
+    // recheck) is not a sign-out or switch: bind to the last
+    // verified owner shown here. The draft stays owner-fenced,
+    // so a different account's answer discards it unshown and
+    // only the same owner restores it; a confirmed sign-out or
+    // switch still consumes it in setSignedIn. With no verified
+    // owner ever shown, fail closed and write nothing new.
+    return sessionDraftOwner(identityKeyNow() ?? displayedKey);
   }
   function sessionDraftConsumed(draftId) {
     try {
@@ -470,11 +481,12 @@ export function mountLanding({
     }
     const owner = ownerForWrite();
     if (!owner) {
-      // Signed in but identity unverifiable: never leave a stale
-      // guest-labelled copy that a later sign-out could expose.
-      // The in-memory idea stays; the next verifiable persist
-      // rewrites it bound to the account.
-      deleteSessionDraft();
+      // Signed in but no verified owner ever shown in this tab:
+      // write nothing new, and never delete an existing draft on
+      // an unverifiable identity — reload during a dispatched
+      // Create must keep the same owner's unassociated brief
+      // while recovery is unresolved. The stored copy stays
+      // owner-fenced and resolves only on a verified answer.
       return;
     }
     if (!sessionDraftId) sessionDraftId = newContinuationNonce();
@@ -763,8 +775,23 @@ export function mountLanding({
     const unchangedCreated =
       createdFingerprint !== null && briefFingerprint() === createdFingerprint;
     const n = brief.value.length + featureText().length;
+    // Reload during a dispatched Create, again: the brief is held
+    // unshown until the account answer, which would disable the
+    // only press that can ask for that answer. When the held
+    // draft's owner is the unresolved attempt's sender, Create
+    // stays pressable; the press settles the check and ends on
+    // the recovery screen, never consent or a resend (#245).
+    const heldAttemptPress =
+      !brief.value.trim() &&
+      heldSessionDraft &&
+      sessionDraftOwner(JSON.stringify({ ref: attemptRecovery()?.unresolvedRef?.() ?? "" })) ===
+        heldSessionDraft.owner;
     start.disabled =
-      creating || checkingInspiration || !brief.value.trim() || unchangedCreated || n > 4000;
+      creating ||
+      checkingInspiration ||
+      (!brief.value.trim() && !heldAttemptPress) ||
+      unchangedCreated ||
+      n > 4000;
     start.textContent = creating
       ? "Creating your website…"
       : unchangedCreated
@@ -1062,7 +1089,6 @@ export function mountLanding({
   }
 
   let sessionChange = 0;
-  let displayedKey = null;
   // Account-changed recheck (Dot 8262324810): the answer may be a
   // transient other-account cookie; the original account can
   // return. Hold its unassociated draft owner-fenced and unshown
@@ -1107,10 +1133,17 @@ export function mountLanding({
     const replaced =
       switched &&
       signedIn &&
+      // Signed in with no key yet is identity-unknown (fenced or
+      // still checking), never a replacement: the brief and its
+      // owner-bound draft stay until a verified answer resolves.
+      !(v && !nextKey) &&
       !(v && displayedKey === null) &&
       (!v || !sameIdentity(displayedKey, nextKey));
     const displayedKeyBefore = displayedKey;
-    displayedKey = nextKey;
+    // A signed-in answer without a key yet is identity-unknown,
+    // not a new owner: keep the last verified key so a fenced
+    // persist still binds to that owner (see ownerForWrite).
+    displayedKey = nextKey ?? (v ? displayedKey : null);
     // Changed account (#230): never keep the previous account's
     // quota copy/state on screen; consent re-checks from scratch.
     if (switched) {
@@ -1350,7 +1383,11 @@ export function mountLanding({
   // Reload recovery (#245): the page lost the response of a generation it
   // already sent. Ask the server what happened to that exact operation; never
   // send it again.
-  const attemptRecovery = () => createController?.attemptRecovery ?? null;
+  // Function declaration: sync() consults it for the held-attempt
+  // press before this point in the mount body executes.
+  function attemptRecovery() {
+    return createController?.attemptRecovery ?? null;
+  }
   const awaitingAttempt = () =>
     !creating &&
     (progress.unreconciled ||

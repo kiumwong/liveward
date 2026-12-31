@@ -904,6 +904,39 @@ try {
     assert.equal(await page.locator(".lw-landing-inspire-chip").count(), 1);
     assert.match(await sessionStored(), /Café three/);
     assert.doesNotMatch(await stored(), /Café three|later\.example/);
+    // Reload during a dispatched Create (#307): the workspace
+    // lifecycle fences identity on pagehide before the landing
+    // persist runs, so the live identity key is already gone.
+    // That fence is not a sign-out/switch and must not delete
+    // the same owner's unassociated brief while recovery is
+    // unresolved; it stays owner-bound in the session draft.
+    await page.evaluate(() => {
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          inspirationSupported: true,
+          identityKey: () => null,
+          resolveInspiration: async () => ({ status: "resolved", detected: [["gallery-grid"]] }),
+        },
+      });
+      globalThis.dispatchEvent(new globalThis.Event("pagehide"));
+    });
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café three");
+    assert.match(await sessionStored(), /Café three/);
+    await remount();
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.match(await sessionStored(), /Café three/);
+    await page.evaluate(() => {
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          inspirationSupported: true,
+          identityKey: () => JSON.stringify({ ref: "return-account", epoch: 2 }),
+          resolveInspiration: async () => ({ status: "resolved", detected: [["gallery-grid"]] }),
+        },
+      });
+    });
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café three");
     // Cleanup must end the session draft too, not just durable
     // storage, or the next block would start with this idea
     // restored. Sign out (purges the draft), assert it, then clear
