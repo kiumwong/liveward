@@ -68,7 +68,15 @@ async function open(browser, { width, publishing = true, project = true }) {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const net = { session: 1, drop: null, changes: [], paths: [], errors: [], outside: [] };
+  const net = {
+    session: 1,
+    drop: null,
+    dropSave: false,
+    changes: [],
+    paths: [],
+    errors: [],
+    outside: [],
+  };
   page.on("pageerror", (e) => net.errors.push(String(e)));
   page.on("dialog", (d) => d.accept());
   await context.route("**/*", async (route) => {
@@ -95,6 +103,7 @@ async function open(browser, { width, publishing = true, project = true }) {
       : ((await router(new Request(url, init), env)) ??
         (await worker.fetch(new Request(url, init), statics)));
     if (change && net.drop) return route.abort();
+    if (net.dropSave && url.pathname.endsWith("/draft")) return route.abort();
     return route.fulfill({
       status: res.status,
       headers: Object.fromEntries(res.headers),
@@ -137,6 +146,92 @@ async function open(browser, { width, publishing = true, project = true }) {
     },
   };
   return ui;
+}
+
+const PICTURE =
+  '<img alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">';
+// A website that was created but never saved: Save, then Publish.
+async function firstSave(browser, width, lostReply) {
+  const ui = await open(browser, { width });
+  const { app, page, net } = ui;
+  const nav = page.locator("#lw-route-publish");
+  app.sql.exec("UPDATE workspace_projects SET revision_id=NULL, draft_version=0");
+  app.sql.exec("DELETE FROM workspace_revisions");
+  const saved = () => app.sql.prepare("SELECT COUNT(*) n FROM workspace_revisions").get().n;
+  try {
+    await page.goto(studio + "/");
+    await page.locator("#lw-landing-my-websites").click();
+    await page.locator("#workspaceMount").getByRole("button", { name: "Cafe" }).first().click();
+    await page.waitForFunction(
+      () =>
+        globalThis.document.getElementById("workspaceSaveStatus").textContent === "Not saved yet",
+    );
+    assert.equal(await nav.isDisabled(), true, "nothing was created yet");
+    assert.equal(await nav.getAttribute("title"), "Create or open a website to publish it.");
+    await page.evaluate(
+      (next) => globalThis.__LW_JOIN_SEAM__.applyGenerated(next, "generate"),
+      PAGE("Fresh").replace("</h1>", `</h1>${lostReply ? "" : PICTURE}`),
+    );
+    const review = page.locator("#reviewButton");
+    await page.waitForFunction(
+      () => !globalThis.document.getElementById("lw-route-publish").disabled,
+    );
+    const save = page.locator("#editorSaveButton");
+    const main = () => page.locator(".editor-head .primary").innerText();
+    assert.deepEqual([await save.innerText(), await main()], ["Save", "Save"]);
+    for (const button of [nav, review]) {
+      await button.click();
+      await page.getByText("Save this website first. Then you can publish it.").waitFor();
+      assert.equal(await save.evaluate((el) => el === globalThis.document.activeElement), true);
+      assert.equal(await page.locator("#editor").isVisible(), true);
+    }
+    assert.equal(saved(), 0, "Publish never saves by itself");
+    await save.scrollIntoViewIfNeeded();
+    await ui.shot("studio-0-unsaved");
+
+    if (lostReply) {
+      // Saved, but the answer never arrives: stay in the editor, publish nothing.
+      net.dropSave = true;
+      const status = (text) =>
+        page.waitForFunction(
+          (want) => globalThis.document.getElementById("workspaceSaveStatus").textContent === want,
+          text,
+        );
+      await save.click();
+      await status("Check save status");
+      assert.equal(await page.locator("#editor").isVisible(), true);
+      assert.equal(await page.locator(".lwp").isVisible(), false);
+      net.dropSave = false;
+      await page.locator("#workspaceCheckSave").click();
+      await status("Saved");
+    } else {
+      await save.click();
+    }
+    await save.getByText("Saved").waitFor();
+    assert.equal(await main(), "Review & publish");
+    assert.equal(net.changes.length, 0, "saving never publishes by itself");
+    await save.scrollIntoViewIfNeeded();
+    await ui.shot("studio-0-saved");
+    await page.evaluate(
+      (next) => globalThis.__LW_JOIN_SEAM__.applyGenerated(next, "refine"),
+      PAGE("Edited"),
+    );
+    await save.getByText("Save", { exact: true }).waitFor();
+    await save.click();
+    await save.getByText("Saved").waitFor();
+    assert.equal(saved(), 2);
+    await nav.click();
+    await ui.sees("Private draft");
+    await page.locator(".lwp").getByLabel("Website name").fill("fresh-cafe");
+    await ui.confirm("Publish website");
+    await ui.sees("Publishing…");
+    await app.tick();
+    await ui.sees("Website published");
+    assert.match(await app.visit(ui.url("fresh-cafe")), /<h1>Edited<\/h1>/);
+    assert.deepEqual(net.errors, []);
+  } finally {
+    await ui.context.close();
+  }
 }
 
 async function journey(browser, width) {
@@ -255,9 +350,16 @@ const browser = await chromium.launch({
   args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 try {
-  await Promise.all([journey(browser, 1440), journey(browser, 390), off(browser)]);
+  await Promise.all([
+    journey(browser, 1440),
+    journey(browser, 390),
+    firstSave(browser, 1440, false),
+    firstSave(browser, 390, false),
+    firstSave(browser, 390, true),
+    off(browser),
+  ]);
   console.log(
-    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — first publish, private Save, update, tab switch, lost reply, unpublish, signed out and switched off, each checked against the public address",
+    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out and switched off, each checked against the public address",
   );
 } finally {
   await browser.close();

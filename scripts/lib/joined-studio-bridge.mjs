@@ -751,8 +751,7 @@ export async function runJoinedStudioBridge({
                 savedEdited,
                 { timeout: 15000 },
               );
-              // An embedded image needs explicit consent: Save explains what blocks it, writes
-              // nothing, and says Saved only after the exact receipt once consent is given.
+              // Save includes embedded images, and says Saved only after the exact receipt.
               const withImage = savedEdited.replace(
                 "</body>",
                 '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">\n</body>',
@@ -769,33 +768,6 @@ export async function runJoinedStudioBridge({
                   !dirtyBytes.includes('data-liveward-favicon="v1"'),
               );
               await lp.click("#workspaceSave");
-              const note = lp.locator("#workspaceActionNote");
-              await note.waitFor({ state: "visible", timeout: 15000 });
-              assert.equal(
-                (await note.textContent()).trim(),
-                "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d.",
-                "landing: the Save block names the consent control",
-              );
-              assert.equal(
-                await lp.locator("#workspaceImageConsent").getAttribute("aria-describedby"),
-                "workspaceActionNote",
-                "landing: the unchecked consent control is described by the explanation",
-              );
-              assert.equal(
-                (await lp.locator("#workspaceSaveStatus").textContent()).trim(),
-                "Unsaved changes",
-              );
-              const blocked = await get("/api/projects/" + landed.id, {
-                ...lck,
-                "X-Liveward-Account-Ref": lref,
-              });
-              assert.equal(
-                (await blocked.json()).project?.revision?.html,
-                savedEdited,
-                "landing: nothing is written before consent",
-              );
-              await lp.check("#workspaceImageConsent");
-              await lp.click("#workspaceSave");
               await lp.waitForFunction(
                 () =>
                   globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
@@ -803,14 +775,14 @@ export async function runJoinedStudioBridge({
                 {},
                 { timeout: 15000 },
               );
-              const consented = await get("/api/projects/" + landed.id, {
+              const withPicture = await get("/api/projects/" + landed.id, {
                 ...lck,
                 "X-Liveward-Account-Ref": lref,
               });
               assert.equal(
-                (await consented.json()).project?.revision?.html,
+                (await withPicture.json()).project?.revision?.html,
                 withImage,
-                "landing: the consented save is the exact page with its image",
+                "landing: the save is the exact page with its image",
               );
               assert.equal(
                 await lp.evaluate(
