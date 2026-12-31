@@ -196,6 +196,7 @@ async function run(width, preflight) {
       mount=createStudioMount({document,fetchFn:fetch.bind(window),events:window,
         flags:{workspaceMountEnabled:true,canonicalClientEnabled:true},
         captureClient:ports.captureClient,verifiedWorkspacePorts:ports,historyRestoreEnabled:true,dashboardV8Enabled:true,
+        canonicalAutosaveEnabled:true,canonicalAutosaveMs:2500,canAutosaveCanonical:()=>true,
         getDraftHtml:()=>field.value,setDraftHtml:html=>{field.value=html;document.dispatchEvent(new CustomEvent("liveward:stage",{detail:"editor"}));}});
       field.addEventListener("input",()=>mount.edit(field.value));
       await mount.refreshIdentity();
@@ -331,6 +332,31 @@ async function run(width, preflight) {
     assert.equal(saved.draftVersion, 4);
     assert.equal(saved.revision.html, html("After reload"));
     assert.equal((await (await read(path + "/history")).json()).revisions.length, 4);
+    // Native canonical autosave uses the same confirmed D1 revision path.
+    // Two quick deliberate edits coalesce, with no explicit Save click.
+    await page.locator("#fixtureDraft").fill(html("Autosave one"));
+    await page.locator("#fixtureDraft").fill(html("Autosave two"));
+    await page.waitForFunction(
+      () => globalThis.document.getElementById("workspaceSaveStatus").textContent === "Saved",
+      {},
+      { timeout: 12000 },
+    );
+    const autoSaved = (await (await read(path)).json()).project;
+    assert.equal(autoSaved.draftVersion, 5);
+    assert.equal(autoSaved.revision.html, html("Autosave two"));
+    assert.equal((await (await read(path + "/history")).json()).revisions.length, 5);
+    // Newly introduced embedded data needs explicit Save.
+    await page
+      .locator("#fixtureDraft")
+      .fill('<html><body><img src="data:image/png;base64,AAAA"></body></html>');
+    await page.waitForTimeout(3000);
+    assert.equal((await (await read(path)).json()).project.draftVersion, 5);
+    assert.equal(await page.locator("#workspaceSaveStatus").innerText(), "Unsaved changes");
+    console.log(
+      "PASS " +
+        width +
+        "px canonical autosave coalesces real D1 revisions; new embedded data requires explicit Save",
+    );
     assert.deepEqual(pageErrors, []);
     const overflow = await page.evaluate(
       () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
