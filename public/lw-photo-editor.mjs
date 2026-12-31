@@ -314,13 +314,26 @@ export function mountPhotoEditor(host) {
   // and focus trap apply only while the sheet is actually shown; desktop
   // stays a static side panel with no dialog role or sheet chrome.
   const phoneMq = window.matchMedia("(max-width:760px)");
-  let sheetOpen = true,
+  // Unified inspector (workspace-on, #281/#305): the phone sheet is modal,
+  // so it must never open — or inert the page behind it — without the
+  // person explicitly tapping "Edit a photo". It therefore starts closed
+  // there; legacy workspace-off keeps its tab behaviour, where choosing
+  // the Photos tab is the explicit intent and the sheet starts open.
+  const workspaceOn = () => document.documentElement?.dataset?.workspaceMount === "on";
+  let sheetOpen = !workspaceOn(),
+    sheetIntent = false,
     priorBodyOverflow = null,
     thumbSig = "",
     libThumbSig = "",
     inerted = [];
-  const sheetActive = () =>
-    phoneMq.matches && sheetOpen && !root.closest("[hidden]") && root.getClientRects().length > 0;
+  // A sheet inside a closed disclosure group is not shown, however it got
+  // there: closed details ancestors make it ineligible, exactly like a
+  // hidden ancestor, so backdrop, scroll lock and inert siblings release.
+  const sheetEligible = () =>
+    !root.closest("[hidden]") &&
+    !root.closest("details:not([open])") &&
+    root.getClientRects().length > 0;
+  const sheetActive = () => phoneMq.matches && sheetOpen && sheetEligible();
   function applySheet() {
     const phone = phoneMq.matches,
       active = sheetActive();
@@ -364,11 +377,13 @@ export function mountPhotoEditor(host) {
   function closeSheet() {
     if (!phoneMq.matches || !sheetOpen) return;
     sheetOpen = false;
+    sheetIntent = false;
     applySheet();
     openBtn.focus();
   }
   function openSheet() {
     sheetOpen = true;
+    sheetIntent = true;
     applySheet();
     title.focus();
   }
@@ -376,11 +391,30 @@ export function mountPhotoEditor(host) {
   openBtn.onclick = openSheet;
   backdrop.onclick = closeSheet;
   if (phoneMq.addEventListener) phoneMq.addEventListener("change", applySheet);
-  // Tab/landing toggles hide ancestors; re-evaluate lock/backdrop then.
+  // Tab/stage toggles hide ancestors and disclosure groups toggle their
+  // open attribute; re-evaluate lock/backdrop on either. In the unified
+  // inspector, losing eligibility (Components closed, stage switched)
+  // also ends the sheet session: returning must not resurrect a modal
+  // nobody asked for, so the next open needs a fresh explicit tap.
+  // Workspace-off tab switches keep the legacy sheet state.
   if (window.MutationObserver) {
-    const mo = new MutationObserver(() => applySheet());
+    const mo = new MutationObserver(() => {
+      if (workspaceOn() && sheetOpen && (!sheetIntent || !sheetEligible())) {
+        sheetOpen = false;
+        sheetIntent = false;
+      }
+      applySheet();
+    });
     for (let n = root; n; n = n.parentElement)
-      mo.observe(n, { attributes: true, attributeFilter: ["hidden"] });
+      mo.observe(n, { attributes: true, attributeFilter: ["hidden", "open"] });
+    // The workspace mount flips asynchronously after this editor mounts;
+    // when the unified inspector arrives, an auto-opened legacy sheet
+    // (no explicit tap) closes instead of inerting the inspector.
+    if (document.documentElement)
+      mo.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-workspace-mount"],
+      });
   }
   const photoName = (s) =>
     s.id === "hero" ? "Main photo" : s.id.replace(/^photo-/, "Photo ").replace(/-/g, " ");

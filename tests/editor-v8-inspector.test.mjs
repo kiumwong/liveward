@@ -95,3 +95,18 @@ test("Dot #295: focus visible summary, honest whole-site refine placeholder", ()
   assert.match(fixture, /tab\.click\("#tabRefine"\)/);
   assert.doesNotMatch(html, /id="sectionsSummary" tabindex="-1"/);
 });
+
+test("phone photo sheet is modal only on explicit intent in the inspector (#305)", () => {
+  const photo = read("public/lw-photo-editor.mjs");
+  // Starts closed workspace-on, open only for the legacy Photos tab.
+  assert.match(photo, /let sheetOpen = !workspaceOn\(\)/);
+  assert.match(photo, /sheetIntent = true/);
+  // Closed disclosure ancestors are ineligible, like hidden ancestors.
+  assert.match(photo, /details:not\(\[open\]\)/);
+  // The observer watches open as well as hidden, plus the async
+  // workspace-mount flip, so collapsing Components or switching stage
+  // releases backdrop, scroll lock and inert siblings.
+  assert.match(photo, /attributeFilter: \["hidden", "open"\]/);
+  assert.match(photo, /attributeFilter: \["data-workspace-mount"\]/);
+  assert.match(photo, /!sheetIntent \|\| !sheetEligible\(\)/);
+});

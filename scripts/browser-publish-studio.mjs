@@ -199,11 +199,92 @@ async function firstSave(browser, width, lostReply) {
     );
     const review = page.locator("#reviewButton");
     await page.waitForFunction(
-      () => !globalThis.document.getElementById("lw-route-publish").disabled,
+      () => !globalThis.globalThis.document.getElementById("lw-route-publish").disabled,
     );
     const save = page.locator("#editorSaveButton");
     const main = () => page.locator(".editor-head .primary").innerText();
     assert.deepEqual([await save.innerText(), await main()], ["Save", "Save"]);
+    if (width === 390 && !lostReply) {
+      // #305: the phone photo sheet is modal only on explicit intent. In
+      // the unified inspector it must not auto-open inside the collapsed
+      // Components group and inert Save/Publish before anyone taps it.
+      const sheetState = () =>
+        page.evaluate(() => ({
+          backdrop: !globalThis.document.getElementById("lwPhotoSheetBackdrop").hidden,
+          overflow: globalThis.document.body.style.overflow,
+          publishInert: Boolean(
+            globalThis.document.getElementById("lw-route-publish").closest("[inert]"),
+          ),
+          saveInert: Boolean(
+            globalThis.document.getElementById("editorSaveButton").closest("[inert]"),
+          ),
+          modal: globalThis.document.getElementById("lwPhotoEditor").getAttribute("aria-modal"),
+        }));
+      const released = {
+        backdrop: false,
+        overflow: "",
+        publishInert: false,
+        saveInert: false,
+        modal: null,
+      };
+      assert.deepEqual(await sheetState(), released, "photo sheet starts released at 390");
+      await nav.click({ trial: true });
+      await save.click({ trial: true });
+      const components = page.locator('[data-inspector-group="components"]');
+      await components.locator("> summary").click();
+      const openSheet = page.locator("#lwPhotoSheetOpen");
+      await openSheet.waitFor({ state: "visible" });
+      assert.deepEqual(await sheetState(), released, "expanding Components opens no modal");
+      await openSheet.click();
+      assert.deepEqual(
+        await sheetState(),
+        { backdrop: true, overflow: "hidden", publishInert: true, saveInert: true, modal: "true" },
+        "explicit tap opens the modal sheet",
+      );
+      // Closing the ancestor disclosure (even programmatically, as a
+      // stage/inspector re-sync can) releases everything, and reopening
+      // Components does not resurrect the modal.
+      await components.evaluate((el) => {
+        el.open = false;
+      });
+      await page.waitForFunction(
+        () => !globalThis.document.getElementById("lw-route-publish").closest("[inert]"),
+      );
+      assert.deepEqual(await sheetState(), released, "closing Components releases the sheet");
+      await components.locator("> summary").click();
+      await openSheet.waitFor({ state: "visible" });
+      assert.deepEqual(await sheetState(), released, "reopening Components stays released");
+      await nav.click({ trial: true });
+      // Intentional open, then a stage switch away and back: released on
+      // the switch and still released on return; Save/Publish reachable.
+      await openSheet.click();
+      assert.equal((await sheetState()).modal, "true", "sheet reopens on explicit tap");
+      await page.evaluate(() => globalThis.document.getElementById("lw-route-create").click());
+      await page.waitForFunction(() => globalThis.document.getElementById("editor").hidden);
+      assert.deepEqual(await sheetState(), released, "stage switch releases the sheet");
+      await page.evaluate(() => {
+        const route = globalThis.document.getElementById("lw-route-editor");
+        (route.disabled ? globalThis.document.getElementById("flowCustomize") : route).click();
+      });
+      await page.locator("#editor").waitFor({ state: "visible" });
+      assert.deepEqual(await sheetState(), released, "returning to Editor stays released");
+      await nav.click({ trial: true });
+      await save.click({ trial: true });
+      // Close path: open intentionally, close with its Close button, and
+      // Save/Publish are reachable again.
+      if (!(await components.evaluate((el) => el.open)))
+        await components.locator("> summary").click();
+      await openSheet.waitFor({ state: "visible" });
+      await openSheet.click();
+      assert.equal((await sheetState()).modal, "true", "sheet opens again on explicit tap");
+      await page.locator("#lwPhotoSheetClose").click();
+      assert.deepEqual(await sheetState(), released, "Close releases the sheet");
+      await nav.click({ trial: true });
+      await save.click({ trial: true });
+      await components.evaluate((el) => {
+        el.open = false;
+      });
+    }
     for (const button of [nav, review]) {
       await button.click();
       await page.getByText("Save this website first. Then you can publish it.").waitFor();
