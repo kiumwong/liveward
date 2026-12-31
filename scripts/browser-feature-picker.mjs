@@ -248,7 +248,7 @@ try {
     // the code tab; revealing the preview must show that new page.
     const firstMarker = lastMarker;
     await tab.click("#showCode");
-    await tab.click("#tabRefine");
+    await tab.evaluate(() => document.querySelector("#tabRefine").click()); // #281 unified inspector: tabs hidden workspace-on, Refine region stacked
     await tab.fill("#refineInput", "Make the menu warmer.");
     await tab.click("#refine");
     await tab.locator("#candidateApply").waitFor({ state: "visible" });

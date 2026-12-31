@@ -1,0 +1,62 @@
+// #281 unified V8 inspector (Kevin): stacked Page sections / Colour
+// palette / Photos / Refine with AI, legacy tabs only workspace-off.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const read = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8");
+
+test("inspector regions in V8 order, no tabpanels, headings labelled", () => {
+  const html = read("public/index.html");
+  const order = ["sectionsPanel", "designPanel", "photosPanel", "refinePanel"].map((id) =>
+    html.indexOf(`id="${id}"`),
+  );
+  assert.ok(order.every((v) => v > 0));
+  assert.deepEqual(
+    [...order].sort((a, b) => a - b),
+    order,
+  );
+  assert.doesNotMatch(html, /role="tabpanel" aria-labelledby="tab/);
+  for (const h of ["Page sections", "Colour palette", "Photos", "Refine with AI"])
+    assert.match(html, new RegExp(`>${h}<`));
+  assert.match(html, /id="editorTabs" role="tablist"/);
+});
+
+test("import/sample in More overflow, Export stays visible outside it", () => {
+  const html = read("public/index.html");
+  const overflow = html.slice(html.indexOf('class="editor-overflow"'));
+  assert.ok(overflow.indexOf('id="import"') < overflow.indexOf("</details>"));
+  assert.ok(overflow.indexOf('id="sample"') < overflow.indexOf("</details>"));
+  assert.ok(overflow.indexOf('id="download"') > overflow.indexOf("</details>"));
+});
+
+test("syncEditorPanels stacks workspace-on, restores legacy tab off", () => {
+  const app = read("public/app.js");
+  assert.match(app, /function syncEditorPanels\(\)/);
+  assert.match(app, /workspaceMount === "on"/);
+  assert.match(app, /tabs\.hidden = on/);
+  assert.match(app, /hidden = on \? false : tabName !== last/);
+  assert.match(app, /if \(name === "editor"\) syncEditorPanels\(\)/);
+  const css = read("public/style.css");
+  assert.match(css, /#editorTabs \{\s*display: none/);
+  assert.match(css, /\[role="region"\]/);
+});
+
+test("inspector children do not flex-shrink in capped mobile sheet (#281)", () => {
+  const css = read("public/style.css");
+  assert.match(css, /#editor \.editor-panel > \* \{\s*flex: 0 0 auto;/);
+});
+
+test("sync resyncs on workspace flip, rescues focus before hiding, valid roles", () => {
+  const app = read("public/app.js");
+  assert.match(app, /MutationObserver/);
+  assert.match(app, /data-workspace-mount/);
+  assert.ok(app.indexOf("focusInTabs") < app.indexOf("tabs.hidden = on"));
+  assert.match(app, /on \? "region" : "tabpanel"/);
+  const css = read("public/style.css");
+  assert.doesNotMatch(css, /\[role="region"\]:first-of-type/);
+  assert.match(css, /> #sectionsPanel/);
+});
+
+test("Export ordered to inspector top workspace-on", () => {
+  assert.match(read("public/style.css"), /> #download \{\s*order: -1;/);
+});
