@@ -100,6 +100,20 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(counts.generation, generations + 1, label + ": one generation");
     assert.match(await html(), /liveward-sections\//, label + ": a section-based page");
     assert.doesNotMatch(await html(), /Content-Security-Policy/);
+    // Photos (#69): the hero and menu carry real catalog photos with credits.
+    const photoCount = (page) =>
+      (page.match(/<img class="lw-photo" src="data:image\/webp;base64,/g) ?? []).length;
+    assert.equal(photoCount(await html()), 2, label + ": two section photos");
+    assert.match(await html(), /Illustrative stock photos:/, label + ": photo credits");
+    const shownPhotos = await p.evaluate(() => {
+      const frames = [...globalThis.document.querySelectorAll("iframe")];
+      for (const f of frames) {
+        const imgs = [...(f.contentDocument?.querySelectorAll("img.lw-photo") ?? [])];
+        if (imgs.length) return imgs.filter((i) => i.complete && i.naturalWidth > 0).length;
+      }
+      return -1;
+    });
+    assert.ok(shownPhotos === 2 || shownPhotos === -1, label + ": photos decode in the preview");
 
     // 2. First Save while staying in the editor.
     await p.click("#workspaceSave");
@@ -107,6 +121,11 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     const first = await current();
     assert.equal(first.draftVersion, 1, label + ": first Save");
     assert.equal(first.revision.sectionContractVersion, 1, label + ": stored as sections");
+    assert.deepEqual(
+      first.revision.sections.filter((x) => x.photo).map((x) => x.id),
+      ["hero", "menu"],
+      label + ": photos stored with their sections",
+    );
 
     // 3. Sections: select, edit, Preview writes nothing.
     await openSections();
@@ -140,6 +159,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     );
     const applied = await current();
     assert.equal(applied.draftVersion, 2);
+    assert.equal(photoCount(await html()), 2, label + ": photos kept through a text edit");
     assert.equal(applied.revision.sections[0].fields.title, "Evening Cafe");
 
     // 5. Undo and Redo, each one saved revision.

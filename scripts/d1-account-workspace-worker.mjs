@@ -62,11 +62,29 @@ const SECTION_FIXTURE = {
         ctaLabel: "Visit",
         ctaTarget: "contact",
       },
+      photo: "SECTION_HERO_PHOTO",
     },
-    { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso and croissants" } },
+    {
+      id: "menu",
+      kind: "menu",
+      fields: { title: "Menu", body: "Espresso and croissants" },
+      photo: "espresso-pouring-into-a-cup",
+    },
     { id: "contact", kind: "contact", fields: { title: "Find us", body: "Come say hello" } },
   ],
 };
+// The photo files the section fixture's photos can use (every variant of the
+// coffee photos), served by the mock ASSETS binding with --sections-only.
+const { PHOTO_ASSETS: sectionPhotoCatalog } = await import("../src/section-render.mjs");
+const { photoName: sectionPhotoName } = await import("../src/curated-preresolve.mjs");
+const coffeePhotos = sectionPhotoCatalog.filter((a) => a.industry === "coffee");
+SECTION_FIXTURE.sections[0].photo = sectionPhotoName(coffeePhotos[0]);
+const SECTION_PHOTO_FILES = {};
+for (const asset of coffeePhotos)
+  for (const v of asset.variants)
+    SECTION_PHOTO_FILES["/" + v.path] = (
+      await readFile(new URL("../public/" + v.path, import.meta.url))
+    ).toString("base64");
 const escapedHtml =
   '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Rise &amp; Crumb</title>\n<style>\nbody { font-family: "Inter", sans-serif; }\n.a::after { content: "\\201C"; }\n</style>\n</head>\n<body>\n<h1>Rise &amp; Crumb — café 🍞</h1>\n<p>Path C:\\bakery\\menu, tab\there, "quoted" and \'single\'</p>\n"}</script>\n' +
   "<p>Fresh bread every morning</p>\n".repeat(120) +
@@ -227,10 +245,13 @@ export default {async fetch(req,env,ctx){
     const manifestSha256=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");
     const measure=fixtureMeter();
     const sectionsOn=req.headers.get("X-Fixture-Sections")==="on";
-    const productionEnv={...env,...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+
+    const productionEnv={...env,...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
+        const photos=sectionsOn?${JSON.stringify(SECTION_PHOTO_FILES)}:{};
+        if(Object.hasOwn(photos,path))return new Response(Uint8Array.from(atob(photos[path]),c=>c.charCodeAt(0)),{headers:{"Content-Type":"image/webp"}});
         const assets=${JSON.stringify(stagedAssetMap)};
         const name=path.slice("/workspace-runtime/".length);
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)

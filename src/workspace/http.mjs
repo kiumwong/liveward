@@ -2,7 +2,7 @@ import { workspaceModeAllowed } from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { MAX_REVISIONS } from "./revisions.mjs";
-import { validateManifest } from "../section.mjs";
+import { MAX_MANIFEST_BYTES, exactSectionKeys, validateManifest } from "../section.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
 import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
 import { revisionProblems } from "../section-rules.mjs";
@@ -84,7 +84,7 @@ function projectView(value) {
 // section contract, carry no unknown keys and stay within 64 KiB. Anything
 // else is malformed state: the caller answers 503 (LW60-HTTP-12).
 const REVISION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const MAX_REVISION_BYTES = 65536;
+const MAX_REVISION_BYTES = MAX_MANIFEST_BYTES;
 // A stored revision crossing the HTTP boundary: its id must be "rev-" plus
 // the expected bare id, and it must be an exact private document or an exact
 // section manifest within 64 KiB. Anything else throws (answered as 503).
@@ -106,7 +106,7 @@ function checkRevision(revision, revisionId) {
     throw Error("Invalid draft shape");
   validateManifest(revision);
   if (
-    revision.sections.some((s) => !exactKeys(s, ["id", "kind", "fields"])) ||
+    revision.sections.some((s) => !exactSectionKeys(s)) ||
     new TextEncoder().encode(
       JSON.stringify({
         sectionContractVersion: revision.sectionContractVersion,

@@ -10,6 +10,50 @@ const FIELDS = Object.freeze({
   contact: ["title", "body"],
   footer: ["title", "body"],
 });
+// Photos (#69, founder decision Dec 31): a section of these kinds may carry
+// one stock photo, stored embedded so a revision renders without any fetch:
+// { asset: "<catalog id>", src: "data:image/webp;base64,..." }. The renderer
+// checks the id against the photo catalog and takes alt text and credits from
+// it, so neither is ever model- or user-written. Same budget as an HTML page.
+export const PHOTO_KINDS = Object.freeze(["hero", "services", "menu", "about", "gallery"]);
+export const MAX_SECTION_PHOTOS = 4;
+export const MAX_PHOTO_SRC_CHARS = 45100;
+export const MAX_PHOTOS_CHARS = 110400;
+// Text stays within the original 64 KiB; photos add their own budget.
+export const MAX_MANIFEST_BYTES = 65536 + MAX_PHOTOS_CHARS + 4096;
+const PHOTO_ASSET = /^[a-z][a-z0-9-]{0,63}\.(?:hero|product-[1-3])$/;
+const PHOTO_SRC = /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/;
+function validatePhoto(kind, value) {
+  const photo = record(value);
+  const keys = Object.keys(photo);
+  if (
+    !PHOTO_KINDS.includes(kind) ||
+    keys.length !== 2 ||
+    typeof photo.asset !== "string" ||
+    !PHOTO_ASSET.test(photo.asset) ||
+    typeof photo.src !== "string" ||
+    photo.src.length > MAX_PHOTO_SRC_CHARS ||
+    !PHOTO_SRC.test(photo.src)
+  )
+    throw Error("Invalid photo");
+  return photo.src.length;
+}
+// The stored shape of each section: exactly id, kind, fields and, when it has
+// one, its photo. Used wherever a manifest is stored or crosses a boundary.
+export function storedSections(sections) {
+  return sections.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    fields: { ...s.fields },
+    ...(s.photo ? { photo: { asset: s.photo.asset, src: s.photo.src } } : {}),
+  }));
+}
+export function exactSectionKeys(section) {
+  const keys = Object.keys(section ?? {})
+    .sort()
+    .join(",");
+  return keys === "fields,id,kind" || keys === "fields,id,kind,photo";
+}
 function record(value) {
   if (
     !value ||
@@ -68,13 +112,23 @@ export function validateManifest(revision) {
       throw Error("Invalid section manifest");
     ids.add(s.id);
   }
+  let photos = 0;
+  let photoChars = 0;
+  const assets = new Set();
   for (const section of r.sections) {
     const s = record(section);
     for (const [key, value] of Object.entries(record(s.fields))) {
       if (!FIELDS[s.kind].includes(key)) throw Error("Invalid field");
       validateValue(key, value, ids);
     }
+    if (Object.hasOwn(s, "photo")) {
+      photoChars += validatePhoto(s.kind, s.photo);
+      if (assets.has(s.photo.asset)) throw Error("Invalid photo");
+      assets.add(s.photo.asset);
+      photos += 1;
+    }
   }
+  if (photos > MAX_SECTION_PHOTOS || photoChars > MAX_PHOTOS_CHARS) throw Error("Invalid photo");
   return ids;
 }
 export function previewEdit(revision, expectedScope, proposed) {
