@@ -37,6 +37,7 @@ const mf = new Miniflare({
   ],
   cf: false,
 });
+const fixtureEmail = "alex-" + "long".repeat(12) + "@example.invalid";
 const clientId = "123456789-fixture.apps.googleusercontent.com";
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...pair.publicKey.export({ format: "jwk" }), kid: "fixture-key", use: "sig" };
@@ -254,7 +255,7 @@ try {
       iss: "https://accounts.google.com",
       aud: clientId,
       sub: "browser-fixture-account",
-      email: "alex@example.invalid",
+      email: fixtureEmail,
       email_verified: true,
       name: "Alex Example",
       given_name: "Alex",
@@ -643,14 +644,38 @@ try {
     await studioStatus("Signed in with Google");
     const details = "document.getElementById('publicAccountDetails')";
     assert.ok((await studio.evaluate(details + ".textContent")).includes("Alex Example"));
-    assert.ok((await studio.evaluate(details + ".textContent")).includes("alex@example.invalid"));
+    assert.ok((await studio.evaluate(details + ".textContent")).includes(fixtureEmail));
+    // Real local OAuth profile with a long email, verified at desktop/mobile widths.
+    for (const width of [1440, 390]) {
+      await studio.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      assert.equal(
+        await studio.evaluate(details + ".scrollWidth <= " + details + ".clientWidth"),
+        true,
+      );
+      assert.equal(
+        await studio.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+        true,
+      );
+      assert.ok(
+        (await studio.evaluate(
+          "document.getElementById('profileHeading').getBoundingClientRect().height",
+        )) > 0,
+      );
+      assert.match(await studio.evaluate(details + ".textContent"), /Google verified/);
+    }
+    await studio.send("Emulation.clearDeviceMetricsOverride");
     await checkDraft();
     assert.equal(await login.evaluate("document.cookie"), "");
     const count = await db.prepare("SELECT COUNT(*) AS n FROM auth_accounts").first();
     assert.equal(count.n, 1);
     const profile = await db.prepare("SELECT profile_json FROM auth_google_profiles").first();
     assert.deepEqual(JSON.parse(profile.profile_json), {
-      email: "alex@example.invalid",
+      email: fixtureEmail,
       email_verified: true,
       name: "Alex Example",
       given_name: "Alex",
@@ -659,8 +684,28 @@ try {
       hd: "example.invalid",
       locale: "en-US",
     });
+    // The joined production presentation requires explicit sign-out confirmation.
+    await studio.evaluate("document.documentElement.dataset.workspaceMount='on'");
     await studio.evaluate("document.getElementById('publicAccountLogout').click()");
+    assert.equal(
+      await studio.evaluate("document.getElementById('accountSignOutDialog').open"),
+      true,
+    );
+    await studio.evaluate("document.getElementById('accountSignOutCancel').click()");
+    assert.equal(
+      await studio.evaluate("document.getElementById('accountSignOutDialog').open"),
+      false,
+    );
+    assert.equal(
+      (await db.prepare("SELECT COUNT(*) AS n FROM auth_account_sessions WHERE revoked=0").first())
+        .n,
+      1,
+    );
+    await checkDraft();
+    await studio.evaluate("document.getElementById('publicAccountLogout').click()");
+    await studio.evaluate("document.getElementById('accountSignOutConfirm').click()");
     await studioStatus("Signed out");
+    await studio.evaluate("delete document.documentElement.dataset.workspaceMount");
     assert.equal(await studio.evaluate(details + ".textContent"), "");
     await checkDraft();
     const active = await db

@@ -198,6 +198,7 @@ export function mountPublicAccount({
   win = window,
 }) {
   let busy = false;
+  let refreshPending = false;
   function showSignIn(visible) {
     signIn.hidden = !visible;
     if (landingSignIn) landingSignIn.hidden = !visible;
@@ -205,9 +206,11 @@ export function mountPublicAccount({
   function showProfile(profile) {
     if (!details) return;
     const rows = [
-      profile?.name,
+      profile?.name && "Name: " + profile.name,
       profile?.email &&
-        (profile.email_verified ? profile.email + " (Google verified)" : profile.email),
+        "Email: " +
+          profile.email +
+          (profile.email_verified ? " (Google verified)" : " (not verified)"),
       profile?.hd && "Workspace: " + profile.hd,
       profile?.locale && "Language: " + profile.locale,
     ].filter(Boolean);
@@ -215,10 +218,17 @@ export function mountPublicAccount({
     details.hidden = rows.length === 0;
   }
   async function sync() {
-    if (busy) return;
+    showProfile(null);
+    if (busy) {
+      refreshPending = true;
+      return;
+    }
     busy = true;
+    logout.disabled = true;
+    state.textContent = "Checking account status…";
     try {
       const result = await client.session();
+      if (refreshPending) return;
       section.hidden = result.status === "disabled";
       showSignIn(result.status === "anonymous");
       // An unavailable status is not proof of a revoked session. Keep
@@ -227,12 +237,17 @@ export function mountPublicAccount({
       showProfile(result.status === "authenticated" ? result.profile : null);
       state.textContent =
         result.status === "authenticated"
-          ? "Signed in with Google. Private saving requires an available workspace. Publishing is not available yet."
+          ? "Signed in with Google. Private saving requires an available workspace. Your saved websites stay private unless you publish them."
           : result.status === "anonymous"
             ? "Sign in or create an account in a separate tab. Your current draft stays here."
             : "Account status unavailable. Refresh to check again.";
     } finally {
       busy = false;
+      logout.disabled = false;
+      if (refreshPending) {
+        refreshPending = false;
+        void sync();
+      }
     }
   }
   refresh.addEventListener("click", sync);
@@ -247,7 +262,7 @@ export function mountPublicAccount({
       logout.hidden = result.status === "anonymous";
       state.textContent =
         result.status === "anonymous"
-          ? "Signed out. Your current draft is unchanged."
+          ? "Signed out. Saved websites remain in your account."
           : "Sign-out could not be confirmed. Refresh account status before retrying.";
       if (result.status === "anonymous") {
         const enabled = await client.availability();
@@ -256,6 +271,10 @@ export function mountPublicAccount({
     } finally {
       busy = false;
       logout.disabled = false;
+      if (refreshPending) {
+        refreshPending = false;
+        void sync();
+      }
     }
   });
   win.addEventListener("focus", sync);

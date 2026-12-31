@@ -2982,13 +2982,74 @@ $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
+  if (!panel.hidden) {
+    $("publicAccountRefresh")?.click?.();
+    (PUBLIC_WORKSPACE_BOOT ? $("profileHeading") : $("token")).focus();
+  }
 };
-$("profileClose").onclick = () => {
+function closeAccountPanel() {
   $("profilePanel").hidden = true;
+  $("lw-account-menu").hidden = true;
   $("profileButton").setAttribute("aria-expanded", "false");
-  $("profileButton").focus();
+  const landingProfile = $("lw-landing-profile");
+  landingProfile?.setAttribute("aria-expanded", "false");
+  const visible = (el) => el && !el.hidden && el.offsetParent !== null;
+  const target = [
+    landingProfile,
+    $("profileButton"),
+    $("lw-landing-login"),
+    $("lw-landing-get-started"),
+  ].find(visible);
+  (target ?? $("studioMain"))?.focus?.();
+}
+$("profileClose").onclick = closeAccountPanel;
+// Guard the existing authoritative sign-out action before its target-phase
+// lifecycle listeners fence/revoke identity. Cancel never dispatches a logout.
+let confirmAccountSignOut = false;
+$("profilePanel").addEventListener(
+  "click",
+  (event) => {
+    if (
+      event.target !== $("publicAccountLogout") ||
+      confirmAccountSignOut ||
+      document.documentElement?.dataset?.workspaceMount !== "on"
+    )
+      return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    $("accountSignOutStatus").textContent = "";
+    const dialog = $("accountSignOutDialog");
+    if (!dialog.open) dialog.showModal();
+    $("accountSignOutCancel").focus();
+  },
+  true,
+);
+function closeAccountSignOut() {
+  $("accountSignOutDialog").close();
+  const logout = $("publicAccountLogout");
+  (logout.hidden || logout.disabled ? $("profileHeading") : logout).focus();
+}
+$("accountSignOutCancel").onclick = closeAccountSignOut;
+$("accountSignOutDialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeAccountSignOut();
+});
+$("accountSignOutConfirm").onclick = () => {
+  const logout = $("publicAccountLogout");
+  if (logout.hidden || logout.disabled) {
+    $("accountSignOutStatus").textContent =
+      "Account status is not confirmed yet. Try again when the account check finishes.";
+    return;
+  }
+  closeAccountSignOut();
+  confirmAccountSignOut = true;
+  try {
+    logout.click();
+  } finally {
+    confirmAccountSignOut = false;
+  }
 };
+
 $("token").addEventListener("input", updateAuthState);
 $("flowBrief").onclick = () => showStage("landing");
 $("flowCustomize").onclick = () => {
@@ -3048,15 +3109,9 @@ for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
   });
 }
 $("profilePanel").addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || $("accountSignOutDialog").open) return;
   event.preventDefault();
-  $("profilePanel").hidden = true;
-  $("profileButton").setAttribute("aria-expanded", "false");
-  const landingProfile = $("lw-landing-profile");
-  (landingProfile && !landingProfile.hidden && landingProfile.offsetParent !== null
-    ? landingProfile
-    : $("profileButton")
-  ).focus();
+  closeAccountPanel();
 });
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
