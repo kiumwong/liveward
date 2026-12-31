@@ -36,7 +36,7 @@ const page = await createPageBuilder({
   planOf: async () => "free",
   badge: publishable,
   forms: true,
-})(saved, { owner: "a", projectId: "p-1" });
+})(saved, { owner: "a", projectId: "p-1", form: { contact: "ana@example.com" } });
 await applyToProjection(
   d1Adapter(d1(sites)),
   { site_id: "ana-and-tom", epoch: 1, kind: "publish", revision_id: "r1" },
@@ -68,6 +68,8 @@ const verify = async (_url, init) => {
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? "google-chrome",
+  // Speculative connections skip interception, so names never resolve either.
+  args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 try {
   for (const width of [390, 1280]) {
@@ -129,7 +131,9 @@ try {
     await tab.getByLabel("Yes").check();
     await tab.getByLabel("Meal").selectOption("Vegetarian");
     await tab.getByLabel("Message").fill("Line one\nLine two");
+    const checked = tab.waitForResponse((r) => r.request().method() === "POST");
     await tab.getByRole("button", { name: "Send RSVP" }).click();
+    assert.doesNotMatch(await (await checked).text(), /Zoë|Vegetarian|Line one/, "sealed");
     if (hold) {
       await tab.getByRole("heading", { name: "One quick check" }).waitFor();
       await shot("check");
@@ -149,6 +153,10 @@ try {
     ]);
     await tab.getByRole("link", { name: "Back to the website" }).click();
     await tab.waitForURL(SITES_ORIGIN + "/ana-and-tom/");
+    await tab.getByText("contact ana@example.com").waitFor();
+    await tab.getByRole("link", { name: "Form privacy" }).click();
+    await tab.getByRole("heading", { name: "Form privacy" }).waitFor();
+    await shot("privacy");
     assert.deepEqual([outside, errors], [[], []]);
     await context.close();
   }

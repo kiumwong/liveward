@@ -1,5 +1,6 @@
 // The publishing requests, schedule, core and static hosting joined, offline:
 // the real handlers over SQLite and a fake Cloudflare. Synthetic accounts only.
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { googleAccountSchema } from "../../src/auth/google-account-store.mjs";
 import { publicOAuthSchema } from "../../src/auth/public-oauth-allocation.mjs";
@@ -22,12 +23,14 @@ import { workspaceSchema } from "./workspace-d1-schema.mjs";
 
 export const studio = "https://studio.example.invalid";
 export const uid = () => crypto.randomUUID();
+const migration = (path) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 const MINUTE = 60000;
 export const badge = (html, plan) =>
   plan === "free" ? html.replace("</body>", "<p>Made with Liveward</p></body>") : html;
 
-export async function publicationApp(t) {
+// `forms`: working forms on published pages, with their replies database.
+export async function publicationApp(t, { forms = false } = {}) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec("PRAGMA foreign_keys=ON");
@@ -43,6 +46,12 @@ export async function publicationApp(t) {
   sql.exec(publicClosureSchema[0]);
   const w = world();
   const c = cloud();
+  const replies = forms ? new DatabaseSync(":memory:") : null;
+  if (forms) {
+    replies.exec(migration("form-replies-migrations/0001_form_replies.sql"));
+    w.sqlite.exec(migration("public-sites-migrations/0002_public_forms.sql"));
+  }
+  const inbox = { replies: replies && d1(replies), forms };
   const db = d1(sql);
   db.withSession = () => db;
   const now = Date.now();
@@ -92,9 +101,10 @@ export async function publicationApp(t) {
       createWorkspacePublisher({
         db,
         projection: w.db,
-        build: createPageBuilder({ planOf: async (owner) => plans[owner], badge }),
+        build: createPageBuilder({ planOf: async (owner) => plans[owner], badge, forms }),
         limits: async (owner) => ({ accountSites: plans[owner] === "pro" ? 5 : 1, totalSites: 20 }),
         check,
+        ...inbox,
         expectedAccountId,
       }),
   };
@@ -118,17 +128,19 @@ export async function publicationApp(t) {
       }),
     );
   let minute = 0;
-  const steps = { db: d1Adapter(db), projection: d1Adapter(w.db), check };
+  const steps = { db: d1Adapter(db), projection: d1Adapter(w.db), check, replies: inbox.replies };
   return {
     sql,
     db,
     publishing: {
       sitesOrigin: ORIGIN,
       projection: w.db,
-      build: createPageBuilder({ planOf: async (owner) => plans[owner], badge }),
+      build: createPageBuilder({ planOf: async (owner) => plans[owner], badge, forms }),
       limits: async (owner) => ({ accountSites: plans[owner] === "pro" ? 5 : 1, totalSites: 20 }),
       check,
+      ...inbox,
     },
+    replies,
     handle,
     cookie,
     w,

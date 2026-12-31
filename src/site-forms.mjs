@@ -9,6 +9,10 @@
 import { scan } from "./badge.mjs";
 import { FORMS_ORIGIN } from "./site-csp.mjs";
 
+// The address people can ask about their answers. It is public.
+const CONTACT = /^[A-Za-z0-9.!#$%*+/=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+export const validContact = (v) => typeof v === "string" && v.length <= 254 && CONTACT.test(v);
+
 export const MAX_FORMS = 3;
 export const MAX_FIELDS = 20;
 const MAX_OPTIONS = 50;
@@ -202,7 +206,10 @@ function readForm(html, tags) {
         if (named) groups.set(key, field);
       }
       field.o.push(words || "Option " + (field.o.length + 1));
-      if (required) field.r = 1;
+      // One required radio button makes the whole choice required. A required
+      // checkbox means that box, as in a browser.
+      if (required && type === "radio") field.r = 1;
+      if (required && type === "checkbox") (field.q ??= []).push(field.o.length);
       edits.push([tag, openTag("input", attrs, { name: field.n, value: String(field.o.length) })]);
       continue;
     }
@@ -214,6 +221,7 @@ function readForm(html, tags) {
     if (type === "select") {
       field.o = item.options;
       if (!field.o.length) return null;
+      if (attrs.has("multiple")) field.m = 1;
     }
     if (required) field.r = 1;
     fields.push(field);
@@ -234,10 +242,11 @@ function readForm(html, tags) {
     const lone = field.t === "checkbox" && field.o.length === 1;
     field.l = lone ? field.o[0] : field.legend || field.named || field.o.join(" / ");
     field.l = field.l.slice(0, MAX_LABEL);
-    if (lone) field.o = ["Yes"];
-    // "required" on one of several checkboxes means that box, which the
-    // browser enforces; the answer as a whole stays optional here.
-    else if (field.t === "checkbox") delete field.r;
+    if (lone) {
+      field.o = ["Yes"];
+      if (field.q) field.r = 1;
+      delete field.q;
+    }
     delete field.legend;
     delete field.named;
   }
@@ -247,9 +256,10 @@ function readForm(html, tags) {
   return { fields, edits, submit };
 }
 
-const NOTICE =
+const notice = (contact) =>
   '<p data-liveward-form-note style="grid-column:1/-1;width:100%;margin:12px 0 0;font:inherit;font-size:13px;line-height:1.5">' +
-  "Your answers go to the owner of this website. Liveward stores them for up to 12 months.</p>";
+  "Your answers go to the owner of this website. Liveward stores them for up to 12 months. " +
+  `To see or delete your answers, contact ${escapeHtml(contact)}.</p>`;
 const TRAP_FIELD =
   '<div aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">' +
   `<label>Leave this empty <input name="${TRAP}" tabindex="-1" autocomplete="off"></label></div>`;
@@ -258,7 +268,8 @@ const start = (no) => `<div data-liveward-form-on="${no}"`;
 
 // Step 1, before repair, which refuses every <form>: each form that can work
 // becomes a marked <div>. Returns the page and the forms to switch on.
-export function markForms(html) {
+// `contact` is the owner's public address for questions about the answers.
+export function markForms(html, contact) {
   const none = { html, forms: [] };
   if (!/<form\b/i.test(html)) return none;
   const page = html.replace(
@@ -285,7 +296,10 @@ export function markForms(html) {
       const attrs = openTag("div", attributes(page, tags[k])).slice(4);
       edits.push([tags[k], start(no) + attrs], ...form.edits, [
         tags[end],
-        (form.submit ? "" : '<button type="submit">Send</button>') + TRAP_FIELD + NOTICE + END,
+        (form.submit ? "" : '<button type="submit">Send</button>') +
+          TRAP_FIELD +
+          notice(contact) +
+          END,
       ]);
     }
     k = end;
@@ -309,8 +323,9 @@ export const fieldsVersion = (json) => digest("liveward-fields\n" + json);
 
 // Step 2, after repair: the marked parts become real forms again. Returns null
 // if repair removed or changed a marker.
-export async function openForms(html, forms, formId) {
+export async function openForms(html, forms, formId, contact) {
   if (!forms.length) return html;
+  if (!validContact(contact)) throw Error("Invalid contact");
   if (!FORM_ID.test(formId)) throw Error("Invalid form ID");
   let page = html;
   for (const { no, fields } of forms) {
@@ -321,22 +336,27 @@ export async function openForms(html, forms, formId) {
       start(no),
       () =>
         `<form data-liveward-form-id="${formId}" data-liveward-form-no="${no}"` +
-        ` data-liveward-fields="${escapeHtml(json)}"` +
+        ` data-liveward-form-contact="${escapeHtml(contact)}" data-liveward-fields="${escapeHtml(json)}"` +
         ` method="post" action="${FORMS_ORIGIN}/f/${formId}/${no}/${version}" accept-charset="utf-8"`,
     );
   }
   if (page.split(END).length !== forms.length + 1) return null;
-  return page.replaceAll(END, "</form>");
+  // Added here because repair removes links to other sites.
+  return page.replaceAll(
+    END,
+    `<p data-liveward-form-note style="grid-column:1/-1;margin:4px 0 0;font:inherit;font-size:13px"><a href="${FORMS_ORIGIN}/privacy" style="color:inherit">Form privacy</a></p></form>`,
+  );
 }
 
 // The forms on a built public page. `<form` reaches one only through
 // openForms: repair refuses it everywhere else, comments included.
 const OPENED =
-  /<form data-liveward-form-id="([0-9a-f]{32})" data-liveward-form-no="([1-9])" data-liveward-fields="([^"]*)"/g;
+  /<form data-liveward-form-id="([0-9a-f]{32})" data-liveward-form-no="([1-9])" data-liveward-form-contact="([^"]*)" data-liveward-fields="([^"]*)"/g;
 export const publicForms = (html) =>
-  [...html.matchAll(OPENED)].map(([, formId, no, fields]) => ({
+  [...html.matchAll(OPENED)].map(([, formId, no, contact, fields]) => ({
     formId,
     no: Number(no),
+    contact: decode(contact),
     fields: decode(fields),
   }));
 

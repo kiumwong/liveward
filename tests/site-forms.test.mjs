@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { publishable } from "../src/badge.mjs";
-import { MAX_REPLIES_PER_DAY, readReply } from "../src/form-reply.mjs";
+import { findReply, MAX_REPLIES_PER_DAY, readReply, storeReply } from "../src/form-reply.mjs";
 import worker, { handleForm, MAX_REPLY_BYTES } from "../src/forms-worker.mjs";
+import { openReply, SEAL_MS, sealReply } from "../src/form-seal.mjs";
 import { createPageBuilder } from "../src/public-page.mjs";
 import { applyToProjection, SCHEMA_PROJECTION, SCHEMA_PUBLIC_FORMS } from "../src/publication.mjs";
 import { publishingPorts } from "../src/publication-release.mjs";
@@ -19,10 +20,12 @@ const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf
 const PROJECT = "8f6a3a0e-5a0f-4b66-9a43-0d3f0c9a1b11";
 const builder = (forms = true) =>
   createPageBuilder({ planOf: async () => "free", badge: publishable, forms });
-const publish = (body, forms) =>
-  builder(forms)(`<!doctype html><html><head><title>P</title></head><body>${body}</body></html>`, {
+const CONTACT = "ana+rsvp@example.com";
+const publish = (body, form = { contact: CONTACT }) =>
+  builder()(`<!doctype html><html><head><title>P</title></head><body>${body}</body></html>`, {
     owner: "a",
     projectId: PROJECT,
+    ...(form && { form }),
   });
 const RSVP = `<form class="rsvp" action="https://evil.example/x" method="get" target="_top">
   <label for="who">Your name *</label><input id="who" name="full_name" required>
@@ -46,6 +49,9 @@ test("a form is published working, with the forms service as its only destinatio
   assert.match(page, /<\/form>/);
   assert.match(page, /class="rsvp"/);
   assert.match(page, /Liveward stores them for up to 12 months/);
+  assert.ok(page.includes(`contact ${CONTACT}.</p>`));
+  assert.ok(page.includes(`<a href="${FORMS_ORIGIN}/privacy"`));
+  assert.equal(publicForms(page)[0].contact, CONTACT);
   const [form] = publicForms(page);
   assert.deepEqual(JSON.parse(form.fields), [
     { n: "f1", t: "text", l: "Your name", r: 1 },
@@ -65,13 +71,15 @@ test("a form is published working, with the forms service as its only destinatio
 });
 
 test("a form Liveward can't receive stays switched off", async () => {
-  const off = async (body, forms) => {
-    const page = await publish(body, forms);
+  const off = async (body, form) => {
+    const page = await publish(body, form);
     assert.doesNotMatch(page, /<form\b/i, body);
     assert.deepEqual(publicForms(page), []);
     assert.match(page, /This form isn’t available yet/);
   };
-  await off(RSVP, false);
+  await off(RSVP, null);
+  for (const contact of ["", "me", 'a@b.c" x="', "a@b.com<script>"])
+    await assert.rejects(publish(RSVP, { contact }), { code: "invalid" });
   for (const field of [
     '<input type="password">',
     '<input type="file">',
@@ -101,11 +109,24 @@ test("saved markup can't pose as another website's form", async () => {
 });
 
 test("Studio turns forms on only by its own switch", async () => {
-  const context = { owner: "a", projectId: PROJECT };
+  const context = { owner: "a", projectId: PROJECT, form: { contact: CONTACT } };
   const html = `<!doctype html><html><body>${RSVP}</body></html>`;
   const env = { PUBLIC_SITES: { prepare() {} } };
-  assert.doesNotMatch(await publishingPorts(env).build(html, context), /<form\b/);
-  assert.match(await publishingPorts({ ...env, SITE_FORMS: "on" }).build(html, context), /<form\b/);
+  const FORM_REPLIES = { prepare() {} };
+  // The switch needs the replies database too, and that one is never Studio's.
+  for (const more of [
+    {},
+    { SITE_FORMS: "on" },
+    { FORM_REPLIES },
+    { SITE_FORMS: "on", FORM_REPLIES, DB: FORM_REPLIES },
+  ]) {
+    const ports = publishingPorts({ ...env, ...more });
+    assert.equal(ports.forms, false);
+    await assert.rejects(ports.build(html, context), { code: "invalid" });
+    assert.doesNotMatch(await ports.build(html, { ...context, form: undefined }), /<form\b/);
+  }
+  const ports = publishingPorts({ ...env, SITE_FORMS: "on", FORM_REPLIES });
+  assert.match(await ports.build(html, context), /<form\b/);
 });
 
 async function service({ limited = false, check = {} } = {}) {
@@ -130,6 +151,7 @@ async function service({ limited = false, check = {} } = {}) {
     TURNSTILE_SITE_KEY: "sitekey",
   };
   let intent;
+  let sealed;
   const hooks = {};
   const send = async (_url, init) => {
     await hooks.checking?.();
@@ -145,17 +167,40 @@ async function service({ limited = false, check = {} } = {}) {
   };
   const post = async (fields, { path = address(page), body, headers } = {}) => {
     const params = new URLSearchParams(fields);
-    intent = params.get("reply");
     const request = new Request(FORMS_ORIGIN + path, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers },
       body: body ?? params.toString(),
     });
     const res = await handleForm(request, env, { fetch: send });
-    return { status: res.status, headers: res.headers, text: await res.text() };
+    const text = await res.text();
+    const next = /name="sealed" value="([^"]+)".* data-cdata="([^"]+)"/s.exec(text);
+    if (next) [, sealed, intent] = next;
+    return { status: res.status, headers: res.headers, text };
+  };
+  // The check page's own second step, for the answers it carries.
+  const send2 = (options) =>
+    post({ sealed: sealed ?? "", "cf-turnstile-response": "proof" }, options);
+  const reply = async (fields = ANSWERS) => {
+    await post(fields);
+    return send2();
   };
   const stored = () => replies.prepare("SELECT * FROM form_replies").all();
-  return { hooks, address, env, post, stored, seen, projection, op, page, replies, formId };
+  return {
+    hooks,
+    reply,
+    send2,
+    address,
+    env,
+    post,
+    stored,
+    seen,
+    projection,
+    op,
+    page,
+    replies,
+    formId,
+  };
 }
 const ANSWERS = [
   ["f1", " Ana <b> "],
@@ -164,25 +209,20 @@ const ANSWERS = [
   ["f5", "1"],
   ["f6", "One\r\nTwo"],
 ];
-const reply = (id = "a".repeat(32)) => [
-  ...ANSWERS,
-  ["reply", id],
-  ["cf-turnstile-response", "proof"],
-];
-
 test("a reply is stored only after the check, once, in the form's own words", async () => {
   const s = await service();
   const first = await s.post(ANSWERS);
   assert.equal(first.status, 200);
   assert.match(first.text, /One quick check/);
-  assert.match(first.text, /name="f1" value=" Ana &lt;b&gt; "/);
+  // Turnstile's script runs on this page, so the answers on it are sealed.
+  assert.doesNotMatch(first.text, /Ana|rice|One\n|name="f1"/);
   assert.match(first.headers.get("Content-Security-Policy"), /script-src 'nonce-[0-9a-f]+' https/);
   assert.equal(s.stored().length, 0);
   assert.equal(s.seen.length, 0);
-  const done = await s.post(reply());
+  const done = await s.send2();
   assert.match(done.text, /Thank you/);
   assert.match(done.text, /\/ana-and-tom\/"/);
-  assert.match((await s.post(reply())).text, /Thank you/);
+  assert.match((await s.send2()).text, /Thank you/);
   const [row, more] = s.stored();
   assert.equal(more, undefined);
   assert.equal(row.form_id, s.formId);
@@ -202,7 +242,7 @@ test("replies that fail a check store nothing", async () => {
   assert.equal((await s.post([["f1", "Ana"]])).status, 422);
   assert.equal((await s.post([...ANSWERS, ["f2", "nope"]])).status, 422);
   assert.equal((await s.post([...ANSWERS, ["f3", "2"]])).status, 422);
-  assert.match((await s.post([...reply(), ["lw_extra", "x"]])).text, /Thank you/);
+  assert.match((await s.post([...ANSWERS, ["lw_extra", "x"]])).text, /Thank you/);
   assert.equal((await s.post([], { body: "f1=" + "x".repeat(MAX_REPLY_BYTES) })).status, 413);
   assert.equal((await s.post(ANSWERS, { headers: { "Content-Type": "text/plain" } })).status, 415);
   assert.equal(
@@ -212,13 +252,13 @@ test("replies that fail a check store nothing", async () => {
   assert.equal((await s.post(ANSWERS, { path: "/" })).status, 404);
   nothing();
   const refused = await service({ check: { success: false, "error-codes": ["timeout"] } });
-  assert.match((await refused.post(reply())).text, /One quick check/);
+  assert.match((await refused.reply()).text, /One quick check/);
   assert.equal(refused.stored().length, 0);
   const elsewhere = await service({ check: { hostname: "evil.example" } });
-  await elsewhere.post(reply());
+  await elsewhere.reply();
   assert.equal(elsewhere.stored().length, 0);
   const limited = await service({ limited: true });
-  assert.equal((await limited.post(reply())).status, 429);
+  assert.equal((await limited.reply()).status, 429);
   assert.equal(limited.stored().length, 0);
   assert.equal(limited.seen.length, 0);
 });
@@ -264,22 +304,22 @@ test("answers are never stored under questions the guest didn't see", async () =
   // The guest passes the first step, then the owner swaps two choices.
   assert.equal((await s.post(ANSWERS)).status, 200);
   const swapped = await update(RSVP.replace("Yes, of course", "No, thanks"), 2);
-  refused(await s.post(reply()));
+  refused(await s.send2());
   refused(await s.post(ANSWERS));
   assert.equal((await s.post(ANSWERS, { path: s.address(swapped) })).status, 200);
   // The change arrives while the check itself is running.
   await update(RSVP, 3);
   s.hooks.checking = () => update(RSVP.replace("Fish", "Beef"), 4);
-  refused(await s.post(reply()));
+  refused(await s.reply());
   await update(RSVP, 5);
   s.hooks.checking = () =>
     applyToProjection(s.projection, { ...s.op, epoch: 6, kind: "unpublish", revision_id: null });
-  assert.equal((await s.post(reply())).status, 404);
+  assert.equal((await s.reply()).status, 404);
   assert.equal(s.stored().length, 0);
   // An update that keeps the same questions doesn't lose the guest's answers.
   await update(RSVP, 7);
   s.hooks.checking = () => update("<h1>New title</h1>" + RSVP, 8);
-  assert.match((await s.post(reply())).text, /Thank you/);
+  assert.match((await s.reply()).text, /Thank you/);
   assert.equal(s.stored().length, 1);
 });
 
@@ -288,10 +328,10 @@ test("a form's daily limit holds, and old replies are deleted", async () => {
   const now = Date.now();
   const add = s.replies.prepare("INSERT INTO form_replies VALUES (?,?,1,?,'[]')");
   for (let n = 0; n < MAX_REPLIES_PER_DAY; n++) add.run(String(n).padStart(32, "0"), s.formId, now);
-  assert.equal((await s.post(reply())).status, 503);
+  assert.equal((await s.reply()).status, 503);
   assert.equal(s.stored().length, MAX_REPLIES_PER_DAY);
   s.replies.exec("UPDATE form_replies SET received_at = received_at - 86400001");
-  assert.equal((await s.post(reply())).status, 200);
+  assert.equal((await s.reply()).status, 200);
   await worker.scheduled({ scheduledTime: now + 364.5 * 86400000 }, s.env);
   assert.equal(s.stored().length, 1);
 });
@@ -356,4 +396,127 @@ test("only the publisher's own switch changes the header", async (t) => {
   assert.equal(await sent(), SITE_CSP);
   assert.equal(await sent("off"), SITE_CSP);
   assert.equal(await sent("on"), FORMS_SITE_CSP);
+});
+
+test("a reply counts as sent only when that very reply was stored", async () => {
+  const s = await service();
+  const db = s.env.FORM_REPLIES;
+  const one = { id: "a".repeat(32), formId: s.formId, no: 1, answers: [["Name", "Ana"]], now: 1 };
+  assert.equal(await findReply(db, one), "none");
+  assert.equal(await storeReply(db, one), "stored");
+  assert.equal(await storeReply(db, one), "stored");
+  for (const other of [{ formId: "b".repeat(32) }, { no: 2 }, { answers: [["Name", "Tom"]] }])
+    assert.equal(await storeReply(db, { ...one, ...other }), "conflict");
+  assert.equal(s.stored().length, 1);
+});
+
+test("sealed answers open only for their form and questions, for an hour", async () => {
+  const reply = { id: "a".repeat(32), answers: [["Name", "Zoë ".repeat(9000)]] };
+  const sealed = await sealReply("secret", "form/1/v1", reply, 1000);
+  assert.deepEqual(await openReply("secret", "form/1/v1", sealed, 1000), reply);
+  const last = sealed.at(-5) === "A" ? "B" : "A";
+  for (const [secret, form, text, now] of [
+    ["other", "form/1/v1", sealed, 1000],
+    ["secret", "form/2/v1", sealed, 1000],
+    ["secret", "form/1/v2", sealed, 1000],
+    ["secret", "form/1/v1", sealed.slice(0, -5) + last + sealed.slice(-4), 1000],
+    ["secret", "form/1/v1", "", 1000],
+    ["secret", "form/1/v1", sealed, 1000 + SEAL_MS],
+  ])
+    assert.equal(await openReply(secret, form, text, now), null);
+  const s = await service();
+  const res = await s.send2();
+  assert.equal(res.status, 400);
+  assert.match(res.text, /your answers were not sent/);
+  // The longest answers a form takes still fit after sealing.
+  const long = "“".repeat(3300);
+  assert.match((await s.reply([...ANSWERS.slice(0, -1), ["f6", long]])).text, /Thank you/);
+  assert.equal(JSON.parse(s.stored()[0].answers).at(-1)[1], long);
+});
+
+test("choices are checked the way the browser checks them", async () => {
+  const page = await publish(`<form>
+    <label>Days <select name="days" multiple required><option>Fri</option><option>Sat</option></select></label>
+    <fieldset><legend>Terms</legend><label><input type="checkbox" name="t" required> I agree</label>
+    <label><input type="checkbox" name="t"> Send me news</label></fieldset>
+    <label><input type="checkbox" required> I am over 18</label></form>`);
+  const fields = JSON.parse(publicForms(page)[0].fields);
+  assert.deepEqual(fields, [
+    { n: "f1", t: "select", l: "Days", o: ["Fri", "Sat"], m: 1, r: 1 },
+    { n: "f2", t: "checkbox", l: "Terms", o: ["I agree", "Send me news"], q: [1] },
+    { n: "f3", t: "checkbox", l: "I am over 18", o: ["Yes"], r: 1 },
+  ]);
+  const read = (query) => readReply(fields, new URLSearchParams(query));
+  assert.deepEqual(read("f1=1&f1=2&f2=1&f3=1").answers, [
+    ["Days", "Fri, Sat"],
+    ["Terms", "I agree"],
+    ["I am over 18", "Yes"],
+  ]);
+  assert.deepEqual(read("f1=1&f2=2&f3=1").problems, ["Tick “I agree” to continue."]);
+  assert.equal(read("").problems.length, 3);
+});
+
+test("a stopped form takes nothing, not even a reply already being checked", async () => {
+  const s = await service();
+  const pause = (n) =>
+    s.replies.exec(
+      `INSERT INTO form_sites (form_id, paused) VALUES ('${s.formId}', ${n}) ON CONFLICT DO UPDATE SET paused = ${n}`,
+    );
+  pause(1);
+  assert.match((await s.post(ANSWERS)).text, /isn’t taking replies/);
+  pause(0);
+  s.hooks.checking = () => pause(1);
+  assert.match((await s.reply()).text, /isn’t taking replies/);
+  assert.equal(s.stored().length, 0);
+});
+
+test("replies go 30 days after their form went offline, and never while it is live", async () => {
+  const s = await service();
+  const day = 86400000;
+  const start = Date.now();
+  const run = (n) => worker.scheduled({ scheduledTime: start + n * day }, s.env);
+  const site = () => s.replies.prepare("SELECT * FROM form_sites").get();
+  await s.reply();
+  await run(40);
+  assert.equal(s.stored().length, 1);
+  const off = (epoch) =>
+    applyToProjection(s.projection, { ...s.op, epoch, kind: "unpublish", revision_id: null });
+  await off(2);
+  await run(41);
+  assert.equal(site().offline_at, start + 41 * day);
+  // Back online in time: the count starts again.
+  await applyToProjection(s.projection, { ...s.op, epoch: 3 }, s.page);
+  await run(60);
+  assert.equal(site().offline_at, null);
+  await off(4);
+  await run(61);
+  await run(90);
+  assert.equal(s.stored().length, 1);
+  await run(91);
+  assert.equal(s.stored().length, 0);
+  assert.equal(site(), undefined);
+  // If the public list can't be read, nothing is deleted.
+  await applyToProjection(s.projection, { ...s.op, epoch: 5 }, s.page);
+  s.hooks.checking = null;
+  await s.reply();
+  const broken = {
+    ...s.env,
+    PUBLIC_SITES: {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => {
+            throw Error("down");
+          },
+        }),
+      }),
+    },
+  };
+  await assert.rejects(worker.scheduled({ scheduledTime: start + 200 * day }, broken));
+  assert.equal(s.stored().length, 1);
+});
+
+test("the privacy page is served beside the forms", async () => {
+  const res = await handleForm(new Request(FORMS_ORIGIN + "/privacy"), {});
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Up to 12 months/);
 });

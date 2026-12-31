@@ -5,6 +5,9 @@
 //   POST /api/projects/:id/publication/review           the exact page to approve
 //   POST /api/projects/:id/publication                  publish or unpublish
 //   GET  /api/projects/:id/publication/operations/:op   what was recorded
+//   GET  /api/projects/:id/publication/replies          form replies, newest first
+//   GET  /api/projects/:id/publication/replies/before/:cursor   the next ones
+//   POST /api/projects/:id/publication/replies          read, stop, resume, delete
 //
 // Same boundary as the workspace routes: same-origin JSON, session cookie, and
 // the displayed account as a precondition. The owner, plan, limits and address
@@ -13,6 +16,7 @@ import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken } from "../auth/session.mjs";
 import { PublicationError } from "../publication.mjs";
 import { workspaceModeAllowed } from "../workspace-production-policy.mjs";
+import { REPLY_CURSOR, REPLY_ID } from "./form-replies.mjs";
 import { boundedBody, workspaceSessionToken } from "./http.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -36,6 +40,7 @@ const REFUSALS = {
   invalid: 400,
   address_fixed: 400,
   invalid_address: 422,
+  invalid_contact: 422,
   invalid_document: 422,
   unsupported_content: 422,
   address_taken: 409,
@@ -58,21 +63,41 @@ const only = (value, required, optional = []) =>
 
 // Shapes only; the core validates every value.
 function parseChange(body) {
-  if (!only(body, ["operationId", "kind", "expectedEpoch"], ["revisionId", "digest", "address"]))
+  if (
+    !only(
+      body,
+      ["operationId", "kind", "expectedEpoch"],
+      ["revisionId", "digest", "address", "form"],
+    )
+  )
     return null;
-  const { operationId, kind, expectedEpoch, revisionId, digest, address } = body;
+  const { operationId, kind, expectedEpoch, revisionId, digest, address, form } = body;
   if (!isUuid(operationId)) return null;
   if (kind === "unpublish" && Object.keys(body).length !== 3) return null;
   if (kind !== "unpublish" && kind !== "publish") return null;
+  if (form !== undefined && !only(form, ["contact"])) return null;
   return {
     opKey: operationId,
     kind,
     expectedEpoch,
-    ...(kind === "publish" && { revisionId, reviewedDigest: digest, address }),
+    ...(kind === "publish" && { revisionId, reviewedDigest: digest, address, form }),
   };
 }
 
-const PATH = /^\/api\/projects\/([^/]+)\/publication(?:\/(review)|\/operations\/([^/]+))?$/;
+const onlyWith = (body, key, valid) => only(body, ["action", key]) && valid(body[key]);
+const isCursor = (v) => typeof v === "string" && REPLY_CURSOR.test(v);
+function parseReplies(body) {
+  const ok =
+    (only(body, ["action"]) && ["stop", "resume"].includes(body.action)) ||
+    (body?.action === "seen" && onlyWith(body, "through", isCursor)) ||
+    (body?.action === "delete" &&
+      (onlyWith(body, "through", isCursor) ||
+        onlyWith(body, "id", (v) => typeof v === "string" && REPLY_ID.test(v))));
+  return ok ? body : null;
+}
+
+const PATH =
+  /^\/api\/projects\/([^/]+)\/publication(?:\/(review)|\/operations\/([^/]+)|\/(replies)(?:\/before\/([^/]+))?)?$/;
 export const isPublicationPath = (path) => PATH.test(path);
 
 // `accountBinding` is the workspace account binding. `bindPublisher(accountId)`
@@ -93,6 +118,8 @@ export function createPublicationHttp({
     url: s.siteId ? `${sitesOrigin}/${s.siteId}/` : null,
     addressBase: `${sitesOrigin}/`,
     lastConfirmed: s.lastConfirmed,
+    forms: s.forms,
+    form: s.form,
     slots: s.slots,
   });
   return async function handle(request) {
@@ -100,17 +127,19 @@ export function createPublicationHttp({
     const match = PATH.exec(url.pathname);
     if (!match) return null;
     if (!workspaceModeAllowed(mode)) return refuse("not_found", 404);
-    const [, projectId, review, opKey] = match;
+    const [, projectId, review, opKey, replies, before] = match;
     if (
       url.origin !== studioOrigin ||
       url.search ||
       !isUuid(projectId) ||
-      (opKey && !isUuid(opKey))
+      (opKey && !isUuid(opKey)) ||
+      (before && !isCursor(before))
     )
       return refuse("not_found", 404);
     const { method } = request;
     const reads = method === "GET" && !review;
-    if (!reads && !(method === "POST" && !opKey)) return refuse("method_not_allowed", 405);
+    if (!reads && !(method === "POST" && !opKey && !before))
+      return refuse("method_not_allowed", 405);
     const from = request.headers.get("Origin");
     const site = request.headers.get("Sec-Fetch-Site");
     if (
@@ -146,13 +175,25 @@ export function createPublicationHttp({
       const publisher = bindPublisher(account.accountId);
       const session = { sessionDigest: await digestToken(token), now: clock() };
       if (review) {
-        if (!only(body, ["revisionId"]) || !isUuid(body.revisionId))
+        const { revisionId, form } = body ?? {};
+        if (
+          !only(body, ["revisionId"], ["form"]) ||
+          !isUuid(revisionId) ||
+          (form !== undefined && !only(form, ["contact"]))
+        )
           return refuse("invalid_request", 400);
-        const { html, digest } = await publisher.review(session, {
+        const { html, digest, forms } = await publisher.review(session, {
           projectId,
-          revisionId: body.revisionId,
+          revisionId,
+          form,
         });
-        return json({ revisionId: body.revisionId, digest, html });
+        return json({ revisionId, digest, html, forms });
+      }
+      if (replies) {
+        if (reads) return json(await publisher.replies(session, { projectId, before }));
+        const change = parseReplies(body);
+        if (!change) return refuse("invalid_request", 400);
+        return json({ form: await publisher.changeReplies(session, { projectId, ...change }) });
       }
       if (opKey) {
         const recorded = await publisher.operation(session, { projectId, opKey });

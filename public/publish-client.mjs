@@ -52,7 +52,12 @@ export function createPublishClient({
   return {
     accountRef: () => capture()?.accountRef ?? null,
     status: (projectId) => call(base(projectId)),
-    review: (projectId, revisionId) => call(base(projectId) + "/review", { revisionId }),
+    // `form`: the choice to turn this page's form on, { contact }.
+    review: (projectId, revisionId, form) =>
+      call(base(projectId) + "/review", { revisionId, ...(form && { form }) }),
+    replies: (projectId, before) =>
+      call(base(projectId) + "/replies" + (before ? "/before/" + encodeURIComponent(before) : "")),
+    changeReplies: (projectId, body) => call(base(projectId) + "/replies", body),
     change: (projectId, body) => call(base(projectId), body),
     operation: (projectId, id) => call(base(projectId) + "/operations/" + encodeURIComponent(id)),
   };
