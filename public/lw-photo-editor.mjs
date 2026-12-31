@@ -25,7 +25,7 @@ import {
   missingAltSlots,
   DEFAULT_FRAME,
 } from "./lw-photo-slots.mjs";
-import { downscaleUpload, uploadBudgetChars } from "./lw-photo-upload.mjs";
+import { downscaleUpload, isSupportedUpload, uploadBudgetChars } from "./lw-photo-upload.mjs";
 const el = (tag, attrs = {}, text = "") => {
   const e = document.createElement(tag);
   Object.assign(e, attrs);
@@ -182,13 +182,13 @@ export function mountPhotoEditor(host) {
   const rightsNote = el(
     "p",
     { id: "lwPhotoRightsNote", className: "hint" },
-    "JPEG, PNG or WebP. Large photos are resized to fit the page.",
+    "JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the page.",
   );
   const uploadLabel = el("label", { htmlFor: "lwPhotoUpload" }, "Or upload your photo");
   const upload = el("input", {
     id: "lwPhotoUpload",
     type: "file",
-    accept: "image/jpeg,image/png,image/webp",
+    accept: "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif",
   });
   upload.setAttribute("aria-describedby", "lwPhotoRightsNote");
   const vpRow = el("div", { className: "row vpRow" });
@@ -949,8 +949,8 @@ export function mountPhotoEditor(host) {
   upload.onchange = async () => {
     const file = upload.files[0];
     if (!file || uploadBusy) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      say("That image couldn't be used. Choose a JPEG, PNG or WebP.");
+    if (!isSupportedUpload(file)) {
+      say("That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo.");
       upload.value = "";
       return;
     }
@@ -978,7 +978,13 @@ export function mountPhotoEditor(host) {
               ? "This page is too full for an uploaded photo. Remove something first."
               : out.reason === "does_not_fit"
                 ? "That photo doesn't fit within the page limit of 160,000 characters, even resized. Choose a simpler photo."
-                : "That image couldn't be used. Choose a JPEG, PNG or WebP.",
+                : out.reason === "heic_unreadable"
+                  ? "That iPhone HEIC photo couldn't be opened in this browser. Export or share it as JPEG (on iPhone: Settings, Camera, Formats, Most Compatible for new photos), then choose it again."
+                  : out.reason === "too_many_pixels"
+                    ? "That image is too large to process. Choose one under 40 megapixels."
+                    : out.reason === "unsupported_type"
+                      ? "That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo."
+                      : "That image couldn't be opened. Choose a JPEG, PNG, WebP or iPhone HEIC photo.",
         );
         upload.value = "";
         return;

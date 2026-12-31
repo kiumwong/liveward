@@ -768,8 +768,17 @@
             <input id="import" type="file" accept=".html,.htm,text/html" />
             <div id="photosPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
               <h3>Photos</h3>
+              <p id="photoStatus" class="hint" aria-live="polite"></p>
               <label for="imageUpload">Add your image (embedded)</label>
-              <input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" />
+              <input
+                id="imageUpload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+              />
+              <p class="hint">
+                JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the
+                page.
+              </p>
               <label for="artwork">Free original artwork</label>
               <select id="artwork">
                 <option value="" selected>Match my brief</option>
