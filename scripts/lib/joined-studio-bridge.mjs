@@ -292,6 +292,114 @@ export async function runJoinedStudioBridge({
       headless: true,
       executablePath: process.env.CHROME_BIN ?? "google-chrome",
     });
+    // #310: check the real joined first paint before the person clicks Create.
+    // The local fixture founder binding is scoped to this synthetic account.
+    if (landingOnly && !inspirationOnly) {
+      for (const width of [1440, 390]) {
+        for (const founder of [false, true]) {
+          const usageContext = await browser.newContext({
+            viewport: { width, height: 900 },
+            ignoreHTTPSErrors: true,
+            extraHTTPHeaders: founder ? { "X-Fixture-Founder-Account": account.accountId } : {},
+          });
+          try {
+            await usageContext.route("**/*", (r) =>
+              new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+            );
+            await usageContext.addCookies([
+              {
+                name: "__Host-liveward_session",
+                value: account.token,
+                domain: "127.0.0.1",
+                path: "/",
+                secure: true,
+                httpOnly: true,
+                sameSite: "Strict",
+              },
+            ]);
+            const usagePage = await usageContext.newPage();
+            const before = counts.generation;
+            const assertUsage = async (stage) => {
+              const banner = usagePage.locator("#joinQuota .lw-quota");
+              const message = banner.locator("p").first();
+              const expected = founder
+                ? /Founder access:.*shared attempts? left/
+                : /generations? left · .*refinements? left/;
+              await usagePage.waitForFunction(
+                (isFounder) => {
+                  const text =
+                    globalThis.document.querySelector("#joinQuota .lw-quota > p:first-of-type")
+                      ?.textContent ?? "";
+                  return isFounder
+                    ? /Founder access:.*shared attempts? left/.test(text)
+                    : /generations? left · .*refinements? left/.test(text);
+                },
+                founder,
+                { timeout: 15000 },
+              );
+              assert.match(await message.textContent(), expected, stage);
+              assert.equal(await banner.isVisible(), true, stage);
+              const r = await banner.boundingBox();
+              assert.ok(r && r.y >= 0 && r.y + r.height <= 900, stage + ": allowance in viewport");
+              assert.match(
+                await banner.locator(".lw-quota-reset").textContent(),
+                /Resets .*midnight UTC/,
+              );
+              assert.equal(await usagePage.locator("#workspaceQuotaNote").isVisible(), false);
+            };
+            await usagePage.goto(listenerOrigin + "/");
+            await usagePage
+              .locator("#lw-landing-root")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await usagePage
+              .locator("#lw-landing-my-websites")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("initial Create");
+            await usagePage.locator("#lw-landing-brief").fill("Synthetic bakery landing page");
+            await usagePage.locator("#lw-landing-create").click();
+            await usagePage
+              .locator("#lw-landing-consent-dialog")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await usagePage.waitForFunction(
+              (isFounder) => {
+                const text =
+                  globalThis.document.querySelector("#lw-landing-consent-quota")?.textContent ?? "";
+                return isFounder
+                  ? /Founder access:.*shared attempts? left/.test(text)
+                  : /generations? left · .*refinements? left/.test(text);
+              },
+              founder,
+              { timeout: 15000 },
+            );
+            assert.match(
+              await usagePage.locator("#lw-landing-consent-quota").textContent(),
+              founder
+                ? /Founder access:.*shared attempts? left/
+                : /generations? left · .*refinements? left/,
+            );
+            await usagePage.locator("#lw-landing-consent-cancel").click();
+            await usagePage.locator("#lw-landing-my-websites").click();
+            const project = usagePage
+              .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
+              .first();
+            await project.waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("My websites");
+            await project.click();
+            await usagePage.locator("#editorHeading").waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("Editor");
+            assert.equal(counts.generation, before, "usage display must not dispatch generation");
+            console.log(
+              "PASS native #310 first-paint compact allowance, consent, dashboard and editor " +
+                width +
+                "px " +
+                (founder ? "founder" : "normal"),
+            );
+          } finally {
+            await usageContext.close();
+          }
+        }
+      }
+    }
     for (const width of [1440, 390]) {
       const context = await browser.newContext({
         viewport: { width, height: 900 },
