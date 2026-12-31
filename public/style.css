@@ -3188,10 +3188,9 @@ html[data-workspace-mount="on"] #editor #editorSaveButton:not([hidden]) {
   font-weight: 650;
 }
 
-/* #281 unified inspector: stacked V8 regions, no legacy tabs workspace-on. */
-html[data-workspace-mount="on"] #editor #editorTabs {
-  display: none;
-}
+/* #281: the #300 full-width editor toolbar stays visible workspace-on
+ * too (founder regression 2026-12-31); its controls open/focus the
+ * matching stacked disclosure group instead of switching panels. */
 /* Mobile sheet is height-capped and scrolls; children must not flex-shrink
  * (live v149 squished the tabs to a thin pill on iPhone, #281). */
 html[data-workspace-mount="on"] #editor .editor-panel > * {
