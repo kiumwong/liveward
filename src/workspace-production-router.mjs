@@ -141,8 +141,9 @@ export async function productionWorkspaceRoute(
     mode: verified.mode,
     studioOrigin: verified.studioOrigin,
     key: verified.key,
-    ledgerForRequest: makeFreeLedgerForRequest,
-    readQuota: readFreeQuota,
+    ledgerForRequest: (db, fence) =>
+      makeFreeLedgerForRequest(db, fence, env.FOUNDER_ALLOWANCE_ACCOUNT_ID),
+    readQuota: (db, context) => readFreeQuota(db, context, env.FOUNDER_ALLOWANCE_ACCOUNT_ID),
     provider: { run: (id, options) => env.AI.run(id, options) },
     publishing: verified.publishingSchema ? publishingPorts(env) : null,
   });

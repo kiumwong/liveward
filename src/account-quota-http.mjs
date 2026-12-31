@@ -26,6 +26,7 @@ const within = (v, cap) => Number.isSafeInteger(v) && v >= 0 && v <= cap;
 // Require an exact UTC observation window and all independent limits. No
 // clamping, synthetic balance, inherited quota or guessed reset is allowed.
 function validateSnapshot(snapshot, ctx, now) {
+  const unlimited = snapshot?.personalUnlimited === true;
   if (
     snapshot?.status !== "known" ||
     snapshot.accountId !== ctx.accountId ||
@@ -37,8 +38,11 @@ function validateSnapshot(snapshot, ctx, now) {
     snapshot.observedAtMs > now ||
     now - snapshot.observedAtMs > 60000 ||
     Math.floor(snapshot.observedAtMs / DAY) !== Math.floor(now / DAY) ||
-    !within(snapshot.generateRemaining, CAP_GENERATE) ||
-    !within(snapshot.refineRemaining, CAP_REFINE) ||
+    (unlimited
+      ? snapshot.generateRemaining !== snapshot.sharedAttemptsRemaining ||
+        snapshot.refineRemaining !== snapshot.sharedAttemptsRemaining
+      : !within(snapshot.generateRemaining, CAP_GENERATE) ||
+        !within(snapshot.refineRemaining, CAP_REFINE)) ||
     !within(snapshot.sharedAttemptsRemaining, DAILY_ATTEMPT_LIMIT) ||
     typeof snapshot.sharedComputeExhausted !== "boolean" ||
     typeof snapshot.inFlight !== "boolean"
@@ -51,9 +55,9 @@ function validateSnapshot(snapshot, ctx, now) {
     known: true,
     observedAtMs: snapshot.observedAtMs,
     resetAtUtc: reset,
-    generateCap: CAP_GENERATE,
+    generateCap: unlimited ? null : CAP_GENERATE,
     generateRemaining: snapshot.generateRemaining,
-    refineCap: CAP_REFINE,
+    refineCap: unlimited ? null : CAP_REFINE,
     refineRemaining: snapshot.refineRemaining,
     sharedAttemptCap: DAILY_ATTEMPT_LIMIT,
     sharedAttemptsRemaining: snapshot.sharedAttemptsRemaining,

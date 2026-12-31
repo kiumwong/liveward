@@ -276,3 +276,27 @@ test("non-authorized or failed response does not echo server observation proof",
     assert.equal(response.headers.has(serverTimeHeader), false);
   }
 });
+
+test("founder projection exposes shared-only allowance without identifying account", async () => {
+  const result = {
+    ...snapshot,
+    personalUnlimited: true,
+    generateRemaining: 23,
+    refineRemaining: 23,
+  };
+  const r = await fixture({ result }).handler(request());
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.generateCap, null);
+  assert.equal(body.refineCap, null);
+  assert.equal(body.generateRemaining, 23);
+  assert.equal(body.refineRemaining, 23);
+  assert.equal(body.sharedAttemptCap, 25);
+  assert.equal(body.guestGenerationEnabled, false);
+  assert.equal(Object.hasOwn(body, "accountId"), false);
+  assert.equal(Object.hasOwn(body, "personalUnlimited"), false);
+  assert.equal(
+    (await fixture({ result: { ...result, generateRemaining: 24 } }).handler(request())).status,
+    503,
+  );
+});

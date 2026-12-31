@@ -18,7 +18,7 @@
 // guessing a server shape; reference resolution wiring stays with
 // the existing references handler (Claude/Dot fetch safety).
 import { createAccountGenerationClient } from "./account-generation-client.mjs";
-import { createAccountQuotaClient } from "./account-quota-client.mjs";
+import { sharedOnlyAllowance, createAccountQuotaClient } from "./account-quota-client.mjs";
 import { resolveInspiration } from "./lw-landing-inspiration.mjs";
 
 // Template prompt boundary: prompts come from lw-landing-data.mjs
@@ -151,7 +151,8 @@ export function quotaViewModel(view, options = {}) {
   // Truthful quota (#230): a malformed known view (non-integer or
   // out-of-range counts) is unavailable, never rendered as counts.
   const validCount = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;
-  if (!validCount(g, 2) || !validCount(r, 3))
+  const unlimited = sharedOnlyAllowance(view);
+  if (!unlimited && (!validCount(g, 2) || !validCount(r, 3)))
     return quotaViewModel(null, { ...options, state: "unavailable" });
   const sharedOut = view.sharedAttemptsRemaining === 0 || view.sharedComputeExhausted;
   // Compact shared line (#230, founder UX feedback 2026-12-29): the
@@ -162,7 +163,9 @@ export function quotaViewModel(view, options = {}) {
   // operation and when it resets.
   const bucket = (n, noun) =>
     n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
-  const line = `${bucket(g, "generation")} · ${bucket(r, "refinement")}`;
+  const line = unlimited
+    ? `No personal limit. ${view.sharedAttemptsRemaining} shared attempts left today`
+    : `${bucket(g, "generation")} · ${bucket(r, "refinement")}`;
   return Object.freeze({
     known: true,
     generateRemaining: g,

@@ -1,5 +1,6 @@
 // Read-only projection of the existing canonical #128 schema.
 // This module is only wired to local synthetic candidate fixtures for now.
+import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
 
 const SQL = `
@@ -17,7 +18,7 @@ WITH clock AS MATERIALIZED (
  SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons
  FROM clock JOIN account_operations o ON o.day=clock.day
 )
-SELECT actor.*,
+SELECT actor.*, (actor.account_id IS ?3) AS personal_unlimited,
  (SELECT COUNT(*) FROM account_operations o WHERE o.account_id=actor.account_id
  AND o.day=actor.day AND o.kind='generation' AND o.state<>'released') AS used_generate,
  (SELECT COUNT(*) FROM account_operations o WHERE o.account_id=actor.account_id
@@ -30,12 +31,12 @@ SELECT actor.*,
  canonical_day.neurons AS canonical_neurons
 FROM actor CROSS JOIN canonical_day
 `;
-export async function readFreeQuota(db, ctx) {
+export async function readFreeQuota(db, ctx, founderAccount = null) {
   try {
     const result = await db
       .withSession("first-primary")
       .prepare(SQL)
-      .bind(ctx.sessionDigest, ctx.accountId)
+      .bind(ctx.sessionDigest, ctx.accountId, founderAllowanceAccount(founderAccount))
       .all();
     if (result?.success !== true || !Array.isArray(result.results) || result.results.length !== 1)
       return { status: "unknown" };
@@ -53,6 +54,7 @@ export async function readFreeQuota(db, ctx) {
       !counted(r.canonical_attempts) ||
       !counted(r.canonical_neurons) ||
       ![0, 1].includes(r.in_flight) ||
+      ![0, 1].includes(r.personal_unlimited) ||
       !counted(attempts) ||
       !counted(neurons) ||
       (attempts === 0 && neurons !== 0) ||
@@ -64,14 +66,17 @@ export async function readFreeQuota(db, ctx) {
       return { status: "unknown" };
     const next = new Date((Math.floor(r.now / 86400000) + 1) * 86400000).toISOString();
     if (new Date(r.now).toISOString().slice(0, 10) !== r.day) return { status: "unknown" };
+    const shared = Math.max(0, DAILY_ATTEMPT_LIMIT - attempts);
+    const unlimited = r.personal_unlimited === 1;
     return {
       ...ctx,
+      ...(unlimited ? { personalUnlimited: true } : {}),
       status: "known",
       observedAtMs: r.now,
       resetAtUtc: next,
-      generateRemaining: Math.max(0, 2 - r.used_generate),
-      refineRemaining: Math.max(0, 3 - r.used_refine),
-      sharedAttemptsRemaining: Math.max(0, DAILY_ATTEMPT_LIMIT - attempts),
+      generateRemaining: unlimited ? shared : Math.max(0, 2 - r.used_generate),
+      refineRemaining: unlimited ? shared : Math.max(0, 3 - r.used_refine),
+      sharedAttemptsRemaining: shared,
       sharedComputeExhausted: neurons >= DAILY_NEURON_LIMIT,
       inFlight: r.in_flight === 1,
     };

@@ -1,3 +1,4 @@
+import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 import { sourceFenceSql, sourceFenceArgs } from "./workspace/source-fence.mjs";
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
 
@@ -87,7 +88,7 @@ WITH clock AS MATERIALIZED (
      SELECT 1 FROM account_operations active WHERE active.account_id=spent.account_id
        AND active.state IN ('reserved','dispatched','unknown')
    ) THEN 'active'
-   WHEN (
+   WHEN spent.account_id IS NOT ?9 AND (
      SELECT COUNT(*) FROM account_operations personal WHERE personal.account_id=spent.account_id
        AND personal.kind=?5 AND personal.day=spent.day AND personal.state<>'released'
    ) >= CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 END
@@ -145,6 +146,7 @@ const withFence = (sql, fence, start) =>
 export async function reserveFreeOperation(
   db,
   { sessionDigest, accountId, opKey, receipt, kind, fingerprint, units, sourceFence },
+  founderAccount = null,
 ) {
   if (
     typeof sessionDigest !== "string" ||
@@ -174,19 +176,29 @@ export async function reserveFreeOperation(
     // D1 checks that this server-side window is still the database's current
     // UTC day on each statement. Never describe a refusal from the next day.
     const expectedDay = new Date().toISOString().slice(0, 10);
-    const args = [sessionDigest, accountId, opKey, receipt, kind, fingerprint, units, expectedDay];
+    const args = [
+      sessionDigest,
+      accountId,
+      opKey,
+      receipt,
+      kind,
+      fingerprint,
+      units,
+      expectedDay,
+      founderAllowanceAccount(founderAccount),
+    ];
     const batch = await db.batch([
       db
         .prepare(withFence(RECLAIM_PRIOR_FREE, sourceFence, 5))
         .bind(sessionDigest, accountId, opKey, expectedDay, ...sourceFenceArgs(sourceFence)),
       db
-        .prepare(withFence(RESERVE_FREE, sourceFence, 9))
+        .prepare(withFence(RESERVE_FREE, sourceFence, 10))
         .bind(...args, ...sourceFenceArgs(sourceFence)),
       db
         .prepare(withFence(RECEIPT_FREE, sourceFence, 4))
         .bind(sessionDigest, accountId, opKey, ...sourceFenceArgs(sourceFence)),
       db
-        .prepare(withFence(REFUSAL_FREE, sourceFence, 9))
+        .prepare(withFence(REFUSAL_FREE, sourceFence, 10))
         .bind(...args, ...sourceFenceArgs(sourceFence)),
     ]);
     if (

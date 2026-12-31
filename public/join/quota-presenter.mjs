@@ -246,6 +246,34 @@ export function presentQuota(input = {}) {
       return undefined;
     }
   };
+  if (
+    read("sharedOnly") === true &&
+    isCountInRange(read("sharedAttemptsRemaining"), 25) &&
+    ["available", "exhausted"].includes(read("sharedPool"))
+  ) {
+    const remaining = read("sharedAttemptsRemaining");
+    const exhausted = remaining === 0 || read("sharedPool") === "exhausted";
+    const copy = "No personal limit. Shared daily allowance applies.";
+    const announcement = `${copy} ${remaining} shared attempts left today.${exhausted ? " Shared daily capacity reached. You can still edit, save, and reopen your work." : ""}`;
+    const action = { enabled: !exhausted, reasons: exhausted ? ["shared_exhausted"] : [] };
+    const manual = { enabled: true, reasons: [] };
+    return {
+      copy,
+      pools: {
+        generations: normalizePool("generations", null),
+        refinements: normalizePool("refinements", null),
+      },
+      sharedPool: {
+        state: exhausted ? "exhausted" : "available",
+        distinct: true,
+        blocksAi: exhausted,
+        text: announcement,
+      },
+      actions: { generate: action, refine: action, edit: manual, save: manual, reopen: manual },
+      announcer: { "aria-live": "polite", "aria-atomic": true, text: announcement },
+      announcement,
+    };
+  }
   const generations = normalizePool("generations", read("generations"));
   const refinements = normalizePool("refinements", read("refinements"));
 
