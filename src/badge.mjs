@@ -62,7 +62,7 @@ const ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?/g;
 // skipping happens there.
 const FOREIGN = new Set(["svg", "math"]);
 
-function scan(html) {
+export function scan(html) {
   const tags = [];
   let i = 0;
   let open = null; // what an unterminated construct at the end needs closing

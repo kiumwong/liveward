@@ -4,6 +4,7 @@
 // (SITES_DEPLOY_TOKEN, limited to `liveward-sites`). Configured by
 // wrangler.sites-deployer.jsonc.
 import { runDeployerStep } from "./publication-schedule.mjs";
+import { FORMS_SITE_CSP, SITE_CSP } from "./site-csp.mjs";
 import { SITES_ORIGIN } from "./publication-release.mjs";
 
 export default {
@@ -18,6 +19,7 @@ export default {
         accountId: env.CLOUDFLARE_ACCOUNT_ID,
         token: env.SITES_DEPLOY_TOKEN,
         origin: SITES_ORIGIN,
+        csp: env.SITE_FORMS === "on" ? FORMS_SITE_CSP : SITE_CSP,
         fetch: (url, init) => fetch(url, init),
       },
     );

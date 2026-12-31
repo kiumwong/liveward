@@ -70,6 +70,8 @@
 // and returns one row array per statement; first(sql, params) returns a row
 // or null. Workers D1 and the node:sqlite test adapter both satisfy it.
 
+import { publicForms } from "./site-forms.mjs";
+
 // Offline stand-ins for the private workspace. A real owner store supplies
 // projects and revisions itself (see workspace/publication.mjs).
 const SCHEMA_SOURCES = `
@@ -117,6 +119,16 @@ CREATE TABLE IF NOT EXISTS public_sites (
   state TEXT NOT NULL CHECK (state IN ('live','revoked','blocked')),
   revision_id TEXT, html TEXT, fenced_from INTEGER,
   CHECK ((state = 'live' AND html IS NOT NULL) OR (state <> 'live' AND html IS NULL)));
+`;
+
+// The forms on live pages, read by the forms service (docs/V0.6-forms.md).
+// Written only for a page that has a working form, so publishing doesn't need
+// this table while forms are off. A row counts only while its epoch is the
+// site's live epoch, so nothing has to remove it.
+export const SCHEMA_PUBLIC_FORMS = `
+CREATE TABLE IF NOT EXISTS public_forms (
+  form_id TEXT NOT NULL, form_no INTEGER NOT NULL, site_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL, fields TEXT NOT NULL, PRIMARY KEY (form_id, form_no));
 `;
 
 // Binds exactly the numbered parameters a statement uses (?1..?N), so one
@@ -396,6 +408,16 @@ export async function applyToProjection(projection, op, html) {
       `SELECT epoch, state, revision_id, (html IS ?2) AS same_html
             FROM public_sites WHERE site_id = ?1`,
       [op.site_id, content],
+    ),
+    ...(live ? publicForms(html) : []).map(({ formId, no, fields }) =>
+      stmt(
+        `INSERT INTO public_forms (form_id, form_no, site_id, epoch, fields)
+            SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM public_sites
+              WHERE site_id = ?3 AND epoch = ?4 AND state = 'live')
+            ON CONFLICT (form_id, form_no) DO UPDATE SET site_id = excluded.site_id,
+              epoch = excluded.epoch, fields = excluded.fields`,
+        [formId, no, op.site_id, op.epoch, fields],
+      ),
     ),
   ]);
   const row = rows?.[0];

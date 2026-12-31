@@ -2661,16 +2661,34 @@ function mobile(on) {
 function syncEditorPanels() {
   const on = document.documentElement?.dataset?.workspaceMount === "on";
   const tabs = $("editorTabs");
+  const focusInTabs = Boolean(
+    tabs && document.activeElement && tabs.contains(document.activeElement),
+  );
   if (tabs) tabs.hidden = on;
   const last = tabs?.dataset?.lastTab || "Design";
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
-    $(tabName.toLowerCase() + "Panel").hidden = on ? false : tabName !== last;
+    const panel = $(tabName.toLowerCase() + "Panel");
+    if (!panel) continue;
+    panel.hidden = on ? false : tabName !== last;
+    // Valid semantics in both modes: stacked labelled regions workspace-on,
+    // tabpanels controlled by their tabs workspace-off.
+    panel.setAttribute("role", on ? "region" : "tabpanel");
+    panel.setAttribute("aria-labelledby", on ? tabName.toLowerCase() + "Heading" : "tab" + tabName);
   }
   if (on) {
     renderSectionsOutline();
-    if (tabs && document.activeElement && tabs.contains(document.activeElement))
-      $("sectionsHeading")?.focus?.();
+    if (focusInTabs) {
+      const heading = $("sectionsHeading");
+      (heading && !heading.hidden ? heading : $("editorHeading"))?.focus?.();
+    }
   }
+}
+// Workspace mount flips asynchronously; keep panel state in sync in-editor.
+if (typeof MutationObserver === "function" && document.documentElement) {
+  new MutationObserver(() => syncEditorPanels()).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-workspace-mount"],
+  });
 }
 function selectTab(name) {
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {

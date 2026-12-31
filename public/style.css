@@ -3162,7 +3162,7 @@ html[data-workspace-mount="on"] #editor .editor-panel > [role="region"] {
   padding: 16px 0;
   border-top: 1px solid var(--editor-line);
 }
-html[data-workspace-mount="on"] #editor .editor-panel > [role="region"]:first-of-type {
+html[data-workspace-mount="on"] #editor .editor-panel > #sectionsPanel {
   padding-top: 0;
   border-top: 0;
 }
@@ -3187,4 +3187,16 @@ html[data-workspace-mount="on"] #editor .editor-overflow > summary {
 html[data-workspace-mount="on"] #editor #download {
   min-height: 44px;
   border-radius: 10px;
+}
+
+/* Headings already name these regions workspace-on; avoid duplicate hints. */
+html[data-workspace-mount="on"] #editor .section-legacy-hint,
+html[data-workspace-mount="on"] #editor #paletteHint {
+  display: none;
+}
+/* Export stays reachable at inspector top, not buried below stacked regions
+ * in the height-capped scrolling sheet (#281). */
+html[data-workspace-mount="on"] #editor .editor-panel > #download {
+  order: -1;
+  margin-bottom: 12px;
 }

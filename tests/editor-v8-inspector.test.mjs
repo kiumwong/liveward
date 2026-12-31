@@ -45,3 +45,18 @@ test("inspector children do not flex-shrink in capped mobile sheet (#281)", () =
   const css = read("public/style.css");
   assert.match(css, /#editor \.editor-panel > \* \{\s*flex: 0 0 auto;/);
 });
+
+test("sync resyncs on workspace flip, rescues focus before hiding, valid roles", () => {
+  const app = read("public/app.js");
+  assert.match(app, /MutationObserver/);
+  assert.match(app, /data-workspace-mount/);
+  assert.ok(app.indexOf("focusInTabs") < app.indexOf("tabs.hidden = on"));
+  assert.match(app, /on \? "region" : "tabpanel"/);
+  const css = read("public/style.css");
+  assert.doesNotMatch(css, /\[role="region"\]:first-of-type/);
+  assert.match(css, /> #sectionsPanel/);
+});
+
+test("Export ordered to inspector top workspace-on", () => {
+  assert.match(read("public/style.css"), /> #download \{\s*order: -1;/);
+});
