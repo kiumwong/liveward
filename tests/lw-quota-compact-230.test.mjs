@@ -134,7 +134,11 @@ test("mounted presenter: buckets + reset; refine=0; unknown/switch clear", () =>
   p.render(view);
   assert.match(text(), /1 generation left · No refinements left\./);
   assert.match(text(), /Resets .*\(midnight UTC\)\./);
-  assert.doesNotMatch(text(), /of 2 generations|of 3 refinements|credits/);
+  assert.doesNotMatch(
+    text(),
+    /of 2 generations|of 3 refinements|credits|2 generations \+ 3 refinements/,
+  );
+  assert.equal(text().split("(midnight UTC).").length - 1, 1);
   p.render(view, { status: "session_changed" });
   assert.doesNotMatch(text(), /generation left|midnight UTC/);
   p.render(null);

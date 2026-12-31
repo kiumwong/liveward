@@ -12,9 +12,9 @@
 // Nothing here grants or infers permission to Generate or Refine.
 
 import { sharedOnlyAllowance, validPersonalAllowance } from "../account-quota-client.mjs";
+import { formatQuotaReset, formatRemainingAllowance } from "../lw-landing-create.mjs";
 
 const COPY = Object.freeze({
-  policy: "2 generations + 3 refinements per day.",
   generationExhausted: "You've used today's 2 generations.",
   refinementExhausted: "You've used today's 3 refinements.",
   sharedAttempts: "Liveward's shared daily capacity has been reached.",
@@ -62,24 +62,6 @@ export function isCanonicalQuotaView(view) {
   );
 }
 
-function formatLocalReset(resetAtUtc) {
-  const parsed = Date.parse(resetAtUtc);
-  if (!Number.isFinite(parsed)) return "";
-  try {
-    const when = new Intl.DateTimeFormat("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      timeZoneName: "short",
-    }).format(new Date(parsed));
-    return `Resets ${when} (midnight UTC).`;
-  } catch {
-    return "";
-  }
-}
-
 function outcomeMessage(outcome, stoppedWaiting) {
   if (!outcome || typeof outcome !== "object") return null;
   if (outcome.status === "limit" && LIMIT_REASONS.has(outcome.reason)) {
@@ -106,8 +88,7 @@ const STYLE = [
   ".lw-quota button{min-height:44px;padding:.5rem 1rem;cursor:pointer}",
   ".lw-quota button:focus-visible{outline:3px solid currentColor;",
   "outline-offset:2px}",
-  ".lw-quota .lw-visually-hidden{position:absolute;width:1px;height:1px;",
-  "overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
+  ".lw-quota .lw-quota-reset{flex:0 1 auto}",
   "@media (max-width:480px){.lw-quota{flex-direction:column;",
   "align-items:stretch}.lw-quota button{width:100%}}",
 ].join("");
@@ -145,7 +126,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   const message = doc.createElement("p");
   message.setAttribute("tabindex", "-1");
   const resetDetail = doc.createElement("p");
-  resetDetail.className = "lw-visually-hidden";
+  resetDetail.className = "lw-quota-reset";
   resetDetail.hidden = true;
   const checkButton = doc.createElement("button");
   checkButton.type = "button";
@@ -217,28 +198,17 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     // 2026-12-24); raw server resetAtUtc is validated upstream/in
     // the canonical view, never rendered. Unknown/stale/identity-
     // invalid presents no reset claim.
-    const resetCopy = known ? formatLocalReset(view.resetAtUtc) : "";
+    const resetCopy = known ? formatQuotaReset(view.resetAtUtc) : "";
     resetDetail.hidden = !known;
     resetDetail.textContent = resetCopy;
     const parts = [];
     if (known) {
       // #230 (Dot 8192370228): same compact distinct buckets as
       // consent, never summed, no x-of-y; reset stays below.
-      const bucket = (n, noun) =>
-        n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
       const unlimited = sharedOnlyAllowance(view);
-      if (unlimited)
-        parts.push(
-          `No personal limit. ${view.sharedAttemptsRemaining} shared attempts left today.`,
-        );
-      else {
-        parts.push(
-          `${bucket(view.generateRemaining, "generation")} · ` +
-            `${bucket(view.refineRemaining, "refinement")}.`,
-        );
-        parts.push(COPY.policy);
-      }
-      if (resetCopy) parts.push(resetCopy);
+      parts.push(formatRemainingAllowance(view) + ".");
+      // Render reset once as a separate visible detail. Do not repeat
+      // the policy/caps or duplicate the detail in a screen-reader node.
       if (!unlimited && view.generateRemaining === 0) parts.push(COPY.generationExhausted);
       if (!unlimited && view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
       // sharedAttempts and sharedCompute are the same sentence;

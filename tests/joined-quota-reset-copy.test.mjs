@@ -58,7 +58,7 @@ function fixture() {
     observedAtMs: Date.parse("2026-12-22T23:59:00Z"),
   };
 
-  const reset = p.element.children.find((e) => e.className === "lw-visually-hidden");
+  const reset = p.element.children.find((e) => e.className === "lw-quota-reset");
   assert.ok(reset);
   return { p, known, allText, reset };
 }
@@ -155,7 +155,7 @@ test("checking state is neutral: no stale counts/reset/error, aria-busy, no chec
 test("exhausted copy never repeats a sentence", () => {
   const { p, known, allText } = fixture();
   p.render({ ...known, generateRemaining: 0, refineRemaining: 0, sharedAttemptsRemaining: 0 });
-  assert.equal(allText().split("(midnight UTC).").length - 1, 2); // visible + accessible detail, no repeated sentence
+  assert.equal(allText().split("(midnight UTC).").length - 1, 1); // one visible, accessible reset detail
 });
 
 test("adapter revalidation paints checking, announces final state once only", async () => {
