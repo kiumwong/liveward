@@ -73,11 +73,18 @@ export const isPaused = async (db, formId) =>
 // One statement, so replies sent together can't pass a limit, and none is
 // stored after the owner stopped the form. Sending the same reply again stores
 // nothing new. Returns findReply's answer: "none" when it was refused.
+//
+// Each reply's time is later than every earlier one of its website, and than
+// what its owner has seen, even in the same millisecond or from a slow clock.
+// So "seen up to here" and "delete up to here" never cover a later reply.
 export async function storeReply(db, { id, formId, no, answers, now }) {
   await db
     .prepare(
       `INSERT INTO form_replies (id, form_id, form_no, received_at, answers)
-        SELECT ?1, ?2, ?3, ?4, ?5
+        SELECT ?1, ?2, ?3,
+          MAX(?4,
+            COALESCE((SELECT MAX(received_at) + 1 FROM form_replies WHERE form_id = ?2), 0),
+            COALESCE((SELECT seen_at + 1 FROM form_sites WHERE form_id = ?2), 0)), ?5
         WHERE (SELECT COUNT(*) FROM form_replies WHERE form_id = ?2) < ?6
           AND (SELECT COUNT(*) FROM form_replies WHERE form_id = ?2 AND received_at > ?7) < ?8
           AND NOT EXISTS (SELECT 1 FROM form_sites WHERE form_id = ?2 AND paused = 1)

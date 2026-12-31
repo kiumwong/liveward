@@ -473,6 +473,12 @@ async function formReplies(browser, width) {
     await ui.dialog("Delete all").click();
     await ui.sees("1 reply");
     assert.equal(await reply("Just in time").count(), 1, "one that was never shown is kept");
+    // Every reply on screen was deleted while another arrived: show it first.
+    await add(32, "Even later");
+    await reply("Just in time").getByRole("button").click();
+    await ui.dialog("Delete").click();
+    await ui.button("Show new replies").click();
+    await reply("Even later").waitFor();
 
     // Off again without another edit, then the replies' last date.
     await ui.button("Back to publish").click();

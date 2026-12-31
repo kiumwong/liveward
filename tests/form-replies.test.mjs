@@ -3,6 +3,7 @@ import test from "node:test";
 import { repliesCsv } from "../public/replies-screen.mjs";
 import { storeReply } from "../src/form-reply.mjs";
 import { formIdFor, publicForms } from "../src/site-forms.mjs";
+import { createFormReplies } from "../src/workspace/form-replies.mjs";
 import { d1 } from "./fixtures/static-cloud.mjs";
 import { publicationApp, uid } from "./fixtures/publication-app.mjs";
 
@@ -144,6 +145,45 @@ test("the owner stops the form and deletes one or all replies", async (t) => {
   ])
     assert.equal((await s.post(body)).code, 400, JSON.stringify(body));
   assert.equal((await s.list("/before/nope")).code, 404);
+});
+
+test("a later reply is never covered by what the owner saw, even in the same millisecond", async (t) => {
+  const s = await live(t);
+  await s.add(9, 5000);
+  const [top] = (await s.list()).replies;
+  // Same time or a slow clock, and an ID that sorts first.
+  await s.add(1, 5000);
+  await s.add(2, 4000);
+  assert.equal((await s.post({ action: "seen", through: top.cursor })).form.fresh, 2);
+  assert.equal((await s.post({ action: "delete", through: top.cursor })).form.total, 2);
+  // Seen up to the end, and all deleted: the next one is still new.
+  const all = await s.list();
+  await s.post({ action: "seen", through: "999999999999999-" + hex(1) });
+  await s.post({ action: "delete", through: all.replies[0].cursor });
+  await s.add(3, 1);
+  const { form, replies } = await s.list();
+  assert.deepEqual([form.total, form.fresh, replies[0].fresh], [1, 1, true]);
+  assert.ok(replies[0].at < 6000, "a made-up time isn't kept");
+});
+
+test("the count and the list come from one moment", async (t) => {
+  const s = await live(t);
+  const db = d1(s.f.replies);
+  const inbox = createFormReplies({
+    projection: s.f.w.db,
+    // A reply arrives after every read.
+    replies: {
+      ...db,
+      async batch(statements) {
+        const out = await db.batch(statements);
+        await s.add(7, 7);
+        return out;
+      },
+    },
+  });
+  const { form, replies } = await inbox.list(s.formId);
+  assert.deepEqual([form.total, replies.length], [0, 0]);
+  assert.deepEqual((await inbox.list(s.formId)).form.total, 1);
 });
 
 test("another account, a signed-out visitor and another site can't reach the replies", async (t) => {

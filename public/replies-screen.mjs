@@ -65,6 +65,7 @@ export function mountRepliesScreen({
   let form = null;
   let replies = [];
   let next = null;
+  let newest = null; // the newest reply shown; "Delete all" goes no further
   let message = "";
 
   const h = (tag, props = {}, ...children) => {
@@ -85,6 +86,7 @@ export function mountRepliesScreen({
   const clear = button("Delete all", removeAll);
   const retry = button("Try again", () => load());
   const list = h("ul", { className: "lwp-replies" });
+  const refresh = button("Show new replies", () => load());
   const more = button("Show older replies", () => load(next));
 
   const dialogTitle = h("h2", { id: uid + "dialog" });
@@ -123,7 +125,7 @@ export function mountRepliesScreen({
           "div",
           { className: "lwp-line lwp-spread" },
           count,
-          h("div", { className: "lwp-line" }, csv, accept, clear, retry),
+          h("div", { className: "lwp-line" }, csv, accept, clear, refresh, retry),
         ),
         note,
         keep,
@@ -191,12 +193,14 @@ export function mountRepliesScreen({
       ready && total && form.on
         ? "Replies are deleted after 12 months, or 30 days after your form goes offline."
         : "";
-    csv.hidden = clear.hidden = !ready || !total;
+    csv.hidden = !ready || !total;
+    clear.hidden = !ready || !total || !newest;
+    refresh.hidden = !ready || !total || !!replies.length || !!next;
     accept.hidden = !ready || !form?.on;
     accept.textContent = form?.paused ? "Take replies again" : "Stop taking replies";
     retry.hidden = ended || loaded || busy;
     more.hidden = ended || !next;
-    for (const el of [csv, clear, accept, more]) el.disabled = busy;
+    for (const el of [csv, clear, accept, refresh, more]) el.disabled = busy;
     list.replaceChildren(...(ended ? [] : replies.map(card)));
   }
   function lose() {
@@ -231,7 +235,8 @@ export function mountRepliesScreen({
     const at = replies.length;
     replies = before ? [...replies, ...value.replies.map(read)] : value.replies.map(read);
     next = value.next;
-    if (!before) form = value.form;
+    form = value.form;
+    if (!before) newest = replies[0]?.cursor ?? null;
     loaded = true;
     render();
     if (before) list.children[at]?.querySelector("button")?.focus({ preventScroll: true });
@@ -287,16 +292,13 @@ export function mountRepliesScreen({
     );
   }
   function removeAll() {
-    const { cursor } = replies[0];
+    const through = newest;
     ask(
       "Delete all replies?",
       "Every reply here will be deleted, including older ones not shown. This can’t be undone. Download them first if you need them.",
       "Delete all",
       async () => {
-        const done = await change(
-          { action: "delete", through: cursor },
-          "We couldn’t delete the replies.",
-        );
+        const done = await change({ action: "delete", through }, "We couldn’t delete the replies.");
         // Reads again: a reply may have arrived meanwhile.
         if (done) await load();
         else render();
