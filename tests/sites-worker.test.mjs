@@ -51,7 +51,9 @@ test("serves a live site with the shared site CSP and isolation headers", async 
   const res = await sites.fetch(get("/" + SITE), e);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Security-Policy"), SITE_CSP);
-  assert.match(SITE_CSP, /^sandbox; /);
+  // Forms may be sent, to the forms service only. Nothing else is allowed.
+  assert.match(SITE_CSP, /^sandbox allow-forms; /);
+  assert.match(SITE_CSP, /; form-action https:\/\/liveward-forms\.liveward-studio\.workers\.dev; /);
   assert.match(SITE_CSP, /script-src 'none'/);
   assert.match(SITE_CSP, /frame-ancestors 'none'/);
   assert.equal(res.headers.get("Content-Type"), "text/html; charset=utf-8");

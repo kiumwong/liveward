@@ -338,7 +338,7 @@ try {
     assert.match(await served.text(), /e1/);
     assert.match(
       served.headers.get("Content-Security-Policy"),
-      /^sandbox; .*frame-ancestors 'none'$/,
+      /^sandbox allow-forms; .*frame-ancestors 'none'$/,
     );
     assert.equal(served.headers.get("Set-Cookie"), null);
     const blocked = await sitesMf.dispatchFetch("http://sites.local/" + S1);

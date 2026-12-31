@@ -3,6 +3,7 @@
 // served.
 import { repairDocument } from "../public/design.js";
 import { PublicationError } from "./publication.mjs";
+import { formIdFor, markForms, openForms } from "./site-forms.mjs";
 import { existingMarker, stripSavedFaviconMarker } from "../public/v1-favicon-marker.mjs";
 import { finalizeNormalizedSiteFavicon } from "../public/site-favicon.mjs";
 import {
@@ -11,9 +12,9 @@ import {
   MAX_DOCUMENT_BYTES,
 } from "./workspace/document.mjs";
 
-// Liveward can't receive form answers yet, and public sites are served without
-// form submission. So a form is published switched off, and says so: nobody
-// can send an answer the owner would never get. The saved version keeps it.
+// A form Liveward can't receive (all of them while forms are off, see
+// site-forms.mjs) is published switched off, and says so: nobody can send an
+// answer the owner would never get. The saved version keeps it.
 const FORM_NOTE =
   '<p data-liveward-form-note style="grid-column:1/-1;width:100%;margin:12px 0 0;font:inherit">' +
   "This form isn’t available yet.</p>" +
@@ -44,12 +45,13 @@ export function switchOffForms(html) {
 // `planOf(owner)` resolves the account's plan on the server. `badge(html,
 // plan)` applies the plan's "Made with Liveward" rule (#131). Both are
 // required, so a Free site can't be published without its line by omission.
+// `forms` switches working forms on (docs/V0.6-forms.md).
 // The caller opts in only for a saved-v1 workspace publication composition.
 // Independent legacy publication sources preserve their existing behavior.
-export function createPageBuilder({ planOf, badge, savedFavicon = false }) {
+export function createPageBuilder({ planOf, badge, savedFavicon = false, forms = false }) {
   if (typeof planOf !== "function" || typeof badge !== "function")
     throw Error("A plan lookup and a badge step are required");
-  return async function build(saved, { owner, revisionId, documentContractVersion }) {
+  return async function build(saved, { owner, projectId, revisionId, documentContractVersion }) {
     // Only the owner-scoped workspace builder supplies this v1 discriminator,
     // never the request or a mutable editor draft. Structured manifests and
     // older independent publication sources do not acquire favicon intent.
@@ -61,8 +63,12 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false }) {
       validPrivateDocument({ documentContractVersion: 1, html: saved });
     const intent = eligible ? existingMarker(saved) : null;
     // Photos were embedded when the document was saved; nothing is fetched.
-    const { html, report } = repairDocument(switchOffForms(saved), "preserve");
-    if (report.unsupported)
+    const marked = forms === true && projectId ? markForms(saved) : { html: saved, forms: [] };
+    const { html: repaired, report } = repairDocument(switchOffForms(marked.html), "preserve");
+    const html = report.unsupported
+      ? null
+      : openForms(repaired, marked.forms, marked.forms.length ? await formIdFor(projectId) : "");
+    if (html === null)
       throw new PublicationError("unsupported_content", "The page has content we can't publish.");
     const plan = await planOf(owner);
     // A saved document may omit the doctype; a public page always has one.
