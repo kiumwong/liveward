@@ -248,7 +248,19 @@ try {
     // the code tab; revealing the preview must show that new page.
     const firstMarker = lastMarker;
     await tab.click("#showCode");
-    await tab.click("#tabRefine");
+    // #281/Dot: use the visible Refine control for the actual mount mode.
+    // Workspace-on: disclosure summary (real pointer, 44px + expansion).
+    // Workspace-off: summary is hidden by design, legacy Refine tab visible.
+    const refineSummary = tab.locator('[data-inspector-group="refine"] > summary');
+    if (await refineSummary.isVisible()) {
+      await refineSummary.scrollIntoViewIfNeeded();
+      const summaryBox = await refineSummary.boundingBox();
+      assert.ok(summaryBox && summaryBox.height >= 44, "Refine summary under 44px");
+      await refineSummary.click();
+    } else {
+      await tab.click("#tabRefine");
+    }
+    await tab.locator("#refineInput").waitFor({ state: "visible" });
     await tab.fill("#refineInput", "Make the menu warmer.");
     await tab.click("#refine");
     await tab.locator("#candidateApply").waitFor({ state: "visible" });
@@ -340,6 +352,10 @@ try {
       assert.match(preview.src, /^data:image\/webp;base64,/);
       assert.ok(preview.alt);
       const files = [];
+      await tab.evaluate(() => {
+        const d = globalThis.document.querySelector(".editor-overflow");
+        if (d && !d.open) d.querySelector("summary")?.click();
+      });
       for (let i = 0; i < 2; i++) {
         const [download] = await Promise.all([
           tab.waitForEvent("download", { timeout: 10000 }),
