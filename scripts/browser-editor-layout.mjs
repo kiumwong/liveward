@@ -15,6 +15,32 @@ import { chromium } from "playwright-core";
 
 const markup = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
 const css = await readFile(new URL("../public/style.css", import.meta.url), "utf8");
+// ChatGPT #312 preflight: click the real toolbar controls, not only
+// geometry. Extract the shipped syncEditorPanels/selectTab/keyboard
+// wiring verbatim from app.js (only $ and renderSectionsOutline are
+// stubbed; no APIs, account data or draft persistence involved).
+const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+function sliceBetween(source, start, end) {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `app.js slice missing: ${start}`);
+  return source.slice(from, to);
+}
+const toolbarHarness = [
+  "const $ = (id) => document.getElementById(id);",
+  "const renderSectionsOutline = () => {};",
+  sliceBetween(appSource, "function syncEditorPanels()", "// Workspace mount flips"),
+  sliceBetween(appSource, "function selectTab(name)", "// --- Session projects"),
+  sliceBetween(
+    appSource,
+    'for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {\n  $("tab" + tabName).addEventListener("keydown"',
+    '$("profilePanel")',
+  ),
+  '$("tabDesign").onclick = () => selectTab("Design");',
+  '$("tabSections").onclick = () => selectTab("Sections");',
+  '$("tabRefine").onclick = () => selectTab("Refine");',
+  '$("tabPhotos").onclick = () => selectTab("Photos");',
+].join("\n");
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? "google-chrome",
   headless: true,
@@ -149,6 +175,61 @@ try {
     assert.deepEqual(toolbar.labels, ["Design", "Sections", "Refine", "Photos"]);
     assert.equal(toolbar.rows, width <= 360 ? 2 : 1, `on ${width}x${height}: toolbar rows`);
     assert.ok(toolbar.minHeight >= 44, `on ${width}x${height}: toolbar under 44px`);
+    if ([1440, 390, 360].includes(width)) {
+      // Real clicks on all four controls with the shipped handler: each
+      // opens/focuses its group (Photos -> Components), keeps every
+      // panel stacked, and retains draft text and the editor route.
+      await page.addScriptTag({ content: toolbarHarness });
+      await page.locator("#refineInput").fill("draft text stays");
+      for (const [tab, group] of [
+        ["Design", "design"],
+        ["Sections", "sections"],
+        ["Refine", "refine"],
+        ["Photos", "components"],
+      ]) {
+        await page.locator("#tab" + tab).click();
+        const state = await page.evaluate((groupName) => {
+          const group = document.querySelector(`[data-inspector-group="${groupName}"]`);
+          return {
+            open: group.open,
+            focused: document.activeElement === group.querySelector("summary"),
+            selected: document.querySelector('[aria-selected="true"]')?.id,
+            panelsVisible: ["design", "sections", "refine", "photos"].every(
+              (name) => !document.getElementById(name + "Panel").hidden,
+            ),
+            draft: document.getElementById("refineInput").value,
+            editorVisible: !document.getElementById("editor").hidden,
+          };
+        }, group);
+        assert.deepEqual(
+          state,
+          {
+            open: true,
+            focused: true,
+            selected: "tab" + tab,
+            panelsVisible: true,
+            draft: "draft text stays",
+            editorVisible: true,
+          },
+          `on ${width}x${height}: toolbar ${tab} click ${JSON.stringify(state)}`,
+        );
+      }
+      // Keyboard: ArrowRight from Design selects Sections and moves focus.
+      await page.locator("#tabDesign").focus();
+      await page.keyboard.press("ArrowRight");
+      const keyboard = await page.evaluate(() => ({
+        active: document.activeElement?.id,
+        sectionsOpen: document.querySelector('[data-inspector-group="sections"]').open,
+      }));
+      assert.deepEqual(keyboard, { active: "tabSections", sectionsOpen: true });
+      // Restore default group state for the summary assertions below.
+      await page.evaluate(() => {
+        for (const group of document.querySelectorAll(".inspector-group")) {
+          delete group.dataset.userOpen;
+          group.open = group.dataset.inspectorGroup === "sections";
+        }
+      });
+    }
     const summaries = page.locator("#editor .inspector-group > summary");
     assert.equal(await summaries.count(), 4, `on ${width}x${height}: four inspector groups`);
     for (let index = 0; index < 4; index += 1) {
