@@ -612,3 +612,149 @@ test("with section editing off, Save accepts only documents", async (t) => {
     0,
   );
 });
+
+// #69 P0 (Dec 31): the real journey through Studio's own save client. A
+// section-based Create page saved unchanged keeps its sections, reopens in
+// Studio as the same bytes, and section edits reopen too. Mocked provider.
+test("Create page saved unchanged keeps its sections and reopens in Studio (#69 P0)", async (t) => {
+  const { generateSections } = await import("../src/section-generation.mjs");
+  const { MODELS } = await import("../src/generation.mjs");
+  const { createStudioSaveClient } = await import(
+    "../public/workspace-runtime/studio-save-client.mjs"
+  );
+  const registry = await import("../public/section-generated.mjs");
+  registry.clearGeneratedSections();
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const sectionContractVersion = 1;
+  const sections = [
+    ...base().sections.slice(0, 1),
+    { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso" } },
+    ...base().sections.slice(1),
+  ];
+  const ai = {
+    run: async () => ({
+      choices: [{ message: { content: JSON.stringify({ sections }) }, finish_reason: "stop" }],
+    }),
+  };
+  const generated = await generateSections(ai, MODELS.qwen, [], "draft");
+  const { exactRepair } = await import("../src/section-generation.mjs");
+  const page = exactRepair(generated.html).html; // what account Create returns
+  assert.ok(registry.rememberGeneratedSections(page, generated.revision));
+
+  const posts = [];
+  const records = new Map();
+  const client = createStudioSaveClient({
+    mode: "test",
+    allowTransfer: () => true,
+    sectionsFor: registry.generatedSectionsFor,
+    journal: {
+      read: async (key) => records.get(key) ?? null,
+      reserve: async (r) =>
+        records.has(r.projectId) ? false : (records.set(r.projectId, r), true),
+      clear: async (key, op) => records.get(key)?.operationId === op && records.delete(key),
+    },
+    transport: async (path, init) => {
+      if (init.method === "POST") posts.push(JSON.parse(init.body));
+      return f.request(1, f.refA, path, init.method, init.body && JSON.parse(init.body));
+    },
+  });
+
+  // First Save, without reopening: stores the section revision.
+  const saved = await client.save({ projectId, baseRevisionId: null, draftVersion: 0, html: page });
+  assert.equal(saved.status, "confirmed");
+  assert.deepEqual(Object.keys(posts[0]).sort(), [
+    "baseRevisionId",
+    "draftVersion",
+    "operationId",
+    "revision",
+  ]);
+  assert.deepEqual(posts[0].revision, {
+    sectionContractVersion,
+    sections: generated.revision.sections,
+  });
+  assert.equal(records.size, 0, "confirmed against the page rendered from the stored sections");
+  const raw = (await (await f.request(1, f.refA, "/api/projects/" + projectId)).json()).project;
+  assert.equal(raw.revision.sectionContractVersion, 1);
+
+  // Reopen in Studio: the same bytes, marked section-based.
+  const reopened = await client.reopen(projectId);
+  assert.equal(reopened.status, "ok");
+  assert.equal(reopened.project.structured, true);
+  assert.equal(reopened.project.revision.html, page);
+
+  // A section edit through the section routes reopens with the new heading.
+  const applied = await f.request(1, f.refA, `/api/projects/${projectId}/draft/section`, "POST", {
+    operationId: uid(),
+    baseRevisionId: saved.revisionId,
+    draftVersion: 1,
+    sectionId: "hero",
+    changes: { title: "Evening Cafe" },
+  });
+  assert.equal(applied.status, 200);
+  const after = await client.reopen(projectId);
+  assert.equal(after.project.draftVersion, 2);
+  assert.match(after.project.revision.html, /Evening Cafe/);
+  assert.doesNotMatch(after.project.revision.html, /Content-Security-Policy/);
+
+  // A whole-page document Save never silently overwrites the sections.
+  const before = posts.length;
+  const refused = await client.save({
+    projectId,
+    baseRevisionId: after.project.revisionId,
+    draftVersion: 2,
+    html: after.project.revision.html.replace("Evening", "Late"),
+  });
+  assert.equal(refused.status, "unsupported_revision");
+  assert.equal(posts.length, before);
+});
+
+test("a Create page changed before its first Save is saved as HTML (#69 P0)", async (t) => {
+  const { createStudioSaveClient } = await import(
+    "../public/workspace-runtime/studio-save-client.mjs"
+  );
+  const registry = await import("../public/section-generated.mjs");
+  registry.clearGeneratedSections();
+  const f = await fixture(t);
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Cafe",
+    brief: "A corner cafe",
+  });
+  const projectId = (await created.json()).project.id;
+  const page = "<!doctype html><html><head></head><body>Generated</body></html>";
+  registry.rememberGeneratedSections(page, base());
+  const posts = [];
+  const client = createStudioSaveClient({
+    mode: "test",
+    allowTransfer: () => true,
+    sectionsFor: registry.generatedSectionsFor,
+    journal: {
+      read: async () => null,
+      reserve: async () => true,
+      clear: async () => true,
+    },
+    transport: async (path, init) => {
+      if (init.method === "POST") posts.push(JSON.parse(init.body));
+      return f.request(1, f.refA, path, init.method, init.body && JSON.parse(init.body));
+    },
+  });
+  const edited = page.replace("Generated", "Edited");
+  const saved = await client.save({
+    projectId,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: edited,
+  });
+  assert.equal(saved.status, "confirmed");
+  assert.equal(posts[0].document.html, edited);
+  assert.equal(posts[0].revision, undefined);
+  // Sign-out forgets pending Create pages.
+  registry.clearGeneratedSections();
+  assert.equal(registry.generatedSectionsFor(page), null);
+});

@@ -1,4 +1,5 @@
 import { createDurableCreationPort } from "./creation-recovery.mjs";
+import { clearGeneratedSections, generatedSectionsFor } from "../section-generated.mjs";
 // Explicit local composition only. The staged graph is derived from #213
 // canonical sources; no production static packaging or flag activation.
 export function createVerifiedWorkspacePorts({
@@ -86,6 +87,7 @@ export function createVerifiedWorkspacePorts({
       if (!signedOut) paused = false;
     },
     signOut() {
+      clearGeneratedSections();
       refreshEpoch++;
       signedOut = true;
       paused = true;
@@ -107,6 +109,8 @@ export function createVerifiedWorkspacePorts({
         name: journalName,
         allowTransfer,
         allowBriefTransfer,
+        // #69: an unchanged section-based Create page keeps its sections.
+        sectionsFor: generatedSectionsFor,
       }),
     currentBuffer: () => controller.current(),
   });

@@ -288,7 +288,7 @@ export function renderSectionPanel(view, ids = {}) {
   if (view.unsupported)
     return (
       `<section id="${esc(panelId)}" aria-labelledby="${esc(panelId)}-h"><h3 id="${esc(panelId)}-h" tabindex="-1" data-section-heading>Edit a section</h3>` +
-      `<p>Section editing isn't available for this site yet. You can keep editing the whole page as before.</p>` +
+      `<p>Section editing isn't available for this site yet. It works on websites made with Create from now on. You can keep editing the whole page as before.</p>` +
       (view.canReload
         ? `<button type="button" data-section-action="reload">Reload to check</button>`
         : "") +

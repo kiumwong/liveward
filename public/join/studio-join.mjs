@@ -24,6 +24,8 @@ import {
 } from "./kevin-account-quota-presentation.mjs";
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
+import { loadSectionEditingFlag } from "../studio-section-config-client.mjs";
+import { rememberGeneratedSections } from "../section-generated.mjs";
 import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
 import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
 import { createPaletteStudioHost } from "./palette-studio-host.mjs";
@@ -994,6 +996,9 @@ export function createMountedBoundGeneration({
   revalidate = null,
   confirmBeforeSend = null,
   onDispatch = null,
+  // #69: resolves true only while the server's section editing signal is
+  // on. Then Create asks for a section-based site, so it stays editable.
+  structuredGeneration = null,
 }) {
   let active = false,
     displayed = null,
@@ -1032,6 +1037,21 @@ export function createMountedBoundGeneration({
       const owner = getOwner();
       if (!same(owner, getIdentity()))
         return freeze({ status: "blocked", reason: "editor_owner_unverified" });
+      let structured = false;
+      if (
+        kind === "generate" &&
+        !libraryFeatures.length &&
+        typeof structuredGeneration === "function"
+      ) {
+        try {
+          structured = (await structuredGeneration()) === true;
+        } catch {
+          structured = false;
+        }
+        if (active) return freeze({ status: "local_busy" });
+        if (!same(owner, getIdentity()) || getOwner() !== owner)
+          return freeze({ status: "blocked", reason: "editor_owner_unverified" });
+      }
       try {
         port = seam?.captureCanonicalGeneration?.(kind);
         displayed = port
@@ -1039,6 +1059,7 @@ export function createMountedBoundGeneration({
               ...port.input,
               ...(references.length ? { references } : {}),
               ...(kind === "generate" && libraryFeatures.length ? { libraryFeatures } : {}),
+              ...(structured ? { structured: true } : {}),
             })
           : null;
       } catch {
@@ -1084,6 +1105,8 @@ export function createMountedBoundGeneration({
         if (!canApply() || receiver.receive(result.html, canApply) !== true)
           return freeze({ status: "stale", reason: "editor_changed" });
         applied = true;
+        // The page the editor now holds keeps its sections for its first Save.
+        if (result.revision) rememberGeneratedSections(result.html, result.revision);
         return freeze({ status: "ok" });
       } catch {
         return freeze({ status: "unknown", reason: "outcome_unconfirmed" });
@@ -2436,6 +2459,7 @@ async function bootstrapStudioJoinInner({
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
+    structuredGeneration: () => loadSectionEditingFlag({ fetchFn, workspaceMounted: true }),
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
     onDispatch: (sent) => {

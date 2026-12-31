@@ -29,6 +29,7 @@
 // - edit() marks dirty and debounces autosave; focus is restored
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
+import { generatedSectionsFor } from "./section-generated.mjs";
 import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
 import {
   createSession,
@@ -1846,7 +1847,10 @@ export function createStudioMount({
       savedFaviconEnabled === true &&
       head.revisionId === null &&
       head.draftVersion === 0 &&
-      typeof applyFirstSaveHtml === "function"
+      typeof applyFirstSaveHtml === "function" &&
+      // #69: an unchanged section-based Create page is saved as its
+      // sections (the renderer owns that page), so it is not rewritten.
+      !generatedSectionsFor(getDraftHtml())
     ) {
       const original = getDraftHtml(),
         editVersion = canonicalEditVersion;

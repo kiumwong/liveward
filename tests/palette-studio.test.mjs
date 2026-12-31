@@ -5,7 +5,10 @@
 // joined-client evidence, not real-D1/browser evidence (Job/Dot owed).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStudioSaveClient } from "../public/workspace-runtime/studio-save-client.mjs";
+import {
+  RENDERER_CSP_META,
+  createStudioSaveClient,
+} from "../public/workspace-runtime/studio-save-client.mjs";
 import {
   PALETTE_PRESETS,
   createPaletteStudio,
@@ -84,6 +87,13 @@ function harness(initialHtml, { structured = false, dropSaveResponse = false } =
         // Applied server-side, response lost/malformed: outcome unknown.
         return dropSaveResponse ? Response.json({}) : Response.json(receipt);
       }
+      if (structured && path.includes("/revisions/"))
+        return Response.json({
+          projectId,
+          revisionId: head.revisionId,
+          revision: { id: "rev-" + head.revisionId, sectionContractVersion: 1, sections: [] },
+          html: head.html.replace("<head>", "<head>" + RENDERER_CSP_META),
+        });
       const revision = structured
         ? { id: "rev-" + head.revisionId, sectionContractVersion: 1, sections: [] }
         : { id: "rev-" + head.revisionId, documentContractVersion: 1, html: head.html };

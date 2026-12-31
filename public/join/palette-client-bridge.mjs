@@ -51,6 +51,9 @@ export function createPaletteClientBridge({ adapter } = {}) {
   return Object.freeze({
     async reopen(projectId) {
       const result = await adapter.open(projectId, { paint: false });
+      // #69: colours of a section-based site are the renderer's, not the page's.
+      if (result?.action === "accept" && result.project?.structured === true)
+        return { status: "unsupported_revision" };
       if (result?.action === "accept" && result.reason === "ok" && result.project)
         return {
           status: "ok",

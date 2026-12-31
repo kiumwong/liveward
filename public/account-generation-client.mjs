@@ -54,16 +54,36 @@ const complete = (html) =>
   /^\s*(?:<!doctype html>\s*)?<html(?:\s[^>]*)?>/i.test(html) &&
   /<\/html>\s*$/i.test(html);
 
+const sectionRevision = (r) =>
+  !!r &&
+  typeof r === "object" &&
+  !Array.isArray(r) &&
+  exact(r, ["id", "sectionContractVersion", "sections"]) &&
+  r.id === "draft" &&
+  r.sectionContractVersion === 1 &&
+  Array.isArray(r.sections) &&
+  r.sections.length > 0 &&
+  r.sections.length <= 32;
+
 function prepare(input) {
   try {
     if (!input || typeof input !== "object" || Array.isArray(input)) return null;
     if (
       Object.keys(input).some(
-        (k) => !["kind", "prompt", "html", "model", "references", "libraryFeatures"].includes(k),
+        (k) =>
+          ![
+            "kind",
+            "prompt",
+            "html",
+            "model",
+            "references",
+            "libraryFeatures",
+            "structured",
+          ].includes(k),
       )
     )
       return null;
-    const { kind, prompt, html, model, references, libraryFeatures } = input;
+    const { kind, prompt, html, model, references, libraryFeatures, structured } = input;
     if (
       !["generate", "refine"].includes(kind) ||
       typeof prompt !== "string" ||
@@ -73,7 +93,10 @@ function prepare(input) {
       (kind === "generate" ? html !== undefined && html !== null : !complete(html)) ||
       (model !== undefined && typeof model !== "string") ||
       (references !== undefined && !Array.isArray(references)) ||
-      (libraryFeatures !== undefined && !Array.isArray(libraryFeatures))
+      (libraryFeatures !== undefined && !Array.isArray(libraryFeatures)) ||
+      // Section-based Create (#69): Generate only, never with feature picks.
+      (structured !== undefined &&
+        (structured !== true || kind !== "generate" || libraryFeatures?.length > 0))
     )
       return null;
     // JSON serialization happens before the first await and the server still
@@ -84,10 +107,11 @@ function prepare(input) {
       ...(model === undefined ? {} : { model }),
       ...(references === undefined ? {} : { references }),
       ...(libraryFeatures === undefined ? {} : { libraryFeatures }),
+      ...(structured === true ? { structured: true } : {}),
       allowExternalFallback: false,
     });
     if (new globalThis.TextEncoder().encode(body).byteLength > 240000) return null;
-    return { kind, body };
+    return { kind, body, structured: structured === true };
   } catch {
     return null;
   }
@@ -201,7 +225,7 @@ function hasDuplicateJsonKeys(text) {
   }
 }
 
-function decode(raw, type, status, kind) {
+function decode(raw, type, status, kind, structured = false) {
   try {
     if (hasDuplicateJsonKeys(raw)) return null;
     let actual = status,
@@ -227,10 +251,19 @@ function decode(raw, type, status, kind) {
       codes[body.status] !== actual
     )
       return null;
-    if (body.status === "completed")
+    if (body.status === "completed") {
+      // A section-based Create also returns the revision the page was
+      // rendered from; the server already verified one against the other.
+      if (structured)
+        return exact(body, ["status", "html", "revision"]) &&
+          complete(body.html) &&
+          sectionRevision(body.revision)
+          ? { status: "completed", html: body.html, revision: body.revision }
+          : null;
       return exact(body, ["status", "html"]) && complete(body.html)
         ? { status: "completed", html: body.html }
         : null;
+    }
     if (body.status === "limit")
       return exact(body, ["status", "reason"]) &&
         limits.has(body.reason) &&
@@ -356,7 +389,7 @@ export function createAccountGenerationClient({
       const after = currentStatus();
       if (after !== "current") return result(after);
       if (raw === null) return result("unknown");
-      const decoded = decode(raw, type, response.status, prepared.kind);
+      const decoded = decode(raw, type, response.status, prepared.kind, prepared.structured);
       if (!decoded) return result("unknown");
       if (decoded.status === "completed") return Object.freeze({ ...decoded, canApply: current });
       return Object.freeze(decoded);
