@@ -66,3 +66,68 @@ test("photo feedback is visible inside the Photos panel", async () => {
   assert.match(app, /compressUpload\(chosen, photo\.src\.length\)/);
   assert.doesNotMatch(app, /under 8 MB/);
 });
+
+// Metadata stripping (Dec 30 follow-up to #287): a small upload that already
+// fits must still be re-encoded from pixels. Keeping the original bytes
+// would embed EXIF/GPS/XMP in the saved and published page.
+function stubBrowser({ webpEncode, width = 64, height = 48 }) {
+  const encodes = [];
+  globalThis.createImageBitmap = async () => ({ width, height, close() {} });
+  globalThis.document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage() {}, fillRect() {}, set fillStyle(_v) {} }),
+      toDataURL(type, quality) {
+        encodes.push([type, quality]);
+        // A browser without WebP encode answers a WebP request with PNG.
+        const actual = type === "image/webp" && !webpEncode ? "image/png" : type;
+        return `data:${actual};base64,${"A".repeat(64)}`;
+      },
+    }),
+  };
+  return encodes;
+}
+function unstubBrowser() {
+  delete globalThis.createImageBitmap;
+  delete globalThis.document;
+}
+
+test("small JPEG is re-encoded, never embedded as original bytes", async () => {
+  const encodes = stubBrowser({ webpEncode: true });
+  try {
+    const file = { type: "image/jpeg", name: "gps.jpg", size: 4000 };
+    const out = await downscaleUpload(file, { budgetChars: 120000 });
+    assert.equal(out.ok, true);
+    assert.equal(out.metadataStripped, true);
+    assert.equal(out.resized, false);
+    assert.equal(out.width, 64);
+    assert.equal(out.height, 48);
+    assert.match(out.src, /^data:image\/webp;base64,/);
+    // Un-resized re-encode starts near-lossless.
+    assert.ok(encodes.some(([t, q]) => t === "image/webp" && q === 0.92));
+  } finally {
+    unstubBrowser();
+  }
+});
+
+test("small transparent PNG keeps alpha via PNG when WebP encode is unavailable", async () => {
+  // Fresh module instance: the WebP-encode probe is cached per module.
+  const fresh = await import("../public/lw-photo-upload.mjs?no-webp-encode=1");
+  stubBrowser({ webpEncode: false });
+  try {
+    const file = { type: "image/png", name: "logo.png", size: 4000 };
+    const out = await fresh.downscaleUpload(file, { budgetChars: 120000 });
+    assert.equal(out.ok, true);
+    assert.equal(out.metadataStripped, true);
+    assert.match(out.src, /^data:image\/png;base64,/);
+  } finally {
+    unstubBrowser();
+  }
+});
+
+test("upload module has no original-bytes fast path left", async () => {
+  const src = await read("../public/lw-photo-upload.mjs");
+  assert.doesNotMatch(src, /readAsDataURL|FileReader/);
+  assert.match(src, /metadataStripped: true/);
+});

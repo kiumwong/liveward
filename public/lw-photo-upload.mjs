@@ -6,6 +6,15 @@
 // fits the budget the current page actually has left. If even the smallest
 // acceptable encode does not fit, refuse truthfully — never hand Apply a
 // draft that is guaranteed to fail, and never silently mangle to a thumbnail.
+//
+// Privacy: EVERY accepted upload is re-encoded from decoded pixels, even
+// one already small enough to fit. The person's original bytes are never
+// embedded, so EXIF/GPS/XMP/IPTC (JPEG), text/eXIf chunks (PNG) and EXIF/XMP
+// chunks (WebP) cannot ride into the saved or published page. Canvas
+// encoders write pixels only. Trade-offs, accepted deliberately: a small
+// image gets one high-quality re-encode instead of byte-exact keeping, an
+// animated PNG/WebP keeps only its first frame, and an embedded ICC profile
+// is dropped (canvas is sRGB), which can shift wide-gamut colours slightly.
 export const PAGE_LIMIT_CHARS = 160000;
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_UPLOAD_DIMENSION = 1600;
@@ -52,14 +61,6 @@ export function uploadBudgetChars(htmlLength, currentSrcLength) {
   return Math.min(MAX_UPLOAD_URI_CHARS, PAGE_LIMIT_CHARS - (htmlLength - currentSrcLength) - 512);
 }
 
-const readAsDataUrl = (file) =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-    reader.readAsDataURL(file);
-  });
-
 async function decode(file) {
   if (typeof createImageBitmap === "function") {
     try {
@@ -91,9 +92,16 @@ function canEncodeWebp() {
 const encode = (canvas, quality) =>
   canvas.toDataURL(canEncodeWebp() ? "image/webp" : "image/jpeg", quality);
 
+// PNG/WebP sources may carry transparency. WebP encode preserves it; where
+// WebP encode is unavailable, JPEG would flatten it onto white, so a small
+// (un-resized) alpha-capable source first tries a lossless PNG encode —
+// still re-encoded from pixels, so metadata is stripped either way — and
+// only falls back to flattened JPEG if PNG cannot fit the budget.
+const mayHaveTransparency = (file) => file.type === "image/png" || file.type === "image/webp";
+
 // Returns {ok:true, src, width, height, originalWidth, originalHeight,
-// resized, chars} or {ok:false, reason:"too_large"|"unsupported_type"|
-// "heic_unreadable"|"unreadable"|"too_many_pixels"|"does_not_fit"|
+// resized, chars, metadataStripped:true} or {ok:false, reason:"too_large"|
+// "unsupported_type"|"heic_unreadable"|"unreadable"|"too_many_pixels"|"does_not_fit"|
 // "page_too_full"}. Touches no draft state.
 export async function downscaleUpload(file, { budgetChars }) {
   if (!file || file.size > MAX_UPLOAD_BYTES) return { ok: false, reason: "too_large" };
@@ -117,53 +125,61 @@ export async function downscaleUpload(file, { budgetChars }) {
     return { ok: false, reason: "unreadable" };
   }
   try {
-    // Already small enough: keep the person's exact bytes (no re-encode
-    // quality loss, PNG transparency preserved).
-    const originalUriChars = Math.ceil(file.size / 3) * 4 + 32;
-    // Never embed HEIC bytes as-is: only Safari displays them, so an
-    // uploaded HEIC is always re-encoded to WebP/JPEG below.
-    if (!plan.resized && !isHeicFile(file) && originalUriChars <= budgetChars) {
-      const src = await readAsDataUrl(file);
-      return {
-        ok: true,
-        src,
-        width: originalWidth,
-        height: originalHeight,
-        originalWidth,
-        originalHeight,
-        resized: false,
-        chars: src.length,
-      };
-    }
-    // Prefer keeping dimensions and stepping quality down to 0.58 before
-    // shrinking further; then shrink ~20% at a time. First fit wins.
+    // No "already small enough" fast path: keeping the person's exact
+    // bytes would embed their EXIF/GPS/XMP metadata in the saved and
+    // published page. Every upload — small JPEG/PNG/WebP and HEIC alike —
+    // is re-encoded from decoded pixels below. Decode applies EXIF
+    // orientation (imageOrientation:"from-image", and <img> decode's
+    // default), so the re-encoded pixels are already upright and need no
+    // orientation tag.
+    //
+    // Prefer keeping dimensions and stepping quality down before shrinking
+    // further; then shrink ~20% at a time. First fit wins. An un-resized
+    // image starts at 0.92 so the mandatory re-encode stays near-lossless
+    // when the budget allows; a resized one keeps the established 0.82
+    // start so large-photo behaviour and page headroom are unchanged.
     let { width, height } = plan;
+    let firstPass = true;
     for (;;) {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
-      // JPEG has no transparency: flatten onto white instead of black.
-      if (!canEncodeWebp()) {
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, width, height);
-      }
       ctx.drawImage(bitmap, 0, 0, width, height);
-      for (const quality of [0.82, 0.7, 0.58, 0.46]) {
-        const src = encode(canvas, quality);
-        if (src.length <= budgetChars) {
-          return {
-            ok: true,
-            src,
-            width,
-            height,
-            originalWidth,
-            originalHeight,
-            resized: width !== originalWidth || height !== originalHeight,
-            chars: src.length,
-          };
-        }
+      const done = (src) => ({
+        ok: true,
+        src,
+        width,
+        height,
+        originalWidth,
+        originalHeight,
+        resized: width !== originalWidth || height !== originalHeight,
+        chars: src.length,
+        metadataStripped: true,
+      });
+      if (firstPass && !plan.resized && mayHaveTransparency(file) && !canEncodeWebp()) {
+        const png = canvas.toDataURL("image/png");
+        if (png.length <= budgetChars) return done(png);
       }
+      // JPEG has no transparency: flatten onto white instead of black.
+      // WebP encode keeps alpha, so it uses the canvas as drawn.
+      let target = canvas;
+      if (!canEncodeWebp()) {
+        target = document.createElement("canvas");
+        target.width = width;
+        target.height = height;
+        const flat = target.getContext("2d");
+        flat.fillStyle = "#fff";
+        flat.fillRect(0, 0, width, height);
+        flat.drawImage(canvas, 0, 0);
+      }
+      const qualities =
+        firstPass && !plan.resized ? [0.92, 0.82, 0.7, 0.58, 0.46] : [0.82, 0.7, 0.58, 0.46];
+      for (const quality of qualities) {
+        const src = encode(target, quality);
+        if (src.length <= budgetChars) return done(src);
+      }
+      firstPass = false;
       if (Math.max(width, height) <= MIN_UPLOAD_DIMENSION) break;
       const next = planDownscale(
         width,

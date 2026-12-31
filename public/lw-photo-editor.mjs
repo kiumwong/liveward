@@ -21,6 +21,7 @@
 import {
   listPhotoSlots,
   applySlotEdit,
+  insertPhotoSlot,
   removePhotoSlot,
   missingAltSlots,
   DEFAULT_FRAME,
@@ -100,6 +101,19 @@ export function mountPhotoEditor(host) {
   );
   const thumbs = el("div", { id: "lwPhotoThumbs", role: "group" });
   thumbs.setAttribute("aria-labelledby", "lwPhotoThumbsLabel");
+  // Add-a-photo (#165 V8 UX): explicit entry point, always available —
+  // including on a page with no photos yet. Nothing is inserted until
+  // Apply; placement is chosen and named, never a surprise append.
+  const addBtn = el("button", { id: "lwPhotoAdd", type: "button" }, "Add a photo");
+  const placementLabel = el("label", { htmlFor: "lwPhotoPlacement" }, "Where should it go?");
+  const placement = el("select", { id: "lwPhotoPlacement" });
+  placement.append(
+    el("option", { value: "after-selected" }, "After the selected photo"),
+    el("option", { value: "top" }, "At the top of the page"),
+    el("option", { value: "end" }, "At the end of the page"),
+  );
+  placementLabel.hidden = true;
+  placement.hidden = true;
   const preview = el("img", { id: "lwPhotoPreview", alt: "", draggable: false });
   preview.setAttribute("aria-hidden", "true"); // preview duplicates the page photo; the description field below is the accessible source
   const previewWrap = el("div", { className: "lwPhotoPreviewWrap", tabIndex: 0 });
@@ -230,10 +244,13 @@ export function mountPhotoEditor(host) {
     style,
     handle,
     head,
+    addBtn,
     pickerLabel,
     picker,
     thumbsLabel,
     thumbs,
+    placementLabel,
+    placement,
     previewWrap,
     previewNote,
     libLabel,
@@ -261,6 +278,9 @@ export function mountPhotoEditor(host) {
   );
   root.append(backdrop, openBtn, wrap);
 
+  let adding = false,
+    addDraft = null,
+    anchorId = null;
   let selectedId = null,
     viewport = "desktop",
     renderedAlt = null,
@@ -346,7 +366,20 @@ export function mountPhotoEditor(host) {
   const photoName = (s) =>
     s.id === "hero" ? "Main photo" : s.id.replace(/^photo-/, "Photo ").replace(/-/g, " ");
   const slots = () => listPhotoSlots(getHtml());
-  const current = () => slots().find((s) => s.id === selectedId) ?? slots()[0];
+  const current = () =>
+    adding
+      ? {
+          id: "__add",
+          position: -1,
+          src: addDraft?.src ?? "",
+          alt: addDraft?.alt ?? "",
+          decorative: !!addDraft?.decorative,
+          altState: "missing",
+          source: "upload:local",
+          frameDesktop: addDraft?.frameDesktop ?? { ...DEFAULT_FRAME },
+          framePhone: addDraft?.framePhone ?? { ...DEFAULT_FRAME },
+        }
+      : (slots().find((s) => s.id === selectedId) ?? slots()[0]);
   // Libfix: a draft is only valid for the exact slot state it started from.
   // The editor mounts once and survives document replacement (sample ->
   // created site, reopen, refine), slot ids repeat ("hero"), so an
@@ -375,6 +408,7 @@ export function mountPhotoEditor(host) {
     b.framePhone.y === s.framePhone.y &&
     b.framePhone.zoom === s.framePhone.zoom;
   function draft() {
+    if (adding) return addDraft;
     const s = current();
     if (!s) return null;
     const existing = drafts.get(s.id);
@@ -386,9 +420,16 @@ export function mountPhotoEditor(host) {
   // Editor commits are expected html changes; any other change is a
   // different document/revision, so Undo/Restore must not resurrect the
   // previous document's html into it.
+  // After our own commit the host save label may still read "Saved" from
+  // before the edit until autosave reacts. Never show that stale Saved:
+  // hold "Unsaved changes" until the host label moves (Saving…/error),
+  // after which the host mirror is truthful again.
+  let commitSaveHold = false;
   function commitOwn(next, note) {
     ownCommit = next;
+    commitSaveHold = true;
     commit(next, note);
+    setSaveState();
   }
   function noteExternalChange() {
     const h = getHtml();
@@ -405,6 +446,15 @@ export function mountPhotoEditor(host) {
   function say(m) {
     live.textContent = m === lastSaid ? m + "\u00a0" : m;
     lastSaid = m;
+    delete live.dataset.error;
+    live.style.cssText = "";
+  }
+  // Errors must be seen where the person is: styled + scrolled to.
+  function sayError(m) {
+    say(m);
+    live.dataset.error = "true";
+    live.style.cssText = "color:#9b2c2c;font-weight:600";
+    live.scrollIntoView({ block: "nearest" });
   }
   const draftAltState = (d) =>
     d.decorative ? "decorative" : d.alt.trim() ? "described" : "missing";
@@ -438,7 +488,10 @@ export function mountPhotoEditor(host) {
     } catch {
       label = null;
     }
-    saveState.textContent = typeof label === "string" && label ? label : "Unsaved changes";
+    if (commitSaveHold && typeof label === "string" && label && label !== "Saved")
+      commitSaveHold = false;
+    saveState.textContent =
+      commitSaveHold || !(typeof label === "string" && label) ? "Unsaved changes" : label;
     saveState.dataset.state =
       saveState.textContent === "Saved"
         ? "saved"
@@ -511,10 +564,33 @@ export function mountPhotoEditor(host) {
       decorativeNote.hidden = true;
       altCount.textContent = "";
     }
-    previewWrap.hidden = empty;
-    previewNote.textContent = empty
-      ? "No photos on this page. Undo brings the removed photo back."
-      : "Preview — drag to reposition, or focus the preview and use the arrow keys (Shift for bigger steps). Not saved until you Apply; it saves with your website.";
+    // Add mode: same preview/alt/framing/Apply/Cancel, no slot yet.
+    title.textContent = adding ? "Add a photo" : "Edit a photo";
+    addBtn.hidden = adding;
+    placementLabel.hidden = !adding;
+    placement.hidden = !adding;
+    if (adding) {
+      placement.value = addDraft.placement;
+      placement.options[0].disabled = !anchorId;
+      placement.options[0].textContent = anchorId
+        ? "After the selected photo"
+        : "After the selected photo (none selected)";
+    }
+    pickerLabel.hidden = adding;
+    picker.hidden = adding;
+    libLabel.hidden = adding;
+    library.hidden = adding;
+    removePhoto.hidden = adding;
+    uploadLabel.textContent = adding ? "Choose your photo" : "Replace with your photo";
+    apply.textContent = adding ? "Add photo to page" : "Apply photo change";
+    previewWrap.hidden = empty || (adding && !d?.src);
+    previewNote.textContent = adding
+      ? d?.src
+        ? "Preview — this is your new photo, not on the page yet. Drag to reposition, add a description, choose where it goes, then Add photo to page. Cancel leaves your page unchanged."
+        : "Choose a photo below — you will see it here first. Nothing is added to your page until you choose Add photo to page."
+      : empty
+        ? "No photos on this page yet. Choose Add a photo above to put your first photo on the page."
+        : "Preview — drag to reposition, or focus the preview and use the arrow keys (Shift for bigger steps). Not saved until you Apply; it saves with your website.";
     for (const c of [
       library,
       alt,
@@ -527,10 +603,14 @@ export function mountPhotoEditor(host) {
       cancel,
       removePhoto,
     ])
-      c.disabled = empty || (uploadBusy && (c === removePhoto || c === apply || c === upload));
+      c.disabled =
+        empty ||
+        (adding && c === apply && !d?.src) ||
+        (uploadBusy && (c === removePhoto || c === apply || c === upload));
     for (const k of ["x", "y", "zoom"]) sliders[k].disabled = empty;
     if (s && d) {
-      preview.src = previewSrc;
+      if (previewSrc) preview.src = previewSrc;
+      else preview.removeAttribute("src");
       preview.alt = "";
       const f = viewport === "desktop" ? d.frameDesktop : d.framePhone;
       preview.style.objectPosition = `${f.x}% ${f.y}%`;
@@ -595,8 +675,8 @@ export function mountPhotoEditor(host) {
       list.map((x) => x.id + ":" + effSrc(x).length + ":" + effSrc(x).slice(-24)).join("|") +
       "#" +
       selectedId;
-    thumbsLabel.hidden = !list.length;
-    thumbs.hidden = !list.length;
+    thumbsLabel.hidden = adding || !list.length;
+    thumbs.hidden = adding || !list.length;
     if (tSig !== thumbSig) {
       thumbSig = tSig;
       const focusId = thumbs.contains(document.activeElement)
@@ -637,7 +717,7 @@ export function mountPhotoEditor(host) {
     // Library thumbnails: Keep current + alternatives, two-way synced with
     // the select (kept for compatibility); same signature/focus rules.
     const lSig = (s?.id ?? "") + "|" + alts.map((a) => a.id).join("|") + "#" + (d?.libraryId ?? "");
-    libThumbs.hidden = !alts.length || empty;
+    libThumbs.hidden = adding || !alts.length || empty;
     if (lSig !== libThumbSig) {
       libThumbSig = lSig;
       const focusLib = libThumbs.contains(document.activeElement)
@@ -692,6 +772,32 @@ export function mountPhotoEditor(host) {
     notifySelection();
     if (keepFocus) picker.focus();
   }
+  addBtn.onclick = () => {
+    anchorId = current()?.id ?? null;
+    adding = true;
+    addDraft = {
+      src: "",
+      alt: "",
+      decorative: false,
+      source: "upload:local",
+      libraryId: "",
+      staleAlt: null,
+      placement: anchorId ? "after-selected" : "top",
+      frameDesktop: { ...DEFAULT_FRAME },
+      framePhone: { ...DEFAULT_FRAME },
+    };
+    upload.value = "";
+    sync();
+    say(
+      "Add a photo: choose your photo, preview it here, describe it, choose where it goes, then Add photo to page. Nothing changes until then.",
+    );
+    upload.focus();
+  };
+  placement.onchange = () => {
+    if (addDraft) addDraft.placement = placement.value;
+    sync();
+    placement.focus();
+  };
   picker.onchange = () => {
     selectedId = picker.value;
     sync();
@@ -950,12 +1056,12 @@ export function mountPhotoEditor(host) {
     const file = upload.files[0];
     if (!file || uploadBusy) return;
     if (!isSupportedUpload(file)) {
-      say("That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo.");
+      sayError("That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo.");
       upload.value = "";
       return;
     }
     if (!rights.checked) {
-      say("Confirm you have the right to use photos you upload.");
+      sayError("Confirm you have the right to use photos you upload.");
       rights.focus();
       upload.value = "";
       return;
@@ -968,10 +1074,10 @@ export function mountPhotoEditor(host) {
     wrap.setAttribute("aria-busy", "true");
     say("Preparing your photo\u2026");
     try {
-      const budgetChars = uploadBudgetChars(getHtml().length, slotAtStart.src.length);
+      const budgetChars = uploadBudgetChars(getHtml().length, adding ? 0 : slotAtStart.src.length);
       const out = await downscaleUpload(file, { budgetChars });
       if (!out.ok) {
-        say(
+        sayError(
           out.reason === "too_large"
             ? "That photo is over 25 MB. Choose a smaller photo."
             : out.reason === "page_too_full"
@@ -1001,6 +1107,25 @@ export function mountPhotoEditor(host) {
       d.src = out.src;
       d.source = "upload:local";
       d.libraryId = "";
+      if (adding) {
+        d.frameDesktop = { ...DEFAULT_FRAME };
+        d.framePhone = { ...DEFAULT_FRAME };
+        lastUpload = {
+          width: out.width,
+          height: out.height,
+          resized: out.resized,
+          chars: out.chars,
+          budgetChars,
+        };
+        say(
+          (out.resized
+            ? `Photo ready, resized to ${out.width}\u00d7${out.height} to fit the page. `
+            : "Photo ready. ") +
+            "Preview above — it is not on your page yet. Add a description, check where it will go, then Add photo to page. Cancel leaves your page unchanged.",
+        );
+        sync();
+        return;
+      }
       const staleUpload = replaceAlt(d, "upload", "");
       d.frameDesktop = { ...DEFAULT_FRAME };
       d.framePhone = { ...DEFAULT_FRAME };
@@ -1030,6 +1155,50 @@ export function mountPhotoEditor(host) {
     }
   };
   apply.onclick = () => {
+    if (adding) {
+      const d = addDraft;
+      if (!d?.src) {
+        sayError("Choose your photo first — you will preview it here before it is added.");
+        upload.focus();
+        return;
+      }
+      const out = insertPhotoSlot(getHtml(), {
+        src: d.src,
+        alt: d.decorative ? "" : d.alt,
+        decorative: d.decorative,
+        frameDesktop: d.frameDesktop,
+        framePhone: d.framePhone,
+        placement: d.placement,
+        anchorId,
+      });
+      if (!out.ok) {
+        sayError(
+          out.reason === "does_not_fit"
+            ? "That photo doesn't fit within the page limit of 160,000 characters. Choose a simpler photo, or remove something from the page first."
+            : "That photo couldn't be added there. Choose a different place for it.",
+        );
+        return;
+      }
+      earlierHtml = getHtml();
+      undoStack.push(getHtml());
+      const where =
+        d.placement === "top"
+          ? "at the top of the page"
+          : d.placement === "end"
+            ? "at the end of the page"
+            : "after the selected photo";
+      adding = false;
+      addDraft = null;
+      selectedId = out.id;
+      upload.value = "";
+      commitOwn(out.html, "Added photo " + out.id);
+      say(
+        `Photo added ${where} and selected above, so you can see exactly where it landed. Unsaved changes — it saves with your website. Undo photo change removes it.` +
+          missingNote(out.html),
+      );
+      sync();
+      return;
+    }
     const s = current(),
       d = draft();
     if (!s || !d) return;
@@ -1094,6 +1263,15 @@ export function mountPhotoEditor(host) {
     sync();
   };
   cancel.onclick = () => {
+    if (adding) {
+      adding = false;
+      addDraft = null;
+      upload.value = "";
+      sync();
+      say("Add a photo cancelled. Nothing changed on your page.");
+      addBtn.focus();
+      return;
+    }
     const s = current();
     if (s) drafts.delete(s.id);
     upload.value = "";
@@ -1169,6 +1347,8 @@ export function mountPhotoEditor(host) {
     state: () => {
       const d = draft();
       return {
+        adding,
+        pendingAdd: adding ? !!addDraft?.src : false,
         selectedId,
         sheetOpen,
         sheetActive: sheetActive(),

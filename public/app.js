@@ -12,9 +12,12 @@ import { listPhotoSlots } from "/lw-photo-slots.mjs";
 import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox } from "/lw-photo-preview-bridge.mjs";
 import { makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
-// Photo editor (#165) draft: OFF by default. No mount, no customer-visible
-// change until a separate founder switch-on decision flips this gate.
-const LW_PHOTO_EDITOR_ENABLED = false;
+// Photo editor (#165): the V8 intended photo experience — Add a photo /
+// Replace with preview, placement, description, Apply/Cancel, Undo and a
+// clear Saved state. SWITCH-ON CANDIDATE (Dec 30): merging this flips the
+// editor on for customers and hides the legacy duplicate controls below;
+// that merge is Kiu's explicit decision, not implied by this code.
+const LW_PHOTO_EDITOR_ENABLED = true;
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -668,6 +671,13 @@ function render(report = null) {
         "Save unavailable",
       ]);
       $("lwPhotoEditorMount").hidden = false;
+      // One photo experience: the editor replaces the legacy bare upload
+      // and curated-swap rows (Add/Replace/Undo live in the editor now).
+      // Artwork insert stays until it gets the same preview treatment.
+      for (const id of ["legacyPhotoUpload", "photoSwap"]) {
+        const n = $(id);
+        if (n) n.hidden = true;
+      }
       window.__lwPhotoEditor = mountPhotoEditor({
         root: $("lwPhotoEditorMount"),
         getHtml: () => html,
@@ -752,7 +762,9 @@ function applyPhotoChange(next, message, focusId, note) {
 const photoAltDrafts = new Map();
 function renderPhotoSwap() {
   const photos = listCuratedPhotos(html);
-  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  // Editor on: swap rows are replaced by the editor (see mount above).
+  $("photoSwap").hidden =
+    LW_PHOTO_EDITOR_ENABLED || (!photos.length && !(photoUndo && photoUndo.after === html));
   $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
   const items = photos.map((photo) => {
     const item = document.createElement("li");
