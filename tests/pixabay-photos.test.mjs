@@ -29,7 +29,7 @@ const INDUSTRIES = [
   "real-estate",
   "retail",
 ];
-const SLOTS = ["hero", "product-1", "product-2"];
+const SLOTS = ["hero", "product-1", "product-2", "product-3"];
 const base64Chars = (bytes) => Math.ceil(bytes / 3) * 4;
 
 function webpSize(buf) {
@@ -50,12 +50,19 @@ function webpSize(buf) {
   throw new Error(`unknown WebP chunk ${chunk}`);
 }
 
-test("pixabay set: 30 assets, hero + two products for each of 10 industries", () => {
-  assert.equal(catalog.assets.length, 30);
-  const ids = catalog.assets.map((a) => a.id).sort();
-  const expected = INDUSTRIES.flatMap((i) => SLOTS.map((s) => `${i}.${s}`)).sort();
-  assert.deepEqual(ids, expected);
-  for (const a of catalog.assets) assert.equal(a.id, `${a.industry}.${a.slot}`);
+test("pixabay set: ids are group.slot, unique, and every group starts with a hero", () => {
+  assert.equal(catalog.assets.length, 130);
+  const ids = catalog.assets.map((a) => a.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(new Set(catalog.assets.map((a) => a.sourceId)).size, ids.length);
+  for (const a of catalog.assets) {
+    assert.equal(a.id, `${a.industry}.${a.slot}`);
+    assert.ok(SLOTS.includes(a.slot), a.id);
+    assert.ok(ids.includes(a.industry + ".hero"), a.id);
+  }
+  // A page with nothing closer falls back to this group.
+  assert.ok(ids.includes("general.hero"));
+  for (const industry of INDUSTRIES) assert.ok(ids.includes(industry + ".hero"), industry);
 });
 
 test("pixabay set: every asset has a complete provenance record and the allowed license", () => {
@@ -97,15 +104,17 @@ test("pixabay set: each variant file exists, is WebP of the recorded size and fi
   for (const a of catalog.assets) {
     const widths = a.variants.map((v) => v.width);
     if (a.slot === "hero") {
-      // 600 is required; 800 ships only when it fits its cap.
-      assert.ok(widths.includes(600), a.id);
+      // A large variant for the hero and a smaller one for tight pages. Very
+      // detailed photos step down in width to fit the size cap.
+      assert.ok(widths.length >= 1 && widths.length <= 2, a.id);
       assert.ok(
-        widths.every((w) => w === 800 || w === 600),
+        widths.every((w) => [800, 720, 640, 600, 480, 400].includes(w)),
         a.id,
       );
+      assert.ok(widths[0] >= 600, a.id);
     } else {
       assert.equal(widths.length, 1, a.id);
-      assert.ok(widths[0] === 600 || widths[0] === 480, a.id);
+      assert.ok([600, 480, 400].includes(widths[0]), a.id);
     }
     for (const v of a.variants) {
       assert.match(v.path, SAFE_PATH);
@@ -118,7 +127,7 @@ test("pixabay set: each variant file exists, is WebP of the recorded size and fi
       assert.equal(buf.length, v.bytes, v.path);
       assert.deepEqual(webpSize(buf), { width: v.width, height: v.height }, v.path);
       assert.equal(v.base64Chars, base64Chars(buf.length), v.path);
-      const cap = a.slot === "hero" && v.width === 800 ? 45000 : 28000;
+      const cap = a.slot === "hero" && v.width > 600 ? 45000 : 28000;
       assert.equal(v.capBase64Chars, cap, v.path);
       assert.ok(v.base64Chars <= cap, `${v.path} ${v.base64Chars} > ${cap}`);
     }

@@ -45,6 +45,7 @@ import {
   holdLocalImages,
   illustrativeStockAlt,
   localImagePlaceholder,
+  pickedPhoto,
   restoreLocalImages,
   stripAttributes,
 } from "./curated-detection.js";
@@ -583,6 +584,13 @@ export function stripCuratedPhotos(input) {
   let html = stripCreditsFooter(input);
   html = html.replace(/<img\b[^>]*>/gi, (tag) => {
     const src = attrValue(tag, "src");
+    // A photo from the Worker's catalog keeps its data-liveward-asset id, so
+    // the Worker fills in the same photo again.
+    const picked = pickedPhoto(tag);
+    if (picked) {
+      stripped.push({ industry: picked.industry, slot: picked.slot, id: picked.id });
+      return stripAttributes(tag, ["src", "width", "height"]);
+    }
     const hit = src ? dataUriToAsset.get(src) : undefined;
     if (!hit) return tag;
     const { asset } = hit;

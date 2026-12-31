@@ -7,19 +7,10 @@
 // (P1-2 fixed by rename; the old industry.slot directory scheme is gone).
 import { capForVariant, base64CharsForBytes, isSafePhotoPath } from "./photo-resolver.mjs";
 
-const INDUSTRIES = new Set([
-  "events",
-  "hotel",
-  "real-estate",
-  "fitness",
-  "beauty-wellness",
-  "home-services",
-  "education",
-  "professional",
-  "retail",
-  "creative-studio",
-]);
-const SLOTS = new Set(["hero", "product-1", "product-2"]);
+// Group names are free-form slugs: the generator picks photos by id from the
+// menu in src/generation.mjs, so a new group needs no code change.
+const GROUP = /^[a-z]+(?:-[a-z]+)*$/;
+const SLOTS = new Set(["hero", "product-1", "product-2", "product-3"]);
 const nonEmpty = (v) => typeof v === "string" && v.trim().length > 0;
 
 export function adaptPixabayCatalog(catalog) {
@@ -32,7 +23,7 @@ export function adaptPixabayCatalog(catalog) {
     seenPaths = new Set();
   for (const a of list) {
     const drop = (reason) => dropped.push({ id: a?.id ?? null, reason });
-    if (!INDUSTRIES.has(a?.industry) || !SLOTS.has(a?.slot)) {
+    if (typeof a?.industry !== "string" || !GROUP.test(a.industry) || !SLOTS.has(a?.slot)) {
       drop("unknown-industry-or-slot");
       continue;
     }

@@ -30,6 +30,13 @@
 //    resolver (over-budget / over-cap / fetch-failed ...) instead of
 //    main's single "document size budget".
 //
+// Picked photos (Dec 31): the model writes data-liveward-asset="<photo name>"
+// with no src. That name is the choice: the exact asset is embedded and its own
+// title becomes the alt text, so the label always describes the photo. An
+// unknown name, or a data-slot no industry matches, takes an unused photo from
+// the group the page already uses, or a neutral "general" one. A picked photo
+// that can't be shown is removed, never replaced with artwork.
+//
 // Local prep only: no GitHub write, no inference, no spend. Assets are
 // injected (env.ASSETS at wiring, a mock in tests).
 import {
@@ -48,10 +55,22 @@ import {
   extractCreditsFooter,
   stripCreditsFooter,
 } from "../public/curated-credits.js";
-import { resolvePhotoEmbeds } from "./photo-resolver.mjs";
+import { MAX_PHOTOS_PER_PAGE, resolvePhotoEmbeds } from "./photo-resolver.mjs";
 import { curatedPhotoBudgetChars } from "./photo-budget.mjs";
 
 export const ASSET_MARKER_ATTRIBUTE = "data-liveward-asset";
+
+// Kept free of photos and fonts, so small edits, the site icon and the
+// "Made with Liveward" line still fit when the page is saved and published.
+export const PAGE_ROOM_CHARS = 6000;
+
+// The name the model picks a photo by, such as "jars-of-honey" for "Jars of
+// honey". The embedded photo carries its catalog id instead.
+export const photoName = (asset) =>
+  asset.title
+    .toLowerCase()
+    .replace(/'/g, "")
+    .replace(/[^a-z0-9]+/g, "-");
 
 const escapeHtml = (v) =>
   String(v)
@@ -140,6 +159,7 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
   if (typeof input !== "string" || !input) return { html: input, used, unavailable };
   const list = Array.isArray(catalog) ? catalog : [];
   const byId = new Map(list.map((a) => [a.id, a]));
+  const byName = new Map(list.map((a) => [photoName(a), a]));
   const byIndustrySlot = new Map(list.map((a) => [a.industry + "." + a.slot, a]));
 
   const originalFooter = extractCreditsFooter(input);
@@ -160,10 +180,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     const src = attrValue(tag, "src");
     const marked = byId.get(attrValue(tag, ASSET_MARKER_ATTRIBUTE));
     if (marked && src && isEmbeddedDataUri(src)) {
+      const alt = attrValue(tag, "alt");
       const labelsMatch =
         (!slot || slot === marked.slot) &&
         curatedSubjectMatches(attrValue(tag, "data-subject"), marked) &&
-        curatedAltMatches(attrValue(tag, "alt"), marked);
+        (alt === escapeHtml(marked.title) || curatedAltMatches(alt, marked));
       if (!labelsMatch) {
         unavailable.push({
           industry: marked.industry,
@@ -202,7 +223,20 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
       });
       continue;
     }
+    const wanted = attrValue(tag, ASSET_MARKER_ATTRIBUTE);
+    if (wanted && !(src && isEmbeddedDataUri(src))) {
+      found.push({
+        tag,
+        index: match.index,
+        picked: true,
+        asset: marked ?? byName.get(wanted.toLowerCase()) ?? null,
+        wanted,
+      });
+      continue;
+    }
     if (!slot) continue;
+    // Browser-held image (an upload or inserted artwork): put back by Studio.
+    if (/^data:image\/svg\+xml,.*liveward-local-/i.test(src)) continue;
     if (src && isEmbeddedDataUri(src)) {
       // Local/legacy image: untouched. A legacy curated embed (data-slot,
       // no marker) cannot be identified from the metadata catalog, so its
@@ -224,8 +258,34 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
 
   const seen = new Set(alreadyUsed.map((a) => a.industry + "." + a.slot));
   const candidates = [];
+  const remove = (item, entry) => {
+    unavailable.push(entry);
+    removals.push({ index: item.index, length: item.tag.length });
+    sourceEdits.push(...pictureSourceEdits(html, item.index));
+  };
+  // Picks first, so a substitute never takes a photo the page asked for.
+  // A kind of business instead of a photo name means any photo from it.
+  const unmatched = [];
   for (const item of found) {
-    if (!item.industry) continue;
+    if (!item.picked) continue;
+    if (!item.asset) {
+      unmatched.push(item);
+      continue;
+    }
+    if (seen.has(item.asset.id)) {
+      const { industry, slot } = item.asset;
+      remove(item, { industry, slot, reason: "duplicate slot" });
+      continue;
+    }
+    seen.add(item.asset.id);
+    candidates.push({ item, asset: item.asset });
+  }
+  for (const item of found) {
+    if (item.picked) continue;
+    if (!item.industry) {
+      unmatched.push(item);
+      continue;
+    }
     const key = item.industry + "." + item.slot;
     if (seen.has(key)) {
       unavailable.push({
@@ -253,6 +313,28 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     candidates.push({ item, asset });
   }
 
+  // Page order decides which photos fit the page (at most four), so the hero
+  // comes first.
+  const group =
+    candidates[0]?.asset.industry ??
+    alreadyUsed[0]?.industry ??
+    detectCuratedIndustry(docText, { expanded: true });
+  for (const item of unmatched) {
+    const asset =
+      candidates.length + alreadyUsed.length < MAX_PHOTOS_PER_PAGE
+        ? [item.wanted, group, "general"]
+            .flatMap((name) => list.filter((a) => a.industry === name))
+            .find((a) => !seen.has(a.id))
+        : null;
+    if (asset) {
+      seen.add(asset.id);
+      candidates.push({ item: { ...item, picked: true }, asset });
+    } else if (item.picked) {
+      remove(item, { industry: "photo", slot: item.wanted, reason: "unknown photo" });
+    }
+  }
+  candidates.sort((a, b) => a.item.index - b.item.index);
+
   const edits = [...removals.map((r) => ({ ...r, replacement: "" })), ...sanitizations];
   if (candidates.length) {
     const footerReserve =
@@ -261,6 +343,7 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
     const budgetChars = curatedPhotoBudgetChars({
       htmlLength: html.length,
       footerReserveChars: footerReserve,
+      safetyChars: PAGE_ROOM_CHARS,
     });
     const { embeds } = await resolvePhotoEmbeds({
       catalog: list,
@@ -281,6 +364,14 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
           slot: candidate.asset.slot,
           reason: embed?.reason ?? "fetch-failed",
         });
+        if (candidate.item.picked) {
+          edits.push({
+            index: candidate.item.index,
+            length: candidate.item.tag.length,
+            replacement: "",
+          });
+          return;
+        }
         // Missing/bad/over-budget bytes: keep the slot tag (alt and
         // subject intact, any src/marker stripped) so repairDocument's
         // illustration fallback renders artwork instead of deleting
@@ -314,7 +405,11 @@ export async function resolveCuratedPhotosAsync(input, { catalog, assets, baseUr
         "height",
         ASSET_MARKER_ATTRIBUTE,
       ]);
-      if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
+      if (candidate.item.picked) {
+        cleaned = setAlt(stripAttributes(cleaned, ["data-subject"]), candidate.asset.title);
+        // The slot label belongs to the asset, never to where the model put it.
+        cleaned = stripAttributes(cleaned, ["data-slot"]);
+      } else if (!candidate.item.subject.trim() && !candidate.item.alt.trim()) {
         cleaned = setAlt(cleaned, illustrativeStockAlt(candidate.asset));
       }
       const replacement = cleaned.replace(

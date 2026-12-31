@@ -38,6 +38,7 @@ import { runPublicAuthCleanup } from "./auth/public-oauth-retention.mjs";
 import { closureSchedules, dispatchClosureSchedule } from "./auth/closure-schedule.mjs";
 import { PUBLISHING_CRON, runPublishingSchedule } from "./publication-release.mjs";
 import { digestToken, issueSession } from "./auth/session.mjs";
+import { assetsPhotosOptions } from "./photo-options.mjs";
 import { createAccountWorkspaceCandidateRouter } from "./account-workspace-candidate.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
 import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-section-config.mjs";
@@ -302,18 +303,10 @@ async function generateWithFallback(
     );
   }
 }
+export { assetsPhotosOptions };
 // Matches /photos and anything under it, also when percent-encoded, with
 // repeated leading slashes or in another case, so no spelling of the path
 // reaches the static assets.
-// Slice-2 (#165) ASSETS photo switch: default off. Only the exact
-// string "true" enables Worker pre-resolution through env.ASSETS;
-// absent any other value, generation and publish keep today's
-// bundled-catalog behavior and no photo file is ever fetched. The
-// /photos guard below is unchanged either way.
-export const assetsPhotosOptions = (env, url) =>
-  env.ASSETS_PHOTOS_ENABLED === "true" && typeof env.ASSETS?.fetch === "function"
-    ? { assets: env.ASSETS, baseUrl: url ? url.href : undefined }
-    : null;
 export function isStockPhotoPath(pathname) {
   let decoded = pathname;
   try {
