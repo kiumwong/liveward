@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildDigest, ciState, clean, overlaps } from "../scripts/repo-digest.mjs";
+import { buildDigest, ciState, clean, overlaps, publish } from "../scripts/repo-digest.mjs";
 
 const sha = "a".repeat(40);
 const pr = (number, extra = {}) => ({
@@ -49,6 +49,71 @@ test("digest reports failed steps, conflicts and overlapping files", () => {
   assert.match(out, /failed step: Lint \(ESLint\); job 7/);
   assert.match(out, /a\.js: #1, #2/);
   assert.match(out, /and 10 more/);
+});
+
+function fakeRepo({ issues = [], raceOnLabel = false, dropLabel = false } = {}) {
+  const state = { labels: new Set(), issues: [...issues], labelPosts: 0 };
+  const api = async (path, ...args) => {
+    const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : "GET";
+    const field = (name) =>
+      args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1) ?? undefined;
+    if (path === "repos/o/r/labels/repo-digest") {
+      if (!state.labels.has("repo-digest")) throw new Error("HTTP 404");
+      return { name: "repo-digest" };
+    }
+    if (path === "repos/o/r/labels") {
+      state.labelPosts += 1;
+      state.labels.add("repo-digest");
+      if (raceOnLabel) throw new Error("HTTP 422 already_exists");
+      return null;
+    }
+    if (path.startsWith("repos/o/r/issues?"))
+      return state.issues.filter((i) => i.state !== "closed" && i.labels.includes("repo-digest"));
+    if (path === "repos/o/r/issues") {
+      const issue = { number: 50, author: "github-actions[bot]", isPr: false, body: field("body") };
+      issue.labels = dropLabel ? [] : [field("labels[]")];
+      state.issues.push(issue);
+      return issue;
+    }
+    assert.equal(method, "PATCH");
+    const issue = state.issues.find((i) => path === `repos/o/r/issues/${i.number}`);
+    if (field("body")) issue.body = field("body");
+    if (field("state")) issue.state = field("state");
+    return issue;
+  };
+  return { state, api };
+}
+
+test("first digest run creates the label and issue, and later runs reuse them", async () => {
+  for (const raceOnLabel of [false, true]) {
+    const { state, api } = fakeRepo({ raceOnLabel });
+    assert.equal(await publish("o/r", "one", api), 50);
+    assert.equal(await publish("o/r", "two", api), 50);
+    assert.equal(state.labelPosts, 1);
+    assert.equal(state.issues.length, 1);
+    assert.equal(state.issues[0].body, "two");
+  }
+});
+
+test("digest never overwrites a pull request or someone else's issue", async () => {
+  const labels = ["repo-digest"];
+  const { state, api } = fakeRepo({
+    issues: [
+      { number: 1, author: "someone", isPr: false, labels, body: "theirs" },
+      { number: 2, author: "github-actions[bot]", isPr: true, labels, body: "pr" },
+    ],
+  });
+  assert.equal(await publish("o/r", "new", api), 50);
+  assert.deepEqual(
+    state.issues.map((i) => i.body),
+    ["theirs", "pr", "new"],
+  );
+});
+
+test("digest fails loudly and leaves no open duplicate if the label is lost", async () => {
+  const { state, api } = fakeRepo({ dropLabel: true });
+  await assert.rejects(publish("o/r", "one", api), /did not keep its label/);
+  assert.equal(state.issues[0].state, "closed");
 });
 
 test("digest workflow stays free, least-privilege and off untrusted code", () => {

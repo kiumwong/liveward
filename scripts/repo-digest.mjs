@@ -3,9 +3,6 @@
 // Usage: node scripts/repo-digest.mjs            print only
 //        node scripts/repo-digest.mjs --publish  update the digest issue
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -149,22 +146,70 @@ async function collect(repo, workflow, now) {
   };
 }
 
-async function publish(repo, body) {
-  const file = join(mkdtempSync(join(tmpdir(), "digest-")), "body.json");
-  const found = await gh(
+async function ensureLabel(repo, api) {
+  const read = () => api(`repos/${repo}/labels/${LABEL}`, "--jq", "{name}");
+  try {
+    return await read();
+  } catch {
+    // Missing on the first run: create it below.
+  }
+  try {
+    await api(
+      `repos/${repo}/labels`,
+      "-X",
+      "POST",
+      "-f",
+      `name=${LABEL}`,
+      "-f",
+      "description=Automatic repository summary for agents",
+    );
+  } catch {
+    // Another run may have created it first; the read below decides.
+  }
+  return read();
+}
+
+// `api` is injectable so tests can run this against an in-memory repository.
+export async function publish(repo, body, api = gh) {
+  await ensureLabel(repo, api);
+  const found = await api(
     `repos/${repo}/issues?labels=${LABEL}&state=open&per_page=100`,
     "--jq",
-    "[.[] | {number, author: .user.login}]",
+    "[.[] | {number, author: .user.login, isPr: (.pull_request != null)}]",
   );
   // Only ever overwrite an issue this workflow created itself.
-  const own = found.find((issue) => issue.author === BOT);
-  const payload = own
-    ? { body }
-    : { title: "Repo digest (updated automatically)", body, labels: [LABEL] };
-  writeFileSync(file, JSON.stringify(payload));
-  const target = own ? `repos/${repo}/issues/${own.number}` : `repos/${repo}/issues`;
-  const saved = await gh(target, "-X", own ? "PATCH" : "POST", "--input", file);
+  const own = found.find((issue) => issue.author === BOT && !issue.isPr);
+  const fields = "{number, labels: [.labels[].name]}";
+  const saved = own
+    ? await api(
+        `repos/${repo}/issues/${own.number}`,
+        "-X",
+        "PATCH",
+        "-f",
+        `body=${body}`,
+        "--jq",
+        fields,
+      )
+    : await api(
+        `repos/${repo}/issues`,
+        "-X",
+        "POST",
+        "-f",
+        "title=Repo digest (updated automatically)",
+        "-f",
+        `body=${body}`,
+        "-f",
+        `labels[]=${LABEL}`,
+        "--jq",
+        fields,
+      );
+  if (!saved.labels.includes(LABEL)) {
+    // Unlabelled, the next run could not find it and would open a duplicate.
+    await api(`repos/${repo}/issues/${saved.number}`, "-X", "PATCH", "-f", "state=closed");
+    throw new Error(`Digest issue #${saved.number} did not keep its label, so it was closed.`);
+  }
   console.log(`Digest issue #${saved.number} updated.`);
+  return saved.number;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
