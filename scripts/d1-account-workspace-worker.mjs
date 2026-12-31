@@ -50,6 +50,23 @@ const html =
 // The ordinary fixture page has none of that, which hid a client decode bug. Prompts that
 // carry the marker below get this page back from the mock provider.
 const ESCAPE_FIXTURE_MARKER = "ESCAPE-FIXTURE";
+// #69: the mock provider's section reply, used only with --sections-only.
+const SECTION_FIXTURE = {
+  sections: [
+    {
+      id: "hero",
+      kind: "hero",
+      fields: {
+        title: "Corner Cafe",
+        body: "Fresh coffee and pastries",
+        ctaLabel: "Visit",
+        ctaTarget: "contact",
+      },
+    },
+    { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso and croissants" } },
+    { id: "contact", kind: "contact", fields: { title: "Find us", body: "Come say hello" } },
+  ],
+};
 const escapedHtml =
   '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Rise &amp; Crumb</title>\n<style>\nbody { font-family: "Inter", sans-serif; }\n.a::after { content: "\\201C"; }\n</style>\n</head>\n<body>\n<h1>Rise &amp; Crumb — café 🍞</h1>\n<p>Path C:\\bakery\\menu, tab\there, "quoted" and \'single\'</p>\n"}</script>\n' +
   "<p>Fresh bread every morning</p>\n".repeat(120) +
@@ -209,7 +226,8 @@ export default {async fetch(req,env,ctx){
     const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(manifest));
     const manifestSha256=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");
     const measure=fixtureMeter();
-    const productionEnv={...env,FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+    const sectionsOn=req.headers.get("X-Fixture-Sections")==="on";
+    const productionEnv={...env,...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
@@ -218,7 +236,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
+      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
       : await productionWorkspaceRoute(req,productionEnv,{release:{manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});

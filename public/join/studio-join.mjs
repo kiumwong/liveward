@@ -2334,14 +2334,20 @@ async function bootstrapStudioJoinInner({
         action: "blocked",
         reason: "port_unavailable",
       };
-      // Shared head moved: palette re-opens fresh (or queues while
-      // locked) instead of previewing/CASing from stale bytes.
-      if (result?.action === "accept") paletteStudioHost?.notifySectionApplied().catch(() => {});
+      // Section receipts exist only for section-based sites, where colour
+      // editing is unsupported. A palette reopen here would reselect the
+      // website in the shared adapter mid-edit and refuse the next Undo or
+      // Redo as wrong_editor (#69 P0), so the palette is not reopened.
       return result;
     },
     onSectionPreviewPaint: () => paletteStudioHost?.beforeSectionPreview(),
   });
   doc.addEventListener?.("liveward:stage", () => {
+    sectionHost.sync().catch(() => {});
+  });
+  // #69 P0: the first Save gives a new website its first revision while
+  // the person stays in the editor; Sections binds to it without a reopen.
+  doc.addEventListener?.("liveward:canonical-saved", () => {
     sectionHost.sync().catch(() => {});
   });
   sectionHost.sync().catch(() => {});

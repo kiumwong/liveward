@@ -11,6 +11,8 @@ const project = new RegExp(
     uuid +
     "))?)?$",
 );
+// #69: read one section revision's rendered page (GET only).
+const revisionRead = new RegExp("^/api/projects/" + uuid + "/revisions/" + uuid + "$");
 const changed = () => Response.json({ error: "session_changed" }, { status: 409 });
 const invalid = () => Response.json({ error: "invalid_request" }, { status: 400 });
 const unavailable = () => Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
@@ -23,6 +25,7 @@ const exactError = (value, code) =>
 
 function permitted(path, method, mode) {
   if (path === "/api/projects") return method === "GET" || method === "POST";
+  if (typeof path === "string" && revisionRead.test(path)) return method === "GET";
   const match = typeof path === "string" && project.exec(path);
   if (!match) return false;
   if (match[3]) return mode === "test" && (match[4] ? method === "POST" : method === "GET");
