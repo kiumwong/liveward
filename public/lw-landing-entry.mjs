@@ -108,11 +108,50 @@ export function composeLandingPiece({
       },
       profile: async () => {
         const panel = doc.getElementById("profilePanel");
-        const btn = doc.getElementById("profileButton");
-        if (!panel || !btn) throw Error("profile_unavailable");
-        panel.hidden = false;
+        const btn = doc.getElementById("lw-landing-profile");
+        const menu = doc.getElementById("lw-account-menu");
+        if (!panel || !btn || !menu) throw Error("profile_unavailable");
+        const closeMenu = (returnFocus = false) => {
+          menu.hidden = true;
+          btn.setAttribute("aria-expanded", String(!panel.hidden));
+          if (returnFocus) btn.focus?.();
+        };
+        const openSettings = () => {
+          panel.hidden = false;
+          closeMenu();
+          doc.getElementById("publicAccountRefresh")?.click?.();
+          (doc.getElementById("profileHeading") ?? panel).focus?.();
+        };
+        doc.getElementById("lw-account-websites").onclick = () => {
+          closeMenu(true);
+          doc.getElementById("lw-landing-my-websites")?.click?.();
+        };
+        doc.getElementById("lw-account-settings").onclick = openSettings;
+        doc.getElementById("lw-account-signout").onclick = () => {
+          openSettings();
+          const dialog = doc.getElementById("accountSignOutDialog");
+          if (dialog && !dialog.open) {
+            doc.getElementById("accountSignOutStatus").textContent = "";
+            dialog.showModal();
+            doc.getElementById("accountSignOutCancel")?.focus?.();
+          }
+        };
+        menu.onkeydown = (event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          closeMenu(true);
+        };
+        if (!panel.hidden) {
+          doc.getElementById("profileClose")?.click?.();
+          return;
+        }
+        if (!menu.hidden) {
+          closeMenu(true);
+          return;
+        }
+        menu.hidden = false;
         btn.setAttribute("aria-expanded", "true");
-        (doc.getElementById("profileClose") ?? panel).focus?.();
+        doc.getElementById("lw-account-websites")?.focus?.();
       },
       editor: {
         focus: async () => {

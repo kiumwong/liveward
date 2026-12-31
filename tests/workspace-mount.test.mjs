@@ -79,7 +79,7 @@ test("44px patch + mount script present in candidate files", () => {
   assert.match(html, /Publishing isn't available yet/);
 });
 
-test("static and account-panel copy distinguish private save availability from disabled publishing", () => {
+test("static fallback and account-panel copy distinguish saving availability from explicit publication", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const auth = readFileSync(new URL("../public/studio-public-auth.js", import.meta.url), "utf8");
   const normalize = (s) => s.replace(/\s+/g, " ");
@@ -93,7 +93,7 @@ test("static and account-panel copy distinguish private save availability from d
   assert.doesNotMatch(auth, /Account saving and publishing are not available/);
   assert.match(
     auth,
-    /Private saving requires an available workspace\. Publishing is not available yet\./,
+    /Private saving requires an available workspace\. Your saved websites stay private unless you publish them\./,
   );
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
     assert.match(html, new RegExp('<button[^>]*id="' + id + '"[^>]*disabled[^>]*>', "s"));

@@ -182,7 +182,7 @@ test("profile refresh does not reload or inspect draft", async () => {
   await win.handlers.focus();
   assert.equal(landingSignIn.hidden, true);
   assert.equal(logout.hidden, false);
-  assert.equal(details.textContent, "Example Member");
+  assert.equal(details.textContent, "Name: Example Member");
   assert.equal(details.hidden, false);
   await logout.handlers.click();
   assert.equal(details.textContent, "");
@@ -310,4 +310,60 @@ test("runtime logout remains revocable with missing OAuth provider config", asyn
     "/api/auth/google/public/logout",
     "/api/auth/google/public/session",
   ]);
+});
+
+test("rapid refresh clears profile immediately and discards an in-flight account snapshot", async () => {
+  const el = () => ({
+    hidden: false,
+    textContent: "",
+    handlers: {},
+    addEventListener(type, fn) {
+      this.handlers[type] = fn;
+    },
+  });
+  const requests = [];
+  const details = el(),
+    state = el(),
+    refresh = el(),
+    logout = el(),
+    win = el();
+  mountPublicAccount({
+    client: { session: () => new Promise((resolve) => requests.push(resolve)) },
+    section: el(),
+    state,
+    signIn: el(),
+    refresh,
+    logout,
+    details,
+    win,
+  });
+  requests.shift()({
+    status: "authenticated",
+    profile: { name: "Account A", email: "a@example.test", email_verified: true },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(details.textContent, /Account A/);
+  assert.match(details.textContent, /Google verified/);
+  const first = refresh.handlers.click();
+  assert.equal(details.hidden, true);
+  assert.equal(details.textContent, "");
+  assert.equal(logout.disabled, true);
+  await win.handlers.focus();
+  requests.shift()({ status: "authenticated", profile: { name: "Account A" } });
+  await first;
+  assert.equal(details.hidden, true);
+  assert.equal(requests.length, 1);
+  requests.shift()({
+    status: "authenticated",
+    profile: { name: "Account B", email: "b@example.test", email_verified: false },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(details.textContent, /Account B/);
+  assert.match(details.textContent, /not verified/);
+  assert.doesNotMatch(details.textContent, /Account A/);
+  const unavailable = refresh.handlers.click();
+  requests.shift()({ status: "unavailable" });
+  await unavailable;
+  assert.equal(details.hidden, true);
+  assert.equal(details.textContent, "");
 });

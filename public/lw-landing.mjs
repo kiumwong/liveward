@@ -826,7 +826,18 @@ export function mountLanding({
       $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";
       $("lw-landing-quota-announcement").textContent = "";
     }
-    if (replaced) discardStagedChoices();
+    if (replaced) {
+      discardStagedChoices();
+      // The old account's pending confirmation/menu must not survive an
+      // identity change or an actual signed-out transition.
+      const accountDialog = $("accountSignOutDialog");
+      if (accountDialog?.open) accountDialog.close();
+      if ($("profilePanel") && !$("profilePanel").hidden) $("profileClose")?.click?.();
+    }
+    if (switched && $("lw-account-menu")) {
+      $("lw-account-menu").hidden = true;
+      $("lw-landing-profile").setAttribute("aria-expanded", "false");
+    }
     if (switched && signedIn) {
       for (const id of ["lw-sample", "lw-note"]) {
         const dialog = $(id);
@@ -1217,13 +1228,12 @@ export function mountLanding({
     else globalThis.location?.assign("/sign-in.html");
   };
   $("lw-landing-profile").onclick = async () => {
-    // Profile opens Account settings (Kevin dashboard/profile in the
-    // combined candidate); it never signs out immediately. Confirmed
-    // sign-out lives inside Account settings only.
+    // The profile entry opens account actions; sign-out always requires
+    // explicit confirmation and never happens from opening the menu.
     if (onProfile || auth?.openProfile) {
       try {
         await (onProfile ?? auth.openProfile)();
-        announce("Account settings. Your idea is kept.");
+        announce("Account actions. Your idea is kept.");
       } catch {
         announce("Account settings couldn't open. Your idea is kept.");
       }

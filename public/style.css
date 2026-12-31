@@ -3148,3 +3148,89 @@ html[data-workspace-mount="on"] #editor #editorSaveButton:not([hidden]) {
   border-color: var(--editor-green);
   font-weight: 650;
 }
+
+/* Account settings uses the approved V8 content rail and card spacing. */
+html[data-workspace-mount="on"] .profile-panel {
+  width: min(560px, calc(100% - 2 * clamp(16px, 4vw, 48px)));
+  margin: 24px auto;
+  padding: 24px;
+  border-radius: 16px;
+  color: #1c352c;
+  background: #fff;
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+}
+html[data-workspace-mount="on"] #profileHeading {
+  margin: 0;
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -1.3px;
+}
+html[data-workspace-mount="on"] #publicAccount h3 {
+  margin: 18px 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+}
+html[data-workspace-mount="on"] #publicAccountDetails {
+  padding: 16px;
+  background: #f6f8f5;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  color: #1c352c;
+  line-height: 1.8;
+}
+html[data-workspace-mount="on"] .profile-panel button,
+html[data-workspace-mount="on"] .profile-panel a {
+  min-height: 44px;
+}
+html[data-workspace-mount="on"] .profile-panel a:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] .profile-panel {
+    width: calc(100% - 32px);
+    margin: 18px auto;
+    padding: 18px;
+    border-radius: 13px;
+  }
+  html[data-workspace-mount="on"] #profileHeading {
+    font-size: 28px;
+  }
+}
+
+html[data-workspace-mount="on"] header:has(#lw-account-menu:not([hidden])) {
+  position: relative;
+}
+html[data-workspace-mount="on"] #lw-account-menu {
+  position: absolute;
+  top: 100%;
+  right: clamp(16px, 4vw, 48px);
+  width: min(224px, calc(100vw - 32px));
+  z-index: 30;
+  display: grid;
+  padding: 8px;
+  gap: 4px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+html[data-workspace-mount="on"] #lw-account-menu button {
+  text-align: left;
+  width: 100%;
+  min-height: 44px;
+}
+html[data-workspace-mount="on"] #accountSignOutDialog {
+  width: min(420px, calc(100% - 32px));
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 24px;
+}
+html[data-workspace-mount="on"] #accountSignOutDialog::backdrop {
+  background: rgba(28, 53, 44, 0.4);
+}
