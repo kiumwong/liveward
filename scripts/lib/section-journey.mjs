@@ -4,6 +4,15 @@
 // -> select -> edit heading -> Preview (no write) -> Apply (one revision) ->
 // Undo -> Redo -> reload and reopen from My websites. No inference, no spend.
 import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// A small real PNG for the photo editor's own-photo upload.
+const PHOTO_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 export async function runSectionJourney({ browser, width, listenerOrigin, get, counts, account }) {
   const label = `sections ${width}px`;
@@ -122,7 +131,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(first.draftVersion, 1, label + ": first Save");
     assert.equal(first.revision.sectionContractVersion, 1, label + ": stored as sections");
     assert.deepEqual(
-      first.revision.sections.filter((x) => x.photo).map((x) => x.id),
+      first.revision.sections.filter((x) => x.photos?.length).map((x) => x.id),
       ["hero", "menu"],
       label + ": photos stored with their sections",
     );
@@ -171,6 +180,92 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal((await current()).draftVersion, 4, label + ": Redo saved");
     await saved();
 
+    // 5b. Photos (#69): Replace the hero photo with an own photo and Add one
+    // through Studio's photo editor, Save each, and the site stays
+    // section-based; then edit a section again with both photos kept.
+    const pngPath = join(await mkdtemp(join(tmpdir(), "lw-section-photo-")), "photo.png");
+    await writeFile(pngPath, PHOTO_PNG);
+    const openPhotos = async () => {
+      await p.evaluate(() => {
+        const d = globalThis.document.querySelector('[data-inspector-group="components"]');
+        if (d && !d.open) d.open = true;
+        const sheet = globalThis.document.getElementById("lwPhotoSheetOpen");
+        if (sheet && sheet.getClientRects().length && !sheet.hidden) sheet.click();
+      });
+      await p.locator("#lwPhotoUpload").waitFor({ state: "attached", timeout: 20000 });
+    };
+    const stagePhoto = async (alt) => {
+      await p.evaluate(() => {
+        const r = globalThis.document.getElementById("lwPhotoRights");
+        if (r && !r.checked) r.click();
+      });
+      await p.locator("#lwPhotoUpload").setInputFiles(pngPath);
+      await p.waitForFunction(
+        () =>
+          /Photo ready|Apply to add it/.test(
+            globalThis.document.getElementById("lwPhotoLive")?.textContent,
+          ),
+        {},
+        { timeout: 20000 },
+      );
+      await p.evaluate((text) => {
+        const a = globalThis.document.getElementById("lwPhotoAlt");
+        a.value = text;
+        a.dispatchEvent(new Event("input", { bubbles: true }));
+      }, alt);
+      await p.evaluate(() => globalThis.document.getElementById("lwPhotoApply").click());
+    };
+    const savedAsSections = async (re, why) => {
+      const before = (await current()).draftVersion;
+      await p.evaluate(() => globalThis.document.getElementById("workspaceSave").click());
+      await p.waitForFunction(
+        (v) =>
+          globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+            "Saved" && v !== null,
+        before,
+        { timeout: 20000 },
+      );
+      const head = await current();
+      assert.ok(head.draftVersion > before, label + ": " + why + " saved");
+      assert.equal(
+        head.revision.sectionContractVersion,
+        1,
+        label + ": " + why + " kept as sections",
+      );
+      assert.match(JSON.stringify(head.revision.sections), re, label + ": " + why + " stored");
+      return head;
+    };
+    await openPhotos();
+    await stagePhoto("Our counter");
+    await waitHtml(/alt="Our counter"/);
+    const replaced = await savedAsSections(/Our counter/, "photo Replace");
+    assert.match(
+      JSON.stringify(replaced.revision.sections[0].photos),
+      /data:image\/(?:webp|png|jpeg);base64,/,
+      label + ": own photo embedded in the hero",
+    );
+    await p.evaluate(() => globalThis.document.getElementById("lwPhotoAdd").click());
+    await stagePhoto("Added photo");
+    await waitHtml(/alt="Added photo"/);
+    await savedAsSections(/Added photo/, "photo Add");
+    // On a phone the photo editor is a sheet; close it before Sections.
+    await p.evaluate(() => {
+      const c = globalThis.document.getElementById("lwPhotoSheetClose");
+      if (c && c.getClientRects().length) c.click();
+    });
+    await openSections();
+    await panel.locator("[data-section-select]").selectOption("hero");
+    await panel.locator("[data-section-title]").fill("Morning Cafe");
+    await act("preview");
+    await act("apply");
+    await waitHtml(/Morning Cafe/);
+    await saved();
+    const afterPhotos = await current();
+    assert.equal(afterPhotos.revision.sections[0].fields.title, "Morning Cafe");
+    assert.match(await html(), /alt="Our counter"/, label + ": photos kept through a section edit");
+    assert.match(await html(), /alt="Added photo"/);
+    const photoVersion = afterPhotos.draftVersion;
+
     // 6. Reload and reopen from My websites: the same page, still editable.
     const id = await projectId();
     const exact = await html();
@@ -209,7 +304,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     // 7. A whole-page edit (the same commit path as photos, Refine and
     // colours) is saved as a whole page, never refused, and reopens exactly;
     // Sections then truthfully report that they are unavailable.
-    const whole = exact.replace("Evening Cafe", "Evening Cafe and Bakery");
+    const whole = exact.replace("Morning Cafe", "Morning Cafe and Bakery");
     assert.notEqual(whole, exact);
     await p.evaluate((next) => {
       const code = globalThis.document.getElementById("code");
@@ -217,7 +312,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
       code.dispatchEvent(new Event("input"));
       code.dispatchEvent(new Event("change"));
     }, whole);
-    await waitHtml(/Evening Cafe and Bakery/);
+    await waitHtml(/Morning Cafe and Bakery/);
     const beforeWhole = writes.length;
     await p.locator("#workspaceSave").click();
     await saved();
@@ -227,7 +322,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
       label + ": one whole-page Save",
     );
     const asPage = await current();
-    assert.equal(asPage.draftVersion, 5, label + ": whole-page Save stored");
+    assert.equal(asPage.draftVersion, photoVersion + 1, label + ": whole-page Save stored");
     assert.equal(asPage.revision.documentContractVersion, 1);
     assert.equal(asPage.revision.html, whole);
     await p.reload();
@@ -258,7 +353,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(counts.generation, generations + 1, label + ": still no further generation");
     assert.equal(errors.length, 0, errors.join("; ").slice(0, 300));
     console.log(
-      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
+      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> photo Replace and Add saved as sections -> section edit again -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
     );
   } finally {
     await context.close();

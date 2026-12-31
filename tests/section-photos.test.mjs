@@ -1,7 +1,8 @@
 // #69 photos in section layouts (founder decision, Dec 31): a section carries
-// one embedded catalog photo; alt text and credits come from the catalog; the
-// Create path picks photos the way HTML pages do and embeds them from the
-// photo files. Local files only: no network, no inference.
+// its photos as the exact tags Studio's photo editor reads and writes; credits
+// come from catalog ids; Create picks photos the way HTML pages do and embeds
+// them from the photo files; a photo-only change saved over a section
+// revision keeps the sections. Local files only: no network, no inference.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -16,9 +17,26 @@ import {
   sectionMessages,
 } from "../src/section-generation.mjs";
 import { editSection } from "../src/workspace/section-edit.mjs";
+import { liftSectionPhotos } from "../src/section-photo-lift.mjs";
+import {
+  applySlotEdit,
+  insertPhotoSlot,
+  listPhotoSlots,
+  removePhotoSlot,
+} from "../public/lw-photo-slots.mjs";
+import { CONTENT_CSP } from "../public/content-csp.js";
 import { photoName } from "../src/curated-preresolve.mjs";
 
 const src = "data:image/webp;base64," + "QUJD".repeat(500);
+const catalogPhoto = (asset) => ({
+  attrs: [
+    ["class", "lw-photo"],
+    ["src", src],
+    ["alt", asset.title],
+    ["data-liveward-asset", asset.id],
+    ["data-slot", asset.slot],
+  ],
+});
 const coffee = PHOTO_ASSETS.filter((a) => a.industry === "coffee");
 const base = () => ({
   id: "draft",
@@ -33,7 +51,7 @@ const base = () => ({
         ctaLabel: "Visit",
         ctaTarget: "contact",
       },
-      photo: { asset: coffee[0].id, src },
+      photos: [catalogPhoto(coffee[0])],
     },
     { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso" } },
     { id: "contact", kind: "contact", fields: { title: "Contact", body: "Say hi" } },
@@ -50,24 +68,33 @@ const assets = {
   },
 };
 
-test("contract: one embedded catalog photo on photo kinds only, within budget", () => {
+test("contract: photo tags from a fixed attribute list, on photo kinds only, within budget", () => {
   validateManifest(base());
   const bad = (mutate) => {
     const r = base();
     mutate(r);
     assert.throws(() => validateManifest(r), /Invalid photo/);
   };
-  bad((r) => (r.sections[2].photo = { asset: coffee[1].id, src }));
-  bad((r) => (r.sections[0].photo.src = "https://example.com/a.webp"));
-  bad((r) => (r.sections[0].photo.src = "data:image/svg+xml;base64,QUJD"));
-  bad((r) => (r.sections[0].photo.asset = "Not An Id"));
-  bad((r) => (r.sections[0].photo.alt = "model-written"));
-  bad((r) => (r.sections[0].photo.src = "data:image/webp;base64," + "A".repeat(46000)));
-  bad((r) => (r.sections[1].photo = { asset: coffee[0].id, src }));
-  assert.ok(MAX_MANIFEST_BYTES > 65536 + 110000);
+  const attr = (r, name, value) => {
+    r.sections[0].photos[0].attrs.find((a) => a[0] === name)[1] = value;
+  };
+  bad((r) => (r.sections[2].photos = [catalogPhoto(coffee[1])]));
+  bad((r) => attr(r, "src", "https://example.com/a.webp"));
+  bad((r) => attr(r, "src", "data:image/svg+xml;base64,QUJD"));
+  bad((r) => attr(r, "data-liveward-asset", "Not An Id"));
+  bad((r) => attr(r, "class", "x onload"));
+  bad((r) => r.sections[0].photos[0].attrs.push(["onerror", "x"]));
+  bad((r) => r.sections[0].photos[0].attrs.push(["style", "background:url(x)"]));
+  bad((r) => r.sections[0].photos[0].attrs.push(["alt", "twice"]));
+  bad((r) => (r.sections[0].photos[0].attrs = [["alt", "no src"]]));
+  bad((r) => (r.sections[1].photosBefore = [catalogPhoto(coffee[1])]));
+  bad((r) => (r.sections[0].photosAfter = [catalogPhoto(coffee[1])]));
+  bad((r) => (r.sections[0].credits = [coffee[0].id]));
+  bad((r) => (r.sections[2].credits = ["Not An Id"]));
+  assert.ok(MAX_MANIFEST_BYTES > 65536 + 160000);
 });
 
-test("render: catalog alt text, page credits, CONTENT_CSP-safe, exact repair holds", () => {
+test("render: the stored tag as is, catalog credits, exact repair holds", () => {
   const { html } = renderRevision(base());
   assert.match(
     html,
@@ -76,19 +103,21 @@ test("render: catalog alt text, page credits, CONTENT_CSP-safe, exact repair hol
     ),
   );
   assert.match(html, /Illustrative stock photos: “[^”]+” by /);
-  assert.doesNotMatch(html, /https?:\/\/[^"]*\.webp/);
   assert.ok(exactRepair(html));
-  // An id the catalog doesn't know never renders.
+  // An id the catalog doesn't know never renders or credits.
   const r = base();
-  r.sections[0].photo.asset = "nowhere.hero";
+  r.sections[0].photos[0].attrs[3][1] = "nowhere.hero";
   assert.throws(() => renderRevision(r), /Invalid photo/);
+  const c = base();
+  c.sections[2].credits = ["nowhere.hero"];
+  assert.throws(() => renderRevision(c), /Invalid photo/);
 });
 
 test("a text edit keeps the section's photo; the stored shape stays exact", () => {
   const stored = { ...base(), id: "rev-0" };
   const edited = editSection(stored, "hero", { title: "Evening Cafe" });
   assert.equal(edited.ok, true);
-  assert.deepEqual(edited.revision.sections[0].photo, base().sections[0].photo);
+  assert.deepEqual(edited.revision.sections[0].photos, base().sections[0].photos);
   assert.deepEqual(Object.keys(edited.revision.sections[1]).sort(), ["fields", "id", "kind"]);
 });
 
@@ -118,7 +147,7 @@ test("reply parsing keeps photo wishes out of the revision and drops ones the co
   const parsed = revisionAndPhotosFromReply(
     JSON.stringify({
       sections: [
-        { ...base().sections[0], photo: "Three-Lattes" },
+        { id: "hero", kind: "hero", fields: base().sections[0].fields, photo: "Three-Lattes" },
         { ...base().sections[1], photo: 7 },
         { ...base().sections[2], photo: "x" },
       ],
@@ -152,7 +181,9 @@ test("Create: photos embedded from the photo files, page renders and repairs exa
     baseUrl: "https://studio.test/",
   });
   assert.deepEqual(
-    result.revision.sections.filter((s) => s.photo).map((s) => [s.id, s.photo.asset]),
+    result.revision.sections
+      .filter((s) => s.photos)
+      .map((s) => [s.id, s.photos[0].attrs.find((a) => a[0] === "data-liveward-asset")[1]]),
     [
       ["hero", coffee[0].id],
       ["menu", coffee[1].id],
@@ -168,5 +199,87 @@ test("Create: photos embedded from the photo files, page renders and repairs exa
   const failed = await attachSectionPhotos(bare, [{ sectionId: "hero", name: "x" }], {
     assets: { fetch: async () => new Response(null, { status: 404 }) },
   });
-  assert.ok(failed.sections.every((s) => !s.photo));
+  assert.ok(failed.sections.every((s) => !s.photos));
+});
+
+const META = `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">`;
+const page = (r) => renderRevision(r).html.replace(META, "");
+const upload = "data:image/jpeg;base64," + "/9j/".repeat(300);
+
+test("photo editor changes saved over sections keep the sections, byte for byte", () => {
+  let rev = { ...base(), id: "rev-0" };
+  rev.sections[1].photos = [catalogPhoto(coffee[1])];
+  const steps = [
+    ["alt", (h) => applySlotEdit(h, listPhotoSlots(h)[0].id, { alt: "Lattes" }).html],
+    [
+      "framing",
+      (h) =>
+        applySlotEdit(h, listPhotoSlots(h)[0].id, {
+          frameDesktop: { x: 30, y: 40, zoom: 1.5 },
+          framePhone: { x: 60, y: 50, zoom: 1 },
+        }).html,
+    ],
+    [
+      "replace with own photo",
+      (h) =>
+        applySlotEdit(h, listPhotoSlots(h)[1].id, {
+          src: upload,
+          source: "upload:local",
+          alt: "Our counter",
+        }).html,
+    ],
+    ["decorative", (h) => applySlotEdit(h, listPhotoSlots(h)[0].id, { decorative: true }).html],
+    [
+      "add after the selected photo",
+      (h) =>
+        insertPhotoSlot(h, {
+          src: upload,
+          alt: "Added",
+          placement: "after-selected",
+          anchorId: listPhotoSlots(h)[0].id,
+        }).html,
+    ],
+    [
+      "add at the top",
+      (h) => insertPhotoSlot(h, { src: upload, alt: "Top", placement: "top" }).html,
+    ],
+    [
+      "add at the end",
+      (h) => insertPhotoSlot(h, { src: upload, alt: "End", placement: "end" }).html,
+    ],
+    ["remove an added photo", (h) => removePhotoSlot(h, listPhotoSlots(h)[2].id).html],
+    ["remove the hero photo", (h) => removePhotoSlot(h, listPhotoSlots(h)[1].id).html],
+  ];
+  for (const [name, change] of steps) {
+    const html = change(page(rev));
+    const lifted = liftSectionPhotos(rev, html);
+    assert.ok(lifted, name + ": kept as sections");
+    assert.equal(page(lifted), html, name + ": renders back exactly");
+    validateManifest(lifted);
+    rev = lifted;
+  }
+  // The replaced stock photo keeps its credit line, as Studio left it.
+  assert.deepEqual(rev.sections[2].credits, [coffee[0].id, coffee[1].id]);
+  // Text edits through the section panel keep every photo.
+  const edited = editSection(rev, "hero", { title: "Evening Cafe" });
+  assert.equal(edited.ok, true);
+  assert.deepEqual(edited.revision.sections[0].photosBefore, rev.sections[0].photosBefore);
+  assert.deepEqual(edited.revision.sections[2].photosAfter, rev.sections[2].photosAfter);
+});
+
+test("anything but a photo change is not lifted: the page is saved whole, as before", () => {
+  const rev = { ...base(), id: "rev-0" };
+  const html = page(rev);
+  for (const changed of [
+    html.replace("Fresh coffee", "Fresh tea"),
+    html.replace("</style>", "body{color:red}</style>"),
+    html.replace("<h1>", '<h1 class="x">'),
+    html.replace('<img class="lw-photo"', '<img onerror="x" class="lw-photo"'),
+    html.replace('class="lw-photo"', 'class="lw-photo" style="background:url(x)"'),
+    html.replace("</body>", "<script>x</script></body>"),
+    html.replace("</body>", '<img src="https://example.com/x.png" alt=""></body>'),
+    html.replace(/Illustrative stock photos: [^<]*/, "Photos by me."),
+    html.replace("</head>", META + "</head>"),
+  ])
+    assert.equal(liftSectionPhotos(rev, changed), null);
 });

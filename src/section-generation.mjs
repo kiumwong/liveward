@@ -6,7 +6,6 @@
 // WORKSPACE_SECTION_EDITING switch.
 import {
   MAX_PHOTO_SRC_CHARS,
-  MAX_PHOTOS_CHARS,
   MAX_SECTION_PHOTOS,
   PHOTO_KINDS,
   validateManifest,
@@ -23,7 +22,11 @@ import {
 } from "./generation.mjs";
 import { photoAsset, PHOTO_ASSETS, tryRenderRevision } from "./section-render.mjs";
 import { photoName } from "./curated-preresolve.mjs";
-import { resolvePhotoEmbeds } from "./photo-resolver.mjs";
+import {
+  MAX_PHOTO_CHARS_PER_PAGE,
+  MAX_PHOTOS_PER_PAGE,
+  resolvePhotoEmbeds,
+} from "./photo-resolver.mjs";
 import { detectCuratedIndustry } from "../public/curated-detection.js";
 import { scrubInventedFacts, userSourceText } from "./facts.mjs";
 import { repairDocument } from "../public/design.js";
@@ -174,7 +177,7 @@ export function chooseSectionPhotos(revision, wishes) {
   return chosen
     .filter((c) => c.asset)
     .sort((a, b) => order.get(a.sectionId) - order.get(b.sectionId))
-    .slice(0, MAX_SECTION_PHOTOS)
+    .slice(0, MAX_PHOTOS_PER_PAGE)
     .map(({ sectionId, asset }) => ({ sectionId, asset }));
 }
 
@@ -189,18 +192,26 @@ export async function attachSectionPhotos(revision, wishes, { assets, baseUrl } 
     selections: chosen.map((c) => ({ slot: c.asset.slot, assetId: c.asset.id })),
     assets,
     baseUrl,
-    budgetChars: MAX_PHOTOS_CHARS - MAX_SECTION_PHOTOS * 100,
+    budgetChars: MAX_PHOTO_CHARS_PER_PAGE,
   });
   const photos = new Map();
   chosen.forEach((c, i) => {
     const src = embeds[i]?.src;
     if (typeof src === "string" && src.length <= MAX_PHOTO_SRC_CHARS && photoAsset(c.asset.id))
-      photos.set(c.sectionId, { asset: c.asset.id, src });
+      photos.set(c.sectionId, {
+        attrs: [
+          ["class", "lw-photo"],
+          ["src", src],
+          ["alt", c.asset.title],
+          ["data-liveward-asset", c.asset.id],
+          ["data-slot", c.asset.slot],
+        ],
+      });
   });
   return {
     ...revision,
     sections: revision.sections.map((s) =>
-      photos.has(s.id) ? { ...s, photo: photos.get(s.id) } : s,
+      photos.has(s.id) ? { ...s, photos: [photos.get(s.id)] } : s,
     ),
   };
 }

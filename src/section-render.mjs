@@ -15,7 +15,8 @@
 // - Section ids are validated identifiers; they are used as element ids and
 //   in-page "#id" links only.
 import { CONTENT_CSP } from "../public/content-csp.js";
-import { validateManifest } from "./section.mjs";
+import { PHOTO_FIGURE_STYLE, photoAttr, validateManifest } from "./section.mjs";
+import { emitPhoneFrameCss } from "../public/lw-photo-slots.mjs";
 import { adaptPixabayCatalog } from "./pixabay-catalog-adapter.mjs";
 import { PIXABAY_PHOTO_CATALOG } from "../public/pixabay-photos.js";
 import { curatedCreditsFooter } from "../public/curated-credits.js";
@@ -28,6 +29,8 @@ const PHOTOS = new Map(PHOTO_ASSETS.map((a) => [a.id, a]));
 export const photoAsset = (id) => PHOTOS.get(id) ?? null;
 
 export const RENDERER_VERSION = 1;
+// The same page cap as a saved whole page (src/workspace/document.mjs).
+const MAX_PAGE_CHARS = 160000;
 
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ESCAPES[c]);
@@ -123,7 +126,7 @@ p{margin:0 0 16px;white-space:pre-line;max-width:70ch}
 .lw-split{display:grid;gap:28px;align-items:center}
 .lw-photo{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:8px;background:var(--lw-alt)}
 .lw-hero .lw-photo{background:color-mix(in srgb,var(--lw-on-primary) 12%,transparent)}
-@media (min-width:800px){.lw-split{grid-template-columns:1fr 1fr;gap:40px}}
+@media (min-width:800px){.lw-split:has(img){grid-template-columns:1fr 1fr;gap:40px}}
 @media (max-width:600px){section,header,footer{padding:40px 0}.lw-hero{padding:56px 0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
@@ -140,11 +143,16 @@ function cta(fields) {
   return `<a class="lw-cta" href="#${escapeHtml(fields.ctaTarget)}">${escapeHtml(fields.ctaLabel)}</a>`;
 }
 
-function photo({ asset, src }) {
-  const a = photoAsset(asset);
-  if (!a) throw Error("Invalid photo");
-  return `<img class="lw-photo" src="${src}" alt="${escapeHtml(a.title)}" data-liveward-asset="${escapeHtml(a.id)}" data-slot="${escapeHtml(a.slot)}">`;
+// One stored photo, as the exact tag Studio's photo editor reads and writes.
+function photo(p) {
+  const asset = photoAttr(p, "data-liveward-asset");
+  if (asset !== null && !photoAsset(asset)) throw Error("Invalid photo");
+  const tag = p.attrs.length
+    ? `<img${p.attrs.map(([n, v]) => ` ${n}="${escapeHtml(v)}"`).join("")}>`
+    : "";
+  return p.figure ? `<figure style="${PHOTO_FIGURE_STYLE}">${tag}</figure>` : tag;
 }
+const photoList = (list) => (Array.isArray(list) ? list.map(photo).join("") : "");
 function renderSection(section, index, h1Index) {
   const { id, kind } = section;
   const f = section.fields ?? {};
@@ -155,8 +163,8 @@ function renderSection(section, index, h1Index) {
     return `<footer ${attrs} class="lw-footer"><div class="lw-wrap">${heading(kind, f.title)}${paragraph(f.body)}</div></footer>`;
   const cls = kind === "hero" ? "lw-hero" : index % 2 ? "lw-alt" : "";
   const text = `${heading(kind, f.title, index === h1Index ? 1 : 2)}${paragraph(f.body)}${cta(f)}`;
-  const inner = section.photo
-    ? `<div class="lw-wrap lw-split"><div>${text}</div>${photo(section.photo)}</div>`
+  const inner = Array.isArray(section.photos)
+    ? `<div class="lw-wrap lw-split"><div>${text}</div>${photoList(section.photos)}</div>`
     : `<div class="lw-wrap">${text}</div>`;
   return `<section ${attrs}${cls ? ` class="${cls}"` : ""}>${inner}</section>`;
 }
@@ -183,9 +191,20 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
   const alt = `[data-liveward-theme="1"] {\n  --lw-alt: ${themeColors(theme).alt};\n}\n`;
   const body = revision.sections.map((s, i) => renderSection(s, i, h1Index)).join("\n");
   // The same credits footer as photo pages, for the photos actually shown.
-  const credits = curatedCreditsFooter(
-    revision.sections.filter((s) => s.photo).map((s) => photoAsset(s.photo.asset)),
-  );
+  const sections = revision.sections;
+  const shown = [
+    ...(sections[0].photosBefore ?? []),
+    ...sections.flatMap((s) => s.photos ?? []),
+    ...(sections[sections.length - 1].photosAfter ?? []),
+  ];
+  const lastSection = sections[sections.length - 1];
+  const creditIds = Array.isArray(lastSection.credits)
+    ? lastSection.credits
+    : shown.map((p) => photoAttr(p, "data-liveward-asset")).filter(Boolean);
+  if (creditIds.some((id) => !photoAsset(id))) throw Error("Invalid photo");
+  const credits = curatedCreditsFooter(creditIds.map(photoAsset));
+  const before = photoList(sections[0].photosBefore);
+  const after = photoList(sections[sections.length - 1].photosAfter);
   const html =
     `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CONTENT_CSP}">` +
@@ -193,9 +212,12 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
     `<meta name="generator" content="liveward-sections/${RENDERER_VERSION}">` +
     `<title>${escapeHtml(pageTitle)}</title>` +
     `<style>${theme}${alt}${BASE_CSS}</style></head>` +
-    `<body data-liveward-theme="1">\n${body}\n${credits ? credits + "\n" : ""}</body></html>`;
+    `<body data-liveward-theme="1">${before}\n${body}\n${credits}\n${after}</body></html>`;
+  // Per-photo phone framing, written exactly as the photo editor writes it.
+  const page = emitPhoneFrameCss(html);
+  if (page.length > MAX_PAGE_CHARS) throw Error("Page too large");
   return {
-    html,
+    html: page,
     sections: revision.sections.map((s) => s.id),
     manifest: sectionManifest(revision),
   };
@@ -235,6 +257,7 @@ const DIAGNOSTICS = [
   [/Invalid text/, "invalid_text"],
   [/Invalid record/, "invalid_record"],
   [/Invalid photo/, "invalid_photo"],
+  [/Page too large/, "page_too_large"],
   [/Invalid theme CSS/, "invalid_theme"],
   [/Theme contrast below minimum/, "theme_contrast"],
   [/Invalid language/, "invalid_language"],

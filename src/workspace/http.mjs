@@ -2,7 +2,13 @@ import { workspaceModeAllowed } from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { MAX_REVISIONS } from "./revisions.mjs";
-import { MAX_MANIFEST_BYTES, exactSectionKeys, validateManifest } from "../section.mjs";
+import {
+  MAX_MANIFEST_BYTES,
+  exactSectionKeys,
+  storedSections,
+  validateManifest,
+} from "../section.mjs";
+import { liftSectionPhotos } from "../section-photo-lift.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
 import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
 import { revisionProblems } from "../section-rules.mjs";
@@ -583,7 +589,7 @@ export function createWorkspaceHttp({
           exactKeys(body, ["operationId", "baseRevisionId", "draftVersion", "revision"]);
         if (sectionSave && (body.baseRevisionId !== null || body.draftVersion !== 0))
           return error("invalid_request", 400);
-        const saved = sectionSave ? savedSectionRevision(body.revision) : null;
+        let saved = sectionSave ? savedSectionRevision(body.revision) : null;
         if (
           !(sectionSave
             ? saved !== null
@@ -602,6 +608,28 @@ export function createWorkspaceHttp({
         )
           return error("invalid_request", 400);
         if (!revisions) return error("capacity_unavailable", 503);
+        // A whole-page Save over a section revision keeps the sections when
+        // the only change is to photos (Studio's photo editor) and the
+        // sections render back to exactly the saved page (#69). Anything
+        // else is stored as the whole page it is.
+        if (!sectionSave && sectionEditing === true && body.baseRevisionId !== null) {
+          const head =
+            typeof revisions.revisionAt === "function"
+              ? await revisions.revisionAt({
+                  ...context,
+                  projectId: match[1],
+                  revisionId: body.baseRevisionId,
+                })
+              : null;
+          if (head?.status === "ok" && head.revisionId === body.baseRevisionId) {
+            const stored = checkRevision(head.revision, body.baseRevisionId);
+            if (isStructured(stored)) {
+              const lifted = liftSectionPhotos(stored, body.document.html);
+              if (lifted && !revisionProblems(lifted).length)
+                saved = { ...lifted, id: "draft", sections: storedSections(lifted.sections) };
+            }
+          }
+        }
         const result = await revisions.apply({
           ...context,
           projectId: match[1],

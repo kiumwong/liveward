@@ -702,21 +702,57 @@ test("Create page saved unchanged keeps its sections and reopens in Studio (#69 
   assert.match(after.project.revision.html, /Evening Cafe/);
   assert.doesNotMatch(after.project.revision.html, /Content-Security-Policy/);
 
-  // A whole-page Save (photo, Refine, colours) is kept as a whole page, and
-  // the site then reports that sections are unavailable instead of refusing it.
-  const before = posts.length;
-  const whole = after.project.revision.html.replace("Evening", "Late");
-  const wholeSaved = await client.save({
+  // A photo change from Studio's photo editor, saved as the whole page, is
+  // kept as sections: the server reads the photo back into the hero.
+  const { insertPhotoSlot } = await import("../public/lw-photo-slots.mjs");
+  const withPhoto = insertPhotoSlot(after.project.revision.html, {
+    src: "data:image/jpeg;base64," + "/9j/".repeat(200),
+    alt: "Our counter",
+    placement: "top",
+  }).html;
+  const photoSaved = await client.save({
     projectId,
     baseRevisionId: after.project.revisionId,
     draftVersion: 2,
+    html: withPhoto,
+  });
+  assert.equal(photoSaved.status, "confirmed");
+  const stillSections = (await (await f.request(1, f.refA, "/api/projects/" + projectId)).json())
+    .project;
+  assert.equal(stillSections.draftVersion, 3);
+  assert.equal(stillSections.revision.sectionContractVersion, 1, "photo change kept as sections");
+  assert.equal(stillSections.revision.sections[0].photosBefore.length, 1);
+  const afterPhoto = await client.reopen(projectId);
+  assert.equal(afterPhoto.project.structured, true);
+  assert.equal(afterPhoto.project.revision.html, withPhoto);
+  // ...and the section panel can keep editing it.
+  const again = await f.request(1, f.refA, `/api/projects/${projectId}/draft/section`, "POST", {
+    operationId: uid(),
+    baseRevisionId: afterPhoto.project.revisionId,
+    draftVersion: 3,
+    sectionId: "hero",
+    changes: { title: "Late Cafe" },
+  });
+  assert.equal(again.status, 200);
+  const latest = await client.reopen(projectId);
+  assert.match(latest.project.revision.html, /Late Cafe/);
+  assert.match(latest.project.revision.html, /alt="Our counter"/);
+
+  // Any other whole-page Save (Refine, colours) is kept as a whole page, and
+  // the site then reports that sections are unavailable instead of refusing it.
+  const before = posts.length;
+  const whole = latest.project.revision.html.replace("Late Cafe", "Night Cafe");
+  const wholeSaved = await client.save({
+    projectId,
+    baseRevisionId: latest.project.revisionId,
+    draftVersion: 4,
     html: whole,
   });
   assert.equal(wholeSaved.status, "confirmed");
   assert.equal(posts.length, before + 1);
   const asPage = await client.reopen(projectId);
   assert.equal(asPage.status, "ok");
-  assert.equal(asPage.project.draftVersion, 3);
+  assert.equal(asPage.project.draftVersion, 5);
   assert.equal(asPage.project.structured, undefined);
   assert.equal(asPage.project.revision.html, whole);
 });
