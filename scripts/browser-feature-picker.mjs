@@ -248,13 +248,18 @@ try {
     // the code tab; revealing the preview must show that new page.
     const firstMarker = lastMarker;
     await tab.click("#showCode");
-    // #281/Dot: click the visible Refine disclosure summary (real pointer),
-    // verify 44px geometry + expansion; no hidden-tab programmatic click.
+    // #281/Dot: use the visible Refine control for the actual mount mode.
+    // Workspace-on: disclosure summary (real pointer, 44px + expansion).
+    // Workspace-off: summary is hidden by design, legacy Refine tab visible.
     const refineSummary = tab.locator('[data-inspector-group="refine"] > summary');
-    await refineSummary.scrollIntoViewIfNeeded();
-    const summaryBox = await refineSummary.boundingBox();
-    assert.ok(summaryBox && summaryBox.height >= 44, "Refine summary under 44px");
-    await refineSummary.click();
+    if (await refineSummary.isVisible()) {
+      await refineSummary.scrollIntoViewIfNeeded();
+      const summaryBox = await refineSummary.boundingBox();
+      assert.ok(summaryBox && summaryBox.height >= 44, "Refine summary under 44px");
+      await refineSummary.click();
+    } else {
+      await tab.click("#tabRefine");
+    }
     await tab.locator("#refineInput").waitFor({ state: "visible" });
     await tab.fill("#refineInput", "Make the menu warmer.");
     await tab.click("#refine");

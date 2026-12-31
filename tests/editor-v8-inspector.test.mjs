@@ -90,5 +90,8 @@ test("Dot #295: focus visible summary, honest whole-site refine placeholder", ()
   const fixture = read("scripts/browser-feature-picker.mjs");
   assert.match(fixture, /data-inspector-group="refine".*summary/);
   assert.match(fixture, /summaryBox\.height >= 44/);
-  assert.doesNotMatch(fixture, /#tabRefine/);
+  // Dot #303: fixture is mode-aware; legacy tab only when summary hidden.
+  assert.match(fixture, /refineSummary\.isVisible\(\)/);
+  assert.match(fixture, /tab\.click\("#tabRefine"\)/);
+  assert.doesNotMatch(html, /id="sectionsSummary" tabindex="-1"/);
 });

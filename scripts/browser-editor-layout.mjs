@@ -148,6 +148,24 @@ try {
       );
       await summary.click({ trial: true });
     }
+    // Dot #303: all four summaries in normal Tab order (no tabindex=-1),
+    // and Page sections toggles by keyboard Enter/Space, not only pointer.
+    const tabIndexes = await summaries.evaluateAll((els) => els.map((el) => el.tabIndex));
+    assert.deepEqual(tabIndexes, [0, 0, 0, 0], `on ${width}x${height}: summary tabIndex`);
+    const sections = page.locator("#sectionsSummary");
+    await sections.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(
+      await page.locator('[data-inspector-group="sections"]').evaluate((el) => el.open),
+      false,
+      `on ${width}x${height}: Enter must collapse Page sections`,
+    );
+    await page.keyboard.press("Space");
+    assert.equal(
+      await page.locator('[data-inspector-group="sections"]').evaluate((el) => el.open),
+      true,
+      `on ${width}x${height}: Space must reopen Page sections`,
+    );
     // Components expands to the photo upload; Refine expands to its input.
     await page.locator('[data-inspector-group="components"] > summary').click();
     assert.ok(
