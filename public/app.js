@@ -265,6 +265,7 @@ const PUBLISHING_AVAILABLE = false;
 const PUBLISHING_UNAVAILABLE_COPY = PUBLIC_WORKSPACE_BOOT
   ? "Publishing isn't available yet."
   : "Publishing isn't available yet — this is a temporary workspace for this session only.";
+const PUBLISH_NEEDS_WEBSITE_COPY = "Create or open a website to publish it.";
 // #62: set only by the join layer, after the server's publishing switch answers
 // true. Usable only while a verified account has a saved website open. The
 // founder-token code below stays unreachable either way.
@@ -274,8 +275,8 @@ function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
   const ready = publishReady();
   if (publishHost) {
-    $("reviewButton").textContent = ready ? "Review & publish" : PUBLISHING_UNAVAILABLE_COPY;
-    $("lw-route-publish").title = ready ? "" : PUBLISHING_UNAVAILABLE_COPY;
+    $("reviewButton").textContent = ready ? publishHost.label() : "Review & publish";
+    $("lw-route-publish").title = ready ? "" : PUBLISH_NEEDS_WEBSITE_COPY;
   }
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
     const el = $(id);
@@ -288,7 +289,7 @@ function enforcePublishBoundary() {
     }
     el.disabled = true;
     el.setAttribute("aria-disabled", "true");
-    el.title = PUBLISHING_UNAVAILABLE_COPY;
+    el.title = publishHost ? PUBLISH_NEEDS_WEBSITE_COPY : PUBLISHING_UNAVAILABLE_COPY;
   }
   $("publishDialog").hidden = true;
   if (!ready) $("reviewStage").hidden = true;
@@ -296,7 +297,7 @@ function enforcePublishBoundary() {
 }
 function publishBoundaryBlocked() {
   enforcePublishBoundary();
-  status(PUBLISHING_UNAVAILABLE_COPY);
+  status(publishHost ? PUBLISH_NEEDS_WEBSITE_COPY : PUBLISHING_UNAVAILABLE_COPY);
   return true;
 }
 let html = embedArtwork(SAMPLE),

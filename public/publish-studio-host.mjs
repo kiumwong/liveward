@@ -32,11 +32,21 @@ export function createPublishStudioHost({
   let resume = null; // the same, when a tab switch closed the website
   let reopening = false;
   let release = null;
+  let saving = false;
 
   const head = () => {
     const account = getIdentity();
     const at = mount.readCanonicalHead();
     return at && account && at.accountRef === account.accountRef && at.revisionId ? at : null;
+  };
+  // A website that is open with a draft but was never saved. Only a saved
+  // version can be published, so the publish buttons save it first.
+  const neverSaved = () => {
+    const account = getIdentity();
+    const at = mount.readCanonicalHead();
+    return at && account && at.accountRef === account.accountRef && !at.revisionId && seam.getHtml()
+      ? at
+      : null;
   };
   const same = (a, b) => a.projectId === b.projectId && a.accountRef === b.accountRef;
   const unsaved = () => {
@@ -75,7 +85,30 @@ export function createPublishStudioHost({
     close();
     seam.showStage(to);
   }
+  // The workspace's own Save, with its consent and receipt rules. The page to
+  // publish is still reviewed afterwards. When it doesn't save, the workspace
+  // says why, so bring that into view.
+  async function saveThenOpen(at) {
+    if (saving) return false;
+    saving = true;
+    try {
+      await mount.save();
+    } catch {
+      // The save status says what happened.
+    } finally {
+      saving = false;
+    }
+    const now = head();
+    if (now && same(now, at) && !unsaved()) {
+      // Whoever moved on while it saved stays where they are.
+      return doc.getElementById("editor")?.hidden === false ? open() : false;
+    }
+    doc.getElementById("workspaceSaveStatus")?.scrollIntoView?.({ block: "center" });
+    return false;
+  }
   function open() {
+    const first = neverSaved();
+    if (first) return saveThenOpen(first);
     const at = head();
     if (!at) return false;
     close();
@@ -149,7 +182,11 @@ export function createPublishStudioHost({
   const legacy = [...stage.children];
   for (const el of legacy) el.hidden = true;
   stage.append(root);
-  seam.setPublishHost({ available: () => !!head(), open });
+  seam.setPublishHost({
+    available: () => !!head() || !!neverSaved(),
+    label: () => (neverSaved() ? "Save & review" : "Review & publish"),
+    open,
+  });
 
   return {
     open,
