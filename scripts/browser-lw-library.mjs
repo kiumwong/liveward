@@ -936,6 +936,139 @@ try {
         assert.ok(await page.isChecked("#lw-library .feature:nth-child(2) input"));
       }
     }
+    // Late result fence (Dot 8260472171): a Create result landing
+    // after an account switch must not show progress, clear a newer
+    // pending continuation, or open the editor for the new account.
+    await page.evaluate(() => {
+      globalThis.localStorage.clear();
+      globalThis.sessionStorage.clear();
+      const key = { key: "late-a" };
+      globalThis.lateKey = key;
+      globalThis.editorOpens = 0;
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        onEditorFocus: async () => {
+          globalThis.editorOpens++;
+        },
+        createController: {
+          identityKey: () => key.key,
+          create: () =>
+            new Promise((resolve) => {
+              globalThis.finishLateCreate = resolve;
+            }),
+        },
+      });
+    });
+    await click(home);
+    await page.fill("#lw-landing-brief", "Late café");
+    await click("#lw-landing-create");
+    await page.locator("#lw-landing-consent-dialog[open]").waitFor();
+    await page.check("#lw-landing-consent-check");
+    await click("#lw-landing-consent-continue");
+    await page.waitForFunction(() => !!globalThis.finishLateCreate);
+    const progressBefore = await page.innerText("#lw-landing-progress");
+    await page.evaluate(async () => {
+      globalThis.lateKey.key = "late-b";
+      globalThis.landing.setSignedIn(true);
+      const s = await import("/lw-landing-state.mjs");
+      globalThis.sessionStorage.setItem(
+        s.CONTINUATION_KEY,
+        s.makeContinuation(
+          {
+            brief: "Newer idea",
+            siteName: "",
+            selectedTemplate: -1,
+            libraryFeatures: [],
+            libraryNotes: {},
+            inspireRefs: [],
+          },
+          Date.now(),
+          "b".repeat(31) + "3",
+        ),
+      );
+      globalThis.finishLateCreate({
+        status: "completed",
+        handedOff: true,
+        projectId: "late-project",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    assert.equal(await page.evaluate(() => globalThis.editorOpens), 0);
+    assert.match(await sessionKey(CONTINUATION_KEY), /Newer idea/);
+    // Progress screen from dispatch is not replaced by the late
+    // completed result (no completed/editor handoff state).
+    assert.equal(await page.innerText("#lw-landing-progress"), progressBefore);
+    assert.doesNotMatch(await sessionStored(), /Late café/);
+    // Consent retry (Dot 8261012201): a recoverable account-check
+    // failure keeps the retained NEW brief, and the same account
+    // rechecking under a new identity epoch (pageshow recheck) is
+    // not an account switch — retry shows consent again, with no
+    // generation sent on the failure. Same-session reload then
+    // restores the brief once the same account answers.
+    await page.evaluate(() => {
+      globalThis.localStorage.clear();
+      globalThis.sessionStorage.clear();
+    });
+    await remount();
+    await page.evaluate(() => {
+      const state = { epoch: 1, settle: "ready", creates: 0 };
+      globalThis.retryState = state;
+      const key = () => JSON.stringify({ ref: "retry-account", epoch: state.epoch });
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          identityKey: key,
+          settleAccount: async () =>
+            state.settle === "ready"
+              ? { status: "ready", key: key() }
+              : { status: "account_check_pending", key: null },
+          create: async () => {
+            state.creates++;
+            return { status: "blocked" };
+          },
+        },
+      });
+    });
+    await click(home);
+    await page.fill("#lw-landing-brief", "Retry café");
+    await click("#lw-landing-create");
+    await page.locator("#lw-landing-consent-dialog[open]").waitFor();
+    await click("#lw-landing-consent-cancel");
+    await page.evaluate(() => {
+      globalThis.retryState.epoch = 2;
+      globalThis.retryState.settle = "pending";
+    });
+    await click("#lw-landing-create");
+    await page.waitForFunction(() =>
+      /couldn't check your account yet/.test(
+        globalThis.document.getElementById("lw-landing-create-status").textContent,
+      ),
+    );
+    assert.equal(
+      await page.evaluate(
+        () => globalThis.document.getElementById("lw-landing-consent-dialog").open,
+      ),
+      false,
+    );
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Retry café");
+    assert.equal(await page.evaluate(() => globalThis.retryState.creates), 0);
+    await page.evaluate(() => {
+      globalThis.retryState.settle = "ready";
+    });
+    await click("#lw-landing-create");
+    await page.locator("#lw-landing-consent-check").waitFor({ state: "visible" });
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Retry café");
+    assert.equal(await page.evaluate(() => globalThis.retryState.creates), 0);
+    await click("#lw-landing-consent-cancel");
+    await remount();
+    await page.evaluate(() => {
+      const key = () => JSON.stringify({ ref: "retry-account", epoch: 3 });
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: { identityKey: key },
+      });
+    });
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Retry café");
     if (process.env.LW_TEST_DASHBOARD_RETURN === "1") {
       for (const choice of ["create", "inspiration", "complete", "failure"]) {
         await page.goto("https://studio.test/?scenario=" + choice + "#my-websites");

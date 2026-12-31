@@ -378,6 +378,18 @@ export function mountLanding({
       return null;
     }
   }
+  // Identity keys carry an epoch that increments on every
+  // pageshow/focus recheck of the SAME account. Account-change
+  // fences must compare the account ref (via its owner hash),
+  // never the epoch: an epoch bump is not a sign-out or switch
+  // and must not clear the retained new brief (Dot 8261012201,
+  // consent retry after a recoverable account-check failure).
+  function sameIdentity(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const owner = sessionDraftOwner(a);
+    return owner !== null && owner === sessionDraftOwner(b);
+  }
   function ownerForWrite() {
     if (!signedIn) return GUEST_OWNER;
     // Signed in without a verifiable identity key: fail closed,
@@ -1063,7 +1075,11 @@ export function mountLanding({
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
     // The first account answer is about the same visitor, so it replaces nobody.
-    const replaced = switched && signedIn && !(v && displayedKey === null);
+    const replaced =
+      switched &&
+      signedIn &&
+      !(v && displayedKey === null) &&
+      (!v || !sameIdentity(displayedKey, nextKey));
     const displayedKeyBefore = displayedKey;
     displayedKey = nextKey;
     // Changed account (#230): never keep the previous account's
@@ -1810,7 +1826,8 @@ export function mountLanding({
       if (
         request === consentQuotaRequest &&
         $("lw-landing-consent-dialog").open &&
-        (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
+        (consentIdentityKey === null ||
+          sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey))
       ) {
         // #230 (Dot 8192370228): view.copy is the compact bucket line;
         // the exact local reset (founder ruling) is secondary text
@@ -1836,7 +1853,7 @@ export function mountLanding({
         request === consentQuotaRequest &&
         $("lw-landing-consent-dialog").open &&
         consentIdentityKey !== null &&
-        createController?.identityKey?.() !== consentIdentityKey
+        !sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey)
       ) {
         // Account changed during quota check: discard counts, show
         // unavailable (never stale known), Continue stays fenced by
@@ -1885,7 +1902,10 @@ export function mountLanding({
       if (unchecked) focusInspiration();
       return;
     }
-    if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
+    if (
+      consentIdentityKey !== null &&
+      !sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey)
+    ) {
       consentIdentityKey = null;
       consentQuotaState = "checking";
       createController?.clearQuota?.();
@@ -1931,10 +1951,18 @@ export function mountLanding({
           if (applyProgress({ type: "TICK", at: Date.now() }).accepted) showProgress(false);
         }, ms),
       );
+      const dispatchedIdentityKey = identityKeyNow();
       try {
         const r = await createController.create({ consent });
         const mapped = mapCreateOutcome(r, { attemptId });
         const progressResult = applyProgress(mapped.event);
+        // Dot 8260472171: a rejected (late/duplicate/stale) result,
+        // or one landing after sign-out/account switch, must not
+        // drive association side effects — no progress screen, no
+        // lastCompletedResult, no continuation clear, no editor
+        // handoff. A newer pending continuation/editor state wins.
+        if (!progressResult.accepted || !sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+          return;
         showProgress();
         if (mapped.classification === "completed" || r?.handoff?.projectId || r?.projectId) {
           // Project created/associated: consume the home draft only
@@ -1986,8 +2014,9 @@ export function mountLanding({
           createController?.clearQuota?.();
         }
       } catch {
-        applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
-        showProgress();
+        const rejected = applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
+        if (rejected.accepted && sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+          showProgress();
       } finally {
         for (const t of progressTimers) globalThis.clearTimeout?.(t);
         progressTimers = [];
@@ -2015,6 +2044,7 @@ export function mountLanding({
     );
     createStatus?.scrollIntoView?.({ block: "nearest" });
     const dispatchedFingerprint = briefFingerprint();
+    const dispatchedIdentityKey = identityKeyNow();
     try {
       const r = await generation.create({
         brief: brief.value,
@@ -2023,6 +2053,11 @@ export function mountLanding({
         references: [...inspireRefs],
         selectedTemplate,
       });
+      // Legacy path fence (Dot 8260472171): a result landing after
+      // sign-out/account switch belongs to the previous identity;
+      // it must not consume the draft, clear a newer continuation,
+      // or announce readiness to the current account.
+      if (!sameIdentity(identityKeyNow(), dispatchedIdentityKey)) return;
       if (r?.ok && (r.projectId || r.handedOff)) {
         const consumption = decideAssociationConsumption({
           dispatchedFingerprint,
@@ -2048,12 +2083,13 @@ export function mountLanding({
         r?.ok ? "" : "error",
       );
     } catch {
-      announce("That didn't generate. Your idea is kept.", "error");
+      if (sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+        announce("That didn't generate. Your idea is kept.", "error");
     } finally {
       creating = false;
       start.removeAttribute("aria-busy");
       sync();
-      start.focus();
+      if (sameIdentity(identityKeyNow(), dispatchedIdentityKey)) start.focus();
     }
   };
 

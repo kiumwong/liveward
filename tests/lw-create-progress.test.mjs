@@ -293,6 +293,20 @@ test("host wiring: Dot recovery actions + dispatched fingerprint", () => {
   assert.match(landing, /const dispatchedFingerprint = briefFingerprint\(\);/);
   assert.match(landing, /briefFingerprint: dispatchedFingerprint/);
   assert.match(landing, /decideAssociationConsumption\(\{/);
+  // Late-result fence (Dot 8260472171): association side effects
+  // (progress screen, continuation clear, editor handoff) run only
+  // for an accepted result under the dispatched identity; the
+  // mounted proof is in scripts/browser-lw-library.mjs.
+  assert.match(
+    landing,
+    /if \(!progressResult\.accepted \|\| !sameIdentity\(identityKeyNow\(\), dispatchedIdentityKey\)\)/,
+  );
+  // Consent retry (Dot 8261012201): identity comparison is by
+  // account ref, not epoch — a same-account pageshow recheck
+  // (new epoch) must not clear the retained brief as if the
+  // account had switched; mounted proof in browser-lw-library.
+  assert.match(landing, /function sameIdentity\(a, b\)/);
+  assert.match(landing, /\(!v \|\| !sameIdentity\(displayedKey, nextKey\)\)/);
   const done = dispatch(pending(), {
     type: "RESOLVE_COMPLETED",
     attemptId: "a1",
