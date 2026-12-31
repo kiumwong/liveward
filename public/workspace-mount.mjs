@@ -396,15 +396,6 @@ export function createStudioMount({
   });
   const checkBtn = section.querySelector("#workspaceCheckSave");
   const recoverBtn = section.querySelector("#workspaceRecoverLocal");
-  const imageConsent = doc.createElement("input");
-  imageConsent.type = "checkbox";
-  imageConsent.id = "workspaceImageConsent";
-  imageConsent.setAttribute("aria-label", "Include embedded images in my private saved website");
-  const consentLabel = doc.createElement("label");
-  consentLabel.setAttribute("for", "workspaceImageConsent");
-  consentLabel.textContent = "Include embedded images in my private saved website";
-  consentLabel.appendChild(imageConsent);
-  if (canonicalAdapter.enabled) section.appendChild(consentLabel);
   const createBox = doc.createElement("div");
   createBox.id = "workspaceCreateBox";
   const createTitle = doc.createElement("input");
@@ -744,8 +735,6 @@ export function createStudioMount({
       (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
     createBox.hidden =
       !canonicalAdapter.enabled || session.identity?.status !== "active" || v8Dashboard;
-    consentLabel.hidden =
-      mountStage === "projects" || !canonicalHead || session.identity?.status !== "active";
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
     createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
     createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
@@ -852,7 +841,6 @@ export function createStudioMount({
       canonicalConflict = false;
       canonicalCapacity = false;
       listRevisionMismatch = false;
-      imageConsent.checked = false;
       creating = false;
       pendingCreation = null;
       createTitle.value = createBrief.value = "";
@@ -1478,7 +1466,6 @@ export function createStudioMount({
         accountRef: binding.accountRef,
         expiresAt: binding.expiresAt,
       });
-    imageConsent.checked = false;
     canonicalHead = {
       projectId: opened.projectId,
       revisionId: opened.revisionId,
@@ -1803,7 +1790,6 @@ export function createStudioMount({
       version,
       seq: plan.seq,
       html,
-      includeImages: imageConsent.checked === true,
     };
     externalSaveLabel = "Saving…";
     render();
@@ -1849,18 +1835,9 @@ export function createStudioMount({
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
       if (result.reason === "local_only") {
-        // Consent is the only blocker when the same page would be accepted with images included.
-        const needsImageConsent =
-          imageConsent.checked !== true &&
-          cloudDraftConsent(html, { includeImages: true }) === true &&
-          cloudDraftConsent(html, { includeImages: false }) === false;
-        if (needsImageConsent) imageConsent.setAttribute("aria-describedby", "workspaceActionNote");
-        else imageConsent.removeAttribute("aria-describedby");
         showNote(
           actionNoteEl,
-          needsImageConsent
-            ? "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d."
-            : "This draft remains on your device. Remove device-only file or blob links, then save again.",
+          "This draft remains on your device. Remove device-only file or blob links, then save again.",
         );
       }
     }
@@ -3341,7 +3318,8 @@ export function createStudioMount({
         owner.epoch !== canonicalOwner.epoch
       )
         return false;
-      return cloudDraftConsent(html, { includeImages: canonicalAttempt.includeImages });
+      // Pressing Save includes the page's pictures (founder, December 30, 2026).
+      return cloudDraftConsent(html, { includeImages: true });
     },
     authorizeCloudBriefTransfer(input) {
       const owner = verifiedWorkspacePorts?.getIdentity();

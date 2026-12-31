@@ -805,8 +805,7 @@ export async function runJoinedStudioBridge({
                 savedEdited,
                 { timeout: 15000 },
               );
-              // An embedded image needs explicit consent: Save explains what blocks it, writes
-              // nothing, and says Saved only after the exact receipt once consent is given.
+              // Save includes embedded images, and says Saved only after the exact receipt.
               const withImage = savedEdited.replace(
                 "</body>",
                 '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">\n</body>',
@@ -823,33 +822,6 @@ export async function runJoinedStudioBridge({
                   !dirtyBytes.includes('data-liveward-favicon="v1"'),
               );
               await lp.click("#workspaceSave");
-              const note = lp.locator("#workspaceActionNote");
-              await note.waitFor({ state: "visible", timeout: 15000 });
-              assert.equal(
-                (await note.textContent()).trim(),
-                "To save this draft with embedded images, select \u201cInclude embedded images in my private saved website\u201d.",
-                "landing: the Save block names the consent control",
-              );
-              assert.equal(
-                await lp.locator("#workspaceImageConsent").getAttribute("aria-describedby"),
-                "workspaceActionNote",
-                "landing: the unchecked consent control is described by the explanation",
-              );
-              assert.equal(
-                (await lp.locator("#workspaceSaveStatus").textContent()).trim(),
-                "Unsaved changes",
-              );
-              const blocked = await get("/api/projects/" + landed.id, {
-                ...lck,
-                "X-Liveward-Account-Ref": lref,
-              });
-              assert.equal(
-                (await blocked.json()).project?.revision?.html,
-                savedEdited,
-                "landing: nothing is written before consent",
-              );
-              await lp.check("#workspaceImageConsent");
-              await lp.click("#workspaceSave");
               await lp.waitForFunction(
                 () =>
                   globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
@@ -857,14 +829,14 @@ export async function runJoinedStudioBridge({
                 {},
                 { timeout: 15000 },
               );
-              const consented = await get("/api/projects/" + landed.id, {
+              const withPicture = await get("/api/projects/" + landed.id, {
                 ...lck,
                 "X-Liveward-Account-Ref": lref,
               });
               assert.equal(
-                (await consented.json()).project?.revision?.html,
+                (await withPicture.json()).project?.revision?.html,
                 withImage,
-                "landing: the consented save is the exact page with its image",
+                "landing: the save is the exact page with its image",
               );
               assert.equal(
                 await lp.evaluate(
@@ -978,23 +950,58 @@ export async function runJoinedStudioBridge({
                 await new Promise((resolve) => setTimeout(resolve, 2500));
                 return route.continue();
               });
-            // Create pressed before the first account check has answered must wait for it, not
-            // tell a signed-in person that they are not signed in. The reply is held until after
-            // the press, so the order never depends on machine speed.
-            let releaseCheck = () => {};
+            // First paint now waits for initial verified workspace readiness. A held
+            // initial check cannot expose the stale legacy Create action. After the
+            // startup check settles, reproduce the same one-click waiting contract
+            // on a real visible-focus revalidation (not a hidden startup control).
+            const bindingRoute = "**/api/workspace/account-binding";
+            let releaseInitial = () => {};
+            let initialStarted = false;
+            const generationAtStartup = counts.generation;
             if (sc.slowCheck) {
-              const pressed = new Promise((resolve) => (releaseCheck = resolve));
-              await q.route("**/api/workspace/account-binding", async (route) => {
-                await pressed;
+              const initial = new Promise((resolve) => (releaseInitial = resolve));
+              await q.route(bindingRoute, async (route) => {
+                initialStarted = true;
+                await initial;
                 return route.continue();
               });
             }
             await q.goto(listenerOrigin + "/");
+            if (sc.slowCheck) {
+              for (let n = 0; n < 100 && !initialStarted; n++) await q.waitForTimeout(20);
+              assert.ok(initialStarted, sc.label + ": initial account check is held");
+              assert.equal(await q.locator("#studioStartup").isVisible(), true);
+              assert.equal(await q.locator("#prompt").isVisible(), false);
+              assert.equal(await q.locator("#generate").isVisible(), false);
+              assert.equal(creates, 0, sc.label + ": nothing sent during startup");
+              assert.equal(
+                counts.generation,
+                generationAtStartup,
+                sc.label + ": no generation during startup",
+              );
+              releaseInitial();
+            }
             await q.waitForFunction(
-              () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+              () =>
+                globalThis.document.documentElement.dataset.workspaceMount === "on" &&
+                !globalThis.document.documentElement.dataset.studioFirstPaint,
               {},
               { timeout: 15000 },
             );
+            let releaseCheck = () => {};
+            if (sc.slowCheck) {
+              await q.unroute(bindingRoute);
+              let checkStarted = false;
+              const pressed = new Promise((resolve) => (releaseCheck = resolve));
+              await q.route(bindingRoute, async (route) => {
+                checkStarted = true;
+                await pressed;
+                return route.continue();
+              });
+              await q.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              for (let n = 0; n < 100 && !checkStarted; n++) await q.waitForTimeout(20);
+              assert.ok(checkStarted, sc.label + ": visible account recheck is held");
+            }
             await q.fill("#prompt", "A bakery in Austin called Rise & Crumb");
             await q.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
             const requestsBefore = counts.generation;
@@ -1014,6 +1021,11 @@ export async function runJoinedStudioBridge({
                 sc.label + ": Create waits for the account check",
               );
               assert.equal(creates, 0, sc.label + ": nothing sent before the check answers");
+              assert.equal(
+                counts.generation,
+                requestsBefore,
+                sc.label + ": no generation before check",
+              );
               releaseCheck();
             }
             if (holdReply) {
