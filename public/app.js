@@ -970,7 +970,7 @@ function photoStatus(message, isError = false) {
   el.className = isError ? "error" : "hint";
   // On a phone the panel is taller than the screen; bring an error to the
   // person instead of leaving it above the fold.
-  if (isError) el.scrollIntoView({ block: "nearest" });
+  if (isError) el.scrollIntoView?.({ block: "nearest" });
 }
 function referenceStatus(message) {
   $("referenceStatus").textContent = message;
