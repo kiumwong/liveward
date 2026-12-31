@@ -168,6 +168,7 @@ export function sectionControlsView(session) {
         }))
       : null,
     selectedId: session.selectedId,
+    pendingAdd: session.pendingAdd ?? null,
     title,
     // Preview candidate html goes to the preview frame only, never here.
     previewUnsaved: st === "previewing",
@@ -224,6 +225,22 @@ export function sectionControlsView(session) {
           !(st === "unsupported" && session.receipt),
       },
       resolve: { disabled: st !== "outcome-unknown" },
+      add: {
+        disabled:
+          !session.base ||
+          session.base.revisionId === "draft" ||
+          !!session.draftChanges ||
+          !!session._writeBusy ||
+          sections.length >= 32 ||
+          ![
+            "browsing",
+            "applied",
+            "undone",
+            "redone",
+            "nothing-to-undo",
+            "nothing-to-redo",
+          ].includes(st),
+      },
     },
     announcement:
       st === "applied"
@@ -312,6 +329,18 @@ export function renderSectionPanel(view, ids = {}) {
   <select id="${esc(panelId)}-select" data-section-select ${view.controls.select.disabled ? "disabled" : ""}>${opts}</select>
   <label for="${esc(panelId)}-title">Heading</label>
   <input id="${esc(panelId)}-title" data-section-title value="${esc(view.title)}" autocomplete="off" ${view.state === "invalid" ? 'aria-invalid="true"' : ""} ${view.state === "invalid" && view.message ? `aria-describedby="${esc(panelId)}-msg"` : ""} ${view.controls.title.disabled ? "disabled" : ""}>${renderDescription(view, panelId)}${renderCta(view, panelId)}
+  <fieldset class="section-add"><legend>Add a section</legend><p class="section-note">Preview first — nothing is saved until you Apply. Undo removes an added section.</p><div class="section-add-kinds">${[
+    ["services", "Services"],
+    ["menu", "Menu"],
+    ["about", "About"],
+    ["gallery", "Gallery"],
+    ["contact", "Contact"],
+  ]
+    .map(
+      ([kind, label]) =>
+        `<button type="button" data-add-kind="${kind}" ${view.controls.add.disabled ? "disabled" : ""}>Add ${label}</button>`,
+    )
+    .join("")}</div></fieldset>
   <div class="section-actions">${btn("preview", "Preview")}${btn("apply", "Apply and save")}${btn("cancel", "Cancel")}${btn("undo", "Undo last change")}${btn("redo", "Redo")}${btn("history", "History")}${["conflict", "undo-refused", "redo-refused"].includes(view.state) ? btn("reload", "Reload latest and review") : view.canReload ? btn("reload", "Reload to check") : ""}${view.state === "outcome-unknown" ? btn("resolve", "Check whether it saved") : ""}</div>
   ${view.history ? `<div class="section-history"><h4>History</h4>${view.history.length ? `<ul>${view.history.map((e) => `<li>${esc(e.label)} · ${esc(e.date)}${e.isCurrent ? " · Current version" : ""}</li>`).join("")}</ul>` : `<p>No saved versions yet.</p>`}</div>` : ""}
   <p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${esc(view.announcement)}</p>
@@ -473,10 +502,15 @@ export function mountSectionPanel({ root, session, ids } = {}) {
     render();
   };
   const onClick = (e) => {
+    const addKind = e.target?.closest?.("[data-add-kind]")?.dataset?.addKind;
+    if (addKind) {
+      act(() => session.previewAdd(addKind));
+      return;
+    }
     const a = e.target?.closest?.("[data-section-action]")?.dataset?.sectionAction;
     if (!a) return;
     if (a === "preview") act(() => session.preview(buildSectionChanges(session, typed())));
-    else if (a === "apply") act(() => session.apply());
+    else if (a === "apply") act(() => (session.pendingAdd ? session.applyAdd() : session.apply()));
     else if (a === "cancel") {
       clearTyped();
       act(() => session.cancel());

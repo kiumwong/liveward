@@ -18,7 +18,28 @@ export const SECTION_EDIT_CODES = Object.freeze([
   "partial_cta",
   "self_cta",
   "unknown_section",
+  "invalid_kind",
+  "section_limit",
 ]);
+
+// Kinds a customer may add from Components (#281). Header, hero and
+// footer are structural singletons created by generation; adding a
+// second one has no defined placement, so they are not addable.
+export const ADDABLE_SECTION_KINDS = Object.freeze([
+  "services",
+  "menu",
+  "about",
+  "gallery",
+  "contact",
+]);
+
+const ADD_DEFAULTS = Object.freeze({
+  services: { title: "Our services", body: "Describe what you offer." },
+  menu: { title: "Menu", body: "Add your menu items here." },
+  about: { title: "About us", body: "Tell customers about your business." },
+  gallery: { title: "Gallery", body: "Showcase your work here." },
+  contact: { title: "Contact us", body: "Tell customers how to reach you." },
+});
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 
 function plain(value) {
@@ -69,6 +90,39 @@ export function editSection(base, sectionId, changes) {
       sections: edited.sections.map((s) => ({ id: s.id, kind: s.kind, fields: { ...s.fields } })),
     },
   };
+}
+
+// Add one new section of an addable kind (#281 Components). The server
+// mints the ID (kind, then kind-2, kind-3, …), supplies honest starter
+// text the customer then edits, and inserts before the footer when one
+// exists so page structure is preserved. Returns the same shape as
+// editSection plus the new sectionId, or a fixed error code. The result
+// is an ordinary revision, so existing Undo/Redo receipts cover it.
+export function addSection(base, kind) {
+  validateManifest(base);
+  if (!ADDABLE_SECTION_KINDS.includes(kind)) return { ok: false, code: "invalid_kind" };
+  if (base.sections.length >= 32) return { ok: false, code: "section_limit" };
+  const taken = new Set(base.sections.map((s) => s.id));
+  let sectionId = kind;
+  for (let n = 2; taken.has(sectionId); n += 1) sectionId = `${kind}-${n}`;
+  const section = { id: sectionId, kind, fields: { ...ADD_DEFAULTS[kind] } };
+  const sections = base.sections.map((s) => ({ id: s.id, kind: s.kind, fields: { ...s.fields } }));
+  const footerAt = sections.findIndex((s) => s.kind === "footer");
+  if (footerAt === -1) sections.push(section);
+  else sections.splice(footerAt, 0, section);
+  const revision = {
+    id: base.id,
+    sectionContractVersion: base.sectionContractVersion,
+    sections,
+  };
+  try {
+    validateManifest(revision);
+  } catch {
+    return { ok: false, code: "invalid_kind" };
+  }
+  if (revisionProblems(revision).some((p) => p.id === sectionId))
+    return { ok: false, code: "invalid_text" };
+  return { ok: true, revision, sectionId };
 }
 
 // The page for a stored revision: rendered for a manifest, the stored
