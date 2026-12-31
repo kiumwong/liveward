@@ -1130,6 +1130,7 @@ export function createStudioMount({
       li.textContent = "No websites yet";
       listEl.appendChild(li);
     }
+    const listOwner = verifiedWorkspacePorts?.getIdentity();
     for (const p of items) {
       if (dashboardV8Enabled && canonicalAdapter.enabled) {
         const { card, open: button } = createDashboardV8Card({
@@ -1137,6 +1138,49 @@ export function createStudioMount({
           project: p,
           badge: cardBadge(session, p.projectId),
           onOpen: open,
+          onPreview:
+            typeof captureClient === "function"
+              ? async (project) => {
+                  const isCurrent = () =>
+                    mountStage === "projects" &&
+                    !superseded() &&
+                    !listRefreshFailed &&
+                    !listRevisionMismatch &&
+                    identityMatches(plan.binding) &&
+                    session.identity.expiresAt === plan.binding.expiresAt &&
+                    (plan.binding.expiresAt ?? 0) > now() &&
+                    (!verifiedWorkspacePorts ||
+                      (() => {
+                        const owner = verifiedWorkspacePorts.getIdentity();
+                        return (
+                          owner?.accountRef === plan.binding.accountRef &&
+                          listOwner?.accountRef === owner.accountRef &&
+                          owner.epoch === listOwner.epoch &&
+                          owner.expiresAt === listOwner.expiresAt &&
+                          owner.expiresAt === plan.binding.expiresAt
+                        );
+                      })());
+                  if (!project.revisionId || !isCurrent()) return null;
+                  let captured, result;
+                  try {
+                    captured = await captureClient();
+                    if (!isCurrent() || captured.contextIsCurrent?.() !== true) return null;
+                    result = await captured.client.reopen(project.projectId);
+                    if (!isCurrent() || captured.contextIsCurrent?.() !== true) return null;
+                    if (
+                      result?.status !== "ok" ||
+                      result.project?.id !== project.projectId ||
+                      result.project.revisionId !== project.revisionId ||
+                      result.project.revision?.id !== "rev-" + project.revisionId ||
+                      result.project.revision?.documentContractVersion !== 1
+                    )
+                      return null;
+                  } finally {
+                    await captured?.close?.();
+                  }
+                  return isCurrent() ? { html: result.project.revision.html, isCurrent } : null;
+                }
+              : null,
         });
         listEl.appendChild(card);
         if (focusedId && p.projectId === focusedId) button.focus?.();

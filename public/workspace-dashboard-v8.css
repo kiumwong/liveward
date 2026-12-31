@@ -1,6 +1,5 @@
 /* Exact V8 My websites component tokens, scoped to the local dashboard.
-   Neutral placeholder uses the approved 96×72 image frame without suggesting
-   that a real customer screenshot has been fetched. */
+   The approved 96×72 image frame shows a read-only saved preview on request. */
 /* The stable focus target changes heading level with the active stage. */
 html[data-workspace-mount="on"] #workspaceMountTitle[role="heading"] {
   font-size: 21px;
@@ -101,6 +100,21 @@ html[data-workspace-mount="on"] #workspaceMount[data-v8-dashboard="true"] > [hid
   border-radius: 10px;
   background: #e7efe7;
   flex: none;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.lw-v8-project-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 960px;
+  height: 720px;
+  border: 0;
+  transform: scale(0.1);
+  transform-origin: top left;
+  pointer-events: none;
 }
 .lw-v8-project-details {
   min-width: 0;

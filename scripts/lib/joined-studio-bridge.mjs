@@ -744,8 +744,29 @@ export async function runJoinedStudioBridge({
               const reopen = lp
                 .locator("#workspaceProjectList button[data-project-id='" + landed.id + "']")
                 .first();
-              await reopen.waitFor({ state: "attached", timeout: 15000 });
-              await reopen.evaluate((el) => el.click());
+              // Exercise the actual customer-facing My websites card rather
+              // than launching a hidden editor button directly after reload.
+              await lp.locator("#lw-landing-my-websites").click();
+              await reopen.waitFor({ state: "visible", timeout: 15000 });
+              const savedCard = reopen.locator("..");
+              await savedCard.getByRole("button", { name: /^Preview saved website:/ }).click();
+              const thumbnail = savedCard.locator("iframe.lw-v8-project-preview");
+              await thumbnail.waitFor({ state: "visible", timeout: 15000 });
+              assert.equal(await thumbnail.getAttribute("sandbox"), "");
+              assert.equal(await thumbnail.getAttribute("referrerpolicy"), "no-referrer");
+              assert.match(await savedCard.textContent(), /Rise & Crumb.*Simplified site preview/s);
+              assert.equal(
+                await savedCard
+                  .frameLocator("iframe.lw-v8-project-preview")
+                  .locator("h1")
+                  .textContent(),
+                "Rise & Crumb — café 🍞",
+              );
+              assert.equal(
+                await lp.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.()),
+                null,
+              );
+              await reopen.click();
               await lp.waitForFunction(
                 (expected) => globalThis.__LW_JOIN_SEAM__?.getHtml?.() === expected,
                 savedEdited,
