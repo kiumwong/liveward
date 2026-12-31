@@ -12,6 +12,25 @@ export const MAX_UPLOAD_DIMENSION = 1600;
 export const MIN_UPLOAD_DIMENSION = 320;
 // Leave headroom for later edits even on a near-empty page.
 export const MAX_UPLOAD_URI_CHARS = 120000;
+export const MAX_UPLOAD_PIXELS = 40000000;
+export const UPLOAD_ACCEPT = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
+const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
+
+// iPhone photos are often HEIC. Safari can usually decode them (so the
+// upload then works and is re-encoded to WebP/JPEG); browsers that cannot
+// decode HEIC get a plain explanation instead of a silent failure. Some
+// pickers report an empty type for HEIC, so the file name counts too.
+export function isHeicFile(file) {
+  return (
+    !!file &&
+    (file.type === "image/heic" ||
+      file.type === "image/heif" ||
+      /\.(?:heic|heif)$/i.test(file.name ?? ""))
+  );
+}
+export function isSupportedUpload(file) {
+  return !!file && (UPLOAD_TYPES.includes(file.type) || isHeicFile(file));
+}
 const MIN_BUDGET_CHARS = 12000;
 
 export function planDownscale(width, height, maxDimension = MAX_UPLOAD_DIMENSION) {
@@ -73,19 +92,25 @@ const encode = (canvas, quality) =>
   canvas.toDataURL(canEncodeWebp() ? "image/webp" : "image/jpeg", quality);
 
 // Returns {ok:true, src, width, height, originalWidth, originalHeight,
-// resized, chars} or {ok:false, reason:"too_large"|"unreadable"|
-// "does_not_fit"|"page_too_full"}. Touches no draft state.
+// resized, chars} or {ok:false, reason:"too_large"|"unsupported_type"|
+// "heic_unreadable"|"unreadable"|"too_many_pixels"|"does_not_fit"|
+// "page_too_full"}. Touches no draft state.
 export async function downscaleUpload(file, { budgetChars }) {
   if (!file || file.size > MAX_UPLOAD_BYTES) return { ok: false, reason: "too_large" };
+  if (!isSupportedUpload(file)) return { ok: false, reason: "unsupported_type" };
   if (!(budgetChars >= MIN_BUDGET_CHARS)) return { ok: false, reason: "page_too_full" };
   let bitmap;
   try {
     bitmap = await decode(file);
   } catch {
-    return { ok: false, reason: "unreadable" };
+    return { ok: false, reason: isHeicFile(file) ? "heic_unreadable" : "unreadable" };
   }
   const originalWidth = bitmap.naturalWidth ?? bitmap.width;
   const originalHeight = bitmap.naturalHeight ?? bitmap.height;
+  if (originalWidth * originalHeight > MAX_UPLOAD_PIXELS) {
+    bitmap.close?.();
+    return { ok: false, reason: "too_many_pixels" };
+  }
   const plan = planDownscale(originalWidth, originalHeight);
   if (!plan) {
     bitmap.close?.();
@@ -95,7 +120,9 @@ export async function downscaleUpload(file, { budgetChars }) {
     // Already small enough: keep the person's exact bytes (no re-encode
     // quality loss, PNG transparency preserved).
     const originalUriChars = Math.ceil(file.size / 3) * 4 + 32;
-    if (!plan.resized && originalUriChars <= budgetChars) {
+    // Never embed HEIC bytes as-is: only Safari displays them, so an
+    // uploaded HEIC is always re-encoded to WebP/JPEG below.
+    if (!plan.resized && !isHeicFile(file) && originalUriChars <= budgetChars) {
       const src = await readAsDataUrl(file);
       return {
         ok: true,

@@ -15,6 +15,7 @@ import {
   tooClose,
 } from "../public/feature-labels.js";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
+import { uploadBudgetChars } from "../public/lw-photo-upload.mjs";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -159,6 +160,22 @@ function studio(
       }),
     },
     createImageBitmap: (...args) => behavior.prepareImage(...args),
+    // app.js now prepares uploads through the shared budget-aware helper
+    // (imports are stripped above, so supply it like the other imports).
+    // The stub keeps the initiating-operation fence testable: preparation
+    // still completes only when the test resolves prepareImage, and the
+    // encoded result matches the canvas stub's WebP output.
+    uploadBudgetChars,
+    downscaleUpload: async (file) => {
+      const bitmap = await behavior.prepareImage(file);
+      return {
+        ok: true,
+        src: "data:image/webp;base64,AAAA",
+        width: bitmap.width,
+        height: bitmap.height,
+        resized: false,
+      };
+    },
     previewDocument: (html) => html,
     embedArtwork: (html) => html,
     repairDocument: (html) => ({ html, report: { total: 0 } }),

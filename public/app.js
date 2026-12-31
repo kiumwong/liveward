@@ -7,6 +7,7 @@ import { MAX_LIBRARY_FEATURES, tooClose } from "/feature-labels.js";
 import { holdLocalImages, restoreLocalImages, stripCuratedPhotos } from "/curated-photos.js";
 import { listCuratedPhotos, swapCuratedPhoto, replaceWithUpload } from "/photo-swap.js";
 import { mountPhotoEditor } from "/lw-photo-editor.mjs";
+import { downscaleUpload, uploadBudgetChars } from "/lw-photo-upload.mjs";
 import { listPhotoSlots } from "/lw-photo-slots.mjs";
 import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox } from "/lw-photo-preview-bridge.mjs";
 import { makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
@@ -716,7 +717,7 @@ function render(report = null) {
 const SWAP_MESSAGES = {
   already_used: "That photo is already on the page.",
   does_not_fit: "That photo doesn't fit within the page limit of 160,000 characters.",
-  invalid_image: "That image couldn't be used. Choose a JPEG, PNG or WebP.",
+  invalid_image: "That image couldn't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo.",
   not_allowed: "That photo isn't available for this site.",
   no_photo: "That photo is no longer on the page.",
 };
@@ -733,14 +734,17 @@ let photoFocus = ""; // control to refocus after the list re-renders (P2-3)
 // Studio's own undo history; uncommitted HTML edits must be settled first.
 function photoEditBlocked() {
   if (pendingCode === null && !candidate) return false;
-  status("Commit or discard your HTML edits, or settle the AI candidate, before changing photos.");
+  photoStatus(
+    "Commit or discard your HTML edits, or settle the AI candidate, before changing photos.",
+    true,
+  );
   return true;
 }
 function applyPhotoChange(next, message, focusId, note) {
   photoUndo = { before: html, after: next };
   photoFocus = focusId;
   commitDraft(next, note);
-  status(message);
+  photoStatus(message);
 }
 // Alt text typed for a photo row but not used yet, kept across re-renders
 // (LW121 Muse P3). Keyed by photo position; cleared on use and on a project
@@ -783,7 +787,7 @@ function renderPhotoSwap() {
       const out = swapCuratedPhoto(html, photo.position, select.value || null);
       if (!out.ok) {
         select.value = photo.id;
-        return status(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.");
+        return photoStatus(SWAP_MESSAGES[out.reason] ?? "That photo change didn't work.", true);
       }
       applyPhotoChange(
         out.html,
@@ -809,7 +813,7 @@ function renderPhotoSwap() {
     alt.oninput = () => photoAltDrafts.set(photo.position, alt.value);
     const file = document.createElement("input");
     file.type = "file";
-    file.accept = "image/jpeg,image/png,image/webp";
+    file.accept = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
     file.id = id + "Upload";
     file.hidden = true;
     const upload = document.createElement("button");
@@ -825,11 +829,11 @@ function renderPhotoSwap() {
       if (photoEditBlocked()) return;
       if (!alt.value.trim()) {
         alt.focus();
-        return status("Describe your photo first, so screen readers can announce it.");
+        return photoStatus("Describe your photo first, so screen readers can announce it.", true);
       }
       if (!$("photoRights").checked) {
         $("photoRights").focus();
-        return status("Confirm you have the right to use photos you upload.");
+        return photoStatus("Confirm you have the right to use photos you upload.", true);
       }
       pickerOperation = operationSeq;
       pickerFileSequence = editorFileSequence;
@@ -857,7 +861,8 @@ function renderPhotoSwap() {
       const task = beginEditorFileTask({ ownsBusy: true });
       let next = null;
       try {
-        const image = await compressUpload(chosen);
+        photoStatus("Preparing your photo\u2026");
+        const image = await compressUpload(chosen, photo.src.length);
         if (!task.current() || pendingCode !== null || candidate) return;
         const out = replaceWithUpload(html, photo.position, image.src, {
           alt: alt.value.trim(),
@@ -869,7 +874,7 @@ function renderPhotoSwap() {
         photoAltDrafts.delete(photo.position);
       } catch (e) {
         if (!task.current()) return;
-        status(e.message);
+        photoStatus(e.message, true);
         photoFocus = upload.id;
       } finally {
         if (task.owns()) file.value = "";
@@ -904,7 +909,7 @@ $("photoUndo").onclick = () => {
   photoUndo = null;
   photoFocus = "photoSwap0";
   render();
-  status("Photo change undone.");
+  photoStatus("Photo change undone.");
 };
 // File preparation can finish after the editor has changed. Keep ownership of
 // the local UI operation separate from the saved document revision.
@@ -953,6 +958,19 @@ function invalidateEditorFileTask() {
 }
 function status(message) {
   $("status").textContent = message;
+}
+// Photo feedback must be visible where the person is working: #status sits
+// in the hidden landing, so photo messages also go to #photoStatus inside
+// the Photos panel (founder report Dec 30: upload errors were invisible).
+function photoStatus(message, isError = false) {
+  status(message);
+  const el = $("photoStatus");
+  if (!el) return;
+  el.textContent = message;
+  el.className = isError ? "error" : "hint";
+  // On a phone the panel is taller than the screen; bring an error to the
+  // person instead of leaving it above the fold.
+  if (isError) el.scrollIntoView?.({ block: "nearest" });
 }
 function referenceStatus(message) {
   $("referenceStatus").textContent = message;
@@ -3140,7 +3158,7 @@ $("download").onclick = async () => {
 };
 $("insertArtwork").onclick = () => {
   if (!$("artwork").value) {
-    status("Choose an artwork first.");
+    photoStatus("Choose an artwork first.", true);
     return;
   }
   try {
@@ -3148,49 +3166,50 @@ $("insertArtwork").onclick = () => {
       embedArtwork("liveward-asset:" + $("artwork").value),
       $("artwork").value + " illustration",
     );
-    status("Original artwork inserted near the end of the page. Edit HTML to reposition.");
+    photoStatus("Original artwork inserted near the end of the page. Edit HTML to reposition.");
   } catch (e) {
-    status(e.message);
+    photoStatus(e.message, true);
   }
 };
-// Compresses an uploaded image in the browser (nothing is sent anywhere):
-// JPEG, PNG or WebP under 8 MB, scaled to at most 1000 px, WebP at 0.72.
-async function compressUpload(file) {
-  if (
-    !file ||
-    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-    file.size > 8000000
-  )
-    throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
-  // Honour the camera's EXIF orientation, and refuse images too large to
-  // decode safely on a phone (LW121 Muse P3).
-  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-  if (bitmap.width * bitmap.height > 40000000) {
-    bitmap.close();
-    throw Error("That image is too large to process. Choose one under 40 megapixels.");
-  }
-  const canvas = document.createElement("canvas");
-  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const src = canvas.toDataURL("image/webp", 0.72);
-  if (!/^data:image\/(?:webp|png|jpeg);base64,/.test(src)) throw Error("Image conversion failed.");
-  return { src, width: canvas.width, height: canvas.height };
+// Prepares an uploaded image in the browser (nothing is sent anywhere):
+// JPEG, PNG, WebP or iPhone HEIC up to 25 MB, resized and re-encoded until
+// it fits the room this page actually has left under the 160,000-char
+// document limit (shared budget-aware helper with the photo editor, #165).
+// Throws a plain-language message the Photos panel shows inline.
+const UPLOAD_MESSAGES = {
+  too_large: "That photo is over 25 MB. Choose a smaller photo.",
+  unsupported_type: "That file type can't be used. Choose a JPEG, PNG, WebP or iPhone HEIC photo.",
+  heic_unreadable:
+    "That iPhone HEIC photo couldn't be opened in this browser. Export or share it as JPEG (on iPhone: Settings, Camera, Formats, Most Compatible for new photos), then choose it again.",
+  unreadable: "That image couldn't be opened. Choose a JPEG, PNG, WebP or iPhone HEIC photo.",
+  too_many_pixels: "That image is too large to process. Choose one under 40 megapixels.",
+  does_not_fit:
+    "That photo doesn't fit within the page limit of 160,000 characters, even resized. Choose a simpler photo, or remove something from the page first.",
+  page_too_full:
+    "This page is too full for an uploaded photo. Remove something from the page first.",
+};
+async function compressUpload(file, currentSrcLength = 0) {
+  const budgetChars = uploadBudgetChars(html.length, currentSrcLength);
+  const out = await downscaleUpload(file, { budgetChars });
+  if (!out.ok) throw Error(UPLOAD_MESSAGES[out.reason] ?? UPLOAD_MESSAGES.unreadable);
+  return out;
 }
 $("imageUpload").onchange = async () => {
   const file = $("imageUpload").files[0];
   if (!file || busy) return;
   const task = beginEditorFileTask({ ownsBusy: true });
   try {
-    const { src } = await compressUpload(file);
+    photoStatus("Preparing your photo\u2026");
+    const image = await compressUpload(file);
     if (!task.current()) return;
-    insertImage(src, file.name.replace(/\.[^.]+$/, ""));
-    status("Image compressed and embedded locally. Edit HTML to reposition.");
+    insertImage(image.src, file.name.replace(/\.[^.]+$/, ""));
+    photoStatus(
+      image.resized
+        ? `Photo resized to ${image.width}\u00d7${image.height} and added to the page. Edit HTML to reposition.`
+        : "Photo added to the page. Edit HTML to reposition.",
+    );
   } catch (e) {
-    if (task.current()) status(e.message);
+    if (task.current()) photoStatus(e.message, true);
   } finally {
     if (task.owns()) $("imageUpload").value = "";
     task.finish();
