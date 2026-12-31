@@ -729,46 +729,51 @@
           Private website saving requires a verified account and an available workspace. Publishing
           isn't available yet.
         </p>
+        <div
+          id="editorTabs"
+          class="tabs editor-navigation"
+          role="tablist"
+          aria-label="Editor panels"
+        >
+          <button
+            id="tabDesign"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="designPanel"
+          >
+            Design
+          </button>
+          <button
+            id="tabSections"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="sectionsPanel"
+          >
+            Sections
+          </button>
+          <button
+            id="tabRefine"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="refinePanel"
+          >
+            Refine
+          </button>
+          <button
+            id="tabPhotos"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="photosPanel"
+          >
+            Photos
+          </button>
+        </div>
         <div class="split">
           <div class="card editor-panel">
-            <div class="tabs" role="tablist" aria-label="Editor panels">
-              <button
-                id="tabDesign"
-                type="button"
-                role="tab"
-                aria-selected="true"
-                aria-controls="designPanel"
-              >
-                Design
-              </button>
-              <button
-                id="tabSections"
-                type="button"
-                role="tab"
-                aria-selected="false"
-                aria-controls="sectionsPanel"
-              >
-                Sections
-              </button>
-              <button
-                id="tabRefine"
-                type="button"
-                role="tab"
-                aria-selected="false"
-                aria-controls="refinePanel"
-              >
-                Refine
-              </button>
-              <button
-                id="tabPhotos"
-                type="button"
-                role="tab"
-                aria-selected="false"
-                aria-controls="photosPanel"
-              >
-                Photos
-              </button>
-            </div>
             <div id="designPanel" role="tabpanel" aria-labelledby="tabDesign">
               <h3>Design</h3>
               <p class="hint" id="paletteHint">Colour palette</p>

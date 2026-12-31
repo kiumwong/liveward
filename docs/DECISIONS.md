@@ -94,3 +94,7 @@ Founder request (Dave, project thread, Dec 30, 2026 ET): generated sites use rea
 ## Studio V8 Inspiration · #176 candidate
 
 Use the existing account-bound website checker. Keep the set of URLs whose evidence is retained separate from the URL being analyzed. Only Create requests a check of the whole brief. Keep open notes and previews connected to their original selections through asynchronous results. Leaving Inspiration keeps staged choices there without adding them to the brief. Use inspiration applies them all and is the only way to add them. There is no separate Add to brief for one link (founder feedback, December 29, 2026). Discard staged choices when the account changes or another tab clears or replaces the brief. The first account answer is about the same visitor and keeps them. Staged choices and website evidence stay in memory, so a reload clears them. This change does not set a production flag, but `WORKSPACE_INSPIRATION` is already on in production, so merging releases it.
+
+## Editor navigation · #281 follow-up
+
+Founder preference (December 31, 2026): place the existing Design, Sections, Refine and Photos navigation in a separate full-width surface beneath the private-saving hint and above both the editor controls and the preview. Keep all four in one row at ordinary desktop and mobile widths; use two rows at 360 CSS pixels or below. Preserve the tab actions, labels and touch target size in both Studio modes. This is an interim layout correction, not a second implementation of the V8 inspector (#295).
