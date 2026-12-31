@@ -10,6 +10,12 @@ Mission: bring any vision to life through creation and managed deployment. Read 
 - Treat all imported/generated code as untrusted. Keep API auth fail-closed, strict sandbox/CSP, size and quota guards. Do not onboard customers before origin/tenant isolation and security/legal review.
 - Update requirements, acceptance tests, roadmap and decisions when behavior changes. Keep free-tier budget; no paid upgrade or new billed resources without founder approval. Report uncertainty, rollback plan and operational impact in every release PR.
 
+## Read GitHub cheaply
+
+- Start with the repo digest instead of listing PRs, issues and CI runs: `gh api "repos/kiumwong/liveward/issues?labels=repo-digest&state=open" --jq '.[] | select(.user.login == "github-actions[bot]") | .body'`. It is a snapshot, so recheck the one PR you are about to change or merge on its exact head.
+- Never load a full CI log (about 800 KB). Get the failed step first, then only the failing lines: `gh api repos/kiumwong/liveward/actions/jobs/<job id>/logs | grep -E -A12 "not ok |Error( \[[A-Z_]+\])?:|\[warn\]|##\[error\]" | cut -c30-250 | head -60`.
+- Pass `--jq` with only the fields you need on every `gh api` list call, and wait for PR events rather than polling.
+
 ## Required code quality gate
 
 - Install the locked development dependencies with `npm ci` before editing or validating code (use Node 22.13 or later, per `.nvmrc`). Run `npm run lint:fix` when helpful, then `npm run format`, then `npm run check` **before every source commit**. `npm run prepush` runs both. The committed pre-push hook (installed by `npm ci`) is a best-effort local early check: when local Prettier is installed it refuses pushes whose working tree fails `format:check`, so it cannot guarantee every pushed commit is formatted. The required locked CI run remains the authority. Never knowingly commit unformatted or failing source. Formatting covers JavaScript, CSS, HTML, JSON/config, Markdown and workflow YAML; ESLint checks JavaScript. Report any inability to run the gate and do not merge until CI passes.
