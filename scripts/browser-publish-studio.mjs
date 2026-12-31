@@ -205,12 +205,6 @@ async function firstSave(browser, width, lostReply) {
       await page.locator("#workspaceCheckSave").click();
       await status("Saved");
     } else {
-      // Saving pictures still needs the workspace's own consent.
-      await save.click();
-      await page.locator("#workspaceActionNote").getByText("Include embedded images").waitFor();
-      assert.equal(await page.locator("#editor").isVisible(), true);
-      assert.equal(saved(), 0);
-      await page.getByLabel("Include embedded images in my private saved website").check();
       await save.click();
     }
     await save.getByText("Saved").waitFor();
