@@ -315,7 +315,95 @@ export async function runJoinedStudioBridge({
         const p = await context.newPage(),
           errors = [];
         p.on("pageerror", (e) => errors.push(e.message));
+        // #278: hold the real server landing flag to prove the legacy UI
+        // never flashes, even after the rest of the module graph loads.
+        let gateRequests = 0;
+        const startupGenerations = counts.generation;
+        let releaseGate;
+        await p.route("**/api/studio/landing-config", async (route) => {
+          gateRequests++;
+          await new Promise((resolve) => (releaseGate = resolve));
+          return route.continue();
+        });
         await p.goto(listenerOrigin + "/");
+        await p.waitForFunction(
+          () => globalThis.document.documentElement.dataset.studioFirstPaint === "pending",
+        );
+        for (let i = 0; i < 100 && !releaseGate; i++) await p.waitForTimeout(20);
+        assert.ok(releaseGate, "first paint: server flag request is held");
+        assert.equal(gateRequests, 1);
+        assert.equal(await p.locator("#studioStartup").isVisible(), true);
+        assert.equal(await p.locator("#landing").isVisible(), false);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), false);
+        assert.equal(await p.locator("#homeButton").isVisible(), false);
+        await p.locator("#studioStartupReload").focus();
+        await p.keyboard.press("Tab");
+        assert.notEqual(
+          await p.evaluate(() => globalThis.document.activeElement?.id),
+          "homeButton",
+        );
+        releaseGate();
+        await p.waitForFunction(
+          () => !globalThis.document.documentElement.dataset.studioFirstPaint,
+        );
+        assert.equal(await p.locator("#studioStartup").isVisible(), false);
+        assert.equal(gateRequests, 1);
+        assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
+        assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
+        await p.unroute("**/api/studio/landing-config");
+        // A temporary server failure or a bounded timeout must not show the old
+        // home as if the current design had deliberately been disabled. Exercise
+        // all outcomes on the actual module/CSP graph, at both widths.
+        for (const failure of [500, 503, "timeout"]) {
+          let releaseLate = () => {};
+          if (failure === "timeout") {
+            const held = new Promise((resolve) => (releaseLate = resolve));
+            await p.route("**/api/studio/landing-config", async (route) => {
+              await held;
+              // A late canonical answer must not revive the expired gate.
+              return route.continue().catch(() => {});
+            });
+          } else {
+            await p.route("**/api/studio/landing-config", (route) =>
+              route.fulfill({ status: failure, body: "{}" }),
+            );
+          }
+          try {
+            await p.reload();
+            await p.waitForFunction(
+              () => globalThis.document.documentElement.dataset.studioFirstPaint === "unavailable",
+              {},
+              { timeout: 15000 },
+            );
+            assert.match(await p.locator("#studioStartupStatus").textContent(), /couldn't load/);
+            assert.equal(await p.locator("#studioStartup").isVisible(), true, String(failure));
+            for (const id of ["landing", "lw-landing-root", "homeButton", "generate"]) {
+              assert.equal(await p.locator("#" + id).isVisible(), false, String(failure));
+            }
+            assert.equal(await p.locator("#studioStartupReload").isVisible(), true);
+            releaseLate();
+            if (failure === "timeout") {
+              await p.waitForTimeout(250);
+              assert.equal(
+                await p.evaluate(
+                  () => globalThis.document.documentElement.dataset.studioFirstPaint,
+                ),
+                "unavailable",
+                "a late answer does not reopen the gate",
+              );
+            }
+            assert.equal(counts.generation, startupGenerations);
+          } finally {
+            releaseLate();
+          }
+          await p.unroute("**/api/studio/landing-config");
+          await p.locator("#studioStartupReload").click();
+          await p.waitForFunction(
+            () => !globalThis.document.documentElement.dataset.studioFirstPaint,
+          );
+          assert.equal(await p.locator("#landing").isVisible(), !landingOnly);
+          assert.equal(await p.locator("#lw-landing-root").isVisible(), landingOnly);
+        }
         await p.waitForFunction(
           () => globalThis.document.documentElement.dataset.workspaceMount === "on",
           {},
@@ -969,23 +1057,58 @@ export async function runJoinedStudioBridge({
                 await new Promise((resolve) => setTimeout(resolve, 2500));
                 return route.continue();
               });
-            // Create pressed before the first account check has answered must wait for it, not
-            // tell a signed-in person that they are not signed in. The reply is held until after
-            // the press, so the order never depends on machine speed.
-            let releaseCheck = () => {};
+            // First paint now waits for initial verified workspace readiness. A held
+            // initial check cannot expose the stale legacy Create action. After the
+            // startup check settles, reproduce the same one-click waiting contract
+            // on a real visible-focus revalidation (not a hidden startup control).
+            const bindingRoute = "**/api/workspace/account-binding";
+            let releaseInitial = () => {};
+            let initialStarted = false;
+            const generationAtStartup = counts.generation;
             if (sc.slowCheck) {
-              const pressed = new Promise((resolve) => (releaseCheck = resolve));
-              await q.route("**/api/workspace/account-binding", async (route) => {
-                await pressed;
+              const initial = new Promise((resolve) => (releaseInitial = resolve));
+              await q.route(bindingRoute, async (route) => {
+                initialStarted = true;
+                await initial;
                 return route.continue();
               });
             }
             await q.goto(listenerOrigin + "/");
+            if (sc.slowCheck) {
+              for (let n = 0; n < 100 && !initialStarted; n++) await q.waitForTimeout(20);
+              assert.ok(initialStarted, sc.label + ": initial account check is held");
+              assert.equal(await q.locator("#studioStartup").isVisible(), true);
+              assert.equal(await q.locator("#prompt").isVisible(), false);
+              assert.equal(await q.locator("#generate").isVisible(), false);
+              assert.equal(creates, 0, sc.label + ": nothing sent during startup");
+              assert.equal(
+                counts.generation,
+                generationAtStartup,
+                sc.label + ": no generation during startup",
+              );
+              releaseInitial();
+            }
             await q.waitForFunction(
-              () => globalThis.document.documentElement.dataset.workspaceMount === "on",
+              () =>
+                globalThis.document.documentElement.dataset.workspaceMount === "on" &&
+                !globalThis.document.documentElement.dataset.studioFirstPaint,
               {},
               { timeout: 15000 },
             );
+            let releaseCheck = () => {};
+            if (sc.slowCheck) {
+              await q.unroute(bindingRoute);
+              let checkStarted = false;
+              const pressed = new Promise((resolve) => (releaseCheck = resolve));
+              await q.route(bindingRoute, async (route) => {
+                checkStarted = true;
+                await pressed;
+                return route.continue();
+              });
+              await q.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+              for (let n = 0; n < 100 && !checkStarted; n++) await q.waitForTimeout(20);
+              assert.ok(checkStarted, sc.label + ": visible account recheck is held");
+            }
             await q.fill("#prompt", "A bakery in Austin called Rise & Crumb");
             await q.waitForFunction(() => !globalThis.document.getElementById("generate").disabled);
             const requestsBefore = counts.generation;
@@ -1005,6 +1128,11 @@ export async function runJoinedStudioBridge({
                 sc.label + ": Create waits for the account check",
               );
               assert.equal(creates, 0, sc.label + ": nothing sent before the check answers");
+              assert.equal(
+                counts.generation,
+                requestsBefore,
+                sc.label + ": no generation before check",
+              );
               releaseCheck();
             }
             if (holdReply) {
@@ -1359,10 +1487,18 @@ export async function runJoinedStudioBridge({
           const page = await failureContext.newPage();
           await page.goto(listenerOrigin + "/");
           await page.waitForFunction(
-            () => globalThis.document.documentElement.dataset.workspaceMount === "off",
+            () =>
+              globalThis.document.documentElement.dataset.workspaceMount === "off" &&
+              !globalThis.document.documentElement.dataset.studioFirstPaint,
             {},
             { timeout: 15000 },
           );
+          // This suite explicitly returns canonical false for the independent
+          // landing gate. Only after that verified result may the intended
+          // legacy maintenance surface be visible; workspaceMount=off alone
+          // is not proof the first-paint shell has released.
+          assert.equal(await page.locator("#studioStartup").isVisible(), false);
+          assert.equal(await page.locator("#lw-landing-root").isVisible(), false);
           const banner = page.locator("#workspaceAvailability");
           assert.equal(await banner.isVisible(), true, width + "px / " + status);
           assert.match(await banner.textContent(), /temporarily unavailable/i);
