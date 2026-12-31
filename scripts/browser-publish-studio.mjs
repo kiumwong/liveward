@@ -223,7 +223,11 @@ async function firstSave(browser, width, lostReply) {
     await nav.click();
     await ui.sees("Private draft");
     await page.locator(".lwp").getByLabel("Website name").fill("fresh-cafe");
-    await ui.confirm("Publish website");
+    await ui.button("Publish website").click();
+    await page.getByText("The form on this website won’t work yet.").waitFor();
+    await ui.shot("studio-0-form-warning");
+    assert.equal(net.changes.length, 0, "warned before anything is sent");
+    await page.locator(".lwp-dialog").getByRole("button", { name: "Publish website" }).click();
     await ui.sees("Publishing…");
     await app.tick();
     await ui.sees("Website published");

@@ -523,6 +523,17 @@ export function mountPublishScreen({
             ? "Visitors at " + url + " will see this saved version."
             : "Your website will be public at " + url + ". Anyone with the link can open it.",
         ),
+        // The server publishes forms switched off (src/public-page.mjs).
+        ...(page.value.html.includes("<div data-liveward-form")
+          ? [
+              h(
+                "p",
+                { className: "lwp-warning" },
+                h("strong", {}, "The form on this website won’t work yet."),
+                " Visitors will see it switched off and can’t send you anything. Add another way to reach you, such as an email address or phone number.",
+              ),
+            ]
+          : []),
         ...(firstTime() ? [h("p", {}, "You can’t change this address later.")] : []),
         button("Preview this version", () => show(page.value.html)),
       ],
