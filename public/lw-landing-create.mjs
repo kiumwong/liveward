@@ -130,6 +130,17 @@ export function landingCreateMessage(result, options = {}) {
 // state allowance/reset. Known-state reset wording: exact local
 // time, founder ruling final Dec 24 14:35 ET (supersedes the
 // daily-reset record); no-stale-claim applies while checking.
+// One customer-facing allowance line shared by the Create consent and
+// the signed-in Studio usage presenter. Call only with verified counts;
+// the shared-only entitlement is never inferred from email or client UI.
+export function formatRemainingAllowance(view) {
+  const bucket = (n, noun) =>
+    n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
+  return sharedOnlyAllowance(view)
+    ? `Founder access: No personal generation or refinement limits. ${view.sharedAttemptsRemaining} shared attempts left today`
+    : `${bucket(view.generateRemaining, "generation")} · ${bucket(view.refineRemaining, "refinement")}`;
+}
+
 export function quotaViewModel(view, options = {}) {
   const resetCopy = formatQuotaReset(view?.resetAtUtc, options);
   if (!view || view.known !== true) {
@@ -161,11 +172,7 @@ export function quotaViewModel(view, options = {}) {
   // secondary (resetCopy) while generations remain, and moves into
   // the line only when generation is exhausted, naming the blocked
   // operation and when it resets.
-  const bucket = (n, noun) =>
-    n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
-  const line = unlimited
-    ? `No personal limit. ${view.sharedAttemptsRemaining} shared attempts left today`
-    : `${bucket(g, "generation")} · ${bucket(r, "refinement")}`;
+  const line = formatRemainingAllowance(view);
   return Object.freeze({
     known: true,
     generateRemaining: g,
