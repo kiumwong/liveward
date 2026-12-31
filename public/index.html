@@ -126,8 +126,10 @@
         id="lw-landing-profile"
         class="profile-button"
         type="button"
-        aria-label="Open profile"
-        title="Profile"
+        aria-label="Account settings"
+        aria-expanded="false"
+        aria-controls="lw-account-menu profilePanel"
+        title="Account settings"
         hidden
       >
         <svg
@@ -146,12 +148,18 @@
           <path d="M5 20v-2a7 7 0 0 1 14 0v2" />
         </svg>
       </button>
+      <section id="lw-account-menu" hidden aria-label="Account actions">
+        <button type="button" id="lw-account-websites">My websites</button>
+        <button type="button" id="lw-account-settings">Account settings</button>
+        <button type="button" id="lw-account-signout">Sign out</button>
+      </section>
       <button id="projectsButton" type="button" disabled>Your websites</button>
       <button
         id="profileButton"
         type="button"
-        aria-label="Open account"
+        aria-label="Account settings"
         aria-expanded="false"
+        aria-controls="profilePanel"
         title="Account"
         class="profile-button"
       >
@@ -172,15 +180,20 @@
       </button>
     </header>
     <section id="profilePanel" class="profile-panel" hidden aria-labelledby="profileHeading">
-      <h2 id="profileHeading">Account</h2>
+      <h2 id="profileHeading" tabindex="-1">Account settings</h2>
       <p id="signinState" role="status">
         Private workspace is temporarily unavailable. Sign-in is available separately.
       </p>
       <!-- Kept inert for old editor code compatibility; never shown or used by this build. -->
       <input id="token" type="password" autocomplete="off" hidden disabled />
       <section id="publicAccount" hidden aria-labelledby="publicAccountHeading">
-        <h3 id="publicAccountHeading">Your account</h3>
+        <h3 id="publicAccountHeading">Google account</h3>
         <p id="publicAccountState" role="status"></p>
+        <p id="publicAccountDetails" class="hint public-account-details" hidden></p>
+        <p class="hint">
+          Manage your name and email through Google. Your available credits are shown in Studio.
+        </p>
+        <h3>Privacy and data</h3>
         <p class="hint">
           <a
             id="publicAccountPrivacy"
@@ -199,7 +212,6 @@
             >Request account deletion (opens a new tab)</a
           >
         </p>
-        <p id="publicAccountDetails" class="hint public-account-details" hidden></p>
         <a
           id="publicAccountSignIn"
           href="/sign-in.html"
@@ -212,6 +224,16 @@
         <button id="publicAccountLogout" type="button" hidden>Sign out</button>
       </section>
       <button id="profileClose" type="button">Close</button>
+      <dialog id="accountSignOutDialog" aria-labelledby="accountSignOutTitle">
+        <h3 id="accountSignOutTitle">Sign out?</h3>
+        <p>
+          Unsaved changes may be lost. Saved websites stay in your account. Save any changes before
+          signing out.
+        </p>
+        <p id="accountSignOutStatus" role="status"></p>
+        <button type="button" id="accountSignOutCancel">Cancel</button>
+        <button type="button" id="accountSignOutConfirm">Sign out</button>
+      </dialog>
     </section>
     <main id="studioMain" tabindex="-1">
       <p id="workspaceAvailability" class="workspace-availability" role="status">
@@ -806,16 +828,18 @@
               <div id="photosPanel" role="region" aria-labelledby="photosHeading">
                 <h3 id="photosHeading">Photos</h3>
                 <p id="photoStatus" class="hint" aria-live="polite"></p>
-                <label for="imageUpload">Add your image (embedded)</label>
-                <input
-                  id="imageUpload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
-                />
-                <p class="hint">
-                  JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the
-                  page.
-                </p>
+                <div id="legacyPhotoUpload">
+                  <label for="imageUpload">Add your image (embedded)</label>
+                  <input
+                    id="imageUpload"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+                  />
+                  <p class="hint">
+                    JPEG, PNG, WebP or iPhone HEIC, up to 25 MB. Large photos are resized to fit the
+                    page.
+                  </p>
+                </div>
                 <label for="artwork">Free original artwork</label>
                 <select id="artwork">
                   <option value="" selected>Match my brief</option>

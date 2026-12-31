@@ -566,6 +566,65 @@ export async function runJoinedStudioBridge({
             });
             assert.equal(await lp.locator("#lw-landing-my-websites").isVisible(), true);
             await lp.click("#lw-landing-consent-cancel");
+            // Account settings: actual mounted V8 profile entry, not the hidden legacy button.
+            await lp.click("#lw-landing-profile");
+            await lp.locator("#lw-account-menu").waitFor({ state: "visible" });
+            assert.equal(
+              await lp.evaluate(() => globalThis.document.activeElement.id),
+              "lw-account-websites",
+            );
+            await lp.click("#lw-account-signout");
+            await lp.locator("#accountSignOutDialog").waitFor({ state: "visible" });
+            assert.equal(
+              await lp.evaluate(() => globalThis.document.activeElement.id),
+              "accountSignOutCancel",
+            );
+            await lp.click("#accountSignOutCancel");
+            assert.equal(await lp.locator("#accountSignOutDialog").isVisible(), false);
+            assert.equal(await lp.inputValue("#lw-landing-brief"), typed);
+            await lp.click("#profileClose");
+            await lp.click("#lw-landing-profile");
+            await lp.click("#lw-account-settings");
+            await lp.locator("#profileHeading").waitFor({ state: "visible" });
+            assert.equal(await lp.locator("#profileHeading").textContent(), "Account settings");
+            assert.equal(
+              await lp.locator("#lw-landing-profile").getAttribute("aria-expanded"),
+              "true",
+            );
+            assert.equal(
+              await lp.evaluate(() => globalThis.document.activeElement.id),
+              "profileHeading",
+            );
+            assert.equal(
+              await lp.evaluate(
+                () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+              ),
+              false,
+            );
+            assert.ok((await lp.locator("#profileClose").boundingBox()).height >= 44);
+            await lp.click("#profileClose");
+            assert.equal(await lp.locator("#profilePanel").isVisible(), false);
+            assert.equal(
+              await lp.locator("#lw-landing-profile").getAttribute("aria-expanded"),
+              "false",
+            );
+            assert.equal(
+              await lp.evaluate(() => globalThis.document.activeElement.id),
+              "lw-landing-profile",
+            );
+            await lp.click("#lw-landing-profile");
+            await lp.click("#lw-account-settings");
+            await lp.keyboard.press("Escape");
+            assert.equal(await lp.locator("#profilePanel").isVisible(), false);
+            assert.equal(
+              await lp.evaluate(() => globalThis.document.activeElement.id),
+              "lw-landing-profile",
+            );
+            assert.equal(await lp.inputValue("#lw-landing-brief"), typed);
+            assert.equal(counts.generation, generationsBefore);
+            console.log(
+              "PASS V8 account settings entry, keyboard focus and unchanged brief at " + width,
+            );
             // A check that never answers (desktop) or fails (phone) is reported as such, not as
             // signed out, and pressing Create again checks again.
             await returnToPage();

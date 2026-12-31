@@ -12,9 +12,12 @@ import { listPhotoSlots } from "/lw-photo-slots.mjs";
 import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox } from "/lw-photo-preview-bridge.mjs";
 import { makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
-// Photo editor (#165) draft: OFF by default. No mount, no customer-visible
-// change until a separate founder switch-on decision flips this gate.
-const LW_PHOTO_EDITOR_ENABLED = false;
+// Photo editor (#165): the V8 intended photo experience — Add a photo /
+// Replace with preview, placement, description, Apply/Cancel, Undo and a
+// clear Saved state. SWITCH-ON CANDIDATE (Dec 30): merging this flips the
+// editor on for customers and hides the legacy duplicate controls below;
+// that merge is Kiu's explicit decision, not implied by this code.
+const LW_PHOTO_EDITOR_ENABLED = true;
 const $ = (id) => document.getElementById(id);
 const SAMPLE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunday Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f1e8;color:#2c352e;font:16px/1.6 Georgia,serif}nav{display:flex;justify-content:space-between;padding:24px 7%;border-bottom:1px solid #d5d8cd}main{padding:12% 7%;max-width:900px}h1{font-size:clamp(42px,8vw,88px);letter-spacing:-.06em;line-height:1;margin:20px 0}p{max-width:500px;color:#526052}small{font-family:system-ui;letter-spacing:.18em;text-transform:uppercase}.tag{display:inline-block;background:#c9d8b3;padding:12px 20px;border-radius:40px;color:#2c352e;font-family:system-ui}footer{padding:28px 7%;border-top:1px solid #d5d8cd}</style></head><body><nav><strong>Sunday Studio</strong><small>Design with intention</small></nav><main><small>Independent creative studio</small><h1>Make room for beautiful things.</h1><p>Thoughtful digital experiences for brands, people and ideas that deserve to be seen.</p><span class="tag">Explore our work</span><figure style="margin:48px 0 0"><img src="liveward-asset:botanical" alt="Original botanical illustration" style="display:block;width:100%;border-radius:4px"></figure></main><footer>Sunday Studio · A sample website</footer></body></html>';
@@ -545,6 +548,13 @@ function markUnpublishUnknown(projectId, targetRelease) {
 }
 let currentStage = "landing";
 let currentProjectId = null;
+// Photo-editor isolation epoch (#291 P0): increments on every project
+// switch/reset/reopen/document replacement below, so the singleton photo
+// editor discards pending Add/Replace drafts, the rights tick, and any
+// in-flight upload instead of carrying a private photo into the next
+// website — even one with byte-identical HTML, or the same project
+// reopened. Ordinary edits/saves within a project do not increment it.
+let photoProjectEpoch = 0;
 let projects = [];
 function escapeHtml(value) {
   return String(value ?? "")
@@ -647,8 +657,11 @@ function render(report = null) {
     renderPhotoSwap();
     if (LW_PHOTO_EDITOR_ENABLED && !window.__lwPhotoEditor) {
       // Merged photo editor: commitDraft is the ONLY write path and the
-      // shared workspace-mount Save owns saving (no photo store, no
-      // captured projectId). saveLabel forwards only recognized
+      // shared workspace-mount Save owns saving (no photo store).
+      // projectKey is an isolation fence only: epoch + current id, read
+      // live on every editor sync so a switch/reset discards pending
+      // photo drafts instead of leaking them into the next website.
+      // saveLabel forwards only recognized
       // save-state vocabulary from #workspaceSaveStatus; signed-out or
       // dashboard copy is not a save label, so it reads as null and the
       // editor truthfully shows "Unsaved changes", never a fake Saved.
@@ -668,12 +681,20 @@ function render(report = null) {
         "Save unavailable",
       ]);
       $("lwPhotoEditorMount").hidden = false;
+      // One photo experience: the editor replaces the legacy bare upload
+      // and curated-swap rows (Add/Replace/Undo live in the editor now).
+      // Artwork insert stays until it gets the same preview treatment.
+      for (const id of ["legacyPhotoUpload", "photoSwap"]) {
+        const n = $(id);
+        if (n) n.hidden = true;
+      }
       window.__lwPhotoEditor = mountPhotoEditor({
         root: $("lwPhotoEditorMount"),
         getHtml: () => html,
         commit: (next, note) => commitDraft(next, note),
         listCurated: listCuratedPhotos,
         swapCurated: swapCuratedPhoto,
+        projectKey: () => photoProjectEpoch + ":" + (currentProjectId ?? ""),
         onSelectionChange: (id, position) => {
           if (LW_PHOTO_IFRAME_SELECT && id) lwBridge().highlight(id, position);
         },
@@ -752,7 +773,9 @@ function applyPhotoChange(next, message, focusId, note) {
 const photoAltDrafts = new Map();
 function renderPhotoSwap() {
   const photos = listCuratedPhotos(html);
-  $("photoSwap").hidden = !photos.length && !(photoUndo && photoUndo.after === html);
+  // Editor on: swap rows are replaced by the editor (see mount above).
+  $("photoSwap").hidden =
+    LW_PHOTO_EDITOR_ENABLED || (!photos.length && !(photoUndo && photoUndo.after === html));
   $("photoUndo").disabled = busy || !(photoUndo && photoUndo.after === html);
   const items = photos.map((photo) => {
     const item = document.createElement("li");
@@ -1668,6 +1691,7 @@ function hideCorrupt() {
   $("corruptMessage").textContent = "";
 }
 function recoverLastGood() {
+  photoProjectEpoch++;
   if (!complete(lastGoodHtml)) {
     status("No last good draft is available. Load the sample or start fresh.");
     return;
@@ -1680,6 +1704,7 @@ function recoverLastGood() {
   status("Restored the last good draft.");
 }
 function recoverSample() {
+  photoProjectEpoch++;
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -1694,6 +1719,7 @@ function recoverSample() {
   status("Sample loaded.");
 }
 function recoverFresh() {
+  photoProjectEpoch++;
   html = BLANK_DOC;
   committedHtml = html;
   pendingCode = null;
@@ -2784,6 +2810,7 @@ function loadProject(project) {
     status("Wait for the current operation to finish before switching projects.");
     return;
   }
+  photoProjectEpoch++;
   invalidateEditorFileTask();
   photoAltDrafts.clear();
   photoUndo = null;
@@ -2839,6 +2866,7 @@ function loadProject(project) {
 // Blank workspace WITHOUT saving. newProject saves first; deleting the
 // current project uses this directly so the deleted project is not saved back.
 function resetWorkspace() {
+  photoProjectEpoch++;
   invalidateEditorFileTask();
   photoAltDrafts.clear();
   photoUndo = null;
@@ -3019,13 +3047,74 @@ $("profileButton").onclick = () => {
   const panel = $("profilePanel");
   panel.hidden = !panel.hidden;
   $("profileButton").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) (PUBLIC_WORKSPACE_BOOT ? $("profileClose") : $("token")).focus();
+  if (!panel.hidden) {
+    $("publicAccountRefresh")?.click?.();
+    (PUBLIC_WORKSPACE_BOOT ? $("profileHeading") : $("token")).focus();
+  }
 };
-$("profileClose").onclick = () => {
+function closeAccountPanel() {
   $("profilePanel").hidden = true;
+  $("lw-account-menu").hidden = true;
   $("profileButton").setAttribute("aria-expanded", "false");
-  $("profileButton").focus();
+  const landingProfile = $("lw-landing-profile");
+  landingProfile?.setAttribute("aria-expanded", "false");
+  const visible = (el) => el && !el.hidden && el.offsetParent !== null;
+  const target = [
+    landingProfile,
+    $("profileButton"),
+    $("lw-landing-login"),
+    $("lw-landing-get-started"),
+  ].find(visible);
+  (target ?? $("studioMain"))?.focus?.();
+}
+$("profileClose").onclick = closeAccountPanel;
+// Guard the existing authoritative sign-out action before its target-phase
+// lifecycle listeners fence/revoke identity. Cancel never dispatches a logout.
+let confirmAccountSignOut = false;
+$("profilePanel").addEventListener(
+  "click",
+  (event) => {
+    if (
+      event.target !== $("publicAccountLogout") ||
+      confirmAccountSignOut ||
+      document.documentElement?.dataset?.workspaceMount !== "on"
+    )
+      return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    $("accountSignOutStatus").textContent = "";
+    const dialog = $("accountSignOutDialog");
+    if (!dialog.open) dialog.showModal();
+    $("accountSignOutCancel").focus();
+  },
+  true,
+);
+function closeAccountSignOut() {
+  $("accountSignOutDialog").close();
+  const logout = $("publicAccountLogout");
+  (logout.hidden || logout.disabled ? $("profileHeading") : logout).focus();
+}
+$("accountSignOutCancel").onclick = closeAccountSignOut;
+$("accountSignOutDialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeAccountSignOut();
+});
+$("accountSignOutConfirm").onclick = () => {
+  const logout = $("publicAccountLogout");
+  if (logout.hidden || logout.disabled) {
+    $("accountSignOutStatus").textContent =
+      "Account status is not confirmed yet. Try again when the account check finishes.";
+    return;
+  }
+  closeAccountSignOut();
+  confirmAccountSignOut = true;
+  try {
+    logout.click();
+  } finally {
+    confirmAccountSignOut = false;
+  }
 };
+
 $("token").addEventListener("input", updateAuthState);
 $("flowBrief").onclick = () => showStage("landing");
 $("flowCustomize").onclick = () => {
@@ -3085,15 +3174,9 @@ for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
   });
 }
 $("profilePanel").addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || $("accountSignOutDialog").open) return;
   event.preventDefault();
-  $("profilePanel").hidden = true;
-  $("profileButton").setAttribute("aria-expanded", "false");
-  const landingProfile = $("lw-landing-profile");
-  (landingProfile && !landingProfile.hidden && landingProfile.offsetParent !== null
-    ? landingProfile
-    : $("profileButton")
-  ).focus();
+  closeAccountPanel();
 });
 $("tabDesign").onclick = () => selectTab("Design");
 $("tabSections").onclick = () => selectTab("Sections");
@@ -3104,6 +3187,7 @@ $("showPreview").onclick = () => tab(false);
 $("mobile").onclick = () => mobile(true);
 $("desktop").onclick = () => mobile(false);
 $("sample").onclick = () => {
+  photoProjectEpoch++;
   html = embedArtwork(SAMPLE);
   committedHtml = html;
   pendingCode = null;
@@ -3499,6 +3583,7 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     return true;
   },
   setWorkspaceUnavailable: () => {
+    photoProjectEpoch++;
     invalidateEditorFileTask();
     workspaceBootState = "unavailable";
     joinedMode = false;
@@ -3508,7 +3593,10 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     enforcePublishBoundary();
   },
   setJoinedMode: (on) => {
-    if (joinedMode !== (on === true)) invalidateEditorFileTask();
+    if (joinedMode !== (on === true)) {
+      photoProjectEpoch++;
+      invalidateEditorFileTask();
+    }
     workspaceBootState = on === true ? "available" : "unavailable";
     joinedMode = on === true;
     // The landing H1 is hidden in the editor stage; promote its existing title
