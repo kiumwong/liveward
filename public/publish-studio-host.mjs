@@ -40,7 +40,7 @@ export function createPublishStudioHost({
     return at && account && at.accountRef === account.accountRef && at.revisionId ? at : null;
   };
   // A website that is open with a draft but was never saved. Only a saved
-  // version can be published, so the publish buttons save it first.
+  // version can be published, so the publish buttons ask for a save first.
   const neverSaved = () => {
     const account = getIdentity();
     const at = mount.readCanonicalHead();
@@ -85,30 +85,60 @@ export function createPublishStudioHost({
     close();
     seam.showStage(to);
   }
-  // The workspace's own Save, with its consent and receipt rules. The page to
-  // publish is still reviewed afterwards. When it doesn't save, the workspace
-  // says why, so bring that into view.
-  async function saveThenOpen(at) {
-    if (saving) return false;
+  // Save and Publish are two steps: this button only runs the workspace's own
+  // private Save, and Publish asks for it while there is no saved version.
+  const publishButton = doc.getElementById("reviewButton");
+  const saveButton = doc.createElement("button");
+  saveButton.id = "editorSaveButton";
+  saveButton.type = "button";
+  const note = doc.createElement("p");
+  note.id = "editorSaveNote";
+  note.className = "hint";
+  note.setAttribute("role", "status");
+  publishButton?.before(saveButton);
+  publishButton?.closest(".editor-head")?.after(note);
+  function paintSave() {
+    const never = !!neverSaved();
+    const buffer = mount.editorBuffer.view();
+    const changed = never || (!!head() && (buffer.dirty || seam.getHtml() !== buffer.html));
+    const text = saving ? "Saving…" : changed ? "Save" : "Saved";
+    saveButton.hidden = !never && !head();
+    if (saveButton.textContent !== text) saveButton.textContent = text;
+    // aria-disabled keeps the focus while it saves.
+    saveButton.setAttribute("aria-disabled", String(saving || !changed));
+    saveButton.classList.toggle("primary", changed);
+    publishButton?.classList.toggle("primary", !changed);
+    if (!never && note.textContent) note.textContent = "";
+  }
+  async function save() {
+    paintSave();
+    if (saving || saveButton.getAttribute("aria-disabled") === "true") return;
+    const at = neverSaved() ?? head();
     saving = true;
+    note.textContent = "";
+    paintSave();
     try {
       await mount.save();
     } catch {
       // The save status says what happened.
     } finally {
       saving = false;
+      seam.refreshPublish();
+      paintSave();
     }
-    const now = head();
-    if (now && same(now, at) && !unsaved()) {
-      // Whoever moved on while it saved stays where they are.
-      return doc.getElementById("editor")?.hidden === false ? open() : false;
-    }
-    doc.getElementById("workspaceSaveStatus")?.scrollIntoView?.({ block: "center" });
-    return false;
+    const now = neverSaved() ?? head();
+    // The workspace explains a save that didn't go through.
+    if (now && same(now, at) && saveButton.textContent === "Save")
+      doc.getElementById("workspaceSaveStatus")?.scrollIntoView?.({ block: "center" });
   }
+  saveButton.onclick = save;
   function open() {
-    const first = neverSaved();
-    if (first) return saveThenOpen(first);
+    if (neverSaved()) {
+      seam.showStage("editor");
+      note.textContent = "Save this website first. Then you can publish it.";
+      saveButton.focus();
+      return false;
+    }
     const at = head();
     if (!at) return false;
     close();
@@ -184,9 +214,9 @@ export function createPublishStudioHost({
   stage.append(root);
   seam.setPublishHost({
     available: () => !!head() || !!neverSaved(),
-    label: () => (neverSaved() ? "Save & review" : "Review & publish"),
     open,
   });
+  paintSave();
 
   return {
     open,
@@ -194,6 +224,7 @@ export function createPublishStudioHost({
     sync() {
       comeBack();
       seam.refreshPublish();
+      paintSave();
       screen?.draftChanged();
     },
     get screen() {
@@ -203,6 +234,9 @@ export function createPublishStudioHost({
       doc.removeEventListener("liveward:stage", onStage);
       close();
       root.remove();
+      saveButton.remove();
+      note.remove();
+      publishButton?.classList.add("primary");
       for (const el of legacy) el.hidden = false;
       seam.setPublishHost(null);
     },

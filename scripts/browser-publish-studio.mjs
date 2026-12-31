@@ -150,7 +150,7 @@ async function open(browser, { width, publishing = true, project = true }) {
 
 const PICTURE =
   '<img alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">';
-// A website that was created but never saved: Publish saves it, then reviews it.
+// A website that was created but never saved: Save, then Publish.
 async function firstSave(browser, width, lostReply) {
   const ui = await open(browser, { width });
   const { app, page, net } = ui;
@@ -176,7 +176,17 @@ async function firstSave(browser, width, lostReply) {
     await page.waitForFunction(
       () => !globalThis.document.getElementById("lw-route-publish").disabled,
     );
-    assert.equal(await review.innerText(), "Save & review");
+    const save = page.locator("#editorSaveButton");
+    const main = () => page.locator(".editor-head .primary").innerText();
+    assert.deepEqual([await save.innerText(), await main()], ["Save", "Save"]);
+    for (const button of [nav, review]) {
+      await button.click();
+      await page.getByText("Save this website first. Then you can publish it.").waitFor();
+      assert.equal(await save.evaluate((el) => el === globalThis.document.activeElement), true);
+      assert.equal(await page.locator("#editor").isVisible(), true);
+    }
+    assert.equal(saved(), 0, "Publish never saves by itself");
+    await save.scrollIntoViewIfNeeded();
     await ui.shot("studio-0-unsaved");
 
     if (lostReply) {
@@ -187,32 +197,43 @@ async function firstSave(browser, width, lostReply) {
           (want) => globalThis.document.getElementById("workspaceSaveStatus").textContent === want,
           text,
         );
-      await nav.click();
+      await save.click();
       await status("Check save status");
       assert.equal(await page.locator("#editor").isVisible(), true);
       assert.equal(await page.locator(".lwp").isVisible(), false);
       net.dropSave = false;
       await page.locator("#workspaceCheckSave").click();
       await status("Saved");
-      assert.equal(await review.innerText(), "Review & publish");
     } else {
       // Saving pictures still needs the workspace's own consent.
-      await nav.click();
+      await save.click();
       await page.locator("#workspaceActionNote").getByText("Include embedded images").waitFor();
       assert.equal(await page.locator("#editor").isVisible(), true);
       assert.equal(saved(), 0);
       await page.getByLabel("Include embedded images in my private saved website").check();
+      await save.click();
     }
+    await save.getByText("Saved").waitFor();
+    assert.equal(await main(), "Review & publish");
+    assert.equal(net.changes.length, 0, "saving never publishes by itself");
+    await save.scrollIntoViewIfNeeded();
+    await ui.shot("studio-0-saved");
+    await page.evaluate(
+      (next) => globalThis.__LW_JOIN_SEAM__.applyGenerated(next, "refine"),
+      PAGE("Edited"),
+    );
+    await save.getByText("Save", { exact: true }).waitFor();
+    await save.click();
+    await save.getByText("Saved").waitFor();
+    assert.equal(saved(), 2);
     await nav.click();
     await ui.sees("Private draft");
-    assert.equal(saved(), 1);
-    assert.equal(net.changes.length, 0, "saving never publishes by itself");
     await page.locator(".lwp").getByLabel("Website name").fill("fresh-cafe");
     await ui.confirm("Publish website");
     await ui.sees("Publishing…");
     await app.tick();
     await ui.sees("Website published");
-    assert.match(await app.visit(ui.url("fresh-cafe")), /<h1>Fresh<\/h1>/);
+    assert.match(await app.visit(ui.url("fresh-cafe")), /<h1>Edited<\/h1>/);
     assert.deepEqual(net.errors, []);
   } finally {
     await ui.context.close();
@@ -344,7 +365,7 @@ try {
     off(browser),
   ]);
   console.log(
-    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website from Publish, first publish, private Save, update, tab switch, lost reply, unpublish, signed out and switched off, each checked against the public address",
+    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out and switched off, each checked against the public address",
   );
 } finally {
   await browser.close();

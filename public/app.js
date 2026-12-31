@@ -275,7 +275,7 @@ function enforcePublishBoundary() {
   if (PUBLISHING_AVAILABLE) return;
   const ready = publishReady();
   if (publishHost) {
-    $("reviewButton").textContent = ready ? publishHost.label() : "Review & publish";
+    $("reviewButton").textContent = "Review & publish";
     $("lw-route-publish").title = ready ? "" : PUBLISH_NEEDS_WEBSITE_COPY;
   }
   for (const id of ["reviewButton", "flowReview", "publish", "publishConfirm"]) {
