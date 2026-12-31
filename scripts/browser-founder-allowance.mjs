@@ -55,18 +55,61 @@ try {
       const active = root.innerText,
         landing = document.querySelector("#landing").innerText;
       const overflow = document.documentElement.scrollWidth > innerWidth;
+      const normal = {
+        ...v,
+        generateCap: 2,
+        refineCap: 3,
+        generateRemaining: 1,
+        refineRemaining: 3,
+      };
+      p.render(normal);
+      const ordinary = root.innerText;
+      const ordinaryLanding = quotaViewModel(normal).copy;
+      const ordinaryOverflow = document.documentElement.scrollWidth > innerWidth;
+      p.render(normal, null, { checking: true });
+      const checking = root.innerText;
+      p.render(null);
+      const unknown = root.innerText;
       p.render({ ...v, sharedAttemptsRemaining: 0, generateRemaining: 0, refineRemaining: 0 });
       const exhausted = root.innerText;
       p.render(v, { status: "session_changed" });
       const switched = root.innerText;
       p.render(v, { status: "sign_in_required" });
-      return { active, landing, overflow, exhausted, switched, hidden: p.element.hidden };
+      return {
+        active,
+        landing,
+        overflow,
+        ordinary,
+        ordinaryLanding,
+        ordinaryOverflow,
+        checking,
+        unknown,
+        exhausted,
+        switched,
+        hidden: p.element.hidden,
+      };
     });
-    assert.match(out.active, /No personal limit. 19 shared attempts/);
-    assert.match(out.landing, /No personal limit. 19 shared attempts/);
+    assert.match(
+      out.active,
+      /Founder access: No personal generation or refinement limits. 19 shared attempts/,
+    );
+    assert.match(
+      out.landing,
+      /Founder access: No personal generation or refinement limits. 19 shared attempts/,
+    );
+    assert.match(out.ordinary, /1 generation left · 3 refinements left/);
+    assert.equal(out.ordinaryLanding, "1 generation left · 3 refinements left");
+    assert.equal(out.ordinary.split("Resets ").length - 1, 1);
+    assert.equal(out.active.split("Resets ").length - 1, 1);
+    assert.doesNotMatch(out.ordinary, /2 generations \+ 3 refinements|1\/2|3\/3|Founder access/);
+    assert.doesNotMatch(
+      out.checking + out.unknown,
+      /generation left|refinements left|Resets|Founder access/,
+    );
+    assert.equal(out.ordinaryOverflow, false);
     assert.match(out.exhausted, /shared daily capacity has been reached/);
     assert.doesNotMatch(out.exhausted, /used today's [23]/);
-    assert.doesNotMatch(out.switched, /19 shared|No personal limit/);
+    assert.doesNotMatch(out.switched, /19 shared|Founder access|No personal generation/);
     assert.equal(out.hidden, true);
     assert.equal(out.overflow, false);
     console.log("PASS native founder quota", width);

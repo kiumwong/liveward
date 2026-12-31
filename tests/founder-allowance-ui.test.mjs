@@ -23,7 +23,10 @@ test("shared-only account copy and gate retain shared exhaustion and manual work
   const mapped = mapQuotaPayload(view, { canonical: true });
   assert.deepEqual(mapped, view);
   const landing = quotaViewModel(mapped);
-  assert.match(landing.copy, /No personal limit. 19 shared attempts/);
+  assert.match(
+    landing.copy,
+    /Founder access: No personal generation or refinement limits. 19 shared attempts/,
+  );
   assert.equal(landing.canGenerate, true);
   const joined = presentQuota(presenterInputFromView(mapped));
   assert.match(joined.announcement, /19 shared attempts/);
