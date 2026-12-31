@@ -432,3 +432,18 @@ export function addConsumedSessionDraft(raw, draftId, nowMs) {
     .slice(0, 20);
   return JSON.stringify(Object.fromEntries(entries));
 }
+
+// Project association may consume the home draft only when the
+// association is the accepted outcome of the exact dispatched
+// request AND the composer still holds that dispatched brief
+// (Dot 8258959681). A late/duplicate response is ignored; a brief
+// changed or newly typed while Create was in flight is a separate
+// unassociated idea and must survive (same-session refresh too).
+export function decideAssociationConsumption({
+  dispatchedFingerprint,
+  currentFingerprint,
+  accepted,
+} = {}) {
+  if (!accepted || !dispatchedFingerprint) return "ignore-late";
+  return currentFingerprint === dispatchedFingerprint ? "consume" : "keep-new-draft";
+}

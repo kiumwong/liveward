@@ -27,6 +27,7 @@ import {
   SESSION_DRAFT_CONSUMED_KEY,
   SESSION_DRAFT_KEY,
   addConsumedSessionDraft,
+  decideAssociationConsumption,
   decideSessionDraft,
   makeSessionDraft,
   parseConsumedSessionDrafts,
@@ -110,6 +111,43 @@ test("session draft: owner fencing, hold/discard, consumption tombstones", () =>
   const consumed = addConsumedSessionDraft(null, NONCE, NOW);
   assert.ok(parseConsumedSessionDrafts(consumed, NOW + 1000)[NONCE]);
   assert.doesNotMatch(consumed, /bakery/);
+});
+
+// Dot 8258959681: association consumes only its own dispatched
+// draft. A late/duplicate response consumes nothing, and a brief
+// changed/newly typed in flight survives as a session draft.
+test("association consumption is bound to the dispatched fingerprint", () => {
+  const decide = (over) =>
+    decideAssociationConsumption({
+      dispatchedFingerprint: "fp-bakery",
+      currentFingerprint: "fp-bakery",
+      accepted: true,
+      ...over,
+    });
+  assert.equal(decide({}), "consume");
+  assert.equal(decide({ currentFingerprint: "fp-florist" }), "keep-new-draft");
+  assert.equal(decide({ accepted: false }), "ignore-late");
+  assert.equal(decide({ dispatchedFingerprint: null }), "ignore-late");
+  assert.equal(decide({ dispatchedFingerprint: "" }), "ignore-late");
+  // The kept new idea is a normal session draft: it survives a
+  // same-session refresh (re-read) and sign-in adoption, while the
+  // consumed dispatched lineage stays tombstoned.
+  const raw = makeSessionDraft({ brief: "florist" }, GUEST_OWNER, NONCE, NOW);
+  const afterRefresh = parseSessionDraft(raw, NOW + 60_000);
+  assert.equal(afterRefresh.kind, "state");
+  assert.equal(afterRefresh.state.brief, "florist");
+  assert.equal(
+    decideSessionDraft(GUEST_OWNER, { kind: "account", owner: "acct:x" }),
+    "adopt-rebind",
+  );
+  const consumed = addConsumedSessionDraft(null, NONCE, NOW);
+  assert.ok(parseConsumedSessionDrafts(consumed, NOW + 1000)[NONCE]);
+  // Host wiring uses the decision in both create paths.
+  return read("public/lw-landing.mjs").then((landing) => {
+    assert.equal(landing.match(/decideAssociationConsumption\(\{/g).length, 2);
+    assert.match(landing, /accepted: progressResult\.accepted/);
+    assert.match(landing, /consumption === "keep-new-draft"/);
+  });
 });
 
 const NONCE = "0123456789abcdef0123456789abcdef";

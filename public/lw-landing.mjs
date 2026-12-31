@@ -36,6 +36,7 @@ import {
   addConsumedContinuation,
   addConsumedSessionDraft,
   continuationNonce,
+  decideAssociationConsumption,
   decideSessionDraft,
   makeContinuation,
   makeSessionDraft,
@@ -1933,19 +1934,35 @@ export function mountLanding({
       try {
         const r = await createController.create({ consent });
         const mapped = mapCreateOutcome(r, { attemptId });
-        applyProgress(mapped.event);
+        const progressResult = applyProgress(mapped.event);
         showProgress();
         if (mapped.classification === "completed" || r?.handoff?.projectId || r?.projectId) {
-          // Project created/associated: consume the home draft.
-          // Content lives only in the project now; home is empty
-          // and reopening restores project state. A completed-
-          // without-draft / unconfirmed result has no proven
-          // association and keeps the unfinished idea.
+          // Project created/associated: consume the home draft only
+          // if this accepted outcome belongs to the exact dispatched
+          // brief and the composer still holds it (Dot 8258959681).
+          // Content then lives only in the project; home is empty
+          // and reopening restores project state. A brief changed or
+          // newly typed in flight is a separate unassociated idea:
+          // keep it (and its session draft) untouched. A late or
+          // duplicate response consumes nothing.
           lastCompletedResult = r;
-          clearComposer();
-          createdFingerprint = null;
+          const consumption = decideAssociationConsumption({
+            dispatchedFingerprint,
+            currentFingerprint: briefFingerprint(),
+            accepted: progressResult.accepted,
+          });
+          if (consumption === "consume") {
+            clearComposer();
+            createdFingerprint = null;
+            consumeSessionDraft();
+          } else if (consumption === "keep-new-draft") {
+            // Record what was created so reverting to the exact
+            // dispatched brief cannot duplicate the generation,
+            // while the changed/new idea stays creatable.
+            createdFingerprint = dispatchedFingerprint;
+            persist();
+          }
           clearContinuation();
-          consumeSessionDraft();
           renderGallery($("lw-landing-search").value);
           renderInspire();
           if (mapped.classification === "completed") {
@@ -1997,6 +2014,7 @@ export function mountLanding({
       "pending",
     );
     createStatus?.scrollIntoView?.({ block: "nearest" });
+    const dispatchedFingerprint = briefFingerprint();
     try {
       const r = await generation.create({
         brief: brief.value,
@@ -2006,10 +2024,20 @@ export function mountLanding({
         selectedTemplate,
       });
       if (r?.ok && (r.projectId || r.handedOff)) {
-        clearComposer();
-        createdFingerprint = null;
+        const consumption = decideAssociationConsumption({
+          dispatchedFingerprint,
+          currentFingerprint: briefFingerprint(),
+          accepted: true,
+        });
+        if (consumption === "consume") {
+          clearComposer();
+          createdFingerprint = null;
+          consumeSessionDraft();
+        } else if (consumption === "keep-new-draft") {
+          createdFingerprint = dispatchedFingerprint;
+          persist();
+        }
         clearContinuation();
-        consumeSessionDraft();
         renderGallery($("lw-landing-search").value);
         renderInspire();
       }
