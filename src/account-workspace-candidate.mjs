@@ -2,6 +2,7 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // Local-only mounted Worker route composition. No production flag, runtime secret,
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
+import { assetsPhotosOptions } from "./photo-options.mjs";
 import { structuredGenerationEnabled } from "./section-generation.mjs";
 import {
   createAccountGenerationStatusHttp,
@@ -144,6 +145,7 @@ export function createAccountWorkspaceCandidateRouter({
           deliveryDb: env.DB,
           // Section-based generation shares the section editing switch (#69).
           structuredGeneration: structuredGenerationEnabled(env),
+          photoOptions: assetsPhotosOptions(env, new URL(request.url)),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }

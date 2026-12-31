@@ -268,6 +268,21 @@ export const attrValue = (tag, name) => {
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
 };
 
+// A photo the Worker embedded from its catalog (src/curated-preresolve.mjs):
+// { id, industry, slot, title }, or null. The browser has no copy of that
+// catalog; the title is the alt text the Worker wrote.
+export function pickedPhoto(tag) {
+  const id = attrValue(tag, "data-liveward-asset");
+  const m = id.match(/^([a-z-]+)\.([a-z0-9-]+)$/);
+  if (!m || !attrValue(tag, "src").startsWith(DATA_URI_PREFIX)) return null;
+  const title = attrValue(tag, "alt")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+  return { id, industry: m[1], slot: m[2], title };
+}
+
 // Remove the named attributes (with any leading whitespace) from an img
 // tag. The resolver uses this so a model-emitted src/width/height/srcset
 // never survives next to the curated values: in HTML the FIRST occurrence

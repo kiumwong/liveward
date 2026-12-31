@@ -625,7 +625,7 @@ function render(report = null) {
         ? (curated.used.length
             ? "Illustrative stock photos: " +
               curated.used.map((u) => u.title).join(", ") +
-              " (CC0, licensed; not this business's actual products or premises)."
+              " (licensed; not this business's actual products or premises)."
             : "") +
           (curated.unavailable.length
             ? (curated.used.length ? " " : "") +

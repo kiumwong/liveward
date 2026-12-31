@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
 import { chooseModel, dispatchBound } from "../src/generation.mjs";
 
@@ -343,4 +344,37 @@ test("missing or changed displayed account reference refuses both transports bef
       assert.equal(f.calls.length, 0);
     }
   }
+});
+
+test("signed-in Create offers the photo catalog in the prompt and embeds the picked photo", async () => {
+  const f = fixture();
+  const file = (r) => new URL("../public" + new URL(r.url).pathname, import.meta.url);
+  let system;
+  const handle = createAccountGenerationHttp({
+    ...f.options,
+    provider: {
+      async run(id, options) {
+        system = options.messages[0].content;
+        return {
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: html.replace(
+                  "</main>",
+                  '<img data-liveward-asset="jars-of-honey" alt=""></main>',
+                ),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 200, completion_tokens: 100 },
+        };
+      },
+    },
+    photoOptions: { assets: { fetch: async (r) => new Response(readFileSync(file(r))) } },
+  });
+  const body = await (await handle(request())).json();
+  assert.equal(body.status, "completed");
+  assert.match(system, /jars-of-honey/);
+  assert.match(body.html, /alt="Jars of honey" src="data:image\/webp;base64,/);
 });

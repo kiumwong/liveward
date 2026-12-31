@@ -1,5 +1,6 @@
 // Original, offline vector artwork. No network, license dependency or inference cost.
 import { resolveCuratedPhotos } from "./curated-photos.js";
+import { pickedPhoto } from "./curated-detection.js";
 import { CONTENT_CSP } from "./content-csp.js";
 
 export { CONTENT_CSP };
@@ -72,8 +73,14 @@ export function repairDocument(input, curated = null) {
   // ASSETS binding and pass the result in; "preserve" (publish) keeps
   // already-embedded photos without a second fetch surface. Absent a
   // pre-resolved result, today's bundled-catalog path runs unchanged.
-  const curatedResult =
-    curated === "preserve"
+  // A page whose photos came from the Worker's catalog already carries them
+  // and their credits; the bundled catalog can't check either, so keep both.
+  const picked =
+    curated === null ? [...html.matchAll(/<img\b[^>]*>/gi)].map((m) => pickedPhoto(m[0])) : [];
+  const pickedUsed = picked.filter(Boolean);
+  const curatedResult = pickedUsed.length
+    ? { html, used: pickedUsed, unavailable: [] }
+    : curated === "preserve"
       ? { html, used: [], unavailable: [] }
       : curated && typeof curated.html === "string"
         ? curated

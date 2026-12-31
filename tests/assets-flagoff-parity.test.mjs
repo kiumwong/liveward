@@ -7,6 +7,7 @@ import {
   generationMessages,
   hasAssetsPhotoOptions,
   NO_PHOTOS_GUIDANCE,
+  PHOTO_MENU,
   photoGuidance,
 } from "../src/generation.mjs";
 import { resolveCuratedPhotosAsync } from "../src/curated-preresolve.mjs";
@@ -32,15 +33,17 @@ test("flag-off guidance is legacy for Dot's fixtures", () => {
 });
 
 test("validated ASSETS option selects expanded guidance", () => {
-  assert.match(
-    photoGuidance("A licensed plumber for home repairs", assetsOptions),
-    /home-services|data-slot="hero" data-subject="kitchen plumber tap"/,
-  );
-  // Ambiguity fails closed only in expanded mode.
-  assert.equal(
-    photoGuidance("Coffee and flowers for a dessert cafe", assetsOptions),
-    NO_PHOTOS_GUIDANCE,
-  );
+  // Every business gets the same full menu; the model picks from it.
+  for (const prompt of [
+    "A licensed plumber for home repairs",
+    "Coffee and flowers for a dessert cafe",
+    "Un apiculteur en Provence",
+  ]) {
+    const guidance = photoGuidance(prompt, assetsOptions);
+    assert.match(guidance, /home-services: plumber-fixing-a-kitchen-tap/);
+    assert.match(guidance, /jars-of-honey/);
+    assert.doesNotMatch(guidance, /NO PHOTOS/);
+  }
 });
 
 test("generationMessages threads the same option", () => {
@@ -48,7 +51,11 @@ test("generationMessages threads the same option", () => {
   const off = generationMessages(prompt, null)[0].content;
   const on = generationMessages(prompt, null, undefined, [], [], assetsOptions)[0].content;
   assert.match(off, /NO PHOTOS are available/);
-  assert.match(on, /PHOTOS AVAILABLE/);
+  assert.match(on, /PHOTOS \(kind of business: photo names\)/);
+  // The illustration-by-default rule goes with the switch on, and only then.
+  assert.match(off, /For an original illustration instead/);
+  assert.doesNotMatch(on, /For an original illustration instead|data-slot/);
+  assert.match(on, /never drawings/);
 });
 
 test("opt-in pre-resolve serves the expanded industry guidance promised", async () => {
@@ -97,33 +104,17 @@ test("opt-in pre-resolve serves the expanded industry guidance promised", async 
   assert.ok(!out.html.includes("/photos/"));
 });
 
-test("expanded guidance advertises only slots the ASSETS catalog can serve (#165 P0)", async () => {
+test("the photo menu names every catalog photo once, and only those (#165 P0)", async () => {
   const { adaptPixabayCatalog } = await import("../src/pixabay-catalog-adapter.mjs");
   const { PIXABAY_PHOTO_CATALOG } = await import("../public/pixabay-photos.js");
-  const eligible = new Set(adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG).assets.map((a) => a.id));
-  assert.equal(eligible.size, 30);
-  // Legacy-only industries: flag off keeps legacy guidance exactly;
-  // flag on must not promise slots the resolver cannot serve.
-  for (const prompt of [
-    "A dessert cafe serving cakes and coffee",
-    "A florist shop selling bouquets",
-  ]) {
-    assert.match(photoGuidance(prompt), /PHOTOS AVAILABLE/, prompt);
-    assert.equal(photoGuidance(prompt, assetsOptions), NO_PHOTOS_GUIDANCE, prompt);
-  }
-  // Every slot advertised in expanded mode exists in the adapted catalog.
-  const cases = [
-    ["A licensed plumber for home repairs", "home-services"],
-    ["A boutique hotel with rooms", "hotel"],
-    ["A yoga and fitness studio", "fitness"],
-  ];
-  for (const [prompt, industry] of cases) {
-    const guidance = photoGuidance(prompt, assetsOptions);
-    assert.match(guidance, /PHOTOS AVAILABLE/, prompt);
-    const slots = [...guidance.matchAll(/data-slot="([^"]+)"/g)].map((m) => m[1]);
-    assert.ok(slots.length > 0, prompt);
-    for (const slot of slots) assert.ok(eligible.has(industry + "." + slot), industry + "." + slot);
-  }
+  const { photoName } = await import("../src/curated-preresolve.mjs");
+  const { assets, dropped } = adaptPixabayCatalog(PIXABAY_PHOTO_CATALOG);
+  assert.deepEqual(dropped, []);
+  const names = PHOTO_MENU.split("\n").flatMap((line) => line.split(": ")[1].split(", "));
+  assert.deepEqual(names.sort(), assets.map(photoName).sort());
+  assert.equal(new Set(names).size, names.length);
+  // The menu is sent with every generation, so it is kept small.
+  assert.ok(PHOTO_MENU.length < 4500, String(PHOTO_MENU.length));
 });
 
 test("swapped library/photoOptions args degrade safely", () => {

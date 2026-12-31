@@ -1,0 +1,502 @@
+[
+  {
+    "id": "restaurant.hero",
+    "sourceId": 3084384,
+    "title": "Restaurant table set for dinner"
+  },
+  {
+    "id": "restaurant.product-1",
+    "sourceId": 518032,
+    "title": "Grilled salmon with salad"
+  },
+  {
+    "id": "restaurant.product-2",
+    "sourceId": 1284351,
+    "title": "Chef plating a dish"
+  },
+  {
+    "id": "restaurant.product-3",
+    "sourceId": 855166,
+    "title": "Two glasses of wine"
+  },
+  {
+    "id": "food.hero",
+    "sourceId": 5275191,
+    "title": "Margherita pizza"
+  },
+  {
+    "id": "food.product-1",
+    "sourceId": 2635035,
+    "title": "Burger with fries"
+  },
+  {
+    "id": "food.product-2",
+    "sourceId": 3581341,
+    "title": "Sushi rolls with chopsticks"
+  },
+  {
+    "id": "food.product-3",
+    "sourceId": 8176774,
+    "title": "Tacos with fresh salsa"
+  },
+  {
+    "id": "world-food.hero",
+    "sourceId": 6799805,
+    "title": "Bowl of spicy ramen"
+  },
+  {
+    "id": "world-food.product-1",
+    "sourceId": 6507120,
+    "title": "Curry in a copper bowl"
+  },
+  {
+    "id": "world-food.product-2",
+    "sourceId": 417994,
+    "title": "Skewers on a barbecue grill"
+  },
+  {
+    "id": "world-food.product-3",
+    "sourceId": 791891,
+    "title": "Fresh vegetable salad bowl"
+  },
+  {
+    "id": "dessert-cafe.hero",
+    "sourceId": 2178268,
+    "title": "Chocolate croissant and latte"
+  },
+  {
+    "id": "dessert-cafe.product-1",
+    "sourceId": 1051884,
+    "title": "Freshly baked cookies"
+  },
+  {
+    "id": "dessert-cafe.product-2",
+    "sourceId": 1850011,
+    "title": "Slice of chocolate cake"
+  },
+  {
+    "id": "dessert-cafe.product-3",
+    "sourceId": 352475,
+    "title": "Strawberry cupcakes on a cake stand"
+  },
+  {
+    "id": "sweets.hero",
+    "sourceId": 2576622,
+    "title": "Two ice cream cones"
+  },
+  {
+    "id": "sweets.product-1",
+    "sourceId": 2969490,
+    "title": "Colorful donuts"
+  },
+  {
+    "id": "coffee.hero",
+    "sourceId": 4618705,
+    "title": "Three lattes with latte art"
+  },
+  {
+    "id": "coffee.product-1",
+    "sourceId": 6079527,
+    "title": "Matcha tea in a bowl"
+  },
+  {
+    "id": "coffee.product-2",
+    "sourceId": 4334647,
+    "title": "Espresso pouring into a cup"
+  },
+  {
+    "id": "coffee.product-3",
+    "sourceId": 9865309,
+    "title": "Crusty loaf of bread"
+  },
+  {
+    "id": "bar.hero",
+    "sourceId": 1845295,
+    "title": "Bar shelves lined with bottles"
+  },
+  {
+    "id": "bar.product-1",
+    "sourceId": 2578446,
+    "title": "Friends toasting with cocktails"
+  },
+  {
+    "id": "bar.product-2",
+    "sourceId": 4926861,
+    "title": "Row of craft beers"
+  },
+  {
+    "id": "florist.hero",
+    "sourceId": 69490,
+    "title": "Tulips in metal buckets"
+  },
+  {
+    "id": "florist.product-1",
+    "sourceId": 2068692,
+    "title": "Pink tulips on a wooden table"
+  },
+  {
+    "id": "florist.product-2",
+    "sourceId": 1463562,
+    "title": "Bouquet of pink roses"
+  },
+  {
+    "id": "health.hero",
+    "sourceId": 563427,
+    "title": "Stethoscope on a medical chart"
+  },
+  {
+    "id": "health.product-1",
+    "sourceId": 2584260,
+    "title": "Bright dental treatment room"
+  },
+  {
+    "id": "health.product-2",
+    "sourceId": 2722936,
+    "title": "Therapist treating a neck and back"
+  },
+  {
+    "id": "health.product-3",
+    "sourceId": 3097577,
+    "title": "Eyeglasses on optician shelves"
+  },
+  {
+    "id": "pets.hero",
+    "sourceId": 4608266,
+    "title": "Happy dog running on a path"
+  },
+  {
+    "id": "pets.product-1",
+    "sourceId": 6893374,
+    "title": "Dog being washed"
+  },
+  {
+    "id": "pets.product-2",
+    "sourceId": 3591348,
+    "title": "White cat sitting outdoors"
+  },
+  {
+    "id": "pets.product-3",
+    "sourceId": 5003631,
+    "title": "Vet checking a dog's ear"
+  },
+  {
+    "id": "automotive.hero",
+    "sourceId": 1954636,
+    "title": "Mechanic working on a car brake"
+  },
+  {
+    "id": "automotive.product-1",
+    "sourceId": 1397382,
+    "title": "Hand washing a car"
+  },
+  {
+    "id": "automotive.product-2",
+    "sourceId": 2828878,
+    "title": "Car engine bay"
+  },
+  {
+    "id": "building.hero",
+    "sourceId": 3536758,
+    "title": "Bricks and rulers on building plans"
+  },
+  {
+    "id": "building.product-1",
+    "sourceId": 4015109,
+    "title": "Carpenter planing wood"
+  },
+  {
+    "id": "building.product-2",
+    "sourceId": 924144,
+    "title": "Paint roller on a wall"
+  },
+  {
+    "id": "building.product-3",
+    "sourceId": 4125765,
+    "title": "New roof tiles"
+  },
+  {
+    "id": "cleaning.hero",
+    "sourceId": 9256497,
+    "title": "Spotless white kitchen"
+  },
+  {
+    "id": "cleaning.product-1",
+    "sourceId": 571679,
+    "title": "Bucket of cleaning supplies"
+  },
+  {
+    "id": "cleaning.product-2",
+    "sourceId": 10591145,
+    "title": "Window cleaner on a tall building"
+  },
+  {
+    "id": "garden.hero",
+    "sourceId": 8080788,
+    "title": "Watering a young plant"
+  },
+  {
+    "id": "garden.product-1",
+    "sourceId": 6226263,
+    "title": "Gardener planting seedlings"
+  },
+  {
+    "id": "garden.product-2",
+    "sourceId": 384589,
+    "title": "Lawn mower on grass"
+  },
+  {
+    "id": "energy.hero",
+    "sourceId": 7213967,
+    "title": "Solar panels on house roofs"
+  },
+  {
+    "id": "energy.product-1",
+    "sourceId": 4381728,
+    "title": "Electric car charging"
+  },
+  {
+    "id": "technology.hero",
+    "sourceId": 924920,
+    "title": "Laptop showing code"
+  },
+  {
+    "id": "technology.product-1",
+    "sourceId": 5020800,
+    "title": "Team working around a table"
+  },
+  {
+    "id": "technology.product-2",
+    "sourceId": 5537230,
+    "title": "Hand holding a smartphone"
+  },
+  {
+    "id": "technology.product-3",
+    "sourceId": 2717014,
+    "title": "Laptop showing charts"
+  },
+  {
+    "id": "yoga.hero",
+    "sourceId": 2959213,
+    "title": "Yoga class in a bright studio"
+  },
+  {
+    "id": "yoga.product-1",
+    "sourceId": 4489430,
+    "title": "Hands resting in meditation"
+  },
+  {
+    "id": "music.hero",
+    "sourceId": 1853662,
+    "title": "Concert stage with lights"
+  },
+  {
+    "id": "music.product-1",
+    "sourceId": 5043613,
+    "title": "Hands playing acoustic guitar"
+  },
+  {
+    "id": "music.product-2",
+    "sourceId": 7876792,
+    "title": "Studio microphone"
+  },
+  {
+    "id": "music.product-3",
+    "sourceId": 7890735,
+    "title": "Hands playing piano"
+  },
+  {
+    "id": "childcare.hero",
+    "sourceId": 4913375,
+    "title": "Colorful wooden toy blocks"
+  },
+  {
+    "id": "childcare.product-1",
+    "sourceId": 1738220,
+    "title": "Row of colored pencils"
+  },
+  {
+    "id": "childcare.product-2",
+    "sourceId": 1218654,
+    "title": "Playground swings"
+  },
+  {
+    "id": "travel.hero",
+    "sourceId": 5854210,
+    "title": "Mountain lake"
+  },
+  {
+    "id": "travel.product-1",
+    "sourceId": 2413081,
+    "title": "Sandy beach"
+  },
+  {
+    "id": "travel.product-2",
+    "sourceId": 455338,
+    "title": "Hiker on a trail"
+  },
+  {
+    "id": "farm.hero",
+    "sourceId": 428041,
+    "title": "Farm field at sunrise"
+  },
+  {
+    "id": "farm.product-1",
+    "sourceId": 1948264,
+    "title": "Fresh market vegetables"
+  },
+  {
+    "id": "farm.product-2",
+    "sourceId": 4743578,
+    "title": "Jars of honey"
+  },
+  {
+    "id": "farm.product-3",
+    "sourceId": 7416392,
+    "title": "Basket of eggs with hens"
+  },
+  {
+    "id": "handmade.hero",
+    "sourceId": 4682257,
+    "title": "Hands shaping a clay pot"
+  },
+  {
+    "id": "handmade.product-1",
+    "sourceId": 1750640,
+    "title": "Lighting a candle"
+  },
+  {
+    "id": "handmade.product-2",
+    "sourceId": 3611277,
+    "title": "Gold rings"
+  },
+  {
+    "id": "handmade.product-3",
+    "sourceId": 4829708,
+    "title": "Handmade soap bars"
+  },
+  {
+    "id": "craft-shop.hero",
+    "sourceId": 8353303,
+    "title": "Sewing machine stitching fabric"
+  },
+  {
+    "id": "craft-shop.product-1",
+    "sourceId": 1204029,
+    "title": "Shelves full of books"
+  },
+  {
+    "id": "grooming.hero",
+    "sourceId": 2507732,
+    "title": "Barber sign"
+  },
+  {
+    "id": "grooming.product-1",
+    "sourceId": 5653459,
+    "title": "Painted nails"
+  },
+  {
+    "id": "grooming.product-2",
+    "sourceId": 2676392,
+    "title": "Makeup brushes"
+  },
+  {
+    "id": "photo-video.hero",
+    "sourceId": 3046269,
+    "title": "Hand holding a camera lens"
+  },
+  {
+    "id": "photo-video.product-1",
+    "sourceId": 2808321,
+    "title": "Video camera on a shoot"
+  },
+  {
+    "id": "marine.hero",
+    "sourceId": 1867124,
+    "title": "Deck of a sailing boat"
+  },
+  {
+    "id": "marine.product-1",
+    "sourceId": 5541327,
+    "title": "Fishing rod on a boat at sunset"
+  },
+  {
+    "id": "sports.hero",
+    "sourceId": 2042725,
+    "title": "Tennis ball on a racket"
+  },
+  {
+    "id": "sports.product-1",
+    "sourceId": 2704420,
+    "title": "Indoor swimming pool"
+  },
+  {
+    "id": "sports.product-2",
+    "sourceId": 8266065,
+    "title": "Soccer ball on grass"
+  },
+  {
+    "id": "sports.product-3",
+    "sourceId": 6660187,
+    "title": "Runners in a road race"
+  },
+  {
+    "id": "moving.hero",
+    "sourceId": 7015283,
+    "title": "Moving boxes in a living room"
+  },
+  {
+    "id": "moving.product-1",
+    "sourceId": 2920533,
+    "title": "Truck wheels"
+  },
+  {
+    "id": "moving.product-2",
+    "sourceId": 612297,
+    "title": "Tall warehouse shelves"
+  },
+  {
+    "id": "community.hero",
+    "sourceId": 7035901,
+    "title": "Hands joined together"
+  },
+  {
+    "id": "community.product-1",
+    "sourceId": 3310066,
+    "title": "Serving a hot meal"
+  },
+  {
+    "id": "community.product-2",
+    "sourceId": 10122841,
+    "title": "Church ceiling"
+  },
+  {
+    "id": "cycling.hero",
+    "sourceId": 737190,
+    "title": "Row of bicycles"
+  },
+  {
+    "id": "cycling.product-1",
+    "sourceId": 1850008,
+    "title": "Bicycle in a workshop"
+  },
+  {
+    "id": "general.hero",
+    "sourceId": 1744801,
+    "title": "Bright workspace with plants"
+  },
+  {
+    "id": "general.product-1",
+    "sourceId": 3298455,
+    "title": "Handshake"
+  },
+  {
+    "id": "general.product-2",
+    "sourceId": 2242213,
+    "title": "Coffee and notebook on a desk"
+  },
+  {
+    "id": "general.product-3",
+    "sourceId": 4033043,
+    "title": "Open sign on a door"
+  }
+]

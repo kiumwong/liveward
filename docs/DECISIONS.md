@@ -81,6 +81,16 @@ Founder decisions (Dave, project thread, Dec 12, 2026):
 - **Customers can upload their own photos.** An upload is compressed in the browser and embedded in the page, like curated photos. Nothing new is stored server-side.
 - **AI-generated images are for Creator and Pro plans only.** They sit behind the same paywall as AI section refinement, and are built only after plans and entitlements exist. Free and guest users get curated photos and their own uploads. Image generation needs its own cost check before switch-on (Workers AI FLUX.2 klein is about 80 neurons per 1024x768 image, inside the shared 10,000-neuron daily budget) and a founder switch-on.
 
+## Real photos on every generated site (Dec 31, 2026)
+
+Founder request (Dave, project thread, Dec 30, 2026 ET): generated sites use real photos that fit the business instead of artwork.
+
+- **The model picks from a reviewed catalog.** The prompt lists every photo in `public/photos` by name and the model chooses. No keyword list decides, so it works for any kind of business and any language. There is still no live photo search during generation.
+- **Artwork only on request.** The default illustration instructions are gone. A photo that can't be shown is left out, not replaced with a drawing.
+- **Labels describe the photo.** Alt text is always the photo's own title, and the credits line stays.
+- **Switch:** `ASSETS_PHOTOS_ENABLED` in `wrangler.jsonc`, now `"true"` for the pilot and signed-in Create. `"false"` returns to café and florist photos only.
+- **Cost:** no new service. The photo list makes each request's reserved allowance a little larger, so slightly fewer sites fit in the free daily allowance.
+
 ## Studio V8 Inspiration · #176 candidate
 
 Use the existing account-bound website checker. Keep the set of URLs whose evidence is retained separate from the URL being analyzed. Only Create requests a check of the whole brief. Keep open notes and previews connected to their original selections through asynchronous results. Leaving Inspiration keeps staged choices there without adding them to the brief. Use inspiration applies them all and is the only way to add them. There is no separate Add to brief for one link (founder feedback, December 29, 2026). Discard staged choices when the account changes or another tab clears or replaces the brief. The first account answer is about the same visitor and keeps them. Staged choices and website evidence stay in memory, so a reload clears them. This change does not set a production flag, but `WORKSPACE_INSPIRATION` is already on in production, so merging releases it.

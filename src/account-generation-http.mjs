@@ -63,12 +63,12 @@ async function readBody(request) {
 }
 
 // Server-owned preparation uses the same model registry, message constructor,
-// reference validation and conservative bound as the pilot. No expanded photo
-// catalog here: test mode uses its existing legacy/null option consistently.
+// reference validation and conservative bound as the pilot. photoOptions is the
+// same validated option for the prompt and the resolver (src/photo-options.mjs).
 // Section-based generation (#69) is accepted only when the server switch is
 // on, and only for a new site with no catalog picks: those picks are not in
 // the section contract yet, so they are refused rather than silently dropped.
-function prepare(body, configuredModel, structuredGeneration = false) {
+function prepare(body, configuredModel, structuredGeneration = false, photoOptions = null) {
   if (
     !body ||
     typeof body !== "object" ||
@@ -114,7 +114,14 @@ function prepare(body, configuredModel, structuredGeneration = false) {
     if (structured && library.length) return { status: "invalid_input" };
     const messages = structured
       ? sectionMessages(body.prompt, evidenceContext(references))
-      : generationMessages(body.prompt, html, model, evidenceContext(references), library, null);
+      : generationMessages(
+          body.prompt,
+          html,
+          model,
+          evidenceContext(references),
+          library,
+          photoOptions,
+        );
     return {
       status: "prepared",
       input: {
@@ -158,7 +165,7 @@ function response(result) {
 
 // Only a provider response actually received before output validation fails
 // can be classified as failed_counted. A thrown provider call remains unknown.
-function dispatchOnce(provider) {
+function dispatchOnce(provider, photoOptions = null) {
   return async (input) => {
     const model = chooseModel(undefined, input.modelId);
     if (
@@ -188,7 +195,7 @@ function dispatchOnce(provider) {
         if (!repaired) return { status: "failed_counted" };
         return { status: "completed", html: repaired.html, revision: result.revision };
       }
-      const result = await generateText(single, model, input.messages, undefined, null);
+      const result = await generateText(single, model, input.messages, undefined, photoOptions);
       return { status: "completed", html: result.html };
     } catch {
       return { status: received ? "failed_counted" : "unknown" };
@@ -205,6 +212,7 @@ export function createAccountGenerationHttp({
   provider,
   deliveryDb,
   structuredGeneration = false,
+  photoOptions = null,
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -221,7 +229,7 @@ export function createAccountGenerationHttp({
     )
       return response({ status: "unavailable" });
     const body = await readBody(request);
-    const prepared = prepare(body, configuredModel, structuredGeneration === true);
+    const prepared = prepare(body, configuredModel, structuredGeneration === true, photoOptions);
     if (prepared.status !== "prepared") return response({ status: prepared.status });
     const execute = () => {
       const work = runAccountGeneration({
@@ -232,7 +240,7 @@ export function createAccountGenerationHttp({
         accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
-        dispatch: dispatchOnce(provider),
+        dispatch: dispatchOnce(provider, photoOptions),
         verifyDelivery,
       });
       // A disconnected browser may cancel this request's work. This buys an
