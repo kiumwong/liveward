@@ -69,8 +69,16 @@ test("failed list refresh labels retained list last-known with retry", () => {
   // Success and identity loss/switch clear the failure state.
   assert.match(
     mount,
-    /listRefreshFailed = false;\s*\n\s*listRevisionMismatch = false;\s*\n\s*listFailedAccountRef = null;\s*\n\s*listEl\.innerHTML = "";/,
+    /listRefreshFailed = false;\s*\n\s*listRevisionMismatch = false;\s*\n\s*listFailedAccountRef = null;/,
   );
+  // An equivalent verified refresh now deliberately retains its exact
+  // cards so that a selected Preview survives; only a changed paint clears
+  // the list. The mounted dashboard race test covers actual behavior.
+  assert.match(
+    mount,
+    /if \(v8Key !== null && v8ListPaint\?\.key === v8Key\) \{[\s\S]*?render\(\);\s*return settled;\s*\}/,
+  );
+  assert.match(mount, /v8ListPaint = paint;[\s\S]*?listEl\.innerHTML = "";/);
   assert.match(mount, /currentAccountRef !== listFailedAccountRef/);
   // Transport failure no longer wipes the retained list.
   assert.doesNotMatch(mount, /Couldn't load your websites — try again/);

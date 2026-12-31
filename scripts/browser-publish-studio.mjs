@@ -123,7 +123,18 @@ async function open(browser, { width, publishing = true, project = true }) {
     async openProject(title = "Cafe") {
       await page.goto(studio + "/");
       await page.locator("#lw-landing-my-websites").click();
-      await page.locator("#workspaceMount").getByRole("button", { name: title }).first().click();
+      const list = page.locator("#workspaceProjectList");
+      const openDraft = list.getByRole("button", { name: `Open draft: ${title}`, exact: true });
+      await openDraft.waitFor({ state: "visible" });
+      assert.equal(await openDraft.count(), 1);
+      assert.equal(
+        await list
+          .getByRole("button", { name: `Preview saved website: ${title}`, exact: true })
+          .isVisible(),
+        true,
+        "saved cards expose both distinct actions",
+      );
+      await openDraft.click();
       await page.locator("#editor").waitFor();
       await page.waitForFunction(
         () => globalThis.document.getElementById("workspaceSaveStatus").textContent === "Saved",
@@ -161,7 +172,16 @@ async function firstSave(browser, width, lostReply) {
   try {
     await page.goto(studio + "/");
     await page.locator("#lw-landing-my-websites").click();
-    await page.locator("#workspaceMount").getByRole("button", { name: "Cafe" }).first().click();
+    const list = page.locator("#workspaceProjectList");
+    const openWebsite = list.getByRole("button", { name: "Open website: Cafe", exact: true });
+    await openWebsite.waitFor({ state: "visible" });
+    assert.equal(await openWebsite.count(), 1);
+    assert.equal(
+      await list.getByRole("button", { name: "Preview saved website: Cafe", exact: true }).count(),
+      0,
+      "idea-only card does not offer saved preview",
+    );
+    await openWebsite.click();
     await page.waitForFunction(
       () =>
         globalThis.document.getElementById("workspaceSaveStatus").textContent === "Not saved yet",

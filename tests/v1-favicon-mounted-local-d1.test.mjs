@@ -195,13 +195,36 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
           mode: "test",
           ...captured,
           journal,
-          allowTransfer: () => true,
+          allowTransfer: (value) => mount.authorizeCloudDraftTransfer(value),
         }),
         journal,
         restoreTransport: captured.transport,
       };
     };
     const doc = fakeDoc();
+    const create = doc.createElement;
+    // Controlled fixture DOM, not a native browser parser. Keep the exact
+    // source received for preview so this proves the real bound D1 read.
+    let previewSource = null;
+    doc.createElement = (tag) => {
+      if (tag !== "template") return create(tag);
+      const content = {
+        childNodes: [],
+        querySelector: () => ({
+          textContent: "Orchard",
+          namespaceURI: "http://www.w3.org/1999/xhtml",
+        }),
+      };
+      return {
+        content,
+        set innerHTML(value) {
+          previewSource = value;
+          content.childNodes = [{ nodeType: 3, textContent: "Orchard" }];
+        },
+      };
+    };
+    const listeners = new Map();
+    doc.addEventListener = (type, fn) => listeners.set(type, fn);
     let draft = "";
     const getIdentity = () => controller.readIdentity();
     const mount = createStudioMount({
@@ -215,6 +238,7 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
       timers: { setTimeout: () => 1, clearTimeout: () => {} },
       captureClient,
       historyRestoreEnabled: true,
+      dashboardV8Enabled: true,
       savedFaviconEnabled: true,
       applyFirstSaveHtml: (original, prepared, projectId) => {
         if (original !== draft || projectId !== project.id) return false;
@@ -235,7 +259,38 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
     });
     assert.equal((await mount.refreshIdentity()).accepted, true);
     assert.equal((await mount.refreshProjects()).action, "accept");
-    assert.equal((await mount.open({ projectId: project.id })).action, "opened");
+    listeners.get("liveward:stage")({ detail: "projects" });
+    await mount.refreshProjects();
+    const button = findText(
+      doc.main,
+      (await (await read(path)).json()).project.revisionId ? "Open draft" : "Open website",
+    );
+    assert.ok(button, "My websites contains the exact saved/empty card");
+    const preview = findText(doc.main, "Preview");
+    if (preview) {
+      const beforePreview = requests.length;
+      preview.click();
+      const deadline = Date.now() + 3000;
+      while (previewSource === null) {
+        assert.ok(Date.now() < deadline, "Saved preview did not settle");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.ok(requests.slice(beforePreview).every((row) => row.method === "GET"));
+      assert.equal(requests.length - beforePreview, 1, "only selected website read");
+      assert.equal(mount.readCanonicalHead(), null, "preview never opens the editor");
+      const exact = (await (await read(path)).json()).project.revision.html;
+      assert.equal(previewSource, exact, "preview source is exact confirmed saved HTML");
+    } else {
+      assert.equal((await (await read(path)).json()).project.revisionId, null);
+    }
+    button.click();
+    const deadline = Date.now() + 3000;
+    while (!mount.readCanonicalHead()) {
+      assert.ok(Date.now() < deadline, "Open website did not settle");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(mount.readCanonicalHead().projectId, project.id);
+    listeners.get("liveward:stage")({ detail: "editor" });
     return {
       mount,
       doc,
@@ -246,6 +301,10 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
         return { ok: confirmed !== null, html: output };
       },
       html: () => draft,
+      // Generation commits directly to the app buffer before any explicit edit notification.
+      receiveGenerated: (value) => {
+        draft = value;
+      },
       edit: (value) => {
         draft = value;
         mount.edit(value);
@@ -262,11 +321,23 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
   const page = await makePage();
   assert.equal(page.mount.readCanonicalHead().draftVersion, 0);
   assert.equal(page.mount.readCanonicalHead().revisionId, null);
-  const expected = await prepareNewSavedFavicon(html("Orchard"), {
-    siteName: "Cafe",
-  });
-  page.edit(html("Orchard"));
+  const generatedWithImage = html("Orchard").replace(
+    "</body>",
+    '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></body>',
+  );
+  const expected = await prepareNewSavedFavicon(generatedWithImage, { siteName: "Cafe" });
+  page.receiveGenerated(generatedWithImage);
   assert.equal((await page.download()).html.includes("liveward-favicon-v1"), false);
+  // #280: generated embedded pictures are included by pressing Save.
+  // Before Save an idea record exists, but no website revision has been written.
+  assert.equal(saveWrites, 0);
+  const onlyIdea = (await (await read(path)).json()).project;
+  assert.equal(onlyIdea.revisionId, null);
+  assert.equal(onlyIdea.draftVersion, 0);
+  assert.equal(onlyIdea.revision, null);
+  assert.equal(page.doc.main.querySelector("#workspaceImageConsent"), null);
+  // One explicit Save, even with a lost acknowledgement, persists the
+  // exact website and picture bytes under the approved new flow.
   dropSave = true;
   assert.equal((await page.mount.save()).unknown, true);
   const record = await journal.read(project.id);

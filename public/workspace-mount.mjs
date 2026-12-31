@@ -418,6 +418,11 @@ export function createStudioMount({
   if (canonicalAdapter.enabled) section.appendChild(createBox);
   const storageNoteEl = section.querySelector("#workspaceStorageNote");
   const listEl = section.querySelector("#workspaceProjectList");
+  // List-read sequence fences overlapping network responses. A separate
+  // paint token fences saved previews: an identical verified refresh must
+  // not destroy a Preview click or discard its selected revision.
+  let v8ListPaint = null;
+  const previewChangedNote = "Your saved website list changed. Choose Preview again.";
   const projectSearchEl = section.querySelector("#lw-workspace-project-search");
   const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
   // Client-side filter over already-fetched cards only: no refetch, no
@@ -852,6 +857,7 @@ export function createStudioMount({
         /* editor seam unavailable, dispatch stays fenced */
       }
     }
+    v8ListPaint = null;
     listEl.innerHTML = "";
     historyEl.innerHTML = "";
   };
@@ -1124,6 +1130,62 @@ export function createStudioMount({
     listRefreshFailed = false;
     listRevisionMismatch = false;
     listFailedAccountRef = null;
+    const listOwner = verifiedWorkspacePorts?.getIdentity();
+    // Landing navigation verifies and loads the list before showing the
+    // dashboard, then entering that stage refreshes it again. Keep the
+    // exact same verified rows and their selected Preview intent instead
+    // of destroying their DOM during an equivalent successful read.
+    const v8Key =
+      dashboardV8Enabled && canonicalAdapter.enabled
+        ? JSON.stringify([
+            plan.binding.accountRef,
+            plan.binding.epoch,
+            plan.binding.expiresAt,
+            listOwner?.accountRef,
+            listOwner?.epoch,
+            listOwner?.expiresAt,
+            items.map((project) => [
+              project.projectId,
+              project.title,
+              project.inputVersion,
+              project.revisionId,
+              cardBadge(session, project.projectId),
+            ]),
+          ])
+        : null;
+    if (v8Key !== null && v8ListPaint?.key === v8Key) {
+      if (focusProjectId)
+        Array.from(listEl.children ?? [])
+          .flatMap((row) => Array.from(row.children ?? []))
+          .find((button) => button.dataset?.projectId === focusProjectId)
+          ?.focus?.();
+      applyProjectFilter();
+      render();
+      return settled;
+    }
+    const previousPaint = v8ListPaint;
+    const paint =
+      v8Key === null
+        ? null
+        : {
+            key: v8Key,
+            binding: plan.binding,
+            owner: listOwner,
+            pending: 0,
+          };
+    v8ListPaint = paint;
+    // A genuine change replaces the old rows and invalidates held
+    // previews; tell the same verified account what to do next.
+    if (
+      previousPaint?.pending &&
+      identityMatches(previousPaint.binding) &&
+      previousPaint.binding.expiresAt === plan.binding.expiresAt &&
+      previousPaint.owner?.epoch === listOwner?.epoch &&
+      previousPaint.owner?.accountRef === listOwner?.accountRef &&
+      previousPaint.owner?.expiresAt === listOwner?.expiresAt &&
+      mountStage === "projects"
+    )
+      showNote(actionNoteEl, previewChangedNote);
     listEl.innerHTML = "";
     if (!items.length) {
       const li = doc.createElement("li");
@@ -1137,6 +1199,55 @@ export function createStudioMount({
           project: p,
           badge: cardBadge(session, p.projectId),
           onOpen: open,
+          onPreview:
+            typeof captureClient === "function"
+              ? async (project) => {
+                  const isCurrent = () =>
+                    mountStage === "projects" &&
+                    v8ListPaint === paint &&
+                    !listRefreshFailed &&
+                    !listRevisionMismatch &&
+                    identityMatches(plan.binding) &&
+                    session.identity.expiresAt === plan.binding.expiresAt &&
+                    (plan.binding.expiresAt ?? 0) > now() &&
+                    (!verifiedWorkspacePorts ||
+                      (() => {
+                        const owner = verifiedWorkspacePorts.getIdentity();
+                        return (
+                          owner?.accountRef === plan.binding.accountRef &&
+                          listOwner?.accountRef === owner.accountRef &&
+                          owner.epoch === listOwner.epoch &&
+                          owner.expiresAt === listOwner.expiresAt &&
+                          owner.expiresAt === plan.binding.expiresAt
+                        );
+                      })());
+                  if (!project.revisionId || !isCurrent()) return null;
+                  let captured, result;
+                  if (actionNoteEl.textContent === previewChangedNote) showNote(actionNoteEl, "");
+                  paint.pending++;
+                  try {
+                    captured = await captureClient();
+                    if (!isCurrent() || captured.contextIsCurrent?.() !== true) return null;
+                    result = await captured.client.reopen(project.projectId);
+                    if (!isCurrent() || captured.contextIsCurrent?.() !== true) return null;
+                    if (
+                      result?.status !== "ok" ||
+                      result.project?.id !== project.projectId ||
+                      result.project.revisionId !== project.revisionId ||
+                      result.project.revision?.id !== "rev-" + project.revisionId ||
+                      result.project.revision?.documentContractVersion !== 1
+                    )
+                      return null;
+                  } finally {
+                    try {
+                      await captured?.close?.();
+                    } finally {
+                      paint.pending--;
+                    }
+                  }
+                  return isCurrent() ? { html: result.project.revision.html, isCurrent } : null;
+                }
+              : null,
         });
         listEl.appendChild(card);
         if (focusedId && p.projectId === focusedId) button.focus?.();
