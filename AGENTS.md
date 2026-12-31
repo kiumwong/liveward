@@ -13,7 +13,7 @@ Mission: bring any vision to life through creation and managed deployment. Read 
 ## Read GitHub cheaply
 
 - Start with the repo digest instead of listing PRs, issues and CI runs: `gh api "repos/kiumwong/liveward/issues?labels=repo-digest&state=open" --jq '.[] | select(.user.login == "github-actions[bot]") | .body'`. It is a snapshot, so recheck the one PR you are about to change or merge on its exact head.
-- Never load a full CI log (about 800 KB). Get the failed step first, then only the failing lines: `gh api repos/kiumwong/liveward/actions/jobs/<job id>/logs | grep -E -A12 "not ok |Error( \[[A-Z_]+\])?:|\[warn\]|##\[error\]" | cut -c30-250 | head -60`.
+- Never load a full CI log (about 800 KB). Get the failed step first, then only the failing lines: `gh api repos/kiumwong/liveward/actions/jobs/<job id>/logs | grep -E -B12 -A12 "not ok |Error( \[[A-Z_]+\])?:|\[warn\]|##\[error\]" | cut -c30-250 | head -80`.
 - Pass `--jq` with only the fields you need on every `gh api` list call, and wait for PR events rather than polling.
 
 ## Required code quality gate

@@ -79,6 +79,7 @@ try {
       deviceScaleFactor: shots ? 2 : 1,
     });
     const tab = await context.newPage();
+    const posted = [];
     const outside = [];
     const errors = [];
     let hold = Boolean(shots);
@@ -102,10 +103,12 @@ try {
           env,
           { fetch: verify },
         );
+        const body = await res.text();
+        if (request.method() === "POST") posted.push(body);
         return route.fulfill({
           status: res.status,
           headers: Object.fromEntries(res.headers),
-          body: await res.text(),
+          body,
         });
       }
       if (url.href === "https://challenges.cloudflare.com/turnstile/v0/api.js")
@@ -133,7 +136,11 @@ try {
     await tab.getByLabel("Message").fill("Line one\nLine two");
     const checked = tab.waitForResponse((r) => r.request().method() === "POST");
     await tab.getByRole("button", { name: "Send RSVP" }).click();
-    assert.doesNotMatch(await (await checked).text(), /Zoë|Vegetarian|Line one/, "sealed");
+    await checked;
+    // Read what the server sent, not the browser's copy: the check page can submit
+    // itself and navigate away first, which discards the browser's response body.
+    assert.ok(posted[0], "the check page was served");
+    assert.doesNotMatch(posted[0], /Zoë|Vegetarian|Line one/, "sealed");
     if (hold) {
       await tab.getByRole("heading", { name: "One quick check" }).waitFor();
       await shot("check");
