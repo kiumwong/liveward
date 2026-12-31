@@ -98,6 +98,8 @@ async function open(browser, { width, publishing = true, project = true, forms =
     const change = request.method() === "POST" && url.pathname.endsWith("/publication");
     if (change) net.changes.push(request.postDataJSON());
     if (url.pathname.startsWith("/api/")) net.paths.push(request.method() + " " + url.pathname);
+    if (net.slow && request.method() === "GET" && url.pathname.endsWith("/replies"))
+      await new Promise((done) => setTimeout(done, 500));
     const headers = new Headers(await request.allHeaders());
     headers.set("Cookie", net.session ? app.cookie(net.session) : "");
     const init = { method: request.method(), headers, body: request.postData() ?? undefined };
@@ -470,9 +472,13 @@ async function formReplies(browser, width) {
     assert.equal(await page.locator(".lwp-new").count(), 0, "new only until they were shown");
     await add(31, "Just in time");
     await ui.button("Delete all").click();
+    net.slow = true;
     await ui.dialog("Delete all").click();
     await ui.sees("1 reply");
-    assert.equal(await reply("Just in time").count(), 1, "one that was never shown is kept");
+    assert.equal(await page.locator(".lwp-replies > li").count(), 0, "deleted replies are gone");
+    // One that was never shown is kept.
+    await reply("Just in time").waitFor();
+    net.slow = false;
     // Every reply on screen was deleted while another arrived: show it first.
     await add(32, "Even later");
     await reply("Just in time").getByRole("button").click();

@@ -195,7 +195,7 @@ export function mountRepliesScreen({
         : "";
     csv.hidden = !ready || !total;
     clear.hidden = !ready || !total || !newest;
-    refresh.hidden = !ready || !total || !!replies.length || !!next;
+    refresh.hidden = !ready || !total || !!replies.length || !!next || busy;
     accept.hidden = !ready || !form?.on;
     accept.textContent = form?.paused ? "Take replies again" : "Stop taking replies";
     retry.hidden = ended || loaded || busy;
@@ -300,8 +300,11 @@ export function mountRepliesScreen({
       async () => {
         const done = await change({ action: "delete", through }, "We couldn’t delete the replies.");
         // Reads again: a reply may have arrived meanwhile.
-        if (done) await load();
-        else render();
+        if (done) {
+          replies = [];
+          next = newest = null;
+          await load();
+        } else render();
         if (!ended) heading.focus();
       },
     );
