@@ -208,6 +208,12 @@ export function composeLandingPiece({
       .settleAccount()
       .then((r) => {
         if (r.status === "ready") handle.setSignedIn(true);
+        // Confirmed signed-out return (e.g. Google cancel)
+        // discards any held sign-in continuation (#228); an
+        // account-changed recheck holds the owner's session
+        // draft unshown instead of discarding it (Dot 8262324810).
+        else if (r.status === "signed_out") handle.setSignedIn(false);
+        else if (r.status === "account_changed") handle.setSignedIn(false, "account_changed");
         finishEntry(
           r.status === "ready" || r.status === "signed_out"
             ? undefined

@@ -69,10 +69,12 @@ test("V8 landing copy retains the disabled publishing boundary", async () => {
   }
 });
 
-test("site name is trimmed at fingerprint/persist/dispatch/state boundaries", async () => {
+test("site name is trimmed at fingerprint/continuation/dispatch/state boundaries", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.equal(landing.match(/siteName: \$\("lw-landing-site-name"\)\.value\.trim\(\)/g).length, 3);
-  assert.match(landing, /const siteName = \$\("lw-landing-site-name"\)\.value\.trim\(\);/);
+  // #228: composerState() (explicit sign-in continuation snapshot)
+  // is the fourth trimmed boundary; global persist() is retired.
+  assert.equal(landing.match(/siteName: \$\("lw-landing-site-name"\)\.value\.trim\(\)/g).length, 4);
+  assert.match(landing, /function composerState\(\)/);
 });
 
 test("template search is accent-insensitive both ways", async () => {
