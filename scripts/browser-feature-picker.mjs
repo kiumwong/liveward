@@ -248,7 +248,7 @@ try {
     // the code tab; revealing the preview must show that new page.
     const firstMarker = lastMarker;
     await tab.click("#showCode");
-    await tab.click("#tabRefine");
+    await tab.evaluate(() => document.querySelector("#tabRefine").click()); // #281 unified inspector: tabs hidden workspace-on, Refine region stacked
     await tab.fill("#refineInput", "Make the menu warmer.");
     await tab.click("#refine");
     await tab.locator("#candidateApply").waitFor({ state: "visible" });
@@ -340,6 +340,10 @@ try {
       assert.match(preview.src, /^data:image\/webp;base64,/);
       assert.ok(preview.alt);
       const files = [];
+      await tab.evaluate(() => {
+        const d = globalThis.document.querySelector(".editor-overflow");
+        if (d && !d.open) d.querySelector("summary")?.click();
+      });
       for (let i = 0; i < 2; i++) {
         const [download] = await Promise.all([
           tab.waitForEvent("download", { timeout: 10000 }),

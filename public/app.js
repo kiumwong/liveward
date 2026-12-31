@@ -1341,6 +1341,7 @@ function showStage(name) {
   if (r92Root) r92Root.hidden = !(r92On && name === "landing");
   $("landing").hidden = r92On ? true : name !== "landing";
   $("editor").hidden = name !== "editor";
+  if (name === "editor") syncEditorPanels();
   $("reviewStage").hidden = name !== "review";
   // #227: in joined mode the workspace mount IS the dashboard stage.
   // The legacy session-only projects view (duplicate heading +
@@ -2653,13 +2654,75 @@ function mobile(on) {
   $("desktop").setAttribute("aria-pressed", String(!on));
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
+// #281 unified V8 inspector: workspace-on shows Page sections, Colour
+// palette, Photos and Refine with AI stacked in one inspector (no legacy
+// tabs); workspace-off keeps the legacy tab behaviour. Panel IDs and host
+// mounts are unchanged. JS unhide is required: hosts gate on panel.hidden.
+function syncEditorPanels() {
+  const on = document.documentElement?.dataset?.workspaceMount === "on";
+  const tabs = $("editorTabs");
+  const focusInTabs = Boolean(
+    tabs && document.activeElement && tabs.contains(document.activeElement),
+  );
+  if (tabs) tabs.hidden = on;
+  const last = tabs?.dataset?.lastTab || "Design";
+  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+    const panel = $(tabName.toLowerCase() + "Panel");
+    if (!panel) continue;
+    panel.hidden = on ? false : tabName !== last;
+    // Valid semantics in both modes: stacked labelled regions workspace-on,
+    // tabpanels controlled by their tabs workspace-off.
+    panel.setAttribute("role", on ? "region" : "tabpanel");
+    panel.setAttribute("aria-labelledby", on ? tabName.toLowerCase() + "Heading" : "tab" + tabName);
+  }
+  // V8 hierarchy: compact disclosure groups workspace-on (Page sections
+  // open, palette/Components/Refine collapsed by default, then whatever
+  // the user last chose); workspace-off every group is forced open so
+  // legacy tabs alone control panel visibility. User choice is recorded
+  // on summary click only: a toggle listener would also fire for these
+  // programmatic open changes and mark every group as user-touched.
+  for (const group of document.querySelectorAll?.(".inspector-group") || []) {
+    if (!on) group.open = true;
+    else if (group.dataset?.userOpen) group.open = group.dataset.userOpen === "1";
+    else group.open = group.dataset?.inspectorGroup === "sections";
+  }
+  if (on) {
+    renderSectionsOutline();
+    if (focusInTabs) {
+      const heading = $("sectionsHeading");
+      (heading && !heading.hidden ? heading : $("editorHeading"))?.focus?.();
+    }
+  }
+}
+// Workspace mount flips asynchronously; keep panel state in sync in-editor.
+if (typeof MutationObserver === "function" && document.documentElement) {
+  new MutationObserver(() => syncEditorPanels()).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-workspace-mount"],
+  });
+}
+for (const group of document.querySelectorAll?.(".inspector-group") || [])
+  group.querySelector?.("summary")?.addEventListener?.("click", () => {
+    // Click fires before the details default toggle, so the state the
+    // user is choosing is the opposite of the current open state.
+    if (group.dataset) group.dataset.userOpen = group.open ? "0" : "1";
+  });
+$("addSection") &&
+  ($("addSection").onclick = () => {
+    $("addSectionStatus").textContent =
+      "Adding new sections isn't available yet. Select an existing section above to edit it.";
+    $("sectionsHeading")?.focus?.();
+  });
 function selectTab(name) {
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
     $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
     $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
   }
+  const tabs = $("editorTabs");
+  if (tabs?.dataset) tabs.dataset.lastTab = name;
   if (name === "Sections") renderSectionsOutline();
+  syncEditorPanels();
 }
 // --- Session projects (UI shell; persistence is #60) -------------------------
 function snapshotProject() {
