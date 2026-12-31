@@ -13,20 +13,50 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # verified v4 ref
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # verified v4 ref
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # verified v4 ref
+      - id: setup
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # verified v4 ref
         with:
           node-version: "22"
-      - run: npm ci --no-audit --no-fund
+      - id: install
+        run: npm ci --no-audit --no-fund
       # Fail fast with a named step for the two most common failures; `check`
       # below still runs the complete gate unchanged.
-      - name: Formatting (Prettier)
+      - id: format
+        name: Formatting (Prettier)
         run: npm run format:check
-      - name: Lint (ESLint)
+      - id: lint
+        name: Lint (ESLint)
         run: npm run lint
-      - name: Full check (format, lint, syntax, unit tests)
-        run: npm run check
-      - name: Real Workerd and Chromium integration
-        run: npm run test:browser
+      - id: unit
+        name: Full check (format, lint, syntax, unit tests)
+        run: |
+          set -o pipefail
+          npm run check 2>&1 | tee "$RUNNER_TEMP/liveward-unit.log"
+      - id: browser
+        name: Real Workerd and Chromium integration
+        run: |
+          set -o pipefail
+          npm run test:browser 2>&1 | tee "$RUNNER_TEMP/liveward-browser.log"
+      - name: Compact review evidence (non-gating)
+        if: always()
+        continue-on-error: true
+        env:
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_CHECKOUT: ${{ steps.checkout.outcome }}
+          CI_SETUP: ${{ steps.setup.outcome }}
+          CI_INSTALL: ${{ steps.install.outcome }}
+          CI_FORMAT: ${{ steps.format.outcome }}
+          CI_LINT: ${{ steps.lint.outcome }}
+          CI_UNIT: ${{ steps.unit.outcome }}
+          CI_BROWSER: ${{ steps.browser.outcome }}
+        run: |
+          if [ -f scripts/ci-evidence.mjs ]; then
+            node scripts/ci-evidence.mjs
+          else
+            printf '%s\n' 'CI evidence unavailable: checkout did not provide reporting script.' >> "$GITHUB_STEP_SUMMARY"
+          fi
