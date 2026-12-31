@@ -166,6 +166,19 @@ test("a later reply is never covered by what the owner saw, even in the same mil
   assert.ok(replies[0].at < 6000, "a made-up time isn't kept");
 });
 
+test("a repeated Delete all spares a later reply, even when nothing was marked seen", async (t) => {
+  const s = await live(t);
+  await s.add(9, 5000);
+  const [top] = (await s.list()).replies;
+  // The "seen" request is lost. Delete all works, but its answer is lost too.
+  const again = { action: "delete", through: top.cursor };
+  assert.equal((await s.post(again)).form.total, 0);
+  await s.add(1, 5000);
+  await s.add(2, 4000);
+  const { form } = await s.post(again);
+  assert.deepEqual([form.total, form.fresh], [2, 2]);
+});
+
 test("the count and the list come from one moment", async (t) => {
   const s = await live(t);
   const db = d1(s.f.replies);

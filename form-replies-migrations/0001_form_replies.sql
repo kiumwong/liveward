@@ -10,8 +10,10 @@ CREATE TABLE IF NOT EXISTS form_replies (
 CREATE INDEX IF NOT EXISTS form_replies_by_form ON form_replies (form_id, received_at, id);
 -- What the owner set for a website's forms, and when its forms were first
 -- found offline. seen_at: replies up to then were shown to the owner.
+-- last_at: the time given to the newest reply so far, kept when it is deleted.
 CREATE TABLE IF NOT EXISTS form_sites (
   form_id TEXT PRIMARY KEY CHECK (length(form_id) = 32),
   paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
   seen_at INTEGER NOT NULL DEFAULT 0,
+  last_at INTEGER NOT NULL DEFAULT 0,
   offline_at INTEGER);
