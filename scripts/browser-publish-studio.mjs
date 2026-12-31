@@ -214,7 +214,7 @@ async function firstSave(browser, width, lostReply) {
     await ui.shot("studio-0-saved");
     await page.evaluate(
       (next) => globalThis.__LW_JOIN_SEAM__.applyGenerated(next, "refine"),
-      PAGE("Edited"),
+      PAGE("Edited").replace("</body>", "<form><input><button>Send</button></form></body>"),
     );
     await save.getByText("Save", { exact: true }).waitFor();
     await save.click();
@@ -223,11 +223,19 @@ async function firstSave(browser, width, lostReply) {
     await nav.click();
     await ui.sees("Private draft");
     await page.locator(".lwp").getByLabel("Website name").fill("fresh-cafe");
-    await ui.confirm("Publish website");
+    await ui.button("Publish website").click();
+    await page.getByText("The form on this website won’t work yet.").waitFor();
+    await ui.shot("studio-0-form-warning");
+    assert.equal(net.changes.length, 0, "warned before anything is sent");
+    await page.locator(".lwp-dialog").getByRole("button", { name: "Publish website" }).click();
     await ui.sees("Publishing…");
     await app.tick();
     await ui.sees("Website published");
     assert.match(await app.visit(ui.url("fresh-cafe")), /<h1>Edited<\/h1>/);
+    // Forms can't receive answers yet, so they are public switched off.
+    const live = await app.visit(ui.url("fresh-cafe"));
+    assert.match(live, /<input disabled><button disabled>Send<\/button>/);
+    assert.match(live, /This form isn’t available yet\./);
     assert.deepEqual(net.errors, []);
   } finally {
     await ui.context.close();

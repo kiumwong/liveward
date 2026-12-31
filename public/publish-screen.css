@@ -198,6 +198,12 @@
   font-size: 14px;
   line-height: 1.55;
 }
+.lwp-dialog .lwp-warning {
+  padding: 12px 14px;
+  border: 1px solid #e3c98f;
+  border-radius: 10px;
+  background: #fdf6e3;
+}
 .lwp-dialog .lwp-end {
   margin-top: 16px;
 }

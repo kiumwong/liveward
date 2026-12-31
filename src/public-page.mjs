@@ -11,6 +11,36 @@ import {
   MAX_DOCUMENT_BYTES,
 } from "./workspace/document.mjs";
 
+// Liveward can't receive form answers yet, and public sites are served without
+// form submission. So a form is published switched off, and says so: nobody
+// can send an answer the owner would never get. The saved version keeps it.
+const FORM_NOTE =
+  '<p data-liveward-form-note style="grid-column:1/-1;width:100%;margin:12px 0 0;font:inherit">' +
+  "This form isn’t available yet.</p>" +
+  "<style>[data-liveward-form] :disabled{opacity:.55!important;cursor:not-allowed!important}</style>";
+const FORM_TAGS =
+  /<(\/?)(form|input|select|textarea|button|body|html)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+export function switchOffForms(html) {
+  let open = false;
+  const close = () => {
+    open = false;
+    return FORM_NOTE + "</div>";
+  };
+  const page = html.replace(FORM_TAGS, (tag, slash, element, attributes) => {
+    const name = element.toLowerCase();
+    if (name === "form") {
+      if (slash) return open ? close() : "";
+      // Browsers ignore a form inside a form.
+      if (open) return "";
+      open = true;
+      return "<div data-liveward-form" + attributes.replace(/\/$/, "") + ">";
+    }
+    if (name === "body" || name === "html") return slash && open ? close() + tag : tag;
+    return open && !slash ? "<" + element + " disabled" + attributes + ">" : tag;
+  });
+  return open ? page + close() : page;
+}
+
 // `planOf(owner)` resolves the account's plan on the server. `badge(html,
 // plan)` applies the plan's "Made with Liveward" rule (#131). Both are
 // required, so a Free site can't be published without its line by omission.
@@ -31,7 +61,7 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false }) {
       validPrivateDocument({ documentContractVersion: 1, html: saved });
     const intent = eligible ? existingMarker(saved) : null;
     // Photos were embedded when the document was saved; nothing is fetched.
-    const { html, report } = repairDocument(saved, "preserve");
+    const { html, report } = repairDocument(switchOffForms(saved), "preserve");
     if (report.unsupported)
       throw new PublicationError("unsupported_content", "The page has content we can't publish.");
     const plan = await planOf(owner);
