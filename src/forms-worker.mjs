@@ -12,11 +12,11 @@
 import { verifyTurnstile } from "./auth/turnstile.mjs";
 import { readReply, replyExists, storeReply } from "./form-reply.mjs";
 import { FORMS_ORIGIN, SITES_ORIGIN } from "./site-csp.mjs";
-import { escapeHtml, TRAP } from "./site-forms.mjs";
+import { escapeHtml, fieldsVersion, TRAP } from "./site-forms.mjs";
 
 export const MAX_REPLY_BYTES = 65536;
 export const REPLY_DAYS = 365;
-const PATH = /^\/f\/([0-9a-f]{32})\/([1-3])$/;
+const PATH = /^\/f\/([0-9a-f]{32})\/([1-3])\/([0-9a-f]{32})$/;
 const REPLY_ID = /^[0-9a-f]{32}$/;
 const ACTION = "site-form";
 const TURNSTILE = "https://challenges.cloudflare.com";
@@ -61,6 +61,12 @@ const later = (site, status = 503) =>
     status,
     "Please try again",
     "<p>Your answers were not sent. Go back and try again in a few minutes.</p>" + backTo(site),
+  );
+const changed = (site) =>
+  page(
+    409,
+    "This form has changed",
+    "<p>Your answers were not sent. Open the current form and fill it in again.</p>" + backTo(site),
   );
 const thanks = (site) => page(200, "Thank you", "<p>Your answers were sent.</p>" + backTo(site));
 
@@ -136,7 +142,7 @@ export async function handleForm(request, env, { now = Date.now, fetch: send } =
     return res;
   }
   if (!ready(env)) return closed(503);
-  const [, formId, number] = match;
+  const [, formId, number, version] = match;
   const no = Number(number);
   const visitor = request.headers.get("CF-Connecting-IP") ?? "unknown";
   for (const [limiter, key] of [
@@ -152,6 +158,8 @@ export async function handleForm(request, env, { now = Date.now, fetch: send } =
   const form = await findForm(env.PUBLIC_SITES, formId, no);
   if (!form) return closed();
   const site = form.site_id;
+  // The owner changed the questions after this guest opened the page.
+  if ((await fieldsVersion(form.fields)) !== version) return changed(site);
   const fields = JSON.parse(form.fields);
   const params = new URLSearchParams(body);
   // A bot filled in the field people can't see. Don't tell it.
@@ -187,6 +195,11 @@ export async function handleForm(request, env, { now = Date.now, fetch: send } =
     if (await replyExists(env.FORM_REPLIES, id)) return thanks(site);
     return checkPage(fields, params, env.TURNSTILE_SITE_KEY, hex(16));
   }
+  // The page may have changed or gone while the check ran. The two databases
+  // share no transaction, so a change in the instant after this read is missed.
+  const current = await findForm(env.PUBLIC_SITES, formId, no);
+  if (!current) return closed();
+  if (current.fields !== form.fields) return changed(site);
   if (await storeReply(env.FORM_REPLIES, { id, formId, no, answers, now: now() }))
     return thanks(site);
   console.log(JSON.stringify({ forms: "limit_reached" }));

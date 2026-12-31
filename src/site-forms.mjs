@@ -297,20 +297,32 @@ export function markForms(html) {
   return { html: out, forms };
 }
 
+const digest = async (text) => {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(hash).subarray(0, 16)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+};
+// Names the exact questions a page asks. It is part of the address a form is
+// sent to, so answers to old questions are never read as answers to new ones.
+export const fieldsVersion = (json) => digest("liveward-fields\n" + json);
+
 // Step 2, after repair: the marked parts become real forms again. Returns null
 // if repair removed or changed a marker.
-export function openForms(html, forms, formId) {
+export async function openForms(html, forms, formId) {
   if (!forms.length) return html;
   if (!FORM_ID.test(formId)) throw Error("Invalid form ID");
   let page = html;
   for (const { no, fields } of forms) {
     if (page.split(start(no)).length !== 2) return null;
+    const json = JSON.stringify(fields);
+    const version = await fieldsVersion(json);
     page = page.replace(
       start(no),
       () =>
         `<form data-liveward-form-id="${formId}" data-liveward-form-no="${no}"` +
-        ` data-liveward-fields="${escapeHtml(JSON.stringify(fields))}"` +
-        ` method="post" action="${FORMS_ORIGIN}/f/${formId}/${no}" accept-charset="utf-8"`,
+        ` data-liveward-fields="${escapeHtml(json)}"` +
+        ` method="post" action="${FORMS_ORIGIN}/f/${formId}/${no}/${version}" accept-charset="utf-8"`,
     );
   }
   if (page.split(END).length !== forms.length + 1) return null;
@@ -331,8 +343,4 @@ export const publicForms = (html) =>
 // One stable ID per website. It lets Studio find a website's replies without
 // the public database or the replies database naming the website's owner or
 // private project.
-export async function formIdFor(projectId) {
-  const bytes = new TextEncoder().encode("liveward-form\n" + projectId);
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...hash.subarray(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+export const formIdFor = (projectId) => digest("liveward-form\n" + projectId);

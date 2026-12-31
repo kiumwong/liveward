@@ -9,7 +9,7 @@ import { createPageBuilder } from "../src/public-page.mjs";
 import { applyToProjection, SCHEMA_PROJECTION, SCHEMA_PUBLIC_FORMS } from "../src/publication.mjs";
 import { publishingPorts } from "../src/publication-release.mjs";
 import { FORMS_ORIGIN, FORMS_SITE_CSP, SITE_CSP } from "../src/site-csp.mjs";
-import { formIdFor, publicForms } from "../src/site-forms.mjs";
+import { fieldsVersion, formIdFor, publicForms } from "../src/site-forms.mjs";
 import { d1Adapter } from "../src/workspace/publication.mjs";
 import deployer from "../src/sites-deployer.mjs";
 import { auditServing, needsReconcile, reconcile } from "../src/static-sites.mjs";
@@ -40,7 +40,8 @@ test("a form is published working, with the forms service as its only destinatio
   const page = await publish(RSVP);
   const id = await formIdFor(PROJECT);
   assert.match(id, /^[0-9a-f]{32}$/);
-  assert.ok(page.includes(`method="post" action="${FORMS_ORIGIN}/f/${id}/1"`));
+  const version = await fieldsVersion(publicForms(page)[0].fields);
+  assert.ok(page.includes(`method="post" action="${FORMS_ORIGIN}/f/${id}/1/${version}"`));
   assert.doesNotMatch(page, /evil\.example|type="hidden"|target=|full_name|name="go"|disabled/);
   assert.match(page, /<\/form>/);
   assert.match(page, /class="rsvp"/);
@@ -117,6 +118,7 @@ async function service({ limited = false, check = {} } = {}) {
   const op = { site_id: "ana-and-tom", epoch: 1, kind: "publish", revision_id: "r1" };
   await applyToProjection(projection, op, page);
   const formId = await formIdFor(PROJECT);
+  const address = (html) => new URL(/action="([^"]+)"/.exec(html)[1]).pathname;
   const seen = [];
   const env = {
     SITE_FORMS: "on",
@@ -128,7 +130,9 @@ async function service({ limited = false, check = {} } = {}) {
     TURNSTILE_SITE_KEY: "sitekey",
   };
   let intent;
+  const hooks = {};
   const send = async (_url, init) => {
+    await hooks.checking?.();
     seen.push(JSON.parse(init.body));
     return Response.json({
       success: true,
@@ -139,7 +143,7 @@ async function service({ limited = false, check = {} } = {}) {
       ...check,
     });
   };
-  const post = async (fields, { path = `/f/${formId}/1`, body, headers } = {}) => {
+  const post = async (fields, { path = address(page), body, headers } = {}) => {
     const params = new URLSearchParams(fields);
     intent = params.get("reply");
     const request = new Request(FORMS_ORIGIN + path, {
@@ -151,7 +155,7 @@ async function service({ limited = false, check = {} } = {}) {
     return { status: res.status, headers: res.headers, text: await res.text() };
   };
   const stored = () => replies.prepare("SELECT * FROM form_replies").all();
-  return { env, post, stored, seen, projection, op, page, replies, formId };
+  return { hooks, address, env, post, stored, seen, projection, op, page, replies, formId };
 }
 const ANSWERS = [
   ["f1", " Ana <b> "],
@@ -201,7 +205,10 @@ test("replies that fail a check store nothing", async () => {
   assert.match((await s.post([...reply(), ["lw_extra", "x"]])).text, /Thank you/);
   assert.equal((await s.post([], { body: "f1=" + "x".repeat(MAX_REPLY_BYTES) })).status, 413);
   assert.equal((await s.post(ANSWERS, { headers: { "Content-Type": "text/plain" } })).status, 415);
-  assert.equal((await s.post(ANSWERS, { path: "/f/" + "0".repeat(32) + "/1" })).status, 404);
+  assert.equal(
+    (await s.post(ANSWERS, { path: `/f/${"0".repeat(32)}/1/${"0".repeat(32)}` })).status,
+    404,
+  );
   assert.equal((await s.post(ANSWERS, { path: "/" })).status, 404);
   nothing();
   const refused = await service({ check: { success: false, "error-codes": ["timeout"] } });
@@ -239,6 +246,41 @@ test("a form works only while its page is live and forms are on", async () => {
   await applyToProjection(s.projection, { ...s.op, epoch: 5 }, s.page);
   s.env.SITE_FORMS = "off";
   assert.equal((await s.post(ANSWERS)).status, 503);
+});
+
+test("answers are never stored under questions the guest didn't see", async () => {
+  const s = await service();
+  const update = async (html, epoch) => {
+    const next = await publish(html);
+    await applyToProjection(s.projection, { ...s.op, epoch }, next);
+    return next;
+  };
+  const refused = (res) => {
+    assert.equal(res.status, 409);
+    assert.match(res.text, /Your answers were not sent\. Open the current form/);
+    assert.match(res.text, /\/ana-and-tom\/"/);
+    assert.equal(s.stored().length, 0);
+  };
+  // The guest passes the first step, then the owner swaps two choices.
+  assert.equal((await s.post(ANSWERS)).status, 200);
+  const swapped = await update(RSVP.replace("Yes, of course", "No, thanks"), 2);
+  refused(await s.post(reply()));
+  refused(await s.post(ANSWERS));
+  assert.equal((await s.post(ANSWERS, { path: s.address(swapped) })).status, 200);
+  // The change arrives while the check itself is running.
+  await update(RSVP, 3);
+  s.hooks.checking = () => update(RSVP.replace("Fish", "Beef"), 4);
+  refused(await s.post(reply()));
+  await update(RSVP, 5);
+  s.hooks.checking = () =>
+    applyToProjection(s.projection, { ...s.op, epoch: 6, kind: "unpublish", revision_id: null });
+  assert.equal((await s.post(reply())).status, 404);
+  assert.equal(s.stored().length, 0);
+  // An update that keeps the same questions doesn't lose the guest's answers.
+  await update(RSVP, 7);
+  s.hooks.checking = () => update("<h1>New title</h1>" + RSVP, 8);
+  assert.match((await s.post(reply())).text, /Thank you/);
+  assert.equal(s.stored().length, 1);
 });
 
 test("a form's daily limit holds, and old replies are deleted", async () => {

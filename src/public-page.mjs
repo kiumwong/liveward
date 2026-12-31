@@ -67,7 +67,11 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
     const { html: repaired, report } = repairDocument(switchOffForms(marked.html), "preserve");
     const html = report.unsupported
       ? null
-      : openForms(repaired, marked.forms, marked.forms.length ? await formIdFor(projectId) : "");
+      : await openForms(
+          repaired,
+          marked.forms,
+          marked.forms.length ? await formIdFor(projectId) : "",
+        );
     if (html === null)
       throw new PublicationError("unsupported_content", "The page has content we can't publish.");
     const plan = await planOf(owner);
