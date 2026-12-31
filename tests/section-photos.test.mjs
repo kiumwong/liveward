@@ -283,3 +283,30 @@ test("anything but a photo change is not lifted: the page is saved whole, as bef
   ])
     assert.equal(liftSectionPhotos(rev, changed), null);
 });
+
+test("publish: a saved section revision with photos and credits builds as a public page", async () => {
+  // The same builder the publishing release uses, on what the workspace
+  // publisher reads for a manifest (revisionHtml of the stored sections).
+  const { createPageBuilder } = await import("../src/public-page.mjs");
+  const { publishable } = await import("../src/badge.mjs");
+  const { revisionHtml } = await import("../src/workspace/section-edit.mjs");
+  const saved = base();
+  saved.sections[1].photos = [catalogPhoto(coffee[1])];
+  saved.sections[2].credits = [coffee[0].id, coffee[1].id];
+  validateManifest(saved);
+  const html = revisionHtml({ ...saved, id: "rev-1" });
+  const build = createPageBuilder({
+    planOf: async () => "free",
+    badge: publishable,
+    savedFavicon: true,
+  });
+  const page = await build(html, { owner: "a", projectId: "p", revisionId: "r1" });
+  assert.match(page, /^<!doctype html>/i);
+  assert.equal(
+    (page.match(/<img class="lw-photo" src="data:image\/webp;base64,/g) ?? []).length,
+    2,
+  );
+  assert.match(page, /Illustrative stock photos:/);
+  assert.match(page, /Made with Liveward/i);
+  assert.match(CONTENT_CSP, /img-src data:/, "embedded photos are allowed on served sites");
+});

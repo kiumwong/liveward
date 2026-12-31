@@ -25,6 +25,7 @@ import {
 import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
 import { loadSectionEditingFlag } from "../studio-section-config-client.mjs";
+import { mountSectionCreateChoice, takeSectionCreateChoice } from "../section-create-choice.mjs";
 import { rememberGeneratedSections } from "../section-generated.mjs";
 import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
 import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
@@ -2449,6 +2450,10 @@ async function bootstrapStudioJoinInner({
     });
     paletteStudioHost.sync().catch(() => {});
   }
+  mountSectionCreateChoice({
+    doc,
+    loadFlag: () => loadSectionEditingFlag({ fetchFn, workspaceMounted: true }),
+  }).catch(() => {});
   let tabStorage = null;
   try {
     tabStorage = win?.sessionStorage ?? null;
@@ -2465,7 +2470,11 @@ async function bootstrapStudioJoinInner({
   const generation = createMountedBoundGeneration({
     fetchFn,
     getIdentity: identityHolder.get,
-    structuredGeneration: () => loadSectionEditingFlag({ fetchFn, workspaceMounted: true }),
+    // Section-based Create only when the person ticked the editable-sections
+    // box (#69 release review: opt-in, free-form stays the default).
+    structuredGeneration: async () =>
+      takeSectionCreateChoice(doc) &&
+      (await loadSectionEditingFlag({ fetchFn, workspaceMounted: true })),
     getOwner: () => mount.readCanonicalEditorOwner?.() ?? null,
     seam: appSeam,
     onDispatch: (sent) => {

@@ -46,7 +46,10 @@ export async function runJoinedStudioBridge({
   // fixture pool has no room for it beside the landing and reload journeys.
   inspirationOnly = process.argv.includes("--inspiration-only"),
   // #69 P0: the section editing journey alone, with section editing on.
-  sectionsOnly = process.argv.includes("--sections-only"),
+  sectionsOnly = process.argv.includes("--sections-only") ||
+    process.argv.includes("--sections-landing"),
+  // #69 release review: the same journey with the landing (R92_FE1_ENABLED) on.
+  sectionsLanding = process.argv.includes("--sections-landing"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -414,6 +417,7 @@ export async function runJoinedStudioBridge({
           get,
           counts,
           account: createAccounts[width === 1440 ? "desktop" : "mobile"].ok,
+          landing: sectionsLanding,
         });
         continue;
       }
