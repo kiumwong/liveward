@@ -68,7 +68,13 @@ async function readBody(request) {
 // Section-based generation (#69) is accepted only when the server switch is
 // on, and only for a new site with no catalog picks: those picks are not in
 // the section contract yet, so they are refused rather than silently dropped.
-function prepare(body, configuredModel, structuredGeneration = false, photoOptions = null) {
+function prepare(
+  body,
+  configuredModel,
+  structuredGeneration = false,
+  photoOptions = null,
+  forms = false,
+) {
   if (
     !body ||
     typeof body !== "object" ||
@@ -121,6 +127,7 @@ function prepare(body, configuredModel, structuredGeneration = false, photoOptio
           evidenceContext(references),
           library,
           photoOptions,
+          forms,
         );
     return {
       status: "prepared",
@@ -213,6 +220,7 @@ export function createAccountGenerationHttp({
   deliveryDb,
   structuredGeneration = false,
   photoOptions = null,
+  forms = false, // whether a website can have a working form
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -229,7 +237,13 @@ export function createAccountGenerationHttp({
     )
       return response({ status: "unavailable" });
     const body = await readBody(request);
-    const prepared = prepare(body, configuredModel, structuredGeneration === true, photoOptions);
+    const prepared = prepare(
+      body,
+      configuredModel,
+      structuredGeneration === true,
+      photoOptions,
+      forms === true,
+    );
     if (prepared.status !== "prepared") return response({ status: prepared.status });
     const execute = () => {
       const work = runAccountGeneration({

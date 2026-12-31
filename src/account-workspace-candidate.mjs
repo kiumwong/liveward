@@ -146,6 +146,8 @@ export function createAccountWorkspaceCandidateRouter({
           // Section-based generation shares the section editing switch (#69).
           structuredGeneration: structuredGenerationEnabled(env),
           photoOptions: assetsPhotosOptions(env, new URL(request.url)),
+          // Only where the owner can turn the form on when publishing.
+          forms: canPublish && publishing.forms === true,
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }
