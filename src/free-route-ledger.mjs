@@ -4,7 +4,7 @@ import {
   settleFreeDispatch,
 } from "./free-usage-reservation.mjs";
 
-export function makeFreeLedgerForRequest(db, sourceFence) {
+export function makeFreeLedgerForRequest(db, sourceFence, founderAccount = null) {
   let binding,
     ticket,
     claimed = false;
@@ -24,7 +24,7 @@ export function makeFreeLedgerForRequest(db, sourceFence) {
         claimKey: crypto.randomUUID(),
         sourceFence,
       };
-      const result = await reserveFreeOperation(db, ticket);
+      const result = await reserveFreeOperation(db, ticket, founderAccount);
       if (result.status === "not_admitted" && result.reason === "active")
         return { status: "active" };
       if (result.status === "not_admitted" && result.reason)

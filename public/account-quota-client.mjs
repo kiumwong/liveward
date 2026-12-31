@@ -36,6 +36,24 @@ const exact = (value, keys) =>
   Object.keys(value).length === keys.length &&
   keys.every((k) => Object.hasOwn(value, k));
 const within = (v, cap) => Number.isSafeInteger(v) && v >= 0 && v <= cap;
+export function sharedOnlyAllowance(view) {
+  return (
+    view?.generateCap === null &&
+    view?.refineCap === null &&
+    within(view.sharedAttemptsRemaining, 25) &&
+    view.generateRemaining === view.sharedAttemptsRemaining &&
+    view.refineRemaining === view.sharedAttemptsRemaining
+  );
+}
+export function validPersonalAllowance(view) {
+  return (
+    sharedOnlyAllowance(view) ||
+    (view?.generateCap === 2 &&
+      within(view.generateRemaining, 2) &&
+      view.refineCap === 3 &&
+      within(view.refineRemaining, 3))
+  );
+}
 const sameBinding = (a, b) =>
   !!a && !!b && a.epoch === b.epoch && a.accountRef === b.accountRef && a.expiresAt === b.expiresAt;
 
@@ -53,10 +71,7 @@ function knownSnapshot(data, now) {
       now - data.observedAtMs > MAX_AGE ||
       Math.floor(data.observedAtMs / DAY) !== Math.floor(now / DAY) ||
       data.resetAtUtc !== new Date((Math.floor(now / DAY) + 1) * DAY).toISOString() ||
-      data.generateCap !== 2 ||
-      !within(data.generateRemaining, 2) ||
-      data.refineCap !== 3 ||
-      !within(data.refineRemaining, 3) ||
+      !validPersonalAllowance(data) ||
       data.sharedAttemptCap !== 25 ||
       !within(data.sharedAttemptsRemaining, 25) ||
       typeof data.sharedComputeExhausted !== "boolean" ||

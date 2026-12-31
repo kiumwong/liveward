@@ -209,7 +209,7 @@ export default {async fetch(req,env,ctx){
     const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(manifest));
     const manifestSha256=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");
     const measure=fixtureMeter();
-    const productionEnv={...env,DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+    const productionEnv={...env,FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
@@ -470,6 +470,35 @@ try {
   );
   console.log(
     "PASS production-composition capability with exact staged release manifest and synthetic key uses real D1 account binding/quota; cross-account refused",
+  );
+  // Test-only injection of a synthetic private configuration into production composition.
+  const founderHeaders = { ...productionHeaders, "X-Fixture-Founder-Account": A.accountId };
+  const founderQuota = await request(A, "/api/workspace/quota", {
+    ref: prodRef,
+    headers: founderHeaders,
+  });
+  assert.equal(founderQuota.status, 200);
+  const founderView = await founderQuota.json();
+  assert.equal(founderView.generateCap, null);
+  assert.equal(founderView.refineCap, null);
+  assert.equal(founderView.generateRemaining, founderView.sharedAttemptsRemaining);
+  assert.equal(founderView.refineRemaining, founderView.sharedAttemptsRemaining);
+  const otherBinding = await request(B, "/api/workspace/account-binding", {
+    headers: founderHeaders,
+  });
+  assert.equal(otherBinding.status, 200);
+  const otherQuota = await request(B, "/api/workspace/quota", {
+    ref: (await otherBinding.json()).accountRef,
+    headers: founderHeaders,
+  });
+  assert.equal(otherQuota.status, 200);
+  assert.equal((await otherQuota.json()).generateCap, 2);
+  assert.equal(
+    (await request(B, "/api/workspace/quota", { ref: prodRef, headers: founderHeaders })).status,
+    409,
+  );
+  console.log(
+    "PASS production-composed private founder allowance: exact actor only, other account unchanged",
   );
   const quota = (identity, ref, headers = {}) =>
     request(identity, "/api/workspace/quota", { ref, headers });

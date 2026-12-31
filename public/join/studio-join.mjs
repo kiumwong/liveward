@@ -15,6 +15,7 @@
 // same-origin cookie; no founder token is read, sent, or required in
 // joined mode. Guest/section/publishing/billing/AI photos stay off:
 // if config claims any of them on, the join refuses to mount.
+import { sharedOnlyAllowance, validPersonalAllowance } from "../account-quota-client.mjs";
 import { SAVE_LABELS } from "./save-reopen-wire.mjs";
 import { presentQuota, lintQuotaCopy } from "./quota-presenter.mjs";
 import {
@@ -675,9 +676,9 @@ export function mapQuotaPayload(payload, { canonical = false } = {}) {
     const candidate = {
       status: "known",
       known: true,
-      generateCap: 2,
+      generateCap: snap.generateCap,
       generateRemaining: gen,
-      refineCap: 3,
+      refineCap: snap.refineCap,
       refineRemaining: ref,
       sharedAttemptCap: 25,
       sharedAttemptsRemaining: shared,
@@ -692,8 +693,7 @@ export function mapQuotaPayload(payload, { canonical = false } = {}) {
     if (
       snap.status !== "known" ||
       snap.known !== true ||
-      snap.generateCap !== 2 ||
-      snap.refineCap !== 3 ||
+      !validPersonalAllowance(snap) ||
       snap.sharedAttemptCap !== 25 ||
       snap.guestGenerationEnabled !== false ||
       typeof snap.sharedComputeExhausted !== "boolean" ||
@@ -714,6 +714,9 @@ export function presenterInputFromView(view) {
   if (!isCanonicalQuotaView(view))
     return freeze({ generations: null, refinements: null, sharedPool: "unknown" });
   return freeze({
+    ...(sharedOnlyAllowance(view)
+      ? { sharedOnly: true, sharedAttemptsRemaining: view.sharedAttemptsRemaining }
+      : {}),
     generations: freeze({ remaining: view.generateRemaining }),
     refinements: freeze({ remaining: view.refineRemaining }),
     sharedPool:

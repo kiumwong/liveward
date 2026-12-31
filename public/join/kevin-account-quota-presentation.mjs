@@ -11,6 +11,8 @@
 // ports only: no global bootstrap, account transport, or provider calls.
 // Nothing here grants or infers permission to Generate or Refine.
 
+import { sharedOnlyAllowance, validPersonalAllowance } from "../account-quota-client.mjs";
+
 const COPY = Object.freeze({
   policy: "2 generations + 3 refinements per day.",
   generationExhausted: "You've used today's 2 generations.",
@@ -45,10 +47,7 @@ export function isCanonicalQuotaView(view) {
       !Array.isArray(view) &&
       view.status === "known" &&
       view.known === true &&
-      view.generateCap === 2 &&
-      within(view.generateRemaining, 2) &&
-      view.refineCap === 3 &&
-      within(view.refineRemaining, 3) &&
+      validPersonalAllowance(view) &&
       view.sharedAttemptCap === 25 &&
       within(view.sharedAttemptsRemaining, 25) &&
       typeof view.sharedComputeExhausted === "boolean" &&
@@ -227,14 +226,21 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
       // consent, never summed, no x-of-y; reset stays below.
       const bucket = (n, noun) =>
         n === 0 ? `No ${noun}s left` : `${n} ${noun}${n === 1 ? "" : "s"} left`;
-      parts.push(
-        `${bucket(view.generateRemaining, "generation")} · ` +
-          `${bucket(view.refineRemaining, "refinement")}.`,
-      );
-      parts.push(COPY.policy);
+      const unlimited = sharedOnlyAllowance(view);
+      if (unlimited)
+        parts.push(
+          `No personal limit. ${view.sharedAttemptsRemaining} shared attempts left today.`,
+        );
+      else {
+        parts.push(
+          `${bucket(view.generateRemaining, "generation")} · ` +
+            `${bucket(view.refineRemaining, "refinement")}.`,
+        );
+        parts.push(COPY.policy);
+      }
       if (resetCopy) parts.push(resetCopy);
-      if (view.generateRemaining === 0) parts.push(COPY.generationExhausted);
-      if (view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
+      if (!unlimited && view.generateRemaining === 0) parts.push(COPY.generationExhausted);
+      if (!unlimited && view.refineRemaining === 0) parts.push(COPY.refinementExhausted);
       // sharedAttempts and sharedCompute are the same sentence;
       // announce it once when both shared limits are exhausted.
       if (view.sharedAttemptsRemaining === 0) parts.push(COPY.sharedAttempts);

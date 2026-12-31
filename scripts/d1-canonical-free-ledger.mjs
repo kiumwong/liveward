@@ -547,3 +547,5 @@ try {
   await Promise.allSettled([m1.dispose(), m2?.dispose()]);
   rmSync(persist, { recursive: true, force: true });
 }
+
+await import("./d1-founder-allowance.mjs");

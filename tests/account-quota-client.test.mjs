@@ -403,3 +403,26 @@ test("a JSON escape in a key is decoded, so an escaped spelling is neither refus
   );
   assert.deepEqual(await refused.client.refresh(), { status: "unknown" });
 });
+
+test("shared-only verified quota is accepted but cannot survive identity change", async () => {
+  const founder = {
+    ...known,
+    generateCap: null,
+    refineCap: null,
+    generateRemaining: 23,
+    refineRemaining: 23,
+  };
+  const f = fixture(() => json(founder));
+  assert.deepEqual(await f.client.refresh(), { status: "updated" });
+  assert.deepEqual(f.client.readView(), founder);
+  f.identity({ status: "active", epoch: 2, accountRef: B, expiresAt: NOW + 3600000 });
+  assert.deepEqual(f.client.readView(), UNKNOWN);
+  for (const corrupt of [
+    { ...founder, refineCap: 3 },
+    { ...founder, generateRemaining: 22 },
+  ]) {
+    const c = fixture(() => json(corrupt));
+    await c.client.refresh();
+    assert.deepEqual(c.client.readView(), UNKNOWN);
+  }
+});
