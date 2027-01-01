@@ -105,4 +105,4 @@ The optional private Worker secret `FOUNDER_ALLOWANCE_ACCOUNT_ID` identifies exa
 
 ## Forms and plans (#62, December 31, 2026)
 
-Founder direction (Dave, project thread): working forms are meant for paid plans. For now every account gets one form per website. `src/plan-capabilities.mjs` records this as a placeholder, and the final limits are still to be decided. Nothing is sold and forms stay off. See [V0.6-forms.md](V0.6-forms.md#plans).
+**Proposed, not final.** Dave suggested in the project thread that working forms belong in paid plans, with one form for everyone for now. The founder hasn't approved plan eligibility, limits or prices for forms. `src/plan-capabilities.mjs` holds the placeholder: one form per website for every account. Nothing is sold and forms stay off. See [V0.6-forms.md](V0.6-forms.md#plans).

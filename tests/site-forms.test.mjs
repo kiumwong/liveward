@@ -557,6 +557,7 @@ test("the privacy page is served beside the forms", async () => {
     /Who gets your answers/,
     /Do Not Track/,
     /See, correct or delete/,
+    /Don’t send us your answers again/,
     /We post any change on this page/,
     /under 18/,
   ])

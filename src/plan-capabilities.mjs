@@ -3,8 +3,8 @@
 // every account is Free (publication-release.mjs). The plan names match the
 // proposed plan model in #125, which will say which plan an account is on.
 export const PLAN_CAPABILITIES = Object.freeze({
-  // Working forms (docs/V0.6-forms.md). Dave, Dec 31, 2026: meant for paid
-  // plans, with one form for everyone for now. `limits` is per website.
+  // Working forms (docs/V0.6-forms.md). Proposed by Dave, Dec 31, 2026, not
+  // final: for paid plans, with one form for everyone for now. `limits` is per website.
   siteForms: Object.freeze({
     plans: Object.freeze(["creator", "pro"]),
     openToAll: true,

@@ -165,7 +165,7 @@ const privacy = () =>
       "<p>Liveward doesn’t sell your answers or use them for ads.</p>" +
       "<h2>Tracking</h2><p>Liveward doesn’t follow you across other websites, so we do nothing different when your browser sends a “Do Not Track” signal.</p>" +
       "<h2>How long we keep them</h2><p>Up to 12 months. We delete them sooner if the owner does, or 30 days after the form goes offline. Deleted answers can stay in backups for up to 30 more days. The owner may keep their own copy.</p>" +
-      "<h2>See, correct or delete your answers</h2><p>Ask the owner. Their contact address is next to the form. To correct an answer, have it deleted and send the form again. If they don’t reply, email us with the address of the website and what you sent, and we’ll help. We may need to check that the answers are yours.</p>" +
+      "<h2>See, correct or delete your answers</h2><p>Ask the owner. Their contact address is next to the form. To correct an answer, have it deleted and send the form again. If they don’t reply, email us the address of the website, the contact address next to the form and about when you sent it. Don’t send us your answers again. We may need to check that they are yours.</p>" +
       "<h2>What not to send</h2><p>Never send passwords, card or bank details, identity numbers or health details through these forms.</p>" +
       "<h2>Children and teens</h2><p>These forms aren’t for websites aimed at people under 18. If you think a child has sent one, email us and we’ll delete it.</p>" +
       "<h2>Changes</h2><p>We post any change on this page with a new date.</p>" +
