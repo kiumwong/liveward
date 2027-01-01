@@ -317,7 +317,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     await ready();
     if (nativeStudio) {
       await page.locator("#projectsButton").click();
-      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       const waitFor = (copy) =>
         page.waitForFunction(
           (t) => globalThis.document.getElementById("workspaceSaveStatus").textContent === t,
@@ -358,7 +358,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       await page.reload();
       await ready();
       await page.locator("#projectsButton").click();
-      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       await page.getByRole("button", { name: "Recover working draft", exact: true }).waitFor();
       await page.getByRole("button", { name: "Recover working draft", exact: true }).click();
       await waitFor("Autosaved working draft — Save to keep a version");
@@ -402,7 +402,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       ),
       false,
     );
-    await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+    await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
     await page.waitForFunction(
       (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
       html("Two"),
@@ -448,7 +448,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       // rolling bytes before the user's exact owner-bound recovery choice.
       await page.reload();
       await ready();
-      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       await page.getByRole("button", { name: "Recover working draft", exact: true }).waitFor();
       assert.equal(await field.inputValue(), html("Two"));
       await page.getByRole("button", { name: "Recover working draft", exact: true }).click();
@@ -480,7 +480,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       const other = await context.newPage();
       await other.goto(origin);
       await other.waitForSelector('body[data-fixture-ready="yes"]');
-      await other.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await other.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       await other.getByRole("button", { name: "Recover working draft", exact: true }).click();
       await other.waitForFunction(
         (t) => globalThis.document.getElementById("workspaceSaveStatus").textContent === t,
@@ -562,7 +562,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       assert.equal(advanced.status, "ok");
       await page.reload();
       await ready();
-      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       await waitForStatus("Working draft is based on an older saved version — export or discard");
       assert.equal(await field.inputValue(), html("Newer immutable head"));
       assert.equal(await page.locator("#workspaceRollingRecover").isVisible(), false);
@@ -595,7 +595,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       }
       await page.reload();
       await ready();
-      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
       await waitForStatus("Saved");
       await field.fill(html("Working copy at full history"));
       await waitForStatus(working);
@@ -644,7 +644,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     dropRestore = false;
     await page.reload();
     await ready();
-    await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+    await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
     await page.waitForFunction(
       (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
       html("One"),

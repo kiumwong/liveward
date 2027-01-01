@@ -188,7 +188,8 @@ export function adaptList(result) {
       const pid = p?.id,
         title = p?.title,
         revisionId = p?.revisionId,
-        inputVersion = p?.inputVersion;
+        inputVersion = p?.inputVersion,
+        publicationState = p?.publicationState;
       if (
         !isId(pid) ||
         seen.has(pid) ||
@@ -197,7 +198,11 @@ export function adaptList(result) {
         !(revisionId === null || isId(revisionId)) ||
         !isVersion(inputVersion) ||
         inputVersion === 0 ||
-        title.trim() === ""
+        title.trim() === "" ||
+        (publicationState !== undefined &&
+          !["private", "published", "unpublished_changes", "unconfirmed"].includes(
+            publicationState,
+          ))
       )
         return blocked({ projects: null });
       seen.add(pid);
@@ -207,6 +212,7 @@ export function adaptList(result) {
           title,
           inputVersion,
           revisionId,
+          ...(publicationState !== undefined ? { publicationState } : {}),
           draftVersion: null, // unknown until reopen/history; never guess
           baseRevision: null, // legacy integer model cannot be fed from UUIDs
         }),
@@ -767,13 +773,17 @@ export function createCanonicalAdapter({
       return { action: "accept", reason: "section_receipt", head: { ...head } };
     },
 
-    async list() {
+    async list({ dashboard = false } = {}) {
       const l = await ensureLease();
       if (!l) return { ...off(), projects: null };
       const gen = leaseGen;
       let result;
       try {
-        result = await settleIdentity(l, gen, await l.client.list());
+        result = await settleIdentity(
+          l,
+          gen,
+          await l.client.list(dashboard ? { dashboard: true } : undefined),
+        );
       } catch {
         result = null;
       }

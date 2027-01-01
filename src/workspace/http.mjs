@@ -162,7 +162,19 @@ function resultResponse(result, action, expectedProjectId = null) {
   if (action === "list") {
     if (!Array.isArray(result.projects) || result.projects.length > 50)
       throw Error("Invalid project list");
-    return json({ projects: result.projects.map(projectView) });
+    return json({
+      projects: result.projects.map((p) => {
+        const summary = projectView(p);
+        if (p.publicationState === undefined) return summary;
+        if (
+          !["private", "published", "unpublished_changes", "unconfirmed"].includes(
+            p.publicationState,
+          )
+        )
+          throw Error("Invalid publication state");
+        return { ...summary, publicationState: p.publicationState };
+      }),
+    });
   }
   const project = projectView(result.project);
   if (expectedProjectId !== null && project.id !== expectedProjectId)
@@ -489,7 +501,16 @@ export function createWorkspaceHttp({
         return resultResponse(result, action);
       }
       if (action === "list")
-        return resultResponse(await store.list({ ...context, limit: 50 }), action);
+        return resultResponse(
+          await store.list({
+            ...context,
+            limit: 50,
+            ...(request.headers.get("Accept") === "application/vnd.liveward.dashboard+json"
+              ? { dashboard: true }
+              : {}),
+          }),
+          action,
+        );
       if (action === "read")
         return resultResponse(
           await store.readCurrent({ ...context, projectId: match[1] }),

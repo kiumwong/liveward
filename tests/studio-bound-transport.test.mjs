@@ -606,3 +606,31 @@ test("close during submitted save retains original receipt for a fresh read-only
   assert.equal(posts, 1);
   fresh.lease.close();
 });
+
+test("dashboard representation forwards only the exact read-only list Accept", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const calls = [];
+  const captured = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async (path, init) => {
+      calls.push({ path, headers: init.headers });
+      return Response.json({ ok: true });
+    },
+  });
+  const headers = {
+    Accept: "application/vnd.liveward.dashboard+json",
+    Authorization: "synthetic",
+    "X-Liveward-Account-Ref": ref("B"),
+  };
+  await captured.transport("/api/projects", { headers });
+  assert.equal(calls.at(-1).headers.get("Accept"), headers.Accept);
+  assert.equal(calls.at(-1).headers.get("Authorization"), null);
+  assert.equal(calls.at(-1).headers.get("X-Liveward-Account-Ref"), ref("A"));
+  await captured.transport(project, { headers });
+  assert.equal(calls.at(-1).headers.get("Accept"), null);
+  await captured.transport("/api/projects", { headers: { Accept: "text/html" } });
+  assert.equal(calls.at(-1).headers.get("Accept"), null);
+  captured.close();
+});
