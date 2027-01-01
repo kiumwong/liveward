@@ -76,6 +76,8 @@ export const DEFAULT_PATHS = {
   revision: (revisionId) => `revisions/${encodeURIComponent(revisionId)}`,
   sectionPreview: "draft/section-preview",
   draftSection: "draft/section",
+  sectionAddPreview: "draft/section-add-preview",
+  draftSectionAdd: "draft/section-add",
   draftUndo: "draft/undo",
   draftRedo: "draft/redo",
   draft: "draft", // first Save of a section revision (Claude #69 8108288728)
@@ -222,6 +224,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
     errorField: null,
     conflictInfo: null, // {currentRevisionId, currentDraftVersion}
     pending: null, // {kind, operationId, baseRevisionId, baseDraftVersion, returnState}
+    pendingAdd: null, // {kind, sectionId} previewed Components add (#281)
     reopenVerified: false,
     // Session-only redo stack (undone revision ids, top last). The
     // server fold is authoritative; this only names the target.
@@ -298,6 +301,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // pending operationId must never be reused against a new
       // base/section, and a stale candidate is not this site's preview.
       this.pending = null;
+      this.pendingAdd = null;
       this.candidate = null;
       this.draftChanges = null;
       if (this.receipt?.revisionId !== rev.revisionId) this.receipt = null;
@@ -388,6 +392,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       };
       this.selectedId = null;
       this.draftChanges = null;
+      this.pendingAdd = null;
       this.candidate = null;
       this.redoStack = [];
       this.historyEntries = null;
@@ -675,6 +680,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       // A new preview is a new intent: a retained apply operationId
       // (zero-dispatch refusal) must never be replayed with new text.
       if (this.pending?.kind === "apply") this.pending = null;
+      this.pendingAdd = null; // an edit preview supersedes any add intent
       this.draftChanges = { ...changes }; // kept visible on every outcome
       const epoch = ++this._epoch;
       const baseRevisionId = this.base.revisionId,
@@ -727,6 +733,138 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
       return this._writeFailure(res, "preview");
     },
 
+    // #281 Components: preview adding a section of `kind`. Same
+    // honesty rules as edit preview: nothing is written, typed work
+    // blocks the switch, and the candidate must contain exactly one
+    // new section of the requested kind.
+    async previewAdd(kind) {
+      if (!this.base || this._writeBusy || this.base.revisionId === "draft") return this.state;
+      if (this.draftChanges || this.state === "previewing") {
+        this.message = "Finish or cancel your current change before adding a section.";
+        return this.state;
+      }
+      if (!["services", "menu", "about", "gallery", "contact"].includes(kind)) {
+        this.state = "invalid";
+        this.errorCode = "invalid_kind";
+        this.message = "That section type can't be added.";
+        return this.state;
+      }
+      const epoch = ++this._epoch;
+      const baseRevisionId = this.base.revisionId;
+      const before = new Set((this.base.manifest?.sections ?? []).map((s) => s.id));
+      this._writeBusy = true;
+      this._previewInFlight = true;
+      let res;
+      try {
+        res = await this._call("POST", paths.sectionAddPreview, { baseRevisionId, kind });
+      } catch {
+        this._writeBusy = false;
+        this._previewInFlight = false;
+        if (epoch !== this._epoch) return this.state;
+        this.candidate = null;
+        this.state = "browsing";
+        this.message = "Preview couldn't load. Nothing was added — try again.";
+        return this.state;
+      }
+      this._writeBusy = false;
+      this._previewInFlight = false;
+      if (epoch !== this._epoch) return this.state;
+      if (res.status === 200) {
+        const { revision, html, sectionId } = res.body ?? {};
+        const sections = revision?.sections;
+        const added = Array.isArray(sections) ? sections.filter((s) => !before.has(s.id)) : [];
+        if (
+          typeof html !== "string" ||
+          !html ||
+          !validSections(sections) ||
+          added.length !== 1 ||
+          added[0].id !== sectionId ||
+          added[0].kind !== kind
+        ) {
+          this.candidate = null;
+          this.state = "browsing";
+          this.errorCode = "bad_preview_response";
+          this.message = "Preview came back incomplete. Nothing was added — try again.";
+          return this.state;
+        }
+        this.candidate = { revision, html };
+        this.pendingAdd = { kind, sectionId };
+        this.state = "previewing";
+        this.message = null;
+        this.errorCode = null;
+        return this.state;
+      }
+      return this._writeFailure(res, "preview");
+    },
+
+    async applyAdd() {
+      if (this._writeBusy) return this.state;
+      this._writeBusy = true;
+      try {
+        if (this.state !== "previewing" || !this.candidate || !this.pendingAdd) return this.state;
+        if (!Number.isInteger(this.base?.draftVersion)) {
+          this.message =
+            "We don't know the current draft version, so adding is paused. Reload the site first.";
+          return this.state;
+        }
+        if (
+          this.pending?.kind === "apply-add" &&
+          (this.pending.baseRevisionId !== this.base.revisionId ||
+            this.pending.addKind !== this.pendingAdd.kind)
+        )
+          this.pending = null;
+        if (!this.pending || this.pending.kind !== "apply-add") {
+          const operationId = this._mintOperationId();
+          if (!operationId) {
+            this.message = "Adding couldn't start on this device. Your preview is still here.";
+            return this.state;
+          }
+          this.pending = {
+            kind: "apply-add",
+            operationId,
+            baseRevisionId: this.base.revisionId,
+            baseDraftVersion: this.base.draftVersion,
+            returnState: "previewing",
+            addKind: this.pendingAdd.kind,
+            sectionId: this.pendingAdd.sectionId,
+          };
+        }
+        const pending = this.pending;
+        this.state = "applying";
+        let res;
+        try {
+          res = await this._call("POST", paths.draftSectionAdd, {
+            operationId: pending.operationId,
+            baseRevisionId: pending.baseRevisionId,
+            draftVersion: pending.baseDraftVersion,
+            kind: pending.addKind,
+          });
+        } catch (err) {
+          if (isDefinitiveTransportRefusal(err)) {
+            this.state = "previewing";
+            this.message =
+              "Your sign-in needs checking before adding. Nothing was sent — sign in again, then Apply.";
+            return this.state;
+          }
+          return this._outcomeUnknown();
+        }
+        if (res.status >= 500 && !isDefinitiveRefusal(res)) return this._outcomeUnknown();
+        if (res.status === 200 || res.status === 201) {
+          const v = validateReceipt(res.body, pending);
+          if (!v.ok || res.body.sectionId !== pending.sectionId)
+            return this._outcomeUnknown(v.reason);
+          const settled = await this._settleReceipt(v.receipt, "applied");
+          this.selectedId = pending.sectionId;
+          this.pendingAdd = null;
+          return settled;
+        }
+        this.pending = null;
+        return this._writeFailure(res, "apply");
+      } finally {
+        this._writeBusy = false;
+      }
+    },
+
     // Cancel makes NO transport call and drops only the candidate;
     // the saved draft is byte-identical because nothing was written.
     cancel() {
@@ -737,6 +875,7 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
         return this.state; // never disturb an in-flight write's epoch
       this._epoch++; // in-flight preview must not resurrect candidate
       this.pending = null; // cancelled intent never replays its operationId
+      this.pendingAdd = null; // a cancelled add must not route a later Apply
       this.draftChanges = null;
       this.candidate = null;
       this.errorCode = null;
