@@ -2680,17 +2680,16 @@ function mobile(on) {
   $("desktop").setAttribute("aria-pressed", String(!on));
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
-// #281 unified V8 inspector: workspace-on shows Page sections, Colour
-// palette, Photos and Refine with AI stacked in one inspector (no legacy
-// tabs); workspace-off keeps the legacy tab behaviour. Panel IDs and host
-// mounts are unchanged. JS unhide is required: hosts gate on panel.hidden.
+// #281 unified V8 inspector: the founder-approved #300 full-width
+// Design/Sections/Refine/Photos toolbar stays visible in both modes.
+// Workspace-on its controls open/focus the matching stacked disclosure
+// group (see selectTab); workspace-off keeps legacy tab behaviour.
+// Panel IDs and host mounts are unchanged. JS unhide is required:
+// hosts gate on panel.hidden.
 function syncEditorPanels() {
   const on = document.documentElement?.dataset?.workspaceMount === "on";
   const tabs = $("editorTabs");
-  const focusInTabs = Boolean(
-    tabs && document.activeElement && tabs.contains(document.activeElement),
-  );
-  if (tabs) tabs.hidden = on;
+  if (tabs) tabs.hidden = false;
   const last = tabs?.dataset?.lastTab || "Design";
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     const panel = $(tabName.toLowerCase() + "Panel");
@@ -2712,14 +2711,7 @@ function syncEditorPanels() {
     else if (group.dataset?.userOpen) group.open = group.dataset.userOpen === "1";
     else group.open = group.dataset?.inspectorGroup === "sections";
   }
-  if (on) {
-    renderSectionsOutline();
-    if (focusInTabs) {
-      // #sectionsHeading is display:none workspace-on; focus the visible
-      // Page sections summary instead (Dot #295 correction).
-      ($("sectionsSummary") || $("editorHeading"))?.focus?.();
-    }
-  }
+  if (on) renderSectionsOutline();
 }
 // Workspace mount flips asynchronously; keep panel state in sync in-editor.
 if (typeof MutationObserver === "function" && document.documentElement) {
@@ -2742,14 +2734,35 @@ $("addSection") &&
     (on ? $("sectionsSummary") : $("sectionsHeading"))?.focus?.();
   });
 function selectTab(name) {
+  const on = document.documentElement?.dataset?.workspaceMount === "on";
   for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
     $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
-    $(tabName.toLowerCase() + "Panel").hidden = tabName !== name;
+    // Workspace-on every panel stays stacked/visible; the toolbar is
+    // navigation to a disclosure group, not a panel switcher, so draft,
+    // scroll and preview state are untouched.
+    $(tabName.toLowerCase() + "Panel").hidden = on ? false : tabName !== name;
   }
   const tabs = $("editorTabs");
   if (tabs?.dataset) tabs.dataset.lastTab = name;
   if (name === "Sections") renderSectionsOutline();
+  if (on) {
+    // Photos lives inside the Components disclosure group.
+    const groupName = {
+      Design: "design",
+      Sections: "sections",
+      Refine: "refine",
+      Photos: "components",
+    }[name];
+    const group = document.querySelector?.(`[data-inspector-group="${groupName}"]`);
+    if (group) {
+      if (group.dataset) group.dataset.userOpen = "1";
+      group.open = true;
+      syncEditorPanels();
+      group.querySelector?.("summary")?.focus?.();
+      return;
+    }
+  }
   syncEditorPanels();
 }
 // --- Session projects (UI shell; persistence is #60) -------------------------

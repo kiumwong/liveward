@@ -229,7 +229,8 @@ export function adaptReopen(result, projectId) {
       title = p?.title,
       revisionId = p?.revisionId,
       draftVersion = p?.draftVersion,
-      revision = p?.revision;
+      revision = p?.revision,
+      structured = p?.structured;
     if (
       !p ||
       pid !== projectId ||
@@ -280,6 +281,8 @@ export function adaptReopen(result, projectId) {
         revisionId,
         draftVersion,
         html,
+        // #69: a section-based page, changed only through section editing.
+        ...(structured === true ? { structured: true } : {}),
       }),
     };
   } catch {

@@ -45,6 +45,8 @@ export async function runJoinedStudioBridge({
   // With --landing-only: the inspiration journey alone, in its own run, because the shared
   // fixture pool has no room for it beside the landing and reload journeys.
   inspirationOnly = process.argv.includes("--inspiration-only"),
+  // #69 P0: the section editing journey alone, with section editing on.
+  sectionsOnly = process.argv.includes("--sections-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -147,6 +149,7 @@ export async function runJoinedStudioBridge({
           if (
             path.startsWith("/workspace-runtime/") ||
             path === "/api/studio/config" ||
+            path === "/api/studio/section-config" ||
             path === "/api/health" ||
             path.startsWith("/api/projects") ||
             path.startsWith("/api/workspace/") ||
@@ -157,6 +160,7 @@ export async function runJoinedStudioBridge({
             path === "/api/metrics"
           ) {
             headers.set("X-Fixture-Production", "1");
+            if (sectionsOnly) headers.set("X-Fixture-Sections", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
             response = await mf.dispatchFetch(sameFixture, init);
@@ -292,7 +296,127 @@ export async function runJoinedStudioBridge({
       headless: true,
       executablePath: process.env.CHROME_BIN ?? "google-chrome",
     });
+    // #310: check the real joined first paint before the person clicks Create.
+    // The local fixture founder binding is scoped to this synthetic account.
+    if (landingOnly && !inspirationOnly) {
+      for (const width of [1440, 390]) {
+        for (const founder of [false, true]) {
+          const usageContext = await browser.newContext({
+            viewport: { width, height: 900 },
+            ignoreHTTPSErrors: true,
+            extraHTTPHeaders: founder ? { "X-Fixture-Founder-Account": account.accountId } : {},
+          });
+          try {
+            await usageContext.route("**/*", (r) =>
+              new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+            );
+            await usageContext.addCookies([
+              {
+                name: "__Host-liveward_session",
+                value: account.token,
+                domain: "127.0.0.1",
+                path: "/",
+                secure: true,
+                httpOnly: true,
+                sameSite: "Strict",
+              },
+            ]);
+            const usagePage = await usageContext.newPage();
+            const before = counts.generation;
+            const assertUsage = async (stage) => {
+              const banner = usagePage.locator("#joinQuota .lw-quota");
+              const message = banner.locator("p").first();
+              const expected = founder
+                ? /Founder access:.*shared attempts? left/
+                : /generations? left · .*refinements? left/;
+              await usagePage.waitForFunction(
+                (isFounder) => {
+                  const text =
+                    globalThis.document.querySelector("#joinQuota .lw-quota > p:first-of-type")
+                      ?.textContent ?? "";
+                  return isFounder
+                    ? /Founder access:.*shared attempts? left/.test(text)
+                    : /generations? left · .*refinements? left/.test(text);
+                },
+                founder,
+                { timeout: 15000 },
+              );
+              assert.match(await message.textContent(), expected, stage);
+              assert.equal(await banner.isVisible(), true, stage);
+              const r = await banner.boundingBox();
+              assert.ok(r && r.y >= 0 && r.y + r.height <= 900, stage + ": allowance in viewport");
+              assert.match(
+                await banner.locator(".lw-quota-reset").textContent(),
+                /Resets .*midnight UTC/,
+              );
+              assert.equal(await usagePage.locator("#workspaceQuotaNote").isVisible(), false);
+            };
+            await usagePage.goto(listenerOrigin + "/");
+            await usagePage
+              .locator("#lw-landing-root")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await usagePage
+              .locator("#lw-landing-my-websites")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("initial Create");
+            await usagePage.locator("#lw-landing-brief").fill("Synthetic bakery landing page");
+            await usagePage.locator("#lw-landing-create").click();
+            await usagePage
+              .locator("#lw-landing-consent-dialog")
+              .waitFor({ state: "visible", timeout: 15000 });
+            await usagePage.waitForFunction(
+              (isFounder) => {
+                const text =
+                  globalThis.document.querySelector("#lw-landing-consent-quota")?.textContent ?? "";
+                return isFounder
+                  ? /Founder access:.*shared attempts? left/.test(text)
+                  : /generations? left · .*refinements? left/.test(text);
+              },
+              founder,
+              { timeout: 15000 },
+            );
+            assert.match(
+              await usagePage.locator("#lw-landing-consent-quota").textContent(),
+              founder
+                ? /Founder access:.*shared attempts? left/
+                : /generations? left · .*refinements? left/,
+            );
+            await usagePage.locator("#lw-landing-consent-cancel").click();
+            await usagePage.locator("#lw-landing-my-websites").click();
+            const project = usagePage
+              .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
+              .first();
+            await project.waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("My websites");
+            await project.click();
+            await usagePage.locator("#editorHeading").waitFor({ state: "visible", timeout: 15000 });
+            await assertUsage("Editor");
+            assert.equal(counts.generation, before, "usage display must not dispatch generation");
+            console.log(
+              "PASS native #310 first-paint compact allowance, consent, dashboard and editor " +
+                width +
+                "px " +
+                (founder ? "founder" : "normal"),
+            );
+          } finally {
+            await usageContext.close();
+          }
+        }
+      }
+    }
     for (const width of [1440, 390]) {
+      if (sectionsOnly) {
+        const { runSectionJourney } = await import("./section-journey.mjs");
+        await runSectionJourney({
+          browser,
+          width,
+          listenerOrigin,
+          get,
+          counts,
+          account: createAccounts[width === 1440 ? "desktop" : "mobile"].ok,
+        });
+        continue;
+      }
       const context = await browser.newContext({
         viewport: { width, height: 900 },
         ignoreHTTPSErrors: true,
@@ -1999,24 +2123,41 @@ async function runInspirationJourney({
       /old notes|colours|example\.com/,
       "removed links and addresses are not sent",
     );
-    // Changing the links after a draft makes a new creation possible.
-    const createLabel = () => p.locator("#lw-landing-create").textContent();
-    assert.equal(await createLabel(), "Draft created");
-    await p.evaluate(() =>
-      globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
+    // Fresh brief (#228): the accepted, project-associated outcome
+    // consumes the home draft, so home is empty again — brief and
+    // links cleared, session draft deleted, Create back to its
+    // fresh label and disabled until a new idea is typed. Wait for
+    // that committed state instead of sampling the button while
+    // association is still settling; the old "Draft created" label
+    // belonged to the retained-composer behaviour this replaces.
+    await p.waitForFunction(
+      () => {
+        const create = globalThis.document.getElementById("lw-landing-create");
+        return (
+          create.textContent === "Create website ↑" &&
+          create.disabled &&
+          globalThis.document.getElementById("lw-landing-brief").value === "" &&
+          !globalThis.document.querySelector(".lw-landing-inspire-chip") &&
+          globalThis.sessionStorage.getItem("lw-home-session-draft-v1") === null
+        );
+      },
+      {},
+      { timeout: 20000 },
     );
-    assert.match(await createLabel(), /^Create website/);
-    // Opening the editor keeps what is staged, too. Publishing isn't available here.
+    assert.equal(counts.generation, generated + 1, "consumption sends nothing again");
+    // The staged-but-unsent pick was part of the consumed draft and
+    // is discarded with it, never sent (asserted above) and not
+    // revived by opening the editor. Publishing isn't available here.
     const staged = '#lw-library input[value="newsletter-signup"]';
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
-    assert.ok(await p.isChecked(staged));
+    assert.equal(await p.isChecked(staged), false, "staged pick discarded with the draft");
     assert.ok(await p.isDisabled("#lw-route-publish"));
     await p.click("#lw-route-editor");
     assert.ok(await p.isHidden("#lw-inspiration"));
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
-    assert.ok(await p.isChecked(staged));
+    assert.equal(await p.isChecked(staged), false, "staged pick stays discarded");
     assert.deepEqual(errors, []);
     console.log(
       "PASS native inspiration at " +

@@ -119,7 +119,7 @@ function prepare(
     const structured = body.structured === true;
     if (structured && library.length) return { status: "invalid_input" };
     const messages = structured
-      ? sectionMessages(body.prompt, evidenceContext(references))
+      ? sectionMessages(body.prompt, evidenceContext(references), photoOptions)
       : generationMessages(
           body.prompt,
           html,
@@ -197,7 +197,7 @@ function dispatchOnce(provider, photoOptions = null) {
         // The server assigns the stored revision id at Save; "draft" marks an
         // unsaved candidate. The renderer's own CSP meta is the only change
         // repair may make, so any other drift fails as a counted failure.
-        const result = await generateSections(single, model, input.messages, "draft");
+        const result = await generateSections(single, model, input.messages, "draft", photoOptions);
         const repaired = exactRepair(result.html);
         if (!repaired) return { status: "failed_counted" };
         return { status: "completed", html: repaired.html, revision: result.revision };

@@ -63,6 +63,19 @@ const validRecord = (r, projectId) =>
   typeof r.contentHash === "string" &&
   /^[0-9a-f]{64}$/.test(r.contentHash);
 
+// A section revision opens in Studio as the page the trusted renderer makes
+// for it, without the renderer's CSP meta: the same bytes section-based
+// Create returned, so an unchanged first Save confirms exactly (#69).
+// Must equal public/content-csp.js CONTENT_CSP (tests/section-studio-save.test.mjs).
+export const RENDERER_CSP_META =
+  '<meta http-equiv="Content-Security-Policy" content="' +
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'" +
+  '">';
+const studioHtml = (html) =>
+  typeof html === "string" && html.split(RENDERER_CSP_META).length === 2
+    ? html.replace(RENDERER_CSP_META, "")
+    : null;
+
 async function hash(html) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -78,8 +91,26 @@ export function createStudioSaveClient({
   // account/session epoch. The default is for isolated legacy test fixtures.
   contextIsCurrent = () => true,
   newId = () => crypto.randomUUID(),
+  // Optional (#69): the exact {sectionContractVersion, sections} that a
+  // section-based Create rendered into these page bytes, or null. Only a
+  // first Save of a new website uses it; anything else saves the HTML.
+  sectionsFor = null,
 } = {}) {
   const enabled = studioModeAllowed(mode);
+  const firstSaveSections = (html) => {
+    try {
+      const s = typeof sectionsFor === "function" ? sectionsFor(html) : null;
+      return s &&
+        typeof s === "object" &&
+        Object.keys(s).length === 2 &&
+        s.sectionContractVersion === 1 &&
+        Array.isArray(s.sections)
+        ? s
+        : null;
+    } catch {
+      return null;
+    }
+  };
   const busy = new Set();
   // Per captured lease; only successful canonical observations, not list data
   // or receipt IDs. The History response may race a later acknowledged Save.
@@ -139,7 +170,7 @@ export function createStudioSaveClient({
     if (response.status !== expectedStatus) return unknown();
     return { status: "ok", value };
   }
-  async function current(projectId) {
+  async function current(projectId, { render = true } = {}) {
     const result = await request(route(projectId));
     if (result.status !== "ok") return result;
     const p = result.value?.project;
@@ -150,6 +181,39 @@ export function createStudioSaveClient({
     }
     if (!id(p.revisionId) || p.draftVersion === 0 || p.revision?.id !== "rev-" + p.revisionId) {
       return unknown();
+    }
+    if (p.revision.documentContractVersion !== 1 && p.revision.sectionContractVersion === 1) {
+      if (!render) {
+        observe(projectId, p);
+        return { status: "structured", project: p };
+      }
+      // Section revision: read the page rendered from exactly this revision.
+      const rendered = await request(
+        route(projectId) + "/revisions/" + encodeURIComponent(p.revisionId),
+      );
+      // A server without the section routes cannot render it for Studio.
+      if (rendered.status === "not_found") {
+        observe(projectId, p);
+        return { status: "unsupported_revision", project: p };
+      }
+      if (rendered.status !== "ok") return rendered;
+      const html = studioHtml(rendered.value?.html);
+      if (
+        rendered.value?.projectId !== projectId ||
+        rendered.value?.revisionId !== p.revisionId ||
+        !validPrivateDocument({ documentContractVersion: 1, html })
+      )
+        return unknown();
+      observe(projectId, p);
+      return {
+        status: "ok",
+        // structured marks a page that only the section routes may change.
+        project: {
+          ...p,
+          structured: true,
+          revision: { id: p.revision.id, documentContractVersion: 1, html },
+        },
+      };
     }
     if (p.revision.documentContractVersion !== 1) {
       observe(projectId, p);
@@ -165,8 +229,12 @@ export function createStudioSaveClient({
     if (!id(receipt?.revisionId) || receipt.draftVersion !== record.draftVersion + 1) {
       return unknown();
     }
-    const live = await current(record.projectId);
-    if (live.status !== "ok" && live.status !== "unsupported_revision") {
+    let live = await current(record.projectId, { render: false });
+    if (
+      live.status !== "ok" &&
+      live.status !== "unsupported_revision" &&
+      live.status !== "structured"
+    ) {
       return live.status === "empty" ? unknown() : live;
     }
     const p = live.project;
@@ -178,8 +246,20 @@ export function createStudioSaveClient({
       return { status: "newer_revision", revisionId: p.revisionId, draftVersion: p.draftVersion };
     }
     // Same-version mismatches indicate inconsistent authority, not a newer edit.
-    if (p.revisionId !== receipt.revisionId || live.status !== "ok") return unknown();
-    if ((await hash(p.revision.html)) !== record.contentHash) return unknown();
+    if (p.revisionId !== receipt.revisionId) return unknown();
+    // A section first Save confirms against the page rendered from what was
+    // stored, which must be the exact bytes that were saved (#69).
+    if (live.status === "structured") {
+      live = await current(record.projectId);
+      if (
+        live.status !== "ok" ||
+        live.project.revisionId !== receipt.revisionId ||
+        live.project.draftVersion !== receipt.draftVersion
+      )
+        return unknown();
+    }
+    if (live.status !== "ok") return unknown();
+    if ((await hash(live.project.revision.html)) !== record.contentHash) return unknown();
     if (!currentContext()) return changed();
     if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
     return {
@@ -190,11 +270,15 @@ export function createStudioSaveClient({
     };
   }
   async function dispatch(record, html, firstAttempt = false) {
+    // The first Save of an unchanged section-based Create page stores its
+    // section revision; every other Save stores the HTML document (#69).
+    const sections =
+      record.draftVersion === 0 && record.baseRevisionId === null ? firstSaveSections(html) : null;
     const result = await request(route(record.projectId) + "/draft", {
       operationId: record.operationId,
       baseRevisionId: record.baseRevisionId,
       draftVersion: record.draftVersion,
-      document: { documentContractVersion: 1, html },
+      ...(sections ? { revision: sections } : { document: { documentContractVersion: 1, html } }),
     });
     // A terminal refusal after a previous unknown attempt is not sufficient
     // to discard that original operation. Keep the journal for status check.
@@ -377,8 +461,12 @@ export function createStudioSaveClient({
         const pending = await readPending(projectId);
         if (pending.status) return pending;
         if (pending.record) return { status: "pending_operation" };
-        const access = await current(projectId);
-        if (access.status !== "ok" && access.status !== "empty") return access;
+        // A whole-page Save over a section head (photo, Refine, palette,
+        // autosave) is stored as a whole page; sections then report
+        // unavailable for that site rather than refusing the edit (#69).
+        const access = await current(projectId, { render: false });
+        if (access.status !== "ok" && access.status !== "empty" && access.status !== "structured")
+          return access;
         if (
           access.project.revisionId !== baseRevisionId ||
           access.project.draftVersion !== draftVersion
@@ -443,8 +531,10 @@ export function createStudioSaveClient({
         if ((await allowTransfer(html)) !== true) return { status: "local_only" };
         // Revalidate the current account's access before sending the original
         // bytes. A different signed-in account must not replay a private draft.
-        const access = await current(projectId);
-        if (access.status !== "ok" && access.status !== "empty") return access;
+        // As in save(): a whole-page replay over a section head is stored.
+        const access = await current(projectId, { render: false });
+        if (access.status !== "ok" && access.status !== "empty" && access.status !== "structured")
+          return access;
         return dispatch(record, html);
       });
     },

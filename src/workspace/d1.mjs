@@ -1,7 +1,7 @@
 // Unmounted private-workspace storage. The caller passes a server-derived digest
 // and time, never an account ID. See tests for the proposed local-only schema.
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
-import { validateManifest } from "../section.mjs";
+import { MAX_MANIFEST_BYTES, validateManifest } from "../section.mjs";
 import { decodePrivateDocument, MAX_DOCUMENT_RECORD_BYTES } from "./document.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -243,7 +243,7 @@ export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = 
             project: { ...project(row, true), revisionId, draftVersion, revision },
           };
         }
-        if (new TextEncoder().encode(content).byteLength > 65536) return unknown();
+        if (new TextEncoder().encode(content).byteLength > MAX_MANIFEST_BYTES) return unknown();
         if (
           !parsed ||
           Object.keys(parsed).length !== 2 ||

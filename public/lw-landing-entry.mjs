@@ -99,8 +99,10 @@ export function composeLandingPiece({
           show: () => {
             const title = doc.getElementById("workspaceMountTitle");
             if (!title || seam?.showStage?.("projects") !== true) return false;
-            title.scrollIntoView?.({ block: "start" });
-            title.focus?.();
+            // Keep the single shared allowance above the dashboard in view.
+            // Focusing the title must not scroll past the usage panel.
+            win?.scrollTo?.(0, 0);
+            title.focus?.({ preventScroll: true });
             return true;
           },
         });

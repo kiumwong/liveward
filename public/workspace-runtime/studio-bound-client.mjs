@@ -17,6 +17,7 @@ export async function captureBoundWorkspaceClient({
   deadlineMs,
   storageDeadlineMs,
   newId,
+  sectionsFor,
 } = {}) {
   if (!studioModeAllowed(mode)) return null;
   const captured = captureBoundStudioTransport({ mode, controller, transport, deadlineMs });
@@ -69,6 +70,7 @@ export async function captureBoundWorkspaceClient({
     allowTransfer,
     allowBriefTransfer,
     newId,
+    sectionsFor,
   });
   return Object.freeze({
     client,

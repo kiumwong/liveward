@@ -6,7 +6,7 @@
 // byte-identical. HTML is always rendered from the revision by the trusted
 // renderer (src/section-render.mjs), never accepted from the browser.
 // Errors carry fixed codes and never echo field text.
-import { previewEdit, validateManifest } from "../section.mjs";
+import { previewEdit, storedSections, validateManifest } from "../section.mjs";
 import { revisionProblems } from "../section-rules.mjs";
 import { tryRenderRevision } from "../section-render.mjs";
 
@@ -60,13 +60,13 @@ export function editSection(base, sectionId, changes) {
   const problem = revisionProblems(edited).find((p) => p.id === sectionId);
   if (problem?.code === "partial_cta" || problem?.code === "self_cta")
     return { ok: false, code: problem.code };
-  // Only plain field values are stored; keep the stored shape exact.
+  // Only plain field values and the photo are stored; keep the stored shape exact.
   return {
     ok: true,
     revision: {
       id: base.id,
       sectionContractVersion: base.sectionContractVersion,
-      sections: edited.sections.map((s) => ({ id: s.id, kind: s.kind, fields: { ...s.fields } })),
+      sections: storedSections(edited.sections),
     },
   };
 }

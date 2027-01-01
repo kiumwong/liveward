@@ -1129,6 +1129,7 @@ export function mountLanding({
     }
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
+    const firstVerified = v && nextKey !== null && displayedKey === null && !signedIn;
     // The first account answer is about the same visitor, so it replaces nobody.
     const replaced =
       switched &&
@@ -1151,7 +1152,10 @@ export function mountLanding({
       consentQuotaRequest++;
       consentQuotaState = "checking";
       consentIdentityKey = null;
-      createController?.clearQuota?.();
+      // Joined bootstrap already fetched a fresh account-bound allowance before
+      // this first verified UI projection. Do not erase it just for mounting
+      // the signed-in Create view. Real loss/change still clears it.
+      if (!firstVerified) createController?.clearQuota?.();
       const dlg = $("lw-landing-consent-dialog");
       if (dlg?.open) dlg.close();
       $("lw-landing-consent-quota").textContent = "Checking your remaining allowance…";

@@ -20,10 +20,11 @@
 //   contract needs ids that start with a letter, so contractRevisionId() adds
 //   the "rev-" prefix only when building a section revision object.
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
-import { validateManifest } from "../section.mjs";
+import { MAX_MANIFEST_BYTES, storedSections, validateManifest } from "../section.mjs";
 import { decodePrivateDocument, encodePrivateDocument } from "./document.mjs";
 
-export const MAX_CONTENT = 65536;
+// Section text keeps its 64 KiB; embedded photos have their own budget.
+export const MAX_CONTENT = MAX_MANIFEST_BYTES;
 // Bounded history per project; see docs/V0.6-section-revisions.md for the
 // proposed retention and deletion policy (to agree before any migration).
 export const MAX_REVISIONS = 200;
@@ -88,7 +89,7 @@ function encode(revision) {
   validateManifest(revision);
   const content = JSON.stringify({
     sectionContractVersion: revision.sectionContractVersion,
-    sections: revision.sections.map((s) => ({ id: s.id, kind: s.kind, fields: { ...s.fields } })),
+    sections: storedSections(revision.sections),
   });
   if (new TextEncoder().encode(content).byteLength > MAX_CONTENT) throw Error("Revision too large");
   return content;
