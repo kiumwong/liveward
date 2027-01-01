@@ -2479,6 +2479,15 @@ async function bootstrapStudioJoinInner({
     doc.addEventListener?.("liveward:stage", () => {
       paletteStudioHost.sync().catch(() => {});
     });
+    // #68 P0: the first Save gives a new website its first revision
+    // while the person stays in the editor; mount the palette then,
+    // without a reopen from My websites. Only when not already
+    // mounted: reopening a mounted palette on a later save would
+    // reselect the website in the shared adapter and refuse the
+    // next section Undo/Redo as wrong_editor (see onHeadAdvance).
+    doc.addEventListener?.("liveward:canonical-saved", () => {
+      if (!paletteStudioHost.mounted) paletteStudioHost.sync().catch(() => {});
+    });
     paletteStudioHost.sync().catch(() => {});
   }
   let tabStorage = null;

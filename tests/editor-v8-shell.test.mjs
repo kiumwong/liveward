@@ -35,7 +35,8 @@ test("Apply is sticky and legacy palette hides when real palette mounts", () => 
 test("no-saved-site guidance names Save, My websites, Preview, Apply", () => {
   const html = read("public/index.html");
   assert.match(html, /editor-open-saved-hint/);
-  assert.match(html, /save your website with Save above, then open it from My websites/);
+  assert.match(html, /save your website with Save above\. The colour panel then opens/);
+  assert.doesNotMatch(html, /then open it from My websites/);
   const hint = html.split('id="sectionsPanel"')[1].split("</p>")[1].replace(/\s+/g, " ");
   assert.match(
     hint,
