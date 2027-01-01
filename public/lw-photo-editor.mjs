@@ -54,17 +54,20 @@ export function mountPhotoEditor(host) {
   root.innerHTML = "";
   // V8 CSS (accent tokens, selected framing state, clipped preview, pill
   // file button, equal framing pair, primary Apply, save-state pill) +
-  // clickdrag thumbnail/drag styles + sheet/thumbnail styles. V8 visual
-  // parity is NOT proven (no V8 frame locally); this is token-aligned CSS.
+  // clickdrag thumbnail/drag styles + sheet/thumbnail styles. Compared
+  // against the frozen V8 prototype (PR #259) Dec 31: phone sheet is the
+  // V8 inspector's 54dvh foldable sheet and the preview/library geometry
+  // follow V8, but full parity is NOT proven — V8 edits a photo in a
+  // two-column dialog, this editor is still a single-column rail/sheet.
   const style = el(
     "style",
     {},
-    `#lwPhotoEditor{display:grid;gap:10px;accent-color:var(--accent,#214d41)}#lwPhotoEditor h4{margin:0;font-size:16px}#lwPhotoEditor label{font-size:13px;font-weight:600}#lwPhotoEditor button,#lwPhotoEditor input,#lwPhotoEditor select{min-height:44px;box-sizing:border-box}#lwPhotoEditor select,#lwPhotoEditor input[type=text],#lwPhotoEditor input:not([type]),#lwPhotoEditor input[type=file],#lwPhotoEditor input[type=range]{width:100%}#lwPhotoEditor :focus-visible{outline:3px solid var(--accent,#214d41);outline-offset:2px}#lwPhotoEditor .row{display:flex;flex-wrap:wrap;gap:8px}#lwPhotoEditor .vpRow>button{flex:1 1 0;min-width:0;padding-inline:8px}#lwPhotoEditor .btnRow>button{flex:1 1 40%;min-width:0;padding-inline:8px}#lwPhotoEditor button[aria-pressed=true]{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoApply{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoUpload::file-selector-button{min-height:36px;margin-right:8px;padding:0 14px;border:1px solid var(--line-strong,#cbd6cd);border-radius:999px;background:var(--accent-soft,#e4eee5);color:var(--text,#22352e);font:inherit;font-weight:600;cursor:pointer}.lwPhotoPreviewWrap{overflow:hidden;border:1px solid var(--line,#dfe5df);border-radius:12px;background:var(--panel-muted,#f6f0e4);touch-action:none;cursor:grab}.lwPhotoPreviewWrap[data-dragging=true]{cursor:grabbing}#lwPhotoPreview{display:block;width:100%;aspect-ratio:16/9;max-height:220px;object-fit:cover;pointer-events:none;-webkit-user-drag:none}#lwPhotoSaveState{justify-self:start;margin:0;padding:4px 12px;border-radius:999px;background:var(--accent-soft,#e4eee5);font-size:13px;font-weight:600}#lwPhotoLive:empty{display:none}#lwPhotoEditor .btnRow{padding-top:8px;border-top:1px solid var(--line,#dfe5df)}#lwPhotoEditor [hidden],#lwPhotoSheetOpen[hidden],#lwPhotoSheetBackdrop[hidden]{display:none!important}#lwPhotoRemove{color:#9b2c2c}
+    `#lwPhotoEditor{display:grid;gap:10px;accent-color:var(--accent,#214d41)}#lwPhotoEditor h4{margin:0;font-size:16px}#lwPhotoEditor label{font-size:13px;font-weight:600}#lwPhotoEditor button,#lwPhotoEditor input,#lwPhotoEditor select{min-height:44px;box-sizing:border-box}#lwPhotoEditor select,#lwPhotoEditor input[type=text],#lwPhotoEditor input:not([type]),#lwPhotoEditor input[type=file],#lwPhotoEditor input[type=range]{width:100%}#lwPhotoEditor :focus-visible{outline:3px solid var(--accent,#214d41);outline-offset:2px}#lwPhotoEditor .row{display:flex;flex-wrap:wrap;gap:8px}#lwPhotoEditor .vpRow>button{flex:1 1 0;min-width:0;padding-inline:8px}#lwPhotoEditor .btnRow>button{flex:1 1 40%;min-width:0;padding-inline:8px}#lwPhotoEditor button[aria-pressed=true]{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoApply{background:var(--accent,#214d41);color:var(--accent-ink,#fff);border-color:var(--accent,#214d41)}#lwPhotoUpload::file-selector-button{min-height:36px;margin-right:8px;padding:0 14px;border:1px solid var(--line-strong,#cbd6cd);border-radius:999px;background:var(--accent-soft,#e4eee5);color:var(--text,#22352e);font:inherit;font-weight:600;cursor:pointer}.lwPhotoPreviewWrap{overflow:hidden;border:1px solid var(--line,#dfe5df);border-radius:12px;background:var(--panel-muted,#f6f0e4);touch-action:none;cursor:grab}.lwPhotoPreviewWrap[data-dragging=true]{cursor:grabbing}#lwPhotoPreview{display:block;width:100%;aspect-ratio:4/3;max-height:260px;object-fit:cover;pointer-events:none;-webkit-user-drag:none}#lwPhotoSaveState{justify-self:start;margin:0;padding:4px 12px;border-radius:999px;background:var(--accent-soft,#e4eee5);font-size:13px;font-weight:600}#lwPhotoLive:empty{display:none}#lwPhotoEditor .btnRow{padding-top:8px;border-top:1px solid var(--line,#dfe5df)}#lwPhotoEditor [hidden],#lwPhotoSheetOpen[hidden],#lwPhotoSheetBackdrop[hidden]{display:none!important}#lwPhotoRemove{color:#9b2c2c}
 #lwPhotoEditor .sheetHead{display:flex;align-items:center;gap:8px}#lwPhotoEditor .sheetHead h4{flex:1}
-#lwPhotoSheetClose,#lwPhotoSheetOpen,#lwPhotoSheetBackdrop,.lwSheetHandle{display:none}
+#lwPhotoSheetClose,#lwPhotoSheetOpen,#lwPhotoSheetFold,#lwPhotoSheetBackdrop,.lwSheetHandle{display:none}
 #lwPhotoThumbsLabel{margin:0}
 #lwPhotoThumbs{display:flex;flex-wrap:wrap;gap:8px}
-#lwPhotoLibraryThumbs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#lwPhotoLibraryThumbs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#lwPhotoLibraryThumbs .lwThumb img{aspect-ratio:1.7}
 #lwPhotoEditor .lwThumb{display:grid;gap:4px;align-content:start;padding:6px;text-align:left;font-size:12px;line-height:1.25;min-height:44px;min-width:44px;background:var(--panel-muted,#f6f0e4);border:2px solid var(--line,#dfe5df);border-radius:12px;color:var(--text,#22352e);font:inherit;font-weight:600;cursor:pointer}
 #lwPhotoThumbs .lwThumb{flex:0 1 96px}
 #lwPhotoEditor .lwThumb img{display:block;width:100%;aspect-ratio:4/3;height:auto;object-fit:cover;border-radius:8px;background:var(--panel-muted,#f6f0e4);pointer-events:none}
@@ -81,8 +84,10 @@ export function mountPhotoEditor(host) {
 @media (max-width:760px){
 #lwPhotoSheetBackdrop{display:block;position:fixed;inset:0;background:rgba(20,32,27,.45);z-index:59}
 #lwPhotoSheetBackdrop[hidden]{display:none}
-#lwPhotoEditor{position:fixed;left:0;right:0;bottom:0;z-index:60;max-height:82dvh;overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:64px;scroll-padding-bottom:168px;background:var(--panel,#fff);border-top:1px solid var(--line-strong,#cbd6cd);border-radius:16px 16px 0 0;box-shadow:0 -12px 32px rgba(20,32,27,.25);padding:0 16px calc(16px + env(safe-area-inset-bottom))}
+#lwPhotoEditor{position:fixed;left:0;right:0;bottom:0;z-index:60;max-height:54dvh;overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:64px;scroll-padding-bottom:168px;background:var(--panel,#fff);border-top:1px solid var(--line-strong,#cbd6cd);border-radius:20px 20px 0 0;box-shadow:0 -6px 36px rgba(20,32,27,.25);padding:0 16px calc(16px + env(safe-area-inset-bottom))}
 #lwPhotoEditor[data-sheet=closed]{display:none}
+#lwPhotoEditor[data-folded=true]{max-height:64px;overflow:hidden}
+#lwPhotoSheetFold{display:block;min-width:44px}
 #lwPhotoSheetOpen{display:block;width:100%}
 #lwPhotoSheetOpen[hidden]{display:none}
 #lwPhotoSheetClose{display:block;min-width:44px}
@@ -104,10 +109,12 @@ export function mountPhotoEditor(host) {
   const handle = el("div", { className: "lwSheetHandle" });
   handle.setAttribute("aria-hidden", "true");
   const title = el("h4", { id: "lwPhotoTitle", tabIndex: -1 }, "Edit a photo");
+  const foldBtn = el("button", { id: "lwPhotoSheetFold", type: "button" }, "Fold");
+  foldBtn.setAttribute("aria-expanded", "true");
   const closeBtn = el("button", { id: "lwPhotoSheetClose", type: "button" }, "Close");
   closeBtn.setAttribute("aria-label", "Close photo editor");
   const head = el("div", { className: "sheetHead" });
-  head.append(title, closeBtn);
+  head.append(title, foldBtn, closeBtn);
   const pickerLabel = el("label", { htmlFor: "lwPhotoPick" }, "Photo to edit");
   const picker = el("select", { id: "lwPhotoPick" });
   const thumbsLabel = el(
@@ -322,6 +329,7 @@ export function mountPhotoEditor(host) {
   const workspaceOn = () => document.documentElement?.dataset?.workspaceMount === "on";
   let sheetOpen = !workspaceOn(),
     sheetIntent = false,
+    sheetFolded = false,
     priorBodyOverflow = null,
     thumbSig = "",
     libThumbSig = "",
@@ -333,11 +341,18 @@ export function mountPhotoEditor(host) {
     !root.closest("[hidden]") &&
     !root.closest("details:not([open])") &&
     root.getClientRects().length > 0;
-  const sheetActive = () => phoneMq.matches && sheetOpen && sheetEligible();
+  // Folded (V8 inspector .fold): the sheet shrinks to its head so the
+  // canvas above is visible and usable — backdrop, scroll lock, inert
+  // siblings and dialog semantics all release while folded, and return
+  // on Expand. The staged draft is untouched either way.
+  const sheetActive = () => phoneMq.matches && sheetOpen && !sheetFolded && sheetEligible();
   function applySheet() {
     const phone = phoneMq.matches,
       active = sheetActive();
     wrap.dataset.sheet = sheetOpen ? "open" : "closed";
+    wrap.dataset.folded = String(phone && sheetOpen && sheetFolded);
+    foldBtn.textContent = sheetFolded ? "Expand" : "Fold";
+    foldBtn.setAttribute("aria-expanded", String(!sheetFolded));
     backdrop.hidden = !active;
     openBtn.hidden = !(phone && !sheetOpen);
     if (active) {
@@ -378,22 +393,29 @@ export function mountPhotoEditor(host) {
     if (!phoneMq.matches || !sheetOpen) return;
     sheetOpen = false;
     sheetIntent = false;
+    sheetFolded = false;
     applySheet();
     openBtn.focus();
   }
   function openSheet() {
     sheetOpen = true;
     sheetIntent = true;
+    sheetFolded = false;
     applySheet();
     title.focus();
   }
+  foldBtn.onclick = () => {
+    sheetFolded = !sheetFolded;
+    applySheet();
+    foldBtn.focus();
+  };
   closeBtn.onclick = closeSheet;
   openBtn.onclick = openSheet;
   backdrop.onclick = closeSheet;
   if (phoneMq.addEventListener) phoneMq.addEventListener("change", applySheet);
   // Tab/stage toggles hide ancestors and disclosure groups toggle their
   // open attribute; re-evaluate lock/backdrop on either. In the unified
-  // inspector, losing eligibility (Components closed, stage switched)
+  // inspector, losing eligibility (Photos group closed, stage switched)
   // also ends the sheet session: returning must not resurrect a modal
   // nobody asked for, so the next open needs a fresh explicit tap.
   // Workspace-off tab switches keep the legacy sheet state.
@@ -432,6 +454,22 @@ export function mountPhotoEditor(host) {
   // photo and likewise leaves every credit line truthful as-is.
   const curatedCreditTitle = (html, slot) =>
     listCurated && slot ? (listCurated(html).find((c) => c.src === slot.src)?.title ?? null) : null;
+  // The curated entry for a slot, matched by document position (every
+  // <img>), never by indexing the curated-only list with the slot's
+  // position: an own/external photo before a curated one shifted that
+  // index onto the next curated photo, so library alternatives and the
+  // swap itself targeted the wrong photo. Exact-src match is the
+  // fallback for a host list without documentPosition; no match means
+  // this slot has no library alternatives and cannot be swapped.
+  const curatedEntryFor = (html, slot) => {
+    if (!listCurated || !slot || slot.position < 0) return null;
+    const list = listCurated(html);
+    return (
+      list.find((c) => c.documentPosition === slot.position) ??
+      list.find((c) => c.src === slot.src) ??
+      null
+    );
+  };
   const dropCredit = (html, title) => (title ? removePhotoCredit(html, title) : html);
   const slots = () => listPhotoSlots(getHtml());
   const current = () =>
@@ -703,8 +741,8 @@ export function mountPhotoEditor(host) {
     picker.disabled = !list.length;
     const s = current(),
       d = draft();
-    // Library: curated alternatives for this position (real Studio catalog).
-    const curated = listCurated ? listCurated(getHtml())[s?.position ?? 0] : null;
+    // Library: curated alternatives for this photo (real Studio catalog).
+    const curated = curatedEntryFor(getHtml(), s);
     const alts = curated?.alternatives ?? [];
     library.replaceChildren(
       el("option", { value: "" }, "Keep current photo"),
@@ -986,8 +1024,9 @@ export function mountPhotoEditor(host) {
       // the field never carries the previous photo's text into Apply
       // (previously Apply overwrote the catalog alt with the stale one).
       let suggested = "";
-      if (swapCurated) {
-        const peek = swapCurated(getHtml(), s.position, id);
+      const entry = curatedEntryFor(getHtml(), s);
+      if (swapCurated && entry) {
+        const peek = swapCurated(getHtml(), entry.position, id);
         if (peek.ok) suggested = listPhotoSlots(peek.html)[s.position]?.alt ?? "";
       }
       const stale = replaceAlt(d, "library", suggested);
@@ -1438,7 +1477,10 @@ export function mountPhotoEditor(host) {
       d.source = s.source;
     }
     if (d.libraryId && swapCurated) {
-      const out = swapCurated(html, s.position, d.libraryId);
+      const entry = curatedEntryFor(html, s);
+      const out = entry
+        ? swapCurated(html, entry.position, d.libraryId)
+        : { ok: false, reason: "no_photo" };
       if (!out.ok) {
         say("That photo change didn't work.");
         return;

@@ -824,7 +824,7 @@
               </div>
             </details>
             <details class="inspector-group" data-inspector-group="components">
-              <summary>Components</summary>
+              <summary>Photos</summary>
               <div id="photosPanel" role="region" aria-labelledby="photosHeading">
                 <h3 id="photosHeading">Photos</h3>
                 <p id="photoStatus" class="hint" aria-live="polite"></p>
@@ -840,18 +840,21 @@
                     page.
                   </p>
                 </div>
-                <label for="artwork">Free original artwork</label>
-                <select id="artwork">
-                  <option value="" selected>Match my brief</option>
-                  <option>botanical</option>
-                  <option>landscape</option>
-                  <option>architecture</option>
-                  <option>abstract</option>
-                  <option>product</option>
-                  <option>culinary</option>
-                </select>
-                <button id="insertArtwork" disabled>Insert illustration</button>
                 <div id="lwPhotoEditorMount" hidden></div>
+                <details class="photo-artwork">
+                  <summary>Free original artwork</summary>
+                  <label for="artwork">Choose artwork</label>
+                  <select id="artwork">
+                    <option value="" selected>Match my brief</option>
+                    <option>botanical</option>
+                    <option>landscape</option>
+                    <option>architecture</option>
+                    <option>abstract</option>
+                    <option>product</option>
+                    <option>culinary</option>
+                  </select>
+                  <button id="insertArtwork" disabled>Insert illustration</button>
+                </details>
                 <fieldset id="photoSwap" class="photo-swap" hidden>
                   <legend>Photos</legend>
                   <ul id="photoList"></ul>

@@ -53,7 +53,7 @@ test("sync resyncs on workspace flip, toolbar opens matching group, valid roles"
   assert.match(app, /MutationObserver/);
   assert.match(app, /data-workspace-mount/);
   // Founder regression 2026-12-31: toolbar must not hide workspace-on;
-  // each control opens/focuses its disclosure group (Photos -> Components).
+  // each control opens/focuses its disclosure group (Photos -> Photos).
   assert.match(app, /Photos: "components"/);
   assert.match(app, /group\.dataset\.userOpen = "1"/);
   assert.match(app, /group\.querySelector\?\.\("summary"\)\?\.focus\?\.\(\)/);
@@ -63,11 +63,21 @@ test("sync resyncs on workspace flip, toolbar opens matching group, valid roles"
   assert.match(css, /> #sectionsPanel/);
 });
 
-test("V8 hierarchy: disclosure groups, Components, Add section, Export in More", () => {
+test("V8 hierarchy: disclosure groups, Photos, Add section, Export in More", () => {
   const html = read("public/index.html");
   for (const g of ["sections", "design", "components", "refine"])
     assert.match(html, new RegExp(`data-inspector-group="${g}"`));
-  assert.match(html, /<summary>Components<\/summary>/);
+  // V8 overview: Photos is its own disclosure beside Components, never
+  // buried under a Components label (Kiu, Dec 31 photo parity).
+  assert.match(html, /<summary>Photos<\/summary>/);
+  assert.doesNotMatch(html, /<summary>Components<\/summary>/);
+  // Legacy artwork no longer sits above the photo editor: it is a
+  // collapsed disclosure below the editor mount, capability preserved.
+  assert.ok(
+    html.indexOf('id="lwPhotoEditorMount"') < html.indexOf('id="artwork"'),
+    "artwork below the photo editor",
+  );
+  assert.match(html, /<details class="photo-artwork">\s*<summary>Free original artwork<\/summary>/);
   assert.match(html, /id="addSection"[^>]*>Add section</);
   assert.doesNotMatch(read("public/style.css"), /> #download \{\s*order: -1;/);
   const app = read("public/app.js");
@@ -111,9 +121,29 @@ test("phone photo sheet is modal only on explicit intent in the inspector (#305)
   // Closed disclosure ancestors are ineligible, like hidden ancestors.
   assert.match(photo, /details:not\(\[open\]\)/);
   // The observer watches open as well as hidden, plus the async
-  // workspace-mount flip, so collapsing Components or switching stage
+  // workspace-mount flip, so collapsing the Photos group or switching stage
   // releases backdrop, scroll lock and inert siblings.
   assert.match(photo, /attributeFilter: \["hidden", "open"\]/);
   assert.match(photo, /attributeFilter: \["data-workspace-mount"\]/);
   assert.match(photo, /!sheetIntent \|\| !sheetEligible\(\)/);
+});
+
+test("photo sheet is the V8 54dvh foldable sheet; library lookup cannot hit the wrong photo", () => {
+  const photo = read("public/lw-photo-editor.mjs");
+  // V8 inspector phone sheet: 54dvh, folds to a 64px head, canvas usable.
+  assert.match(photo, /max-height:54dvh/);
+  assert.doesNotMatch(photo, /max-height:82dvh/);
+  assert.match(photo, /data-folded=true\]\{max-height:64px/);
+  assert.match(photo, /id: "lwPhotoSheetFold"/);
+  assert.match(photo, /sheetOpen && !sheetFolded && sheetEligible/);
+  // V8 geometry: 4/3 preview figure, two-column library grid.
+  assert.match(photo, /#lwPhotoPreview\{[^}]*aspect-ratio:4\/3/);
+  assert.match(photo, /#lwPhotoLibraryThumbs\{[^}]*repeat\(2,/);
+  // Wrong-photo regression: the curated-only list is never indexed by a
+  // slot position (which counts every image); entries match by document
+  // position and swaps use the curated position.
+  assert.doesNotMatch(photo, /listCurated\(getHtml\(\)\)\[s/);
+  assert.doesNotMatch(photo, /swapCurated\((?:html|getHtml\(\))[^)]*s\.position/);
+  assert.match(photo, /c\.documentPosition === slot\.position/);
+  assert.match(photo, /swapCurated\(html, entry\.position, d\.libraryId\)/);
 });
