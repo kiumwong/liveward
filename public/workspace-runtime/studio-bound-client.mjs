@@ -18,9 +18,16 @@ export async function captureBoundWorkspaceClient({
   storageDeadlineMs,
   newId,
   sectionsFor,
+  rollingAutosave = false,
 } = {}) {
   if (!studioModeAllowed(mode)) return null;
-  const captured = captureBoundStudioTransport({ mode, controller, transport, deadlineMs });
+  const captured = captureBoundStudioTransport({
+    mode,
+    controller,
+    transport,
+    deadlineMs,
+    rollingAutosave,
+  });
   if (!captured) return null;
   // Browser property getters may themselves throw SecurityError. Read the
   // capability only after the verified lease, inside this failure boundary.
@@ -71,6 +78,7 @@ export async function captureBoundWorkspaceClient({
     allowBriefTransfer,
     newId,
     sectionsFor,
+    rollingAutosave,
   });
   return Object.freeze({
     client,

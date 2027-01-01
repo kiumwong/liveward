@@ -44,6 +44,7 @@ export function createAccountWorkspaceCandidateRouter({
   // release supplies it only on the reviewed publishing schema, so the switch
   // alone can't turn publishing on.
   publishing = null,
+  rollingAutosave = false,
 } = {}) {
   if (
     !workspaceModeAllowed(mode) ||
@@ -175,6 +176,7 @@ export function createAccountWorkspaceCandidateRouter({
         key: localKey,
         // Off unless this exact switch is set (#69); not set anywhere.
         sectionEditing: structuredGenerationEnabled(env),
+        rollingAutosave: mode === "test" && rollingAutosave === true,
         // The released workspace uses the same document-only restore contract.
         // Local callers still opt in explicitly; the verified production route owns mode.
         historyRestore:

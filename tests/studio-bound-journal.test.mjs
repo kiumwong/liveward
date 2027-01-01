@@ -243,3 +243,21 @@ test("close is terminal for capture and retains metadata for later same owner", 
   assert.deepEqual(await again.read(projectId), record);
   assert.equal(f.calls.filter((x) => x[0] === "close").length, 1);
 });
+
+test("local rolling promotion receipt retains only bounded metadata, never the working HTML", async () => {
+  const f = fixture();
+  await f.switchTo("A");
+  const a = await f.capture();
+  const rolling = {
+    ...record,
+    baseRevisionId: otherId,
+    draftVersion: 1,
+    rollingToken: "44444444-4444-4444-8444-444444444444",
+  };
+  assert.equal(await a.reserve({ ...rolling, html: "Private HTML must not reach journal" }), true);
+  assert.deepEqual(await a.read(projectId), rolling);
+  await f.switchTo("B");
+  assert.equal(await (await f.capture()).read(projectId), null);
+  await f.switchTo("A");
+  assert.deepEqual(await (await f.capture()).read(projectId), rolling);
+});

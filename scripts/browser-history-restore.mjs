@@ -8,8 +8,10 @@ import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "../src/account-workspace-candidate.mjs";
+import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
+import { rollingAutosaveSchema } from "../tests/fixtures/rolling-autosave-schema.mjs";
 
 const uid = () => crypto.randomUUID();
 const origin = "https://studio.example.invalid";
@@ -18,7 +20,7 @@ const html = (label) => "<html><body>" + label + "</body></html>";
 import { chromium } from "playwright-core";
 import { stageWorkspaceBrowserAssets } from "./stage-workspace-browser.mjs";
 
-async function run(width, preflight) {
+async function run(width, preflight, rolling = false, nativeStudio = false) {
   const root = await mkdtemp(join(tmpdir(), "lw60-d1-history-"));
   const mf = new Miniflare({
     resourcePersistencePath: join(root, "data"),
@@ -53,6 +55,7 @@ async function run(width, preflight) {
         ...publicCallbackSchema,
         ...workspaceSchema,
         ...sectionRevisionSchema,
+        ...(rolling ? await rollingAutosaveSchema() : []),
       ].map((sql) => db.prepare(sql)),
     );
     const account = uid(),
@@ -72,10 +75,41 @@ async function run(width, preflight) {
         .bind(state, "challenge", "proof", "browser", "", "", now - 1000, now + 300000),
       db.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").bind(state, digest),
     ]);
+    let activeSession = session;
+    const alternateSession = Buffer.alloc(32, 8).toString("base64url");
+    if (nativeStudio) {
+      const alternate = uid(),
+        alternateDigest = await digestToken(alternateSession);
+      const alternateState = "synthetic-history-alternate";
+      await db.batch([
+        db
+          .prepare("INSERT INTO auth_accounts VALUES (?,?,?,1)")
+          .bind(alternate, "https://accounts.google.com", alternate),
+        db
+          .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+          .bind(alternateDigest, alternate, now + 300000),
+        db
+          .prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)")
+          .bind(
+            alternateState,
+            "challenge-alt",
+            "proof-alt",
+            "browser-alt",
+            "",
+            "",
+            now - 1000,
+            now + 300000,
+          ),
+        db
+          .prepare("INSERT INTO public_oauth_session_links VALUES (?,?)")
+          .bind(alternateState, alternateDigest),
+      ]);
+    }
     // Actual candidate route composition and real Workerd D1 service; no generation.
     const route = createAccountWorkspaceCandidateRouter({
       mode: "test",
       studioOrigin: origin,
+      rollingAutosave: rolling,
       key: new Uint8Array(32).fill(8),
       ledgerForRequest: () => {
         throw Error("No generation in history fixture");
@@ -95,15 +129,21 @@ async function run(width, preflight) {
       WORKSPACE_HISTORY_RESTORE_ENABLED: "true",
     };
     let restoreWrites = 0,
-      dropRestore = false;
+      dropRestore = false,
+      dropRolling = false;
     const requests = [];
     const transport = async (path, init = {}) => {
       const headers = new Headers(init.headers);
-      headers.set("Cookie", "__Host-liveward_session=" + session);
+      headers.set("Cookie", "__Host-liveward_session=" + activeSession);
       headers.set("Origin", origin);
       const method = init.method ?? "GET";
       requests.push({ path, method });
       const response = await route(new Request(origin + path, { ...init, headers }), env);
+      if (method === "PUT" && path.endsWith("/rolling-draft") && dropRolling) {
+        dropRolling = false;
+        assert.equal(response.status, 200);
+        throw Error("Synthetic lost working draft response after commit");
+      }
       if (method === "POST" && path.endsWith("/restore")) {
         restoreWrites++;
         if (dropRestore) {
@@ -177,7 +217,9 @@ async function run(width, preflight) {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     const assetRoot = resolve("public");
-    const fixtureHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/project-restore-v8.css"><link rel="stylesheet" href="/workspace-dashboard-v8.css"></head><body><main><button id="homeButton">Home</button><section id="editor"><label for="fixtureDraft">Synthetic draft</label><textarea id="fixtureDraft"></textarea></section></main><script type="module" src="/fixture-history.mjs"></script></body></html>`;
+    const fixtureHtml = nativeStudio
+      ? await readFile("public/index.html", "utf8")
+      : `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/project-restore-v8.css"><link rel="stylesheet" href="/workspace-dashboard-v8.css"></head><body><main><button id="homeButton">Home</button><section id="editor"><label for="fixtureDraft">Synthetic draft</label><textarea id="fixtureDraft"></textarea></section></main><script type="module" src="/fixture-history.mjs"></script></body></html>`;
     // Actual generated browser client, existing bound journal in real Chromium
     // IndexedDB, actual workspace mount; the editor text area is a synthetic app seam.
     const fixtureModule = `
@@ -191,11 +233,12 @@ async function run(width, preflight) {
       window.fixtureHomeClicks=()=>homeClicks;
       const ports=createVerifiedWorkspacePorts({mode:"test",generated,fetchFn:fetch.bind(window),
         hide:()=>{},readIndexedDB:()=>indexedDB,allowTransfer:()=>true,allowBriefTransfer:()=>true,
-        name:"lw-test-history-native"});
+        name:"lw-test-history-native",rollingAutosave:${rolling}});
       await ports.refresh();
       mount=createStudioMount({document,fetchFn:fetch.bind(window),events:window,
         flags:{workspaceMountEnabled:true,canonicalClientEnabled:true},
         captureClient:ports.captureClient,verifiedWorkspacePorts:ports,historyRestoreEnabled:true,dashboardV8Enabled:true,
+        rollingAutosave:${rolling},rollingAutosaveMs:250,canAutosaveCanonical:()=>true,
         getDraftHtml:()=>field.value,setDraftHtml:html=>{field.value=html;document.dispatchEvent(new CustomEvent("liveward:stage",{detail:"editor"}));}});
       field.addEventListener("input",()=>mount.edit(field.value));
       await mount.refreshIdentity();
@@ -204,12 +247,29 @@ async function run(width, preflight) {
       document.body.dataset.fixtureReady="yes";
       window.fixtureHead=()=>mount.readCanonicalHead();
     `;
-    await page.route("**/*", async (intercept) => {
+    await context.route("**/*", async (intercept) => {
       const req = intercept.request();
       const url = new URL(req.url());
       if (url.origin !== origin) return intercept.abort();
       if (url.pathname === "/")
         return intercept.fulfill({ contentType: "text/html", body: fixtureHtml });
+      // Actual app.js and studio-entry are kept intact except the explicit
+      // test-only workspace composition injection in the local intercept.
+      if (nativeStudio && url.pathname === "/join/studio-entry.mjs") {
+        let entry = await readFile("public/join/studio-entry.mjs", "utf8");
+        entry = entry.replace(
+          'loadProductionWorkspace: () => import("/workspace-runtime/entry.mjs"),',
+          'stagedWorkspace: await import("/runtime/entry.mjs"), localWorkspacePolicy: {readIndexedDB:()=>indexedDB, allowTransfer:()=>true, allowBriefTransfer:()=>true, historyRestore:true, dashboardV8:true, rollingAutosave:true, rollingAutosaveMs:250},',
+        );
+        return intercept.fulfill({ contentType: "text/javascript", body: entry });
+      }
+      if (nativeStudio && url.pathname === "/api/studio/landing-config") {
+        return intercept.fulfill({
+          contentType: "application/json",
+          headers: { "Cache-Control": "no-store" },
+          body: JSON.stringify({ r92LandingEnabled: false }),
+        });
+      }
       if (url.pathname === "/fixture-history.mjs")
         return intercept.fulfill({ contentType: "text/javascript", body: fixtureModule });
       if (url.pathname.startsWith("/api/")) {
@@ -243,9 +303,88 @@ async function run(width, preflight) {
         return intercept.abort();
       }
     });
-    const ready = async () => page.waitForSelector('body[data-fixture-ready="yes"]');
+    const ready = async () =>
+      nativeStudio
+        ? page.waitForFunction(
+            () =>
+              globalThis.document.documentElement.dataset.workspaceMount === "on" &&
+              globalThis.document.getElementById("projectsButton")?.disabled === false &&
+              !globalThis.document.documentElement.dataset.studioFirstPaint,
+          )
+        : page.waitForSelector('body[data-fixture-ready="yes"]');
     await page.goto(origin);
     await ready();
+    if (nativeStudio) {
+      await page.locator("#projectsButton").click();
+      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      const waitFor = (copy) =>
+        page.waitForFunction(
+          (t) => globalThis.document.getElementById("workspaceSaveStatus").textContent === t,
+          copy,
+        );
+      await waitFor("Saved");
+      await page.locator("#showCode").click();
+      const field = page.locator("#code");
+      await field.fill(html("Committed actual Studio edit"));
+      await page.waitForTimeout(400);
+      assert.equal(
+        (await (await read(path + "/rolling-draft")).json()).rolling,
+        null,
+        "uncommitted HTML must not dispatch",
+      );
+      await page.locator("#showPreview").click();
+      await waitFor("Autosaved working draft — Save to keep a version");
+      assert.equal(
+        (await (await read(path + "/rolling-draft")).json()).rolling.html,
+        html("Committed actual Studio edit"),
+      );
+      assert.equal((await (await read(path)).json()).project.revisionId, second.revisionId);
+      // Simulate the verified same-browser session changing to another
+      // synthetic account. The existing lifecycle must fence private
+      // editor bytes and working-copy actions before that account renders.
+      activeSession = alternateSession;
+      await page.evaluate(() => globalThis.dispatchEvent(new globalThis.PopStateEvent("popstate")));
+      await page.waitForFunction(() => {
+        const editor = globalThis.document.getElementById("editor");
+        const actions = globalThis.document.getElementById("workspaceRollingActions");
+        const code = globalThis.document.getElementById("code");
+        return (
+          !code.value.includes("Committed actual Studio edit") && (editor.hidden || actions?.hidden)
+        );
+      });
+      assert.notEqual((await read(path + "/rolling-draft")).status, 200);
+      activeSession = session;
+      await page.reload();
+      await ready();
+      await page.locator("#projectsButton").click();
+      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Recover working draft", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Recover working draft", exact: true }).click();
+      await waitFor("Autosaved working draft — Save to keep a version");
+      await page.locator("#workspaceSave").click();
+      await waitFor("Saved");
+      assert.equal(
+        (await (await read(path)).json()).project.revision.html,
+        html("Committed actual Studio edit"),
+      );
+      assert.equal((await (await read(path)).json()).project.draftVersion, 3);
+      assert.deepEqual(await (await read(path + "/rolling-draft")).json(), { rolling: null });
+      assert.equal((await (await read(path + "/history")).json()).revisions.length, 3);
+      assert.equal(
+        await page.evaluate(
+          () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+        ),
+        false,
+      );
+      assert.deepEqual(pageErrors, []);
+      console.log(
+        "PASS " +
+          width +
+          "px actual Studio app HTML commit event → rolling → owner switch fence → reload/recover → explicit Save promotion, exact real D1",
+      );
+      await context.close();
+      return;
+    }
     await page.getByRole("heading", { name: "My websites", level: 1 }).waitFor();
     const search = page.locator("#lw-workspace-project-search");
     await search.fill("Cafe");
@@ -268,6 +407,194 @@ async function run(width, preflight) {
       html("Two"),
     );
     assert.equal(await page.locator("#workspaceProjectList").isVisible(), false);
+    if (rolling) {
+      const status = page.locator("#workspaceSaveStatus");
+      const waitForStatus = (copy) =>
+        page.waitForFunction(
+          (text) => globalThis.document.getElementById("workspaceSaveStatus").textContent === text,
+          copy,
+        );
+      await waitForStatus("Saved");
+      const field = page.locator("#fixtureDraft");
+      const working = "Autosaved working draft — Save to keep a version";
+      const rollbackPoint = requests.length;
+      for (let n = 1; n <= 10; n++) {
+        if (n === 5) dropRolling = true;
+        const value = html("Rolling copy " + n);
+        await field.fill(value);
+        await waitForStatus(working);
+        const copy = (await (await read(path + "/rolling-draft")).json()).rolling;
+        assert.equal(copy.html, value);
+        assert.equal(copy.baseRevisionId, second.revisionId);
+        assert.equal(copy.draftVersion, 2);
+        assert.equal((await (await read(path)).json()).project.revisionId, second.revisionId);
+      }
+      assert.equal(
+        requests
+          .slice(rollbackPoint)
+          .filter((r) => r.method === "PUT" && r.path.endsWith("/rolling-draft")).length,
+        10,
+      );
+      assert.equal((await (await read(path + "/history")).json()).revisions.length, 2);
+      assert.equal(
+        await db
+          .prepare("SELECT COUNT(*) AS n FROM workspace_rolling_drafts WHERE project_id=?")
+          .bind(project.id)
+          .first("n"),
+        1,
+      );
+      // Refresh is native, and paints the saved revision first, never the
+      // rolling bytes before the user's exact owner-bound recovery choice.
+      await page.reload();
+      await ready();
+      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await page.getByRole("button", { name: "Recover working draft", exact: true }).waitFor();
+      assert.equal(await field.inputValue(), html("Two"));
+      await page.getByRole("button", { name: "Recover working draft", exact: true }).click();
+      await waitForStatus(working);
+      assert.equal(await field.inputValue(), html("Rolling copy 10"));
+      // A freshly added embedded image is explicit-save-only. Safe previous
+      // private copy remains unchanged until the user explicitly Saves.
+      const last = html('Latest <img src="data:image/png;base64,AAAA" alt="Sample">');
+      await field.fill(last);
+      await page.waitForTimeout(400);
+      assert.equal(
+        (await (await read(path + "/rolling-draft")).json()).rolling.html,
+        html("Rolling copy 10"),
+      );
+      assert.equal(await status.textContent(), "Unsaved changes");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await waitForStatus("Saved");
+      const saved = (await (await read(path)).json()).project;
+      assert.equal(saved.draftVersion, 3);
+      assert.equal(saved.revision.html, last);
+      assert.deepEqual(await (await read(path + "/rolling-draft")).json(), { rolling: null });
+      assert.equal((await (await read(path + "/history")).json()).revisions.length, 3);
+
+      // A second real Chromium tab legitimately replaces the same rolling
+      // slot. The first tab cannot overwrite it, recover over dirty local
+      // work, or clear it until the user explicitly resolves the newer token.
+      await field.fill(html("First tab working copy"));
+      await waitForStatus(working);
+      const other = await context.newPage();
+      await other.goto(origin);
+      await other.waitForSelector('body[data-fixture-ready="yes"]');
+      await other.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await other.getByRole("button", { name: "Recover working draft", exact: true }).click();
+      await other.waitForFunction(
+        (t) => globalThis.document.getElementById("workspaceSaveStatus").textContent === t,
+        working,
+      );
+      await other.locator("#fixtureDraft").fill(html("Second tab newer copy"));
+      await other.waitForFunction(
+        (t) => globalThis.document.getElementById("workspaceSaveStatus").textContent === t,
+        working,
+      );
+      await field.fill(html("First tab local edits"));
+      await waitForStatus("Working draft unconfirmed — check before saving");
+      assert.equal(
+        (await (await read(path + "/rolling-draft")).json()).rolling.html,
+        html("Second tab newer copy"),
+      );
+      await page.getByRole("button", { name: "Check working draft", exact: true }).click();
+      await waitForStatus("A private working draft is available — recover or discard");
+      assert.equal(await page.locator("#workspaceRollingRecover").isVisible(), false);
+      assert.equal(await field.inputValue(), html("First tab local edits"));
+      const downloadPromise = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export working draft", exact: true }).click();
+      const exported = await downloadPromise;
+      assert.equal(exported.suggestedFilename(), "liveward-working-draft.html");
+      assert.equal(await readFile(await exported.path(), "utf8"), html("Second tab newer copy"));
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Discard working draft", exact: true }).click();
+      await waitForStatus("Unsaved changes");
+      assert.deepEqual(await (await read(path + "/rolling-draft")).json(), { rolling: null });
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await waitForStatus("Saved");
+      assert.equal(
+        (await (await read(path)).json()).project.revision.html,
+        html("First tab local edits"),
+      );
+      await other.close();
+
+      // Synthetic older-client write emulates a stale restored base. The
+      // existing slot remains exportable but cannot replace the newer head.
+      await field.fill(html("Older-base copy"));
+      await waitForStatus(working);
+      const current = (await (await read(path)).json()).project;
+      const olderWriter = createRevisionStore(db);
+      const advanced = await olderWriter.apply({
+        sessionDigest: digest,
+        now: Date.now(),
+        projectId: project.id,
+        operationId: uid(),
+        baseRevisionId: current.revisionId,
+        draftVersion: current.draftVersion,
+        revision: { id: "draft", documentContractVersion: 1, html: html("Newer immutable head") },
+      });
+      assert.equal(advanced.status, "ok");
+      await page.reload();
+      await ready();
+      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await waitForStatus("Working draft is based on an older saved version — export or discard");
+      assert.equal(await field.inputValue(), html("Newer immutable head"));
+      assert.equal(await page.locator("#workspaceRollingRecover").isVisible(), false);
+      const staleExportPromise = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export working draft", exact: true }).click();
+      assert.equal(
+        await readFile(await (await staleExportPromise).path(), "utf8"),
+        html("Older-base copy"),
+      );
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Discard working draft", exact: true }).click();
+      await waitForStatus("Saved");
+      assert.deepEqual(await (await read(path + "/rolling-draft")).json(), { rolling: null });
+
+      // All eight immutable slots remain available. At the limit, private
+      // working copy remains recoverable; no ninth revision or copy deletion.
+      let head = (await (await read(path)).json()).project;
+      while (head.draftVersion < 8) {
+        const response = await write(path + "/draft", {
+          operationId: uid(),
+          baseRevisionId: head.revisionId,
+          draftVersion: head.draftVersion,
+          document: {
+            documentContractVersion: 1,
+            html: html("Confirmed revision " + (head.draftVersion + 1)),
+          },
+        });
+        assert.equal(response.status, 200);
+        head = (await (await read(path)).json()).project;
+      }
+      await page.reload();
+      await ready();
+      await page.getByRole("button", { name: "Open draft: Cafe", exact: true }).click();
+      await waitForStatus("Saved");
+      await field.fill(html("Working copy at full history"));
+      await waitForStatus(working);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await waitForStatus("Save limit reached — unsaved changes");
+      assert.equal((await (await read(path + "/history")).json()).revisions.length, 8);
+      assert.equal(
+        (await (await read(path + "/rolling-draft")).json()).rolling.html,
+        html("Working copy at full history"),
+      );
+      assert.equal((await (await read(path)).json()).project.revisionId, head.revisionId);
+      assert.deepEqual(pageErrors, []);
+      assert.equal(
+        await page.evaluate(
+          () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+        ),
+        false,
+      );
+      console.log(
+        "PASS " +
+          width +
+          "px native rolling ten edits, one private slot, lost response readback, explicit reload recovery, new image requires Save, exact promotion, two tabs, stale export/discard, eight-version cap retention",
+      );
+      await context.close();
+      return;
+    }
     await page.getByRole("button", { name: "History", exact: true }).click();
     const preview = page.getByRole("button", { name: /Preview saved version/ }).first();
     await preview.click();
@@ -349,5 +676,13 @@ async function run(width, preflight) {
   }
 }
 const preflight = process.argv.includes("--preflight");
-if (preflight) await run(1440, true);
-else for (const width of [1440, 390]) await run(width, false);
+const nativeStudio = process.argv.includes("--rolling-studio");
+const rollingOnly = process.argv.includes("--rolling") || nativeStudio;
+if (preflight) await run(1440, true, rollingOnly);
+else {
+  for (const width of [1440, 390]) await run(width, false, rollingOnly, nativeStudio);
+  if (!rollingOnly && !process.argv.includes("--history-only")) {
+    for (const width of [1440, 390]) await run(width, false, true, false);
+    for (const width of [1440, 390]) await run(width, false, true, true);
+  }
+}

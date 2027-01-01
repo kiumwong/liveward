@@ -53,12 +53,29 @@ export function createWorkspaceJournal({ indexedDB, name, mode } = {}) {
     },
     reserve(record) {
       // Only the approved metadata keys can ever reach the database.
-      const { projectId, operationId, baseRevisionId, draftVersion, contentHash } = record;
+      const { projectId, operationId, baseRevisionId, draftVersion, contentHash, rollingToken } =
+        record;
+      const rolling =
+        mode === "test" &&
+        typeof rollingToken === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rollingToken)
+          ? { rollingToken }
+          : {};
+      // Never downgrade a pending rolling promotion into ordinary Save.
+      if (rollingToken !== undefined && !rolling.rollingToken)
+        throw Error("Invalid rolling receipt token");
       return transact("readwrite", (store, done) => {
         const get = store.get(projectId);
         get.onsuccess = () => {
           if (get.result) return done(false);
-          store.add({ projectId, operationId, baseRevisionId, draftVersion, contentHash });
+          store.add({
+            projectId,
+            operationId,
+            baseRevisionId,
+            draftVersion,
+            contentHash,
+            ...rolling,
+          });
           done(true);
         };
       });

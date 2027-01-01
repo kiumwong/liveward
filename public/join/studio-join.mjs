@@ -2149,6 +2149,7 @@ async function bootstrapStudioJoinInner({
       allowTransfer: productionWorkspace
         ? (html) => mount?.authorizeCloudDraftTransfer?.(html) === true
         : localWorkspacePolicy.allowTransfer,
+      rollingAutosave: !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true,
       allowBriefTransfer: productionWorkspace
         ? (input) => mount?.authorizeCloudBriefTransfer?.(input) === true
         : localWorkspacePolicy.allowBriefTransfer,
@@ -2170,6 +2171,7 @@ async function bootstrapStudioJoinInner({
     const adapter = createCanonicalAdapter({
       flags: { WORKSPACE_MOUNT_ENABLED: true, CANONICAL_CLIENT_ENABLED: true },
       captureClient,
+      rollingAutosave: !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true,
       getDraftHtml: () => appSeam?.getHtml?.() ?? "",
       setDraftHtml: (html, project) => {
         if (appSeam?.replaceCanonicalProject?.(html, project) !== true)
@@ -2230,6 +2232,14 @@ async function bootstrapStudioJoinInner({
     verifiedWorkspacePorts: ports,
     historyRestoreEnabled,
     dashboardV8Enabled,
+    rollingAutosaveMs:
+      !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true
+        ? localWorkspacePolicy.rollingAutosaveMs
+        : undefined,
+    canAutosaveCanonical: (projectId) =>
+      appSeam?.getCurrentProjectId?.() === projectId &&
+      appSeam?.hasPendingEdits?.() === false &&
+      sectionHost.leaveGuard().blocked !== true,
     savedFaviconEnabled,
     applyFirstSaveHtml: (original, prepared, projectId) =>
       appSeam?.applyFirstSaveHtml?.(original, prepared, projectId) === true,
@@ -2922,6 +2932,17 @@ async function bootstrapStudioJoinInner({
     await mount.refreshIdentity?.().catch(() => {});
     await mount.refreshProjects?.().catch(() => {});
     await quotaAdapter.refresh().catch(() => {});
+  }
+  if (sharedAdapter?.rollingEnabled) {
+    doc?.addEventListener?.("liveward:draft-committed", () => {
+      const head = mount.readCanonicalHead?.();
+      if (
+        head &&
+        appSeam?.getCurrentProjectId?.() === head.projectId &&
+        appSeam.hasPendingEdits?.() === false
+      )
+        mount.edit();
+    });
   }
   // Quota adapter announces only its verified or unknown state.
   const creationContract = createCreationContract({

@@ -8,7 +8,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const isId = (value) => typeof value === "string" && uuid.test(value);
 const changed = () => Error("Workspace journal lease changed");
 const keys = ["projectId", "operationId", "baseRevisionId", "draftVersion", "contentHash"];
-function metadata(input) {
+function metadata(input, mode) {
   if (!input || typeof input !== "object") throw Error("Invalid pending save metadata");
   const value = Object.fromEntries(keys.map((key) => [key, input[key]]));
   if (
@@ -22,6 +22,11 @@ function metadata(input) {
     !/^[a-f0-9]{64}$/.test(value.contentHash)
   )
     throw Error("Invalid pending save metadata");
+  if (input.rollingToken !== undefined) {
+    if (mode !== "test" || !isId(input.rollingToken) || value.draftVersion < 1)
+      throw Error("Invalid rolling receipt token");
+    value.rollingToken = input.rollingToken;
+  }
   // Construct strictly bounded data. Never persist extra properties/HTML.
   return value;
 }
@@ -145,16 +150,18 @@ export async function captureBoundWorkspaceJournal({
       const value = await run(() => journal.read(projectId));
       if (!current()) throw changed();
       if (value === null) return null;
+      const expectedKeys =
+        mode === "test" && Object.hasOwn(value, "rollingToken") ? [...keys, "rollingToken"] : keys;
       if (
         value.projectId !== projectId ||
-        Object.keys(value).length !== keys.length ||
-        !keys.every((key) => Object.hasOwn(value, key))
+        Object.keys(value).length !== expectedKeys.length ||
+        !expectedKeys.every((key) => Object.hasOwn(value, key))
       )
         throw Error("Invalid stored metadata");
-      return metadata(value);
+      return metadata(value, mode);
     },
     async reserve(value) {
-      const record = metadata(value);
+      const record = metadata(value, mode);
       return run(() => journal.reserve(record));
     },
     async clear(projectId, operationId) {
