@@ -199,6 +199,9 @@ export function createWorkspaceHttp({
   // passes exactly true; off, those routes don't exist (404).
   sectionEditing = false,
   historyRestore = false,
+  // #227 local HTTP rehearsal only. A future verified schema capability
+  // must replace this test-only gate before production wiring is allowed.
+  projectMetadata = false,
   // Rolling working-copy routes are local review only until schema, restore,
   // erasure and release gates are independently accepted.
   rollingAutosave = false,
@@ -223,7 +226,10 @@ export function createWorkspaceHttp({
     const rollingMatch = /^\/api\/projects\/([^/]+)\/rolling-draft(?:\/(promote|discard))?$/.exec(
       url.pathname,
     );
-    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute) return null;
+    const metadataMatch = /^\/api\/projects\/([^/]+)\/metadata(?:\/(check))?$/.exec(url.pathname);
+    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute && !metadataMatch) return null;
+    if (metadataMatch && (mode !== "test" || projectMetadata !== true || !bindStores))
+      return error("not_found", 404);
     if (
       (rollingMatch && !capability.available) ||
       ((rollingMatch || capabilityRoute) && !bindStores)
@@ -239,6 +245,7 @@ export function createWorkspaceHttp({
         url.search ||
         (match?.[1] && !uuid.test(match[1])) ||
         (rollingMatch?.[1] && !isRevisionUuid(rollingMatch[1])) ||
+        (metadataMatch?.[1] && !isRevisionUuid(metadataMatch[1])) ||
         (match?.[5] && !REVISION_UUID.test(match[5])) ||
         (match?.[7] && !REVISION_UUID.test(match[7])) ||
         (match?.[3] && !REVISION_UUID.test(match[3]))
@@ -250,6 +257,16 @@ export function createWorkspaceHttp({
         action = method === "GET" ? "accountBinding" : null;
       } else if (capabilityRoute) {
         action = method === "GET" ? "rollingCapability" : null;
+      } else if (metadataMatch) {
+        action = metadataMatch[2]
+          ? method === "POST"
+            ? "metadataCheck"
+            : null
+          : method === "GET"
+            ? "metadataRead"
+            : method === "PATCH"
+              ? "metadataRename"
+              : null;
       } else if (rollingMatch) {
         action =
           rollingMatch[2] === "promote"
@@ -353,7 +370,9 @@ export function createWorkspaceHttp({
             request,
             ["saveDocument", "rollingPut", "rollingPromote"].includes(action)
               ? MAX_DOCUMENT_REQUEST_BYTES
-              : maximumBody,
+              : metadataMatch
+                ? 2048
+                : maximumBody,
           );
         } catch {
           return error("invalid_request", 400);
@@ -363,6 +382,7 @@ export function createWorkspaceHttp({
       let revisions = legacyRevisions;
       let restore;
       let rolling;
+      let metadata;
       // The bound local adapter checks the displayed account before *every*
       // scoped operation. The ref is a precondition, not authorization.
       // bindStores uses the verified server owner and rechecks it in SQL.
@@ -393,7 +413,7 @@ export function createWorkspaceHttp({
           new Date(authorizedUntil).toISOString() !== result.expiresAt
         )
           return error("outcome_unconfirmed", 503);
-        ({ store, revisions, restore, rolling } = bindStores(result.accountId));
+        ({ store, revisions, restore, rolling, metadata } = bindStores(result.accountId));
       }
       // Take the server timestamp after reading potentially slow request bodies
       // and resolving the binding; never admit a backwards clock or stale ref.
@@ -409,6 +429,60 @@ export function createWorkspaceHttp({
       const context = { sessionDigest, now };
       if (capabilityRoute)
         return json({ available: capability.available, writeAllowed: capability.writeAllowed });
+      if (metadataMatch) {
+        if (!metadata) return error("outcome_unconfirmed", 503);
+        const projectId = metadataMatch[1];
+        const input = { ...context, projectId };
+        let result;
+        if (action === "metadataRead") {
+          result = await metadata.read(input);
+          if (result?.status === "ok") {
+            if (
+              result.projectId !== projectId ||
+              !validTitle(result.title) ||
+              !validDraftVersion(result.metadataVersion)
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({
+              projectId,
+              title: result.title,
+              metadataVersion: result.metadataVersion,
+            });
+          }
+        } else {
+          if (
+            !exactKeys(body, ["operationId", "expectedMetadataVersion", "title"]) ||
+            !isRevisionUuid(body.operationId) ||
+            !validDraftVersion(body.expectedMetadataVersion) ||
+            typeof body.title !== "string" ||
+            !body.title.trim() ||
+            body.title.trim().length > 65 ||
+            !body.title.isWellFormed() ||
+            Array.from(body.title.trim()).some(
+              (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+            )
+          )
+            return error("invalid_request", 400);
+          const args = { ...input, ...body };
+          result = await (action === "metadataCheck"
+            ? metadata.checkRename(args)
+            : metadata.rename(args));
+          if (result?.status === "ok") {
+            const receipt = result.receipt;
+            if (
+              !exactKeys(receipt, ["projectId", "operationId", "title", "metadataVersion"]) ||
+              receipt.projectId !== projectId ||
+              receipt.operationId !== body.operationId ||
+              receipt.title !== body.title.trim() ||
+              receipt.metadataVersion !== body.expectedMetadataVersion + 1
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({ receipt });
+          }
+        }
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        return resultResponse(result, action);
+      }
       if (rollingMatch) {
         if (!rolling) return error("outcome_unconfirmed", 503);
         if (action === "rollingPut" && !capability.writeAllowed)

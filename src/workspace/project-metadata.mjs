@@ -4,7 +4,8 @@
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
 
 const id = (value) =>
-  typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const version = (value) => Number.isSafeInteger(value) && value >= 1;
 const unknown = () => ({ status: "outcome_unconfirmed" });
 const ended = () => ({ status: "session_ended" });
@@ -27,18 +28,36 @@ async function fingerprint(projectId, title, base) {
 }
 
 export function createProjectMetadataStore(db, { expectedAccountId, sourceFence } = {}) {
-  if (!id(expectedAccountId) || !sourceFence) throw Error("Metadata requires a bound actor and source");
+  if (!id(expectedAccountId) || !sourceFence)
+    throw Error("Metadata requires a bound actor and source");
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   async function operation(input, write) {
     if (!validContext(input)) return ended();
     const { sessionDigest, now, projectId, operationId, expectedMetadataVersion: base } = input;
     const title = typeof input.title === "string" ? input.title.trim() : null;
-    if (!id(projectId) || !id(operationId) || !version(base) || base >= Number.MAX_SAFE_INTEGER || !validTitle(title))
+    if (
+      !id(projectId) ||
+      !id(operationId) ||
+      !version(base) ||
+      base >= Number.MAX_SAFE_INTEGER ||
+      !validTitle(title)
+    )
       return { status: "invalid" };
     try {
       const hash = await fingerprint(projectId, title, base);
-      const args = scope.args(sessionDigest, now, operationId, hash, projectId, base, title, maxReceipts);
-      const check = db.prepare(`WITH ${scope.actor(9)}
+      const args = scope.args(
+        sessionDigest,
+        now,
+        operationId,
+        hash,
+        projectId,
+        base,
+        title,
+        maxReceipts,
+      );
+      const check = db
+        .prepare(
+          `WITH ${scope.actor(9)}
         SELECT CASE WHEN a.id IS NULL THEN 'session_ended'
           WHEN o.operation_id IS NOT NULL THEN CASE WHEN o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
           WHEN p.id IS NULL THEN 'not_found'
@@ -50,19 +69,26 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
         FROM (SELECT 1) LEFT JOIN actor a ON 1
         LEFT JOIN workspace_metadata_operations o ON o.owner=a.id AND o.operation_id=?3
         LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?5
-        WHERE ?7 IS NOT NULL`).bind(...args);
+        WHERE ?7 IS NOT NULL`,
+        )
+        .bind(...args);
       let outcome;
       if (write) {
-        const insert = db.prepare(`WITH ${scope.actor(9)}
+        const insert = db
+          .prepare(
+            `WITH ${scope.actor(9)}
           INSERT INTO workspace_metadata_operations
             (owner,operation_id,fingerprint,project_id,title,base_version,committed_version,written_at)
           SELECT a.id,?3,?4,p.id,?7,?6,?6+1,?2
           FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?5
           WHERE p.metadata_version=?6 AND
             (SELECT COUNT(*) FROM workspace_metadata_operations m WHERE m.owner=a.id)<?8
-          ON CONFLICT(owner,operation_id) DO NOTHING`).bind(...args);
+          ON CONFLICT(owner,operation_id) DO NOTHING`,
+          )
+          .bind(...args);
         const result = await db.batch([insert, check]);
-        if (!Array.isArray(result) || result.length !== 2 || result[0]?.success !== true) return unknown();
+        if (!Array.isArray(result) || result.length !== 2 || result[0]?.success !== true)
+          return unknown();
         outcome = result[1];
       } else {
         outcome = await check.all();
@@ -71,7 +97,10 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
       const row = outcome.results[0];
       if (row.status === "ok") {
         if (row.title !== title || row.committed_version !== base + 1) return unknown();
-        return { status: "ok", receipt: { projectId, operationId, title, metadataVersion: base + 1 } };
+        return {
+          status: "ok",
+          receipt: { projectId, operationId, title, metadataVersion: base + 1 },
+        };
       }
       return ["session_ended", "not_found", "conflict", "capacity"].includes(row.status)
         ? { status: row.status }
@@ -85,18 +114,35 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
       if (!validContext(input)) return ended();
       if (!id(input.projectId)) return { status: "not_found" };
       try {
-        const outcome = await db.prepare(`WITH ${scope.actor(4)}
+        const outcome = await db
+          .prepare(
+            `WITH ${scope.actor(4)}
           SELECT p.id,p.title,p.metadata_version FROM actor a
-          LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3`)
-          .bind(...scope.args(input.sessionDigest, input.now, input.projectId)).all();
+          LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3`,
+          )
+          .bind(...scope.args(input.sessionDigest, input.now, input.projectId))
+          .all();
         if (outcome?.success !== true || !Array.isArray(outcome.results)) return unknown();
         if (!outcome.results.length) return ended();
         if (outcome.results.length !== 1) return unknown();
         const row = outcome.results[0];
         if (row.id === null) return { status: "not_found" };
-        if (row.id !== input.projectId || !version(row.metadata_version) || typeof row.title !== "string" ||
-          !row.title.trim() || row.title.length > 120 || !row.title.isWellFormed() || row.title.includes("\0")) return unknown();
-        return { status: "ok", projectId: row.id, title: row.title, metadataVersion: row.metadata_version };
+        if (
+          row.id !== input.projectId ||
+          !version(row.metadata_version) ||
+          typeof row.title !== "string" ||
+          !row.title.trim() ||
+          row.title.length > 120 ||
+          !row.title.isWellFormed() ||
+          row.title.includes("\0")
+        )
+          return unknown();
+        return {
+          status: "ok",
+          projectId: row.id,
+          title: row.title,
+          metadataVersion: row.metadata_version,
+        };
       } catch {
         return unknown();
       }
