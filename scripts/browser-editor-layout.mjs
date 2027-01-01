@@ -158,6 +158,31 @@ try {
     // one-row (two-row at <=360px), 44px geometry; the disclosure
     // summaries below it must expand to real, actionable content.
     const page = await openEditor(width, height, "on");
+    if (width >= 1024) {
+      const aligned = await page.evaluate(() => {
+        const title = document.querySelector("#editorTitle");
+        title.textContent = "A long website name ".repeat(12);
+        const review = document.querySelector("#reviewButton");
+        const history = document.createElement("button");
+        history.textContent = "History";
+        document.querySelector("#undoButton").before(history);
+        const save = document.createElement("button");
+        save.textContent = "Save";
+        review.before(save);
+        const buttons = [...document.querySelectorAll(".editor-head button:not([hidden])")];
+        const rows = new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+        const fits = review.getBoundingClientRect().right <= globalThis.innerWidth;
+        history.remove();
+        save.remove();
+        return rows.size === 1 && fits && title.scrollWidth > title.clientWidth;
+      });
+      assert.ok(aligned, "Long titles must leave room for the desktop actions");
+    }
+    if (width <= 760) {
+      const preview = await page.locator("#editor .split > div:not(.editor-panel)").boundingBox();
+      const inspector = await page.locator("#editor .editor-panel").boundingBox();
+      assert.ok(preview.y + preview.height <= inspector.y + 1, "Preview precedes inspector");
+    }
     assert.equal(
       await page.locator("#editorTabs").isVisible(),
       true,
