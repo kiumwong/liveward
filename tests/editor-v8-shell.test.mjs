@@ -36,7 +36,16 @@ test("no-saved-site guidance names Save, My websites, Preview, Apply", () => {
   const html = read("public/index.html");
   assert.match(html, /editor-open-saved-hint/);
   assert.match(html, /save your website with Save above, then open it from My websites/);
-  assert.match(html, /Preview and Apply and save/);
+  const hint = html.split('id="sectionsPanel"')[1].split("</p>")[1].replace(/\s+/g, " ");
+  assert.match(
+    hint,
+    /Choose Save before editing a new website, or open a saved site from My websites/,
+  );
+  assert.match(
+    hint,
+    /Select an available section, make your changes, then choose Preview and Apply/,
+  );
+  assert.doesNotMatch(hint, /then open it|reopen/i);
 });
 
 test("header Save from #280 stays styled beside Review and publish", () => {
