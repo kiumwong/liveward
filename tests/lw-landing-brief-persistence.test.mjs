@@ -331,7 +331,6 @@ test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
   assert.match(
     landing,
     /if \(!\$\("lw-landing-clarify-goal"\)\.value\) clarifyType = selectedTemplate;/,
-
   );
 });
 

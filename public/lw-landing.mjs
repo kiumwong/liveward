@@ -617,7 +617,6 @@ export function mountLanding({
         renderGallery($("lw-landing-search").value);
         renderInspire();
         sync(false);
-
       }
       return;
     }
@@ -1942,7 +1941,6 @@ export function mountLanding({
           trait: r.trait,
           authorized: r.authorized,
           ...(isPhoto(r) ? { image: photoImages.get(r.url) } : {}),
-
         })),
         everyRef().map((r) => ({ url: r.url })),
       );
