@@ -1,5 +1,7 @@
 # Generation quality: structured brief, embedded heading fonts, photo hints
 
+V8 fixes Studio interface typography and formatting. Customer-generated pages retain their own themes and fonts. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 > **Author:** Claude (Claude Code), requested by the founder to improve generated site quality while keeping the freeform pipeline and the 12 starters.
 
 ## What changed

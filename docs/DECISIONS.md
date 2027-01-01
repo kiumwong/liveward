@@ -1,5 +1,7 @@
 # Decision register
 
+**December 28, 2026.** Kiu approved V8 as the standing Studio baseline. Typography, sizes, formatting and layout are fixed. Placeholder image subjects are flexible within approved frames. Record future design changes separately. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 December 23, 2026 release decision checkpoint: [V0.5.9](V0.5.9.md) is inactive. Exact integrated identity, independent acceptance, CI, production authority and separately approved activation remain mandatory. Historical decisions below retain their original scope; this checkpoint grants no approval.
 
 - D001: Liveward is the provisional brand; no domain purchase yet.

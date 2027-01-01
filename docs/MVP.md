@@ -1,5 +1,7 @@
 # Liveward — MVP implementation brief
 
+Compare the implemented user journey against V8 on desktop and mobile. Keep the functional acceptance criteria below. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 Release scope update (December 23, 2026): this is the original pilot brief. The next inactive private Workspace release does not include public publishing or guest generation. See [V0.5.9 scope and acceptance](V0.5.9.md) for current gates.
 
 Working brand: Liveward. Tagline: Bring your vision to life.
