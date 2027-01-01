@@ -93,6 +93,14 @@ export function captureBoundStudioTransport({
       return invalid();
     const headers = new Headers();
     headers.set("X-Liveward-Account-Ref", captured.accountRef);
+    // Only this exact read-only representation may cross the captured
+    // transport. Do not forward arbitrary caller headers or credentials.
+    if (
+      method === "GET" &&
+      path === "/api/projects" &&
+      init.headers?.Accept === "application/vnd.liveward.dashboard+json"
+    )
+      headers.set("Accept", "application/vnd.liveward.dashboard+json");
     if (method !== "GET") {
       headers.set("Content-Type", "application/json");
       headers.set("X-Liveward-Mutation", "1");

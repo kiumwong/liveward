@@ -25,7 +25,10 @@ test("V8 row shows a truthful saved/empty state and calls existing open with the
     badge: null,
     onOpen: (p) => opened.push(p.projectId),
   });
-  assert.match(a.card.textContent, /Saved CafeSaved website · Private draftOpen draft/);
+  assert.match(
+    a.card.textContent,
+    /Publication status unavailableSaved CafeSaved websiteEdit website/,
+  );
   assert.equal(a.open.dataset.projectId, projectId);
   assert.equal(a.card.children[0].children[0].className, "lw-v8-project-placeholder");
   a.open.click();
@@ -35,7 +38,7 @@ test("V8 row shows a truthful saved/empty state and calls existing open with the
     badge: null,
     onOpen: (p) => opened.push(p.projectId),
   });
-  assert.match(b.card.textContent, /Idea only · Not saved yetOpen website/);
+  assert.match(b.card.textContent, /Idea only · Not saved yetContinue idea/);
   b.open.click();
   assert.deepEqual(opened, [projectId, emptyId]);
   const unsaved = createDashboardV8Card({
@@ -72,8 +75,20 @@ test("actual V8 workspace mount uses one heading and explicit Home CTA, then ope
       return {
         status: "ok",
         projects: [
-          { id: projectId, title: "Cafe", inputVersion: 1, revisionId },
-          { id: emptyId, title: "Empty", inputVersion: 1, revisionId: null },
+          {
+            id: projectId,
+            title: "Cafe",
+            inputVersion: 1,
+            revisionId,
+            publicationState: "published",
+          },
+          {
+            id: emptyId,
+            title: "A new idea",
+            inputVersion: 1,
+            revisionId: null,
+            publicationState: "private",
+          },
         ],
       };
     },
@@ -132,7 +147,7 @@ test("actual V8 workspace mount uses one heading and explicit Home CTA, then ope
   const create = document.getElementById("workspaceV8Create");
   assert.equal(heading.tagName, "DIV");
   assert.equal(heading.textContent, "My websites");
-  assert.equal(subtitle.textContent, "Pick up where you left off.");
+  assert.equal(subtitle.textContent, "Continue editing, review changes or check your inbox.");
   assert.equal(root.dataset.v8Dashboard, "true");
   assert.equal(create.hidden, false);
   // No direct creation mutation, only existing Home navigation.
@@ -150,7 +165,28 @@ test("actual V8 workspace mount uses one heading and explicit Home CTA, then ope
   search.value = "";
   for (const listener of search.listeners.input ?? []) listener();
   assert.equal(list.children.filter((card) => !card.hidden).length, 2);
-  const open = findText(root, "Open draft");
+  const filter = document.getElementById("workspaceV8Filter");
+  const sort = document.getElementById("workspaceV8Sort");
+  const firstCard = list.children[0];
+  const secondCard = list.children[1];
+  filter.value = "private";
+  for (const fn of filter.listeners.change ?? []) fn();
+  assert.equal(firstCard.hidden, true);
+  assert.equal(secondCard.hidden, false);
+  search.value = "Cafe";
+  for (const fn of search.listeners.input ?? []) fn();
+  assert.equal(document.getElementById("workspaceV8Empty").hidden, false);
+  document.getElementById("workspaceV8Empty").children[2].click();
+  assert.equal(filter.value, "");
+  assert.equal(search.value, "");
+  assert.equal(document.getElementById("workspaceV8Empty").hidden, true);
+  sort.value = "az";
+  for (const fn of sort.listeners.change ?? []) fn();
+  assert.equal(list.children[0], secondCard);
+  sort.value = "recent";
+  for (const fn of sort.listeners.change ?? []) fn();
+  assert.equal(list.children[0], firstCard);
+  const open = findText(root, "Edit website");
   assert.ok(open);
   open.click();
   const until = Date.now() + 1000;
@@ -264,7 +300,7 @@ test("preview reads one selected saved project only; no empty preview or stale r
   findText(stale.card, "Preview").click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(reads, 2);
-  assert.match(stale.card.textContent, /Retry previewPrompt/);
+  assert.match(stale.card.textContent, /Retry preview.*Prompt/);
   assert.doesNotMatch(stale.card.textContent, /Exact website/);
 });
 
@@ -320,12 +356,12 @@ test("saved and idea-only cards have distinct exact action names independent of 
   );
   assert.deepEqual(
     cafeMatches.map((button) => button.accessibleName),
-    ["Preview saved website: Cafe", "Open draft: Cafe"],
+    ["Preview saved website: Cafe", "Edit website: Cafe"],
   );
   cafeMatches.find((button) => button.accessibleName === "Preview saved website: Cafe").click();
   await Promise.resolve();
   assert.deepEqual(actions, [["preview", projectId]]);
-  const exactOpen = cafeMatches.filter((button) => button.accessibleName === "Open draft: Cafe");
+  const exactOpen = cafeMatches.filter((button) => button.accessibleName === "Edit website: Cafe");
   assert.equal(exactOpen.length, 1);
   assert.equal(exactOpen[0].dataset.projectId, projectId);
   exactOpen[0].click();
@@ -342,7 +378,7 @@ test("saved and idea-only cards have distinct exact action names independent of 
   const emptyButtons = buttons(empty.card);
   assert.deepEqual(
     emptyButtons.map((button) => button.accessibleName),
-    ["Open website: Cafe"],
+    ["Continue idea: Cafe"],
   );
   emptyButtons[0].click();
   assert.deepEqual(actions.at(-1), ["open", emptyId]);

@@ -42,7 +42,10 @@ function rows(result) {
   return result.results;
 }
 
-export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = {}) {
+export function createD1WorkspaceStore(
+  db,
+  { expectedAccountId, sourceFence, dashboardPublication = false } = {},
+) {
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   async function mutate(input, kind) {
     if (!validContext(input)) return ended();
@@ -137,13 +140,36 @@ export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = 
           ? Math.min(input.limit, maxProjects)
           : maxProjects;
       try {
+        // One owner-scoped read; never fetch page bodies or contact the
+        // publication service for every card. The release supplies the
+        // verified publication schema separately from the feature flag.
+        const summary = input.dashboard === true && dashboardPublication;
+        const publicationColumn = summary
+          ? `, CASE
+              WHEN pub.project_id IS NULL THEN 'private'
+              WHEN pub.taken_down<>0 OR pub.served_epoch<>pub.epoch THEN 'unconfirmed'
+              WHEN pub.served_state='live' AND pub.served_revision IS NOT NULL
+                THEN CASE WHEN pub.served_revision=p.revision_id THEN 'published'
+                  ELSE 'unpublished_changes' END
+              WHEN pub.served_state IN ('revoked','blocked') THEN 'private'
+              ELSE 'unconfirmed' END AS publication_state`
+          : "";
+        const publicationJoin = summary ? "LEFT JOIN publications pub ON pub.project_id=p.id" : "";
+        // Revision writes do not change the brief's updated_at column. Use
+        // the indexed newest immutable revision time for dashboard recency.
+        const order =
+          input.dashboard === true
+            ? `MAX(p.updated_at,COALESCE((SELECT r.created_at FROM workspace_revisions r
+               WHERE r.project_id=p.id AND r.owner=p.owner ORDER BY r.created_at DESC LIMIT 1),p.updated_at)) DESC,p.id`
+            : "p.updated_at DESC,p.id";
         const found = rows(
           await db
             .prepare(
               `WITH ${scope.actor(4)}
-          SELECT p.id AS project_id,p.title,p.input_version,p.revision_id
+          SELECT p.id AS project_id,p.title,p.input_version,p.revision_id${publicationColumn}
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id
-          ORDER BY p.updated_at DESC,p.id LIMIT ?3`,
+          ${publicationJoin}
+          ORDER BY ${order} LIMIT ?3`,
             )
             .bind(...scope.args(input.sessionDigest, input.now, limit))
             .all(),
@@ -156,7 +182,11 @@ export function createD1WorkspaceStore(db, { expectedAccountId, sourceFence } = 
           return unknown();
         return {
           status: "ok",
-          projects: saved.map((row) => ({ ...project(row), revisionId: row.revision_id })),
+          projects: saved.map((row) => ({
+            ...project(row),
+            revisionId: row.revision_id,
+            ...(summary ? { publicationState: row.publication_state } : {}),
+          })),
         };
       } catch {
         return unknown();

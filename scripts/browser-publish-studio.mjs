@@ -129,7 +129,7 @@ async function open(browser, { width, publishing = true, project = true, forms =
       await page.goto(studio + "/");
       await page.locator("#lw-landing-my-websites").click();
       const list = page.locator("#workspaceProjectList");
-      const openDraft = list.getByRole("button", { name: `Open draft: ${title}`, exact: true });
+      const openDraft = list.getByRole("button", { name: `Edit website: ${title}`, exact: true });
       await openDraft.waitFor({ state: "visible" });
       assert.equal(await openDraft.count(), 1);
       assert.equal(
@@ -178,7 +178,7 @@ async function firstSave(browser, width, lostReply) {
     await page.goto(studio + "/");
     await page.locator("#lw-landing-my-websites").click();
     const list = page.locator("#workspaceProjectList");
-    const openWebsite = list.getByRole("button", { name: "Open website: Cafe", exact: true });
+    const openWebsite = list.getByRole("button", { name: "Continue idea: Cafe", exact: true });
     await openWebsite.waitFor({ state: "visible" });
     assert.equal(await openWebsite.count(), 1);
     assert.equal(
@@ -624,6 +624,75 @@ async function formReplies(browser, width) {
   await ui.context.close();
 }
 
+// V8 dashboard: one bounded list, combined search and status, DOM order
+// mirrors sort, then exact reopen. Synthetic SQL is fixture setup only.
+async function dashboard(browser, width) {
+  const ui = await open(browser, { width, project: false });
+  const { app, page, net } = ui;
+  const seed = (name, html, updated) => {
+    const p = app.project(app.a, html);
+    app.sql
+      .prepare(
+        "UPDATE workspace_projects SET title=?,revision_id=?,draft_version=1,updated_at=? WHERE id=?",
+      )
+      .run(name, p.rev, updated, p.id);
+    return p;
+  };
+  const z = seed("Zulu published", PAGE("Published"), 100);
+  const a = seed("Alpha private", PAGE("Private"), 200);
+  seed("Middle private", PAGE("Draft"), 300);
+  // Make the recorded recent order distinct from the alphabetical order.
+  app.sql
+    .prepare(
+      `INSERT INTO publications
+    (project_id,site_id,epoch,desired_revision,confirmed_epoch,confirmed_revision,confirmed_state,served_epoch,served_revision,served_state,served_at)
+    VALUES(?, 'zulu-published',1,?,1,?,'live',1,?,'live',?)`,
+    )
+    .run(z.id, z.rev, z.rev, z.rev, Date.now());
+  await page.goto(studio + "/");
+  await page.locator("#lw-landing-my-websites").click();
+  const rows = page.locator("#workspaceProjectList .lw-v8-project-row");
+  await rows.nth(2).waitFor();
+  const texts = () =>
+    page.locator("#workspaceProjectList .lw-v8-project-row:visible h2").allTextContents();
+  const filter = page.getByLabel("Filter by status");
+  const sort = page.getByLabel("Sort websites");
+  const search = page.getByLabel("Search websites");
+  assert.equal(await rows.count(), 3);
+  const reads = net.paths.filter((p) => p === "GET /api/projects").length;
+  await sort.selectOption("az");
+  assert.deepEqual(await texts(), ["Alpha private", "Middle private", "Zulu published"]);
+  await filter.selectOption("published");
+  assert.deepEqual(await texts(), ["Zulu published"]);
+  await search.fill("alpha");
+  await page.getByRole("heading", { name: "No matching websites" }).waitFor();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  assert.equal((await texts()).length, 3);
+  await filter.selectOption("private");
+  assert.deepEqual((await texts()).sort(), ["Alpha private", "Middle private"]);
+  await filter.selectOption("");
+  await sort.selectOption("az");
+  assert.equal(
+    await page.evaluate(
+      () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+    ),
+    false,
+  );
+  assert.equal(
+    net.paths.filter((p) => p === "GET /api/projects").length,
+    reads,
+    "filter and sort do not refetch projects",
+  );
+  await ui.shot("dashboard-v8");
+  await page.getByRole("button", { name: "Edit website: Alpha private" }).click();
+  await page.locator("#editor").waitFor();
+  assert.equal(await page.locator("#workspaceProjectList").isVisible(), false);
+  assert.ok(net.paths.includes("GET /api/projects/" + a.id));
+  assert.deepEqual([net.errors, net.outside], [[], []]);
+  await ui.context.close();
+  console.log("PASS V8 My Websites dashboard at " + width + "px");
+}
+
 // Without the server's switch, Studio is as it was.
 async function off(browser) {
   const ui = await open(browser, { width: 1440, publishing: false });
@@ -647,19 +716,26 @@ const browser = await chromium.launch({
   args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 try {
-  await Promise.all([
-    journey(browser, 1440),
-    journey(browser, 390),
-    firstSave(browser, 1440, false),
-    firstSave(browser, 390, false),
-    firstSave(browser, 390, true),
-    formReplies(browser, 1440),
-    formReplies(browser, 390),
-    off(browser),
-  ]);
-  console.log(
-    "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out, form replies and switched off, each checked against the public address",
-  );
+  if (process.env.LW_DASHBOARD_ONLY === "1") {
+    await dashboard(browser, 1440);
+    await dashboard(browser, 390);
+  } else {
+    await Promise.all([
+      journey(browser, 1440),
+      journey(browser, 390),
+      firstSave(browser, 1440, false),
+      firstSave(browser, 390, false),
+      firstSave(browser, 390, true),
+      formReplies(browser, 1440),
+      formReplies(browser, 390),
+      off(browser),
+    ]);
+    await dashboard(browser, 1440);
+    await dashboard(browser, 390);
+    console.log(
+      "PASS: publishing inside Studio in Chromium at 1440 and 390 px — saving a new website first, first publish, private Save, update, tab switch, lost reply, unpublish, signed out, form replies and switched off, each checked against the public address",
+    );
+  }
 } finally {
   await browser.close();
   for (const f of cleanup) f();
