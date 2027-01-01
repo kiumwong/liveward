@@ -28,7 +28,7 @@
 // The API token is used only in Authorization headers and never appears in
 // errors, logs or return values.
 import { PUBLIC_HEADERS } from "./sites-worker.mjs";
-import { validDocument } from "./publication.mjs";
+import { MAX_PUBLIC_BYTES, validDocument } from "./publication.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 
 export const SITES_SCRIPT = "liveward-sites";
@@ -38,8 +38,6 @@ const SITE = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ACCOUNT = /^[0-9a-f]{32}$/;
 const HASH = /^[0-9a-f]{32}$/;
 const ORIGIN = /^https:\/\/liveward-sites\.[a-z0-9-]+\.workers\.dev$/;
-// Matches publication.mjs MAX_DOCUMENT (validDocument is the shared check).
-const MAX_DOCUMENT = 160000;
 // Pilot bounds (LW104-CAPACITY). A Workers Free invocation allows 50 database
 // queries and 50 subrequests, and a deploy must read every document that
 // Cloudflare asks for in the same invocation. So the pilot is capped at 20
@@ -437,7 +435,7 @@ export async function deployGeneration({
     manifest[path] = { hash, size: file.body.length };
     byHash.set(hash, { file });
   }
-  if (total > MAX_STATIC_SITES * MAX_DOCUMENT) throw new StaticDeployError("too_large");
+  if (total > MAX_STATIC_SITES * MAX_PUBLIC_BYTES) throw new StaticDeployError("too_large");
   const session = await api(
     "/scripts/" + SITES_SCRIPT + "/assets-upload-session",
     {

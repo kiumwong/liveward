@@ -5,7 +5,14 @@
 // Reuses existing modules: starter-previews.js (exact previews),
 // sign-in.html entry, account-generation-client boundary via injected
 // generation client. No live inference from this module itself.
-import { inspirationFailureCopy, inspirationReadyCopy } from "./lw-landing-inspiration.mjs";
+import { asksForForm } from "./form-request.mjs";
+import {
+  inspirationFailureCopy,
+  inspirationReadyCopy,
+  photoFailureCopy,
+  photoFileCopy,
+} from "./lw-landing-inspiration.mjs";
+import { downscaleUpload, MAX_UPLOAD_URI_CHARS } from "./lw-photo-upload.mjs";
 import {
   selectedNotes,
   instructions,
@@ -186,6 +193,41 @@ export function mountLanding({
   const everyRef = () => [...new Set([...inspireRefs, ...heldPicks().map((held) => held.ref)])];
   let enterPage, leavePage;
   const detections = new WeakMap();
+  // Photos (#176). Images stay in this map only: never in a ref, the saved idea
+  // or getState(). A photo's url is a key made up here, not an address.
+  const isPhoto = (r) => r.kind === "photo";
+  const noun = (r) => (isPhoto(r) ? "photo" : "website");
+  const photoImages = new Map();
+  const photoLooks = new WeakMap();
+  let photoCount = 0;
+  let photoDraft = null;
+  let photoChoice = 0;
+  function clearPhotoDraft() {
+    photoChoice++;
+    photoDraft = null;
+    for (const id of ["lw-photo-file", "lw-photo-trait"]) if ($(id)) $(id).value = "";
+    if ($("lw-photo-rights")) $("lw-photo-rights").checked = false;
+    if ($("lw-photo-error")) $("lw-photo-error").textContent = "";
+    showPhotoDraft();
+  }
+  function showPhotoDraft() {
+    const preview = $("lw-photo-preview");
+    if (!preview?.querySelector) return;
+    preview.hidden = !photoDraft;
+    const img = preview.querySelector("img");
+    if (photoDraft) img.src = photoDraft;
+    else img.removeAttribute("src");
+  }
+  // A photo belongs to the person who chose it, so it never outlives their sign-in.
+  function dropPhotos() {
+    clearPhotoDraft();
+    const had = everyRef().some(isPhoto);
+    showRefs(inspireRefs.filter((r) => !isPhoto(r)).map(copyPicks));
+    beforeInspiration = beforeInspiration?.filter((held) => !isPhoto(held.ref)) ?? null;
+    stagedInspiration = stagedInspiration?.filter((held) => !isPhoto(held.ref)) ?? null;
+    photoImages.clear();
+    return had;
+  }
   let libraryFeatures = [];
   let libraryNotes = {};
   const featureText = () => instructions(libraryFeatures, libraryNotes, committedRefs());
@@ -276,6 +318,7 @@ export function mountLanding({
         if (
           r &&
           typeof r.url === "string" &&
+          !r.url.startsWith("photo:") &&
           inspireRefs.length < 3 &&
           !inspireRefs.some((x) => x.url === r.url)
         )
@@ -302,6 +345,7 @@ export function mountLanding({
         if (
           r &&
           typeof r.url === "string" &&
+          !r.url.startsWith("photo:") &&
           staged.length < 3 &&
           !staged.some((x) => x.ref.url === r.url)
         )
@@ -333,6 +377,8 @@ export function mountLanding({
     libraryFeatures = [];
     libraryNotes = {};
     inspireRefs.length = 0;
+    clearPhotoDraft();
+    photoImages.clear();
     autoName = false;
   }
   function stagedRefs() {
@@ -340,12 +386,14 @@ export function mountLanding({
     return staged.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes, state: undefined }));
   }
   function composerState() {
-    const staged = stagedRefs();
+    // A photo inspiration is never saved: no image, ref or label
+    // in the session draft or sign-in continuation (#176 + #228).
+    const staged = stagedRefs().filter((r) => !isPhoto(r));
     return {
       brief: brief.value,
       siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
-      inspireRefs: committedRefs(),
+      inspireRefs: committedRefs().filter((r) => !isPhoto(r)),
       ...(staged.length ? { stagedRefs: staged } : {}),
       ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
     };
@@ -420,6 +468,7 @@ export function mountLanding({
   }
   function tombstoneSessionDraft(draftId) {
     if (!draftId) return;
+
     try {
       durableStore?.setItem(
         SESSION_DRAFT_CONSUMED_KEY,
@@ -568,6 +617,7 @@ export function mountLanding({
         renderGallery($("lw-landing-search").value);
         renderInspire();
         sync(false);
+
       }
       return;
     }
@@ -997,6 +1047,21 @@ export function mountLanding({
     // The one website action says what it will do: nothing is read unless it says Analyze.
     $("lw-landing-analyze").textContent = canAnalyze() ? "Analyze website" : "Add website";
     $("lw-landing-analyze-hint").hidden = signedIn;
+    for (const url of photoImages.keys())
+      if (!everyRef().some((r) => r.url === url)) photoImages.delete(url);
+    if ($("lw-photo")) {
+      const photos = createController?.photoInspirationSupported === true;
+      $("lw-photo").hidden = !photos;
+      // The photo choice sits below the website form, so the top of the page names it too.
+      if (photos) {
+        $("lw-route-analyze").textContent = "Website or photo";
+        $("lw-inspiration-intro").textContent =
+          "Analyze a website or a photo, or pick layouts from the feature library.";
+      }
+      $("lw-photo-sign-in").hidden = signedIn;
+      $("lw-photo-form").hidden = !signedIn;
+      $("lw-photo-analyze").disabled = !canAnalyze();
+    }
     const t = $("lw-landing-inspiration-toggle");
     // v0.5.9 canonical contract: inspiration is off (#229/#233).
     // Say so up front; restored refs stay removable, never usable.
@@ -1016,17 +1081,18 @@ export function mountLanding({
         r.state === "ready"
           ? inspirationReadyCopy(r.limit)
           : r.state === "failed"
-            ? inspirationFailureCopy(r.code)
+            ? (isPhoto(r) ? photoFailureCopy : inspirationFailureCopy)(r.code)
             : r.state === "checking"
               ? "Checking…"
               : "Will be checked before Create";
-      sp.textContent = r.url + (r.trait ? " — " + r.trait : "");
+      sp.textContent = (r.label ?? r.url) + (r.trait ? " — " + r.trait : "");
       chip.appendChild(sp);
       // Its own line, so a long address never hides what happened.
       const note = doc.createElement("small");
       note.textContent = stateCopy;
       chip.dataset.state = r.state;
       chip.appendChild(note);
+      if (isPhoto(r)) chip.appendChild(photoDetails(r));
       if (
         r.state === "pending" &&
         signedIn &&
@@ -1035,7 +1101,7 @@ export function mountLanding({
       ) {
         const analyze = doc.createElement("button");
         analyze.type = "button";
-        analyze.textContent = "Analyze website";
+        analyze.textContent = "Analyze " + noun(r);
         analyze.disabled = checkingInspiration;
         analyze.onclick = () => checkInspiration(r);
         chip.appendChild(analyze);
@@ -1065,20 +1131,24 @@ export function mountLanding({
             sync();
             if (!chip.isConnected) renderInspire();
           },
+          noun(r),
         );
       }
       if (r.state === "failed") {
         const retry = doc.createElement("button");
         retry.type = "button";
         retry.textContent = "Retry";
-        retry.setAttribute("aria-label", "Retry checking inspiration website " + r.url);
+        retry.setAttribute(
+          "aria-label",
+          "Retry checking inspiration " + noun(r) + " " + (r.label ?? r.url),
+        );
         retry.onclick = () => checkInspiration(r);
         chip.appendChild(retry);
       }
       const x = doc.createElement("button");
       x.type = "button";
       x.textContent = "×";
-      x.setAttribute("aria-label", "Remove inspiration website " + r.url);
+      x.setAttribute("aria-label", "Remove inspiration " + noun(r) + " " + (r.label ?? r.url));
       x.onclick = () => {
         removeReference(r);
         (beforeInspiration ? $("lw-landing-ref") : t).focus();
@@ -1088,7 +1158,43 @@ export function mountLanding({
     });
   }
 
+  // The photo and what was found in it, so the person sees what will be borrowed.
+  function photoDetails(r) {
+    const box = doc.createElement("div");
+    box.className = "lw-photo-found";
+    const img = doc.createElement("img");
+    img.src = photoImages.get(r.url) ?? "";
+    img.alt = "";
+    box.appendChild(img);
+    const look = r.state === "ready" && photoLooks.get(r);
+    if (!look) return box;
+    const colors = doc.createElement("div");
+    colors.className = "lw-photo-colors";
+    colors.setAttribute("role", "img");
+    colors.setAttribute("aria-label", "Main colors: " + look.colors.join(", "));
+    for (const color of look.colors) {
+      const swatch = doc.createElement("i");
+      swatch.style.backgroundColor = color;
+      colors.appendChild(swatch);
+    }
+    box.appendChild(colors);
+    if (look.mood.length) {
+      const mood = doc.createElement("p");
+      mood.textContent = "Mood: " + look.mood.join(", ");
+      box.appendChild(mood);
+    }
+    return box;
+  }
+
   let sessionChange = 0;
+  // The same account checked again keeps its photos; any other account does not.
+  const accountOf = (key) => {
+    try {
+      return JSON.parse(key)?.ref ?? key;
+    } catch {
+      return key;
+    }
+  };
   // Account-changed recheck (Dot 8262324810): the answer may be a
   // transient other-account cookie; the original account can
   // return. Hold its unassociated draft owner-fenced and unshown
@@ -1127,6 +1233,7 @@ export function mountLanding({
       pendingContinuation = null;
       pendingContinuationNonce = null;
     }
+
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
     const firstVerified = v && nextKey !== null && displayedKey === null && !signedIn;
@@ -1145,6 +1252,10 @@ export function mountLanding({
     // not a new owner: keep the last verified key so a fenced
     // persist still binds to that owner (see ownerForWrite).
     displayedKey = nextKey ?? (v ? displayedKey : null);
+
+    const newPerson =
+      signedIn && (!v || (nextKey !== null && !sameIdentity(displayedKeyBefore, nextKey)));
+    const hadPhoto = everyRef().some(isPhoto);
     // Changed account (#230): never keep the previous account's
     // quota copy/state on screen; consent re-checks from scratch.
     if (switched) {
@@ -1209,6 +1320,7 @@ export function mountLanding({
         ref.state = "pending";
       }
     }
+    const photosDropped = newPerson && (hadPhoto || dropPhotos());
     signedIn = v;
     if (v && pendingContinuation && composerEmpty()) {
       applyStoredState(pendingContinuation);
@@ -1247,6 +1359,7 @@ export function mountLanding({
       sync(false);
     }
     renderInspire();
+    if (photosDropped) announce("Your sign-in changed, so your photo was removed.");
     if (v) resumeInterruptedCreate();
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
@@ -1675,6 +1788,63 @@ export function mountLanding({
             : "Website added to Your inspiration, not analyzed yet. Choose Use inspiration to keep it when you sign in.",
       );
   };
+  if ($("lw-photo")) {
+    $("lw-photo-sign-in").onclick = () => {
+      announce("Sign in to add a photo. Your idea is kept.");
+      openDlg($("lw-landing-auth-dialog"));
+    };
+    $("lw-photo-file").onchange = async () => {
+      const file = $("lw-photo-file").files?.[0];
+      if (!file) return;
+      const choice = ++photoChoice;
+      photoDraft = null;
+      showPhotoDraft();
+      $("lw-photo-error").textContent = "";
+      const copy = await downscaleUpload(file, { budgetChars: MAX_UPLOAD_URI_CHARS });
+      // Removed, replaced or signed out while the browser was opening it.
+      if (choice !== photoChoice) return;
+      if (copy.ok) photoDraft = copy.src;
+      else {
+        $("lw-photo-file").value = "";
+        $("lw-photo-error").textContent = photoFileCopy(copy.reason);
+      }
+      showPhotoDraft();
+    };
+    $("lw-photo-preview").querySelector("button").onclick = () => {
+      clearPhotoDraft();
+      $("lw-photo-file").focus();
+    };
+    $("lw-photo-analyze").onclick = () => {
+      const err = $("lw-photo-error");
+      if (!canAnalyze()) return;
+      if (inspireRefs.length >= 3) {
+        err.textContent = "You can use up to three websites and photos. Remove one first.";
+        return;
+      }
+      if (!photoDraft) {
+        err.textContent = "Choose a photo or screenshot first.";
+        return;
+      }
+      if (!$("lw-photo-rights").checked) {
+        err.textContent = "Confirm you have permission to use this image.";
+        return;
+      }
+      const ref = {
+        kind: "photo",
+        url: "photo:" + globalThis.crypto.randomUUID(),
+        label: "Photo " + ++photoCount,
+        trait: $("lw-photo-trait").value.trim().slice(0, 200),
+        authorized: true,
+        state: "pending",
+      };
+      photoImages.set(ref.url, photoDraft);
+      inspireRefs.push(ref);
+      clearPhotoDraft();
+      renderInspire();
+      sync();
+      void checkInspiration(ref);
+    };
+  }
   $("lw-landing-site-name").addEventListener("input", (e) => {
     autoName = false;
     $("lw-landing-project-hint").textContent = e.target.value || "Optional";
@@ -1771,6 +1941,8 @@ export function mountLanding({
           url: r.url,
           trait: r.trait,
           authorized: r.authorized,
+          ...(isPhoto(r) ? { image: photoImages.get(r.url) } : {}),
+
         })),
         everyRef().map((r) => ({ url: r.url })),
       );
@@ -1788,6 +1960,9 @@ export function mountLanding({
         detections.delete(ref);
         ref.state = "pending";
       }
+      // A different person is signed in now, whether or not the page says so yet.
+      if (accountOf(startedKey) !== accountOf(createController?.identityKey?.() ?? null))
+        dropPhotos();
       start.removeAttribute("aria-busy");
       renderInspire();
       sync();
@@ -1799,6 +1974,8 @@ export function mountLanding({
     for (const r of checked)
       if (r.state !== "failed") {
         const detected = result?.detected?.[checked.indexOf(r)];
+        const look = result?.looks?.[checked.indexOf(r)];
+        if (look) photoLooks.set(r, look);
         if (Array.isArray(detected)) {
           const allowed = normalizePicksForSource(detected);
           detections.set(r, allowed);
@@ -1823,8 +2000,11 @@ export function mountLanding({
         if (held)
           announce(
             target.state === "ready"
-              ? "Website checked. Open Inspiration to choose what to use."
-              : "We couldn't check a website in Inspiration. Open Inspiration to retry or remove it.",
+              ? (isPhoto(target) ? "Photo" : "Website") +
+                  " checked. Open Inspiration to choose what to use."
+              : "We couldn't check a " +
+                  noun(target) +
+                  " in Inspiration. Open Inspiration to retry or remove it.",
           );
         else if (createStatus?.dataset.state === "pending") announce("");
         return false;
@@ -1833,7 +2013,7 @@ export function mountLanding({
         announce("Inspiration checked and ready.");
         return true;
       }
-      announce("We couldn't check this website. Retry or remove it.", "error");
+      announce("We couldn't check this " + noun(target) + ". Retry or remove it.", "error");
       if (!moved) focusInspiration();
       return false;
     }
@@ -1850,7 +2030,9 @@ export function mountLanding({
     }
     announce(
       inspireRefs.some((r) => r.state === "failed")
-        ? "We couldn't check an inspiration website. Nothing was generated and no allowance was used. Retry it or remove it, then create. Your idea is kept."
+        ? "We couldn't check an inspiration " +
+            noun(inspireRefs.find((r) => r.state === "failed")) +
+            ". Nothing was generated and no allowance was used. Retry it or remove it, then create. Your idea is kept."
         : "Your inspiration changed while it was being checked. Choose Create website again when it looks right. Your idea is kept.",
       "error",
     );
@@ -1955,6 +2137,8 @@ export function mountLanding({
     const review = $("lw-note-review");
     review.hidden = !text;
     review.querySelector("p").textContent = text.trim();
+    const formNote = $("lw-landing-form-note");
+    if (formNote) formNote.hidden = !asksForForm(brief.value + text);
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
@@ -2488,6 +2672,8 @@ export function mountLanding({
       else showRefs(initial);
       $("lw-landing-inspiration-toggle").setAttribute("aria-expanded", "false");
       $("lw-landing-rights").checked = false;
+      if (outcome === "discard") clearPhotoDraft();
+      else if ($("lw-photo-rights")) $("lw-photo-rights").checked = false;
       $("lw-landing-inspire-error").textContent = "";
       renderInspire();
       sync();

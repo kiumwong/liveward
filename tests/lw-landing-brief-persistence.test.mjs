@@ -331,6 +331,7 @@ test("clarify Dismiss/Escape keeps the typed goal for reopening", async () => {
   assert.match(
     landing,
     /if \(!\$\("lw-landing-clarify-goal"\)\.value\) clarifyType = selectedTemplate;/,
+
   );
 });
 
@@ -592,4 +593,11 @@ test("legacy copies in either store are discarded, never migrated", async () => 
   const staleSession = parseStoredLandingState(state(NOW - 5000, "stale"), NOW);
   assert.equal(decideRestore({ durable: live, session: legacy }).source, "durable");
   assert.equal(decideRestore({ durable: cleared, session: staleSession }).source, "durable");
+});
+
+test("photo inspiration is never saved in the session draft (#176 + #228)", async () => {
+  const landing = await read("public/lw-landing.mjs");
+  assert.match(landing, /stagedRefs\(\)\.filter\(\(r\) => !isPhoto\(r\)\)/);
+  assert.match(landing, /committedRefs\(\)\.filter\(\(r\) => !isPhoto\(r\)\)/);
+  assert.match(landing, /!r\.url\.startsWith\("photo:"\)/);
 });

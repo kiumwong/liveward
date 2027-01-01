@@ -102,3 +102,15 @@ Founder preference (December 31, 2026): place the existing Design, Sections, Ref
 ## Founder personal allowance (#76, December 31, 2026)
 
 The optional private Worker secret `FOUNDER_ALLOWANCE_ACCOUNT_ID` identifies exactly one already-verified immutable account UUID. Missing, malformed or nonmatching configuration retains the existing personal limits. Only the actor-fenced canonical reservation and quota projection may exempt this account from the personal 2 Generate/3 Refine caps. The shared 25 attempts and 10,000 reserved neurons per UTC day, one-active-operation, provider restrictions, session/ownership fences, replay accounting and ordinary customer limits remain unchanged. The founder UI describes one shared pool, not unlimited provider usage. This is not an admin role or paid entitlement. No new schema or resources; configuration and rollback (remove the private binding, restore normal personal limits) require founder-approved release coordination. Never publish the binding value, email, account identifier or subject.
+
+## Forms and plans (#62, December 31, 2026)
+
+**Proposed, not final.** Dave suggested in the project thread that working forms belong in paid plans, with one form for everyone for now. The founder hasn't approved plan eligibility, limits or prices for forms. `src/plan-capabilities.mjs` holds the placeholder: one form per website for every account. Nothing is sold and forms stay off. See [V0.6-forms.md](V0.6-forms.md#plans).
+
+## Opening forms (#62, December 31, 2026)
+
+Founder decision (Dave, decision card in the project thread): open working forms to every account, for free, without waiting for an attorney's check of the privacy wording. Forms keep the contact address already on Liveward's website. This covers the replies database, the change to the websites database, the spam check, the forms service and switching forms on. It doesn't cover email, paid services or which plans include forms.
+
+## Photo or screenshot as inspiration (#176, January 1, 2027)
+
+Founder decision (Dave, decision card in the project thread): build "borrow the look", switched off. Workers AI reads one image and returns only colors, mood words and Feature Library layouts from fixed lists. A live model test, the privacy wording, release and switch-on each still need the founder's approval. See [scope and limits](reference-system-roadmap.md#photo-or-screenshot-as-inspiration-176-2027-01-01).

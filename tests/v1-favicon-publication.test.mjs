@@ -50,7 +50,7 @@ test("publisher only adds bounded PNG for marked confirmed v1 and does not touch
   );
 });
 
-test("publisher keeps existing artifact cap: if PNG does not fit, original valid page remains icon-free", async () => {
+test("a saved page near its own size limit still gets its icon and badge when published", async () => {
   const sample = await prepareNewSavedFavicon(html("x"), { siteName: "Cafe" });
   const overhead = (await builder("free", false)(stripSavedFaviconMarker(sample), context)).length;
   const n = MAX_DOCUMENT_CHARS - overhead - 32 + 1;
@@ -59,8 +59,8 @@ test("publisher keeps existing artifact cap: if PNG does not fit, original valid
   const ordinary = await builder("free", false)(stripSavedFaviconMarker(near), context);
   assert.equal(ordinary.length, MAX_DOCUMENT_CHARS - 32);
   const actual = await builder()(near, context);
-  assert.equal(actual, ordinary, "must not exceed old cap or change badge");
+  assert.ok(actual.length > MAX_DOCUMENT_CHARS, "publishing has room beyond the saved limit");
   assert.equal(validDocument(actual), true);
-  assert.equal(icon(actual), undefined);
+  assert.ok(icon(actual));
   assert.equal(actual.split(BADGE_HTML).length - 1, 1);
 });

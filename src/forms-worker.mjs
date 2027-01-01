@@ -149,18 +149,27 @@ async function firstStep(env, { fields, params, binding, formId, site, now }) {
 }
 
 // Linked beside every working form. It is served here, not by Studio, so it is
-// public only once forms are.
+// public only once forms are. Every sentence must match what the code does, and
+// the reasons for each part are in docs/V0.6-forms-privacy.md. Change the date
+// with the words, and set it on the day forms go live.
+const PRIVACY_DATE = "January 1, 2027";
 const privacy = () =>
   page(
     200,
     "Form privacy",
-    "<p>This page is about forms on websites made with Liveward.</p>" +
-      "<h2>Who gets your answers</h2><p>The owner of the website you sent the form from. They decide how to use your answers. Their contact address is next to the form. Ask them to see, correct or delete what you sent.</p>" +
-      "<h2>What Liveward does</h2><p>We store your answers and the time you sent them, so the owner can read, download and delete them. We don’t use them for anything else.</p>" +
-      "<p>Our hosting provider, Cloudflare, processes them for us. Its Turnstile check confirms you’re a person. We use your network address for a moment to limit spam, and don’t store it with your answers.</p>" +
+    `<p>This notice covers forms on websites made with Liveward. In effect from ${PRIVACY_DATE}.</p>` +
+      "<h2>What is collected</h2><p>What you type or choose in the form, such as your name, email address, phone number or message, and the time you sent it.</p>" +
+      "<p>We also use your network address for a moment to limit spam. We don’t store it with your answers. Our spam check, Cloudflare Turnstile, looks at your network address and browser details to confirm you’re a person. Cloudflare also uses them to get better at spotting bots. See the " +
+      '<a href="https://www.cloudflare.com/turnstile-privacy-policy/">Turnstile Privacy Addendum</a>.</p>' +
+      "<h2>Who gets your answers</h2><p>The owner of the website you sent the form from. They decide how to use your answers. Liveward stores the answers for them, and our hosting provider, Cloudflare, processes them for us. We may also have to share them if the law requires it.</p>" +
+      "<p>Liveward doesn’t sell your answers or use them for ads.</p>" +
+      "<h2>Tracking</h2><p>Liveward doesn’t follow you across other websites, so we do nothing different when your browser sends a “Do Not Track” signal.</p>" +
       "<h2>How long we keep them</h2><p>Up to 12 months. We delete them sooner if the owner does, or 30 days after the form goes offline. Deleted answers can stay in backups for up to 30 more days. The owner may keep their own copy.</p>" +
-      "<h2>What not to send</h2><p>Never send passwords, card or bank details, or identity numbers through these forms.</p>" +
-      '<h2>Contact Liveward</h2><p>Email <a href="mailto:job1000@muse.ai">job1000@muse.ai</a> if you can’t reach the owner, or to report a form.</p>',
+      "<h2>See, correct or delete your answers</h2><p>Ask the owner. Their contact address is next to the form. To correct an answer, have it deleted and send the form again. If they don’t reply, email us the address of the website, the contact address next to the form and about when you sent it. Don’t send us your answers again. We may need to check that they are yours.</p>" +
+      "<h2>What not to send</h2><p>Never send passwords, card or bank details, identity numbers or health details through these forms.</p>" +
+      "<h2>Children and teens</h2><p>These forms aren’t for websites aimed at people under 18. If you think a child has sent one, email us and we’ll delete it.</p>" +
+      "<h2>Changes</h2><p>We post any change on this page with a new date.</p>" +
+      '<h2>Contact Liveward</h2><p>Email <a href="mailto:job1000@muse.ai">job1000@muse.ai</a> with a privacy question, or to report a form.</p>',
   );
 
 const ready = (env) =>

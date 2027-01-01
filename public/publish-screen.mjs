@@ -28,7 +28,7 @@ const ADDRESS_HELP =
   "Use 3 to 63 lowercase letters, numbers and single hyphens. Start and end with a letter or number.";
 const CONTACT_HELP = "Enter an email address, such as hello@example.com.";
 const CONTACT_USE =
-  "Anyone who visits can see it. People use it to ask what you keep about them, or to have it deleted.";
+  "Anyone who visits can see this email. People use it to ask about their answers or have them deleted. We never fill in your sign-in email for you.";
 const MESSAGES = {
   invalid_contact: CONTACT_HELP,
   invalid_address: "That name isn’t available. Try a different one.",
@@ -48,14 +48,29 @@ const limitText = (limit, upgrade) =>
   limit === 0
     ? `Your plan doesn’t include a live website.${upgrade ? " Upgrade to publish this one." : ""} Your draft is saved.`
     : `Your plan includes ${limit} live ${limit === 1 ? "website" : "websites"}. Unpublish another website${upgrade ? " or upgrade your plan" : ""} to publish this one. Your draft is saved.`;
-const repliesText = ({ on, paused, total, fresh }) =>
-  [
-    fresh ? `${fresh} new.` : "",
-    total ? `${total} ${total === 1 ? "reply" : "replies"} in all.` : "No replies yet.",
-    !on ? "The form is offline." : paused ? "The form isn’t taking replies." : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+// The Form replies card: [dot, label, text].
+function formStatus(form, live) {
+  if (!form)
+    return live
+      ? ["off", "Offline", "The form on your live website is off."]
+      : [
+          "off",
+          "Not published",
+          "Your draft has a form. Choose whether to take replies when publishing.",
+        ];
+  const { on, paused, total, fresh } = form;
+  const count =
+    (fresh ? `${fresh} new · ` : "") +
+    (total ? `${total} ${total === 1 ? "reply" : "replies"} in all.` : "No replies yet.");
+  if (!on) return ["off", "Offline", "The form is offline. " + count];
+  if (paused)
+    return ["off", "Stopped", "Your form stays visible, but nobody can send it. " + count];
+  return [
+    "on",
+    "Taking replies",
+    total ? count : count + " When someone sends your form, answers appear here.",
+  ];
+}
 const SESSION = new Set(["session_ended", "session_changed"]);
 
 let screens = 0;
@@ -154,26 +169,29 @@ export function mountPublishScreen({
   const save = button("Save private draft", saveDraft);
   const preview = button("Preview website", () => review("preview"));
   const exportHtml = button("Export HTML", () => onExport?.());
-  const formState = h("p");
-  const readReplies = button("Read replies", () => onReplies());
-  const formChoice = button("", () => review("form"));
+  const formState = h("span", { className: "lwp-state" });
+  const formText = h("p");
+  const readReplies = button("Read replies", () => onReplies(), true);
+  const formChoice = button("Form settings", () => review("form"));
   const formCard = h(
     "div",
     { className: "lwp-paper lwp-stack", hidden: true },
-    h("h2", {}, "Form replies"),
-    formState,
+    h("div", { className: "lwp-line lwp-spread" }, h("h2", {}, "Form replies"), formState),
+    formText,
     h("div", { className: "lwp-line" }, readReplies, formChoice),
+    h("small", {}, "One working form per website for now. Other forms stay off."),
   );
   save.hidden = !onSave;
   exportHtml.hidden = !onExport;
 
   const dialogTitle = h("h2", { id: uid + "dialog" });
-  const dialogBody = h("div");
+  const dialogClose = button("✕", () => dialog.close());
+  const dialogBody = h("div", { className: "lwp-dialog-body" });
   const dialogActions = h("div", { className: "lwp-line lwp-end" });
   const dialog = h(
     "dialog",
     { className: "lwp-dialog", "aria-labelledby": uid + "dialog" },
-    dialogTitle,
+    h("div", { className: "lwp-dialog-top" }, dialogTitle, dialogClose),
     dialogBody,
     dialogActions,
   );
@@ -394,14 +412,16 @@ export function mountPublishScreen({
     check.disabled = !!busy;
     plans.hidden = !onUpgrade || ended || failed || !!lost || !full();
     const form = ended ? null : site?.form;
-    // A live form can be turned on or off without another change to the page.
-    const choosable = !ended && site?.forms === true && site.status === "live" && hasForm();
+    // A form can be turned on or off without another change to the page.
+    const choosable = !ended && site?.forms === true && settled && hasForm();
     readReplies.hidden = !form || !onReplies;
     formChoice.hidden = !choosable;
-    formChoice.textContent = form?.on ? "Form settings" : "Turn on form";
-    formChoice.disabled = quiet || !!lost || !revisionId || !!unsaved;
+    formChoice.disabled = quiet || !!lost || !valid || !revisionId || !!unsaved || full();
     formCard.hidden = readReplies.hidden && formChoice.hidden;
-    formState.textContent = form ? repliesText(form) : "The form on your live website is off.";
+    const [dot, label, text] = formStatus(form, site?.status === "live");
+    formState.dataset.state = dot;
+    formState.textContent = label;
+    formText.textContent = text;
     saved.textContent = unsaved
       ? "You have changes that aren’t saved."
       : revisionId
@@ -497,9 +517,12 @@ export function mountPublishScreen({
     remember(null);
   }
 
-  // `act` returns false to keep the question open. `no` replaces Cancel.
-  function ask(heading, body, yes, act, no) {
+  // `act` returns false to keep the question open. `no` is a second answer and
+  // `close` names the ✕. Returns the button that says yes.
+  function ask(heading, body, yes, act, { no, close } = {}) {
     dialogTitle.textContent = heading;
+    dialogClose.hidden = !close;
+    if (close) dialogClose.setAttribute("aria-label", close);
     dialogBody.replaceChildren(...body);
     const cancel = button("Cancel", () => dialog.close());
     const go = button(
@@ -512,21 +535,32 @@ export function mountPublishScreen({
     dialogActions.replaceChildren(cancel, ...(no ? [no] : []), go);
     if (!dialog.open) dialog.showModal();
     cancel.focus();
+    return go;
   }
   // Shown before the publish question when the page has a form that can work.
-  function askForm(revisionId) {
+  function askForm(revisionId, several) {
+    const ready = () => !!contact.value.trim() && contact.checkValidity();
+    const allow = () => (turnOn.disabled = !ready() || !agree.checked);
     const contact = h("input", {
       type: "email",
       id: uid + "contact",
       maxLength: 254,
       autocomplete: "email",
+      placeholder: "hello@example.com",
       value: site.form?.contact ?? "",
       "aria-describedby": uid + "contact-help",
       oninput: () => {
         contact.removeAttribute("aria-invalid");
-        help.textContent = CONTACT_USE;
+        if (help.textContent !== CONTACT_USE) help.textContent = CONTACT_USE;
+        allow();
+      },
+      onchange: () => {
+        if (!contact.value || ready()) return;
+        contact.setAttribute("aria-invalid", "true");
+        help.textContent = CONTACT_HELP;
       },
     });
+    const agree = h("input", { type: "checkbox", required: true, onchange: allow });
     const help = h("small", { id: uid + "contact-help", role: "status" }, CONTACT_USE);
     const next = (form) => {
       if (getSaved().revisionId === revisionId) review("publish", form);
@@ -535,36 +569,55 @@ export function mountPublishScreen({
         render();
       }
     };
-    ask(
+    const turnOn = ask(
       "Turn on your form?",
       [
         h(
           "p",
           {},
-          "This website has a form. Turn it on and visitors can send you their answers. You read them here in Liveward, and Liveward keeps them for up to 12 months.",
+          "Your website has a form. Turn it on so visitors can send replies when you publish, or leave it off. You read replies here in Liveward, which keeps them for up to 12 months.",
         ),
         h("label", { htmlFor: contact.id }, "Contact email shown next to the form", contact),
         help,
+        h(
+          "label",
+          { className: "lwp-agree" },
+          agree,
+          h(
+            "span",
+            {},
+            "By turning it on, you agree to use the answers only for what your form says, to follow the privacy laws that apply to you, and not to ask for health, payment or identity details. Forms can’t be used on websites for children or teens under 18.",
+          ),
+        ),
+        ...(several
+          ? [
+              h(
+                "p",
+                { className: "lwp-notice" },
+                "Only one form can be turned on per website. Other forms will be published switched off.",
+              ),
+            ]
+          : []),
       ],
       "Turn on form",
       () => {
-        contact.value = contact.value.trim();
-        if (!contact.value || !contact.checkValidity()) {
-          contact.setAttribute("aria-invalid", "true");
-          help.textContent = CONTACT_HELP;
-          contact.focus();
-          return false;
-        }
-        next({ contact: contact.value });
+        if (!ready() || !agree.checked) return false;
+        next({ contact: contact.value.trim() });
       },
-      button("Leave it off", () => {
-        dialog.close();
-        next(null);
-      }),
+      {
+        no: button("Leave it off", () => {
+          dialog.close();
+          next(null);
+        }),
+        close: "Close form settings",
+      },
     );
+    allow();
+    contact.focus();
   }
   // What the publish question says about the page's forms.
-  function formWarning(html, form, count) {
+  function formWarning(html, form, count, several) {
+    const settings = () => askForm(getSaved().revisionId, several);
     const off = html.includes("<div data-liveward-form");
     if (form && count)
       return [
@@ -578,7 +631,7 @@ export function mountPublishScreen({
               ? " Another form on this page can’t be turned on, and will show switched off."
               : ""),
         ),
-        button("Form settings", () => askForm(getSaved().revisionId)),
+        button("Form settings", settings),
       ];
     if (!off) return [];
     return [
@@ -593,7 +646,7 @@ export function mountPublishScreen({
         " Visitors will see it switched off and can’t send you anything. Add another way to reach you, such as an email address or phone number." +
           (site.form?.total ? " The replies you have are deleted after 30 days." : ""),
       ),
-      ...(count ? [button("Form settings", () => askForm(getSaved().revisionId))] : []),
+      ...(count ? [button("Form settings", settings)] : []),
     ];
   }
   function show(html) {
@@ -627,13 +680,14 @@ export function mountPublishScreen({
     if (purpose === "preview") return show(page.value.html);
     if (!site) return;
     const forms = page.value.forms ?? 0;
+    const several = (page.value.html.match(/<form\b|<div data-liveward-form/gi)?.length ?? 0) > 1;
     if (purpose === "form" && !forms) {
       message =
         "This form can’t be turned on. Forms can’t ask for passwords, files or card details.";
       return render();
     }
     if (forms && choice === undefined && (purpose === "form" || !chosen))
-      return askForm(revisionId);
+      return askForm(revisionId, several);
     const updating = site.status === "live";
     const body = {
       operationId: newId(),
@@ -655,7 +709,7 @@ export function mountPublishScreen({
             ? "Visitors at " + url + " will see this saved version."
             : "Your website will be public at " + url + ". Anyone with the link can open it.",
         ),
-        ...formWarning(page.value.html, chosen, forms),
+        ...formWarning(page.value.html, chosen, forms, several),
         ...(firstTime() ? [h("p", {}, "You can’t change this address later.")] : []),
         button("Preview this version", () => show(page.value.html)),
       ],

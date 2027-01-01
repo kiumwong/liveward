@@ -190,6 +190,7 @@ try {
     "studio-host-bridge.mjs",
     "studio-section-config-client.mjs",
     "section-generated.mjs",
+    "form-request.mjs",
     "lw-landing.mjs",
     "lw-landing-data.mjs",
     "lw-landing-create.mjs",

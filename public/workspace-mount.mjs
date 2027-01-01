@@ -30,7 +30,7 @@
 //   across dashboard re-renders and moved to the heading on
 //   dashboard navigation.
 import { generatedSectionsFor } from "./section-generated.mjs";
-import { cloudDraftConsent } from "./cloud-draft-consent.mjs";
+import { cloudDraftConsent, cloudAutosaveConsent } from "./cloud-draft-consent.mjs";
 import {
   createSession,
   acceptIdentityRead,
@@ -255,6 +255,10 @@ export function createStudioMount({
   // Explicit isolated candidate only; production join does not opt in.
   savedFaviconEnabled = false,
   applyFirstSaveHtml = null,
+  canAutosaveCanonical = () => false,
+  rollingAutosaveMs = 10000,
+  rollingAutosave = false,
+  createRollingDraftController = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -279,8 +283,14 @@ export function createStudioMount({
   // rename/delete/restore) fail closed and send nothing.
   const canonicalAdapter =
     suppliedCanonicalAdapter ??
-    createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml });
+    createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml, rollingAutosave });
+  if (canonicalAdapter.rollingEnabled && typeof createRollingDraftController !== "function")
+    throw Error("Rolling autosave composition unavailable");
   let canonicalHead = null;
+  let canonicalStructuredHead = false;
+  let confirmedRollingBaseHtml = null;
+  let rollingController = null;
+  const rollingSaveBlockedCopy = "Save not completed — your changes are still here";
   let canonicalSiteTitle = null;
   let canonicalOwner = null;
   let canonicalSelection = 0;
@@ -397,6 +407,33 @@ export function createStudioMount({
   });
   const checkBtn = section.querySelector("#workspaceCheckSave");
   const recoverBtn = section.querySelector("#workspaceRecoverLocal");
+  const rollingActions = doc.createElement("div");
+  rollingActions.id = "workspaceRollingActions";
+  rollingActions.className = "row";
+  rollingActions.setAttribute("role", "group");
+  rollingActions.setAttribute("aria-label", "Working draft actions");
+  rollingActions.hidden = true;
+  const rollingRecover = doc.createElement("button");
+  rollingRecover.type = "button";
+  rollingRecover.id = "workspaceRollingRecover";
+  rollingRecover.textContent = "Recover working draft";
+  const rollingDiscard = doc.createElement("button");
+  rollingDiscard.type = "button";
+  rollingDiscard.id = "workspaceRollingDiscard";
+  rollingDiscard.textContent = "Discard working draft";
+  const rollingExport = doc.createElement("button");
+  rollingExport.type = "button";
+  rollingExport.id = "workspaceRollingExport";
+  rollingExport.textContent = "Export working draft";
+  const rollingCheck = doc.createElement("button");
+  rollingCheck.type = "button";
+  rollingCheck.id = "workspaceRollingCheck";
+  rollingCheck.textContent = "Check working draft";
+  for (const node of [rollingRecover, rollingExport, rollingDiscard, rollingCheck]) {
+    node.hidden = true;
+    rollingActions.appendChild(node);
+  }
+  if (canonicalAdapter.rollingEnabled) section.appendChild(rollingActions);
   const createBox = doc.createElement("div");
   createBox.id = "workspaceCreateBox";
   const createTitle = doc.createElement("input");
@@ -509,6 +546,34 @@ export function createStudioMount({
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
   const saveBtn = section.querySelector("#workspaceSave");
   const historyBtn = section.querySelector("#workspaceHistory");
+  // The canonical V8 editor owns the visible header. Reuse the same
+  // account-scoped action nodes (and their original handlers), never
+  // mount a second dashboard or Create form over the editor.
+  const v8EditorHeader =
+    dashboardV8Enabled && canonicalAdapter.enabled
+      ? editorEl?.querySelector?.(".editor-head")
+      : null;
+  const placeV8Workspace = (inEditor) => {
+    if (!v8EditorHeader || !editorEl?.parentNode || !v8EditorHeader.after) return;
+    if (inEditor) {
+      if (section.parentNode !== editorEl) v8EditorHeader.after(section);
+      const review = doc.getElementById?.("reviewButton");
+      const undo = doc.getElementById?.("undoButton");
+      if (undo?.parentNode === v8EditorHeader && historyBtn.parentNode !== v8EditorHeader)
+        v8EditorHeader.insertBefore(historyBtn, undo);
+      if (review?.parentNode === v8EditorHeader) {
+        if (checkBtn.parentNode !== v8EditorHeader) v8EditorHeader.insertBefore(checkBtn, review);
+        if (saveBtn.parentNode !== v8EditorHeader) v8EditorHeader.insertBefore(saveBtn, review);
+      }
+      section.removeAttribute?.("aria-labelledby");
+      section.setAttribute("aria-label", "Private website actions");
+    } else {
+      if (section.parentNode === editorEl) editorEl.parentNode.insertBefore(section, editorEl);
+      section.removeAttribute?.("aria-label");
+      section.setAttribute("aria-labelledby", "workspaceMountTitle");
+    }
+    titleEl.hidden = inEditor;
+  };
   const publishNoteEl = section.querySelector("#workspacePublishNote");
   const projectSearchLabelEl = section.querySelector("#lw-workspace-project-search-label");
   const showNote = (el, text) => {
@@ -667,7 +732,12 @@ export function createStudioMount({
     // bleed into the My-websites dashboard stage (Job 8098593476).
     const onDashboard = mountStage === "projects";
     const v8Dashboard = dashboardV8Enabled && canonicalAdapter.enabled && onDashboard;
-    if (section.dataset) section.dataset.v8Dashboard = String(v8Dashboard);
+    const inV8Editor = mountStage === "editor" && !!v8EditorHeader;
+    placeV8Workspace(inV8Editor);
+    if (section.dataset) {
+      section.dataset.v8Dashboard = String(v8Dashboard);
+      section.dataset.v8Editor = String(inV8Editor);
+    }
     if (dashboardV8Enabled) {
       titleEl.textContent = v8Dashboard ? "My websites" : "Your websites";
       titleEl.setAttribute("aria-level", v8Dashboard ? "1" : "2");
@@ -687,11 +757,64 @@ export function createStudioMount({
     historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     if (restorePanelHost) restorePanelHost.hidden = historyEl.hidden;
     if (historyRestoreEnabled) {
-      saveBtn.disabled = restorePending();
       historyBtn.disabled = restorePending();
       checkBtn.disabled = restorePending();
     }
-    if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    if (publishNoteEl)
+      publishNoteEl.hidden = inV8Editor || onDashboard || !identityActive || !hasActiveProject;
+    const rollingView = rollingController?.view();
+    const rollingVisible =
+      !!rollingView &&
+      !!canonicalHead &&
+      identityActive &&
+      !onDashboard &&
+      (mountStage === null || mountStage === "editor") &&
+      !returnChecking;
+    // A private-draft read is not a replacement for the immutable Save state.
+    // Do not let the person dispatch a Save until the read/write fence settles.
+    const rollingPending = rollingVisible && ["checking", "writing"].includes(rollingView.phase);
+    saveBtn.disabled = (historyRestoreEnabled && restorePending()) || !!rollingPending;
+    const rollingCopyChoice =
+      rollingVisible &&
+      !canonicalBusy &&
+      !saveUnknown &&
+      ["choice", "stale"].includes(rollingView.phase);
+    const rollingCopyResolved =
+      rollingVisible &&
+      !canonicalBusy &&
+      !saveUnknown &&
+      ["autosaved", "unsaved", "failed", "paused", "limited"].includes(rollingView.phase) &&
+      rollingView.hasCopy;
+    rollingRecover.hidden =
+      !rollingCopyChoice || rollingView.phase !== "choice" || editorBuffer.view().dirty;
+    rollingDiscard.hidden = !(rollingCopyChoice || rollingCopyResolved);
+    rollingExport.hidden = rollingDiscard.hidden;
+    rollingCheck.hidden =
+      !rollingVisible ||
+      canonicalBusy ||
+      saveUnknown ||
+      !["unavailable", "paused", "limited"].includes(rollingView.phase);
+    rollingActions.hidden =
+      rollingRecover.hidden && rollingDiscard.hidden && rollingExport.hidden && rollingCheck.hidden;
+    const rollingLabel =
+      rollingVisible &&
+      !canonicalBusy &&
+      !saveUnknown &&
+      !canonicalConflict &&
+      !canonicalCapacity &&
+      externalSaveLabel !== rollingSaveBlockedCopy
+        ? ({
+            checking: rollingView.hasCopy ? "Checking working draft…" : null,
+            choice: "A private working draft is available — recover or discard",
+            stale: "Working draft is based on an older saved version — export or discard",
+            writing: "Autosaving working draft…",
+            autosaved: "Autosaved working draft — Save to keep a version",
+            failed: "Working draft not autosaved — use Save or export",
+            paused: "Autosave paused — use Save or check working draft",
+            limited: "Daily autosave limit reached — use Save to keep changes",
+            unavailable: "Working draft unconfirmed — check before saving",
+          }[rollingView.phase] ?? null)
+        : null;
     const saveLabel = returnChecking
       ? "Checking saved website…"
       : checking || !session.identity
@@ -703,7 +826,8 @@ export function createStudioMount({
               // neutral after saving; "Saved"/"Unsaved changes"
               // belong to the editor stage only.
               "Choose a website to open, or create a new one."
-            : (externalSaveLabel ??
+            : (rollingLabel ??
+              externalSaveLabel ??
               // #227: no active project on the dashboard is not
               // "Not saved yet" — saved websites may already exist.
               (mountStage === "projects" || !hasActiveProject
@@ -720,6 +844,10 @@ export function createStudioMount({
       if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
     }
     lastSaveLabel = saveLabel;
+    if (section.dataset)
+      section.dataset.quietSave = String(
+        inV8Editor && ["Saved", "Saving…", "Unsaved changes", "Not saved yet"].includes(saveLabel),
+      );
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
@@ -738,9 +866,13 @@ export function createStudioMount({
     announcer.announceSaveState(statusEl.textContent);
     checkBtn.hidden =
       mountStage === "projects" ||
-      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
+      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown) ||
+      (inV8Editor && !saveUnknown && !canonicalConflict && !listRevisionMismatch);
     createBox.hidden =
-      !canonicalAdapter.enabled || session.identity?.status !== "active" || v8Dashboard;
+      !canonicalAdapter.enabled ||
+      session.identity?.status !== "active" ||
+      v8Dashboard ||
+      inV8Editor;
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
     createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
     createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
@@ -840,6 +972,9 @@ export function createStudioMount({
     if (canonicalAdapter.enabled) {
       canonicalSelection += 1;
       canonicalHead = null;
+      canonicalStructuredHead = false;
+      confirmedRollingBaseHtml = null;
+      rollingController?.clear({ silent: true });
       canonicalSiteTitle = null;
       canonicalOwner = null;
       canonicalBusy = false;
@@ -1505,6 +1640,9 @@ export function createStudioMount({
     const current = ++canonicalSelection;
     canonicalCapacity = false;
     canonicalHead = null; // no Save while the new exact reopen is pending
+    canonicalStructuredHead = false;
+    confirmedRollingBaseHtml = null;
+    rollingController?.clear({ silent: true });
     canonicalOwner = null;
     const beforeEdit = canonicalEditVersion;
     const result = await canonicalAdapter.open(project?.projectId, { paint: false });
@@ -1597,6 +1735,8 @@ export function createStudioMount({
       revisionId: opened.revisionId,
       draftVersion: opened.draftVersion,
     };
+    canonicalStructuredHead = opened.structured === true;
+    confirmedRollingBaseHtml = opened.revisionId ? opened.html : null;
     canonicalSiteTitle = opened.title;
     canonicalEditVersion = canonicalSavedVersion = 0;
     canonicalAttempt = null;
@@ -1616,6 +1756,7 @@ export function createStudioMount({
     historyEl.innerHTML = "";
     showNote(actionNoteEl, "");
     render();
+    void rollingController?.bind(canonicalHead, { structured: canonicalStructuredHead });
     return next;
   }
   // This is an ephemeral view preference, never an authorization or cached draft.
@@ -1792,13 +1933,13 @@ export function createStudioMount({
         projectId: canonicalHead.projectId,
         draftVersion: canonicalHead.draftVersion,
       });
-      return edit(draft.html);
+      return edit(draft.html, { rolling: false });
     } catch {
       return { action: "blocked", reason: "paint_failed" };
     }
   }
 
-  function edit(html) {
+  function edit(html, { rolling = true } = {}) {
     cancelReturnView();
     if (canonicalAdapter.enabled) {
       if (!canonicalHead || !identityMatches(session.identity))
@@ -1821,6 +1962,7 @@ export function createStudioMount({
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
           : "Unsaved changes";
+      if (rolling) rollingController?.queue(draft);
       render();
       return { action: saveUnknown ? "held_unknown_receipt" : "dirty" };
     }
@@ -1933,6 +2075,12 @@ export function createStudioMount({
         }
       }
     }
+    const promotion = rollingController?.promotion() ?? { allowed: true };
+    if (!promotion.allowed) {
+      showNote(actionNoteEl, "Resolve the private working draft before saving a new version.");
+      render();
+      return { action: "blocked", reason: promotion.reason };
+    }
     const version = canonicalEditVersion;
     const html = getDraftHtml();
     let headSaved = false;
@@ -1950,7 +2098,17 @@ export function createStudioMount({
     render();
     let result;
     try {
-      result = await canonicalAdapter.save(head.projectId, html);
+      result = await canonicalAdapter.save(
+        head.projectId,
+        html,
+        promotion.rollingToken
+          ? {
+              baseRevisionId: head.revisionId,
+              draftVersion: head.draftVersion,
+              rollingToken: promotion.rollingToken,
+            }
+          : null,
+      );
     } finally {
       if (selection === canonicalSelection) canonicalBusy = false;
     }
@@ -1964,6 +2122,9 @@ export function createStudioMount({
         draftVersion: result.draftVersion,
       };
       canonicalSavedVersion = version;
+      canonicalStructuredHead = head.draftVersion === 0 && !!generatedSectionsFor(html);
+      confirmedRollingBaseHtml = html;
+      rollingController?.clear({ silent: true });
       verifiedWorkspacePorts?.currentBuffer()?.discard({
         projectId: head.projectId,
         baseRevisionId: head.revisionId,
@@ -1984,12 +2145,24 @@ export function createStudioMount({
       canonicalAttempt = null;
       canonicalConflict = result.kind === "newer_revision" || result.kind === "conflict";
       canonicalCapacity = result.reason === "capacity" && !canonicalConflict;
-      if (canonicalCapacity) editorBuffer.resolveUnknown({ outcome: "not_saved" });
+      const rollingSaveBlocked =
+        !!promotion.rollingToken &&
+        ["storage_unavailable", "local_only", "invalid", "busy", "unsupported_revision"].includes(
+          result.reason,
+        );
+      if (canonicalCapacity || rollingSaveBlocked)
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
       externalSaveLabel = canonicalConflict
         ? "A newer version exists — reopen before saving"
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
-          : "Unsaved changes";
+          : rollingSaveBlocked
+            ? rollingSaveBlockedCopy
+            : "Unsaved changes";
+      if (result.reason === "rolling_resolution_required") {
+        void rollingController?.refresh();
+        showNote(actionNoteEl, "A working draft exists. Check or resolve it before saving.");
+      }
       if (result.reason === "local_only") {
         showNote(
           actionNoteEl,
@@ -2002,6 +2175,17 @@ export function createStudioMount({
     // its first revision), so editors bound to it, like Sections, re-sync
     // while the person stays in the editor.
     if (headSaved) {
+      const savedHead = canonicalHead;
+      const bind = rollingController?.bind(savedHead, { structured: canonicalStructuredHead });
+      if (bind)
+        void bind.then(() => {
+          if (
+            canonicalHead === savedHead &&
+            canonicalEditVersion !== version &&
+            editorBuffer.view().dirty
+          )
+            rollingController.queue(getDraftHtml());
+        });
       try {
         const Event = doc?.defaultView?.CustomEvent ?? globalThis.CustomEvent;
         doc?.dispatchEvent?.(new Event("liveward:canonical-saved"));
@@ -2882,6 +3066,11 @@ export function createStudioMount({
           draftVersion: result.draftVersion,
         };
         canonicalSavedVersion = canonicalAttempt.version;
+        canonicalStructuredHead =
+          head.draftVersion === 0 && !!generatedSectionsFor(canonicalAttempt.html);
+        confirmedRollingBaseHtml = canonicalAttempt.html;
+        rollingController?.clear({ silent: true });
+        void rollingController?.bind(canonicalHead, { structured: canonicalStructuredHead });
         editorBuffer.edit({ html: getDraftHtml() });
         externalSaveLabel = editorBuffer.resolveUnknown({ outcome: "saved" }).saveState;
         canonicalAttempt = null;
@@ -3015,8 +3204,8 @@ export function createStudioMount({
     return { unknown: saveUnknown, outcome: kind ?? "still_unknown" };
   }
 
-  section.querySelector("#workspaceSave").addEventListener("click", () => save());
-  section.querySelector("#workspaceHistory").addEventListener("click", () => history());
+  saveBtn.addEventListener("click", () => save());
+  historyBtn.addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
   listRetryBtn.addEventListener("click", () => {
     refreshProjects()
@@ -3117,6 +3306,7 @@ export function createStudioMount({
   // only refresh before); editor re-entry restores editor controls.
   doc?.addEventListener?.("liveward:stage", (e) => {
     mountStage = typeof e?.detail === "string" ? e.detail : null;
+    if (mountStage !== "editor") rollingController?.cancelTimer();
     render();
     if (mountStage === "projects")
       refreshProjects()
@@ -3136,6 +3326,7 @@ export function createStudioMount({
   // connectivity model, with bounded auto-retry after failures.
   ev?.addEventListener?.("offline", () => {
     isOnline = false;
+    rollingController?.cancelTimer();
     const r = onConnectivity(session.autosave, false, session.identity?.epoch ?? 0);
     if (r.action === "hold") showNote(actionNoteEl, r.copy);
     render();
@@ -3334,6 +3525,10 @@ export function createStudioMount({
     }
     session = next.session;
     canonicalHead = { projectId, revisionId, draftVersion };
+    canonicalStructuredHead = !paletteOwnSave;
+    confirmedRollingBaseHtml = receipt.html;
+    rollingController?.clear({ silent: true });
+    void rollingController?.bind(canonicalHead, { structured: canonicalStructuredHead });
     canonicalEditVersion = canonicalSavedVersion = 0;
     canonicalAttempt = null;
     editorBuffer.loadSaved({ html: receipt.html });
@@ -3410,6 +3605,109 @@ export function createStudioMount({
     return current() ? artifact : { interrupted: true };
   }
 
+  if (canonicalAdapter.rollingEnabled && typeof createRollingDraftController === "function") {
+    const rollingCurrent = (head) =>
+      canonicalHead === head &&
+      identityMatches(session.identity) &&
+      (fencedCanonicalOwner()?.expiresAt ?? 0) > now();
+    rollingController = createRollingDraftController({
+      adapter: canonicalAdapter,
+      isCurrent: rollingCurrent,
+      canWrite: (head, html) => {
+        if (
+          !rollingCurrent(head) ||
+          (mountStage !== null && mountStage !== "editor") ||
+          !isOnline ||
+          canonicalStructuredHead ||
+          canonicalBusy ||
+          creating ||
+          checking ||
+          returnChecking ||
+          saveUnknown ||
+          canonicalConflict ||
+          canonicalCapacity ||
+          restorePending() ||
+          getDraftHtml() !== html ||
+          editorBuffer.view().html !== html
+        )
+          return false;
+        try {
+          return (
+            canAutosaveCanonical(head.projectId) === true &&
+            cloudAutosaveConsent(html, confirmedRollingBaseHtml)
+          );
+        } catch {
+          return false;
+        }
+      },
+      applyRecovered: (html, head) => {
+        if (
+          !rollingCurrent(head) ||
+          (mountStage !== null && mountStage !== "editor") ||
+          editorBuffer.view().dirty ||
+          getDraftHtml() !== editorBuffer.view().html ||
+          canonicalBusy ||
+          saveUnknown ||
+          canonicalConflict ||
+          restorePending()
+        )
+          return false;
+        try {
+          setDraftHtml(html, head);
+          if (!rollingCurrent(head) || getDraftHtml() !== html) return false;
+          edit(html, { rolling: false });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onChange: () => render(),
+      delay: rollingAutosaveMs,
+      setTimer: setT,
+      clearTimer: clearT,
+    });
+    rollingRecover.addEventListener("click", async () => {
+      if (!rollingRecover.hidden) await rollingController.recover();
+    });
+    rollingDiscard.addEventListener("click", async () => {
+      if (rollingDiscard.hidden || !canonicalHead || !rollingCurrent(canonicalHead)) return;
+      const win = doc.defaultView;
+      if (
+        !win?.confirm?.(
+          "Discard the online working draft? Your current editor changes and saved versions will remain.",
+        )
+      )
+        return;
+      await rollingController.discard();
+    });
+    rollingCheck.addEventListener("click", () => {
+      if (!rollingCheck.hidden) void rollingController.refresh();
+    });
+    rollingExport.addEventListener("click", async () => {
+      if (rollingExport.hidden || !canonicalHead) return;
+      const selected = canonicalHead;
+      const html = await rollingController.readExport();
+      const win = doc.defaultView;
+      if (
+        typeof html !== "string" ||
+        !rollingCurrent(selected) ||
+        (mountStage !== null && mountStage !== "editor") ||
+        !win?.URL?.createObjectURL
+      )
+        return;
+      const url = win.URL.createObjectURL(new win.Blob([html], { type: "text/html" }));
+      const link = doc.createElement("a");
+      link.href = url;
+      link.download = "liveward-working-draft.html";
+      doc.body.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        setT?.(() => win.URL.revokeObjectURL(url), 1000);
+      }
+    });
+  }
   render();
   return Object.freeze({
     enabled: true,
@@ -3468,6 +3766,44 @@ export function createStudioMount({
     },
     recoverCanonicalLocalDraft,
     readConfirmedFaviconArtifact,
+    authorizeRollingDraftTransfer({ projectId, baseRevisionId, draftVersion, html } = {}) {
+      const selected = canonicalHead,
+        owner = fencedCanonicalOwner();
+      if (
+        !selected ||
+        !owner ||
+        owner.expiresAt <= now() ||
+        !identityMatches(session.identity) ||
+        selected.projectId !== projectId ||
+        selected.revisionId !== baseRevisionId ||
+        selected.draftVersion !== draftVersion ||
+        !selected.revisionId ||
+        canonicalStructuredHead ||
+        canonicalBusy ||
+        creating ||
+        checking ||
+        returnChecking ||
+        saveUnknown ||
+        canonicalConflict ||
+        canonicalCapacity ||
+        restorePending() ||
+        !isOnline ||
+        (mountStage !== null && mountStage !== "editor") ||
+        rollingController?.view().phase !== "writing" ||
+        typeof html !== "string" ||
+        getDraftHtml() !== html ||
+        editorBuffer.view().html !== html
+      )
+        return false;
+      try {
+        return (
+          canAutosaveCanonical(projectId) === true &&
+          cloudAutosaveConsent(html, confirmedRollingBaseHtml)
+        );
+      } catch {
+        return false;
+      }
+    },
     authorizeCloudDraftTransfer(html) {
       if (
         !canonicalHead ||
@@ -3530,6 +3866,7 @@ export function createStudioMount({
     // #68 palette dirty guard: fail closed without a verified owner.
     readCanonicalDirty: () =>
       !fencedCanonicalOwner() ||
+      (!!rollingController && !["idle", "ready"].includes(rollingController.view().phase)) ||
       editorBuffer.view().dirty ||
       canonicalEditVersion !== canonicalSavedVersion,
     dashboardView: (projects) =>

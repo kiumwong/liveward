@@ -20,7 +20,11 @@ import { artifactDigest, SCHEMA_PROJECTION } from "../src/publication.mjs";
 import deployer from "../src/sites-deployer.mjs";
 import { MAX_STATIC_SITES, SCHEMA_STATIC } from "../src/static-sites.mjs";
 import worker from "../src/worker.mjs";
-import { RELEASE_WORKSPACE_ASSETS as release } from "../src/workspace-production-router.mjs";
+import {
+  RELEASE_WORKSPACE_ASSETS as release,
+  productionWorkspaceRoute,
+} from "../src/workspace-production-router.mjs";
+import { createHash } from "node:crypto";
 import { workspacePublicationSchema } from "../src/workspace/publication.mjs";
 import {
   productionSchemaDigest,
@@ -350,4 +354,129 @@ test("released guarded publication ports include saved-v1 favicon without changi
   assert.equal(icon(noneReview.html), undefined);
   assert.equal(noneReview.html.includes("liveward-favicon-v1"), false);
   assert.equal(await f.visit("orchard-fixture"), review.html);
+});
+
+test("rolling compatibility on actual publication schema keeps writes paused but recovers and promotes exact owner copy", async (t) => {
+  const f = await released(t);
+  const desc = {
+    ...release,
+    manifestSha256: createHash("sha256")
+      .update(read("public/workspace-runtime/manifest.json"))
+      .digest("hex"),
+    rollingSchemaSha256: "61b5485be4bceea9bec929660354d7e7b929d0b25f55f7985ab74b2cafcfb234",
+    rollingPublishingSchemaSha256:
+      "2c221ac6d22df6715844e3576c2c3bf6ecace55cb6578ca6fbbef81b8ebf67e0",
+  };
+  let ref;
+  const send = async (path, method = "GET", body, refOverride = ref) => {
+    const response = await productionWorkspaceRoute(
+      new Request(studio + path, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + token,
+          Origin: studio,
+          ...(refOverride ? { "X-Liveward-Account-Ref": refOverride } : {}),
+          ...(method === "GET"
+            ? {}
+            : { "X-Liveward-Mutation": "1", "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      f.env,
+      { release: desc },
+    );
+    return { code: response.status, body: await response.json() };
+  };
+  ref = (await send("/api/workspace/account-binding")).body.accountRef;
+  assert.match(ref, /^w1_/);
+  assert.deepEqual((await send("/api/workspace/rolling-capability")).body, {
+    available: false,
+    writeAllowed: false,
+  });
+  const created = await send("/api/projects", "POST", {
+    operationId: uid(),
+    title: "Rolling fixture",
+    brief: "Synthetic private",
+  });
+  assert.equal(created.code, 201);
+  const path = "/api/projects/" + created.body.project.id;
+  const first = await send(path + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    document: { documentContractVersion: 1, html: PAGE("Before migration") },
+  });
+  assert.equal(first.code, 200);
+  const head = first.body;
+  f.sql.exec(
+    read("local-production-review/migration-draft/workspace-rolling-autosave.proposed.sql"),
+  );
+  assert.deepEqual((await send("/api/workspace/rolling-capability")).body, {
+    available: true,
+    writeAllowed: false,
+  });
+  assert.equal(
+    (await send("/api/workspace/rolling-capability", "GET", undefined, "w1_" + "B".repeat(43)))
+      .code,
+    409,
+  );
+  const working = {
+    operationId: uid(),
+    baseRevisionId: head.revisionId,
+    draftVersion: 1,
+    expectedToken: null,
+    document: { documentContractVersion: 1, html: PAGE("Working") },
+  };
+  assert.deepEqual(await send(path + "/rolling-draft", "PUT", working), {
+    code: 409,
+    body: { error: "rolling_paused" },
+  });
+  f.env.WORKSPACE_ROLLING_AUTOSAVE = "on";
+  const stored = await send(path + "/rolling-draft", "PUT", working);
+  assert.equal(stored.code, 200);
+  assert.equal(stored.body.token, working.operationId);
+  f.sql.exec("UPDATE workspace_rolling_daily_budget SET accepted_writes=500");
+  assert.deepEqual(
+    await send(path + "/rolling-draft", "PUT", {
+      ...working,
+      operationId: uid(),
+      expectedToken: working.operationId,
+    }),
+    { code: 429, body: { error: "rolling_limit" } },
+  );
+  assert.deepEqual(
+    await send(path + "/rolling-draft", "PUT", working),
+    stored,
+    "current receipt replay at cap",
+  );
+  f.env.WORKSPACE_ROLLING_AUTOSAVE = "off";
+  assert.deepEqual((await send("/api/workspace/rolling-capability")).body, {
+    available: true,
+    writeAllowed: false,
+  });
+  assert.deepEqual(
+    await send(path + "/rolling-draft", "PUT", {
+      ...working,
+      operationId: uid(),
+      expectedToken: working.operationId,
+    }),
+    { code: 409, body: { error: "rolling_paused" } },
+  );
+  assert.equal((await send(path + "/rolling-draft")).body.rolling.html, PAGE("Working"));
+  const ordinary = await send(path + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: head.revisionId,
+    draftVersion: 1,
+    document: working.document,
+  });
+  assert.equal(ordinary.code, 409);
+  const promoted = await send(path + "/rolling-draft/promote", "POST", {
+    ...working,
+    operationId: uid(),
+    expectedToken: working.operationId,
+  });
+  assert.equal(promoted.code, 200);
+  assert.equal(promoted.body.draftVersion, 2);
+  assert.deepEqual((await send(path + "/rolling-draft")).body, { rolling: null });
+  assert.equal((await send(path)).body.project.revision.html, PAGE("Working"));
 });

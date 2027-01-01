@@ -51,12 +51,16 @@ test("editor to My websites return refreshes list, no editor-control bleed", () 
 });
 
 test("dashboard status stays neutral after saving an active project", () => {
+  assert.match(
+    read("public/workspace-mount.mjs"),
+    /const rollingVisible =[\s\S]*?!onDashboard[\s\S]*?mountStage === "editor"/,
+  );
   const mount = read("public/workspace-mount.mjs");
   // Dot 8100859285 sub-check: externalSaveLabel ("Saved") must not
   // override neutral dashboard copy on the projects stage.
   assert.match(
     mount,
-    /mountStage === "projects"\s*\n\s*\? \/\/ #227 \(Dot 8100859285\)[\s\S]*?"Choose a website to open, or create a new one\."\s*\n\s*: \(externalSaveLabel \?\?/,
+    /mountStage === "projects"\s*\n\s*\? \/\/ #227 \(Dot 8100859285\)[\s\S]*?"Choose a website to open, or create a new one\."\s*\n\s*: \(rollingLabel \?\?\s*externalSaveLabel \?\?/,
   );
 });
 

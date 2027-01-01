@@ -73,6 +73,8 @@ WITH clock AS MATERIALIZED (
   SELECT actor.*,
          COALESCE((SELECT count FROM generation_quota WHERE day = actor.day), 0) AS attempts,
          (SELECT count FROM generation_quota WHERE day = '!neurons:' || actor.day) AS neurons,
+         -- Photo checks share the Neuron ceiling but are not generation attempts (#176).
+         COALESCE((SELECT count FROM generation_quota WHERE day = '!photo:' || actor.day), 0) AS photo,
          canonical_day.attempts AS canonical_attempts, canonical_day.neurons AS canonical_neurons
     FROM actor CROSS JOIN canonical_day
 ), decision AS MATERIALIZED (
@@ -80,6 +82,7 @@ WITH clock AS MATERIALIZED (
  CASE
    WHEN NOT ${safeCounter("spent.attempts")}
      OR NOT ${safeCounter("COALESCE(spent.neurons,0)")}
+     OR NOT ${safeCounter("spent.photo")}
      OR COALESCE(spent.neurons,0)<spent.attempts
      OR (spent.attempts=0 AND COALESCE(spent.neurons,0)<>0)
      OR spent.attempts<spent.canonical_attempts
@@ -94,7 +97,7 @@ WITH clock AS MATERIALIZED (
    ) >= CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 END
      THEN CASE ?5 WHEN 'generation' THEN 'personal_generate' ELSE 'personal_refine' END
    WHEN spent.attempts >= ${DAILY_ATTEMPT_LIMIT} THEN 'shared_attempts'
-   WHEN COALESCE(spent.neurons,0) > ${DAILY_NEURON_LIMIT} - ?7 THEN 'shared_compute'
+   WHEN COALESCE(spent.neurons,0) + spent.photo > ${DAILY_NEURON_LIMIT} - ?7 THEN 'shared_compute'
    ELSE 'eligible'
  END AS reason
  FROM spent

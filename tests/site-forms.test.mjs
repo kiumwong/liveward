@@ -7,10 +7,17 @@ import { findReply, MAX_REPLIES_PER_DAY, readReply, storeReply } from "../src/fo
 import worker, { handleForm, MAX_REPLY_BYTES } from "../src/forms-worker.mjs";
 import { openReply, SEAL_MS, sealReply } from "../src/form-seal.mjs";
 import { createPageBuilder } from "../src/public-page.mjs";
-import { applyToProjection, SCHEMA_PROJECTION, SCHEMA_PUBLIC_FORMS } from "../src/publication.mjs";
+import { formsPerWebsite, planLimit } from "../src/plan-capabilities.mjs";
+import {
+  applyToProjection,
+  SCHEMA_PROJECTION,
+  SCHEMA_PUBLIC_FORMS,
+  validDocument,
+} from "../src/publication.mjs";
 import { publishingPorts } from "../src/publication-release.mjs";
 import { FORMS_ORIGIN, FORMS_SITE_CSP, SITE_CSP } from "../src/site-csp.mjs";
 import { fieldsVersion, formIdFor, publicForms } from "../src/site-forms.mjs";
+import { validPrivateDocument } from "../src/workspace/document.mjs";
 import { d1Adapter } from "../src/workspace/publication.mjs";
 import deployer from "../src/sites-deployer.mjs";
 import { auditServing, needsReconcile, reconcile } from "../src/static-sites.mjs";
@@ -70,6 +77,19 @@ test("a form is published working, with the forms service as its only destinatio
   );
 });
 
+test("a saved page at its size limit can still be published with its form on", async () => {
+  const head = '<!doctype html><html lang="en"><head><title>P</title></head><body>' + RSVP + "<p>";
+  const tail = "</p></body></html>";
+  const saved = head + "x".repeat(160000 - head.length - tail.length) + tail;
+  assert.ok(validPrivateDocument({ documentContractVersion: 1, html: saved }));
+  for (const form of [undefined, { contact: CONTACT }]) {
+    const page = await builder()(saved, { owner: "a", projectId: PROJECT, form });
+    assert.ok(page.length > 160000);
+    assert.ok(validDocument(page));
+    assert.equal(publicForms(page).length, form ? 1 : 0);
+  }
+});
+
 test("a form Liveward can't receive stays switched off", async () => {
   const off = async (body, form) => {
     const page = await publish(body, form);
@@ -87,6 +107,11 @@ test("a form Liveward can't receive stays switched off", async () => {
     '<input name="card_pin">',
     '<input autocomplete="cc-number">',
     "<label>密码 <input></label>",
+    "<label>Driver’s license <input></label>",
+    '<input name="medical_history">',
+    "<label>Current medications <input></label>",
+    "<label>Health insurance <input></label>",
+    "<label>病史 <input></label>",
     "<p>No fields</p>",
     "<input name=x>".repeat(21),
   ])
@@ -94,6 +119,29 @@ test("a form Liveward can't receive stays switched off", async () => {
   await off("<form><input name=a>");
   await off("<form><input name=a><form><input name=b></form></form>");
   await off("<!-- <form> --><form><input name=a></form>");
+});
+
+test("a plan allows so many forms per website: one for everyone for now", async () => {
+  const form = (label) => `<form><label>${label} <input></label><button>Go</button></form>`;
+  for (const plan of ["free", "creator", "pro", "other", undefined, "toString"]) {
+    assert.equal(formsPerWebsite(plan), 1);
+    const build = createPageBuilder({ planOf: async () => plan, badge: (h) => h, forms: true });
+    // The one form is the first that can work, and the rest say they are off.
+    const html = `<!doctype html><html><head><title>P</title></head><body>${form("Password") + form("Name") + form("Email")}</body></html>`;
+    const page = await build(html, { owner: "a", projectId: PROJECT, form: { contact: CONTACT } });
+    assert.deepEqual(
+      publicForms(page).map((f) => JSON.parse(f.fields)[0].l),
+      ["Name"],
+    );
+    assert.equal(page.match(/This form isn’t available yet/g).length, 2);
+    assert.equal(await build.readyForms(html, "a"), 1);
+  }
+  // How it works once forms are for paid plans only.
+  const paid = { plans: ["creator", "pro"], limits: { free: 1, creator: 1, pro: 3 } };
+  assert.deepEqual(
+    ["free", "creator", "pro", "other"].map((plan) => planLimit(paid, plan)),
+    [0, 1, 3, 0],
+  );
 });
 
 test("saved markup can't pose as another website's form", async () => {
@@ -518,5 +566,19 @@ test("replies go 30 days after their form went offline, and never while it is li
 test("the privacy page is served beside the forms", async () => {
   const res = await handleForm(new Request(FORMS_ORIGIN + "/privacy"), {});
   assert.equal(res.status, 200);
-  assert.match(await res.text(), /Up to 12 months/);
+  const text = await res.text();
+  assert.match(text, /Up to 12 months/);
+  // What California's law asks a notice to have, and New York's rules on
+  // children (docs/V0.6-forms-privacy.md).
+  for (const part of [
+    /In effect from [A-Z][a-z]+ \d{1,2}, \d{4}/,
+    /What is collected/,
+    /Who gets your answers/,
+    /Do Not Track/,
+    /See, correct or delete/,
+    /Don’t send us your answers again/,
+    /We post any change on this page/,
+    /under 18/,
+  ])
+    assert.match(text, part);
 });

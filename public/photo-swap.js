@@ -44,13 +44,16 @@ const escapeAttr = (v) =>
 function curatedTags(html) {
   const out = [];
   if (typeof html !== "string") return out;
+  let documentPosition = 0;
   for (const m of html.matchAll(IMG)) {
+    const at = documentPosition++;
     const src = srcOf(m[0]);
     // Photos from the Worker's catalog can be removed or replaced with an
     // upload; the browser holds no alternatives for them.
     const picked = pickedPhoto(m[0]);
     const asset = picked ?? (src.startsWith(DATA_URI_PREFIX) ? byUri.get(src) : undefined);
-    if (asset) out.push({ tag: m[0], index: m.index, asset, picked: Boolean(picked) });
+    if (asset)
+      out.push({ tag: m[0], index: m.index, documentPosition: at, asset, picked: Boolean(picked) });
   }
   return out;
 }
@@ -98,12 +101,18 @@ function withoutStaleCaption(html, index, removed) {
 }
 
 // The curated photos on the page, in document order, each with the photos
-// it can be swapped for. Plain data for the Studio.
+// it can be swapped for. Plain data for the Studio. `position` counts
+// curated photos only (the swapCuratedPhoto index); `documentPosition`
+// counts every <img> on the page, matching listPhotoSlots positions, so a
+// caller holding a slot can find its curated entry even when the person's
+// own photo sits before it. Indexing this list by a slot position swaps
+// the wrong photo.
 export function listCuratedPhotos(html) {
   const tags = curatedTags(html);
   const onPage = new Set(tags.map((t) => t.asset.id));
   return tags.map((t, position) => ({
     position,
+    documentPosition: t.documentPosition,
     id: t.asset.id,
     slot: t.asset.slot,
     src: srcOf(t.tag),

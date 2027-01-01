@@ -362,7 +362,9 @@
         </section>
         <section id="lw-inspiration" aria-labelledby="lw-inspiration-heading" hidden>
           <h1 tabindex="-1" id="lw-inspiration-heading">Inspiration</h1>
-          <p>Analyze a website or pick layouts from the feature library.</p>
+          <p id="lw-inspiration-intro">
+            Analyze a website or pick layouts from the feature library.
+          </p>
           <div class="lw-chooser">
             <div class="lw-surface">
               <div class="lw-tabs" role="tablist" aria-label="Inspiration source">
@@ -409,6 +411,54 @@
                 <p class="lw-landing-minor" id="lw-landing-analyze-hint">
                   You can add a website now. Analyzing it needs you to sign in.
                 </p>
+                <section id="lw-photo" aria-labelledby="lw-photo-title" hidden>
+                  <h3 id="lw-photo-title">Or add a photo or screenshot</h3>
+                  <p>
+                    Liveward borrows its colors, mood and layout ideas. JPG, PNG, WebP or iPhone
+                    photo, up to 25 MB.
+                  </p>
+                  <button id="lw-photo-sign-in" type="button">Sign in to add a photo</button>
+                  <div id="lw-photo-form" hidden>
+                    <div class="lw-landing-field">
+                      <label for="lw-photo-file">Photo or screenshot</label>
+                      <input
+                        id="lw-photo-file"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+                      />
+                    </div>
+                    <div id="lw-photo-preview" hidden>
+                      <img alt="The photo you chose" />
+                      <button type="button">Remove</button>
+                    </div>
+                    <div class="lw-landing-field">
+                      <label for="lw-photo-trait">What do you want to borrow? (optional)</label>
+                      <input
+                        id="lw-photo-trait"
+                        type="text"
+                        maxlength="200"
+                        placeholder="E.g. the colors, the cozy feel…"
+                      />
+                    </div>
+                    <label>
+                      <input id="lw-photo-rights" type="checkbox" /> I have permission to use this
+                      image for design inspiration.
+                    </label>
+                    <p class="lw-landing-minor" id="lw-photo-error" role="alert"></p>
+                    <div class="lw-landing-row">
+                      <button id="lw-photo-analyze" type="button" class="primary">
+                        Analyze photo
+                      </button>
+                    </div>
+                    <p class="lw-landing-minor">
+                      Checking a photo is free, up to 5 a day, and doesn't use a website creation or
+                      AI change. A smaller copy goes to Cloudflare AI once to read its style.
+                      Liveward doesn't save the photo or put it on your website, and reloading this
+                      page removes it.
+                      <a href="/privacy.html#photos" target="_blank" rel="noopener">Privacy</a>
+                    </p>
+                  </div>
+                </section>
                 <p class="lw-landing-minor" id="lw-inspiration-status" role="status"></p>
                 <div id="lw-site-results"></div>
               </section>
@@ -542,6 +592,10 @@
           <p>
             Creating sends your idea and selected feature notes for generation. Your idea stays on
             this page if you cancel.
+          </p>
+          <p id="lw-landing-form-note" hidden>
+            Your idea asks for a form. You’ll edit this website as a whole page, not section by
+            section.
           </p>
           <details id="lw-note-review" hidden>
             <summary>Review feature notes</summary>
@@ -803,8 +857,8 @@
                 <h3 id="sectionsHeading" tabindex="-1">Page sections</h3>
                 <p class="hint section-legacy-hint">Page sections</p>
                 <p class="hint editor-open-saved-hint">
-                  To edit sections, save your website with Save above, then open it from My
-                  websites, select a section, make your change, then Preview and Apply and save.
+                  Choose Save before editing a new website, or open a saved site from My websites.
+                  Select an available section, make your changes, then choose Preview and Apply.
                 </p>
                 <ol id="sectionsOutline"></ol>
                 <button id="addSection" type="button">Add section</button>
@@ -825,7 +879,7 @@
               </div>
             </details>
             <details class="inspector-group" data-inspector-group="components">
-              <summary>Components</summary>
+              <summary>Photos</summary>
               <div id="photosPanel" role="region" aria-labelledby="photosHeading">
                 <h3 id="photosHeading">Photos</h3>
                 <p id="photoStatus" class="hint" aria-live="polite"></p>
@@ -841,18 +895,21 @@
                     page.
                   </p>
                 </div>
-                <label for="artwork">Free original artwork</label>
-                <select id="artwork">
-                  <option value="" selected>Match my brief</option>
-                  <option>botanical</option>
-                  <option>landscape</option>
-                  <option>architecture</option>
-                  <option>abstract</option>
-                  <option>product</option>
-                  <option>culinary</option>
-                </select>
-                <button id="insertArtwork" disabled>Insert illustration</button>
                 <div id="lwPhotoEditorMount" hidden></div>
+                <details class="photo-artwork">
+                  <summary>Free original artwork</summary>
+                  <label for="artwork">Choose artwork</label>
+                  <select id="artwork">
+                    <option value="" selected>Match my brief</option>
+                    <option>botanical</option>
+                    <option>landscape</option>
+                    <option>architecture</option>
+                    <option>abstract</option>
+                    <option>product</option>
+                    <option>culinary</option>
+                  </select>
+                  <button id="insertArtwork" disabled>Insert illustration</button>
+                </details>
                 <fieldset id="photoSwap" class="photo-swap" hidden>
                   <legend>Photos</legend>
                   <ul id="photoList"></ul>
@@ -936,7 +993,7 @@
               <progress id="activityProgress" aria-label="Operation in progress"></progress>
               <ol id="activityLog" role="log" aria-live="polite" aria-relevant="additions"></ol>
             </section>
-            <section class="activity-panel" aria-label="Rendering diagnostics">
+            <section class="activity-panel" aria-label="Rendering diagnostics" hidden>
               <strong>Rendering diagnostics</strong>
               <p id="qualityReport" class="hint" role="status"></p>
               <p id="curatedStatus" class="hint" role="status"></p>

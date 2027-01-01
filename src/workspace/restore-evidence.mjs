@@ -13,15 +13,94 @@ async function sha256(value) {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Independent aggregate proof is required even if a restored source has no
+// surviving projects. No owner IDs or document content are included.
+export async function captureRollingBudgetEvidence(db, { mode } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  try {
+    const b = await db
+      .prepare(
+        "SELECT singleton,utc_day,accepted_writes FROM workspace_rolling_daily_budget LIMIT 2",
+      )
+      .all();
+    if (b?.success !== true || !Array.isArray(b.results) || b.results.length > 1)
+      return { status: "unavailable" };
+    const row = b.results[0] ?? null;
+    if (
+      row &&
+      (row.singleton !== 1 ||
+        !Number.isSafeInteger(row.utc_day) ||
+        row.utc_day < 0 ||
+        !Number.isSafeInteger(row.accepted_writes) ||
+        row.accepted_writes < 1 ||
+        row.accepted_writes > 500)
+    )
+      return { status: "unavailable" };
+    return { status: "captured", utcDay: row?.utc_day ?? null, writes: row?.accepted_writes ?? 0 };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+export async function verifyRollingBudgetEvidence(db, { mode, expected } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  if (
+    expected?.status !== "captured" ||
+    !(expected.utcDay === null
+      ? expected.writes === 0
+      : Number.isSafeInteger(expected.utcDay) &&
+        expected.utcDay >= 0 &&
+        Number.isSafeInteger(expected.writes) &&
+        expected.writes >= 1 &&
+        expected.writes <= 500)
+  )
+    return { status: "unavailable" };
+  const actual = await captureRollingBudgetEvidence(db, { mode });
+  return actual.status === "captured" &&
+    actual.utcDay === expected.utcDay &&
+    actual.writes === expected.writes
+    ? { status: "consistent" }
+    : { status: "frozen" };
+}
+
 // Bounded to the synthetic rehearsal. A larger scope is unavailable rather
 // than silently truncated. Keyset reads require a genuinely frozen source.
-export async function captureRevisionEvidence(db, { mode, owner } = {}) {
+export async function captureRevisionEvidence(db, { mode, owner, includeRolling = false } = {}) {
   if (mode !== "test") return { status: "disabled" };
   if (typeof owner !== "string" || !owner || owner.length > 128) return { status: "unavailable" };
   try {
+    // A v2 packet must not silently certify a restored database containing
+    // additional working copies. Explicit rolling mode requires all three tables.
+    const shape = await db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('workspace_rolling_drafts','workspace_rolling_promote_commands','workspace_rolling_daily_budget') ORDER BY name",
+      )
+      .all();
+    if (
+      shape?.success !== true ||
+      !Array.isArray(shape.results) ||
+      shape.results.length !== (includeRolling === true ? 3 : 0)
+    )
+      return { status: "unavailable" };
+    if (includeRolling === true) {
+      const pending = await db
+        .prepare("SELECT 1 AS pending FROM workspace_rolling_promote_commands LIMIT 1")
+        .first();
+      if (pending) return { status: "frozen" };
+    }
     let cursor = "";
     let count = 0;
-    let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v2", owner]));
+    const version = includeRolling === true ? 4 : 2;
+    let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v" + version, owner]));
+    if (includeRolling === true) {
+      // Source is frozen for the entire evidence capture. Include the
+      // identity-free daily admission row so restoring older budget evidence
+      // cannot silently reset the automatic-write allowance.
+      const budget = await captureRollingBudgetEvidence(db, { mode });
+      if (budget.status !== "captured") return { status: "unavailable" };
+      digest = await sha256(
+        JSON.stringify([digest, "rolling-budget", budget.utcDay, budget.writes]),
+      );
+    }
     let projectCount = 0;
     // A consistent older pointer (for example, before a committed Undo)
     // can reference all the same immutable revisions. Bind the independently
@@ -82,8 +161,7 @@ export async function captureRevisionEvidence(db, { mode, owner } = {}) {
         .all();
       if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
         return { status: "unavailable" };
-      if (!page.results.length)
-        return { status: "captured", version: 2, projectCount, count, digest };
+      if (!page.results.length) break;
       for (const row of page.results) {
         if (++count > LIMIT) return { status: "unavailable" };
         if (
@@ -107,16 +185,81 @@ export async function captureRevisionEvidence(db, { mode, owner } = {}) {
         cursor = row.id;
       }
     }
+    if (includeRolling !== true)
+      return { status: "captured", version, projectCount, count, digest };
+    cursor = "";
+    let rollingCount = 0;
+    for (;;) {
+      const page = await db
+        .prepare(
+          "SELECT d.project_id,d.owner,d.base_revision_id,d.base_draft_version,d.operation_id,d.fingerprint,d.content_hash,d.content,d.written_at,p.id AS live_project,r.id AS base_id FROM workspace_rolling_drafts d LEFT JOIN workspace_projects p ON p.id=d.project_id AND p.owner=d.owner LEFT JOIN workspace_revisions r ON r.id=d.base_revision_id AND r.project_id=d.project_id AND r.owner=d.owner AND json_extract(r.content,'$.documentContractVersion')=1 WHERE d.owner=? AND d.project_id>? ORDER BY d.project_id LIMIT ?",
+        )
+        .bind(owner, cursor, PAGE)
+        .all();
+      if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
+        return { status: "unavailable" };
+      if (!page.results.length) break;
+      for (const row of page.results) {
+        if (
+          ++rollingCount > LIMIT ||
+          rollingCount > projectCount ||
+          typeof row.project_id !== "string" ||
+          row.project_id <= cursor ||
+          row.owner !== owner ||
+          row.live_project !== row.project_id ||
+          typeof row.base_revision_id !== "string" ||
+          row.base_id !== row.base_revision_id ||
+          !Number.isSafeInteger(row.base_draft_version) ||
+          row.base_draft_version < 1 ||
+          typeof row.operation_id !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+            row.operation_id,
+          ) ||
+          !hex.test(row.fingerprint) ||
+          !hex.test(row.content_hash) ||
+          !Number.isSafeInteger(row.written_at) ||
+          row.written_at < 0 ||
+          typeof row.content !== "string" ||
+          !row.content.isWellFormed() ||
+          encoder.encode(row.content).length > MAX_RECORD_BYTES
+        )
+          return { status: "frozen" };
+        const actual = await sha256(row.content);
+        if (actual !== row.content_hash) return { status: "frozen" };
+        digest = await sha256(
+          JSON.stringify([
+            digest,
+            "rolling",
+            row.project_id,
+            row.base_revision_id,
+            row.base_draft_version,
+            row.operation_id,
+            row.fingerprint,
+            row.written_at,
+            actual,
+          ]),
+        );
+        cursor = row.project_id;
+      }
+    }
+    return { status: "captured", version, projectCount, count, rollingCount, digest };
   } catch {
     return { status: "unavailable" };
   }
 }
 
-export async function verifyRevisionEvidence(db, { mode, owner, expected } = {}) {
+export async function verifyRevisionEvidence(
+  db,
+  { mode, owner, expected, includeRolling = false } = {},
+) {
   if (mode !== "test") return { status: "disabled" };
   if (
     expected?.status !== "captured" ||
-    expected.version !== 2 ||
+    expected.version !== (includeRolling === true ? 4 : 2) ||
+    (includeRolling === true &&
+      (!Number.isSafeInteger(expected.rollingCount) ||
+        expected.rollingCount < 0 ||
+        expected.rollingCount > expected.projectCount)) ||
     !Number.isSafeInteger(expected.projectCount) ||
     expected.projectCount < 0 ||
     expected.projectCount > LIMIT ||
@@ -127,11 +270,12 @@ export async function verifyRevisionEvidence(db, { mode, owner, expected } = {})
     !hex.test(expected.digest)
   )
     return { status: "unavailable" };
-  const actual = await captureRevisionEvidence(db, { mode, owner });
+  const actual = await captureRevisionEvidence(db, { mode, owner, includeRolling });
   if (actual.status !== "captured") return actual;
   if (
     actual.projectCount !== expected.projectCount ||
     actual.count !== expected.count ||
+    (includeRolling === true && actual.rollingCount !== expected.rollingCount) ||
     actual.digest !== expected.digest
   ) {
     return { status: "frozen" };

@@ -41,6 +41,7 @@ export async function runJoinedStudioBridge({
   projectId,
   manifestSha256,
   native = false,
+  rollingOnly = false,
   landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
   // With --landing-only: the inspiration journey alone, in its own run, because the shared
   // fixture pool has no room for it beside the landing and reload journeys.
@@ -134,6 +135,7 @@ export async function runJoinedStudioBridge({
                 "x-fixture-production",
                 "x-fixture-default",
                 "x-fixture-rollback",
+                "x-fixture-rolling",
               ].includes(k)
             )
               headers.set(k, v);
@@ -155,12 +157,14 @@ export async function runJoinedStudioBridge({
             path.startsWith("/api/workspace/") ||
             path === "/api/generate" ||
             path === "/api/references" ||
+            path === "/api/references/photo" ||
             path === "/api/publish" ||
             path === "/api/unpublish" ||
             path === "/api/metrics"
           ) {
             headers.set("X-Fixture-Production", "1");
             if (sectionsOnly) headers.set("X-Fixture-Sections", "on");
+            if (rollingOnly) headers.set("X-Fixture-Rolling", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
             response = await mf.dispatchFetch(sameFixture, init);
@@ -169,7 +173,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|publishing)-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|photo-inspiration|publishing)-config)$/.test(
                 path,
               )
             ) {
@@ -296,6 +300,143 @@ export async function runJoinedStudioBridge({
       headless: true,
       executablePath: process.env.CHROME_BIN ?? "google-chrome",
     });
+    if (rollingOnly) {
+      for (const width of [1440, 390]) {
+        const context = await browser.newContext({
+          viewport: { width, height: 900 },
+          ignoreHTTPSErrors: true,
+        });
+        try {
+          await context.route("**/*", (r) =>
+            new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+          );
+          await context.addCookies([
+            {
+              name: "__Host-liveward_session",
+              value: account.token,
+              domain: "127.0.0.1",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "Strict",
+            },
+          ]);
+          const p = await context.newPage();
+          const errors = [];
+          p.on("pageerror", (err) => errors.push(err.message));
+          let puts = 0;
+          p.on("request", (r) => {
+            if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/rolling-draft"))
+              puts++;
+          });
+          const headers = { ...cookie, "X-Liveward-Account-Ref": accountRef };
+          const path = "/api/projects/" + projectId;
+          const prior = (await (await get(path, headers)).json()).project;
+          const before = await mockCount();
+          const open = async () => {
+            await p.waitForFunction(
+              () =>
+                globalThis.document.documentElement.dataset.workspaceMount === "on" &&
+                globalThis.document.getElementById("projectsButton")?.disabled === false &&
+                !globalThis.document.documentElement.dataset.studioFirstPaint,
+              {},
+              { timeout: 20000 },
+            );
+            const button = p
+              .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
+              .first();
+            if (!(await button.isVisible())) await p.locator("#projectsButton").click();
+            await button.waitFor({ state: "visible", timeout: 15000 });
+            await button.click();
+          };
+          const responseTrace = [];
+          p.on("response", (r) => {
+            const u = new URL(r.url());
+            if (u.pathname.startsWith("/api/"))
+              responseTrace.push([
+                r.request().method(),
+                u.pathname.replace(/[0-9a-f-]{36}/g, "id"),
+                r.status(),
+              ]);
+          });
+          const status = async (text) => {
+            try {
+              await p.waitForFunction(
+                (t) =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  t,
+                text,
+                { timeout: 25000 },
+              );
+            } catch (error) {
+              console.error(
+                "Rolling native status",
+                text,
+                await p.evaluate(() => ({
+                  status: globalThis.document.getElementById("workspaceSaveStatus")?.textContent,
+                  notes: [...globalThis.document.querySelectorAll("[id*='Note'],[role='alert']")]
+                    .filter((el) => !el.hidden && el.getClientRects().length)
+                    .map((el) => el.textContent)
+                    .filter(Boolean)
+                    .slice(0, 8),
+                  saveDisabled: globalThis.document.getElementById("workspaceSave")?.disabled,
+                })),
+                responseTrace.slice(-18),
+              );
+              throw error;
+            }
+          };
+          await p.goto(listenerOrigin);
+          await open();
+          await status("Saved");
+          const edited = prior.revision.html.replace(
+            "</body>",
+            "<!-- rolling native " + width + " -->\n</body>",
+          );
+          await p.locator("#showCode").click();
+          await p.locator("#code").fill(edited);
+          await p.waitForTimeout(400);
+          assert.equal(puts, 0, "uncommitted code did not autosave");
+          await p.locator("#showPreview").click();
+          await status("Autosaved working draft — Save to keep a version");
+          assert.equal(puts, 1, "one actual automatic write");
+          const working = (await (await get(path + "/rolling-draft", headers)).json()).rolling;
+          assert.equal(working.html, edited);
+          assert.equal(
+            (await (await get(path, headers)).json()).project.revisionId,
+            prior.revisionId,
+          );
+          await p.reload();
+          await open();
+          await p.getByRole("button", { name: "Recover working draft", exact: true }).click();
+          await status("Autosaved working draft — Save to keep a version");
+          await p.locator("#workspaceSave").click();
+          await status("Saved");
+          const saved = (await (await get(path, headers)).json()).project;
+          assert.equal(saved.revision.html, edited);
+          assert.equal(saved.draftVersion, prior.draftVersion + 1);
+          assert.deepEqual(await (await get(path + "/rolling-draft", headers)).json(), {
+            rolling: null,
+          });
+          assert.equal(await mockCount(), before);
+          assert.equal(
+            await p.evaluate(
+              () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+            ),
+            false,
+          );
+          assert.deepEqual(errors, []);
+          console.log(
+            "PASS " +
+              width +
+              "px actual production-mode Studio rolling write, reload/recover and explicit Save promotion, exact real D1",
+          );
+        } finally {
+          await context.close();
+        }
+      }
+      return;
+    }
     // #310: check the real joined first paint before the person clicks Create.
     // The local fixture founder binding is scoped to this synthetic account.
     if (landingOnly && !inspirationOnly) {
@@ -350,6 +491,77 @@ export async function runJoinedStudioBridge({
                 /Resets .*midnight UTC/,
               );
               assert.equal(await usagePage.locator("#workspaceQuotaNote").isVisible(), false);
+              assert.equal(await usagePage.locator("#joinQuota").count(), 1);
+              assert.equal(
+                await banner.locator(".lw-quota-label").textContent(),
+                "Remaining today",
+              );
+              const visual = await usagePage.evaluate(() => {
+                const d = globalThis.document;
+                const panel = d.querySelector("#joinQuota .lw-quota");
+                const composer = d.querySelector(".lw-landing-card").getBoundingClientRect();
+                const hero = d.querySelector(".lw-landing-hero").getBoundingClientRect();
+                const rect = panel.getBoundingClientRect();
+                const css = globalThis.getComputedStyle(panel);
+                return {
+                  background: css.backgroundColor,
+                  radius: css.borderRadius,
+                  marginBottom: css.marginBottom,
+                  resetFont: globalThis.getComputedStyle(panel.querySelector(".lw-quota-reset"))
+                    .fontSize,
+                  beforeComposer: rect.bottom <= composer.top,
+                  afterHero: hero.bottom <= rect.top,
+                  sameRail:
+                    Math.abs(rect.left - composer.left) < 2 &&
+                    Math.abs(rect.width - composer.width) < 2,
+                };
+              });
+              assert.equal(visual.background, "rgb(233, 240, 231)", stage + ": approved green");
+              assert.equal(visual.radius, "13px");
+              assert.equal(visual.marginBottom, "16px");
+              assert.equal(visual.resetFont, "11px", stage + ": approved secondary reset type");
+              if (stage === "initial Create") {
+                assert.equal(
+                  visual.beforeComposer && visual.afterHero && visual.sameRail,
+                  true,
+                  "V8 usage belongs between hero and composer on same rail",
+                );
+              }
+              if (stage === "Editor") {
+                assert.equal(await usagePage.locator("#editor #workspaceMount").count(), 1);
+                for (const id of [
+                  "workspaceMountTitle",
+                  "workspaceCreateBox",
+                  "workspaceCreate",
+                  "workspaceProjectList",
+                  "workspaceCheckSave",
+                  "workspacePublishNote",
+                ]) {
+                  assert.equal(
+                    await usagePage.locator("#" + id).isVisible(),
+                    false,
+                    id + " must not duplicate dashboard/normal Save controls in Editor",
+                  );
+                }
+                assert.equal(
+                  await usagePage.locator("#editor .editor-head #workspaceHistory").isVisible(),
+                  true,
+                );
+                assert.equal(await usagePage.locator("#editorTabs").isVisible(), true);
+                assert.equal(
+                  await usagePage.locator("#workspaceSaveStatus").textContent(),
+                  "Saved",
+                );
+              }
+              const shots = process.env.LW_V8_LAYOUT_SHOTS;
+              if (shots && founder && (stage === "initial Create" || stage === "Editor")) {
+                await usagePage.screenshot({
+                  path: join(
+                    shots,
+                    "v8-" + (stage === "Editor" ? "editor" : "create") + "-" + width + ".png",
+                  ),
+                });
+              }
             };
             await usagePage.goto(listenerOrigin + "/");
             await usagePage
@@ -391,6 +603,12 @@ export async function runJoinedStudioBridge({
             await project.click();
             await usagePage.locator("#editorHeading").waitFor({ state: "visible", timeout: 15000 });
             await assertUsage("Editor");
+            await usagePage.locator("#workspaceHistory").click();
+            await usagePage.waitForFunction(
+              () => globalThis.document.getElementById("workspaceHistoryList")?.children.length > 0,
+              {},
+              { timeout: 15000 },
+            );
             assert.equal(counts.generation, before, "usage display must not dispatch generation");
             console.log(
               "PASS native #310 first-paint compact allowance, consent, dashboard and editor " +
@@ -2095,6 +2313,26 @@ async function runInspirationJourney({
     await settled();
     await use();
 
+    // A screenshot as the third source (#176): checked once through the real route and
+    // D1 limits, with a synthetic answer. Only its style goes on to Create.
+    await p.click("#lw-route-inspiration");
+    await p.setInputFiles("#lw-photo-file", {
+      name: "screenshot.png",
+      mimeType: "image/png",
+      buffer: await p.locator("#lw-inspiration-heading").screenshot(),
+    });
+    await p.locator("#lw-photo-preview").waitFor({ state: "visible" });
+    await p.fill("#lw-photo-trait", "the cozy feel");
+    await p.check("#lw-photo-rights");
+    await p.click("#lw-photo-analyze");
+    await settled();
+    assert.equal((await notes())[2], "Ready");
+    assert.match(await providerInput(), /image_url/);
+    await chips.nth(2).locator(".lw-detected button").first().click();
+    await p.click("#lw-sample [data-pick]");
+    await shot("photo");
+    await use();
+
     // A choice left behind in Inspiration is not part of the idea.
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
@@ -2116,6 +2354,10 @@ async function runInspirationJourney({
     assert.match(sent, /Group questions by topic/);
     assert.match(sent, /pattern\W+faq\W+variant\W+accordion/);
     assert.doesNotMatch(sent, /pattern\W+newsletter/, "staged choices are not sent");
+    assert.match(sent, /a1b2c3[^]*cozy/, "the photo's colors and mood are sent");
+    assert.match(sent, /pattern\W+gallery\W+variant\W+masonry/);
+    assert.match(sent, /the cozy feel/);
+    assert.doesNotMatch(sent, /base64|image_url/, "the photo itself is not sent again");
     assert.match(sent, /Feature Library \/ Common questions/);
     assert.match(sent, /the opening hours block/);
     assert.doesNotMatch(

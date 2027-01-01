@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { BADGE_HTML, publishable } from "../src/badge.mjs";
+import { createPageBuilder } from "../src/public-page.mjs";
+import { LAUNCH_LIMITS } from "../src/publication-release.mjs";
 import {
   accountSitesRemoved,
   artifactDigest,
@@ -9,6 +12,7 @@ import {
   confirmServing,
   finishRecorded,
   forgetAccount,
+  MAX_PUBLIC_BYTES,
   prepareArtifact,
   publicationStatus,
   requestChange,
@@ -17,7 +21,8 @@ import {
   takedown,
   transferOwnership,
 } from "../src/publication.mjs";
-import { auditServing, reconcile, siteServing } from "../src/static-sites.mjs";
+import { validPrivateDocument } from "../src/workspace/document.mjs";
+import { auditServing, MAX_BUCKET_BYTES, reconcile, siteServing } from "../src/static-sites.mjs";
 import { args, cloud, doc, ORIGIN, world } from "./fixtures/static-cloud.mjs";
 
 // The publication core and static hosting joined, offline: what a customer is
@@ -166,6 +171,62 @@ test("an uncertain deploy is unconfirmed for the changing site and leaves a sett
       ["live", revision],
     );
   }
+});
+
+test("a full saved page that grows past 160,000 when built is published, deployed and served", async (t) => {
+  const j = joined(t);
+  const build = createPageBuilder({ planOf: async () => "free", badge: publishable });
+  // Three bytes a character: the largest page a customer can save.
+  const shell = doc("");
+  const saved = doc("字".repeat(160000 - shell.length));
+  assert.ok(validPrivateDocument({ documentContractVersion: 1, html: saved }));
+  j.project("p1", { full: saved });
+  const op = await j.run(await j.request("p1", "publish", "full", 0, build), build);
+  assert.equal(op.projectedLive, true);
+  assert.equal((await j.deploy()).state, "deployed");
+  assert.equal(await j.confirm("p1"), "confirmed");
+  assert.equal((await j.status("p1")).status, "live");
+  const page = await j.visit(op.siteId);
+  assert.ok(page.length > 160000);
+  assert.ok(page.includes(BADGE_HTML));
+});
+
+test("a full launch of the largest pages still deploys, updates and removes", async (t) => {
+  const j = joined(t);
+  const build = createPageBuilder({ planOf: async () => "free", badge: publishable });
+  const full = (name) => doc(name.padEnd(160000 - doc("").length, "字"));
+  const settle = async () => {
+    // A run may stop to stay inside its query budget; the next one continues.
+    for (let n = 0; n < 6; n++) {
+      const { state } = await j.deploy();
+      if (state === "deployed") return;
+    }
+    assert.fail("the deploy never finished");
+  };
+  const ids = Array.from({ length: LAUNCH_LIMITS.totalSites }, (_, n) => "p" + n);
+  const ops = [];
+  for (const id of ids) {
+    // One live website per account, as at launch.
+    j.project(id, { r1: full(id + " one"), r2: full(id + " two") }, "owner-" + id);
+    ops.push(await j.run(await j.request(id, "publish", "r1", 0, build, "owner-" + id), build));
+  }
+  await settle();
+  for (const [n, id] of ids.entries()) {
+    assert.ok((await j.visit(ops[n].siteId)).includes(id + " one"));
+    assert.equal(await j.confirm(id), "confirmed");
+  }
+  await j.run(await j.request("p0", "publish", "r2", 1, build, "owner-p0"), build);
+  await j.run(await j.request("p1", "unpublish", undefined, 1, build, "owner-p1"), build);
+  await settle();
+  assert.ok((await j.visit(ops[0].siteId)).includes("p0 two"));
+  assert.equal(await j.visit(ops[1].siteId), 404);
+  assert.ok((await j.visit(ops[2].siteId)).includes("p2 one"));
+  assert.equal(await j.confirm("p0"), "confirmed");
+  assert.equal(await j.confirm("p1"), "confirmed");
+});
+
+test("the largest pages every launch site can hold fit in one upload bucket", () => {
+  assert.ok(LAUNCH_LIMITS.totalSites * MAX_PUBLIC_BYTES < MAX_BUCKET_BYTES);
 });
 
 test("an unpublishable page is refused before anything is recorded", async (t) => {

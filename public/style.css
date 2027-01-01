@@ -1335,23 +1335,48 @@ html[data-workspace-mount="on"] .lw-landing-template-note {
   margin-top: 10px;
   color: var(--lw-muted);
 }
-/* One shared, non-sticky usage panel before the active work area. */
+/* Approved V8 usage strip: full content rail, muted green, label,
+ * verified compact allowance and secondary reset. No duplicate card. */
 html[data-workspace-mount="on"] #joinQuota {
-  max-width: 760px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 html[data-workspace-mount="on"] #joinQuota > .lw-quota:not([hidden]) {
-  margin: 0 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  padding: 12px 16px;
-  color: var(--text);
+  margin: 0 0 16px;
+  border: 1px solid #dbe5d9;
+  border-radius: 13px;
+  background: #e9f0e7;
+  padding: 14px 18px;
+  color: #1c352c;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+html[data-workspace-mount="on"] #joinQuota .lw-quota-label {
+  font-weight: 750;
 }
 html[data-workspace-mount="on"] #joinQuota > .lw-quota p {
-  flex-basis: auto;
-  font-size: 13px;
+  flex: 0 1 auto;
+  font-size: inherit;
   line-height: 1.5;
+}
+html[data-workspace-mount="on"] #joinQuota > .lw-quota p.lw-quota-reset {
+  color: #64756a;
+  font-size: 11px;
+  text-align: right;
+}
+@media (max-width: 760px) {
+  html[data-workspace-mount="on"] #joinQuota > .lw-quota:not([hidden]) {
+    font-size: 11px;
+  }
+  html[data-workspace-mount="on"] #joinQuota > .lw-quota p.lw-quota-reset {
+    text-align: left;
+  }
 }
 html[data-workspace-mount="on"] #joinQuota:focus-visible {
   outline: 2px solid var(--focus);
@@ -2142,13 +2167,15 @@ html[data-workspace-mount="on"] #lw-landing-root.lw-exploring > .lw-landing-card
 html[data-workspace-mount="on"] #lw-landing-root.lw-exploring > .lw-landing-templates {
   display: none;
 }
-html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-landing-rights) {
+html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-landing-rights),
+html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-photo-rights) {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 44px;
 }
-html[data-workspace-mount="on"] #lw-landing-rights {
+html[data-workspace-mount="on"] #lw-landing-rights,
+html[data-workspace-mount="on"] #lw-photo-rights {
   width: 20px;
   min-height: 20px;
   height: 20px;
@@ -2287,7 +2314,8 @@ html[data-workspace-mount="on"] #lw-inspiration .filters button {
   font-size: 12px;
   padding: 7px 10px;
 }
-html[data-workspace-mount="on"] #lw-inspiration #lw-landing-inspire-title {
+html[data-workspace-mount="on"] #lw-inspiration #lw-landing-inspire-title,
+html[data-workspace-mount="on"] #lw-photo-title {
   font-size: 14px;
 }
 html[data-workspace-mount="on"] #lw-inspiration-bar {
@@ -2969,6 +2997,31 @@ html[data-workspace-mount="on"] #editor {
   font-size: 15px;
   line-height: 1.5;
 }
+/* Mounted account controller is not a second editor header. Its
+ * recovery/history results remain in the editor, with the existing
+ * action nodes in the approved header. Quiet save text is still
+ * available to the canonical state/announcement observers. */
+html[data-workspace-mount="on"] #workspaceMount[data-v8-editor="true"] {
+  padding: 0;
+}
+html[data-workspace-mount="on"]
+  #workspaceMount[data-v8-editor="true"]
+  > :empty:not(button):not(input):not(textarea) {
+  display: none;
+}
+html[data-workspace-mount="on"]
+  body:has(#editorSaveButton:not([hidden]))
+  #workspaceMount[data-v8-editor="true"][data-quiet-save="true"]
+  #workspaceSaveStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 /* Editor top bar: title/state left, Undo/Redo, Publish right. */
 html[data-workspace-mount="on"] #editor .editor-head {
   display: flex;
@@ -3134,15 +3187,13 @@ html[data-workspace-mount="on"] #editor .editor-open-saved-hint {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
-  /* Mobile sheet: preview stays visible above the inspector sheet. */
+  /* Let the preview occupy the first row without a sticky overlay. */
   html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
     order: 1;
   }
   html[data-workspace-mount="on"] #editor .split > .editor-panel {
     order: 2;
-    position: sticky;
-    bottom: 0;
-    top: auto;
+    position: static;
     max-height: 54dvh;
     border-radius: 20px 20px 0 0;
     box-shadow: 0 -8px 24px rgb(28 53 44 / 14%);
@@ -3343,4 +3394,85 @@ html[data-workspace-mount="on"] #accountSignOutDialog {
 }
 html[data-workspace-mount="on"] #accountSignOutDialog::backdrop {
   background: rgba(28, 53, 44, 0.4);
+}
+
+/* Keep the title flexible and retain the full draft state and actions. */
+@media (min-width: 1024px) {
+  html[data-workspace-mount="on"] #editor #editorHeading {
+    display: flex;
+    flex: 1 1 0;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  html[data-workspace-mount="on"] #editor #editorTitle {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  html[data-workspace-mount="on"] #editor #draftState {
+    flex: none;
+  }
+}
+html[data-workspace-mount="on"]
+  #editor:has(#workspaceSave:not([hidden]))
+  > #reviewBlocked
+  + p.hint {
+  display: none;
+}
+html[data-workspace-mount="on"] #lw-photo {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--lw-line);
+}
+html[data-workspace-mount="on"] #lw-photo-preview:not([hidden]),
+html[data-workspace-mount="on"] .lw-photo-found {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+html[data-workspace-mount="on"] .lw-photo-found {
+  grid-column: 1 / -1;
+}
+html[data-workspace-mount="on"] #lw-photo-preview img,
+html[data-workspace-mount="on"] .lw-photo-found img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 10px;
+}
+html[data-workspace-mount="on"] .lw-photo-found p {
+  margin: 0;
+}
+html[data-workspace-mount="on"] .lw-photo-colors {
+  display: flex;
+  gap: 4px;
+}
+html[data-workspace-mount="on"] .lw-photo-colors i {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--lw-line);
+  border-radius: 50%;
+}
+html[data-workspace-mount="on"] #lw-photo button {
+  min-height: 44px;
+}
+html[data-workspace-mount="on"] #lw-photo-file::file-selector-button {
+  min-height: 36px;
+  margin-right: 12px;
+  padding: 6px 14px;
+  border: 1px solid var(--lw-line);
+  border-radius: 10px;
+  background: white;
+  color: #214d41;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+html[data-workspace-mount="on"] #lw-photo a {
+  color: #214d41;
+  font-weight: 650;
 }

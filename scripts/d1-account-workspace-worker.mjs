@@ -29,6 +29,11 @@ import { createStudioBindingReader } from "../src/workspace/studio-binding-reade
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { createCanonicalAdapter } from "../public/canonical-adapter.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
+import { rollingAutosaveSchema } from "../tests/fixtures/rolling-autosave-schema.mjs";
+import {
+  productionSchemaDigest,
+  productionSchemaQuery,
+} from "../src/workspace/schema-attestation.mjs";
 import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
 import {
   workspaceErasureCandidateSchema,
@@ -123,6 +128,13 @@ function splitSql(schemaSql) {
   return result;
 }
 const canonicalSchema = splitSql(schemaSql);
+const rollingNative = process.argv.includes("--rolling-native");
+const rollingProduction = rollingNative || process.argv.includes("--rolling-production");
+const rollingPins = {
+  publishingSchemaSha256: "b3d265e15337449905f4b3a171f9b93efceb4b10a5821a90f945986d0b142afe",
+  rollingSchemaSha256: "61b5485be4bceea9bec929660354d7e7b929d0b25f55f7985ab74b2cafcfb234",
+  rollingPublishingSchemaSha256: "2c221ac6d22df6715844e3576c2c3bf6ecace55cb6578ca6fbbef81b8ebf67e0",
+};
 const root = await mkdtemp(join(tmpdir(), "lw-account-worker-"));
 const productionStage = join(root, "production-browser");
 await stageWorkspaceBrowserAssets({ mode: "production", outputDir: productionStage });
@@ -159,6 +171,11 @@ const mf = new Miniflare({
           WORKSPACE_INSPIRATION: {
             type: "json",
             value: process.argv.includes("--landing-only") ? "on" : "off",
+          },
+          // Photos as inspiration (#176): on only in the inspiration run.
+          WORKSPACE_PHOTO_INSPIRATION: {
+            type: "json",
+            value: process.argv.includes("--inspiration-only") ? "on" : "off",
           },
           GOOGLE_AUTH_MODE: { type: "json", value: "public" },
           PUBLIC_GOOGLE_AUTH_ENABLED: { type: "json", value: "true" },
@@ -245,8 +262,9 @@ export default {async fetch(req,env,ctx){
     const manifestSha256=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");
     const measure=fixtureMeter();
     const sectionsOn=req.headers.get("X-Fixture-Sections")==="on";
+    const rollingOn=${JSON.stringify(rollingProduction)}&&req.headers.get("X-Fixture-Rolling")==="on";
 
-    const productionEnv={...env,...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+    const productionEnv={...env,...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
@@ -257,10 +275,10 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
+      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
-      : await productionWorkspaceRoute(req,productionEnv,{release:{manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
+      : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction)}?${JSON.stringify(rollingPins)}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
     const headers=new Headers(result.headers);
     headers.set("X-Fixture-D1-Meter",JSON.stringify(measure.counts));
     return new Response(result.body,{status:result.status,headers});
@@ -2256,6 +2274,169 @@ try {
       manifestSha256: createHashForFixture(releaseManifest),
       native: process.argv.includes("--studio-native"),
     });
+  }
+  if (rollingProduction) {
+    const account = await seed(30);
+    const another = await seed(31);
+    const boundRef = (
+      await (
+        await request(account, "/api/workspace/account-binding", { headers: productionHeaders })
+      ).json()
+    ).accountRef;
+    const mockBefore = await (await mf.dispatchFetch(origin + "/__fixture/mock-calls")).json();
+    const call = (path, method = "GET", body, on = false, identity = account, ref = boundRef) =>
+      request(identity, path, {
+        method,
+        body,
+        ref,
+        headers: { ...productionHeaders, ...(on ? { "X-Fixture-Rolling": "on" } : {}) },
+      });
+    assert.deepEqual(
+      await (await call("/api/workspace/rolling-capability", "GET", undefined, true)).json(),
+      { available: false, writeAllowed: false },
+    );
+    const created = await call("/api/projects", "POST", {
+      operationId: crypto.randomUUID(),
+      title: "Synthetic rolling",
+      brief: "Synthetic",
+    });
+    assert.equal(created.status, 201);
+    const rollingPath = "/api/projects/" + (await created.json()).project.id;
+    const original = await call(rollingPath + "/draft", "POST", {
+      operationId: crypto.randomUUID(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      document: { documentContractVersion: 1, html },
+    });
+    assert.equal(original.status, 200);
+    const savedHead = await original.json();
+    await db.batch((await rollingAutosaveSchema()).map((q) => db.prepare(q)));
+    const actualSchema = await db.prepare(productionSchemaQuery).all();
+    assert.equal(
+      await productionSchemaDigest(actualSchema.results),
+      rollingPins.rollingSchemaSha256,
+    );
+    assert.deepEqual(await (await call("/api/workspace/rolling-capability")).json(), {
+      available: true,
+      writeAllowed: false,
+    });
+    const working = {
+      operationId: crypto.randomUUID(),
+      baseRevisionId: savedHead.revisionId,
+      draftVersion: 1,
+      expectedToken: null,
+      document: { documentContractVersion: 1, html: "<html><body>Working copy</body></html>" },
+    };
+    assert.equal((await call(rollingPath + "/rolling-draft", "PUT", working)).status, 409);
+    const put = await call(rollingPath + "/rolling-draft", "PUT", working, true);
+    assert.equal(put.status, 200);
+    reportMeter("rolling-first-write", put);
+    const next = {
+      ...working,
+      operationId: crypto.randomUUID(),
+      expectedToken: working.operationId,
+      document: { ...working.document, html: "<html><body>Latest working copy</body></html>" },
+    };
+    const replace = await call(rollingPath + "/rolling-draft", "PUT", next, true);
+    assert.equal(replace.status, 200);
+    reportMeter("rolling-replace", replace);
+    const replay = await call(rollingPath + "/rolling-draft", "PUT", next, true);
+    assert.equal(replay.status, 200);
+    reportMeter("rolling-current-replay", replay);
+    assert.equal(
+      (await db.prepare("SELECT accepted_writes FROM workspace_rolling_daily_budget").first())
+        .accepted_writes,
+      2,
+    );
+    await db.prepare("UPDATE workspace_rolling_daily_budget SET accepted_writes=500").run();
+    const atCap = await call(
+      rollingPath + "/rolling-draft",
+      "PUT",
+      { ...next, operationId: crypto.randomUUID(), expectedToken: next.operationId },
+      true,
+    );
+    assert.equal(atCap.status, 429);
+    reportMeter("rolling-cap-refusal", atCap);
+    const current = await call(rollingPath + "/rolling-draft");
+    assert.equal(current.status, 200);
+    reportMeter("rolling-read-paused", current);
+    assert.equal((await current.json()).rolling.html, next.document.html);
+    const otherRef = (
+      await (
+        await request(another, "/api/workspace/account-binding", { headers: productionHeaders })
+      ).json()
+    ).accountRef;
+    assert.equal(
+      (await call(rollingPath + "/rolling-draft", "GET", undefined, true, another, otherRef))
+        .status,
+      404,
+    );
+    const promote = await call(rollingPath + "/rolling-draft/promote", "POST", {
+      ...next,
+      operationId: crypto.randomUUID(),
+      expectedToken: next.operationId,
+    });
+    assert.equal(promote.status, 200);
+    reportMeter("rolling-explicit-promotion-paused", promote);
+    assert.equal((await promote.json()).draftVersion, 2);
+    assert.equal(
+      (await (await call(rollingPath)).json()).project.revision.html,
+      next.document.html,
+    );
+    assert.equal(
+      (await db.prepare("SELECT accepted_writes FROM workspace_rolling_daily_budget").first())
+        .accepted_writes,
+      500,
+    );
+    assert.deepEqual(await (await call(rollingPath + "/rolling-draft")).json(), { rolling: null });
+    assert.equal(
+      await (await mf.dispatchFetch(origin + "/__fixture/mock-calls")).json(),
+      mockBefore,
+    );
+    console.log(
+      "PASS actual production-composed rolling compatibility, genuine D1 exact schema, shared cap, owner isolation, pause recovery and promotion; no inference",
+    );
+    if (rollingNative) {
+      // New synthetic fixture after the explicit cap test; reset only this
+      // disposable test database counter, never a production database.
+      await db.prepare("UPDATE workspace_rolling_daily_budget SET accepted_writes=1").run();
+      const nativeAccount = await seed(32);
+      const nativeRef = (
+        await (
+          await request(nativeAccount, "/api/workspace/account-binding", {
+            headers: productionHeaders,
+          })
+        ).json()
+      ).accountRef;
+      const ncall = (path, method = "GET", body) =>
+        request(nativeAccount, path, { method, body, ref: nativeRef, headers: productionHeaders });
+      const ncreated = await ncall("/api/projects", "POST", {
+        operationId: crypto.randomUUID(),
+        title: "Rolling native",
+        brief: "Synthetic",
+      });
+      assert.equal(ncreated.status, 201);
+      const nativeId = (await ncreated.json()).project.id;
+      const nsaved = await ncall("/api/projects/" + nativeId + "/draft", "POST", {
+        operationId: crypto.randomUUID(),
+        baseRevisionId: null,
+        draftVersion: 0,
+        document: { documentContractVersion: 1, html },
+      });
+      assert.equal(nsaved.status, 200);
+      const { runJoinedStudioBridge } = await import("./lib/joined-studio-bridge.mjs");
+      await runJoinedStudioBridge({
+        mf,
+        fixtureOrigin: origin,
+        account: nativeAccount,
+        accountRef: nativeRef,
+        projectId: nativeId,
+        manifestSha256: createHashForFixture(releaseManifest),
+        db,
+        native: true,
+        rollingOnly: true,
+      });
+    }
   }
   const beforeRollback = await replaySnapshot();
   for (const [path, method] of [

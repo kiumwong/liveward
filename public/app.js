@@ -648,6 +648,9 @@ function render(report = null) {
               "."
             : "")
         : "";
+    const diagnostics = $("qualityReport").closest?.(".activity-panel");
+    if (diagnostics)
+      diagnostics.hidden = !(report ?? repaired.report)?.total && !$("curatedStatus").textContent;
     setPreview(previewDocument(repaired.html));
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
@@ -1548,6 +1551,16 @@ function saveBrief() {
 // confirmation, because the confirmation names the old revision.
 // baseHtml is the pre-change draft (the code editor mutates `html` on input,
 // so the change handler passes the last committed value as the base).
+function notifyCanonicalDraftCommitted() {
+  if (
+    joinedMode &&
+    currentProjectId &&
+    pendingCode === null &&
+    candidate === null &&
+    typeof CustomEvent === "function"
+  )
+    document.dispatchEvent?.(new CustomEvent("liveward:draft-committed"));
+}
 function commitDraft(newHtml, note, baseHtml = html) {
   if (newHtml === baseHtml) {
     pendingCode = null;
@@ -1566,6 +1579,7 @@ function commitDraft(newHtml, note, baseHtml = html) {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
 }
 function undo() {
   if (busy || !draftHistory.length) return;
@@ -1586,6 +1600,7 @@ function undo() {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
   status("Restored draft revision " + draftRevision + ".");
 }
 function redo() {
@@ -1607,6 +1622,7 @@ function redo() {
     "The draft changed to revision " + draftRevision + " after confirmation.",
   );
   render();
+  notifyCanonicalDraftCommitted();
   status("Restored draft revision " + draftRevision + ".");
 }
 // Explicit restore appends a new revision (it does not rewrite history).
@@ -2105,7 +2121,11 @@ async function confirmPublish() {
       endActivity(false, "Publish outcome unknown. Check the published releases before retrying.");
       return;
     }
-    if (result.quality?.total) $("qualityReport").textContent = repairSummary(result.quality);
+    if (result.quality?.total) {
+      $("qualityReport").textContent = repairSummary(result.quality);
+      const diagnostics = $("qualityReport").closest?.(".activity-panel");
+      if (diagnostics) diagnostics.hidden = false;
+    }
     // A publish always creates a NEW public URL. Earlier releases stay live
     // at their own links; the new release is appended, never overwriting.
     const release = {
@@ -2701,7 +2721,7 @@ function syncEditorPanels() {
     panel.setAttribute("aria-labelledby", on ? tabName.toLowerCase() + "Heading" : "tab" + tabName);
   }
   // V8 hierarchy: compact disclosure groups workspace-on (Page sections
-  // open, palette/Components/Refine collapsed by default, then whatever
+  // open, palette/Photos/Refine collapsed by default, then whatever
   // the user last chose); workspace-off every group is forced open so
   // legacy tabs alone control panel visibility. User choice is recorded
   // on summary click only: a toggle listener would also fire for these
@@ -2728,9 +2748,16 @@ for (const group of document.querySelectorAll?.(".inspector-group") || [])
   });
 $("addSection") &&
   ($("addSection").onclick = () => {
-    $("addSectionStatus").textContent =
-      "Adding new sections isn't available yet. Select an existing section above to edit it.";
     const on = document.documentElement?.dataset?.workspaceMount === "on";
+    const addKind = document.querySelector?.("[data-add-kind]:not([disabled])");
+    if (on && addKind) {
+      $("addSectionStatus").textContent =
+        "Choose a section type below. Preview first — nothing is saved until you Apply.";
+      addKind.focus?.();
+      return;
+    }
+    $("addSectionStatus").textContent =
+      "Adding sections works on websites made with Create once they are saved. Save your website first.";
     (on ? $("sectionsSummary") : $("sectionsHeading"))?.focus?.();
   });
 function selectTab(name) {
@@ -2747,7 +2774,7 @@ function selectTab(name) {
   if (tabs?.dataset) tabs.dataset.lastTab = name;
   if (name === "Sections") renderSectionsOutline();
   if (on) {
-    // Photos lives inside the Components disclosure group.
+    // Photos is its own disclosure group (V8 overview), like the toolbar tab.
     const groupName = {
       Design: "design",
       Sections: "sections",

@@ -26,6 +26,7 @@ import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
 import { loadSectionEditingFlag } from "../studio-section-config-client.mjs";
 import { rememberGeneratedSections } from "../section-generated.mjs";
+import { asksForForm } from "../form-request.mjs";
 import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
 import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
 import { createPaletteStudioHost } from "./palette-studio-host.mjs";
@@ -997,7 +998,8 @@ export function createMountedBoundGeneration({
   confirmBeforeSend = null,
   onDispatch = null,
   // #69: resolves true only while the server's section editing signal is
-  // on. Then Create asks for a section-based site, so it stays editable.
+  // on. Then Create asks for a section-based site, so it stays editable,
+  // unless the idea asks for a form: sections have none (form-request.mjs).
   structuredGeneration = null,
 }) {
   let active = false,
@@ -1054,6 +1056,7 @@ export function createMountedBoundGeneration({
       }
       try {
         port = seam?.captureCanonicalGeneration?.(kind);
+        if (asksForForm(port?.input?.prompt)) structured = false;
         displayed = port
           ? createAccountEditorSnapshot(owner, {
               ...port.input,
@@ -2149,6 +2152,10 @@ async function bootstrapStudioJoinInner({
       allowTransfer: productionWorkspace
         ? (html) => mount?.authorizeCloudDraftTransfer?.(html) === true
         : localWorkspacePolicy.allowTransfer,
+      allowRollingTransfer: productionWorkspace
+        ? (request) => mount?.authorizeRollingDraftTransfer?.(request) === true
+        : localWorkspacePolicy.allowRollingTransfer,
+      rollingAutosave: !!productionWorkspace || localWorkspacePolicy?.rollingAutosave === true,
       allowBriefTransfer: productionWorkspace
         ? (input) => mount?.authorizeCloudBriefTransfer?.(input) === true
         : localWorkspacePolicy.allowBriefTransfer,
@@ -2170,6 +2177,7 @@ async function bootstrapStudioJoinInner({
     const adapter = createCanonicalAdapter({
       flags: { WORKSPACE_MOUNT_ENABLED: true, CANONICAL_CLIENT_ENABLED: true },
       captureClient,
+      rollingAutosave: !!productionWorkspace || localWorkspacePolicy?.rollingAutosave === true,
       getDraftHtml: () => appSeam?.getHtml?.() ?? "",
       setDraftHtml: (html, project) => {
         if (appSeam?.replaceCanonicalProject?.(html, project) !== true)
@@ -2220,6 +2228,9 @@ async function bootstrapStudioJoinInner({
     link.href = "/workspace-dashboard-v8.css";
     doc.head.appendChild(link);
   }
+  const createRollingDraftController = sharedAdapter?.rollingEnabled
+    ? (await import("../rolling-draft-controller.mjs")).createRollingDraftController
+    : null;
   mount = createStudioMount({
     document: doc,
     fetchFn,
@@ -2230,6 +2241,15 @@ async function bootstrapStudioJoinInner({
     verifiedWorkspacePorts: ports,
     historyRestoreEnabled,
     dashboardV8Enabled,
+    createRollingDraftController,
+    rollingAutosaveMs:
+      !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true
+        ? localWorkspacePolicy.rollingAutosaveMs
+        : undefined,
+    canAutosaveCanonical: (projectId) =>
+      appSeam?.getCurrentProjectId?.() === projectId &&
+      appSeam?.hasPendingEdits?.() === false &&
+      sectionHost.leaveGuard().blocked !== true,
     savedFaviconEnabled,
     applyFirstSaveHtml: (original, prepared, projectId) =>
       appSeam?.applyFirstSaveHtml?.(original, prepared, projectId) === true,
@@ -2282,8 +2302,9 @@ async function bootstrapStudioJoinInner({
   // "Resets daily" in the joined copy; interface unchanged).
   const quotaRoot = doc.createElement("div");
   quotaRoot.id = "joinQuota";
-  // Keep one quota presenter near the work area, outside any stage that can be hidden.
-  // Recovery controls and account announcements must survive landing/editor transitions.
+  // One presenter, moved rather than rebuilt. V8 Create places usage between
+  // the hero and composer. Other routes retain the approved shared allowance
+  // and recovery controls without floating a narrower generic card.
   const landingRoot = doc.querySelector("#lw-landing-root");
   if (landingRoot?.parentNode) landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
   else (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
@@ -2293,7 +2314,17 @@ async function bootstrapStudioJoinInner({
     onCheckAgain: () => quotaAdapter?.refresh(),
     onStopWaiting: () => generationRef.current?.stopWaiting?.() === true,
   });
-  mount.setCanonicalQuotaPresentation?.(presentation.element);
+  const placeQuota = (stage) => {
+    const composer = landingRoot?.querySelector?.(".lw-landing-card");
+    if (stage === "landing" && composer?.parentNode === landingRoot) {
+      if (quotaRoot.parentNode !== landingRoot) landingRoot.insertBefore(quotaRoot, composer);
+    } else if (landingRoot?.parentNode && quotaRoot.parentNode !== landingRoot.parentNode) {
+      landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
+    }
+    // The workspace fallback must observe the single presenter's new location.
+    mount.setCanonicalQuotaPresentation?.(presentation.element);
+  };
+  placeQuota("landing");
   quotaAdapter = createQuotaFetchAdapter({
     fetchFn,
     createAccountQuotaClient,
@@ -2309,6 +2340,7 @@ async function bootstrapStudioJoinInner({
   // settled "couldn't verify usage" state recovers on return instead
   // of persisting until Check again. Identity-fenced inside adapter.
   doc.addEventListener?.("liveward:stage", (e) => {
+    placeQuota(e?.detail);
     if (e?.detail === "projects" && identityHolder.get()) quotaAdapter.refresh().catch(() => {});
   });
   // #69 section editor host wiring (Kevin, Job 8155610061 on #244):
@@ -2911,6 +2943,17 @@ async function bootstrapStudioJoinInner({
     await mount.refreshProjects?.().catch(() => {});
     await quotaAdapter.refresh().catch(() => {});
   }
+  if (sharedAdapter?.rollingEnabled) {
+    doc?.addEventListener?.("liveward:draft-committed", () => {
+      const head = mount.readCanonicalHead?.();
+      if (
+        head &&
+        appSeam?.getCurrentProjectId?.() === head.projectId &&
+        appSeam.hasPendingEdits?.() === false
+      )
+        mount.edit();
+    });
+  }
   // Quota adapter announces only its verified or unknown state.
   const creationContract = createCreationContract({
     submit,
@@ -2971,6 +3014,7 @@ export function createCreationContract({
   };
   let busy = false;
   let referenceClient = null;
+  let photos = false;
   // Checked links for one account, by URL: Create reuses exactly what was
   // checked before consent instead of reading the websites a second time.
   let checked = { accountRef: null, evidence: new Map() };
@@ -2999,8 +3043,13 @@ export function createCreationContract({
     get inspirationSupported() {
       return referenceClient !== null;
     },
-    enableInspiration(client) {
-      if (typeof client?.resolve === "function") referenceClient = client;
+    get photoInspirationSupported() {
+      return photos;
+    },
+    enableInspiration(client, options = {}) {
+      if (typeof client?.resolve !== "function") return;
+      referenceClient = client;
+      photos = options.photos === true && typeof client.resolvePhoto === "function";
     },
     // What happened to a generation whose response this page never received (#245).
     attemptRecovery,
@@ -3095,6 +3144,8 @@ export function createCreationContract({
       return freeze({ view: view ?? null, known: !!view, stale: !fresh });
     },
     clearQuota: () => quotaAdapter.clearForOperation?.(),
+    // A photo (#176) has a page-made "photo:" key as its url and brings its image;
+    // the image is used for this one check and never kept here.
     // refs: [{ url, trait, authorized }]. All-or-nothing: references are
     // returned only when every link has evidence; otherwise failures says why
     // for each one, and limits names each link read only in part. Links already checked are not read again; failed ones are,
@@ -3116,7 +3167,11 @@ export function createCreationContract({
           const trait = r.trait ?? "";
           const kept = checkedEvidence(known, r);
           if (kept) return { evidence: kept };
-          const out = await referenceClient.resolve(r.url);
+          const photo = r.url.startsWith("photo:");
+          if (photo && !(photos && r.image)) return { code: "photo_failed" };
+          const out = photo
+            ? await referenceClient.resolvePhoto(r.image)
+            : await referenceClient.resolve(r.url);
           return out.status === "resolved"
             ? { evidence: freeze({ ...out.evidence, ...(trait ? { trait } : {}) }) }
             : { code: out.code };
@@ -3156,6 +3211,11 @@ export function createCreationContract({
         ),
         detected: outcomes.map(({ evidence }) =>
           evidence ? (evidence.observations?.features ?? []).map((f) => f.id) : null,
+        ),
+        looks: outcomes.map(({ evidence }) =>
+          evidence?.kind === "photo"
+            ? { colors: evidence.observations.colors, mood: evidence.observations.mood }
+            : null,
         ),
       });
     },

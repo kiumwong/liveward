@@ -123,6 +123,9 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   section.setAttribute("aria-label", "Daily usage");
   const style = doc.createElement("style");
   style.textContent = STYLE;
+  const usageLabel = doc.createElement("strong");
+  usageLabel.className = "lw-quota-label";
+  usageLabel.hidden = true;
   const message = doc.createElement("p");
   message.setAttribute("tabindex", "-1");
   const resetDetail = doc.createElement("p");
@@ -135,6 +138,7 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
   stopButton.type = "button";
   stopButton.textContent = "Stop waiting";
   section.appendChild(style);
+  section.appendChild(usageLabel);
   section.appendChild(message);
   section.appendChild(resetDetail);
   section.appendChild(checkButton);
@@ -199,6 +203,8 @@ export function createAccountQuotaPresentation({ root, onCheckAgain, onStopWaiti
     // the canonical view, never rendered. Unknown/stale/identity-
     // invalid presents no reset claim.
     const resetCopy = known ? formatQuotaReset(view.resetAtUtc) : "";
+    usageLabel.hidden = !known;
+    usageLabel.textContent = known ? "Remaining today" : "";
     resetDetail.hidden = !known;
     resetDetail.textContent = resetCopy;
     const parts = [];

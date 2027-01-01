@@ -513,7 +513,7 @@ test("documents are validated before they reach the projection", async (t) => {
     42,
     "<html>no doctype</html>",
     "<!doctype html><html><body>unterminated",
-    "<!doctype html>" + "x".repeat(160001) + "</html>",
+    "<!doctype html>" + "x".repeat(200001) + "</html>",
   ]) {
     await assert.rejects(applyToProjection(f.projection, op, bad), code("invalid_document"));
   }

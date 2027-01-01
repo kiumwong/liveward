@@ -443,12 +443,14 @@ async function journey(browser, width) {
 
 // Turning the form on, reading what visitors sent, and turning it off again.
 async function formReplies(browser, width) {
+  const several = width < 760; // the phone's page has a second form
   const ui = await open(browser, {
     width,
     forms: true,
     html: PAGE("Ana and Tom").replace(
       "</body>",
-      "<form><label>Name <input></label><button>Send RSVP</button></form></body>",
+      "<form><label>Name <input></label><button>Send RSVP</button></form>".repeat(several ? 2 : 1) +
+        "</body>",
     ),
   });
   const { app, page, net, site } = ui;
@@ -483,14 +485,35 @@ async function formReplies(browser, width) {
     await ui.openProject();
     await ui.toPublish();
     await ui.sees("Private draft");
-    assert.equal(await page.getByText("Form replies").isVisible(), false);
+    await ui.sees("Not published");
+    await ui.sees("Your draft has a form.");
     await page.locator(".lwp").getByLabel("Website name").fill("ana-and-tom");
-    // The choice comes first, and needs an address visitors can write to.
+    // The choice comes first. It needs an address visitors can write to and the
+    // owner's agreement, and the card opens the same question.
+    await ui.button("Form settings").click();
+    await ui.sees("Turn on your form?");
+    await ui.button("Close form settings").click();
     await ui.button("Publish website").click();
     await ui.sees("Turn on your form?");
-    await ui.dialog("Turn on form").click();
+    const contact = page.getByLabel("Contact email shown next to the form");
+    const turnOn = ui.dialog("Turn on form");
+    assert.equal(await contact.inputValue(), "", "no address is filled in for the owner");
+    assert.equal(
+      await page.getByText("Only one form can be turned on per website.").count(),
+      several ? 1 : 0,
+    );
+    await ui.shot("forms-0-question");
+    await page.getByRole("checkbox").check();
+    assert.equal(await turnOn.isDisabled(), true);
+    await contact.fill("ana");
+    await contact.blur();
     await ui.sees("Enter an email address");
-    await page.getByLabel("Contact email shown next to the form").fill("ana@example.com");
+    assert.equal(await turnOn.isDisabled(), true);
+    await contact.fill("ana@example.com");
+    assert.equal(await turnOn.isDisabled(), false);
+    await page.getByRole("checkbox").uncheck();
+    assert.equal(await turnOn.isDisabled(), true, "nothing turns on without the agreement");
+    await page.getByRole("checkbox").check();
     await ui.shot("forms-1-choice");
     await ui.dialog("Turn on form").click();
     await ui.sees("Your form will be on. Visitors see ana@example.com next to it.");
@@ -502,12 +525,13 @@ async function formReplies(browser, width) {
     await ui.sees("Website published");
     assert.match(await visit(), /<form data-liveward-form-id/);
     await ui.sees("No replies yet.");
+    await ui.sees("Taking replies");
 
     for (let n = 1; n <= 28; n++) await add(n, n === 3 ? evil : "Guest " + n);
     await add(29, "Priya Shah", "Can’t wait!\nIs there parking near the hall?");
     await ui.button("Back to editor").click();
     await ui.toPublish();
-    await ui.sees("29 new. 29 replies in all.");
+    await ui.sees("29 new · 29 replies in all.");
     await page.locator(".lwp-side").scrollIntoViewIfNeeded();
     await ui.shot("forms-3-publish-page");
     await ui.button("Read replies").click();
@@ -582,7 +606,8 @@ async function formReplies(browser, width) {
     await ui.sees("Website updated");
     assert.doesNotMatch(await visit(), /<form/);
     await ui.sees("The form is offline.");
-    await ui.button("Turn on form").waitFor();
+    await ui.sees("Offline");
+    await ui.button("Form settings").waitFor();
 
     await ui.button("Read replies").click();
     await ui.sees("deleted 30 days after it stopped");

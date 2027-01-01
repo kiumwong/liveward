@@ -13,6 +13,8 @@ import { FORMS_ORIGIN } from "./site-csp.mjs";
 const CONTACT = /^[A-Za-z0-9.!#$%*+/=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 export const validContact = (v) => typeof v === "string" && v.length <= 254 && CONTACT.test(v);
 
+// The most any page can have. An account's plan may allow fewer
+// (plan-capabilities.mjs).
 export const MAX_FORMS = 3;
 export const MAX_FIELDS = 20;
 const MAX_OPTIONS = 50;
@@ -38,9 +40,10 @@ const TEXT_TYPES = new Set([
   "color",
 ]);
 // A form that asks for any of these stays switched off, so a site can't be
-// used to collect them.
+// used to collect them. It covers what New York's data breach law calls private
+// information, medical details included (docs/V0.6-forms-privacy.md).
 const SENSITIVE =
-  /pass(?:word|code|port)|\bpin\b|\bcv[vc]\b|(?:credit|debit|bank).?card|card.?n(?:umber|o\b)|\biban\b|sort.?code|(?:routing|account).?number|social.?security|\bssn\b|national.?insurance|\botp\b|one.?time.?(?:code|pass)|seed.?phrase|private.?key|密码|密碼|信用卡|银行卡|銀行卡|身份证|身份證|护照|護照|验证码|驗證碼/i;
+  /pass(?:word|code|port)|\bpin\b|\bcv[vc]\b|(?:credit|debit|bank).?card|card.?n(?:umber|o\b)|\biban\b|sort.?code|(?:routing|account).?number|social.?security|\bssn\b|national.?insurance|\botp\b|one.?time.?(?:code|pass)|seed.?phrase|private.?key|driver\W?s?\W?licen[cs]e|medical|medication|prescription|diagnos[ie]s|symptom|health.?(?:condition|histor|insurance|plan|problem|record)|insurance.?(?:id\b|member|number|policy)|biometric|fingerprint|病历|病歷|病史|症状|症狀|诊断|診斷|医保|醫保|健保|驾照|駕照|驾驶证|駕駛執照|密码|密碼|信用卡|银行卡|銀行卡|身份证|身份證|护照|護照|验证码|驗證碼/i;
 
 const DROPPED = new Set([
   "action",
@@ -259,6 +262,7 @@ function readForm(html, tags) {
 const notice = (contact) =>
   '<p data-liveward-form-note style="grid-column:1/-1;width:100%;margin:12px 0 0;font:inherit;font-size:13px;line-height:1.5">' +
   "Your answers go to the owner of this website. Liveward stores them for up to 12 months. " +
+  "Don’t send health, payment or identity details. " +
   `To see or delete your answers, contact ${escapeHtml(contact)}.</p>`;
 const TRAP_FIELD =
   '<div aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">' +
@@ -269,7 +273,8 @@ const start = (no) => `<div data-liveward-form-on="${no}"`;
 // Step 1, before repair, which refuses every <form>: each form that can work
 // becomes a marked <div>. Returns the page and the forms to switch on.
 // `contact` is the owner's public address for questions about the answers.
-export function markForms(html, contact) {
+// Only the first `limit` forms that can work are marked; the rest stay off.
+export function markForms(html, contact, limit = MAX_FORMS) {
   const none = { html, forms: [] };
   if (!/<form\b/i.test(html)) return none;
   const page = html.replace(
@@ -284,7 +289,7 @@ export function markForms(html, contact) {
   if (seen.length % 2 || seen.some((t, n) => t.closing !== (n % 2 === 1))) return none;
   const forms = [];
   const edits = [];
-  for (let k = 0; k < tags.length && forms.length < MAX_FORMS; k++) {
+  for (let k = 0; k < tags.length && forms.length < Math.min(limit, MAX_FORMS); k++) {
     if (tags[k].name !== "form" || tags[k].closing) continue;
     let end = k + 1;
     while (end < tags.length && tags[end].name !== "form") end++;
