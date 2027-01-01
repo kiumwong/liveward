@@ -172,6 +172,11 @@ const mf = new Miniflare({
             type: "json",
             value: process.argv.includes("--landing-only") ? "on" : "off",
           },
+          // Photos as inspiration (#176): on only in the inspiration run.
+          WORKSPACE_PHOTO_INSPIRATION: {
+            type: "json",
+            value: process.argv.includes("--inspiration-only") ? "on" : "off",
+          },
           GOOGLE_AUTH_MODE: { type: "json", value: "public" },
           PUBLIC_GOOGLE_AUTH_ENABLED: { type: "json", value: "true" },
           STUDIO_ORIGIN: { type: "json", value: origin },
@@ -270,7 +275,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
+      AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
       : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction)}?${JSON.stringify(rollingPins)}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});

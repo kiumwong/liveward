@@ -4,9 +4,12 @@
 // stores or logs neither the link nor the evidence. The browser-rendering
 // fallback is deliberately not wired here: it spends a shared daily allowance.
 import { allowSessionMutation } from "./auth/request-security.mjs";
+import { inspectPhoto, MAX_PHOTO_CHARS, photoInput } from "./photo-inspiration.mjs";
 import { inspectInspirationLink, ReferenceError } from "./references.mjs";
 
 export const ACCOUNT_REFERENCE_PATH = "/api/references";
+// The same check for one photo or screenshot (#176), behind its own switch.
+export const ACCOUNT_PHOTO_PATH = "/api/references/photo";
 const MAX_BODY_BYTES = 4096;
 const headers = {
   "Cache-Control": "no-store, private",
@@ -32,6 +35,9 @@ const FAILURES = new Set([
   "dns_not_found",
   "dns_no_address",
   "fetch_failed",
+  "photo_unclear",
+  "photo_timeout",
+  "photo_failed",
 ]);
 
 // Link checks per UTC day. Both counters live in the existing quota table, move
@@ -67,7 +73,7 @@ export async function reserveReferenceCheck(db, accountId, now = Date.now()) {
   return reserved.results.length === 2;
 }
 
-async function readInput(request) {
+async function readInput(request, key, limit) {
   if (!request.body) return null;
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -78,7 +84,7 @@ async function readInput(request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         await reader.cancel();
         return null;
       }
@@ -89,9 +95,9 @@ async function readInput(request) {
       typeof body === "object" &&
       !Array.isArray(body) &&
       Object.keys(body).length === 2 &&
-      typeof body.url === "string" &&
+      typeof body[key] === "string" &&
       body.authorized === true
-      ? body.url
+      ? body[key]
       : null;
   } catch {
     return null;
@@ -103,6 +109,42 @@ export function createAccountReferenceHttp({
   accountBinding,
   reserve,
   fetcher = (...args) => fetch(...args),
+}) {
+  return checkRoute({
+    studioOrigin,
+    accountBinding,
+    reserve,
+    path: ACCOUNT_REFERENCE_PATH,
+    read: (request) => readInput(request, "url", MAX_BODY_BYTES),
+    limited: "reference_limit",
+    inspect: (link) => inspectInspirationLink(link, fetcher),
+    fallback: "fetch_failed",
+  });
+}
+// The image is held only for this request: never stored, logged or returned.
+export function createAccountPhotoHttp({ studioOrigin, accountBinding, reserve, provider }) {
+  return checkRoute({
+    studioOrigin,
+    accountBinding,
+    reserve,
+    path: ACCOUNT_PHOTO_PATH,
+    read: async (request) =>
+      photoInput(await readInput(request, "image", MAX_PHOTO_CHARS + MAX_BODY_BYTES)),
+    limited: "photo_limit",
+    inspect: (image) => inspectPhoto(image, provider),
+    fallback: "photo_failed",
+  });
+}
+
+function checkRoute({
+  studioOrigin,
+  accountBinding,
+  reserve,
+  path,
+  read,
+  limited,
+  inspect,
+  fallback,
 }) {
   // refused is null when the cookie still belongs to the account the page displays.
   const checkSession = async (request) => {
@@ -119,27 +161,27 @@ export function createAccountReferenceHttp({
     const url = new URL(request.url);
     if (
       request.method !== "POST" ||
-      url.pathname !== ACCOUNT_REFERENCE_PATH ||
+      url.pathname !== path ||
       url.search ||
       request.headers.has("Authorization") ||
       !allowSessionMutation(request, studioOrigin)
     )
       return refuse(403, "forbidden");
-    // Nothing is fetched for a caller without a current session.
+    // Nothing is read or checked for a caller without a current session.
     const { refused, accountId } = await checkSession(request);
     if (refused) return refused;
-    const link = await readInput(request);
-    if (link === null) return refuse(400, "invalid_input");
-    // An unreadable counter throws, and the router answers 503 without a fetch.
-    if (!(await reserve(accountId))) return refuse(429, "reference_limit");
+    const input = await read(request);
+    if (input === null) return refuse(400, "invalid_input");
+    // An unreadable counter throws, and the router answers 503 without a check.
+    if (!(await reserve(accountId))) return refuse(429, limited);
     let evidence;
     try {
-      evidence = await inspectInspirationLink(link, fetcher);
+      evidence = await inspect(input);
     } catch (error) {
       const known = error instanceof ReferenceError && FAILURES.has(error.code);
       return reply(known ? error.status : 502, {
         status: "reference_failed",
-        code: known ? error.code : "fetch_failed",
+        code: known ? error.code : fallback,
       });
     }
     // The read can take seconds: never answer a session that has since ended.

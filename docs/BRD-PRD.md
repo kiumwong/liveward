@@ -43,3 +43,5 @@ See [rendering reliability and visual reference acceptance](V0.5-quality.md). Pr
 ## Studio V8 Inspiration · #176 candidate
 
 The Create card offers Add inspiration and a separate Browse Feature Library link. Inspiration has website and library tabs, a summary and Use inspiration. People can preview layouts, choose up to six library features, combine these with features found on up to three approved websites and add feature notes. Inspiration has one website action. Analyze website stages the link and checks it. When signed out, or while another check runs, the action says Add website and stages the link without reading it. Only Use inspiration adds staged choices to the brief. Before generation, Create checks all outstanding links and asks for confirmation. An individual retry must preserve other choices and notes.
+
+A signed-in person can also add a photo or screenshot as one of the three sources. Liveward borrows its colors, mood and layouts; the image is not saved or placed on the website. This is built and switched off.

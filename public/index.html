@@ -361,7 +361,9 @@
         </section>
         <section id="lw-inspiration" aria-labelledby="lw-inspiration-heading" hidden>
           <h1 tabindex="-1" id="lw-inspiration-heading">Inspiration</h1>
-          <p>Analyze a website or pick layouts from the feature library.</p>
+          <p id="lw-inspiration-intro">
+            Analyze a website or pick layouts from the feature library.
+          </p>
           <div class="lw-chooser">
             <div class="lw-surface">
               <div class="lw-tabs" role="tablist" aria-label="Inspiration source">
@@ -408,6 +410,54 @@
                 <p class="lw-landing-minor" id="lw-landing-analyze-hint">
                   You can add a website now. Analyzing it needs you to sign in.
                 </p>
+                <section id="lw-photo" aria-labelledby="lw-photo-title" hidden>
+                  <h3 id="lw-photo-title">Or add a photo or screenshot</h3>
+                  <p>
+                    Liveward borrows its colors, mood and layout ideas. JPG, PNG, WebP or iPhone
+                    photo, up to 25 MB.
+                  </p>
+                  <button id="lw-photo-sign-in" type="button">Sign in to add a photo</button>
+                  <div id="lw-photo-form" hidden>
+                    <div class="lw-landing-field">
+                      <label for="lw-photo-file">Photo or screenshot</label>
+                      <input
+                        id="lw-photo-file"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+                      />
+                    </div>
+                    <div id="lw-photo-preview" hidden>
+                      <img alt="The photo you chose" />
+                      <button type="button">Remove</button>
+                    </div>
+                    <div class="lw-landing-field">
+                      <label for="lw-photo-trait">What do you want to borrow? (optional)</label>
+                      <input
+                        id="lw-photo-trait"
+                        type="text"
+                        maxlength="200"
+                        placeholder="E.g. the colors, the cozy feel…"
+                      />
+                    </div>
+                    <label>
+                      <input id="lw-photo-rights" type="checkbox" /> I have permission to use this
+                      image for design inspiration.
+                    </label>
+                    <p class="lw-landing-minor" id="lw-photo-error" role="alert"></p>
+                    <div class="lw-landing-row">
+                      <button id="lw-photo-analyze" type="button" class="primary">
+                        Analyze photo
+                      </button>
+                    </div>
+                    <p class="lw-landing-minor">
+                      Checking a photo is free, up to 5 a day, and doesn't use a website creation or
+                      AI change. A smaller copy goes to Cloudflare AI once to read its style.
+                      Liveward doesn't save the photo or put it on your website, and reloading this
+                      page removes it.
+                      <a href="/privacy.html#photos" target="_blank" rel="noopener">Privacy</a>
+                    </p>
+                  </div>
+                </section>
                 <p class="lw-landing-minor" id="lw-inspiration-status" role="status"></p>
                 <div id="lw-site-results"></div>
               </section>

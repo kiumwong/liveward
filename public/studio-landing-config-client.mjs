@@ -17,6 +17,9 @@ export const loadLandingFlag = async (ports) => (await loadLandingFlagStatus(por
 // Inspiration in signed-in Create (#229): read only once the landing is on.
 export const loadInspirationFlag = (ports) =>
   loadFlag("/api/studio/inspiration-config", "inspirationEnabled", ports);
+// Photos as inspiration (#176): read only once inspiration is on.
+export const loadPhotoInspirationFlag = (ports) =>
+  loadFlag("/api/studio/photo-inspiration-config", "photoInspirationEnabled", ports);
 // Review & publish (#62): read only once the private workspace is joined.
 export const loadPublishingFlag = (ports) =>
   loadFlag("/api/studio/publishing-config", "publishingEnabled", ports);

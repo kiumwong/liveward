@@ -56,9 +56,8 @@ if (
       // No global/query/storage override.
       // Create dispatch is joined.creationContract only.
       try {
-        const { loadLandingFlagStatus, loadInspirationFlag } = await import(
-          "../studio-landing-config-client.mjs"
-        );
+        const { loadLandingFlagStatus, loadInspirationFlag, loadPhotoInspirationFlag } =
+          await import("../studio-landing-config-client.mjs");
         const fetchFn = globalThis.fetch.bind(globalThis);
         const landingStatus = await loadLandingFlagStatus({ fetchFn });
         if (landingStatus === "enabled") {
@@ -70,6 +69,7 @@ if (
             );
             joined.creationContract.enableInspiration(
               createAccountReferenceClient({ fetchFn, getIdentity: joined.identityHolder.get }),
+              { photos: await loadPhotoInspirationFlag({ fetchFn }) },
             );
           }
           const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
