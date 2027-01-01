@@ -2735,9 +2735,16 @@ for (const group of document.querySelectorAll?.(".inspector-group") || [])
   });
 $("addSection") &&
   ($("addSection").onclick = () => {
-    $("addSectionStatus").textContent =
-      "Adding new sections isn't available yet. Select an existing section above to edit it.";
     const on = document.documentElement?.dataset?.workspaceMount === "on";
+    const addKind = document.querySelector?.("[data-add-kind]:not([disabled])");
+    if (on && addKind) {
+      $("addSectionStatus").textContent =
+        "Choose a section type below. Preview first — nothing is saved until you Apply.";
+      addKind.focus?.();
+      return;
+    }
+    $("addSectionStatus").textContent =
+      "Adding sections works on websites made with Create once they are saved. Save your website first.";
     (on ? $("sectionsSummary") : $("sectionsHeading"))?.focus?.();
   });
 function selectTab(name) {

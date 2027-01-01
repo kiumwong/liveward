@@ -10,7 +10,7 @@ import {
 } from "../section.mjs";
 import { liftSectionPhotos } from "../section-photo-lift.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
-import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
+import { addSection, editSection, isStructured, revisionHtml } from "./section-edit.mjs";
 import { revisionProblems } from "../section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -189,7 +189,7 @@ export function createWorkspaceHttp({
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|section-add|section-add-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
@@ -230,6 +230,8 @@ export function createWorkspaceHttp({
             : {
                 section: "applySection",
                 "section-preview": "previewSection",
+                "section-add": "applyAddSection",
+                "section-add-preview": "previewAddSection",
                 undo: "undo",
                 redo: "redo",
               }[match[6]];
@@ -527,6 +529,54 @@ export function createWorkspaceHttp({
         if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
           return error("outcome_unconfirmed", 503);
         return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      if (action === "previewAddSection" || action === "applyAddSection") {
+        const keys =
+          action === "applyAddSection"
+            ? ["operationId", "baseRevisionId", "draftVersion", "kind"]
+            : ["baseRevisionId", "kind"];
+        if (
+          !exactKeys(body, keys) ||
+          !isRevisionUuid(body.baseRevisionId) ||
+          typeof body.kind !== "string" ||
+          (action === "applyAddSection" &&
+            (!isRevisionUuid(body.operationId) || !validDraftVersion(body.draftVersion)))
+        )
+          return error("invalid_request", 400);
+        const base = await revisions.revisionAt({
+          ...context,
+          projectId: match[1],
+          revisionId: body.baseRevisionId,
+        });
+        if (base?.status !== "ok") return resultResponse(base, action);
+        if (base.revisionId !== body.baseRevisionId) return error("outcome_unconfirmed", 503);
+        const stored = checkRevision(base.revision, body.baseRevisionId);
+        if (!isStructured(stored)) return error("not_structured", 409);
+        const added = addSection(stored, body.kind);
+        if (!added.ok) return invalidEdit(added.code);
+        if (action === "previewAddSection") {
+          const revision = { ...added.revision, id: "rev-candidate" };
+          const html = revisionHtml(revision);
+          if (typeof html !== "string") return invalidEdit("invalid_text");
+          return json({ revision, html, sectionId: added.sectionId });
+        }
+        const result = await revisions.apply({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          baseRevisionId: body.baseRevisionId,
+          draftVersion: body.draftVersion,
+          revision: { ...added.revision, id: "draft" },
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+          sectionId: added.sectionId,
+        });
       }
       if (action === "undo") {
         if (
