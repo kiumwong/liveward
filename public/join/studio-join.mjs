@@ -26,6 +26,7 @@ import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
 import { loadSectionEditingFlag } from "../studio-section-config-client.mjs";
 import { rememberGeneratedSections } from "../section-generated.mjs";
+import { asksForForm } from "../form-request.mjs";
 import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
 import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
 import { createPaletteStudioHost } from "./palette-studio-host.mjs";
@@ -997,7 +998,8 @@ export function createMountedBoundGeneration({
   confirmBeforeSend = null,
   onDispatch = null,
   // #69: resolves true only while the server's section editing signal is
-  // on. Then Create asks for a section-based site, so it stays editable.
+  // on. Then Create asks for a section-based site, so it stays editable,
+  // unless the idea asks for a form: sections have none (form-request.mjs).
   structuredGeneration = null,
 }) {
   let active = false,
@@ -1054,6 +1056,7 @@ export function createMountedBoundGeneration({
       }
       try {
         port = seam?.captureCanonicalGeneration?.(kind);
+        if (asksForForm(port?.input?.prompt)) structured = false;
         displayed = port
           ? createAccountEditorSnapshot(owner, {
               ...port.input,
