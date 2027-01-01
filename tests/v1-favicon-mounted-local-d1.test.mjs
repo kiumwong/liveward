@@ -263,7 +263,7 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
     await mount.refreshProjects();
     const button = findText(
       doc.main,
-      (await (await read(path)).json()).project.revisionId ? "Open draft" : "Open website",
+      (await (await read(path)).json()).project.revisionId ? "Edit website" : "Continue idea",
     );
     assert.ok(button, "My websites contains the exact saved/empty card");
     const preview = findText(doc.main, "Preview");
@@ -286,7 +286,7 @@ test("actual local Workerd D1 router + Studio mount: favicon Save/Check, restore
     button.click();
     const deadline = Date.now() + 3000;
     while (!mount.readCanonicalHead()) {
-      assert.ok(Date.now() < deadline, "Open website did not settle");
+      assert.ok(Date.now() < deadline, "Continue idea did not settle");
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     assert.equal(mount.readCanonicalHead().projectId, project.id);

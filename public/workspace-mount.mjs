@@ -358,13 +358,13 @@ export function createStudioMount({
     (dashboardV8Enabled
       ? '<div id="workspaceMountTitle" role="heading" aria-level="2" tabindex="-1">Your websites</div>'
       : '<h2 id="workspaceMountTitle" tabindex="-1">Your websites</h2>') +
-    '<p id="workspaceV8Subtitle" hidden>Pick up where you left off.</p>' +
+    '<p id="workspaceV8Subtitle" hidden>Continue editing, review changes or check your inbox.</p>' +
     '<button id="workspaceV8Create" type="button" hidden class="primary">Create website</button>' +
     '<p id="workspaceSaveStatus" role="status" aria-atomic="true">Checking your account…</p>' +
     '<button id="workspaceCheckSave" type="button" hidden>Check save status</button>' +
     '<p id="workspaceStorageNote" role="note" hidden></p>' +
     '<label id="lw-workspace-project-search-label" for="lw-workspace-project-search" hidden>Search your websites</label>' +
-    '<input id="lw-workspace-project-search" type="search" hidden autocomplete="off" aria-describedby="lw-workspace-project-search-status" />' +
+    '<input id="lw-workspace-project-search" type="search" hidden autocomplete="off" placeholder="Search websites" aria-describedby="lw-workspace-project-search-status" />' +
     '<p id="lw-workspace-project-search-status"></p>' +
     '<ul id="workspaceProjectList" class="lw-workspace-cards" aria-label="Your saved websites" hidden></ul>' +
     '<button id="workspaceSave" type="button" hidden>Save</button>' +
@@ -463,6 +463,62 @@ export function createStudioMount({
   const previewChangedNote = "Your saved website list changed. Choose Preview again.";
   const projectSearchEl = section.querySelector("#lw-workspace-project-search");
   const projectSearchStatusEl = section.querySelector("#lw-workspace-project-search-status");
+  const makeDashboardSelect = (id, label, options) => {
+    const node = doc.createElement("select");
+    node.id = id;
+    node.hidden = true;
+    node.setAttribute("aria-label", label);
+    for (const [value, words] of options) {
+      const option = doc.createElement("option");
+      option.value = value;
+      option.textContent = words;
+      node.appendChild(option);
+    }
+    node.value = options[0][0];
+    section.insertBefore(node, projectSearchStatusEl);
+    return node;
+  };
+  const dashboardFilter = dashboardV8Enabled
+    ? makeDashboardSelect("workspaceV8Filter", "Filter by status", [
+        ["", "All statuses"],
+        ["private", "Private draft"],
+        ["unpublished_changes", "Unpublished changes"],
+        ["published", "Published"],
+      ])
+    : null;
+  const dashboardSort = dashboardV8Enabled
+    ? makeDashboardSelect("workspaceV8Sort", "Sort websites", [
+        ["recent", "Recently edited"],
+        ["az", "Name A–Z"],
+      ])
+    : null;
+  const dashboardFind = dashboardV8Enabled ? doc.createElement("div") : null;
+  if (dashboardFind) {
+    dashboardFind.id = "workspaceV8Find";
+    projectSearchEl.setAttribute("aria-label", "Search websites");
+    dashboardFind.hidden = true;
+    section.insertBefore(dashboardFind, projectSearchStatusEl);
+    for (const control of [projectSearchEl, dashboardFilter, dashboardSort]) {
+      control.remove();
+      dashboardFind.appendChild(control);
+    }
+  }
+  const dashboardEmpty = dashboardV8Enabled ? doc.createElement("div") : null;
+  const dashboardEmptyTitle = dashboardEmpty ? doc.createElement("h2") : null;
+  const dashboardEmptyCopy = dashboardEmpty ? doc.createElement("p") : null;
+  const dashboardEmptyAction = dashboardEmpty ? doc.createElement("button") : null;
+  if (dashboardEmpty) {
+    dashboardEmpty.id = "workspaceV8Empty";
+    dashboardEmpty.hidden = true;
+    dashboardEmptyAction.type = "button";
+    dashboardEmpty.append(dashboardEmptyTitle, dashboardEmptyCopy, dashboardEmptyAction);
+    section.insertBefore(dashboardEmpty, listEl.nextSibling);
+  }
+  const resetDashboardFilters = () => {
+    if (dashboardFilter) dashboardFilter.value = "";
+    if (dashboardSort) dashboardSort.value = "recent";
+  };
+
   // Client-side filter over already-fetched cards only: no refetch, no
   // mutation of project data. Repaints re-apply the current query.
   // ChatGPT ruling Dec 24: ONE shared polite live region. The visible
@@ -494,28 +550,75 @@ export function createStudioMount({
     lastSearchAnnouncement = "";
     searchAnnouncementShown = "";
   };
+  const showDashboardEmpty = (shown, total) => {
+    if (!dashboardEmpty) return;
+    const visible =
+      section.dataset.v8Dashboard === "true" &&
+      !!v8ListPaint &&
+      session.identity?.status === "active" &&
+      !listRefreshFailed &&
+      !listRevisionMismatch &&
+      shown === 0;
+    dashboardEmpty.hidden = !visible;
+    if (!visible) return;
+    dashboardEmptyTitle.textContent = total ? "No matching websites" : "Create your first website";
+    dashboardEmptyCopy.textContent = total
+      ? "Try a different name or status."
+      : "Describe an idea to get started.";
+    dashboardEmptyAction.textContent = total ? "Clear filters" : "Create website";
+    dashboardEmptyAction.disabled = !total && dashboardCreate.disabled;
+    dashboardEmptyAction.onclick = () => {
+      if (!total) dashboardCreate.click();
+      else {
+        projectSearchEl.value = "";
+        resetDashboardFilters();
+        applyProjectFilter(true);
+        projectSearchEl.focus?.();
+      }
+    };
+  };
   const applyProjectFilter = (announceSettled = false) => {
     const query = (projectSearchEl?.value ?? "").trim().toLowerCase();
+    const filter = dashboardFilter?.value ?? "";
+    const cards = Array.from(listEl.children ?? []).filter((li) => li.dataset?.lwTitle);
+    if (dashboardSort && cards.length > 1 && cards.every((li) => li.dataset.lwRecent != null)) {
+      const sorted = [...cards].sort((a, b) =>
+        dashboardSort.value === "az"
+          ? a.dataset.lwSortName.localeCompare(b.dataset.lwSortName, undefined, {
+              sensitivity: "base",
+            }) || Number(a.dataset.lwRecent) - Number(b.dataset.lwRecent)
+          : Number(a.dataset.lwRecent) - Number(b.dataset.lwRecent),
+      );
+      // Move the existing card nodes only when order changes. Keep their
+      // verified previews and in-flight intent rather than constructing new cards.
+      if (sorted.some((card, i) => card !== cards[i])) listEl.replaceChildren(...sorted);
+    }
+    const total = cards.length;
     let shown = 0;
-    let total = 0;
-    for (const li of listEl.children ?? []) {
-      if (!li.dataset?.lwTitle) continue;
-      total += 1;
-      const match = !query || li.dataset.lwTitle.includes(query);
+    for (const li of cards) {
+      const match =
+        (!query || li.dataset.lwTitle.includes(query)) &&
+        (!filter || li.dataset.lwPublication === filter);
       li.hidden = !match;
       if (match) shown += 1;
     }
-    const message =
-      query && total
-        ? shown
-          ? `${shown} of ${total} websites shown`
+    showDashboardEmpty(shown, total);
+    const matching = query || filter;
+    const message = matching
+      ? shown
+        ? `${shown} of ${total} websites shown`
+        : filter
+          ? "No websites match your name or status"
           : "No websites match your search"
+      : total
+        ? `Search cleared. ${total} of ${total} websites shown`
+        : "";
+    if (projectSearchStatusEl)
+      projectSearchStatusEl.textContent = dashboardFind
+        ? `${shown} of ${total} websites` + (matching && !shown ? ` · ${message}` : "")
         : query
-          ? "No websites match your search"
-          : total
-            ? `Search cleared. ${total} of ${total} websites shown`
-            : "";
-    if (projectSearchStatusEl) projectSearchStatusEl.textContent = query ? message : "";
+          ? message
+          : "";
     if (!announceSettled || !message) return;
     if (searchAnnounceTimer) clearT(searchAnnounceTimer);
     searchAnnounceTimer = setT(() => {
@@ -527,6 +630,8 @@ export function createStudioMount({
     }, 600);
   };
   projectSearchEl?.addEventListener?.("input", () => applyProjectFilter(true));
+  dashboardFilter?.addEventListener("change", () => applyProjectFilter(true));
+  dashboardSort?.addEventListener("change", () => applyProjectFilter(true));
   const historyEl = section.querySelector("#workspaceHistoryList");
   const expiryNoteEl = section.querySelector("#workspaceExpiryNote");
   const remoteNoteEl = section.querySelector("#workspaceRemoteNote");
@@ -700,6 +805,7 @@ export function createStudioMount({
     const currentAccountRef = identityActive ? (session.identity?.accountRef ?? null) : null;
     if (searchAccountRef !== null && currentAccountRef !== searchAccountRef) {
       if (projectSearchEl) projectSearchEl.value = "";
+      resetDashboardFilters();
       if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
       cancelSearchAnnouncement();
     }
@@ -724,6 +830,7 @@ export function createStudioMount({
     listReopenBtn.hidden = !listRevisionMismatch || !identityActive || !canonicalHead;
     if (!identityActive) {
       if (projectSearchEl) projectSearchEl.value = "";
+      resetDashboardFilters();
       if (projectSearchStatusEl) projectSearchStatusEl.textContent = "";
       cancelSearchAnnouncement();
     }
@@ -742,6 +849,14 @@ export function createStudioMount({
       titleEl.textContent = v8Dashboard ? "My websites" : "Your websites";
       titleEl.setAttribute("aria-level", v8Dashboard ? "1" : "2");
       dashboardSubtitle.hidden = !v8Dashboard || !identityActive;
+      if (dashboardFind) dashboardFind.hidden = !v8Dashboard || !identityActive;
+      if (dashboardFilter) dashboardFilter.hidden = !v8Dashboard || !identityActive;
+      if (dashboardSort) dashboardSort.hidden = !v8Dashboard || !identityActive;
+      if (dashboardEmpty) {
+        const cards = Array.from(listEl.children ?? []).filter((li) => li.dataset?.lwTitle);
+        showDashboardEmpty(cards.filter((li) => !li.hidden).length, cards.length);
+      }
+      if (v8Dashboard && projectSearchLabelEl) projectSearchLabelEl.hidden = true;
       dashboardCreate.hidden =
         !v8Dashboard || !identityActive || !doc.getElementById?.("homeButton");
       dashboardCreate.disabled = canonicalBusy || creating || saveUnknown || restorePending();
@@ -844,6 +959,12 @@ export function createStudioMount({
       if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
     }
     lastSaveLabel = saveLabel;
+    if (section.dataset)
+      section.dataset.quietDashboard = String(
+        v8Dashboard &&
+          identityActive &&
+          saveLabel === "Choose a website to open, or create a new one.",
+      );
     if (section.dataset)
       section.dataset.quietSave = String(
         inV8Editor && ["Saved", "Saving…", "Unsaved changes", "Not saved yet"].includes(saveLabel),
@@ -994,6 +1115,7 @@ export function createStudioMount({
       }
     }
     v8ListPaint = null;
+    resetDashboardFilters();
     listEl.innerHTML = "";
     historyEl.innerHTML = "";
   };
@@ -1183,7 +1305,7 @@ export function createStudioMount({
     const focusedId = focusProjectId ?? doc.activeElement?.dataset?.projectId ?? null;
     let res, payload;
     if (canonicalAdapter.enabled) {
-      const result = await canonicalAdapter.list();
+      const result = await canonicalAdapter.list({ dashboard: dashboardV8Enabled });
       if (superseded()) return { action: "discard", reason: "superseded" };
       if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
       if (result.action !== "accept" || !Array.isArray(result.projects)) {
@@ -1285,6 +1407,7 @@ export function createStudioMount({
               project.title,
               project.inputVersion,
               project.revisionId,
+              project.publicationState,
               cardBadge(session, project.projectId),
             ]),
           ])
@@ -1323,12 +1446,12 @@ export function createStudioMount({
     )
       showNote(actionNoteEl, previewChangedNote);
     listEl.innerHTML = "";
-    if (!items.length) {
+    if (!items.length && !dashboardV8Enabled) {
       const li = doc.createElement("li");
       li.textContent = "No websites yet";
       listEl.appendChild(li);
     }
-    for (const p of items) {
+    for (const [recentIndex, p] of items.entries()) {
       if (dashboardV8Enabled && canonicalAdapter.enabled) {
         const { card, open: button } = createDashboardV8Card({
           document: doc,
@@ -1385,6 +1508,7 @@ export function createStudioMount({
                 }
               : null,
         });
+        card.dataset.lwRecent = String(recentIndex);
         listEl.appendChild(card);
         if (focusedId && p.projectId === focusedId) button.focus?.();
         continue;

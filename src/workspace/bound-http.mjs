@@ -28,6 +28,7 @@ export async function createBoundWorkspaceHttp({
   clock = Date.now,
   sectionEditing = false,
   historyRestore = false,
+  dashboardPublication = false,
   rollingAutosave = false,
   rollingWritesAllowed = rollingAutosave,
 }) {
@@ -73,7 +74,11 @@ export async function createBoundWorkspaceHttp({
           rollingAutosave: capability.available,
         });
         return {
-          store: createD1WorkspaceStore(db, { expectedAccountId, sourceFence }),
+          store: createD1WorkspaceStore(db, {
+            expectedAccountId,
+            sourceFence,
+            dashboardPublication,
+          }),
           revisions,
           rolling: capability.available
             ? createRollingAutosaveStore(db, { mode, expectedAccountId, sourceFence })

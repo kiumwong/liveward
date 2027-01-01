@@ -202,6 +202,7 @@ export function createAccountWorkspaceCandidateRouter({
         studioOrigin,
         db: env.DB,
         key: localKey,
+        dashboardPublication: !!publishing,
         // Off unless this exact switch is set (#69); not set anywhere.
         sectionEditing: structuredGenerationEnabled(env),
         rollingAutosave: mode === "test" && rollingAutosave === true,

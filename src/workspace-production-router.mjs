@@ -18,7 +18,7 @@ import { publishingPorts } from "./publication-release.mjs";
 // before any workspace route is served. Workspace stays disabled by default.
 export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   assetPath: "/workspace-runtime/manifest.json",
-  manifestSha256: "8de4816a4e155355b3a04607353e979a8d842360931534e6048fa7355acd04cd",
+  manifestSha256: "51e83cafd2841e6623d5a73cf2ab08ca20225add2ca7464442a993c9d2908baa",
   schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
   // The same schema plus migrations/0013_publication.sql (#62).
   publishingSchemaSha256: "b3d265e15337449905f4b3a171f9b93efceb4b10a5821a90f945986d0b142afe",
