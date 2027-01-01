@@ -280,7 +280,58 @@ test("host wiring: Dot recovery actions + dispatched fingerprint", () => {
   assert.match(landing, /id === "open-editor"/);
   assert.match(landing, /id === "check-usage"/);
   assert.match(landing, /id === "my-websites"/);
-  assert.match(landing, /createdFingerprint = dispatchedFingerprint/);
   assert.doesNotMatch(landing, /createdFingerprint = briefFingerprint\(\)/);
   assert.match(landing, /createController\?\.quota/);
+  // Behavioral binding (Dot 8258959681), not a text snapshot: the
+  // dispatched fingerprint is captured before the request, the
+  // accepted outcome records exactly that fingerprint as created,
+  // and late/duplicate/stale resolutions are rejected so they
+  // cannot consume a newer home draft. Consumption itself is
+  // decided by decideAssociationConsumption (persistence tests):
+  // association clears the composer only for its own brief, so
+  // createdFingerprint resets there instead of staying set.
+  assert.match(landing, /const dispatchedFingerprint = briefFingerprint\(\);/);
+  assert.match(landing, /briefFingerprint: dispatchedFingerprint/);
+  assert.match(landing, /decideAssociationConsumption\(\{/);
+  // Late-result fence (Dot 8260472171): association side effects
+  // (progress screen, continuation clear, editor handoff) run only
+  // for an accepted result under the dispatched identity; the
+  // mounted proof is in scripts/browser-lw-library.mjs.
+  assert.match(
+    landing,
+    /if \(!progressResult\.accepted \|\| !sameIdentity\(identityKeyNow\(\), dispatchedIdentityKey\)\)/,
+  );
+  // Consent retry (Dot 8261012201): identity comparison is by
+  // account ref, not epoch — a same-account pageshow recheck
+  // (new epoch) must not clear the retained brief as if the
+  // account had switched; mounted proof in browser-lw-library.
+  assert.match(landing, /function sameIdentity\(a, b\)/);
+  assert.match(landing, /\(!v \|\| !sameIdentity\(displayedKey, nextKey\)\)/);
+  const done = dispatch(pending(), {
+    type: "RESOLVE_COMPLETED",
+    attemptId: "a1",
+    draftId: "p1",
+  });
+  assert.equal(done.accepted, true);
+  assert.equal(done.state.createdFingerprint, "fp");
+  assert.equal(
+    dispatch(done.state, { type: "RESOLVE_COMPLETED", attemptId: "a1", draftId: "p1" }).accepted,
+    false,
+  );
+  assert.equal(
+    dispatch(pending(), { type: "RESOLVE_COMPLETED", attemptId: "stale", draftId: "p9" }).accepted,
+    false,
+  );
+  // Unchanged dispatched brief cannot be created twice; a changed
+  // brief is a new idea and may be submitted.
+  assert.equal(
+    dispatch(done.state, { type: "SUBMIT", attemptId: "a2", at: 1, briefFingerprint: "fp" })
+      .accepted,
+    false,
+  );
+  assert.equal(
+    dispatch(done.state, { type: "SUBMIT", attemptId: "a2", at: 1, briefFingerprint: "fp-new" })
+      .accepted,
+    true,
+  );
 });
