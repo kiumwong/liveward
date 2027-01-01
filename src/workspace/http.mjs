@@ -1,6 +1,7 @@
 import {
   workspaceModeAllowed,
   workspaceRollingCapability,
+  workspaceMetadataCapability,
 } from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
@@ -199,8 +200,8 @@ export function createWorkspaceHttp({
   // passes exactly true; off, those routes don't exist (404).
   sectionEditing = false,
   historyRestore = false,
-  // #227 local HTTP rehearsal only. A future verified schema capability
-  // must replace this test-only gate before production wiring is allowed.
+  // Explicit local rehearsal; production requires process-local attested
+  // capability from separately reviewed metadata DDL pins.
   projectMetadata = false,
   // Rolling working-copy routes are local review only until schema, restore,
   // erasure and release gates are independently accepted.
@@ -214,6 +215,10 @@ export function createWorkspaceHttp({
           writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
         }
       : workspaceRollingCapability(mode);
+  const metadataCapability =
+    mode === "test"
+      ? { available: projectMetadata === true, writeAllowed: projectMetadata === true }
+      : workspaceMetadataCapability(mode);
   return async function handle(request) {
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
@@ -228,7 +233,7 @@ export function createWorkspaceHttp({
     );
     const metadataMatch = /^\/api\/projects\/([^/]+)\/metadata(?:\/(check))?$/.exec(url.pathname);
     if (!match && !bindingRoute && !rollingMatch && !capabilityRoute && !metadataMatch) return null;
-    if (metadataMatch && (mode !== "test" || projectMetadata !== true || !bindStores))
+    if (metadataMatch && (!metadataCapability.available || !bindStores))
       return error("not_found", 404);
     if (
       (rollingMatch && !capability.available) ||
@@ -431,6 +436,8 @@ export function createWorkspaceHttp({
         return json({ available: capability.available, writeAllowed: capability.writeAllowed });
       if (metadataMatch) {
         if (!metadata) return error("outcome_unconfirmed", 503);
+        if (action === "metadataRename" && !metadataCapability.writeAllowed)
+          return error("metadata_paused", 409);
         const projectId = metadataMatch[1];
         const input = { ...context, projectId };
         let result;

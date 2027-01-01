@@ -6,6 +6,17 @@ const hex = /^[0-9a-f]{64}$/;
 const PAGE = 8;
 const LIMIT = 200;
 const MAX_RECORD_BYTES = 960128;
+const METADATA_RECEIPT_LIMIT = 5000;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const metadataTitle = (v) =>
+  typeof v === "string" &&
+  v === v.trim() &&
+  v.length > 0 &&
+  v.length <= 65 &&
+  v.isWellFormed() &&
+  !Array.from(v).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+const evidenceVersion = (rolling, metadata) =>
+  metadata === true ? (rolling === true ? 6 : 5) : rolling === true ? 4 : 2;
 const encoder = new TextEncoder();
 
 async function sha256(value) {
@@ -62,12 +73,111 @@ export async function verifyRollingBudgetEvidence(db, { mode, expected } = {}) {
     : { status: "frozen" };
 }
 
+// Metadata shape is checked even for legacy evidence: a caller cannot
+// silently use the v2/v4 digest to certify an upgraded database.
+async function metadataShape(db, includeMetadata) {
+  const shape = await db
+    .prepare(
+      "SELECT type,name FROM sqlite_schema WHERE name IN ('workspace_metadata_operations','workspace_metadata_operation_commit') ORDER BY type,name",
+    )
+    .all();
+  const cols = await db.prepare("PRAGMA table_info(workspace_projects)").all();
+  if (
+    shape?.success !== true ||
+    !Array.isArray(shape.results) ||
+    cols?.success !== true ||
+    !Array.isArray(cols.results)
+  )
+    return false;
+  const version = cols.results.filter((c) => c.name === "metadata_version");
+  if (includeMetadata !== true) return !shape.results.length && !version.length;
+  return (
+    shape.results.length === 2 &&
+    shape.results[0].type === "table" &&
+    shape.results[0].name === "workspace_metadata_operations" &&
+    shape.results[1].type === "trigger" &&
+    shape.results[1].name === "workspace_metadata_operation_commit" &&
+    version.length === 1 &&
+    version[0].type === "INTEGER" &&
+    version[0].notnull === 1
+  );
+}
+
+// Per-owner proof of the complete retained receipt journal, not just
+// the latest title. Hash every exact intent, verify one contiguous chain
+// per project, and bind the final receipt to the current metadata version.
+async function metadataReceipts(db, owner, projects, digest) {
+  let cursor = "",
+    metadataCount = 0;
+  for (;;) {
+    const page = await db
+      .prepare(
+        "SELECT owner,operation_id,fingerprint,project_id,title,base_version,committed_version,written_at FROM workspace_metadata_operations WHERE owner=? AND operation_id>? ORDER BY operation_id LIMIT ?",
+      )
+      .bind(owner, cursor, PAGE)
+      .all();
+    if (page?.success !== true || !Array.isArray(page.results) || page.results.length > PAGE)
+      return { status: "unavailable" };
+    if (!page.results.length) break;
+    for (const row of page.results) {
+      const project = projects.get(row.project_id);
+      if (++metadataCount > METADATA_RECEIPT_LIMIT) return { status: "unavailable" };
+      if (
+        row.owner !== owner ||
+        !uuid.test(row.operation_id) ||
+        row.operation_id <= cursor ||
+        !project ||
+        !hex.test(row.fingerprint) ||
+        !metadataTitle(row.title) ||
+        !Number.isSafeInteger(row.base_version) ||
+        row.base_version < 1 ||
+        row.base_version >= project.version ||
+        row.committed_version !== row.base_version + 1 ||
+        project.seen.has(row.base_version) ||
+        !Number.isSafeInteger(row.written_at) ||
+        row.written_at < 0
+      )
+        return { status: "frozen" };
+      if (
+        row.fingerprint !==
+        (await sha256(JSON.stringify(["rename", row.project_id, row.title, row.base_version])))
+      )
+        return { status: "frozen" };
+      if (row.committed_version === project.version && row.title !== project.title)
+        return { status: "frozen" };
+      project.seen.add(row.base_version);
+      digest = await sha256(
+        JSON.stringify([
+          digest,
+          "metadata-receipt",
+          row.operation_id,
+          row.project_id,
+          row.fingerprint,
+          row.title,
+          row.base_version,
+          row.committed_version,
+          row.written_at,
+        ]),
+      );
+      cursor = row.operation_id;
+    }
+  }
+  for (const p of projects.values()) {
+    if (p.seen.size !== p.version - 1) return { status: "frozen" };
+  }
+  return { status: "captured", metadataCount, digest };
+}
+
 // Bounded to the synthetic rehearsal. A larger scope is unavailable rather
 // than silently truncated. Keyset reads require a genuinely frozen source.
-export async function captureRevisionEvidence(db, { mode, owner, includeRolling = false } = {}) {
+export async function captureRevisionEvidence(
+  db,
+  { mode, owner, includeRolling = false, includeMetadata = false } = {},
+) {
   if (mode !== "test") return { status: "disabled" };
   if (typeof owner !== "string" || !owner || owner.length > 128) return { status: "unavailable" };
   try {
+    if (!(await metadataShape(db, includeMetadata))) return { status: "unavailable" };
     // A v2 packet must not silently certify a restored database containing
     // additional working copies. Explicit rolling mode requires all three tables.
     const shape = await db
@@ -89,7 +199,7 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
     }
     let cursor = "";
     let count = 0;
-    const version = includeRolling === true ? 4 : 2;
+    const version = evidenceVersion(includeRolling, includeMetadata);
     let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v" + version, owner]));
     if (includeRolling === true) {
       // Source is frozen for the entire evidence capture. Include the
@@ -102,13 +212,16 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
       );
     }
     let projectCount = 0;
+    const metadataProjects = new Map();
     // A consistent older pointer (for example, before a committed Undo)
     // can reference all the same immutable revisions. Bind the independently
     // observed project state first, including projects with no saved website.
     for (;;) {
       const page = await db
         .prepare(
-          "SELECT id,owner,title,brief,input_version,updated_at,revision_id,draft_version FROM workspace_projects WHERE owner=? AND id>? ORDER BY id LIMIT ?",
+          "SELECT id,owner,title,brief,input_version,updated_at,revision_id,draft_version" +
+            (includeMetadata === true ? ",metadata_version" : "") +
+            " FROM workspace_projects WHERE owner=? AND id>? ORDER BY id LIMIT ?",
         )
         .bind(owner, cursor, PAGE)
         .all();
@@ -135,6 +248,21 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
           (row.draft_version === 0 ? row.revision_id !== null : typeof row.revision_id !== "string")
         )
           return { status: "unavailable" };
+        if (includeMetadata === true) {
+          if (
+            !uuid.test(row.id) ||
+            !Number.isSafeInteger(row.metadata_version) ||
+            row.metadata_version < 1 ||
+            row.metadata_version > METADATA_RECEIPT_LIMIT + 1 ||
+            (row.metadata_version > 1 && !metadataTitle(row.title))
+          )
+            return { status: "frozen" };
+          metadataProjects.set(row.id, {
+            version: row.metadata_version,
+            title: row.title,
+            seen: new Set(),
+          });
+        }
         digest = await sha256(
           JSON.stringify([
             digest,
@@ -146,6 +274,7 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
             row.updated_at,
             row.revision_id,
             row.draft_version,
+            ...(includeMetadata === true ? [row.metadata_version] : []),
           ]),
         );
         cursor = row.id;
@@ -185,8 +314,16 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
         cursor = row.id;
       }
     }
+    let metadataCount;
+    if (includeMetadata === true) {
+      const metadata = await metadataReceipts(db, owner, metadataProjects, digest);
+      if (metadata.status !== "captured") return metadata;
+      digest = metadata.digest;
+      metadataCount = metadata.metadataCount;
+    }
+    const metadataResult = includeMetadata === true ? { metadataCount } : {};
     if (includeRolling !== true)
-      return { status: "captured", version, projectCount, count, digest };
+      return { status: "captured", version, projectCount, count, ...metadataResult, digest };
     cursor = "";
     let rollingCount = 0;
     for (;;) {
@@ -242,7 +379,15 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
         cursor = row.project_id;
       }
     }
-    return { status: "captured", version, projectCount, count, rollingCount, digest };
+    return {
+      status: "captured",
+      version,
+      projectCount,
+      count,
+      rollingCount,
+      ...metadataResult,
+      digest,
+    };
   } catch {
     return { status: "unavailable" };
   }
@@ -250,12 +395,16 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
 
 export async function verifyRevisionEvidence(
   db,
-  { mode, owner, expected, includeRolling = false } = {},
+  { mode, owner, expected, includeRolling = false, includeMetadata = false } = {},
 ) {
   if (mode !== "test") return { status: "disabled" };
   if (
     expected?.status !== "captured" ||
-    expected.version !== (includeRolling === true ? 4 : 2) ||
+    expected.version !== evidenceVersion(includeRolling, includeMetadata) ||
+    (includeMetadata === true &&
+      (!Number.isSafeInteger(expected.metadataCount) ||
+        expected.metadataCount < 0 ||
+        expected.metadataCount > METADATA_RECEIPT_LIMIT)) ||
     (includeRolling === true &&
       (!Number.isSafeInteger(expected.rollingCount) ||
         expected.rollingCount < 0 ||
@@ -270,12 +419,18 @@ export async function verifyRevisionEvidence(
     !hex.test(expected.digest)
   )
     return { status: "unavailable" };
-  const actual = await captureRevisionEvidence(db, { mode, owner, includeRolling });
+  const actual = await captureRevisionEvidence(db, {
+    mode,
+    owner,
+    includeRolling,
+    includeMetadata,
+  });
   if (actual.status !== "captured") return actual;
   if (
     actual.projectCount !== expected.projectCount ||
     actual.count !== expected.count ||
     (includeRolling === true && actual.rollingCount !== expected.rollingCount) ||
+    (includeMetadata === true && actual.metadataCount !== expected.metadataCount) ||
     actual.digest !== expected.digest
   ) {
     return { status: "frozen" };

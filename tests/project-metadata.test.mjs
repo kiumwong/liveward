@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import {
+  captureRevisionEvidence,
+  verifyRevisionEvidence,
+} from "../src/workspace/restore-evidence.mjs";
 import { readFileSync } from "node:fs";
 import { createProjectMetadataStore } from "../src/workspace/project-metadata.mjs";
 import { createWorkspaceAccountBinding } from "../src/workspace/account-binding.mjs";
@@ -34,17 +39,18 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
       return db;
     },
     prepare(statement) {
-      return {
-        bind(...args) {
-          const run = () => {
-            const stmt = sql.prepare(statement);
-            const params = Object.fromEntries(args.map((v, i) => [String(i + 1), v]));
-            const results = stmt.columns().length ? stmt.all(params) : (stmt.run(params), []);
-            return { success: true, results };
-          };
-          return { run, all: async () => run(), first: async () => run().results[0] ?? null };
-        },
+      const bind = (...args) => {
+        const run = () => {
+          const stmt = sql.prepare(statement);
+          const params = /\?\d/.test(statement)
+            ? [Object.fromEntries(args.map((v, i) => [String(i + 1), v]))]
+            : args;
+          const results = stmt.columns().length ? stmt.all(...params) : (stmt.run(...params), []);
+          return { success: true, results };
+        };
+        return { run, all: async () => run(), first: async () => run().results[0] ?? null };
       };
+      return { bind, ...bind() };
     },
     async batch(statements) {
       sql.exec("BEGIN");
@@ -111,7 +117,7 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
     .prepare(
       "INSERT INTO workspace_revisions(id,project_id,owner,parent_id,content_hash,content,created_at) VALUES (?,?,?,NULL,?,?,?)",
     )
-    .run(revisionId, p, a, "0".repeat(64), document, now);
+    .run(revisionId, p, a, createHash("sha256").update(document).digest("hex"), document, now);
   sql
     .prepare("UPDATE workspace_projects SET revision_id=?,draft_version=1 WHERE id=?")
     .run(revisionId, p);
@@ -297,6 +303,110 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
     metadataVersion: 2,
   });
   assert.equal(countB(), 1);
+  // The old proof format must refuse a database with metadata receipts.
+  const options = { mode: "test", owner: a, includeMetadata: true };
+  assert.deepEqual(await captureRevisionEvidence(db, { mode: "test", owner: a }), {
+    status: "unavailable",
+  });
+  const evidence = await captureRevisionEvidence(db, options);
+  assert.equal(evidence.status, "captured");
+  assert.equal(evidence.version, 5);
+  assert.equal(evidence.metadataCount, 2);
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected: evidence }), {
+    status: "consistent",
+  });
+  // Backup corruption trials are reverted locally; no receipt ever changes
+  // through the serving HTTP path. Detect missing/changed/extra rows and
+  // a version pointer which no longer matches the chain.
+  assert.throws(
+    () =>
+      sql
+        .prepare("UPDATE workspace_metadata_operations SET written_at=written_at+1 WHERE owner=?")
+        .run(a),
+    /immutable/,
+  );
+  assert.throws(
+    () => sql.prepare("DELETE FROM workspace_metadata_operations WHERE owner=?").run(a),
+    /live project/,
+  );
+  assert.throws(
+    () => sql.prepare("DELETE FROM auth_accounts WHERE id=?").run(a),
+    /metadata erasure incomplete/,
+  );
+  const tamper = async (fn) => {
+    sql.exec("BEGIN");
+    try {
+      sql.exec(
+        "DROP TRIGGER workspace_metadata_operation_immutable; DROP TRIGGER workspace_metadata_operation_no_retire",
+      );
+      fn();
+      assert.notEqual(
+        (await verifyRevisionEvidence(db, { ...options, expected: evidence })).status,
+        "consistent",
+      );
+    } finally {
+      sql.exec("ROLLBACK");
+    }
+  };
+  await tamper(() =>
+    sql
+      .prepare("DELETE FROM workspace_metadata_operations WHERE owner=? AND operation_id=?")
+      .run(a, first.operationId),
+  );
+  await tamper(() =>
+    sql
+      .prepare(
+        "UPDATE workspace_metadata_operations SET written_at=written_at+1 WHERE owner=? AND operation_id=?",
+      )
+      .run(a, first.operationId),
+  );
+  await tamper(() =>
+    sql
+      .prepare(
+        "UPDATE workspace_metadata_operations SET fingerprint=? WHERE owner=? AND operation_id=?",
+      )
+      .run("e".repeat(64), a, first.operationId),
+  );
+  await tamper(() =>
+    sql
+      .prepare("UPDATE workspace_projects SET metadata_version=metadata_version-1 WHERE id=?")
+      .run(p),
+  );
+  await tamper(() =>
+    sql.prepare("UPDATE workspace_projects SET title='Unrelated' WHERE id=?").run(p),
+  );
+  await tamper(() =>
+    sql
+      .prepare(
+        "UPDATE workspace_metadata_operations SET project_id=? WHERE owner=? AND operation_id=?",
+      )
+      .run(q, a, first.operationId),
+  );
+  await tamper(() =>
+    sql
+      .prepare(
+        "INSERT INTO workspace_metadata_operations (owner,operation_id,fingerprint,project_id,title,base_version,committed_version,written_at) VALUES (?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        a,
+        uid(),
+        createHash("sha256")
+          .update(JSON.stringify(["rename", p, "Extra", 3]))
+          .digest("hex"),
+        p,
+        "Extra",
+        3,
+        4,
+        now,
+      ),
+  );
+  assert.deepEqual(await verifyRevisionEvidence(db, { ...options, expected: evidence }), {
+    status: "consistent",
+  });
+  assert.deepEqual(
+    await verifyRevisionEvidence(db, { ...options, expected: { ...evidence, version: 2 } }),
+    { status: "unavailable" },
+  );
   const fill = sql.prepare("INSERT INTO workspace_metadata_operations VALUES (?,?,?,?,?,?,?,?)");
   sql.exec("BEGIN");
   for (let base = 3; base < 5001; base++)

@@ -10,11 +10,16 @@ import {
 // never a string accepted from an environment variable or request.
 const modes = new WeakMap();
 const rollingModes = new WeakMap();
+const metadataModes = new WeakMap();
 // Only a process-local verified production mode may carry the attested
 // rolling schema capability. Flags alone cannot construct it, and pausing
 // automatic writes must keep existing private recovery/promotion possible.
 export const workspaceRollingCapability = (mode) =>
   rollingModes.get(mode) ?? Object.freeze({ available: false, writeAllowed: false });
+// #227 compatibility rehearsal. No descriptor currently pins metadata
+// variants and no serving route consumes this capability yet.
+export const workspaceMetadataCapability = (mode) =>
+  metadataModes.get(mode) ?? Object.freeze({ available: false, writeAllowed: false });
 export const workspaceSourceFence = (mode) => modes.get(mode);
 export const workspaceModeAllowed = (mode) => mode === "test" || modes.has(mode);
 export const productionWorkspaceRequested = (env) =>
@@ -47,6 +52,29 @@ const rollingPinsValid = (release) => {
   const pins = [release.schemaSha256, release.publishingSchemaSha256, a, b];
   return new Set(pins).size === pins.length;
 };
+const metadataPinKeys = ["base", "publishing", "rolling", "rollingPublishing"];
+const metadataPinsValid = (release) => {
+  const pins = release.metadataSchemaPins;
+  if (pins === undefined) return true;
+  if (
+    !pins ||
+    typeof pins !== "object" ||
+    Array.isArray(pins) ||
+    Object.keys(pins).length !== metadataPinKeys.length ||
+    !metadataPinKeys.every(
+      (k) => Object.hasOwn(pins, k) && typeof pins[k] === "string" && hex.test(pins[k]),
+    )
+  )
+    return false;
+  const all = [
+    release.schemaSha256,
+    release.publishingSchemaSha256,
+    release.rollingSchemaSha256,
+    release.rollingPublishingSchemaSha256,
+    ...metadataPinKeys.map((k) => pins[k]),
+  ];
+  return all.every((p) => typeof p === "string" && hex.test(p)) && new Set(all).size === all.length;
+};
 const validRelease = (release) =>
   release &&
   typeof release.manifestSha256 === "string" &&
@@ -56,6 +84,7 @@ const validRelease = (release) =>
   hex.test(release.receiptSchemaSha256 ?? "") &&
   (release.publishingSchemaSha256 === undefined || hex.test(release.publishingSchemaSha256)) &&
   rollingPinsValid(release) &&
+  metadataPinsValid(release) &&
   sourceIdValid(release.sourceId) &&
   sourceIdValid(release.incarnation);
 const sha256 = async (bytes) =>
@@ -189,16 +218,21 @@ export async function verifyProductionWorkspace({
     // may optionally pin both compatible rolling variants; publishing requires
     // its own schema variant and rolling requires its exact variant.
     const schema = result?.success === true ? await productionSchemaDigest(result.results) : null;
+    const mp = release.metadataSchemaPins;
+    const metadataSchema = schema !== null && !!mp && metadataPinKeys.some((k) => schema === mp[k]);
     const rollingSchema =
       schema !== null &&
-      (schema === release.rollingSchemaSha256 || schema === release.rollingPublishingSchemaSha256);
+      (schema === release.rollingSchemaSha256 ||
+        schema === release.rollingPublishingSchemaSha256 ||
+        (metadataSchema && (schema === mp.rolling || schema === mp.rollingPublishing)));
     const publishingSchema =
       schema !== null &&
       (schema === release.publishingSchemaSha256 ||
-        schema === release.rollingPublishingSchemaSha256);
+        schema === release.rollingPublishingSchemaSha256 ||
+        (metadataSchema && (schema === mp.publishing || schema === mp.rollingPublishing)));
     if (
       schema === null ||
-      (schema !== release.schemaSha256 && !publishingSchema && !rollingSchema) ||
+      (schema !== release.schemaSha256 && !publishingSchema && !rollingSchema && !metadataSchema) ||
       receiptSchema?.success !== true ||
       (await productionReceiptSchemaDigest(receiptSchema.results)) !== release.receiptSchemaSha256
     )
@@ -248,6 +282,13 @@ export async function verifyProductionWorkspace({
       Object.freeze({
         available: rollingSchema,
         writeAllowed: rollingSchema && env.WORKSPACE_ROLLING_AUTOSAVE === "on",
+      }),
+    );
+    metadataModes.set(
+      mode,
+      Object.freeze({
+        available: metadataSchema,
+        writeAllowed: metadataSchema && env.WORKSPACE_PROJECT_METADATA === "on",
       }),
     );
     const key = Uint8Array.from(env.WORKSPACE_ACCOUNT_REF_KEY.match(/../g), (v) =>

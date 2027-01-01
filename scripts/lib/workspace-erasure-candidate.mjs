@@ -5,6 +5,7 @@ import {
   workspaceLifecycleSchemaFence,
 } from "../../src/auth/workspace-lifecycle-schema.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
+import { reviewedMetadataSchema } from "./workspace-metadata-schema.mjs";
 
 // Independently pinned to the approved ready-source incarnation. The same
 // shape is initialized separately in source and independent receipt DBs.
@@ -99,7 +100,7 @@ const attempt = `
        SELECT 1 FROM public_oauth_session_links p WHERE p.digest=s.digest)))
    ${workspaceLifecycleSchemaFence}
  RETURNING account_id`;
-const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
+const committedEvidence = (metadata) => `SELECT committed_at FROM workspace_erasure_receipts r
   WHERE r.account_id=?1 AND r.source_id=?2 AND r.closed_at=?3
     AND r.incarnation=?6 AND r.restore_run_id IS NULL AND r.committed_at<=unixepoch() AND ${ready}
     AND length(?4)>0
@@ -108,6 +109,7 @@ const committedEvidence = `SELECT committed_at FROM workspace_erasure_receipts r
     AND NOT EXISTS(SELECT 1 FROM public_account_erasure_queue q WHERE q.account_id=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_projects p WHERE p.owner=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_operations p WHERE p.owner=r.account_id)
+    ${metadata ? "AND NOT EXISTS(SELECT 1 FROM workspace_metadata_operations p WHERE p.owner=r.account_id)" : ""}
     AND NOT EXISTS(SELECT 1 FROM workspace_draft_operations p WHERE p.owner=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_revisions p WHERE p.owner=r.account_id)
     AND NOT EXISTS(SELECT 1 FROM workspace_revision_usage u WHERE u.scope='account' AND u.scope_id=r.account_id)
@@ -151,7 +153,10 @@ async function eraseOrReconcile(db, context, ledger, reviewedSchema, reconcileOn
     return "blocked";
   const manifest = encodeWorkspaceLifecycleSchema(reviewedSchema);
   if (!manifest) return "blocked";
-  const definitions = new Set(JSON.parse(manifest).map((row) => row.sql));
+  const rows = JSON.parse(manifest);
+  const metadata = reviewedMetadataSchema(rows);
+  if (metadata === null) return "blocked";
+  const definitions = new Set(rows.map((row) => row.sql));
   if (!workspaceErasureCandidateSchema.every((sql) => definitions.has(sql))) return "blocked";
   // Separate trusted manifest/identity from target-controlled rows. Neither
   // the old auth-only reconciliation nor frozen replay can confirm this write.
@@ -159,7 +164,7 @@ async function eraseOrReconcile(db, context, ledger, reviewedSchema, reconcileOn
   const independent = [accountId, sourceId, closedAt, incarnation];
   const readCommit = () =>
     db
-      .prepare(committedEvidence)
+      .prepare(committedEvidence(metadata))
       .bind(...src)
       .first();
   const readLedger = () =>
