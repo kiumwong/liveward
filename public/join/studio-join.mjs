@@ -2282,8 +2282,9 @@ async function bootstrapStudioJoinInner({
   // "Resets daily" in the joined copy; interface unchanged).
   const quotaRoot = doc.createElement("div");
   quotaRoot.id = "joinQuota";
-  // Keep one quota presenter near the work area, outside any stage that can be hidden.
-  // Recovery controls and account announcements must survive landing/editor transitions.
+  // One presenter, moved rather than rebuilt. V8 Create places usage between
+  // the hero and composer. Other routes retain the approved shared allowance
+  // and recovery controls without floating a narrower generic card.
   const landingRoot = doc.querySelector("#lw-landing-root");
   if (landingRoot?.parentNode) landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
   else (doc.querySelector("main") || doc.body).appendChild(quotaRoot);
@@ -2293,7 +2294,17 @@ async function bootstrapStudioJoinInner({
     onCheckAgain: () => quotaAdapter?.refresh(),
     onStopWaiting: () => generationRef.current?.stopWaiting?.() === true,
   });
-  mount.setCanonicalQuotaPresentation?.(presentation.element);
+  const placeQuota = (stage) => {
+    const composer = landingRoot?.querySelector?.(".lw-landing-card");
+    if (stage === "landing" && composer?.parentNode === landingRoot) {
+      if (quotaRoot.parentNode !== landingRoot) landingRoot.insertBefore(quotaRoot, composer);
+    } else if (landingRoot?.parentNode && quotaRoot.parentNode !== landingRoot.parentNode) {
+      landingRoot.parentNode.insertBefore(quotaRoot, landingRoot);
+    }
+    // The workspace fallback must observe the single presenter's new location.
+    mount.setCanonicalQuotaPresentation?.(presentation.element);
+  };
+  placeQuota("landing");
   quotaAdapter = createQuotaFetchAdapter({
     fetchFn,
     createAccountQuotaClient,
@@ -2309,6 +2320,7 @@ async function bootstrapStudioJoinInner({
   // settled "couldn't verify usage" state recovers on return instead
   // of persisting until Check again. Identity-fenced inside adapter.
   doc.addEventListener?.("liveward:stage", (e) => {
+    placeQuota(e?.detail);
     if (e?.detail === "projects" && identityHolder.get()) quotaAdapter.refresh().catch(() => {});
   });
   // #69 section editor host wiring (Kevin, Job 8155610061 on #244):

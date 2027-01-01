@@ -509,6 +509,34 @@ export function createStudioMount({
   const quotaNoteEl = section.querySelector("#workspaceQuotaNote");
   const saveBtn = section.querySelector("#workspaceSave");
   const historyBtn = section.querySelector("#workspaceHistory");
+  // The canonical V8 editor owns the visible header. Reuse the same
+  // account-scoped action nodes (and their original handlers), never
+  // mount a second dashboard or Create form over the editor.
+  const v8EditorHeader =
+    dashboardV8Enabled && canonicalAdapter.enabled
+      ? editorEl?.querySelector?.(".editor-head")
+      : null;
+  const placeV8Workspace = (inEditor) => {
+    if (!v8EditorHeader || !editorEl?.parentNode || !v8EditorHeader.after) return;
+    if (inEditor) {
+      if (section.parentNode !== editorEl) v8EditorHeader.after(section);
+      const review = doc.getElementById?.("reviewButton");
+      const undo = doc.getElementById?.("undoButton");
+      if (undo?.parentNode === v8EditorHeader && historyBtn.parentNode !== v8EditorHeader)
+        v8EditorHeader.insertBefore(historyBtn, undo);
+      if (review?.parentNode === v8EditorHeader) {
+        if (checkBtn.parentNode !== v8EditorHeader) v8EditorHeader.insertBefore(checkBtn, review);
+        if (saveBtn.parentNode !== v8EditorHeader) v8EditorHeader.insertBefore(saveBtn, review);
+      }
+      section.removeAttribute?.("aria-labelledby");
+      section.setAttribute("aria-label", "Private website actions");
+    } else {
+      if (section.parentNode === editorEl) editorEl.parentNode.insertBefore(section, editorEl);
+      section.removeAttribute?.("aria-label");
+      section.setAttribute("aria-labelledby", "workspaceMountTitle");
+    }
+    titleEl.hidden = inEditor;
+  };
   const publishNoteEl = section.querySelector("#workspacePublishNote");
   const projectSearchLabelEl = section.querySelector("#lw-workspace-project-search-label");
   const showNote = (el, text) => {
@@ -667,7 +695,12 @@ export function createStudioMount({
     // bleed into the My-websites dashboard stage (Job 8098593476).
     const onDashboard = mountStage === "projects";
     const v8Dashboard = dashboardV8Enabled && canonicalAdapter.enabled && onDashboard;
-    if (section.dataset) section.dataset.v8Dashboard = String(v8Dashboard);
+    const inV8Editor = mountStage === "editor" && !!v8EditorHeader;
+    placeV8Workspace(inV8Editor);
+    if (section.dataset) {
+      section.dataset.v8Dashboard = String(v8Dashboard);
+      section.dataset.v8Editor = String(inV8Editor);
+    }
     if (dashboardV8Enabled) {
       titleEl.textContent = v8Dashboard ? "My websites" : "Your websites";
       titleEl.setAttribute("aria-level", v8Dashboard ? "1" : "2");
@@ -691,7 +724,8 @@ export function createStudioMount({
       historyBtn.disabled = restorePending();
       checkBtn.disabled = restorePending();
     }
-    if (publishNoteEl) publishNoteEl.hidden = onDashboard || !identityActive || !hasActiveProject;
+    if (publishNoteEl)
+      publishNoteEl.hidden = inV8Editor || onDashboard || !identityActive || !hasActiveProject;
     const saveLabel = returnChecking
       ? "Checking saved website…"
       : checking || !session.identity
@@ -720,6 +754,10 @@ export function createStudioMount({
       if (statusEl.textContent !== saveLabel) statusEl.textContent = saveLabel;
     }
     lastSaveLabel = saveLabel;
+    if (section.dataset)
+      section.dataset.quietSave = String(
+        inV8Editor && ["Saved", "Saving…", "Unsaved changes", "Not saved yet"].includes(saveLabel),
+      );
     const atCapacity =
       canonicalCapacity &&
       !!canonicalHead &&
@@ -738,9 +776,13 @@ export function createStudioMount({
     announcer.announceSaveState(statusEl.textContent);
     checkBtn.hidden =
       mountStage === "projects" ||
-      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown);
+      (canonicalAdapter.enabled ? !canonicalHead || canonicalBusy : !saveUnknown) ||
+      (inV8Editor && !saveUnknown && !canonicalConflict && !listRevisionMismatch);
     createBox.hidden =
-      !canonicalAdapter.enabled || session.identity?.status !== "active" || v8Dashboard;
+      !canonicalAdapter.enabled ||
+      session.identity?.status !== "active" ||
+      v8Dashboard ||
+      inV8Editor;
     createBtn.disabled = creating || canonicalBusy || saveUnknown;
     createTitle.disabled = createBrief.disabled = creating || !!pendingCreation;
     createBtn.textContent = pendingCreation ? "Retry same creation" : "Create website";
@@ -3015,8 +3057,8 @@ export function createStudioMount({
     return { unknown: saveUnknown, outcome: kind ?? "still_unknown" };
   }
 
-  section.querySelector("#workspaceSave").addEventListener("click", () => save());
-  section.querySelector("#workspaceHistory").addEventListener("click", () => history());
+  saveBtn.addEventListener("click", () => save());
+  historyBtn.addEventListener("click", () => history());
   checkBtn.addEventListener("click", () => checkSaveStatus());
   listRetryBtn.addEventListener("click", () => {
     refreshProjects()

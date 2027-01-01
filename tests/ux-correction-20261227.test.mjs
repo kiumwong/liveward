@@ -220,7 +220,8 @@ test("signed-out hide rescues focus from quota controls to the root", () => {
   const { p, root, doc } = fixture();
   p.render(null, { status: "unknown" });
   assert.equal(p.element.hidden, false);
-  const checkButton = p.element.children[3];
+  const checkButton = p.element.children.find((el) => el.textContent === "Check again");
+  assert.ok(checkButton, "the actual Check again control exists");
   doc.activeElement = checkButton;
   p.render(null, { status: "sign_in_required" });
   assert.equal(p.element.hidden, true);
