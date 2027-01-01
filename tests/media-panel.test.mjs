@@ -1,0 +1,81 @@
+// Complete V8 Media editor (#165): Direct tabs, captions, reordering.
+// Pure slot-layer behaviour plus source-level panel contract; the mounted
+// journey is covered by scripts/browser-photo-swap.mjs at 1440/390.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  applySlotEdit,
+  insertPhotoSlot,
+  listPhotoSlots,
+  movePhotoSlot,
+} from "../public/lw-photo-slots.mjs";
+
+const page = (inner) => `<!doctype html><html><head></head><body>${inner}</body></html>`;
+const img = (id, alt) =>
+  `<img data-lw-photo-id="${id}" data-lw-photo-source="upload:local" alt="${alt}" src="data:image/webp;base64,AAAA">`;
+
+test("caption is read from figcaption and written back exactly", () => {
+  const html = page(
+    `<figure>${img("hero", "Cafe")}<figcaption>Fresh &amp; warm</figcaption></figure>`,
+  );
+  assert.equal(listPhotoSlots(html)[0].caption, "Fresh & warm");
+  const out = applySlotEdit(html, "hero", { caption: "New <caption>" });
+  assert.equal(out.ok, true);
+  assert.equal(listPhotoSlots(out.html)[0].caption, "New <caption>");
+  assert.match(out.html, /<figcaption>New &lt;caption&gt;<\/figcaption>/);
+  const cleared = applySlotEdit(out.html, "hero", { caption: "" });
+  assert.equal(listPhotoSlots(cleared.html)[0].caption, "");
+  assert.doesNotMatch(cleared.html, /figcaption/);
+});
+
+test("caption on a bare img wraps it in a marginless figure", () => {
+  const out = applySlotEdit(page(img("hero", "Cafe")), "hero", { caption: "Hello" });
+  assert.equal(out.ok, true);
+  assert.match(out.html, /<figure style="margin:0">/);
+  assert.equal(listPhotoSlots(out.html)[0].caption, "Hello");
+});
+
+test("inserted photo carries its caption", () => {
+  const out = insertPhotoSlot(page("<p>x</p>"), {
+    src: "data:image/webp;base64,AAAA",
+    alt: "Mine",
+    caption: "Mine, captioned",
+    placement: "end",
+  });
+  assert.equal(out.ok, true);
+  assert.equal(listPhotoSlots(out.html)[0].caption, "Mine, captioned");
+});
+
+test("reordering swaps photos with their captions and refuses the edge", () => {
+  const html = page(
+    `<figure>${img("a", "A")}<figcaption>Cap A</figcaption></figure>` +
+      `<figure>${img("b", "B")}<figcaption>Cap B</figcaption></figure>`,
+  );
+  const out = movePhotoSlot(html, "b", -1);
+  assert.equal(out.ok, true);
+  assert.deepEqual(
+    listPhotoSlots(out.html).map((s) => [s.id, s.caption]),
+    [
+      ["b", "Cap B"],
+      ["a", "Cap A"],
+    ],
+  );
+  assert.deepEqual(movePhotoSlot(html, "a", -1), { ok: false, reason: "at_edge" });
+  assert.deepEqual(movePhotoSlot(html, "nope", 1), { ok: false, reason: "no_photo" });
+});
+
+test("media panel exposes the six Direct categories and truthful planned states", () => {
+  const src = readFileSync(new URL("../public/lw-photo-editor.mjs", import.meta.url), "utf8");
+  for (const name of ["Website", "Uploads", "Library", "AI images", "Brand", "Unused"])
+    assert.ok(src.includes(`"${name}"`), name);
+  assert.match(src, /image placement/);
+  assert.match(src, /Preview placement/);
+  assert.match(src, /Restore hidden uploads/);
+  assert.match(src, /AI images are planned, not available yet/);
+  assert.match(src, /Logo and favicon editing is planned, not available yet/);
+  assert.match(src, /Apply to draft/);
+  // No shared editor files are needed for the panel: it mounts in the
+  // existing Photos/Media host Kevin's shell preserves.
+  assert.doesNotMatch(src, /tabSections.*Media|mediaTab.*tabPhotos/);
+});
