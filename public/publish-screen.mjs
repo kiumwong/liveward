@@ -543,6 +543,11 @@ export function mountPublishScreen({
           {},
           "This website has a form. Turn it on and visitors can send you their answers. You read them here in Liveward, and Liveward keeps them for up to 12 months.",
         ),
+        h(
+          "p",
+          {},
+          "By turning it on, you agree to use the answers only for what your form says, to follow the privacy laws that apply to you, and not to ask for health, payment or identity details. Forms can’t be used on websites for children or teens under 18.",
+        ),
         h("label", { htmlFor: contact.id }, "Contact email shown next to the form", contact),
         help,
       ],
