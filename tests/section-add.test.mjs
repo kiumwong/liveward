@@ -184,3 +184,56 @@ test("addSection keeps section photos and credits", async () => {
   const without = after.replace(/<section[^>]*id="about"[\s\S]*?<\/section>\n?/, "");
   assert.equal(without, before);
 });
+
+// Review follow-up (#323): a lost Apply acknowledgement settled through
+// "Check whether it saved" ends like a direct add.
+test("adapter: a lost add acknowledgement resolves to the new section, add intent cleared", async () => {
+  const sections = [
+    { id: "hero", kind: "hero", fields: { title: "Hi", body: "Welcome." } },
+    { id: "footer", kind: "footer", fields: { title: "Hi", body: "Bye." } },
+  ];
+  const withAbout = [
+    sections[0],
+    { id: "about", kind: "about", fields: { title: "About us", body: "Tell customers." } },
+    sections[1],
+  ];
+  const op = "00000000-0000-4000-8000-000000000001";
+  let adds = 0;
+  const transport = async ({ method, path }) => {
+    if (method === "GET" && path === "revisions/rev-1")
+      return {
+        status: 200,
+        body: { revisionId: "rev-1", revision: { sections }, html: "<p>1</p>" },
+      };
+    if (method === "GET" && path === "revisions/rev-2")
+      return {
+        status: 200,
+        body: { revisionId: "rev-2", revision: { sections: withAbout }, html: "<p>2</p>" },
+      };
+    if (path === "draft/section-add-preview")
+      return {
+        status: 200,
+        body: { revision: { sections: withAbout }, html: "<p>2</p>", sectionId: "about" },
+      };
+    if (path === "draft/section-add") {
+      adds++;
+      throw new Error("network"); // landed, acknowledgement lost
+    }
+    if (method === "GET" && path === "draft/operations/" + op)
+      return { status: 200, body: { operationId: op, revisionId: "rev-2", draftVersion: 2 } };
+    return { status: 404, body: { error: "not_found" } };
+  };
+  const session = createSectionApiAdapter({ transport, idFactory: () => op });
+  await session.load("rev-1", { draftVersion: 1 });
+  session.select("hero");
+  assert.equal(await session.previewAdd("about"), "previewing");
+  assert.equal(await session.applyAdd(), "outcome-unknown");
+  assert.equal(await session.resolveUnknown(), "applied");
+  assert.equal(adds, 1, "no second add");
+  assert.equal(session.pendingAdd, null);
+  assert.equal(session.selectedId, "about");
+  assert.deepEqual(
+    session.base.manifest.sections.map((x) => x.id),
+    ["hero", "about", "footer"],
+  );
+});
