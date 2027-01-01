@@ -804,8 +804,7 @@ export function createStudioMount({
       !canonicalCapacity &&
       externalSaveLabel !== rollingSaveBlockedCopy
         ? ({
-            checking:
-              rollingView.hasCopy && !editorBuffer.view().dirty ? "Checking working draft…" : null,
+            checking: rollingView.hasCopy ? "Checking working draft…" : null,
             choice: "A private working draft is available — recover or discard",
             stale: "Working draft is based on an older saved version — export or discard",
             writing: "Autosaving working draft…",

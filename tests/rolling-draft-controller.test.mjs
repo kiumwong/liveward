@@ -240,3 +240,47 @@ test("daily limit stops automatic retries without preventing manual Save or expo
   assert.deepEqual(f.ctrl.promotion(), { allowed: true, rollingToken: "old" });
   assert.equal(await f.ctrl.readExport(), "old");
 });
+
+test("edits during initial empty-slot check are coalesced only after verified readiness", async () => {
+  let resolveRead;
+  const f = fixture({
+    override: { readRolling: () => new Promise((resolve) => (resolveRead = resolve)) },
+  });
+  const bind = f.ctrl.bind(head);
+  assert.equal(f.ctrl.view().phase, "checking");
+  f.ctrl.queue("first");
+  f.ctrl.queue("latest");
+  await f.fire();
+  assert.equal(f.writes, 0);
+  resolveRead({ status: "ok", rolling: null });
+  await bind;
+  assert.equal(f.ctrl.view().phase, "unsaved");
+  await f.fire();
+  assert.equal(f.writes, 1);
+  assert.equal(f.slot.html, "latest");
+});
+
+test("initial read of another private copy or switched identity never schedules pending local edit", async () => {
+  let resolveRead;
+  const f = fixture({
+    override: { readRolling: () => new Promise((resolve) => (resolveRead = resolve)) },
+  });
+  const bind = f.ctrl.bind(head);
+  f.ctrl.queue("local");
+  resolveRead({
+    status: "ok",
+    rolling: { token: "existing", baseRevisionId: "r", draftVersion: 1, html: "private" },
+  });
+  await bind;
+  await f.fire();
+  assert.equal(f.ctrl.view().phase, "choice");
+  assert.equal(f.writes, 0);
+
+  const again = f.ctrl.bind(head);
+  f.ctrl.queue("next");
+  f.change();
+  resolveRead({ status: "ok", rolling: null });
+  await again;
+  await f.fire();
+  assert.equal(f.writes, 0);
+});

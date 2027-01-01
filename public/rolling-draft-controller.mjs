@@ -58,6 +58,8 @@ export function createRollingDraftController({
     report();
     const r = await readSlot(s);
     if (!current(s)) return view();
+    const wasInitialRead = s.initialRead;
+    s.initialRead = false;
     if (r?.status === "disabled") {
       clear();
       return view();
@@ -69,6 +71,10 @@ export function createRollingDraftController({
       phase = !slot ? "ready" : matches(s, slot) ? "choice" : "stale";
     }
     report();
+    // Only a real local edit queued during the first bound read may schedule
+    // when the server confirms an empty slot. Existing copies still require
+    // an explicit choice; a hidden return alone never triggers an auto-write.
+    if (wasInitialRead && phase === "ready" && queuedHtml !== null) queue(queuedHtml);
     return view();
   }
   async function bind(head, { structured = false } = {}) {
@@ -77,7 +83,7 @@ export function createRollingDraftController({
       report();
       return view();
     }
-    const s = { head, structured };
+    const s = { head, structured, initialRead: true };
     selected = s;
     phase = "ready";
     return refresh();

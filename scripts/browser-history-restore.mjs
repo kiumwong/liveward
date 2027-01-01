@@ -506,9 +506,35 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       const exported = await downloadPromise;
       assert.equal(exported.suggestedFilename(), "liveward-working-draft.html");
       assert.equal(await readFile(await exported.path(), "utf8"), html("Second tab newer copy"));
-      page.once("dialog", (dialog) => dialog.accept());
-      await page.getByRole("button", { name: "Discard working draft", exact: true }).click();
+      // Hold the real discard request before the fixture forwards it to D1.
+      // A dirty editor must not announce Unsaved changes (the completion label)
+      // or enable Save until the known private copy's discard settles.
+      let releaseDiscard;
+      const discardGate = new Promise((resolve) => (releaseDiscard = resolve));
+      const discardPattern = "**/rolling-draft/discard";
+      const holdDiscard = async (intercept) => {
+        await discardGate;
+        await intercept.fallback();
+      };
+      await page.route(discardPattern, holdDiscard);
+      const discardRequested = page.waitForRequest((req) =>
+        new URL(req.url()).pathname.endsWith("/rolling-draft/discard"),
+      );
+      try {
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.getByRole("button", { name: "Discard working draft", exact: true }).click();
+        await discardRequested;
+        await waitForStatus("Checking working draft…");
+        assert.equal(await page.locator("#workspaceSave").isDisabled(), true);
+        assert.equal(
+          (await (await read(path + "/rolling-draft")).json()).rolling.html,
+          html("Second tab newer copy"),
+        );
+      } finally {
+        releaseDiscard();
+      }
       await waitForStatus("Unsaved changes");
+      await page.unroute(discardPattern, holdDiscard);
       assert.deepEqual(await (await read(path + "/rolling-draft")).json(), { rolling: null });
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await waitForStatus("Saved");
