@@ -673,3 +673,36 @@ test("reviewed production mode permits only exact version preview/restore paths"
   );
   c.close();
 });
+
+test("metadata transport allows only the scoped methods, preserves pause and fences identity", async () => {
+  const f = fixture(),
+    calls = [];
+  await f.controller.refresh();
+  const c = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async (path, init) => {
+      calls.push([path, init]);
+      return init.method === "PATCH"
+        ? Response.json({ error: "metadata_paused" }, { status: 409 })
+        : Response.json({ ok: true });
+    },
+  });
+  const meta = project + "/metadata",
+    operation = meta + "/operations/22222222-2222-4222-8222-222222222222";
+  assert.equal((await c.transport(meta)).status, 200);
+  assert.equal((await c.transport(operation)).status, 200);
+  assert.equal((await c.transport(meta + "/check", { method: "POST", body: "{}" })).status, 200);
+  assert.deepEqual(await (await c.transport(meta, { method: "PATCH", body: "{}" })).json(), {
+    error: "metadata_paused",
+  });
+  for (const path of [meta + "/operations/not-an-id", meta + "?owner=B", meta + "/check"])
+    assert.equal((await c.transport(path)).status, 400);
+  assert.equal((await c.transport(operation, { method: "POST", body: "{}" })).status, 400);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((c) => c[1].headers.get("X-Liveward-Account-Ref") === ref("A")));
+  f.setOwner("B");
+  await f.controller.refresh();
+  assert.deepEqual(await (await c.transport(meta)).json(), { error: "session_changed" });
+  assert.equal(calls.length, 4);
+});

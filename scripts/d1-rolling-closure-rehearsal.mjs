@@ -339,6 +339,7 @@ try {
       projectId: B.projectId,
       title: "Synthetic",
       metadataVersion: 1,
+      writeAllowed: true,
     });
     for (const [account, number] of [
       [A, 1],

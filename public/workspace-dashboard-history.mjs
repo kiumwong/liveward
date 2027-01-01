@@ -4,6 +4,7 @@
 import { adaptHistory } from "./history-adapter.mjs";
 import { createProjectRestoreClient } from "./project-restore-client.mjs";
 import { createProjectRestoreFlow } from "./project-restore-flow.mjs";
+import { createProjectMetadataClient } from "./project-metadata-client.mjs";
 import { savedCardPreview } from "./workspace-dashboard-v8.mjs";
 
 export function mountDashboardHistoryMenu({
@@ -14,6 +15,7 @@ export function mountDashboardHistoryMenu({
   isCurrent,
   canRestore,
   onRestored,
+  onRenamed,
   onDismiss,
 }) {
   const dialog = doc.createElement("dialog");
@@ -35,12 +37,34 @@ export function mountDashboardHistoryMenu({
   let alive = true,
     serial = 0,
     captured = null,
+    capturePending = null,
+    metadataClient = null,
+    metadataBusy = false,
     flow = null,
     previewPorts = null,
     base = null;
   const current = () => alive && dialog.open && isCurrent();
   // Keep the pending Check route available until the receipt is resolved.
-  const busy = () => ["applying", "checking", "unknown"].includes(flow?.getState().phase);
+  const busy = () =>
+    metadataBusy || ["applying", "checking", "unknown"].includes(flow?.getState().phase);
+  async function getCapture() {
+    if (captured) return captured;
+    if (!capturePending)
+      capturePending = Promise.resolve()
+        .then(captureClient)
+        .then(async (lease) => {
+          if (!alive) {
+            await lease?.close?.();
+            return null;
+          }
+          captured = lease;
+          return lease;
+        })
+        .finally(() => {
+          capturePending = null;
+        });
+    return capturePending;
+  }
   const text = (tag, words) => {
     const n = doc.createElement(tag);
     n.textContent = words;
@@ -65,6 +89,7 @@ export function mountDashboardHistoryMenu({
     serial++;
     flow?.cancel();
     flow = null;
+    metadataClient = null;
     previewPorts = null;
     base = null;
     if (dialog.open) dialog.close();
@@ -96,10 +121,154 @@ export function mountDashboardHistoryMenu({
   }
   function menu() {
     if (!current()) return;
+    const token = ++serial;
     show(project.title || "Untitled website");
     action("Version history", () => void history());
-    // Settings, duplication and delete are not rendered until their canonical
-    // backend contracts are implemented. No prototype-only controls.
+    // Never show a dead Settings button on an old/inactive source.
+    // Probe one owner-bound metadata read only when More is opened.
+    if (typeof onRenamed === "function") void probeSettings(token);
+  }
+  async function probeSettings(token) {
+    try {
+      const lease = await getCapture();
+      if (
+        !current() ||
+        token !== serial ||
+        !lease?.contextIsCurrent?.() ||
+        typeof lease.captureMetadataJournal !== "function" ||
+        typeof lease.restoreTransport !== "function"
+      )
+        return;
+      const client = createProjectMetadataClient({
+        projectId: project.projectId,
+        transport: lease.restoreTransport,
+        captureJournal: lease.captureMetadataJournal,
+        contextIsCurrent: () => current() && lease.contextIsCurrent(),
+      });
+      const result = await client.read();
+      if (!current() || token !== serial || result.status !== "ok") return;
+      metadataClient = client;
+      const b = action("Website settings", () => void settings());
+      body.insertBefore(b, body.firstChild);
+    } catch {
+      /* unavailable: do not expose an inert option */
+    }
+  }
+  const metadataMessages = {
+    unknown: "The name change is not confirmed. Check its status before trying another name.",
+    conflict: "The name changed in another tab. Review the current name before trying again.",
+    paused: "Website name changes are temporarily paused.",
+    invalid: "Enter a website name of up to 65 characters.",
+    pending: "A previous name change is not confirmed. Check its status.",
+    intent_mismatch: "Enter exactly the original requested name to retry the same operation.",
+    storage_unavailable:
+      "Receipt storage is unavailable. Nothing new will be sent without a saved receipt.",
+    confirmed_refresh_required:
+      "The name change was confirmed. Refresh My websites to see the current name.",
+    no_pending: "No pending name change was found.",
+  };
+  async function settings(message = null) {
+    if (!current() || !metadataClient || busy()) return;
+    const token = ++serial;
+    const valid = () => current() && token === serial && !!metadataClient;
+    show("Website settings");
+    text("p", "Checking website settings…");
+    const site = await metadataClient.read();
+    if (!valid()) return;
+    const pending = await metadataClient.pending();
+    if (!valid()) return;
+    show("Website settings");
+    if (message) {
+      const status = text("p", message);
+      status.setAttribute("role", "status");
+    }
+    if (site.status !== "ok") {
+      text("p", "Couldn't load this website's current name. Try again.");
+      action("Back", menu);
+      return;
+    }
+    const label = text("label", "Website name");
+    const input = doc.createElement("input");
+    input.id = "lw-v8-website-name";
+    input.type = "text";
+    input.maxLength = 65;
+    label.htmlFor = input.id;
+    input.value = pending.record ? "" : site.title;
+    if (pending.record) input.placeholder = "Original requested name";
+    label.appendChild(input);
+    text("small", "This is the name in My websites. Edit the site header separately.");
+    text("small", "Page title and search description aren't available here yet.");
+    if (pending.status !== "ok") {
+      input.disabled = true;
+      text("p", "Receipt storage is unavailable. Name changes are not available right now.");
+    } else if (pending.record) {
+      text("p", "A prior name change is unconfirmed. Current saved name: " + site.title);
+      action(
+        "Check name change",
+        () => void settleMetadata(() => metadataClient.check(), valid),
+        true,
+      );
+      if (site.writeAllowed) {
+        text(
+          "small",
+          "If Check cannot confirm it, re-enter the exact original requested name to retry the same change.",
+        );
+        const retry = action(
+          "Retry same name change",
+          () =>
+            void settleMetadata(
+              () => metadataClient.retry(input.value, pending.record.expectedMetadataVersion),
+              valid,
+            ),
+        );
+        retry.disabled = true;
+        input.addEventListener("input", () => {
+          retry.disabled = !input.value.trim();
+        });
+      } else input.disabled = true;
+    } else if (site.writeAllowed) {
+      const save = action(
+        "Save settings",
+        () =>
+          void settleMetadata(() => metadataClient.save(input.value, site.metadataVersion), valid),
+        true,
+      );
+      const update = () => {
+        const value = input.value.trim();
+        save.disabled = !value || value.length > 65 || value === site.title;
+      };
+      input.addEventListener("input", update);
+      update();
+    } else {
+      input.disabled = true;
+      text("p", "Website name changes are temporarily paused.");
+    }
+    action("Back", menu);
+    if (!input.disabled) input.focus();
+  }
+  async function settleMetadata(run, valid) {
+    if (!valid() || metadataBusy) return;
+    metadataBusy = true;
+    show("Website settings");
+    text("p", "Checking name change…").setAttribute("role", "status");
+    let result;
+    try {
+      result = await run();
+    } catch {
+      result = { status: "unknown" };
+    }
+    metadataBusy = false;
+    if (!valid()) return;
+    if (result.status === "saved") {
+      const latest = result.current;
+      destroy();
+      await onRenamed(latest);
+      return;
+    }
+    await settings(
+      metadataMessages[result.status] ||
+        "Couldn't confirm the name change. Try Check before sending another change.",
+    );
   }
   async function history() {
     if (!current() || busy()) return;
@@ -108,11 +277,8 @@ export function mountDashboardHistoryMenu({
     show("Version history");
     text("p", "Checking saved versions…");
     try {
-      if (!captured) captured = await captureClient();
-      if (!valid()) {
-        await captured?.close?.();
-        return;
-      }
+      await getCapture();
+      if (!valid()) return;
       if (!captured?.contextIsCurrent?.() || typeof captured.restoreTransport !== "function")
         return unavailable();
       const historyResult = await captured.client.history(project.projectId);

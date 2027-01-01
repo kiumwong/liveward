@@ -1567,6 +1567,13 @@ export function createStudioMount({
                     captureClient,
                     isCurrent,
                     canRestore,
+                    onRenamed: async (latest) => {
+                      if (!isCurrent() || latest?.projectId !== project.projectId) return;
+                      if (canonicalHead?.projectId === latest.projectId)
+                        canonicalSiteTitle = latest.title;
+                      await refreshProjects(project.projectId);
+                      if (sameOwner()) render();
+                    },
                     onDismiss: () => {
                       dashboardHistoryMenu = null;
                     },

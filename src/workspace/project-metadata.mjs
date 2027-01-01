@@ -147,6 +147,45 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
         return unknown();
       }
     },
+    async receipt(input) {
+      if (!validContext(input)) return ended();
+      if (!id(input.projectId) || !id(input.operationId)) return { status: "not_found" };
+      try {
+        const result = await db
+          .prepare(
+            `WITH ${scope.actor(5)}
+          SELECT p.id, o.title, o.base_version, o.committed_version, o.fingerprint
+          FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
+          LEFT JOIN workspace_metadata_operations o ON o.owner=a.id AND o.project_id=p.id AND o.operation_id=?4`,
+          )
+          .bind(...scope.args(input.sessionDigest, input.now, input.projectId, input.operationId))
+          .all();
+        if (result?.success !== true || !Array.isArray(result.results)) return unknown();
+        if (!result.results.length) return ended();
+        if (result.results.length !== 1) return unknown();
+        const row = result.results[0];
+        if (row.id === null) return { status: "not_found" };
+        if (
+          row.id !== input.projectId ||
+          !validTitle(row.title) ||
+          !version(row.base_version) ||
+          row.committed_version !== row.base_version + 1 ||
+          row.fingerprint !== (await fingerprint(input.projectId, row.title, row.base_version))
+        )
+          return unknown();
+        return {
+          status: "ok",
+          receipt: {
+            projectId: input.projectId,
+            operationId: input.operationId,
+            title: row.title,
+            metadataVersion: row.committed_version,
+          },
+        };
+      } catch {
+        return unknown();
+      }
+    },
     rename: (input) => operation(input, true),
     checkRename: (input) => operation(input, false),
   };

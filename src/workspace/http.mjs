@@ -231,7 +231,8 @@ export function createWorkspaceHttp({
     const rollingMatch = /^\/api\/projects\/([^/]+)\/rolling-draft(?:\/(promote|discard))?$/.exec(
       url.pathname,
     );
-    const metadataMatch = /^\/api\/projects\/([^/]+)\/metadata(?:\/(check))?$/.exec(url.pathname);
+    const metadataMatch =
+      /^\/api\/projects\/([^/]+)\/metadata(?:\/(check)|\/operations\/([^/]+))?$/.exec(url.pathname);
     if (!match && !bindingRoute && !rollingMatch && !capabilityRoute && !metadataMatch) return null;
     if (metadataMatch && (!metadataCapability.available || !bindStores))
       return error("not_found", 404);
@@ -251,6 +252,7 @@ export function createWorkspaceHttp({
         (match?.[1] && !uuid.test(match[1])) ||
         (rollingMatch?.[1] && !isRevisionUuid(rollingMatch[1])) ||
         (metadataMatch?.[1] && !isRevisionUuid(metadataMatch[1])) ||
+        (metadataMatch?.[3] && !isRevisionUuid(metadataMatch[3])) ||
         (match?.[5] && !REVISION_UUID.test(match[5])) ||
         (match?.[7] && !REVISION_UUID.test(match[7])) ||
         (match?.[3] && !REVISION_UUID.test(match[3]))
@@ -263,15 +265,19 @@ export function createWorkspaceHttp({
       } else if (capabilityRoute) {
         action = method === "GET" ? "rollingCapability" : null;
       } else if (metadataMatch) {
-        action = metadataMatch[2]
-          ? method === "POST"
-            ? "metadataCheck"
+        action = metadataMatch[3]
+          ? method === "GET"
+            ? "metadataReceipt"
             : null
-          : method === "GET"
-            ? "metadataRead"
-            : method === "PATCH"
-              ? "metadataRename"
-              : null;
+          : metadataMatch[2]
+            ? method === "POST"
+              ? "metadataCheck"
+              : null
+            : method === "GET"
+              ? "metadataRead"
+              : method === "PATCH"
+                ? "metadataRename"
+                : null;
       } else if (rollingMatch) {
         action =
           rollingMatch[2] === "promote"
@@ -454,7 +460,24 @@ export function createWorkspaceHttp({
               projectId,
               title: result.title,
               metadataVersion: result.metadataVersion,
+              writeAllowed: metadataCapability.writeAllowed,
             });
+          }
+        } else if (action === "metadataReceipt") {
+          result = await metadata.receipt({ ...input, operationId: metadataMatch[3] });
+          if (result?.status === "ok") {
+            const receipt = result.receipt;
+            if (
+              !exactKeys(receipt, ["projectId", "operationId", "title", "metadataVersion"]) ||
+              receipt.projectId !== projectId ||
+              receipt.operationId !== metadataMatch[3] ||
+              !validTitle(receipt.title) ||
+              receipt.title.length > 65 ||
+              !validDraftVersion(receipt.metadataVersion) ||
+              receipt.metadataVersion < 2
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({ receipt });
           }
         } else {
           if (

@@ -31,6 +31,22 @@ function metadata(input, rollingEnabled) {
   return value;
 }
 
+const metaKeys = ["projectId", "operationId", "expectedMetadataVersion", "contentHash"];
+function renameMetadata(input) {
+  if (!input || typeof input !== "object") throw Error("Invalid pending rename metadata");
+  const value = Object.fromEntries(metaKeys.map((k) => [k, input[k]]));
+  if (
+    !isId(value.projectId) ||
+    !isId(value.operationId) ||
+    !Number.isSafeInteger(value.expectedMetadataVersion) ||
+    value.expectedMetadataVersion < 1 ||
+    value.expectedMetadataVersion >= Number.MAX_SAFE_INTEGER ||
+    typeof value.contentHash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.contentHash)
+  )
+    throw Error("Invalid pending rename metadata");
+  return value;
+}
 export async function captureBoundWorkspaceJournal({
   mode,
   controller,
@@ -39,9 +55,11 @@ export async function captureBoundWorkspaceJournal({
   journalFactory = createWorkspaceJournal,
   storageDeadlineMs = 5000,
   rollingAutosave = false,
+  recordKind = "save",
 } = {}) {
   if (
     !studioModeAllowed(mode) ||
+    !["save", "metadata"].includes(recordKind) ||
     typeof name !== "string" ||
     !name.startsWith(studioJournalPrefix(mode)) ||
     !/^[a-z0-9-]{1,48}$/.test(name.slice(studioJournalPrefix(mode).length)) ||
@@ -76,6 +94,7 @@ export async function captureBoundWorkspaceJournal({
       indexedDB,
       name: name + "-owner-" + namespace,
       rollingAutosave,
+      ...(recordKind === "metadata" ? { recordKind } : {}),
     });
   } catch {
     // No memory fallback: saves require a durable receipt. A verified user
@@ -158,17 +177,22 @@ export async function captureBoundWorkspaceJournal({
       if (!current()) throw changed();
       if (value === null) return null;
       const expectedKeys =
-        rollingEnabled && Object.hasOwn(value, "rollingToken") ? [...keys, "rollingToken"] : keys;
+        recordKind === "metadata"
+          ? metaKeys
+          : rollingEnabled && Object.hasOwn(value, "rollingToken")
+            ? [...keys, "rollingToken"]
+            : keys;
       if (
         value.projectId !== projectId ||
         Object.keys(value).length !== expectedKeys.length ||
         !expectedKeys.every((key) => Object.hasOwn(value, key))
       )
         throw Error("Invalid stored metadata");
-      return metadata(value, rollingEnabled);
+      return recordKind === "metadata" ? renameMetadata(value) : metadata(value, rollingEnabled);
     },
     async reserve(value) {
-      const record = metadata(value, rollingEnabled);
+      const record =
+        recordKind === "metadata" ? renameMetadata(value) : metadata(value, rollingEnabled);
       return run(() => journal.reserve(record));
     },
     async clear(projectId, operationId) {

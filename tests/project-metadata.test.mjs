@@ -253,7 +253,12 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
   assert.equal((await handle(request(route, 3, refA))).status, 401);
   const read = await handle(request(route, 2, refB));
   assert.equal(read.headers.get("Cache-Control"), "no-store, private");
-  assert.deepEqual(await read.json(), { projectId: q, title: "Original", metadataVersion: 1 });
+  assert.deepEqual(await read.json(), {
+    projectId: q,
+    title: "Original",
+    metadataVersion: 1,
+    writeAllowed: true,
+  });
   const intent = { operationId: uid(), expectedMetadataVersion: 1, title: "Private B" };
   const countB = () =>
     sql.prepare("SELECT COUNT(*) c FROM workspace_metadata_operations WHERE owner=?").get(b).c;
@@ -301,7 +306,24 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
     projectId: q,
     title: "Private B",
     metadataVersion: 2,
+    writeAllowed: true,
   });
+  assert.deepEqual(
+    await (await handle(request(route + "/operations/" + intent.operationId, 2, refB))).json(),
+    {
+      receipt: {
+        projectId: q,
+        operationId: intent.operationId,
+        title: "Private B",
+        metadataVersion: 2,
+      },
+    },
+  );
+  assert.equal(
+    (await handle(request(route + "/operations/" + intent.operationId, 1, refA))).status,
+    404,
+  );
+  assert.equal((await handle(request(route + "/operations/" + uid(), 2, refB))).status, 503);
   assert.equal(countB(), 1);
   // The old proof format must refuse a database with metadata receipts.
   const options = { mode: "test", owner: a, includeMetadata: true };

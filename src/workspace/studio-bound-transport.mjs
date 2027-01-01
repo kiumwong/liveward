@@ -26,7 +26,20 @@ const exactError = (value, code) =>
 const rollingRoute = new RegExp(
   "^/api/projects/" + uuid + "/rolling-draft(?:/(promote|discard))?$",
 );
+const metadataRoute = new RegExp(
+  "^/api/projects/" + uuid + "/metadata(?:/(check)|/operations/(" + uuid + "))?$",
+);
 function permitted(path, method, mode, rollingAutosave) {
+  const metadata = typeof path === "string" && metadataRoute.exec(path);
+  if (metadata)
+    return (
+      studioModeAllowed(mode) &&
+      (metadata[1]
+        ? method === "POST"
+        : metadata[2]
+          ? method === "GET"
+          : method === "GET" || method === "PATCH")
+    );
   if (path === "/api/workspace/rolling-capability")
     return studioModeAllowed(mode) && rollingAutosave === true && method === "GET";
   const rolling = typeof path === "string" && rollingRoute.exec(path);
@@ -178,6 +191,12 @@ export function captureBoundStudioTransport({
           }
           if (raw.status === 409 && exactError(value, "conflict"))
             return Response.json({ error: "conflict" }, { status: 409 });
+          if (
+            raw.status === 409 &&
+            metadataRoute.test(path) &&
+            exactError(value, "metadata_paused")
+          )
+            return Response.json({ error: "metadata_paused" }, { status: 409 });
           if (raw.status === 409 && rollingAutosave === true && rollingRoute.test(path)) {
             for (const code of ["stale_base", "unsupported_revision", "rolling_paused"]) {
               if (exactError(value, code)) return Response.json({ error: code }, { status: 409 });

@@ -137,6 +137,7 @@ try {
     "canonical-adapter.mjs",
     "workspace-dashboard-v8.mjs",
     "workspace-dashboard-history.mjs",
+    "project-metadata-client.mjs",
     "workspace-dashboard-v8.css",
     "project-restore-client.mjs",
     "project-restore-flow.mjs",
