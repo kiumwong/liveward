@@ -8,10 +8,16 @@ import worker, { handleForm, MAX_REPLY_BYTES } from "../src/forms-worker.mjs";
 import { openReply, SEAL_MS, sealReply } from "../src/form-seal.mjs";
 import { createPageBuilder } from "../src/public-page.mjs";
 import { formsPerWebsite, planLimit } from "../src/plan-capabilities.mjs";
-import { applyToProjection, SCHEMA_PROJECTION, SCHEMA_PUBLIC_FORMS } from "../src/publication.mjs";
+import {
+  applyToProjection,
+  SCHEMA_PROJECTION,
+  SCHEMA_PUBLIC_FORMS,
+  validDocument,
+} from "../src/publication.mjs";
 import { publishingPorts } from "../src/publication-release.mjs";
 import { FORMS_ORIGIN, FORMS_SITE_CSP, SITE_CSP } from "../src/site-csp.mjs";
 import { fieldsVersion, formIdFor, publicForms } from "../src/site-forms.mjs";
+import { validPrivateDocument } from "../src/workspace/document.mjs";
 import { d1Adapter } from "../src/workspace/publication.mjs";
 import deployer from "../src/sites-deployer.mjs";
 import { auditServing, needsReconcile, reconcile } from "../src/static-sites.mjs";
@@ -69,6 +75,19 @@ test("a form is published working, with the forms service as its only destinatio
     FORMS_SITE_CSP.replace(" allow-forms", "").replace(FORMS_ORIGIN, "'none'"),
     SITE_CSP,
   );
+});
+
+test("a saved page at its size limit can still be published with its form on", async () => {
+  const head = '<!doctype html><html lang="en"><head><title>P</title></head><body>' + RSVP + "<p>";
+  const tail = "</p></body></html>";
+  const saved = head + "x".repeat(160000 - head.length - tail.length) + tail;
+  assert.ok(validPrivateDocument({ documentContractVersion: 1, html: saved }));
+  for (const form of [undefined, { contact: CONTACT }]) {
+    const page = await builder()(saved, { owner: "a", projectId: PROJECT, form });
+    assert.ok(page.length > 160000);
+    assert.ok(validDocument(page));
+    assert.equal(publicForms(page).length, form ? 1 : 0);
+  }
 });
 
 test("a form Liveward can't receive stays switched off", async () => {
