@@ -5,6 +5,7 @@
 // Reuses existing modules: starter-previews.js (exact previews),
 // sign-in.html entry, account-generation-client boundary via injected
 // generation client. No live inference from this module itself.
+import { asksForForm } from "./form-request.mjs";
 import { inspirationFailureCopy, inspirationReadyCopy } from "./lw-landing-inspiration.mjs";
 import {
   selectedNotes,
@@ -1461,6 +1462,8 @@ export function mountLanding({
     const review = $("lw-note-review");
     review.hidden = !text;
     review.querySelector("p").textContent = text.trim();
+    const formNote = $("lw-landing-form-note");
+    if (formNote) formNote.hidden = !asksForForm(brief.value + text);
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";

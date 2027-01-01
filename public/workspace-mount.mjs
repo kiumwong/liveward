@@ -757,7 +757,6 @@ export function createStudioMount({
     historyEl.hidden = onDashboard || !identityActive || !hasActiveProject;
     if (restorePanelHost) restorePanelHost.hidden = historyEl.hidden;
     if (historyRestoreEnabled) {
-      saveBtn.disabled = restorePending();
       historyBtn.disabled = restorePending();
       checkBtn.disabled = restorePending();
     }
@@ -771,6 +770,10 @@ export function createStudioMount({
       !onDashboard &&
       (mountStage === null || mountStage === "editor") &&
       !returnChecking;
+    // A private-draft read is not a replacement for the immutable Save state.
+    // Do not let the person dispatch a Save until the read/write fence settles.
+    const rollingPending = rollingVisible && ["checking", "writing"].includes(rollingView.phase);
+    saveBtn.disabled = (historyRestoreEnabled && restorePending()) || !!rollingPending;
     const rollingCopyChoice =
       rollingVisible &&
       !canonicalBusy &&
@@ -801,7 +804,8 @@ export function createStudioMount({
       !canonicalCapacity &&
       externalSaveLabel !== rollingSaveBlockedCopy
         ? ({
-            checking: "Checking working draft…",
+            checking:
+              rollingView.hasCopy && !editorBuffer.view().dirty ? "Checking working draft…" : null,
             choice: "A private working draft is available — recover or discard",
             stale: "Working draft is based on an older saved version — export or discard",
             writing: "Autosaving working draft…",

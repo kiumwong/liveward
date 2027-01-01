@@ -1,12 +1,16 @@
 {
-  // The forms service: src/forms-worker.mjs (docs/V0.6-forms.md). NOT DEPLOYED.
-  // It needs founder approval, its own Workers Builds connection from `main`,
-  // the FORM_REPLIES database created (its ID goes below) and the secret
-  // TURNSTILE_SECRET_KEY plus the variable TURNSTILE_SITE_KEY set in the
-  // dashboard. SITE_FORMS must be "on" here and in Studio.
+  // The forms service: src/forms-worker.mjs (docs/V0.6-forms.md). Deployed only
+  // from `main` by its own Workers Builds connection. The secret
+  // TURNSTILE_SECRET_KEY is set in the dashboard.
   "name": "liveward-forms",
   "main": "src/forms-worker.mjs",
   "compatibility_date": "2026-03-24",
+  "vars": {
+    // "off" stops every form at once. Stored replies stay.
+    "SITE_FORMS": "on",
+    // Public: it is in every check page.
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAHL6RqPZR3rFlREC",
+  },
   "d1_databases": [
     // Read only by this Worker: which forms are on live pages.
     {
@@ -17,7 +21,7 @@
     {
       "binding": "FORM_REPLIES",
       "database_name": "liveward-form-replies",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "8d58fa33-9e93-419e-b032-0236782dad96",
       "migrations_dir": "form-replies-migrations",
     },
   ],

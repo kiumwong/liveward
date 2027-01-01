@@ -106,3 +106,7 @@ The optional private Worker secret `FOUNDER_ALLOWANCE_ACCOUNT_ID` identifies exa
 ## Forms and plans (#62, December 31, 2026)
 
 **Proposed, not final.** Dave suggested in the project thread that working forms belong in paid plans, with one form for everyone for now. The founder hasn't approved plan eligibility, limits or prices for forms. `src/plan-capabilities.mjs` holds the placeholder: one form per website for every account. Nothing is sold and forms stay off. See [V0.6-forms.md](V0.6-forms.md#plans).
+
+## Opening forms (#62, December 31, 2026)
+
+Founder decision (Dave, decision card in the project thread): open working forms to every account, for free, without waiting for an attorney's check of the privacy wording. Forms keep the contact address already on Liveward's website. This covers the replies database, the change to the websites database, the spam check, the forms service and switching forms on. It doesn't cover email, paid services or which plans include forms.

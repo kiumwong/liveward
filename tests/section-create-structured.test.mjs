@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMountedBoundGeneration } from "../public/join/studio-join.mjs";
+import { asksForForm } from "../public/form-request.mjs";
 import {
   clearGeneratedSections,
   generatedSectionsFor,
@@ -22,7 +23,7 @@ const revision = {
   sections: [{ id: "hero", kind: "hero", fields: { title: "Corner Cafe", body: "Coffee" } }],
 };
 
-function fixture({ structured, reply, libraryFeatures = [] } = {}) {
+function fixture({ structured, reply, libraryFeatures = [], prompt = "A corner cafe" } = {}) {
   const bodies = [];
   const received = [];
   const gen = createMountedBoundGeneration({
@@ -35,7 +36,7 @@ function fixture({ structured, reply, libraryFeatures = [] } = {}) {
     structuredGeneration: structured,
     seam: {
       captureCanonicalGeneration: (kind) => ({
-        input: { kind, prompt: "A corner cafe", model: "auto", references: [], libraryFeatures },
+        input: { kind, prompt, model: "auto", references: [], libraryFeatures },
         isCurrent: () => true,
         receive: (html) => (received.push(html), true),
       }),
@@ -96,4 +97,36 @@ test("the registry keeps a few recent pages and refuses malformed revisions", ()
   const copy = generatedSectionsFor(page + 9);
   copy.sections[0].fields.title = "changed";
   assert.equal(generatedSectionsFor(page + 9).sections[0].fields.title, "Corner Cafe");
+});
+
+test("an idea that asks for a form is created as a whole page, which can have one", async () => {
+  clearGeneratedSections();
+  const f = fixture({
+    structured: async () => true,
+    prompt: "Our wedding in May, with an RSVP form",
+    reply: { status: "completed", html: page },
+  });
+  assert.equal((await f.gen.submit("generate")).status, "ok");
+  assert.equal(Object.hasOwn(f.bodies[0], "structured"), false);
+  assert.equal(generatedSectionsFor(page), null);
+
+  for (const idea of [
+    "A wedding site where guests can RSVP",
+    "Plumber in Queens with a contact form",
+    "Dog walker. Let people request a quote.",
+    "Yoga studio, newsletter sign-up at the bottom",
+    "Clients can book online",
+    "婚礼网站，宾客可以报名",
+  ])
+    assert.equal(asksForForm(idea), true, idea);
+  for (const idea of [
+    "A corner cafe",
+    "A platform for performers, in the form of a magazine",
+    "We form a team of two bakers",
+    "Florist. No contact form, just our phone number",
+    "Bakery without a form",
+    "面包店，不需要表单",
+    null,
+  ])
+    assert.equal(asksForForm(idea), false, String(idea));
 });
