@@ -38,7 +38,8 @@ export function mountDashboardHistoryMenu({
     flow = null,
     base = null;
   const current = () => alive && dialog.open && isCurrent();
-  const busy = () => ["applying", "checking"].includes(flow?.getState().phase);
+  // Keep the pending Check route available until the receipt is resolved.
+  const busy = () => ["applying", "checking", "unknown"].includes(flow?.getState().phase);
   const text = (tag, words) => {
     const n = doc.createElement(tag);
     n.textContent = words;
@@ -239,14 +240,14 @@ export function mountDashboardHistoryMenu({
       return;
     }
     if (result.phase === "unknown")
-      action("Check restore status", () => void settle(selected.checkStatus, valid), true);
+      action("Check restore status", () => void settle(selected.checkStatus, valid), true).focus();
     else action("Back to history", () => void history());
   }
   dialog.showModal();
   menu();
   return Object.freeze({
     destroy,
-    busy: () => busy() || flow?.getState().phase === "unknown",
+    busy,
     current,
   });
 }

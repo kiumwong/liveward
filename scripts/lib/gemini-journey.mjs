@@ -154,6 +154,11 @@ export async function runGeminiJourney({
       .locator('#lw-landing-progress-actions [data-action="retry"]')
       .waitFor({ state: "visible", timeout: 20000 });
     await fail("none");
+    assert.match(
+      await p.innerText("#lw-landing-progress-status"),
+      /too busy right now.*counted against your allowance/,
+      label + "the screen says why",
+    );
     assert.equal((await googleCalls()).length, google + 2, label + "no retry");
     assert.equal(await cloudflareCalls(), cloudflare, label + "no silent fallback");
     assert.deepEqual((await operations(founder)).sort(), ["failed_counted", "finished"]);

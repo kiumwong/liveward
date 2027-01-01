@@ -1305,6 +1305,11 @@ export function createStudioMount({
   // failure resolving after a newer list must discard whole.
   let listReadSequence = 0;
   async function refreshProjects(focusProjectId = null) {
+    // A same-owner dashboard refresh after a lost restore acknowledgement
+    // could repaint the new revision and discard its only visible Check.
+    // Identity changes still invalidate the sheet through the usual fence.
+    const holdRestoreCheck = () => dashboardHistoryMenu?.busy() && dashboardHistoryMenu.current();
+    if (holdRestoreCheck()) return { action: "discard", reason: "restore_pending" };
     const plan = planBoundRead(session, "list", now());
     if (!plan.allowed) {
       render();
@@ -1318,6 +1323,7 @@ export function createStudioMount({
       const result = await canonicalAdapter.list({ dashboard: dashboardV8Enabled });
       if (superseded()) return { action: "discard", reason: "superseded" };
       if (!identityMatches(plan.binding)) return { action: "discard", reason: "identity_changed" };
+      if (holdRestoreCheck()) return { action: "discard", reason: "restore_pending" };
       if (result.action !== "accept" || !Array.isArray(result.projects)) {
         // #227: identity already matched above; a failed refresh
         // must not wipe the already-loaded list (saved-project

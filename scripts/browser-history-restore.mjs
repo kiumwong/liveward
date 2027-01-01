@@ -258,6 +258,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       await mount.refreshProjects();
       document.body.dataset.fixtureReady="yes";
       window.fixtureHead=()=>mount.readCanonicalHead();
+      window.fixtureRefresh=()=>mount.refreshProjects();
     `;
     await context.route("**/*", async (intercept) => {
       const req = intercept.request();
@@ -447,12 +448,35 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       await page.getByRole("button", { name: "Restore to draft" }).click();
       await page.getByRole("button", { name: "Check restore status" }).waitFor();
       assert.equal(restoreWrites, 1);
+      // A lost acknowledgement retains the visible read-only recovery route.
+      assert.equal(await dialog.getByRole("button", { name: "Close" }).isDisabled(), true);
+      assert.equal(
+        await dialog
+          .getByRole("button", { name: "Check restore status" })
+          .evaluate((button) => button === globalThis.document.activeElement),
+        true,
+      );
+      await page.keyboard.press("Escape");
+      assert.equal(await dialog.count(), 1);
+      assert.equal(
+        await dialog.getByRole("button", { name: "Check restore status" }).isVisible(),
+        true,
+      );
+      const requestsBeforeRefresh = requests.length;
+      assert.equal(
+        await page.evaluate(async () => (await globalThis.fixtureRefresh()).reason),
+        "restore_pending",
+      );
+      assert.equal(requests.length, requestsBeforeRefresh);
+      assert.equal(await dialog.count(), 1);
       dropRestore = false;
+      const checkStart = requests.length;
       await page.getByRole("button", { name: "Check restore status" }).click();
       await page.waitForFunction(
         (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
         html("One"),
       );
+      assert.ok(requests.slice(checkStart).every((row) => row.method === "GET"));
       const restored = (await (await read(path)).json()).project;
       assert.equal(restored.draftVersion, 3);
       assert.equal(restored.revision.html, html("One"));

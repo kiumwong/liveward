@@ -3,7 +3,7 @@ import test from "node:test";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
 import { GEMINI_MODELS, createTestingModelsHttp, geminiTesting } from "../src/gemini-testing.mjs";
 import { createCreationContract } from "../public/join/studio-join.mjs";
-import { mapCreateOutcome } from "../public/lw-create-progress.mjs";
+import { mapCreateOutcome, reasonCopy } from "../public/lw-create-progress.mjs";
 import {
   createLandingCreateController,
   landingCreateMessage,
@@ -137,7 +137,10 @@ test("no other account, and no one without the key, reaches Google", async () =>
 
 test("a refused or dropped Gemini call ends the attempt instead of blocking the next Create", async () => {
   const busy = generation({ google: () => new Response("secret prompt", { status: 503 }) });
-  assert.deepEqual(await busy.send({ model: "gemini-3.6-flash" }), { status: "failed_counted" });
+  assert.deepEqual(await busy.send({ model: "gemini-3.6-flash" }), {
+    status: "failed_counted",
+    reason: "ai_busy",
+  });
   const dropped = generation({
     google: () => {
       throw Error("network");
@@ -148,6 +151,32 @@ test("a refused or dropped Gemini call ends the attempt instead of blocking the 
     [...busy.calls.finished, ...dropped.calls.finished],
     ["failed_counted", "failed_counted"],
   );
+});
+
+test("a failed Gemini call says why, without the provider's words", async () => {
+  const said = (content, finish_reason = "stop") =>
+    Response.json({ choices: [{ finish_reason, message: { content } }] });
+  for (const [reason, google] of [
+    ["ai_quota", () => new Response("secret prompt", { status: 429 })],
+    ["ai_model", () => new Response("secret prompt", { status: 404 })],
+    ["ai_model", () => new Response("secret prompt", { status: 400 })],
+    ["ai_error", () => new Response("secret prompt", { status: 500 })],
+    ["ai_timeout", () => Promise.reject(new DOMException("timed out", "TimeoutError"))],
+    ["ai_length", () => said("<html>", "length")],
+    ["ai_declined", () => said("", "content_filter")],
+    ["ai_format", () => said("Here is your secret prompt")],
+    ["ai_format", () => said(null)],
+  ]) {
+    const result = await generation({ google }).send({ model: "gemini-helium" });
+    assert.deepEqual(result, { status: "failed_counted", reason });
+    const view = mapCreateOutcome(result, { attemptId: "a" });
+    assert.equal(view.counted, true);
+    assert.equal(view.reason, reason);
+    assert.match(reasonCopy(reason), /^Google.*counted against your allowance/);
+  }
+  // Nothing else can put a reason on the screen.
+  const odd = { status: "failed_counted", reason: "constructor" };
+  assert.equal(mapCreateOutcome(odd, { attemptId: "a" }).reason, "counted");
 });
 
 test("the extra models are listed for the founder only", async () => {
