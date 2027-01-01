@@ -77,13 +77,22 @@ export const missingAltSlots = (html) =>
 const captionText = (inner) => unesc(String(inner ?? "").replace(/<[^>]*>/g, "")).trim();
 export function figureBounds(html, index) {
   const doc = String(html ?? "");
-  const open = doc.lastIndexOf("<figure", index);
+  // HTML tag names are case-insensitive: imported/generated pages may use
+  // <FIGURE> or mixed case. Match case-insensitively but keep the original
+  // offsets, so callers slice and preserve the authored bytes exactly.
+  const lastBefore = (re) => {
+    let at = -1;
+    for (const m of doc.slice(0, index).matchAll(re)) at = m.index;
+    return at;
+  };
+  const open = lastBefore(/<figure(?=[\s>])/gi);
   if (open < 0) return null;
-  const closeBefore = doc.lastIndexOf("</figure", index);
+  const closeBefore = lastBefore(/<\/figure(?=[\s>])/gi);
   if (closeBefore > open) return null;
-  const closeAt = doc.indexOf("</figure>", index);
-  if (closeAt < 0) return null;
-  return { open, closeAt, end: closeAt + "</figure>".length };
+  const close = doc.slice(index).match(/<\/figure\s*>/i);
+  if (!close) return null;
+  const closeAt = index + close.index;
+  return { open, closeAt, end: closeAt + close[0].length };
 }
 // A figcaption belongs to one photo only when its figure holds exactly
 // that photo. A multi-image figure's caption is shared group markup:
@@ -102,7 +111,7 @@ export function slotCaption(html, slot) {
   if (!b || figureImageCount(html, b) !== 1) return "";
   const m = String(html)
     .slice(b.open, b.end)
-    .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+    .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption\s*>/i);
   return m ? captionText(m[1]) : "";
 }
 export function listPhotoSlots(html) {
@@ -255,9 +264,9 @@ export function applySlotEdit(html, id, edit) {
       // rest of this slot edit still applies.
     } else if (b) {
       const figure = next.slice(b.open, b.end);
-      const cleaned = /<figcaption\b[\s\S]*?<\/figcaption>/i.test(figure)
-        ? figure.replace(/<figcaption\b[\s\S]*?<\/figcaption>/i, () => fig)
-        : figure.replace(/<\/figure>$/i, () => fig + "</figure>");
+      const cleaned = /<figcaption\b[\s\S]*?<\/figcaption\s*>/i.test(figure)
+        ? figure.replace(/<figcaption\b[\s\S]*?<\/figcaption\s*>/i, () => fig)
+        : figure.replace(/<\/figure\s*>$/i, (close) => fig + close);
       next = next.slice(0, b.open) + cleaned + next.slice(b.end);
     } else if (caption && placed) {
       // No wrapping figure yet: add a marginless one so the caption has a

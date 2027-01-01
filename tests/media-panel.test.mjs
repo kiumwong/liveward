@@ -103,6 +103,46 @@ test("shared multi-image figure caption is never attributed or rewritten", () =>
   assert.deepEqual(movePhotoSlot(html, "c", -1), { ok: false, reason: "shared_figure" });
 });
 
+test("uppercase and mixed-case figures get the same caption protection", () => {
+  // Dot's exact reproduction on #334: uppercase tags yielded
+  // sharedFigure=false, so a caption edit nested a new figure inside the
+  // shared one and moving b later pulled c into it.
+  const html = page(
+    `<FIGURE>${img("a", "A")}${img("b", "B")}<FIGCAPTION>Shared</FIGCAPTION></FIGURE>` +
+      img("c", "C"),
+  );
+  assert.deepEqual(
+    listPhotoSlots(html).map((s) => [s.id, s.caption, s.sharedFigure]),
+    [
+      ["a", "", true],
+      ["b", "", true],
+      ["c", "", false],
+    ],
+  );
+  const edited = applySlotEdit(html, "a", { caption: "Mine" });
+  assert.equal(edited.ok, true);
+  assert.match(edited.html, /<FIGCAPTION>Shared<\/FIGCAPTION>/);
+  assert.doesNotMatch(edited.html, /Mine/);
+  assert.deepEqual(movePhotoSlot(html, "b", 1), { ok: false, reason: "shared_figure" });
+  assert.deepEqual(movePhotoSlot(html, "c", -1), { ok: false, reason: "shared_figure" });
+  // A single-photo mixed-case figure still reads, writes, and moves as one
+  // unit, preserving the authored closing tag bytes.
+  const single = page(img("a", "A") + `<FiGuRe>${img("b", "B")}</FIGURE >`);
+  const captioned = applySlotEdit(single, "b", { caption: "Cap B" });
+  assert.equal(captioned.ok, true);
+  assert.match(captioned.html, /<figcaption>Cap B<\/figcaption><\/FIGURE >/);
+  assert.equal(listPhotoSlots(captioned.html)[1].caption, "Cap B");
+  const moved = movePhotoSlot(captioned.html, "b", -1);
+  assert.equal(moved.ok, true);
+  assert.deepEqual(
+    listPhotoSlots(moved.html).map((s) => [s.id, s.caption]),
+    [
+      ["b", "Cap B"],
+      ["a", ""],
+    ],
+  );
+});
+
 test("mixed bare and single-image figure reorder keeps caption with its photo", () => {
   const html = page(
     img("a", "A") + `<figure>${img("b", "B")}<figcaption>Cap B</figcaption></figure>`,

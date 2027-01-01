@@ -179,6 +179,11 @@ try {
       { once: true },
     );
   });
+  const fileChooserEvents = [];
+  ws.addEventListener("message", (event) => {
+    const data = JSON.parse(event.data);
+    if (data.method === "Page.fileChooserOpened") fileChooserEvents.push(data.params);
+  });
   for (const width of [1440, 390]) {
     await send("Emulation.setDeviceMetricsOverride", {
       width,
@@ -649,6 +654,106 @@ try {
       );
     }
     console.log("PASS: photo editor project isolation (Add/Replace/async, same-HTML) at " + width);
+    // Native Media picker fence (#334, Dot Jan 1): the Uploads file picker
+    // is opened with a real pointer click and the browser's own file
+    // chooser is held open while the project switches. Delivering the
+    // chosen file after A->B, and after switching away and back, must add
+    // no session upload and commit nothing; delivering it in the same
+    // project adds exactly one upload and still commits nothing.
+    await send("Page.enable");
+    await send("Page.setInterceptFileChooserDialog", { enabled: true });
+    try {
+      const openMediaPicker = async (label) => {
+        await evaluate(
+          '(()=>{const c=document.querySelector("#lwPhotoSheetClose");if(c&&c.getClientRects().length)c.click();document.querySelector("#tabPhotos").click();})()',
+        );
+        await delay(100);
+        await evaluate(
+          '[...document.querySelectorAll("#lwMediaTabs button")].find(b=>b.textContent==="Uploads").click()',
+        );
+        await waitFor(
+          () => evaluate('!!document.querySelector("#lwMediaUpload")'),
+          label + ": Uploads panel did not render",
+        );
+        await evaluate(
+          '(()=>{const r=document.querySelector("#lwMediaRights");r.checked=true;r.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        );
+        const rect = await evaluate(
+          '(()=>{const b=[...document.querySelectorAll("#lwMediaBody button")].find(x=>x.textContent==="Upload image");b.scrollIntoView({block:"center"});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()',
+        );
+        const before = fileChooserEvents.length;
+        await send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: rect.x,
+          y: rect.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: rect.x,
+          y: rect.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await waitFor(
+          () => fileChooserEvents.length > before,
+          label + ": native file chooser did not open",
+        );
+      };
+      const deliverPickerFile = async () => {
+        const chooser = fileChooserEvents[fileChooserEvents.length - 1];
+        assert.ok(chooser?.backendNodeId, "File chooser event has no input node");
+        await send("DOM.setFileInputFiles", {
+          backendNodeId: chooser.backendNodeId,
+          files: [isoPng],
+        });
+        await delay(700);
+      };
+      const assertNoMediaUpload = async (label) => {
+        assert.equal(
+          await evaluate("window.__lwPhotoEditor.state().sessionUploads"),
+          0,
+          label + ": no session upload from the stale picker",
+        );
+        assert.equal(
+          await evaluate('document.querySelector("#code").value'),
+          sameHtml,
+          label + ": document untouched",
+        );
+      };
+      // Picker opened on A, file delivered after switching to B.
+      await openMediaPicker("Media picker A->B");
+      await openProjectCard(1);
+      await deliverPickerFile();
+      await assertNoMediaUpload("Media picker A->B");
+      // Picker opened on B, file delivered after B->A->B (switch-back).
+      await openMediaPicker("Media picker B->A->B");
+      await openProjectCard(0);
+      await openProjectCard(1);
+      await deliverPickerFile();
+      await assertNoMediaUpload("Media picker B->A->B");
+      // Same project: exactly one session upload, no commit.
+      await openMediaPicker("Media picker same project");
+      await deliverPickerFile();
+      await waitFor(
+        () => evaluate("window.__lwPhotoEditor.state().sessionUploads === 1"),
+        "Same-project Media upload did not add one session upload",
+      );
+      assert.equal(
+        await evaluate('document.querySelector("#code").value'),
+        sameHtml,
+        "Same-project Media upload commits nothing until placed",
+      );
+      console.log(
+        "PASS: native Media picker project fence (switch, switch-back, same) at " + width,
+      );
+      // Restore project A for the sections below, as the isolation block
+      // left it; switching also clears the session upload just added.
+      await openProjectCard(0);
+    } finally {
+      await send("Page.setInterceptFileChooserDialog", { enabled: false });
+    }
     // Cancel / new selection invalidation (#291, Dot Dec 31): Cancel stays
     // enabled while an upload is preparing, so cancelling — or starting a
     // new Add / choosing another photo or library photo — must invalidate
