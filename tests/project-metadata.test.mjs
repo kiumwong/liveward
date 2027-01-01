@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { createProjectMetadataStore } from "../src/workspace/project-metadata.mjs";
+
+test("unmounted metadata store on synthetic production schema: bound rename and check", async (t) => {
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec("PRAGMA foreign_keys=ON");
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/workspace-production-schema.json", import.meta.url), "utf8"));
+  assert.equal(fixture.format, "synthetic-only");
+  for (const type of ["table", "index", "view", "trigger"])
+    for (const row of fixture.rows.filter((row) => row.type === type)) sql.exec(row.sql);
+  sql.exec(readFileSync(new URL("../local-production-review/migration-draft/workspace-project-metadata.proposed.sql", import.meta.url), "utf8"));
+
+  let loseAck = false;
+  const db = {
+    prepare(statement) {
+      return {
+        bind(...args) {
+          const run = () => {
+            const stmt = sql.prepare(statement);
+            const params = Object.fromEntries(args.map((v, i) => [String(i + 1), v]));
+            const results = stmt.columns().length ? stmt.all(params) : (stmt.run(params), []);
+            return { success: true, results };
+          };
+          return { run, all: async () => run() };
+        },
+      };
+    },
+    async batch(statements) {
+      sql.exec("BEGIN");
+      let result;
+      try {
+        result = statements.map((s) => s.run());
+        sql.exec("COMMIT");
+      } catch (error) {
+        sql.exec("ROLLBACK");
+        throw error;
+      }
+      if (loseAck) throw Error("Lost acknowledgement after commit");
+      return result;
+    },
+  };
+  const uid = () => crypto.randomUUID();
+  const [a, b, p, q, sourceId, incarnation] = Array.from({ length: 6 }, uid);
+  const now = Date.now();
+  const token = (n) => Buffer.alloc(32, n).toString("base64url");
+  for (const owner of [a,b])
+    sql.prepare("INSERT INTO auth_accounts VALUES (?,?,?,1)").run(owner,"https://accounts.google.com",owner);
+  for (const [n, owner, linked, expired, revoked] of [[1,a,true,false,false],[2,b,true,false,false],[3,a,false,false,false],[4,a,true,true,false],[5,a,true,false,true]]) {
+    sql.prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,?)").run(token(n),owner,now+(expired?-1:60000),Number(revoked));
+    if (linked) {
+      const state = "state-"+n;
+      sql.prepare("INSERT INTO public_oauth_flows VALUES (?,?,?,?,?,?,?,?,2)").run(state,"challenge-"+n,"proof-"+n,"browser-"+n,"","",now-1000,now+1000);
+      sql.prepare("INSERT INTO public_oauth_session_links VALUES (?,?)").run(state,token(n));
+    }
+  }
+  sql.prepare("INSERT INTO deployment_identity VALUES (1,?,1)").run(sourceId);
+  sql.prepare("INSERT INTO workspace_erasure_authority VALUES (1,?,?,?)").run(sourceId,incarnation,b);
+  for (const [project,owner] of [[p,a],[q,b]])
+    sql.prepare("INSERT INTO workspace_projects(id,owner,title,brief,input_version,updated_at) VALUES (?,?,'Original','Brief',3,123)").run(project,owner);
+  const revisionId = uid();
+  const document = JSON.stringify({documentContractVersion:1,html:"<html><body>Preserved</body></html>"});
+  sql.prepare("INSERT INTO workspace_revisions(id,project_id,owner,parent_id,content_hash,content,created_at) VALUES (?,?,?,NULL,?,?,?)")
+    .run(revisionId,p,a,"0".repeat(64),document,now);
+  sql.prepare("UPDATE workspace_projects SET revision_id=?,draft_version=1 WHERE id=?").run(revisionId,p);
+  const store = createProjectMetadataStore(db, {expectedAccountId:a,sourceFence:{sourceId,incarnation}});
+  const other = createProjectMetadataStore(db, {expectedAccountId:b,sourceFence:{sourceId,incarnation}});
+  assert.throws(()=>createProjectMetadataStore(db,{expectedAccountId:a}),/bound actor and source/);
+  const ctx = {sessionDigest:token(1),now,projectId:p};
+  const first = {...ctx,operationId:uid(),expectedMetadataVersion:1,title:"New"};
+  assert.deepEqual(await store.read(ctx),{status:"ok",projectId:p,title:"Original",metadataVersion:1});
+  assert.deepEqual(await store.checkRename(first),{status:"outcome_unconfirmed"});
+  assert.deepEqual(await store.rename({...first,title:"x".repeat(66)}),{status:"invalid"});
+  assert.deepEqual(await store.rename({...first,title:"\ud800"}),{status:"invalid"});
+  loseAck=true;
+  assert.deepEqual(await store.rename(first),{status:"outcome_unconfirmed"});
+  loseAck=false;
+  const result = {status:"ok",receipt:{projectId:p,operationId:first.operationId,title:"New",metadataVersion:2}};
+  assert.deepEqual(await store.checkRename(first),result);
+  assert.deepEqual(await store.rename(first),result);
+  assert.deepEqual(await store.rename({...first,title:"Different"}),{status:"conflict"});
+  assert.deepEqual(await store.rename({...first,operationId:uid()}),{status:"conflict"});
+  assert.deepEqual(await other.rename({...first,sessionDigest:token(2)}),{status:"not_found"});
+  for (const n of [2,3,4,5])
+    assert.deepEqual(await store.rename({...first,sessionDigest:token(n)}),{status:"session_ended"});
+  sql.prepare("UPDATE deployment_identity SET restore_ready=0").run();
+  assert.deepEqual(await store.checkRename(first),{status:"session_ended"});
+  sql.prepare("UPDATE deployment_identity SET restore_ready=1").run();
+  const stale = createProjectMetadataStore(db,{expectedAccountId:a,sourceFence:{sourceId,incarnation:uid()}});
+  assert.deepEqual(await stale.checkRename(first),{status:"session_ended"});
+  const second = {...first,operationId:uid(),expectedMetadataVersion:2,title:"Newest"};
+  assert.equal((await store.rename(second)).status,"ok");
+  assert.deepEqual(await store.checkRename(first),result);
+  assert.deepEqual(await store.read(ctx),{status:"ok",projectId:p,title:"Newest",metadataVersion:3});
+  assert.deepEqual({...sql.prepare("SELECT brief,input_version,updated_at,revision_id,draft_version FROM workspace_projects WHERE id=?").get(p)},{
+    brief:"Brief",input_version:3,updated_at:123,revision_id:revisionId,draft_version:1,
+  });
+  assert.equal(sql.prepare("SELECT content FROM workspace_revisions WHERE id=?").get(revisionId).content,document);
+  assert.equal(sql.prepare("SELECT COUNT(*) c FROM workspace_metadata_operations WHERE owner=?").get(a).c,2);
+  const fill=sql.prepare("INSERT INTO workspace_metadata_operations VALUES (?,?,?,?,?,?,?,?)");
+  sql.exec("BEGIN");
+  for (let base=3;base<5001;base++)
+    fill.run(a,uid(),"f".repeat(64),p,"Newest",base,base+1,now);
+  sql.exec("COMMIT");
+  assert.equal(sql.prepare("SELECT COUNT(*) c FROM workspace_metadata_operations WHERE owner=?").get(a).c,5000);
+  assert.deepEqual(await store.rename({...first,operationId:uid(),expectedMetadataVersion:5001,title:"Over cap"}),{status:"capacity"});
+  assert.deepEqual(await store.checkRename(first),result);
+  sql.prepare("DELETE FROM workspace_projects WHERE id=?").run(p);
+  assert.equal(sql.prepare("SELECT COUNT(*) c FROM workspace_metadata_operations WHERE owner=?").get(a).c,0);
+  assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(),[]);
+});
