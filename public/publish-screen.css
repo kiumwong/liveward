@@ -187,21 +187,57 @@
   box-shadow: 0 15px 65px #142e2533;
 }
 .lwp-dialog {
-  width: min(500px, calc(100vw - 30px));
-  padding: 22px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: auto;
 }
 .lwp-dialog::backdrop,
 .lwp-viewer::backdrop {
-  background: #162b2173;
+  background: #0f271e6b;
 }
-.lwp-dialog h2 {
-  margin-bottom: 7px;
-  font-size: 23px;
+.lwp-dialog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 72px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
 }
-.lwp-dialog p {
-  margin: 10px 0;
-  font-size: 14px;
+.lwp-dialog-body {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  padding: 20px 18px;
+  font-size: 15px;
   line-height: 1.55;
+}
+.lwp-dialog-body > label {
+  width: 100%;
+}
+.lwp-dialog-body > label > input:not([type="checkbox"]) {
+  margin-top: 6px;
+}
+.lwp .lwp-agree {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.lwp .lwp-agree input {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--green);
+}
+.lwp-dialog .lwp-notice {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8faf6;
 }
 .lwp-dialog .lwp-warning {
   padding: 12px 14px;
@@ -210,7 +246,8 @@
   background: #fdf6e3;
 }
 .lwp-dialog .lwp-end {
-  margin-top: 16px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
 }
 .lwp-viewer {
   width: min(1216px, calc(100vw - 30px));
@@ -267,12 +304,13 @@
 }
 .lwp-replies dl {
   display: grid;
-  grid-template-columns: minmax(110px, 200px) minmax(0, 1fr);
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr);
   gap: 8px 20px;
   margin: 12px 0 0;
 }
 .lwp-replies dt {
   color: var(--muted);
+  font-weight: 650;
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -286,14 +324,42 @@
 }
 .lwp-new {
   margin-inline-start: 8px;
-  padding: 2px 9px;
+  padding: 4px 9px;
   border-radius: 99px;
   background: #dcece0;
   color: var(--green);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
 }
+.lwp-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+}
+.lwp-state::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--green);
+  content: "";
+}
+.lwp-state[data-state="off"]::before {
+  background: #8a7650;
+}
+.lwp button.lwp-danger {
+  border-color: #e8cdc8;
+  color: #913c33;
+}
 @media (max-width: 760px) {
+  .lwp-dialog .lwp-end {
+    display: grid;
+    justify-content: stretch;
+  }
+  .lwp-actions,
+  .lwp-actions > button {
+    width: 100%;
+  }
   .lwp-side {
     gap: 12px;
   }
