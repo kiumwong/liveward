@@ -34,6 +34,26 @@ export const GEMINI_MODELS = Object.freeze([
   model("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite"),
   model("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
 ]);
+
+// Why a call failed, for the person's screen. Never the provider's own words.
+export function geminiFailure(error, httpStatus) {
+  if (httpStatus === 503) return "ai_busy";
+  if (httpStatus === 400 || httpStatus === 404) return "ai_model";
+  return (
+    {
+      provider_limit: "ai_quota",
+      provider_timeout: "ai_timeout",
+      model_unavailable: "ai_model",
+      truncated: "ai_length",
+      model_refusal: "ai_declined",
+      document_limit: "ai_length",
+      empty_output: "ai_format",
+      incomplete_html: "ai_format",
+      structured_output: "ai_format",
+    }[error?.code] ?? "ai_error"
+  );
+}
+
 export const RECOMMENDED_GEMINI = "gemini-3.6-flash";
 export const geminiModel = (id) => GEMINI_MODELS.find((m) => m.id === id) ?? null;
 
