@@ -1,0 +1,25 @@
+changelog:
+  categories:
+    - title: Breaking changes
+      labels:
+        - breaking-change
+    - title: New features
+      labels:
+        - feature
+        - enhancement
+    - title: Fixes and security
+      labels:
+        - bug
+        - security
+    - title: User experience and performance
+      labels:
+        - ux
+        - accessibility
+        - performance
+    - title: Infrastructure and documentation
+      labels:
+        - infrastructure
+        - documentation
+    - title: Other changes
+      labels:
+        - "*"
