@@ -110,8 +110,35 @@ export async function runGeminiJourney({
       label + "the idea survives a reload",
     );
     await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+    // The person looks at another tab while Google writes; the answer arrives while this tab is
+    // hidden. The page must still be there, in the editor, when they come back.
+    const showTab = (state) =>
+      p.evaluate((value) => {
+        const { document, Event } = globalThis;
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+    await p.route(
+      "**/api/generate",
+      async (route) => {
+        await showTab("hidden");
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const answeredHidden = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/generate");
     await p.click("#lw-landing-create");
     await consent();
+    await answeredHidden;
+    await p.waitForTimeout(3000); // the whole answer lands while the tab is hidden
+    await showTab("visible");
+    await p
+      .locator("#lw-landing-progress")
+      .waitFor({ state: "hidden", timeout: 15000 })
+      .catch(async () => {
+        const screen = await p.innerText("#lw-landing-progress");
+        assert.fail(label + "the waiting screen stayed after a tab switch: " + screen);
+      });
     await waitHtml();
     assert.match(await html(), /liveward-sections\//, label + "a section-based page");
     const calls = (await googleCalls()).slice(google);
@@ -163,6 +190,26 @@ export async function runGeminiJourney({
     assert.equal(await cloudflareCalls(), cloudflare, label + "no silent fallback");
     assert.deepEqual((await operations(founder)).sort(), ["failed_counted", "finished"]);
 
+    // 3b. The page is left (not just hidden) mid-answer: the result is withheld, and the waiting
+    // screen ends with a message instead of staying up.
+    await openCreate();
+    await p.fill("#lw-landing-brief", "A third corner cafe");
+    await chooseGemini();
+    await p.route(
+      "**/api/generate",
+      async (route) => {
+        await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("pagehide")));
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await p.click("#lw-landing-create");
+    await consent();
+    await p
+      .locator('#lw-landing-progress-actions [data-action="check-usage"]')
+      .waitFor({ state: "visible", timeout: 15000 });
+    assert.doesNotMatch(await p.innerText("#lw-landing-progress"), /Please keep this page open/);
+
     // 4. Another account on the same browser: not listed, no leftover choice, refused by the server.
     await signIn(customer);
     const answered = p.waitForResponse(
@@ -193,7 +240,7 @@ export async function runGeminiJourney({
     });
     assert.deepEqual(refused, [403, "forbidden"]);
     assert.deepEqual(await operations(customer), [], label + "nothing reserved");
-    assert.equal((await googleCalls()).length, google + 2);
+    assert.equal((await googleCalls()).length, google + 3);
     assert.ok(counts.generation >= 3);
     assert.deepEqual(errors, []);
     console.log(

@@ -129,6 +129,10 @@ export function connectVerifiedWorkspaceLifecycle({
   logout,
   refresh,
   start = false,
+  // True only while Create has a generation running. Looking at another tab then keeps the
+  // verified lease, so the answer can still be applied; the return re-checks the session and
+  // Create re-reads the binding before applying. Leaving the page and signing out always fence.
+  keepWhileHidden = () => false,
 }) {
   let epoch = 0,
     pending = null,
@@ -178,7 +182,10 @@ export function connectVerifiedWorkspaceLifecycle({
       .catch(() => {});
     return task;
   };
-  const visibility = () => (doc?.visibilityState === "hidden" ? pause() : resume());
+  const visibility = () => {
+    if (doc?.visibilityState !== "hidden") resume();
+    else if (keepWhileHidden() !== true) pause();
+  };
   // pagehide is independent of visibilityState (BFCache/Back navigation).
   // Only pageshow can release that fence, not a stray visible/focus hint.
   const pagehide = () => {

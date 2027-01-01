@@ -2932,6 +2932,7 @@ async function bootstrapStudioJoinInner({
       logout: doc.getElementById?.("publicAccountLogout"),
       refresh: refreshIdentity,
       start: true,
+      keepWhileHidden: () => releaseGenerationHold !== null || creatingFromPrompt,
     });
     lifecycleRef = lifecycle;
     await lifecycle.initial?.catch(() => {});

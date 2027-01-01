@@ -121,6 +121,67 @@ test("account-owned memory recovery does not expose A draft to B, allows same A 
 });
 
 import { connectVerifiedWorkspaceLifecycle } from "../public/join/verified-workspace-ports.mjs";
+test("a running Create keeps its lease across a tab switch, but not across leaving or signing out", async () => {
+  let running = true;
+  const ports = createVerifiedWorkspacePorts({
+    mode: "test",
+    generated,
+    fetchFn: async () => wire(A),
+    hide: () => {},
+    readIndexedDB: () => undefined,
+    allowTransfer: () => false,
+    allowBriefTransfer: () => false,
+  });
+  const doc = new EventTarget(),
+    win = new EventTarget(),
+    logout = new EventTarget();
+  const show = (state) => {
+    doc.visibilityState = state;
+    doc.dispatchEvent(new Event("visibilitychange"));
+  };
+  doc.visibilityState = "visible";
+  let checks = 0;
+  const disconnect = connectVerifiedWorkspaceLifecycle({
+    ports,
+    doc,
+    win,
+    logout,
+    refresh: async () => {
+      checks++;
+    },
+    keepWhileHidden: () => running,
+  });
+  try {
+    await ports.refresh();
+    const held = ports.getIdentity();
+    show("hidden");
+    assert.deepEqual(ports.getIdentity(), held);
+    show("visible");
+    await disconnect.whenIdle();
+    assert.equal(checks, 1, "coming back still re-checks the session");
+    assert.equal(ports.getIdentity().epoch, held.epoch);
+    running = false;
+    show("hidden");
+    assert.equal(ports.getIdentity(), null);
+    running = true;
+    for (const leave of [
+      () => win.dispatchEvent(new Event("pagehide")),
+      () => logout.dispatchEvent(new Event("click")),
+    ]) {
+      show("visible");
+      win.dispatchEvent(new Event("pageshow"));
+      await disconnect.whenIdle();
+      await ports.refresh();
+      assert.equal(ports.getIdentity()?.accountRef, A);
+      leave();
+      assert.equal(ports.getIdentity(), null);
+    }
+  } finally {
+    disconnect();
+    ports.dispose();
+  }
+});
+
 test("actual staged lease fences on pagehide, hidden visibility and logout before network verification", async () => {
   let reads = 0;
   const ports = createVerifiedWorkspacePorts({
