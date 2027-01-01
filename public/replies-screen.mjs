@@ -84,19 +84,20 @@ export function mountRepliesScreen({
   const csv = button("Download spreadsheet", exportAll, true);
   const accept = button("", toggle);
   const clear = button("Delete all", removeAll);
+  clear.className = "lwp-danger";
   const retry = button("Try again", () => load());
   const list = h("ul", { className: "lwp-replies" });
   const refresh = button("Show new replies", () => load());
   const more = button("Show older replies", () => load(next));
 
   const dialogTitle = h("h2", { id: uid + "dialog" });
-  const dialogBody = h("p");
+  const dialogText = h("p");
   const dialogActions = h("div", { className: "lwp-line lwp-end" });
   const dialog = h(
     "dialog",
     { className: "lwp-dialog", "aria-labelledby": uid + "dialog" },
-    dialogTitle,
-    dialogBody,
+    h("div", { className: "lwp-dialog-top" }, dialogTitle),
+    h("div", { className: "lwp-dialog-body" }, dialogText),
     dialogActions,
   );
   root.replaceChildren(
@@ -125,7 +126,7 @@ export function mountRepliesScreen({
           "div",
           { className: "lwp-line lwp-spread" },
           count,
-          h("div", { className: "lwp-line" }, csv, accept, clear, refresh, retry),
+          h("div", { className: "lwp-line lwp-actions" }, csv, accept, clear, refresh, retry),
         ),
         note,
         keep,
@@ -149,6 +150,7 @@ export function mountRepliesScreen({
       );
     const when = formatDate(reply.at);
     const remove = button("Delete", () => removeOne(reply));
+    remove.className = "lwp-danger";
     remove.setAttribute("aria-label", "Delete the reply from " + when);
     remove.disabled = busy;
     return h(
@@ -171,11 +173,11 @@ export function mountRepliesScreen({
   function statusText() {
     if (ended) return "Sign in again to continue.";
     if (message) return message;
-    if (!loaded) return busy ? "Loading…" : "";
+    if (!loaded) return busy ? "Checking your replies…" : "";
     if (form?.deleteAt)
       return `This form is offline. Its replies are deleted after ${formatDate(form.deleteAt)}. Download them if you need them.`;
     if (!form?.on) return "This form is offline. Its replies are deleted 30 days after it stopped.";
-    if (form.paused) return "Your form is still on the website, but nobody can send it.";
+    if (form.paused) return "Your form stays on the website, but nobody can send it.";
     return form.total ? "" : "When someone sends your form, their answers appear here.";
   }
   function render() {
@@ -183,7 +185,11 @@ export function mountRepliesScreen({
     const total = form?.total ?? 0;
     const ready = loaded && !ended;
     count.textContent = !ready
-      ? ""
+      ? ended
+        ? ""
+        : busy
+          ? "Loading…"
+          : "Replies unavailable"
       : total
         ? `${total} ${total === 1 ? "reply" : "replies"}`
         : "No replies yet";
@@ -262,7 +268,7 @@ export function mountRepliesScreen({
   }
   function ask(text, body, yes, act) {
     dialogTitle.textContent = text;
-    dialogBody.textContent = body;
+    dialogText.textContent = body;
     const cancel = button("Cancel", () => dialog.close());
     dialogActions.replaceChildren(
       cancel,
