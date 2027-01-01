@@ -153,7 +153,12 @@ const RESERVED = new Set(
   ).split(" "),
 );
 export const validAddress = (name) => is(ADDRESS, name) && !RESERVED.has(name);
-const MAX_DOCUMENT = 160000;
+// A saved page may use all of its own limit (160,000, workspace/document.mjs).
+// Publishing then adds the badge, the form's wiring and notices, and the icon,
+// so the public page needs more room or a full page could never be published.
+export const MAX_PUBLIC_CHARS = 200000;
+// A character takes at most three UTF-8 bytes. Use this wherever bytes are counted.
+export const MAX_PUBLIC_BYTES = MAX_PUBLIC_CHARS * 3;
 const DIGEST = /^[0-9a-f]{64}$/;
 const is = (re, v) => typeof v === "string" && re.test(v);
 
@@ -169,7 +174,7 @@ export class PublicationError extends Error {
 export function validDocument(html) {
   return (
     typeof html === "string" &&
-    html.length <= MAX_DOCUMENT &&
+    html.length <= MAX_PUBLIC_CHARS &&
     /^\s*<!doctype html>/i.test(html) &&
     /<\/html>\s*$/i.test(html)
   );

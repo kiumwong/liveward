@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
+import { Script } from "node:vm";
 
 const markup = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
 const css = await readFile(new URL("../public/style.css", import.meta.url), "utf8");
@@ -30,11 +31,10 @@ const toolbarHarness = [
   "const $ = (id) => document.getElementById(id);",
   "const renderSectionsOutline = () => {};",
   sliceBetween(appSource, "function syncEditorPanels()", "// Workspace mount flips"),
-  sliceBetween(
-    appSource,
-    'for (const group of document.querySelectorAll?.(".inspector-group") || [])',
-    '$("addSection") &&',
-  ),
+  // Slice from the unique marker: the bare loop text also occurs
+  // inside syncEditorPanels(), and slicing from there produced an
+  // unparseable harness, leaving toolbar clicks inert (#331 CI).
+  sliceBetween(appSource, "// Inspector summary handlers (#281):", '$("addSection") &&'),
   sliceBetween(appSource, "function selectTab(name)", "// --- Session projects"),
   sliceBetween(
     appSource,
@@ -46,6 +46,9 @@ const toolbarHarness = [
   '$("tabRefine").onclick = () => selectTab("Refine");',
   '$("tabPhotos").onclick = () => selectTab("Photos");',
 ].join("\n");
+// Fail loudly if app.js slicing ever drifts into unparseable code,
+// instead of silently mounting no handlers in the page.
+new Script(toolbarHarness);
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN ?? "google-chrome",
   headless: true,

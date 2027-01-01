@@ -3,15 +3,11 @@
 // served.
 import { repairDocument } from "../public/design.js";
 import { formsPerWebsite } from "./plan-capabilities.mjs";
-import { PublicationError } from "./publication.mjs";
+import { MAX_PUBLIC_BYTES, MAX_PUBLIC_CHARS, PublicationError } from "./publication.mjs";
 import { formIdFor, markForms, openForms, validContact } from "./site-forms.mjs";
 import { existingMarker, stripSavedFaviconMarker } from "../public/v1-favicon-marker.mjs";
 import { finalizeNormalizedSiteFavicon } from "../public/site-favicon.mjs";
-import {
-  validPrivateDocument,
-  MAX_DOCUMENT_CHARS,
-  MAX_DOCUMENT_BYTES,
-} from "./workspace/document.mjs";
+import { validPrivateDocument } from "./workspace/document.mjs";
 
 // A form Liveward can't receive (all of them while forms are off, see
 // site-forms.mjs) is published switched off, and says so: nobody can send an
@@ -96,8 +92,8 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
       return finalizeNormalizedSiteFavicon(clean, {
         revisionId,
         intent: { ...intent, revisionId },
-        maxChars: MAX_DOCUMENT_CHARS,
-        maxBytes: MAX_DOCUMENT_BYTES,
+        maxChars: MAX_PUBLIC_CHARS,
+        maxBytes: MAX_PUBLIC_BYTES,
       });
     } catch (e) {
       if (e?.code !== "badge_placement") throw e;

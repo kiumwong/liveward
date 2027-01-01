@@ -2751,6 +2751,9 @@ if (typeof MutationObserver === "function" && document.documentElement) {
     attributeFilter: ["data-workspace-mount"],
   });
 }
+// Inspector summary handlers (#281): workspace-on a summary click
+// selects its contextual tool; the browser layout harness slices
+// from this marker, so keep it unique.
 for (const group of document.querySelectorAll?.(".inspector-group") || [])
   group.querySelector?.("summary")?.addEventListener?.("click", (event) => {
     if (document.documentElement?.dataset?.workspaceMount !== "on") return;
