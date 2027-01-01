@@ -11,6 +11,12 @@ import {
   MAX_LIBRARY_FEATURES,
   tooClose,
 } from "../public/feature-labels.js";
+import {
+  REFINE_HTML_MAX,
+  isSectionBasedHtml,
+  refineOutcomeCopy,
+  refineReadiness,
+} from "../public/refine-presentation.mjs";
 
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8").replace(
   /^import[^\n]+\n/gm,
@@ -78,6 +84,10 @@ function studio() {
     stripCuratedPhotos: (html) => ({ html, stripped: [] }),
     holdLocalImages,
     restoreLocalImages,
+    REFINE_HTML_MAX,
+    isSectionBasedHtml,
+    refineOutcomeCopy,
+    refineReadiness,
     createPublicAuthClient: () => ({}),
     mountPublicAccount: () => {},
     fetch: async (url, options) => {

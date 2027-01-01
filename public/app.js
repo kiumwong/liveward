@@ -12,6 +12,9 @@ import { listPhotoSlots } from "/lw-photo-slots.mjs";
 import { attachPhotoPreviewSelect, applyPhotoPreviewSandbox } from "/lw-photo-preview-bridge.mjs";
 import { makePreviewSecret, photoPreviewDocument } from "/lw-photo-preview-bridge.mjs";
 import { createPublicAuthClient, mountPublicAccount } from "/studio-public-auth.js";
+// Single-line imports: vm test fixtures strip app.js imports per line.
+import { REFINE_HTML_MAX, isSectionBasedHtml } from "/refine-presentation.mjs";
+import { refineOutcomeCopy, refineReadiness } from "/refine-presentation.mjs";
 // Photo editor (#165): the V8 intended photo experience — Add a photo /
 // Replace with preview, placement, description, Apply/Cancel, Undo and a
 // clear Saved state. SWITCH-ON CANDIDATE (Dec 30): merging this flips the
@@ -357,6 +360,12 @@ let operationSeq = 0;
 let confirmedFaviconExport = null;
 let joinedMode = false; // v0.5.9 joined mode: token-free, verified-only
 let workspaceBootState = "checking";
+// Joined refinement in flight (owned by the join wrapper, mirrored here
+// so render/readiness recomputes never re-enable Refine mid-flight and
+// the button can show progress). Cache for the outbound-size measure:
+// readiness runs on every render, holding photos back is O(page).
+let joinedRefineInFlight = false;
+let refineOutboundCache = { html: null, length: null };
 // Two-step destructive confirmation for project deletion (project id or null).
 let deleteArmedId = null;
 // Two-step destructive confirmation for release removal (release id or null).
@@ -737,6 +746,10 @@ function render(report = null) {
   } catch (e) {
     showCorrupt("The draft could not be rendered: " + e.message);
   }
+  // Every render is a state change Refine readiness depends on (Create
+  // finishing, reopening a saved site, candidate Apply/Discard, HTML
+  // edits): recompute here so the button never stays stale-disabled.
+  updateRefineReady();
 }
 const SWAP_MESSAGES = {
   already_used: "That photo is already on the page.",
@@ -1835,6 +1848,17 @@ async function refineWebsite() {
     $("refineError").textContent = "Enter the founder pilot token to refine.";
     return;
   }
+  // Photos and other embedded images stay in this browser: the model gets
+  // numbered placeholders, and the candidate has them put back below.
+  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
+  if (outbound.html.length > REFINE_HTML_MAX) {
+    $("refineError").textContent = refineOutcomeCopy({
+      status: "blocked",
+      reason: "page_too_large",
+      outboundLength: outbound.html.length,
+    });
+    return;
+  }
   $("refineError").textContent = "";
   lastSubmittedInstruction = instruction;
   const opProject = currentProjectId;
@@ -1843,9 +1867,6 @@ async function refineWebsite() {
   showMetrics(null);
   startActivity("Refining website");
   status("Refining…");
-  // Photos and other embedded images stay in this browser: the model gets
-  // numbered placeholders, and the candidate has them put back below.
-  const outbound = holdLocalImages(stripCuratedPhotos(html).html);
   try {
     const data = await api(
       "generate",
@@ -1896,6 +1917,7 @@ function applyCandidate() {
   if (joinedMode && joinedCandidateGuard?.() !== true) {
     $("candidateError").textContent =
       "Your account or editor changed. Discard this candidate and reopen.";
+    updateRefineReady();
     return;
   }
   if (candidate.baseRevision !== draftRevision) {
@@ -1903,6 +1925,7 @@ function applyCandidate() {
       "The draft changed since this candidate was created (now revision " +
       draftRevision +
       "). Discard it and refine again.";
+    updateRefineReady();
     return;
   }
   const next = candidate.html;
@@ -2602,14 +2625,80 @@ async function addInspiration() {
   }
 }
 // --- Creation readiness & auth gate -----------------------------------------
+// Refine readiness depends on the open website and the refine
+// instruction — never on the Create brief (#prompt), which is not
+// restored when a saved site is reopened. That coupling left Refine
+// silently disabled after reopen (founder report, Dec 31). The reason
+// is always visible in the Refine panel (#refineHint).
+function refineOutboundLength() {
+  if (refineOutboundCache.html === html) return refineOutboundCache.length;
+  let length = null;
+  try {
+    length = holdLocalImages(stripCuratedPhotos(html).html).html.length;
+  } catch {
+    length = null;
+  }
+  refineOutboundCache = { html, length };
+  return length;
+}
+function currentRefineReadiness() {
+  return refineReadiness({
+    joinedMode,
+    auth: pilotTokenPresent(),
+    busy,
+    inFlight: joinedRefineInFlight,
+    // Joined mode requires an open account website; the legacy session
+    // draft has no project id until it is first saved/switched.
+    projectId: currentProjectId ?? (!joinedMode && draftRevision > 0 ? "session-draft" : null),
+    draftRevision,
+    instruction: $("refineInput").value,
+    candidate: Boolean(candidate),
+    pendingEdits: pendingCode !== null,
+    // Only measure size once the cheaper gates pass.
+    outboundLength:
+      draftRevision > 0 && !candidate && pendingCode === null ? refineOutboundLength() : null,
+    sectionBased: isSectionBasedHtml(html),
+  });
+}
+function updateRefineReady() {
+  const button = $("refine");
+  if (!button) return;
+  const readiness = currentRefineReadiness();
+  button.disabled = !readiness.enabled;
+  button.textContent = joinedRefineInFlight ? "Refining…" : "Preview refinement";
+  button.setAttribute("aria-describedby", "refineHint");
+  const input = $("refineInput");
+  if (input) input.disabled = busy || joinedRefineInFlight;
+  const hint = $("refineHint");
+  if (hint && hint.textContent !== readiness.message) hint.textContent = readiness.message;
+  return readiness;
+}
+// Pre-dispatch preflight for the joined path: distinct, visible refusal
+// reasons instead of collapsing every local failure into editor_changed
+// ("Create or open a website… press Create again"). Nothing is sent when
+// this refuses. The join wrapper maps the reason to panel copy.
+function refinePreflight() {
+  const readiness = currentRefineReadiness();
+  if (readiness.enabled) {
+    if (!complete(html)) return { ok: false, reason: "page_incomplete" };
+    return { ok: true, reason: null, outboundLength: refineOutboundLength() };
+  }
+  // In-flight/busy are the wrapper's local_busy, not a preflight refusal.
+  if (readiness.reason === "in_flight" || readiness.reason === "busy")
+    return { ok: false, reason: "generation_in_flight" };
+  return {
+    ok: false,
+    reason: readiness.reason,
+    outboundLength: readiness.reason === "page_too_large" ? refineOutboundLength() : undefined,
+  };
+}
 function updateCreationReady() {
   const hasSummary = Boolean($("prompt").value.trim());
   const auth = joinedMode || pilotTokenPresent();
   // Without the token, Create stays clickable and opens the Pilot access
   // panel, so the gate is discoverable (V0.5.2 hid the token field).
   $("generate").disabled = busy || !hasSummary || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
-  $("refine").disabled =
-    busy || !hasSummary || !auth || draftRevision === 0 || (PUBLIC_WORKSPACE_BOOT && !joinedMode);
+  updateRefineReady();
   $("creationHint").textContent = PUBLIC_WORKSPACE_BOOT
     ? !joinedMode
       ? "Private workspace is temporarily unavailable. Please try again later."
@@ -3190,6 +3279,10 @@ $("optionsToggle").onclick = () => {
 $("prompt").addEventListener("input", handleBriefInput);
 $("refineInput").addEventListener("input", () => {
   $("unsavedRefine").hidden = $("refineInput").value === lastSubmittedInstruction;
+  // Typing the instruction is what enables Refine; recompute now, and
+  // clear a stale refusal so the panel never contradicts the button.
+  if ($("refineInput").value.trim()) $("refineError").textContent = "";
+  updateRefineReady();
 });
 $("search").addEventListener("input", renderGallery);
 $("galleryReplaceConfirm").onclick = () => {
@@ -3594,8 +3687,19 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
   setCanonicalBrief: (brief, projectId) => {
     if (!joinedMode || currentProjectId !== projectId || typeof brief !== "string") return false;
     $("prompt").value = brief;
+    updateCreationReady();
     return true;
   },
+  // Refine preflight + in-flight presentation for the join wrapper:
+  // distinct refusal reasons before dispatch, and a progress state that
+  // render() cannot accidentally re-enable mid-flight.
+  refinePreflight: () => refinePreflight(),
+  setRefineInFlight: (on) => {
+    joinedRefineInFlight = on === true;
+    updateRefineReady();
+    return joinedRefineInFlight;
+  },
+  refreshRefineReadiness: () => updateRefineReady(),
   captureCanonicalGeneration: (kind) => {
     if (!joinedMode || !currentProjectId || candidate || pendingCode !== null) return null;
     const fingerprint = () =>
@@ -3613,6 +3717,10 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
       });
     const original = fingerprint();
     const outbound = kind === "refine" ? holdLocalImages(stripCuratedPhotos(html).html) : null;
+    // Defence in depth behind refinePreflight: never hand the transport
+    // a page the backend would refuse as invalid_input (>48k outbound).
+    if (outbound && outbound.html.length > REFINE_HTML_MAX) return null;
+    const sectionBased = kind === "refine" && isSectionBasedHtml(html);
     const input = {
       kind,
       prompt: (kind === "refine" ? $("refineInput").value : $("prompt").value).trim(),
@@ -3634,9 +3742,13 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
           $("candidateDetail").textContent =
             "Based on draft revision " +
             draftRevision +
-            ". The draft is unchanged until you apply it.";
+            ". The draft is unchanged until you apply it." +
+            (sectionBased
+              ? " This was a section-based website: applying this whole-page refinement may end section-by-section editing for this site."
+              : "");
           $("candidatePanel").hidden = false;
           $("candidateError").textContent = "";
+          $("refineError").textContent = "";
           render();
           $("candidateApply").focus();
         } else {
@@ -3658,6 +3770,7 @@ globalThis.__LW_JOIN_SEAM__ = Object.freeze({
     invalidateEditorFileTask();
     workspaceBootState = "unavailable";
     joinedMode = false;
+    joinedRefineInFlight = false;
     // Preserve the inactive editor's historical heading level.
     $("editorHeading").setAttribute("aria-level", "2");
     updateAuthState();
