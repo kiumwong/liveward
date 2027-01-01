@@ -130,3 +130,57 @@ test("adapter previewAdd/applyAdd selects the new section and undo removes it", 
     ["hero", "footer"],
   );
 });
+
+// #69 photos: an added section keeps every photo and the credits, and the
+// rest of the page renders exactly as before.
+test("addSection keeps section photos and credits", async () => {
+  const { PHOTO_ASSETS } = await import("../src/section-render.mjs");
+  const coffee = PHOTO_ASSETS.filter((a) => a.industry === "coffee");
+  const photo = (asset) => ({
+    attrs: [
+      ["class", "lw-photo"],
+      ["src", "data:image/webp;base64," + "QUJD".repeat(50)],
+      ["alt", asset.title],
+      ["data-liveward-asset", asset.id],
+      ["data-slot", asset.slot],
+    ],
+  });
+  const page = {
+    id: "rev-base",
+    sectionContractVersion: 1,
+    sections: [
+      {
+        id: "hero",
+        kind: "hero",
+        fields: { title: "Cafe", body: "Coffee" },
+        photos: [photo(coffee[0])],
+      },
+      { id: "menu", kind: "menu", fields: { title: "Menu", body: "Espresso" } },
+      {
+        id: "contact",
+        kind: "contact",
+        fields: { title: "Contact", body: "Say hi" },
+        photosAfter: [photo(coffee[1])],
+        credits: [coffee[0].id, coffee[1].id],
+      },
+    ],
+  };
+  const before = revisionHtml(page);
+  const result = addSection(page, "about");
+  assert.equal(result.ok, true);
+  const out = result.revision.sections;
+  assert.deepEqual(
+    out.map((s) => s.id),
+    ["hero", "menu", "contact", "about"],
+  );
+  assert.deepEqual(out[0].photos, page.sections[0].photos);
+  assert.equal(Object.hasOwn(out[2], "credits"), false);
+  assert.deepEqual(out[3].credits, page.sections[2].credits);
+  assert.deepEqual(out[3].photosAfter, page.sections[2].photosAfter);
+  const after = revisionHtml(result.revision);
+  assert.equal((after.match(/<img class="lw-photo"/g) ?? []).length, 2);
+  assert.match(after, /Illustrative stock photos:/);
+  // Everything but the new section is unchanged.
+  const without = after.replace(/<section[^>]*id="about"[\s\S]*?<\/section>\n?/, "");
+  assert.equal(without, before);
+});

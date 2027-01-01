@@ -72,7 +72,7 @@ test("V8 hierarchy: disclosure groups, Components, Add section, Export in More",
   assert.doesNotMatch(read("public/style.css"), /> #download \{\s*order: -1;/);
   const app = read("public/app.js");
   assert.match(app, /inspector-group/);
-  assert.match(app, /Adding sections needs a saved section-based website/);
+  assert.match(app, /Adding sections works on websites made with Create once they are saved/);
 });
 
 test("disclosure choice is user-only: no toggle listener, closed stays closed", () => {

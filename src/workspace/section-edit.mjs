@@ -106,10 +106,20 @@ export function addSection(base, kind) {
   let sectionId = kind;
   for (let n = 2; taken.has(sectionId); n += 1) sectionId = `${kind}-${n}`;
   const section = { id: sectionId, kind, fields: { ...ADD_DEFAULTS[kind] } };
-  const sections = base.sections.map((s) => ({ id: s.id, kind: s.kind, fields: { ...s.fields } }));
+  // Keep every section's photos and credits (#69 photos).
+  const sections = storedSections(base.sections);
   const footerAt = sections.findIndex((s) => s.kind === "footer");
-  if (footerAt === -1) sections.push(section);
-  else sections.splice(footerAt, 0, section);
+  if (footerAt === -1) {
+    // The page-end photos and credits belong to the last section; they render
+    // after all sections, so moving them to the new last section keeps the page.
+    const last = sections.at(-1);
+    for (const key of ["photosAfter", "credits"])
+      if (last && Object.hasOwn(last, key)) {
+        section[key] = last[key];
+        delete last[key];
+      }
+    sections.push(section);
+  } else sections.splice(footerAt, 0, section);
   const revision = {
     id: base.id,
     sectionContractVersion: base.sectionContractVersion,

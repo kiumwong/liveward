@@ -2737,7 +2737,7 @@ $("addSection") &&
       return;
     }
     $("addSectionStatus").textContent =
-      "Adding sections needs a saved section-based website. Save your website, then open it from My websites.";
+      "Adding sections works on websites made with Create once they are saved. Save your website first.";
     (on ? $("sectionsSummary") : $("sectionsHeading"))?.focus?.();
   });
 function selectTab(name) {

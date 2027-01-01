@@ -206,12 +206,21 @@ export function createJoinedSectionMount({
         await session.resolveUnknown();
         reseedIfSettled();
       });
+    // #281 Add section: preview a new section of this kind (nothing written).
+    const addKind = e.target?.closest?.("[data-add-kind]")?.dataset?.addKind;
+    if (addKind) {
+      if (typedDirty()) {
+        render();
+        return;
+      } // typed work blocks the switch; never drop it
+      return act(() => session.previewAdd(addKind));
+    }
     const a = e.target?.closest?.("[data-section-action]")?.dataset?.sectionAction;
     if (!a) return;
     if (a === "preview") act(() => session.preview(buildSectionChanges(session, typedHere())));
     else if (a === "apply")
       act(async () => {
-        await session.apply();
+        await (session.pendingAdd ? session.applyAdd() : session.apply());
         reseedIfSettled();
       });
     else if (a === "cancel") {
