@@ -89,11 +89,12 @@ export async function runGeminiJourney({
     const consent = async () => {
       await p.locator("#lw-landing-consent-dialog[open]").waitFor({ timeout: 15000 });
       await p.check("#lw-landing-consent-check");
-      await go.click();
+      await go.click({ timeout: 10000 });
     };
 
     // 1. Create with Gemini: one call to Google, none to Cloudflare, a section-based page.
-    const [google, cloudflare] = [(await googleCalls()).length, await cloudflareCalls()];
+    const google = (await googleCalls()).length;
+    let cloudflare = await cloudflareCalls();
     await openCreate();
     await p.fill("#lw-landing-brief", "A corner cafe called Corner Cafe");
     await chooseGemini();
@@ -110,10 +111,49 @@ export async function runGeminiJourney({
       label + "the idea survives a reload",
     );
     await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+    // The person looks at another tab while Google writes; the answer arrives while this tab is
+    // hidden. The page must still be there, in the editor, when they come back.
+    const showTab = (state) =>
+      p.evaluate((value) => {
+        const { document, Event } = globalThis;
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+    await p.route(
+      "**/api/generate",
+      async (route) => {
+        await showTab("hidden");
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const answeredHidden = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/generate");
     await p.click("#lw-landing-create");
     await consent();
+    await answeredHidden;
+    await p.waitForTimeout(3000); // the whole answer lands while the tab is hidden
+    await showTab("visible");
+    await p
+      .waitForFunction(
+        () => globalThis.document.activeElement?.id === "editorHeading",
+        {},
+        { timeout: 15000 },
+      )
+      .catch(() => {});
+    await p
+      .locator("#lw-landing-progress")
+      .waitFor({ state: "hidden", timeout: 15000 })
+      .catch(async () => {
+        const screen = await p.innerText("#lw-landing-progress");
+        assert.fail(label + "the waiting screen stayed after a tab switch: " + screen);
+      });
     await waitHtml();
     assert.match(await html(), /liveward-sections\//, label + "a section-based page");
+    assert.equal(
+      await p.evaluate(() => globalThis.document.activeElement?.id),
+      "editorHeading",
+      label + "focus is on the editor after coming back",
+    );
     const calls = (await googleCalls()).slice(google);
     assert.deepEqual(
       calls.map((c) => c.model),
@@ -143,6 +183,36 @@ export async function runGeminiJourney({
     await waitHtml();
     assert.equal(await html(), saved, label + "the exact saved page reopens");
 
+    // 2b. Refining that saved page is not Create: hiding the tab still fences it at once, and the
+    // answer never lands on the page.
+    if (width <= 720) {
+      await p.route(
+        "**/api/generate",
+        async (route) => {
+          await showTab("hidden");
+          await route.continue();
+        },
+        { times: 1 },
+      );
+      const refined = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/generate");
+      await p.evaluate(() => {
+        const { document, Event } = globalThis;
+        const box = document.getElementById("refineInput");
+        box.value = "Make it warmer";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        const button = document.getElementById("refine");
+        button.disabled = false; // the fixture reopened the page without editing it first
+        button.click();
+      });
+      await refined;
+      assert.equal(await p.locator("#studioMain[data-account-check]").count(), 0);
+      await p.waitForTimeout(1000);
+      await showTab("visible");
+      await p.waitForTimeout(1500);
+      assert.ok([saved, ""].includes(await html()), label + "Refine did not change the page");
+      cloudflare++; // Refine runs on the default Cloudflare model
+    }
+
     // 3. Google refuses: one call, no other model steps in, and Create is usable again.
     await openCreate();
     await p.fill("#lw-landing-brief", "A second corner cafe");
@@ -161,7 +231,30 @@ export async function runGeminiJourney({
     );
     assert.equal((await googleCalls()).length, google + 2, label + "no retry");
     assert.equal(await cloudflareCalls(), cloudflare, label + "no silent fallback");
-    assert.deepEqual((await operations(founder)).sort(), ["failed_counted", "finished"]);
+    assert.deepEqual(
+      (await operations(founder)).sort(),
+      width > 720 ? ["failed_counted", "finished"] : ["failed_counted", "finished", "finished"],
+    );
+
+    // 3b. The page is left (not just hidden) mid-answer: the result is withheld, and the waiting
+    // screen ends with a message instead of staying up.
+    await openCreate();
+    await p.fill("#lw-landing-brief", "A third corner cafe");
+    await chooseGemini();
+    await p.route(
+      "**/api/generate",
+      async (route) => {
+        await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("pagehide")));
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await p.click("#lw-landing-create");
+    await consent();
+    await p
+      .locator('#lw-landing-progress-actions [data-action="check-usage"]')
+      .waitFor({ state: "visible", timeout: 15000 });
+    assert.doesNotMatch(await p.innerText("#lw-landing-progress"), /Please keep this page open/);
 
     // 4. Another account on the same browser: not listed, no leftover choice, refused by the server.
     await signIn(customer);
@@ -193,7 +286,75 @@ export async function runGeminiJourney({
     });
     assert.deepEqual(refused, [403, "forbidden"]);
     assert.deepEqual(await operations(customer), [], label + "nothing reserved");
-    assert.equal((await googleCalls()).length, google + 2);
+    assert.equal((await googleCalls()).length, google + 3);
+    // 5. Hidden during Create, and something changes before the person comes back. Nothing of the
+    // first account shows, in any frame, and nothing is sent again.
+    const binding = "**/api/workspace/account-binding";
+    // The fixture's shared daily attempts run out, so the narrow run keeps the strictest case.
+    const moments =
+      width > 720 ? ["before the answer", "after the answer", "navigation"] : ["after the answer"];
+    for (const moment of moments) {
+      const at = label + `hidden, ${moment}: `;
+      await signIn(founder);
+      await openCreate();
+      await p.fill("#lw-landing-brief", "Corner cafe, " + moment);
+      await chooseGemini();
+      const before = sent.length;
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      let arrived;
+      const reached = new Promise((resolve) => (arrived = resolve));
+      await p.route(
+        "**/api/generate",
+        async (route) => {
+          await showTab("hidden");
+          const response = await route.fetch();
+          arrived();
+          await held;
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await p.click("#lw-landing-create");
+      await consent().catch(async () => {
+        assert.fail(at + (await p.innerText("#lw-landing-consent-dialog")));
+      });
+      await reached;
+      if (moment === "before the answer") await signIn(customer);
+      if (moment === "navigation")
+        await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("popstate")));
+      release();
+      if (moment === "after the answer") {
+        await waitHtml();
+        await signIn(customer);
+      } else await p.waitForTimeout(1000);
+      // A slow check on return, so a page shown too early would be seen.
+      await p.route(binding, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await route.continue();
+      });
+      await p.evaluate(() => {
+        const { document, getComputedStyle } = globalThis;
+        globalThis.__shown = 0;
+        globalThis.setInterval(() => {
+          const shown =
+            getComputedStyle(document.getElementById("preview")).visibility === "visible" &&
+            !document.getElementById("editor").hidden &&
+            /Corner Cafe/.test(globalThis.__LW_JOIN_SEAM__?.getHtml?.() ?? "");
+          globalThis.__shown += shown ? 1 : 0;
+        }, 10);
+      });
+      await showTab("visible");
+      await p.waitForTimeout(2000);
+      assert.equal(await p.evaluate(() => globalThis.__shown), 0, at + "no old draft shows");
+      assert.equal(
+        await p.locator("#studioMain[data-account-check]").count(),
+        0,
+        at + "the page is not left covered",
+      );
+      assert.equal(sent.length, before + 1, at + "nothing is sent again");
+      await p.unroute(binding);
+    }
     assert.ok(counts.generation >= 3);
     assert.deepEqual(errors, []);
     console.log(

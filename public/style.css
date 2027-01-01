@@ -943,6 +943,13 @@ footer {
   outline-offset: 2px;
 }
 
+/* Back from another tab during Create: nothing shows, is read out or takes input until the
+   account is checked again. Children cannot opt back in. */
+#studioMain[data-account-check="pending"],
+#studioMain[data-account-check="pending"] * {
+  visibility: hidden !important;
+}
+
 /* #245 dedicated Create progress screen: centred column, truthful
    indeterminate indicator (no percentage/steps), 44px actions. */
 html[data-workspace-mount="on"] .lw-landing-progress {
