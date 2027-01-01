@@ -364,7 +364,9 @@ export function mountPhotoEditor(host) {
     priorBodyOverflow = null,
     thumbSig = "",
     libThumbSig = "",
-    inerted = [];
+    inerted = [],
+    foldedInerted = [],
+    transferringBreakpoint = false;
   // A sheet inside a closed disclosure group is not shown, however it got
   // there: closed details ancestors make it ineligible, exactly like a
   // hidden ancestor, so backdrop, scroll lock and inert siblings release.
@@ -419,6 +421,22 @@ export function mountPhotoEditor(host) {
       for (const sib of inerted) sib.inert = false;
       inerted = [];
     }
+    // Folded sheet: only the visible head (title, Expand, Close) may stay
+    // in tab/accessibility order. The clipped body below the 64px fold is
+    // inert, so keyboard and screen-reader users cannot reach invisible
+    // inputs or actions; Expand restores them with the draft untouched.
+    const folded = phone && sheetOpen && sheetFolded;
+    if (folded && !foldedInerted.length) {
+      for (const child of wrap.children)
+        if (child !== head && child !== style && child !== handle && !child.inert) {
+          child.inert = true;
+          foldedInerted.push(child);
+        }
+      if (foldedInerted.some((child) => child.contains(document.activeElement))) foldBtn.focus();
+    } else if (!folded && foldedInerted.length) {
+      for (const child of foldedInerted) child.inert = false;
+      foldedInerted = [];
+    }
   }
   function closeSheet() {
     if (!phoneMq.matches || !sheetOpen) return;
@@ -451,7 +469,7 @@ export function mountPhotoEditor(host) {
   };
   dialog.addEventListener("close", () => {
     root.insertBefore(wrap, dialog);
-    dialogOpenBtn.focus();
+    if (!transferringBreakpoint) dialogOpenBtn.focus();
   });
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
@@ -472,7 +490,36 @@ export function mountPhotoEditor(host) {
   };
   openBtn.onclick = openSheet;
   backdrop.onclick = closeSheet;
-  if (phoneMq.addEventListener) phoneMq.addEventListener("change", applySheet);
+  // Breakpoint crossing while editing: transfer the live session, never
+  // strand it. Desktop dialog open -> phone: close the native dialog
+  // without Cancel (the staged draft is preserved, nothing is Applied)
+  // and open the operable phone sheet with focus on its title. Phone
+  // sheet explicitly opened -> desktop: reopen the same draft in the
+  // desktop dialog instead of leaving it hidden in the rail. A sheet
+  // nobody explicitly opened (legacy auto-open) does not resurrect.
+  const onBreakpointChange = () => {
+    if (phoneMq.matches && dialog.open) {
+      transferringBreakpoint = true;
+      dialog.close();
+      transferringBreakpoint = false;
+      sheetOpen = true;
+      sheetIntent = true;
+      sheetFolded = false;
+      applySheet();
+      title.focus();
+      return;
+    }
+    if (!phoneMq.matches && sheetOpen && sheetIntent) {
+      sheetOpen = false;
+      sheetIntent = false;
+      sheetFolded = false;
+      applySheet();
+      openDialog();
+      return;
+    }
+    applySheet();
+  };
+  if (phoneMq.addEventListener) phoneMq.addEventListener("change", onBreakpointChange);
   // Tab/stage toggles hide ancestors and disclosure groups toggle their
   // open attribute; re-evaluate lock/backdrop on either. In the unified
   // inspector, losing eligibility (Photos group closed, stage switched)

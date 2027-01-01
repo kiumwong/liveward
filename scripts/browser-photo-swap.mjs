@@ -245,6 +245,127 @@ try {
       '(()=>{const b=document.querySelector("#lwPhotoLibrary").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width}})()',
     );
     assert.ok(box.width > 0 && box.left >= 0 && box.right <= width + 1, JSON.stringify(box));
+    // Breakpoint transfer + folded sheet (#328 Dot hold): crossing from
+    // the desktop dialog to phone width with a dirty staged draft must
+    // hand the same draft to the operable phone sheet (never strand or
+    // cancel it), crossing back reopens it in the dialog, and folding
+    // the sheet makes every clipped control unreachable by keyboard
+    // until Expand restores it.
+    if (width === 1440) {
+      assert.equal(
+        await evaluate('document.querySelector("#lwPhotoDialog").open'),
+        true,
+        "desktop dialog open before crossing",
+      );
+      await evaluate(
+        '(()=>{const s=document.querySelector("#lwPhotoLibrary");s.value="dessert-cafe.product-2";s.dispatchEvent(new Event("change"));})()',
+      );
+      await waitFor(
+        () => evaluate('document.querySelector("#lwPhotoAlt").value.includes("cake")'),
+        "Staged library draft did not preview before crossing",
+      );
+      const dirty = await evaluate(
+        '({alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,code:document.querySelector("#code").value})',
+      );
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await waitFor(
+        () =>
+          evaluate(
+            '!document.querySelector("#lwPhotoDialog").open && document.querySelector("#lwPhotoEditor").dataset.sheet === "open" && document.querySelector("#lwPhotoEditor").getAttribute("role") === "dialog"',
+          ),
+        "Crossing to phone did not transfer the dialog session to the sheet",
+      );
+      const onPhone = await evaluate(
+        '({alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,code:document.querySelector("#code").value,focus:document.activeElement.id,sheetVisible:document.querySelector("#lwPhotoEditor").getClientRects().length>0})',
+      );
+      assert.equal(onPhone.alt, dirty.alt, "dirty draft description survives crossing to phone");
+      assert.equal(onPhone.preview, dirty.preview, "dirty draft preview survives crossing");
+      assert.equal(onPhone.code, dirty.code, "crossing neither applies nor cancels the draft");
+      assert.equal(onPhone.sheetVisible, true, "phone sheet is shown and operable");
+      // Fold: clipped controls below the head must leave tab order.
+      await evaluate('document.querySelector("#lwPhotoSheetFold").click()');
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoEditor").dataset.folded === "true" && document.querySelector("#lwPhotoSheetFold").textContent === "Expand"',
+          ),
+        "Sheet did not fold",
+      );
+      const clippedIds = [
+        "lwPhotoPick",
+        "lwPhotoAdd",
+        "lwPhotoLibrary",
+        "lwPhotoAlt",
+        "lwPhotoUpload",
+        "lwPhotoApply",
+        "lwPhotoCancel",
+        "lwPhotoRemove",
+      ];
+      const inertReach = await evaluate(
+        `(()=>{const ids=${JSON.stringify(clippedIds)};return ids.map(id=>{let n=document.getElementById(id);let inert=false;while(n){if(n.inert)inert=true;n=n.parentElement}return {id,inert}})} )()`,
+      );
+      for (const entry of inertReach)
+        assert.equal(entry.inert, true, entry.id + " is inert while folded");
+      await evaluate('document.querySelector("#lwPhotoSheetFold").focus()');
+      const tabbed = [];
+      for (let i = 0; i < 12; i++) {
+        await send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: "Tab",
+          code: "Tab",
+          windowsVirtualKeyCode: 9,
+        });
+        await send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Tab",
+          code: "Tab",
+          windowsVirtualKeyCode: 9,
+        });
+        tabbed.push(await evaluate("document.activeElement.id || document.activeElement.tagName"));
+      }
+      for (const id of tabbed)
+        assert.ok(!clippedIds.includes(id), "Tab reached clipped control " + id + " while folded");
+      // Expand restores reachability with the draft untouched, then
+      // crossing back reopens the same draft in the desktop dialog.
+      await evaluate('document.querySelector("#lwPhotoSheetFold").click()');
+      await waitFor(
+        () =>
+          evaluate(
+            'document.querySelector("#lwPhotoEditor").dataset.folded === "false" && !document.querySelector("#lwPhotoPick").inert',
+          ),
+        "Expand did not restore the sheet body",
+      );
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await waitFor(
+        () => evaluate('document.querySelector("#lwPhotoDialog").open'),
+        "Crossing back to desktop did not reopen the dialog",
+      );
+      const backOnDesktop = await evaluate(
+        '({alt:document.querySelector("#lwPhotoAlt").value,preview:document.querySelector("#lwPhotoPreview").src,code:document.querySelector("#code").value})',
+      );
+      assert.equal(backOnDesktop.alt, dirty.alt, "draft survives crossing back to desktop");
+      assert.equal(backOnDesktop.preview, dirty.preview, "preview survives crossing back");
+      assert.equal(backOnDesktop.code, dirty.code, "document untouched by both crossings");
+      await evaluate('document.querySelector("#lwPhotoCancel").click()');
+      await evaluate('document.querySelector("#lwPhotoSheetClose").click()');
+      await waitFor(
+        () => evaluate('!document.querySelector("#lwPhotoDialog").open'),
+        "Dialog did not close after the crossing check",
+      );
+      console.log(
+        "PASS: photo dialog breakpoint transfer preserves dirty draft; folded sheet clipped controls unreachable by Tab",
+      );
+    }
     // Project isolation (#291 P0): the editor is a singleton that survives
     // project switches, so a pending Add/Replace draft, the rights tick, or
     // an in-flight upload from one website must never appear on, or apply

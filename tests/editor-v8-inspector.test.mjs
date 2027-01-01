@@ -170,8 +170,28 @@ test("photo editor opens in the V8 native dialog on desktop, Cancel discards", (
   // Explicit open only; editor node moves in and back, focus returns.
   assert.match(photo, /dialogOpenBtn\.onclick = openDialog/);
   assert.match(photo, /dialog\.append\(wrap\)/);
-  assert.match(photo, /root\.insertBefore\(wrap, dialog\);\s+dialogOpenBtn\.focus\(\)/);
+  assert.match(
+    photo,
+    /root\.insertBefore\(wrap, dialog\);\s+if \(!transferringBreakpoint\) dialogOpenBtn\.focus\(\)/,
+  );
   // Escape/Close run the existing Cancel (writes nothing) before closing.
   assert.match(photo, /dialog\.addEventListener\("cancel"/);
   assert.doesNotMatch(photo, /cancel\.addEventListener\("click"/);
+});
+
+test("photo editor transfers across the breakpoint and inerts the folded body", () => {
+  const photo = read("public/lw-photo-editor.mjs");
+  // Desktop dialog open crossing to phone: dialog closes without Cancel
+  // (draft preserved, no Apply) and the operable sheet opens instead.
+  assert.match(photo, /phoneMq\.addEventListener\("change", onBreakpointChange\)/);
+  assert.match(photo, /if \(phoneMq\.matches && dialog\.open\)/);
+  assert.match(photo, /transferringBreakpoint = true;\s+dialog\.close\(\);/);
+  // Explicitly opened phone sheet crossing to desktop reopens the dialog;
+  // a legacy auto-opened sheet (no intent) never resurrects.
+  assert.match(photo, /if \(!phoneMq\.matches && sheetOpen && sheetIntent\)/);
+  // Folded sheet: every clipped body child is inert, only the visible
+  // head stays reachable; Expand restores exactly what folding inerted.
+  assert.match(photo, /child !== head && child !== style && child !== handle/);
+  assert.match(photo, /foldedInerted\.push\(child\)/);
+  assert.match(photo, /for \(const child of foldedInerted\) child\.inert = false/);
 });
