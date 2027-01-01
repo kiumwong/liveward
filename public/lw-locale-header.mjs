@@ -56,10 +56,7 @@ const GLOBE_SVG =
   '<circle cx="12" cy="12" r="9" /><path d="M3 12h18" />' +
   '<path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18" /></svg>';
 
-export function mountLocaleHeader(
-  doc,
-  { storage, browserLanguages = [], onLocaleChange } = {},
-) {
+export function mountLocaleHeader(doc, { storage, browserLanguages = [], onLocaleChange } = {}) {
   const header = doc.querySelector("header");
   if (!header) return null;
   const existing = header.querySelector("#lw-locale-host");
@@ -129,10 +126,7 @@ export function mountLocaleHeader(
       }),
     );
     for (const item of items) {
-      item.setAttribute(
-        "aria-checked",
-        item.dataset.locale === locale ? "true" : "false",
-      );
+      item.setAttribute("aria-checked", item.dataset.locale === locale ? "true" : "false");
     }
   };
 
