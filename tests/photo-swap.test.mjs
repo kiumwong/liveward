@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listCuratedPhotos, replaceWithUpload, swapCuratedPhoto } from "../public/photo-swap.js";
 import { resolveCuratedPhotos, CREDITS_ATTRIBUTE } from "../public/curated-photos.js";
+import { listPhotoSlots } from "../public/lw-photo-slots.mjs";
 import { repairDocument } from "../public/design.js";
 
 const page = (body) =>
@@ -232,4 +233,41 @@ test("captions go with their photo: dropped on swap and upload, figure removed w
   // A photo outside any figure leaves other figures alone.
   const other = swapCuratedPhoto(withFigure, 1, null);
   assert.match(other.html, /Our croissants/);
+});
+
+test("own photo before curated photos: documentPosition finds the selected photo, not the next one", () => {
+  // Regression (Dec 31 V8 parity audit): slot positions count every <img>,
+  // curated positions count curated photos only. Indexing the curated
+  // list by a slot position offered/swapped the NEXT curated photo when
+  // the person's own photo came first.
+  const mine = "data:image/webp;base64," + "TUlO".repeat(100);
+  const doc = resolveCuratedPhotos(
+    page(`<img alt="Our shop" src="${mine}"><img data-slot="hero"><img data-slot="product-1">`),
+  ).html;
+  const slots = listPhotoSlots(doc);
+  assert.equal(slots.length, 3);
+  const heroSlot = slots[1];
+  assert.equal(heroSlot.position, 1, "slot position counts the own photo");
+  const curated = listCuratedPhotos(doc);
+  assert.deepEqual(
+    curated.map((c) => [c.id, c.position, c.documentPosition]),
+    [
+      ["dessert-cafe.hero", 0, 1],
+      ["dessert-cafe.product-1", 1, 2],
+    ],
+  );
+  const entry = curated.find((c) => c.documentPosition === heroSlot.position);
+  assert.equal(entry.id, "dessert-cafe.hero");
+  assert.deepEqual(
+    entry.alternatives.map((a) => a.id),
+    ["dessert-cafe.product-2", "dessert-cafe.product-3"],
+  );
+  const out = swapCuratedPhoto(doc, entry.position, "dessert-cafe.product-2");
+  assert.equal(out.ok, true);
+  assert.deepEqual(
+    listCuratedPhotos(out.html).map((c) => c.id),
+    ["dessert-cafe.product-2", "dessert-cafe.product-1"],
+    "the selected hero swapped; product-1 untouched",
+  );
+  assert.ok(out.html.includes(mine), "own photo kept");
 });

@@ -218,7 +218,9 @@ try {
       "Photo editor did not appear with the generated photos",
     );
     // LW58: photo controls live in the Photos tab; open it before layout checks.
-    await evaluate('document.querySelector("#tabPhotos").click()');
+    await evaluate(
+      '(()=>{document.querySelector("#tabPhotos").click();const o=document.querySelector("#lwPhotoSheetOpen");if(o&&o.getClientRects().length)o.click();const d=document.querySelector("#lwPhotoDialogOpen");if(d&&d.getClientRects().length&&!document.querySelector("#lwPhotoDialog")?.open)d.click();})()',
+    );
     const visibility = await evaluate(
       '({mount:document.querySelector("#lwPhotoEditorMount").getClientRects().length>0,add:document.querySelector("#lwPhotoAdd").getClientRects().length>0,legacy:document.querySelector("#legacyPhotoUpload").getClientRects().length,swap:document.querySelector("#photoSwap").getClientRects().length})',
     );
@@ -268,7 +270,7 @@ try {
     };
     const openPhotosPanel = async () => {
       await evaluate(
-        '(()=>{document.querySelector("#tabPhotos").click();const o=document.querySelector("#lwPhotoSheetOpen");if(o&&o.getClientRects().length)o.click();})()',
+        '(()=>{document.querySelector("#tabPhotos").click();const o=document.querySelector("#lwPhotoSheetOpen");if(o&&o.getClientRects().length)o.click();const d=document.querySelector("#lwPhotoDialogOpen");if(d&&d.getClientRects().length&&!document.querySelector("#lwPhotoDialog")?.open)d.click();})()',
       );
     };
     const openProjectCard = async (index) => {
