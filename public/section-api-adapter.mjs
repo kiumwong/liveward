@@ -1345,7 +1345,18 @@ export function createSectionApiAdapter({ transport, idFactory, paths = DEFAULT_
             v.receipt.revisionId === pending.targetRevisionId))
       )
         return this._outcomeUnknown(v.ok ? "receipt-not-new-head" : v.reason);
-      return this._settleReceipt(v.receipt, pending.kind === "redo" ? "redone" : "applied");
+      const settled = await this._settleReceipt(
+        v.receipt,
+        pending.kind === "redo" ? "redone" : "applied",
+      );
+      // A confirmed add (#281) ends like a direct one: the add intent is
+      // cleared and the new section is selected when the page has it.
+      if (pending.kind === "apply-add") {
+        this.pendingAdd = null;
+        if ((this.base?.manifest?.sections ?? []).some((x) => x.id === pending.sectionId))
+          this.selectedId = pending.sectionId;
+      }
+      return settled;
     },
 
     // Conflict recovery (Dot): reload the latest revision for review
