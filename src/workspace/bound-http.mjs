@@ -89,7 +89,7 @@ export async function createBoundWorkspaceHttp({
                   revisions,
                   expectedAccountId,
                   sourceFence,
-                  documentOnly: true,
+                  documentOnly: sectionEditing !== true,
                 })
               : null,
         };

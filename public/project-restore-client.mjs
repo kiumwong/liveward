@@ -1,6 +1,8 @@
 // Contract adapter for the existing bound workspace transport, to be mounted
 // only after the shared router/transport owner agrees the two history routes.
 // Never constructs an independent fetch or session binding.
+import { CONTENT_CSP } from "./content-csp.js";
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const id = (value) => typeof value === "string" && uuid.test(value);
 const pathFor = (projectId) => "/api/projects/" + projectId;
@@ -47,6 +49,30 @@ export function createProjectRestoreClient({ transport, contextIsCurrent }) {
     async preview({ projectId, sourceRevisionId }) {
       if (!id(projectId) || !id(sourceRevisionId)) return { status: "invalid" };
       return request(pathFor(projectId) + "/history/" + sourceRevisionId);
+    },
+    // Trusted renderer, exact retained revision. This is the same GET used
+    // by canonical Save/reopen; strip only its exact CSP meta for the
+    // identical Studio journal hash. No client-side manifest conversion.
+    async readRendered({ projectId, revisionId }) {
+      if (!id(projectId) || !id(revisionId)) return { status: "invalid" };
+      const result = await request(pathFor(projectId) + "/revisions/" + revisionId);
+      const meta = '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_CSP + '">';
+      if (
+        result?.projectId !== projectId ||
+        result.revisionId !== revisionId ||
+        result.revision?.id !== "rev-" + revisionId ||
+        result.revision?.sectionContractVersion !== 1 ||
+        typeof result.html !== "string" ||
+        result.html.split(meta).length !== 2
+      )
+        return result?.status && result.status !== "ok" ? result : unknown();
+      return {
+        status: "ok",
+        projectId,
+        revisionId,
+        revision: result.revision,
+        html: result.html.replace(meta, ""),
+      };
     },
     async restore({ projectId, sourceRevisionId, operationId, baseRevisionId, draftVersion }) {
       if (
