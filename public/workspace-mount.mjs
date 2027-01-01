@@ -52,6 +52,7 @@ import { conflictPrompt, resolveFromPrompt } from "./conflict-resolution.mjs";
 import { listModel, settleRestore } from "./revisions-controller.mjs";
 import { adaptHistory } from "./history-adapter.mjs";
 import { createDashboardV8Card } from "./workspace-dashboard-v8.mjs";
+import { mountDashboardHistoryMenu } from "./workspace-dashboard-history.mjs";
 import { createProjectRestoreFlow } from "./project-restore-flow.mjs";
 import { createProjectRestoreHistory } from "./project-restore-history.mjs";
 import { previewDocument } from "./design.js";
@@ -331,8 +332,16 @@ export function createStudioMount({
   let restoreHistoryView = null;
   let restoreFlow = null;
   let restorePanelHost = null;
+  let dashboardHistoryMenu = null;
+  let dashboardPublicationLauncher = null;
   const restorePending = () =>
-    !!restoreFlow && ["applying", "checking", "unknown"].includes(restoreFlow.getState().phase);
+    !!dashboardHistoryMenu?.busy() ||
+    (!!restoreFlow && ["applying", "checking", "unknown"].includes(restoreFlow.getState().phase));
+  function disposeDashboardHistory() {
+    const menu = dashboardHistoryMenu;
+    dashboardHistoryMenu = null;
+    menu?.destroy();
+  }
   function disposeHistoryRestore() {
     restoreHistoryView?.dispose();
     restoreHistoryView = null;
@@ -1089,6 +1098,7 @@ export function createStudioMount({
       }, delay) ?? null;
   };
   const hideAccountUi = () => {
+    disposeDashboardHistory();
     disposeHistoryRestore();
     if (canonicalAdapter.enabled) {
       canonicalSelection += 1;
@@ -1397,6 +1407,7 @@ export function createStudioMount({
       dashboardV8Enabled && canonicalAdapter.enabled
         ? JSON.stringify([
             plan.binding.accountRef,
+            !!dashboardPublicationLauncher,
             plan.binding.epoch,
             plan.binding.expiresAt,
             listOwner?.accountRef,
@@ -1415,7 +1426,12 @@ export function createStudioMount({
     if (v8Key !== null && v8ListPaint?.key === v8Key) {
       if (focusProjectId)
         Array.from(listEl.children ?? [])
-          .flatMap((row) => Array.from(row.children ?? []))
+          .flatMap((row) =>
+            Array.from(row.children ?? []).flatMap((node) => [
+              node,
+              ...Array.from(node.children ?? []),
+            ]),
+          )
           .find((button) => button.dataset?.projectId === focusProjectId)
           ?.focus?.();
       applyProjectFilter();
@@ -1423,6 +1439,7 @@ export function createStudioMount({
       return settled;
     }
     const previousPaint = v8ListPaint;
+    disposeDashboardHistory();
     const paint =
       v8Key === null
         ? null
@@ -1458,6 +1475,115 @@ export function createStudioMount({
           project: p,
           badge: cardBadge(session, p.projectId),
           onOpen: open,
+          onPublish:
+            dashboardPublicationLauncher && p.revisionId
+              ? async (project) => {
+                  const launcher = dashboardPublicationLauncher;
+                  if (
+                    mountStage !== "projects" ||
+                    v8ListPaint !== paint ||
+                    !identityMatches(plan.binding) ||
+                    listRefreshFailed ||
+                    listRevisionMismatch ||
+                    restorePending() ||
+                    !launcher
+                  )
+                    return;
+                  const opened = await openCanonical(project);
+                  if (!["opened", "reloaded", "already_open"].includes(opened.action)) return;
+                  const owner = verifiedWorkspacePorts?.getIdentity();
+                  if (
+                    (verifiedWorkspacePorts &&
+                      (owner?.accountRef !== listOwner?.accountRef ||
+                        owner?.epoch !== listOwner?.epoch)) ||
+                    !identityMatches(plan.binding) ||
+                    dashboardPublicationLauncher !== launcher
+                  )
+                    return;
+                  if (
+                    canonicalHead?.projectId !== project.projectId ||
+                    canonicalHead?.revisionId !== project.revisionId
+                  ) {
+                    showNote(
+                      actionNoteEl,
+                      "A newer saved version exists. Review it in the editor before publishing.",
+                    );
+                    render();
+                    return;
+                  }
+                  launcher({ projectId: project.projectId, revisionId: project.revisionId });
+                }
+              : null,
+          onMore:
+            historyRestoreEnabled && typeof captureClient === "function" && p.revisionId
+              ? (project, trigger) => {
+                  const sameOwner = () =>
+                    identityMatches(plan.binding) &&
+                    session.identity.expiresAt === plan.binding.expiresAt &&
+                    (plan.binding.expiresAt ?? 0) > now() &&
+                    (!verifiedWorkspacePorts ||
+                      (() => {
+                        const owner = verifiedWorkspacePorts.getIdentity();
+                        return (
+                          owner?.accountRef === listOwner?.accountRef &&
+                          owner?.epoch === listOwner?.epoch &&
+                          owner?.expiresAt === listOwner?.expiresAt &&
+                          owner?.expiresAt === plan.binding.expiresAt
+                        );
+                      })());
+                  const isCurrent = () =>
+                    mountStage === "projects" &&
+                    v8ListPaint === paint &&
+                    !listRefreshFailed &&
+                    !listRevisionMismatch &&
+                    sameOwner();
+                  const canRestore = () =>
+                    isCurrent() &&
+                    !checking &&
+                    !creating &&
+                    !canonicalBusy &&
+                    !saveUnknown &&
+                    !canonicalConflict &&
+                    !(
+                      restoreFlow &&
+                      ["applying", "checking", "unknown"].includes(restoreFlow.getState().phase)
+                    ) &&
+                    (!canonicalHead ||
+                      (!editorBuffer.view().dirty &&
+                        canonicalEditVersion === canonicalSavedVersion &&
+                        getDraftHtml() === editorBuffer.view().html));
+                  if (!isCurrent() || dashboardHistoryMenu?.busy()) return;
+                  disposeDashboardHistory();
+                  dashboardHistoryMenu = mountDashboardHistoryMenu({
+                    document: doc,
+                    project,
+                    trigger,
+                    captureClient,
+                    isCurrent,
+                    canRestore,
+                    onDismiss: () => {
+                      dashboardHistoryMenu = null;
+                    },
+                    onRestored: async (receipt) => {
+                      if (!isCurrent()) return;
+                      // Restore opens the new confirmed revision, as Direct V8
+                      // specifies, rather than applying an old preview or publishing.
+                      const result = await openCanonical(project, {
+                        expectedRevision: {
+                          projectId: receipt.projectId,
+                          revisionId: receipt.revisionId,
+                          draftVersion: receipt.draftVersion,
+                        },
+                        currentView: sameOwner,
+                      });
+                      if (!["opened", "reloaded", "already_open"].includes(result.action))
+                        showNote(actionNoteEl, "Version restored. Reopen the website to view it.");
+                      await refreshProjects();
+                      render();
+                    },
+                  });
+                }
+              : null,
           onPreview:
             typeof captureClient === "function"
               ? async (project) => {
@@ -3430,6 +3556,7 @@ export function createStudioMount({
   // only refresh before); editor re-entry restores editor controls.
   doc?.addEventListener?.("liveward:stage", (e) => {
     mountStage = typeof e?.detail === "string" ? e.detail : null;
+    if (mountStage !== "projects") disposeDashboardHistory();
     if (mountStage !== "editor") rollingController?.cancelTimer();
     render();
     if (mountStage === "projects")
@@ -3887,6 +4014,10 @@ export function createStudioMount({
       saveUnknown = false;
       session = confirmSignOut(session, "sign_out_discard_local").session;
       render();
+    },
+    setDashboardPublicationLauncher(launcher) {
+      dashboardPublicationLauncher = typeof launcher === "function" ? launcher : null;
+      if (mountStage === "projects") void refreshProjects().catch(() => {});
     },
     recoverCanonicalLocalDraft,
     readConfirmedFaviconArtifact,

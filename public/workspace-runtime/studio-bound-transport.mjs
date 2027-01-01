@@ -40,7 +40,7 @@ function permitted(path, method, mode, rollingAutosave) {
   if (typeof path === "string" && revisionRead.test(path)) return method === "GET";
   const match = typeof path === "string" && project.exec(path);
   if (!match) return false;
-  if (match[3]) return mode === "test" && (match[4] ? method === "POST" : method === "GET");
+  if (match[3]) return studioModeAllowed(mode) && (match[4] ? method === "POST" : method === "GET");
   if (match[5] || match[2] === "/history") return method === "GET";
   if (match[2]) return method === "POST";
   return method === "GET" || method === "PATCH";

@@ -19,16 +19,16 @@
       "bytes": 5652
     },
     "studio-bound-client.mjs": {
-      "sha256": "8f0299c0641c5e864620dff0cea5a97d3bc358d930da4229ab8a9942417cc854",
-      "bytes": 2550
+      "sha256": "9ab56a8c5b8a899f24c73da50766a341f8902484a173deca82cd91eb5725a6ae",
+      "bytes": 2670
     },
     "studio-bound-journal.mjs": {
       "sha256": "cf5415b521b4659307dca3ddbe2cf1351eb647ad0bfb7e241dea0209c2df827b",
       "bytes": 6499
     },
     "studio-bound-transport.mjs": {
-      "sha256": "196f554688bebd7d73416a143bfbfe9be2f6d7df9d64748a6a7f7e1af7c8e121",
-      "bytes": 8077
+      "sha256": "0f9eb61736abbfe92ae226557bd94941fec6bd507102de0963caee23ece02507",
+      "bytes": 8085
     },
     "studio-buffer.mjs": {
       "sha256": "ee1a4aba75eaeddbfd8e251fac8164a0a4edb3e3302a496b6f8bfaeafdaad919",

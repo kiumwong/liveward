@@ -109,7 +109,15 @@ export const dashboardPublicationLabel = (state) =>
     unconfirmed: "Publication unconfirmed",
   })[state] ?? "Publication status unavailable";
 
-export function createDashboardV8Card({ document: doc, project, badge, onOpen, onPreview }) {
+export function createDashboardV8Card({
+  document: doc,
+  project,
+  badge,
+  onOpen,
+  onPreview,
+  onMore,
+  onPublish,
+}) {
   const name = project.title || "Untitled website";
   const hasDraft = typeof project.revisionId === "string" && project.revisionId.length > 0;
   const card = doc.createElement("li");
@@ -143,7 +151,33 @@ export function createDashboardV8Card({ document: doc, project, badge, onOpen, o
   open.setAttribute("aria-label", open.textContent + ": " + name);
   if (open.dataset) open.dataset.projectId = project.projectId;
   open.addEventListener("click", () => onOpen(project));
-  card.append(summary, open);
+  if (hasDraft && (typeof onMore === "function" || typeof onPublish === "function")) {
+    const actions = doc.createElement("div");
+    actions.className = "lw-v8-project-actions";
+    actions.appendChild(open);
+    if (typeof onPublish === "function") {
+      const publish = doc.createElement("button");
+      publish.type = "button";
+      publish.textContent =
+        project.publicationState === "published"
+          ? "Manage site"
+          : project.publicationState === "unpublished_changes"
+            ? "Review changes"
+            : "Review & publish";
+      publish.setAttribute("aria-label", publish.textContent + ": " + name);
+      publish.addEventListener("click", () => onPublish(project));
+      actions.appendChild(publish);
+    }
+    if (typeof onMore === "function") {
+      const more = doc.createElement("button");
+      more.type = "button";
+      more.textContent = "•••";
+      more.setAttribute("aria-label", "More options for " + name);
+      more.addEventListener("click", () => onMore(project, more));
+      actions.appendChild(more);
+    }
+    card.append(summary, actions);
+  } else card.append(summary, open);
   if (!hasDraft || typeof onPreview !== "function") {
     placeholder.setAttribute("aria-hidden", "true");
     return { card, open };
