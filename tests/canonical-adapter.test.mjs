@@ -530,3 +530,48 @@ test("canonical History accepts numeric server timestamp only and requires actua
     );
   assert.equal(adaptHistoryResult({ ...payload, revisions: [] }, P).stale, true);
 });
+
+test("local rolling adapter fences slot by selected project and does not advance immutable head", async () => {
+  const token = "44444444-4444-4444-8444-444444444444";
+  let written, promoted, reading;
+  let finishRead;
+  const client = okClient({
+    putRolling: async (fields) => {
+      written = fields;
+      return { status: "confirmed", token };
+    },
+    readRolling: async () => {
+      reading = true;
+      return new Promise((resolve) => {
+        finishRead = resolve;
+      });
+    },
+    save: async (fields) => {
+      promoted = fields;
+      return { status: "confirmed", revisionId: R2, draftVersion: 2, contentHash: "a".repeat(64) };
+    },
+  });
+  const off = adapter(client);
+  assert.equal((await off.readRolling(P)).status, "disabled");
+  const a = adapter(client, { rollingAutosave: true });
+  await a.open(P, { paint: false });
+  assert.equal(
+    (await a.putRolling(P, { operationId: token, expectedToken: null, html: "<h1>edited</h1>" }))
+      .status,
+    "confirmed",
+  );
+  assert.equal(written.baseRevisionId, R1);
+  assert.equal(written.draftVersion, 1);
+  const saved = await a.save(P, "<h1>edited</h1>", {
+    baseRevisionId: R1,
+    draftVersion: 1,
+    rollingToken: token,
+  });
+  assert.equal(saved.kind, "saved");
+  assert.equal(promoted.rollingToken, token);
+  const pending = a.readRolling(P);
+  while (!reading) await new Promise((r) => setTimeout(r, 1));
+  await a.refresh();
+  finishRead({ status: "ok", rolling: { html: "private stale contents" } });
+  assert.deepEqual(await pending, { status: "session_changed" });
+});

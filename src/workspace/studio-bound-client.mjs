@@ -13,14 +13,22 @@ export async function captureBoundWorkspaceClient({
   readIndexedDB,
   name,
   allowTransfer,
+  allowRollingTransfer,
   allowBriefTransfer,
   deadlineMs,
   storageDeadlineMs,
   newId,
   sectionsFor,
+  rollingAutosave = false,
 } = {}) {
   if (!studioModeAllowed(mode)) return null;
-  const captured = captureBoundStudioTransport({ mode, controller, transport, deadlineMs });
+  const captured = captureBoundStudioTransport({
+    mode,
+    controller,
+    transport,
+    deadlineMs,
+    rollingAutosave,
+  });
   if (!captured) return null;
   // Browser property getters may themselves throw SecurityError. Read the
   // capability only after the verified lease, inside this failure boundary.
@@ -44,6 +52,7 @@ export async function captureBoundWorkspaceClient({
       indexedDB: storage,
       name,
       storageDeadlineMs,
+      rollingAutosave,
     });
   } catch (error) {
     captured.close();
@@ -68,9 +77,11 @@ export async function captureBoundWorkspaceClient({
     contextIsCurrent,
     journal,
     allowTransfer,
+    allowRollingTransfer,
     allowBriefTransfer,
     newId,
     sectionsFor,
+    rollingAutosave,
   });
   return Object.freeze({
     client,

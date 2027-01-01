@@ -23,7 +23,19 @@ const exactError = (value, code) =>
   Object.keys(value).length === 1 &&
   value.error === code;
 
-function permitted(path, method, mode) {
+const rollingRoute = new RegExp(
+  "^/api/projects/" + uuid + "/rolling-draft(?:/(promote|discard))?$",
+);
+function permitted(path, method, mode, rollingAutosave) {
+  if (path === "/api/workspace/rolling-capability")
+    return studioModeAllowed(mode) && rollingAutosave === true && method === "GET";
+  const rolling = typeof path === "string" && rollingRoute.exec(path);
+  if (rolling)
+    return (
+      studioModeAllowed(mode) &&
+      rollingAutosave === true &&
+      (rolling[1] ? method === "POST" : method === "GET" || method === "PUT")
+    );
   if (path === "/api/projects") return method === "GET" || method === "POST";
   if (typeof path === "string" && revisionRead.test(path)) return method === "GET";
   const match = typeof path === "string" && project.exec(path);
@@ -39,6 +51,7 @@ export function captureBoundStudioTransport({
   mode,
   controller,
   transport,
+  rollingAutosave = false,
   deadlineMs = 15000,
   clock = () => performance.now(),
   setTimer = setTimeout,
@@ -74,7 +87,7 @@ export function captureBoundStudioTransport({
     const method = init.method ?? "GET";
     const body = init.body;
     if (
-      !permitted(path, method, mode) ||
+      !permitted(path, method, mode, rollingAutosave) ||
       (method === "GET" ? body !== undefined : typeof body !== "string")
     )
       return invalid();
@@ -157,6 +170,11 @@ export function captureBoundStudioTransport({
           }
           if (raw.status === 409 && exactError(value, "conflict"))
             return Response.json({ error: "conflict" }, { status: 409 });
+          if (raw.status === 409 && rollingAutosave === true && rollingRoute.test(path)) {
+            for (const code of ["stale_base", "unsupported_revision", "rolling_paused"]) {
+              if (exactError(value, code)) return Response.json({ error: code }, { status: 409 });
+            }
+          }
           return unavailable();
         }
         const status = raw.status;

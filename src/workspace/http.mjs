@@ -1,4 +1,7 @@
-import { workspaceModeAllowed } from "../workspace-production-policy.mjs";
+import {
+  workspaceModeAllowed,
+  workspaceRollingCapability,
+} from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { MAX_REVISIONS } from "./revisions.mjs";
@@ -184,7 +187,18 @@ export function createWorkspaceHttp({
   // passes exactly true; off, those routes don't exist (404).
   sectionEditing = false,
   historyRestore = false,
+  // Rolling working-copy routes are local review only until schema, restore,
+  // erasure and release gates are independently accepted.
+  rollingAutosave = false,
+  rollingWritesAllowed = rollingAutosave,
 }) {
+  const capability =
+    mode === "test"
+      ? {
+          available: rollingAutosave === true,
+          writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
+        }
+      : workspaceRollingCapability(mode);
   return async function handle(request) {
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
@@ -193,7 +207,16 @@ export function createWorkspaceHttp({
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
-    if (!match && !bindingRoute) return null;
+    const capabilityRoute = url.pathname === "/api/workspace/rolling-capability";
+    const rollingMatch = /^\/api\/projects\/([^/]+)\/rolling-draft(?:\/(promote|discard))?$/.exec(
+      url.pathname,
+    );
+    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute) return null;
+    if (
+      (rollingMatch && !capability.available) ||
+      ((rollingMatch || capabilityRoute) && !bindStores)
+    )
+      return error("not_found", 404);
     if (!workspaceModeAllowed(mode)) return error("not_found", 404);
     try {
       const origin = new URL(studioOrigin);
@@ -203,6 +226,7 @@ export function createWorkspaceHttp({
         url.origin !== studioOrigin ||
         url.search ||
         (match?.[1] && !uuid.test(match[1])) ||
+        (rollingMatch?.[1] && !isRevisionUuid(rollingMatch[1])) ||
         (match?.[5] && !REVISION_UUID.test(match[5])) ||
         (match?.[7] && !REVISION_UUID.test(match[7])) ||
         (match?.[3] && !REVISION_UUID.test(match[3]))
@@ -212,6 +236,23 @@ export function createWorkspaceHttp({
       let action = null;
       if (bindingRoute) {
         action = method === "GET" ? "accountBinding" : null;
+      } else if (capabilityRoute) {
+        action = method === "GET" ? "rollingCapability" : null;
+      } else if (rollingMatch) {
+        action =
+          rollingMatch[2] === "promote"
+            ? method === "POST"
+              ? "rollingPromote"
+              : null
+            : rollingMatch[2] === "discard"
+              ? method === "POST"
+                ? "rollingDiscard"
+                : null
+              : method === "GET"
+                ? "rollingRead"
+                : method === "PUT"
+                  ? "rollingPut"
+                  : null;
       } else if (match[3]) {
         if (historyRestore !== true || !bindStores) return error("not_found", 404);
         action = match[4]
@@ -298,7 +339,9 @@ export function createWorkspaceHttp({
         try {
           body = await boundedBody(
             request,
-            action === "saveDocument" ? MAX_DOCUMENT_REQUEST_BYTES : maximumBody,
+            ["saveDocument", "rollingPut", "rollingPromote"].includes(action)
+              ? MAX_DOCUMENT_REQUEST_BYTES
+              : maximumBody,
           );
         } catch {
           return error("invalid_request", 400);
@@ -307,6 +350,7 @@ export function createWorkspaceHttp({
       let store = legacyStore;
       let revisions = legacyRevisions;
       let restore;
+      let rolling;
       // The bound local adapter checks the displayed account before *every*
       // scoped operation. The ref is a precondition, not authorization.
       // bindStores uses the verified server owner and rechecks it in SQL.
@@ -337,7 +381,7 @@ export function createWorkspaceHttp({
           new Date(authorizedUntil).toISOString() !== result.expiresAt
         )
           return error("outcome_unconfirmed", 503);
-        ({ store, revisions, restore } = bindStores(result.accountId));
+        ({ store, revisions, restore, rolling } = bindStores(result.accountId));
       }
       // Take the server timestamp after reading potentially slow request bodies
       // and resolving the binding; never admit a backwards clock or stale ref.
@@ -351,6 +395,99 @@ export function createWorkspaceHttp({
         return error("outcome_unconfirmed", 503);
       if (authorizedUntil !== null && now >= authorizedUntil) return error("session_ended", 401);
       const context = { sessionDigest, now };
+      if (capabilityRoute)
+        return json({ available: capability.available, writeAllowed: capability.writeAllowed });
+      if (rollingMatch) {
+        if (!rolling) return error("outcome_unconfirmed", 503);
+        if (action === "rollingPut" && !capability.writeAllowed)
+          return error("rolling_paused", 409);
+        const rollingContext = { ...context, projectId: rollingMatch[1] };
+        let result;
+        if (action === "rollingRead") {
+          result = await rolling.read(rollingContext);
+          if (result?.status === "empty") return json({ rolling: null });
+          if (result?.status === "ok") {
+            const r = result.rolling;
+            if (
+              !exactKeys(r, [
+                "token",
+                "baseRevisionId",
+                "draftVersion",
+                "html",
+                "updatedAt",
+                "stale",
+              ]) ||
+              !isRevisionUuid(r.token) ||
+              !isRevisionUuid(r.baseRevisionId) ||
+              !validDraftVersion(r.draftVersion) ||
+              !Number.isSafeInteger(r.updatedAt) ||
+              r.updatedAt < 0 ||
+              typeof r.stale !== "boolean" ||
+              !validPrivateDocument({ documentContractVersion: 1, html: r.html })
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({ rolling: r });
+          }
+        } else if (action === "rollingDiscard") {
+          if (!exactKeys(body, ["expectedToken"]) || !isRevisionUuid(body.expectedToken))
+            return error("invalid_request", 400);
+          result = await rolling.discard({ ...rollingContext, expectedToken: body.expectedToken });
+          if (result?.status === "empty") return json({ rolling: null });
+        } else {
+          if (
+            !exactKeys(body, [
+              "operationId",
+              "baseRevisionId",
+              "draftVersion",
+              "expectedToken",
+              "document",
+            ]) ||
+            !isRevisionUuid(body.operationId) ||
+            !isRevisionUuid(body.baseRevisionId) ||
+            !validDraftVersion(body.draftVersion) ||
+            !(body.expectedToken === null || isRevisionUuid(body.expectedToken)) ||
+            (action === "rollingPromote" && body.expectedToken === null) ||
+            !validPrivateDocument(body.document)
+          )
+            return error("invalid_request", 400);
+          const args = {
+            ...rollingContext,
+            operationId: body.operationId,
+            baseRevisionId: body.baseRevisionId,
+            draftVersion: body.draftVersion,
+            expectedToken: body.expectedToken,
+            html: body.document.html,
+          };
+          result = await (action === "rollingPromote" ? rolling.promote(args) : rolling.put(args));
+          if (result?.status === "ok") {
+            if (action === "rollingPromote") {
+              if (
+                !isRevisionUuid(result.revisionId) ||
+                result.draftVersion !== body.draftVersion + 1
+              )
+                return error("outcome_unconfirmed", 503);
+              return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+            }
+            if (
+              result.token !== body.operationId ||
+              result.baseRevisionId !== body.baseRevisionId ||
+              result.draftVersion !== body.draftVersion
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({
+              token: result.token,
+              baseRevisionId: result.baseRevisionId,
+              draftVersion: result.draftVersion,
+            });
+          }
+        }
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status === "rolling_limit" && action === "rollingPut")
+          return error("rolling_limit", 429);
+        if (result?.status === "stale_base" || result?.status === "unsupported_revision")
+          return error(result.status, 409);
+        return resultResponse(result, action);
+      }
       if (action === "list")
         return resultResponse(await store.list({ ...context, limit: 50 }), action);
       if (action === "read")

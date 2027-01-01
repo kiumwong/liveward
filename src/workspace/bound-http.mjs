@@ -1,10 +1,14 @@
 // Explicit local adapter. Each request captures its cookie/display namespace,
 // builds owner-scoped stores, and fences successful replies on the primary.
-import { workspaceSourceFence } from "../workspace-production-policy.mjs";
+import {
+  workspaceSourceFence,
+  workspaceRollingCapability,
+} from "../workspace-production-policy.mjs";
 import { createWorkspaceAccountBinding } from "./account-binding.mjs";
 import { createD1WorkspaceStore } from "./d1.mjs";
 import { createWorkspaceHttp } from "./http.mjs";
 import { createRevisionStore } from "./revisions.mjs";
+import { createRollingAutosaveStore } from "./rolling-autosave.mjs";
 import { createProjectRevisionRestore } from "./project-revision-restore.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { createAccountGenerationDelivery } from "../account-generation-delivery.mjs";
@@ -24,7 +28,16 @@ export async function createBoundWorkspaceHttp({
   clock = Date.now,
   sectionEditing = false,
   historyRestore = false,
+  rollingAutosave = false,
+  rollingWritesAllowed = rollingAutosave,
 }) {
+  const capability =
+    mode === "test"
+      ? {
+          available: rollingAutosave === true,
+          writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
+        }
+      : workspaceRollingCapability(mode);
   const sourceFence = workspaceSourceFence(mode);
   const accountBinding = await createWorkspaceAccountBinding({ mode, db, key, clock });
   const verifyDelivery = createAccountGenerationDelivery({ db, clock, sourceFence });
@@ -50,12 +63,21 @@ export async function createBoundWorkspaceHttp({
       clock,
       sectionEditing: sectionEditing === true,
       historyRestore: historyRestore === true,
+      rollingAutosave: capability.available,
+      rollingWritesAllowed: capability.writeAllowed,
       bindStores: (expectedAccountId) => {
         owner = expectedAccountId;
-        const revisions = createRevisionStore(db, { expectedAccountId, sourceFence });
+        const revisions = createRevisionStore(db, {
+          expectedAccountId,
+          sourceFence,
+          rollingAutosave: capability.available,
+        });
         return {
           store: createD1WorkspaceStore(db, { expectedAccountId, sourceFence }),
           revisions,
+          rolling: capability.available
+            ? createRollingAutosaveStore(db, { mode, expectedAccountId, sourceFence })
+            : null,
           restore:
             historyRestore === true
               ? createProjectRevisionRestore(db, {

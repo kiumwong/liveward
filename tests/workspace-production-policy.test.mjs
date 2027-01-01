@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.mjs";
 import {
   productionWorkspaceRoute,
@@ -11,6 +12,7 @@ import {
   WORKSPACE_MANIFEST_PATH,
   verifyProductionWorkspace,
   workspaceModeAllowed,
+  workspaceRollingCapability,
 } from "../src/workspace-production-policy.mjs";
 const origin = "https://studio.example.invalid";
 const manifest = JSON.stringify({
@@ -535,4 +537,81 @@ test("the default Worker answers section-config false, whatever the switch says"
   assert.deepEqual(await r.json(), { sectionEditingEnabled: false });
   const bare = await worker.fetch(req("/api/studio/section-config"), {});
   assert.deepEqual(await bare.json(), { sectionEditingEnabled: false });
+});
+
+test("optional independently pinned rolling schemas allow compatible old/new proof, never flag-only or forged mode", async (t) => {
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  for (const type of ["table", "index", "trigger"])
+    for (const row of schemaProof.rows) if (row.type === type) sql.exec(row.sql);
+  const ddl = await readFile(
+    new URL(
+      "../local-production-review/migration-draft/workspace-rolling-autosave.proposed.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const publication = await readFile(
+    new URL("../migrations/0013_publication.sql", import.meta.url),
+    "utf8",
+  );
+  const { productionSchemaDigest, productionSchemaQuery } = await import(
+    "../src/workspace/schema-attestation.mjs"
+  );
+  const compatible = {
+    ...release,
+    publishingSchemaSha256: RELEASE_WORKSPACE_ASSETS.publishingSchemaSha256,
+    rollingSchemaSha256: "61b5485be4bceea9bec929660354d7e7b929d0b25f55f7985ab74b2cafcfb234",
+    rollingPublishingSchemaSha256:
+      "2c221ac6d22df6715844e3576c2c3bf6ecace55cb6578ca6fbbef81b8ebf67e0",
+  };
+  const { env } = envFixture();
+  env.WORKSPACE_ROLLING_AUTOSAVE = "on";
+  const verify = (desc = compatible) =>
+    verifyProductionWorkspace({ env, release: desc, request: req("/api/studio/config") });
+  const old = await verify();
+  assert.ok(old);
+  assert.deepEqual(workspaceRollingCapability(old.mode), { available: false, writeAllowed: false });
+  assert.deepEqual(workspaceRollingCapability({ available: true, writeAllowed: true }), {
+    available: false,
+    writeAllowed: false,
+  });
+  sql.exec(ddl);
+  env.fixtureSchema = sql.prepare(productionSchemaQuery).all();
+  assert.equal(await productionSchemaDigest(env.fixtureSchema), compatible.rollingSchemaSha256);
+  assert.equal(await verify(release), null, "old-only descriptor must refuse migrated schema");
+  assert.equal(
+    await verify({ ...compatible, rollingPublishingSchemaSha256: undefined }),
+    null,
+    "partial pin is invalid",
+  );
+  const newState = await verify();
+  assert.ok(newState);
+  assert.equal(newState.publishingSchema, false);
+  assert.deepEqual(workspaceRollingCapability(newState.mode), {
+    available: true,
+    writeAllowed: true,
+  });
+  env.WORKSPACE_ROLLING_AUTOSAVE = "off";
+  assert.deepEqual(workspaceRollingCapability((await verify()).mode), {
+    available: true,
+    writeAllowed: false,
+  });
+  sql.exec(publication);
+  env.fixtureSchema = sql.prepare(productionSchemaQuery).all();
+  assert.equal(
+    await productionSchemaDigest(env.fixtureSchema),
+    compatible.rollingPublishingSchemaSha256,
+  );
+  const published = await verify();
+  assert.ok(published);
+  assert.equal(published.publishingSchema, true);
+  assert.deepEqual(workspaceRollingCapability(published.mode), {
+    available: true,
+    writeAllowed: false,
+  });
+  env.fixtureSchema = env.fixtureSchema.filter(
+    (row) => row.name !== "workspace_rolling_draft_usage_delete",
+  );
+  assert.equal(await verify(), null, "changed trigger must fail exact schema pin");
 });
