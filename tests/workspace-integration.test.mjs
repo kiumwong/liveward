@@ -646,7 +646,7 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   });
   assert.equal(records.size, 0);
   assert.equal((await fresh.reopen(projectId)).status, "unsupported_revision");
-  const before = calls.length;
+  // A whole-page Save over a section head is stored as a whole page (#69).
   assert.equal(
     (
       await fresh.save({
@@ -656,8 +656,10 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
         html: latestHtml,
       })
     ).status,
-    "unsupported_revision",
+    "confirmed",
   );
-  assert.ok(calls.slice(before).every(([, method]) => method === "GET"));
   assert.equal(records.size, 0);
+  const reopened = await fresh.reopen(projectId);
+  assert.equal(reopened.status, "ok");
+  assert.equal(reopened.project.revision.html, latestHtml);
 });

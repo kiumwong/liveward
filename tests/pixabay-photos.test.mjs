@@ -172,7 +172,19 @@ test("pixabay set: only the approved slice-2 import boundary reads it", () => {
     }
   };
   roots.forEach(walk);
-  assert.deepEqual(offenders.sort(), ["src/generation.mjs", "src/pixabay-catalog-adapter.mjs"]);
+  // #69 (founder decision Dec 31, photos in section layouts): the section
+  // renderer reads the same adapted catalog, metadata only, to check a stored
+  // section photo's id and take its alt text and credit. It never names a
+  // photos/ path or reads a photo file; the bytes are stored in the revision.
+  assert.deepEqual(offenders.sort(), [
+    "src/generation.mjs",
+    "src/pixabay-catalog-adapter.mjs",
+    "src/section-render.mjs",
+  ]);
+  const renderer = readFileSync(join(ROOT, "src/section-render.mjs"), "utf8");
+  assert.deepEqual(renderer.match(/pixabay-photos/g), ["pixabay-photos"]);
+  assert.doesNotMatch(renderer, /["'`]\/?photos\//);
+  assert.doesNotMatch(renderer, /\.fetch\(|env\.ASSETS|\bASSETS\b/);
   // The boundary stays narrow inside those two files: generation's only
   // reference is the catalog import (never a photos/ path literal), and
   // the adapter never imports the catalog module itself.

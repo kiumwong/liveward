@@ -65,6 +65,7 @@ test("all seven scoped routes use one captured ref, strict fetch options and no 
     [project, "PATCH"],
     [project + "/draft", "POST"],
     [receipt, "GET"],
+    [project + "/revisions/" + "22222222-2222-4222-8222-222222222222", "GET"],
   ]) {
     const result = await captured.transport(path, {
       method,
@@ -88,7 +89,17 @@ test("all seven scoped routes use one captured ref, strict fetch options and no 
     (await captured.transport(project + "/history", { method: "POST", body: "{}" })).status,
     400,
   );
-  assert.equal(calls.length, 7);
+  assert.equal(
+    (
+      await captured.transport(project + "/revisions/22222222-2222-4222-8222-222222222222", {
+        method: "POST",
+        body: "{}",
+      })
+    ).status,
+    400,
+    "#69: revision reads are GET only",
+  );
+  assert.equal(calls.length, 8);
 });
 
 test("old captured client never rebinds or dispatches after account switch or expiry", async () => {

@@ -5,7 +5,10 @@
 // joined-client evidence, not real-D1/browser evidence (Job/Dot owed).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStudioSaveClient } from "../public/workspace-runtime/studio-save-client.mjs";
+import {
+  RENDERER_CSP_META,
+  createStudioSaveClient,
+} from "../public/workspace-runtime/studio-save-client.mjs";
 import {
   PALETTE_PRESETS,
   createPaletteStudio,
@@ -42,6 +45,8 @@ function harness(initialHtml, { structured = false, dropSaveResponse = false } =
   const operations = new Map();
   const posts = [];
   let journalRecord = null;
+  // A whole-page Save turns a section head into a whole-page head (#69).
+  let sectionHead = structured;
   const client = createStudioSaveClient({
     mode: "test",
     newId,
@@ -79,12 +84,20 @@ function harness(initialHtml, { structured = false, dropSaveResponse = false } =
           draftVersion: head.draftVersion + 1,
           html: body.document.html,
         };
+        sectionHead = false;
         const receipt = { revisionId: head.revisionId, draftVersion: head.draftVersion };
         operations.set(body.operationId, receipt);
         // Applied server-side, response lost/malformed: outcome unknown.
         return dropSaveResponse ? Response.json({}) : Response.json(receipt);
       }
-      const revision = structured
+      if (sectionHead && path.includes("/revisions/"))
+        return Response.json({
+          projectId,
+          revisionId: head.revisionId,
+          revision: { id: "rev-" + head.revisionId, sectionContractVersion: 1, sections: [] },
+          html: head.html.replace("<head>", "<head>" + RENDERER_CSP_META),
+        });
+      const revision = sectionHead
         ? { id: "rev-" + head.revisionId, sectionContractVersion: 1, sections: [] }
         : { id: "rev-" + head.revisionId, documentContractVersion: 1, html: head.html };
       return Response.json({
@@ -152,19 +165,26 @@ test("#68 apply once: confirmed receipt + exact reopen, copy/photos untouched, u
   assert.equal(parsePalette(h.head().html).palette["--bg"], "#f6f0e4");
 });
 
-test("#68 unsupported legacy and structured sites: honest gate, zero saves", async () => {
-  for (const opts of [{}, { structured: true }]) {
-    const h = harness(
-      opts.structured ? doc() : "<!doctype html><html><body>Legacy</body></html>",
-      opts,
-    );
-    const studio = createPaletteStudio({ client: h.client, projectId });
-    const v = await studio.open();
-    assert.equal(v.state, "unsupported");
-    assert.match(v.message, /isn't available for this site yet/);
-    assert.equal((await studio.apply()).state, "unsupported");
-    assert.equal(h.posts.length, 0);
-  }
+test("#68 unsupported legacy site: honest gate, zero saves", async () => {
+  const h = harness("<!doctype html><html><body>Legacy</body></html>");
+  const studio = createPaletteStudio({ client: h.client, projectId });
+  const v = await studio.open();
+  assert.equal(v.state, "unsupported");
+  assert.match(v.message, /isn't available for this site yet/);
+  assert.equal((await studio.apply()).state, "unsupported");
+  assert.equal(h.posts.length, 0);
+});
+
+test("#69 section-based site: colours apply as one whole-page Save", async () => {
+  const h = harness(doc(), { structured: true });
+  const studio = createPaletteStudio({ client: h.client, projectId });
+  assert.equal((await studio.open()).state, "current");
+  studio.preview(CANDIDATE);
+  assert.equal(h.posts.length, 0);
+  assert.equal((await studio.apply()).state, "applied");
+  assert.equal(h.posts.length, 1);
+  assert.ok(h.posts[0].document.html);
+  assert.equal(h.head().draftVersion, 2);
 });
 
 test("#68 conflict locks, reload re-previews over the other writer, never overwrites", async () => {
