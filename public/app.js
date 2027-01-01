@@ -648,6 +648,9 @@ function render(report = null) {
               "."
             : "")
         : "";
+    const diagnostics = $("qualityReport").closest?.(".activity-panel");
+    if (diagnostics)
+      diagnostics.hidden = !(report ?? repaired.report)?.total && !$("curatedStatus").textContent;
     setPreview(previewDocument(repaired.html));
     if (pendingCode === null && $("code").value !== html) $("code").value = html;
     // lastGood only ever tracks committed documents, never raw typed text.
@@ -2105,7 +2108,11 @@ async function confirmPublish() {
       endActivity(false, "Publish outcome unknown. Check the published releases before retrying.");
       return;
     }
-    if (result.quality?.total) $("qualityReport").textContent = repairSummary(result.quality);
+    if (result.quality?.total) {
+      $("qualityReport").textContent = repairSummary(result.quality);
+      const diagnostics = $("qualityReport").closest?.(".activity-panel");
+      if (diagnostics) diagnostics.hidden = false;
+    }
     // A publish always creates a NEW public URL. Earlier releases stay live
     // at their own links; the new release is appended, never overwriting.
     const release = {

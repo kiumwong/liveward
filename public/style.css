@@ -3184,15 +3184,13 @@ html[data-workspace-mount="on"] #editor .editor-open-saved-hint {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
-  /* Mobile sheet: preview stays visible above the inspector sheet. */
+  /* Let the preview occupy the first row without a sticky overlay. */
   html[data-workspace-mount="on"] #editor .split > div:not(.editor-panel) {
     order: 1;
   }
   html[data-workspace-mount="on"] #editor .split > .editor-panel {
     order: 2;
-    position: sticky;
-    bottom: 0;
-    top: auto;
+    position: static;
     max-height: 54dvh;
     border-radius: 20px 20px 0 0;
     box-shadow: 0 -8px 24px rgb(28 53 44 / 14%);
@@ -3393,4 +3391,30 @@ html[data-workspace-mount="on"] #accountSignOutDialog {
 }
 html[data-workspace-mount="on"] #accountSignOutDialog::backdrop {
   background: rgba(28, 53, 44, 0.4);
+}
+
+/* Keep the title flexible and retain the full draft state and actions. */
+@media (min-width: 1024px) {
+  html[data-workspace-mount="on"] #editor #editorHeading {
+    display: flex;
+    flex: 1 1 0;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  html[data-workspace-mount="on"] #editor #editorTitle {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  html[data-workspace-mount="on"] #editor #draftState {
+    flex: none;
+  }
+}
+html[data-workspace-mount="on"]
+  #editor:has(#workspaceSave:not([hidden]))
+  > #reviewBlocked
+  + p.hint {
+  display: none;
 }
