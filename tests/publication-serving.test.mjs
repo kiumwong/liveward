@@ -12,7 +12,7 @@ import {
   confirmServing,
   finishRecorded,
   forgetAccount,
-  MAX_PUBLIC_CHARS,
+  MAX_PUBLIC_BYTES,
   prepareArtifact,
   publicationStatus,
   requestChange,
@@ -191,8 +191,42 @@ test("a full saved page that grows past 160,000 when built is published, deploye
   assert.ok(page.includes(BADGE_HTML));
 });
 
+test("a full launch of the largest pages still deploys, updates and removes", async (t) => {
+  const j = joined(t);
+  const build = createPageBuilder({ planOf: async () => "free", badge: publishable });
+  const full = (name) => doc(name.padEnd(160000 - doc("").length, "字"));
+  const settle = async () => {
+    // A run may stop to stay inside its query budget; the next one continues.
+    for (let n = 0; n < 6; n++) {
+      const { state } = await j.deploy();
+      if (state === "deployed") return;
+    }
+    assert.fail("the deploy never finished");
+  };
+  const ids = Array.from({ length: LAUNCH_LIMITS.totalSites }, (_, n) => "p" + n);
+  const ops = [];
+  for (const id of ids) {
+    // One live website per account, as at launch.
+    j.project(id, { r1: full(id + " one"), r2: full(id + " two") }, "owner-" + id);
+    ops.push(await j.run(await j.request(id, "publish", "r1", 0, build, "owner-" + id), build));
+  }
+  await settle();
+  for (const [n, id] of ids.entries()) {
+    assert.ok((await j.visit(ops[n].siteId)).includes(id + " one"));
+    assert.equal(await j.confirm(id), "confirmed");
+  }
+  await j.run(await j.request("p0", "publish", "r2", 1, build, "owner-p0"), build);
+  await j.run(await j.request("p1", "unpublish", undefined, 1, build, "owner-p1"), build);
+  await settle();
+  assert.ok((await j.visit(ops[0].siteId)).includes("p0 two"));
+  assert.equal(await j.visit(ops[1].siteId), 404);
+  assert.ok((await j.visit(ops[2].siteId)).includes("p2 one"));
+  assert.equal(await j.confirm("p0"), "confirmed");
+  assert.equal(await j.confirm("p1"), "confirmed");
+});
+
 test("the largest pages every launch site can hold fit in one upload bucket", () => {
-  assert.ok(LAUNCH_LIMITS.totalSites * MAX_PUBLIC_CHARS * 3 < MAX_BUCKET_BYTES);
+  assert.ok(LAUNCH_LIMITS.totalSites * MAX_PUBLIC_BYTES < MAX_BUCKET_BYTES);
 });
 
 test("an unpublishable page is refused before anything is recorded", async (t) => {

@@ -28,7 +28,7 @@
 // The API token is used only in Authorization headers and never appears in
 // errors, logs or return values.
 import { PUBLIC_HEADERS } from "./sites-worker.mjs";
-import { MAX_PUBLIC_CHARS, validDocument } from "./publication.mjs";
+import { MAX_PUBLIC_BYTES, validDocument } from "./publication.mjs";
 import { SITE_CSP } from "./site-csp.mjs";
 
 export const SITES_SCRIPT = "liveward-sites";
@@ -435,7 +435,7 @@ export async function deployGeneration({
     manifest[path] = { hash, size: file.body.length };
     byHash.set(hash, { file });
   }
-  if (total > MAX_STATIC_SITES * MAX_PUBLIC_CHARS) throw new StaticDeployError("too_large");
+  if (total > MAX_STATIC_SITES * MAX_PUBLIC_BYTES) throw new StaticDeployError("too_large");
   const session = await api(
     "/scripts/" + SITES_SCRIPT + "/assets-upload-session",
     {

@@ -157,6 +157,8 @@ export const validAddress = (name) => is(ADDRESS, name) && !RESERVED.has(name);
 // Publishing then adds the badge, the form's wiring and notices, and the icon,
 // so the public page needs more room or a full page could never be published.
 export const MAX_PUBLIC_CHARS = 200000;
+// A character takes at most three UTF-8 bytes. Use this wherever bytes are counted.
+export const MAX_PUBLIC_BYTES = MAX_PUBLIC_CHARS * 3;
 const DIGEST = /^[0-9a-f]{64}$/;
 const is = (re, v) => typeof v === "string" && re.test(v);
 

@@ -3,7 +3,7 @@
 // served.
 import { repairDocument } from "../public/design.js";
 import { formsPerWebsite } from "./plan-capabilities.mjs";
-import { MAX_PUBLIC_CHARS, PublicationError } from "./publication.mjs";
+import { MAX_PUBLIC_BYTES, MAX_PUBLIC_CHARS, PublicationError } from "./publication.mjs";
 import { formIdFor, markForms, openForms, validContact } from "./site-forms.mjs";
 import { existingMarker, stripSavedFaviconMarker } from "../public/v1-favicon-marker.mjs";
 import { finalizeNormalizedSiteFavicon } from "../public/site-favicon.mjs";
@@ -93,7 +93,7 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
         revisionId,
         intent: { ...intent, revisionId },
         maxChars: MAX_PUBLIC_CHARS,
-        maxBytes: MAX_PUBLIC_CHARS * 3,
+        maxBytes: MAX_PUBLIC_BYTES,
       });
     } catch (e) {
       if (e?.code !== "badge_placement") throw e;
