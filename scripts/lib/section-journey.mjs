@@ -191,6 +191,9 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
         if (d && !d.open) d.open = true;
         const sheet = globalThis.document.getElementById("lwPhotoSheetOpen");
         if (sheet && sheet.getClientRects().length && !sheet.hidden) sheet.click();
+        const dlgBtn = globalThis.document.getElementById("lwPhotoDialogOpen");
+        const dlg = globalThis.document.getElementById("lwPhotoDialog");
+        if (dlgBtn && dlgBtn.getClientRects().length && dlg && !dlg.open) dlgBtn.click();
       });
       await p.locator("#lwPhotoUpload").waitFor({ state: "attached", timeout: 20000 });
     };
