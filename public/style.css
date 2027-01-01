@@ -943,6 +943,13 @@ footer {
   outline-offset: 2px;
 }
 
+/* Back from another tab during Create: nothing shows, is read out or takes input until the
+   account is checked again. Children cannot opt back in. */
+#studioMain[data-account-check="pending"],
+#studioMain[data-account-check="pending"] * {
+  visibility: hidden !important;
+}
+
 /* #245 dedicated Create progress screen: centred column, truthful
    indeterminate indicator (no percentage/steps), 44px actions. */
 html[data-workspace-mount="on"] .lw-landing-progress {
@@ -1235,7 +1242,8 @@ html[data-workspace-mount="on"] .lw-landing summary span {
 }
 html[data-workspace-mount="on"] .lw-landing input[type="text"],
 html[data-workspace-mount="on"] .lw-landing input[type="search"],
-html[data-workspace-mount="on"] .lw-landing input[type="url"] {
+html[data-workspace-mount="on"] .lw-landing input[type="url"],
+html[data-workspace-mount="on"] #lw-landing-model {
   width: 100%;
   font: inherit;
   padding: 12px;
@@ -3475,4 +3483,9 @@ html[data-workspace-mount="on"] #lw-photo-file::file-selector-button {
 html[data-workspace-mount="on"] #lw-photo a {
   color: #214d41;
   font-weight: 650;
+}
+
+/* #281 Direct V8: the open contextual tool is visibly the active one. */
+html[data-workspace-mount="on"] #editor .inspector-group[open] > summary {
+  color: var(--editor-green);
 }

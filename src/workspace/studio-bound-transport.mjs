@@ -40,7 +40,7 @@ function permitted(path, method, mode, rollingAutosave) {
   if (typeof path === "string" && revisionRead.test(path)) return method === "GET";
   const match = typeof path === "string" && project.exec(path);
   if (!match) return false;
-  if (match[3]) return mode === "test" && (match[4] ? method === "POST" : method === "GET");
+  if (match[3]) return studioModeAllowed(mode) && (match[4] ? method === "POST" : method === "GET");
   if (match[5] || match[2] === "/history") return method === "GET";
   if (match[2]) return method === "POST";
   return method === "GET" || method === "PATCH";
@@ -93,6 +93,14 @@ export function captureBoundStudioTransport({
       return invalid();
     const headers = new Headers();
     headers.set("X-Liveward-Account-Ref", captured.accountRef);
+    // Only this exact read-only representation may cross the captured
+    // transport. Do not forward arbitrary caller headers or credentials.
+    if (
+      method === "GET" &&
+      path === "/api/projects" &&
+      init.headers?.Accept === "application/vnd.liveward.dashboard+json"
+    )
+      headers.set("Accept", "application/vnd.liveward.dashboard+json");
     if (method !== "GET") {
       headers.set("Content-Type", "application/json");
       headers.set("X-Liveward-Mutation", "1");

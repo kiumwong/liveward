@@ -129,6 +129,12 @@ export function connectVerifiedWorkspaceLifecycle({
   logout,
   refresh,
   start = false,
+  // True only while Create is making a new website. Looking at another tab then keeps the
+  // verified lease, so the answer can still be applied; Create re-reads the binding before
+  // applying, and the return always starts a fresh check. Navigation, leaving the page and
+  // signing out fence, hidden or not. onKept lets the host cover the view until that check.
+  keepWhileHidden = () => false,
+  onKept = () => {},
 }) {
   let epoch = 0,
     pending = null,
@@ -178,7 +184,14 @@ export function connectVerifiedWorkspaceLifecycle({
       .catch(() => {});
     return task;
   };
-  const visibility = () => (doc?.visibilityState === "hidden" ? pause() : resume());
+  const visibility = () => {
+    if (doc?.visibilityState !== "hidden") resume();
+    else if (keepWhileHidden() === true) {
+      epoch++; // a check that started before the tab was hidden cannot vouch for the return
+      queued = false;
+      onKept();
+    } else pause();
+  };
   // pagehide is independent of visibilityState (BFCache/Back navigation).
   // Only pageshow can release that fence, not a stray visible/focus hint.
   const pagehide = () => {
@@ -187,7 +200,11 @@ export function connectVerifiedWorkspaceLifecycle({
     pause();
   };
   const navigation = () => {
-    if (!visible()) return;
+    if (!visible()) {
+      // A hidden tab normally has no lease left. One kept for a running Create ends here.
+      if (!terminal && (ports.getIdentity?.() || ports.refreshState?.().inFlight)) pause();
+      return;
+    }
     // A real navigation can arrive without pagehide, including while an
     // earlier lifecycle list is held. Invalidate a live lease synchronously;
     // a second hint while it is already fenced shares the pending refresh.

@@ -11,14 +11,14 @@ const app = read("public/app.js");
 const mount = read("public/workspace-mount.mjs");
 const css = read("public/style.css");
 
-test("Photos tab exists with paired panel hosting photo controls", () => {
+test("Media tab exists with paired panel hosting photo controls", () => {
   assert.match(index, /id="tabPhotos"[^>]*aria-controls="photosPanel"/s);
   const panel = index.slice(index.indexOf('id="photosPanel"'));
   const panelEnd = panel.indexOf('id="sample"');
   const inside = panel.slice(0, panelEnd);
   for (const id of ["imageUpload", "artwork", "insertArtwork", "photoSwap"])
     assert.ok(inside.includes(`id="${id}"`), `${id} inside photosPanel`);
-  assert.match(app, /\["Design", "Sections", "Refine", "Photos"\]/);
+  assert.match(app, /\["Sections", "Design", "Refine", "Photos"\]/);
   assert.match(app, /\$\("tabPhotos"\)\.onclick = \(\) => selectTab\("Photos"\)/);
 });
 

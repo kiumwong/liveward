@@ -30,6 +30,7 @@ export function createJoinedBootstrap({
         settleAccount: controller.settleAccount
           ? (options) => controller.settleAccount(options)
           : undefined,
+        testingModels: controller.testingModels ? () => controller.testingModels() : undefined,
         stopWaiting: controller.stopWaiting ? () => controller.stopWaiting() : undefined,
         quota: controller.quota ? (...a) => controller.quota(...a) : undefined,
         clearQuota: controller.clearQuota ? () => controller.clearQuota() : undefined,

@@ -145,6 +145,8 @@ export async function runAccountGeneration({
   dispatch,
   verifyDelivery,
   expectedIngress,
+  // Set for a model only some accounts may use; checked before anything is reserved.
+  admitAccount = null,
 }) {
   if (!workspaceModeAllowed(mode)) return refused("disabled");
   try {
@@ -187,6 +189,7 @@ export async function runAccountGeneration({
     )
       return unknown();
     const accountId = binding.accountId;
+    if (admitAccount && admitAccount(accountId) !== true) return refused("forbidden");
     const checked = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
     if (
       checked.status !== "valid" ||
@@ -300,7 +303,10 @@ export async function runAccountGeneration({
         return revision ? { status: "completed", html, revision } : { status: "completed", html };
       return delivery === "session_changed" ? refused("session_changed") : unknown();
     }
-    return refused(terminal);
+    // Why a Gemini call failed (gemini-testing.mjs); other models give no reason.
+    return terminal === "failed_counted" && /^ai_[a-z]{1,20}$/.test(outcome?.reason)
+      ? { status: terminal, reason: outcome.reason }
+      : refused(terminal);
   } catch {
     return unknown();
   }

@@ -265,3 +265,74 @@ test("a structured preview does not offer restore until its recovery contract is
   await flow.confirm();
   assert.equal(f.writes.length, 0);
 });
+
+function structuredFixture() {
+  const f = fixture();
+  const manifest = (id) => ({
+    id: "rev-" + id,
+    sectionContractVersion: 1,
+    sections: [
+      {
+        id: "hero",
+        kind: "hero",
+        fields: { title: "Bakery" },
+        photos: ['<img alt="bread">'],
+        credits: ["asset"],
+      },
+    ],
+  });
+  const source = manifest(f.source),
+    restored = manifest(f.restored),
+    html = "<html><body>Exact rendered bakery</body></html>";
+  const originalPreview = f.ports.preview,
+    originalRead = f.ports.readCurrent;
+  f.ports.preview = async (request) => ({ ...(await originalPreview(request)), revision: source });
+  f.ports.readCurrent = async (id) => ({ ...(await originalRead(id)), revision: restored });
+  f.ports.allowStructured = true;
+  f.ports.readRendered = async ({ projectId, revisionId }) => ({
+    status: "ok",
+    projectId,
+    revisionId,
+    revision: revisionId === f.source ? source : restored,
+    html,
+  });
+  return { ...f, sourceManifest: source, restoredManifest: restored, html };
+}
+
+test("structured restore uses the trusted rendered page hash and retains all section details", async () => {
+  const f = structuredFixture();
+  const flow = createProjectRestoreFlow(f.ports);
+  assert.equal((await flow.select(f.source)).revision.html, f.html);
+  const result = await flow.confirm();
+  assert.equal(result.phase, "restored");
+  assert.deepEqual(result.revision.sections, f.sourceManifest.sections);
+  assert.equal(result.revision.html, f.html);
+  assert.equal(f.writes.length, 1);
+  assert.equal(await f.ports.journal.read(f.projectId), null);
+});
+
+test("structured restore with lost acknowledgement checks read-only and detects changed photo data", async () => {
+  const f = structuredFixture();
+  const original = f.ports.restore;
+  f.ports.restore = async (request) => {
+    await original(request);
+    return { status: "outcome_unconfirmed" };
+  };
+  const flow = createProjectRestoreFlow(f.ports);
+  assert.equal((await flow.select(f.source)).phase, "preview");
+  assert.equal((await flow.confirm()).phase, "unknown");
+  const intent = await f.ports.journal.read(f.projectId);
+  assert.equal(
+    intent.contentHash,
+    [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(f.html)))]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join(""),
+  );
+  f.restoredManifest.sections[0].photos = ['<img alt="different">'];
+  assert.equal((await flow.checkStatus()).phase, "unknown");
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(await f.ports.journal.read(f.projectId), intent);
+  f.restoredManifest.sections[0].photos = f.sourceManifest.sections[0].photos;
+  assert.equal((await flow.checkStatus()).phase, "restored");
+  assert.equal(f.writes.length, 1);
+});

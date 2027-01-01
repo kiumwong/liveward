@@ -1,14 +1,14 @@
-// #281 unified V8 inspector (Kevin): stacked Page sections / Colour
-// palette / Photos / Refine with AI; the #300 full-width toolbar stays
-// visible in both modes (workspace-on it opens/focuses a group).
+// #281 Direct V8 editor shell (Kevin): contextual Sections / Design /
+// Refine / Media tools in that order; workspace-on exactly one tool
+// group is open, matching the selected toolbar control.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const read = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8");
 
-test("inspector regions in V8 order, no tabpanels, headings labelled", () => {
+test("inspector regions in Direct V8 order, no tabpanels, headings labelled", () => {
   const html = read("public/index.html");
-  const order = ["sectionsPanel", "designPanel", "photosPanel", "refinePanel"].map((id) =>
+  const order = ["sectionsPanel", "designPanel", "refinePanel", "photosPanel"].map((id) =>
     html.indexOf(`id="${id}"`),
   );
   assert.ok(order.every((v) => v > 0));
@@ -17,7 +17,7 @@ test("inspector regions in V8 order, no tabpanels, headings labelled", () => {
     order,
   );
   assert.doesNotMatch(html, /role="tabpanel" aria-labelledby="tab/);
-  for (const h of ["Page sections", "Colour palette", "Photos", "Refine with AI"])
+  for (const h of ["Sections", "Design", "Refine", "Media"])
     assert.match(html, new RegExp(`>${h}<`));
   assert.match(html, /id="editorTabs"[^>]*role="tablist"/s);
 });
@@ -30,7 +30,7 @@ test("import/sample/Export in More overflow, Export not atop inspector", () => {
   assert.ok(overflow.indexOf('id="download"') < overflow.indexOf("</details>"));
 });
 
-test("syncEditorPanels stacks workspace-on, restores legacy tab off", () => {
+test("syncEditorPanels keeps panels mounted workspace-on, restores legacy tab off", () => {
   const app = read("public/app.js");
   assert.match(app, /function syncEditorPanels\(\)/);
   assert.match(app, /workspaceMount === "on"/);
@@ -53,7 +53,7 @@ test("sync resyncs on workspace flip, toolbar opens matching group, valid roles"
   assert.match(app, /MutationObserver/);
   assert.match(app, /data-workspace-mount/);
   // Founder regression 2026-12-31: toolbar must not hide workspace-on;
-  // each control opens/focuses its disclosure group (Photos -> Photos).
+  // each control opens/focuses its group (Media keeps photos host IDs).
   assert.match(app, /Photos: "components"/);
   assert.match(app, /group\.dataset\.userOpen = "1"/);
   assert.match(app, /group\.querySelector\?\.\("summary"\)\?\.focus\?\.\(\)/);
@@ -63,13 +63,13 @@ test("sync resyncs on workspace flip, toolbar opens matching group, valid roles"
   assert.match(css, /> #sectionsPanel/);
 });
 
-test("V8 hierarchy: disclosure groups, Photos, Add section, Export in More", () => {
+test("Direct V8 hierarchy: disclosure groups, Media, Add section, Export in More", () => {
   const html = read("public/index.html");
-  for (const g of ["sections", "design", "components", "refine"])
+  for (const g of ["sections", "design", "refine", "components"])
     assert.match(html, new RegExp(`data-inspector-group="${g}"`));
-  // V8 overview: Photos is its own disclosure beside Components, never
-  // buried under a Components label (Kiu, Dec 31 photo parity).
-  assert.match(html, /<summary>Photos<\/summary>/);
+  // Direct V8 names the fourth tool Media, never Components.
+  assert.match(html, /<summary>Media<\/summary>/);
+  assert.match(html, /id="tabPhotos"[^>]*>\s*Media\s*</s);
   assert.doesNotMatch(html, /<summary>Components<\/summary>/);
   // Legacy artwork no longer sits above the photo editor: it is a
   // collapsed disclosure below the editor mount, capability preserved.
@@ -85,19 +85,20 @@ test("V8 hierarchy: disclosure groups, Photos, Add section, Export in More", () 
   assert.match(app, /Adding sections works on websites made with Create once they are saved/);
 });
 
-test("disclosure choice is user-only: no toggle listener, closed stays closed", () => {
+test("Direct V8: one contextual tool open workspace-on, Sections default", () => {
   const app = read("public/app.js");
-  // Programmatic open changes fire toggle; recording choice there would
-  // mark every group touched and the next sync would reopen them all.
   assert.doesNotMatch(app, /addEventListener\?\.\("toggle"/);
-  assert.match(app, /dataset\.userOpen = group\.open \? "0" : "1"/);
-  assert.match(app, /group\.open = group\.dataset\.userOpen === "1"/);
-  assert.match(app, /group\.dataset\?\.inspectorGroup === "sections"/);
+  assert.match(app, /\["Sections", "Design", "Refine", "Photos"\]/);
+  assert.match(app, /lastTab \|\| "Sections"/);
+  assert.match(app, /group\.open = !on \|\| group\.dataset\?\.inspectorGroup === activeGroup/);
+  // Choosing a summary selects that tool instead of independent toggles.
+  assert.match(app, /event\.preventDefault\?\.\(\)/);
+  assert.match(app, /components: "Photos"/);
 });
 
 test("Dot #295: focus visible summary, honest whole-site refine placeholder", () => {
   const html = read("public/index.html");
-  assert.match(html, /id="sectionsSummary"[^>]*>Page sections</);
+  assert.match(html, /id="sectionsSummary"[^>]*>Sections</);
   assert.match(html, /placeholder="Describe a change to the whole website/);
   assert.doesNotMatch(html, /selected section or the whole website/);
   const app = read("public/app.js");

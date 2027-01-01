@@ -296,12 +296,17 @@ test("a remembered attempt is kept while signed out and dropped for another acco
   recovery.sent({ operationId: op, accountRef: ref, kind: "generate" });
   current = null;
   assert.equal(recovery.pending(), null);
+  // Identity not yet verified after a reload: the sender ref is
+  // still readable so an early Create press can settle the check
+  // and land on recovery, without showing the held brief.
+  assert.equal(recovery.unresolvedRef(), ref);
   current = identity(ref, 2);
   assert.equal(recovery.pending().operationId, op);
   current = identity(otherRef, 3);
   assert.equal(recovery.pending(), null);
   current = identity(ref, 4);
   assert.equal(recovery.pending(), null, "the other account's visit removed it");
+  assert.equal(recovery.unresolvedRef(), null);
 });
 
 test("blocked storage, bad replies and account changes never produce an outcome", async () => {

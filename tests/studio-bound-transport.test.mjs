@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
+import { PRODUCTION_STUDIO_MODE } from "../src/workspace/studio-client-mode.mjs";
 import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
 
 const project = "/api/projects/11111111-1111-4111-8111-111111111111";
@@ -605,4 +606,70 @@ test("close during submitted save retains original receipt for a fresh read-only
   assert.equal(record, null);
   assert.equal(posts, 1);
   fresh.lease.close();
+});
+
+test("dashboard representation forwards only the exact read-only list Accept", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const calls = [];
+  const captured = captureBoundStudioTransport({
+    mode: "test",
+    controller: f.controller,
+    transport: async (path, init) => {
+      calls.push({ path, headers: init.headers });
+      return Response.json({ ok: true });
+    },
+  });
+  const headers = {
+    Accept: "application/vnd.liveward.dashboard+json",
+    Authorization: "synthetic",
+    "X-Liveward-Account-Ref": ref("B"),
+  };
+  await captured.transport("/api/projects", { headers });
+  assert.equal(calls.at(-1).headers.get("Accept"), headers.Accept);
+  assert.equal(calls.at(-1).headers.get("Authorization"), null);
+  assert.equal(calls.at(-1).headers.get("X-Liveward-Account-Ref"), ref("A"));
+  await captured.transport(project, { headers });
+  assert.equal(calls.at(-1).headers.get("Accept"), null);
+  await captured.transport("/api/projects", { headers: { Accept: "text/html" } });
+  assert.equal(calls.at(-1).headers.get("Accept"), null);
+  captured.close();
+});
+
+test("reviewed production mode permits only exact version preview/restore paths", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const calls = [];
+  const transport = async (path, init) => {
+    calls.push({ path, method: init.method, ref: init.headers.get("X-Liveward-Account-Ref") });
+    return Response.json({ ok: true });
+  };
+  const c = captureBoundStudioTransport({
+    mode: PRODUCTION_STUDIO_MODE,
+    controller: f.controller,
+    transport,
+  });
+  const source = project + "/history/22222222-2222-4222-8222-222222222222";
+  assert.equal((await c.transport(source, { method: "GET" })).status, 200);
+  assert.equal(
+    (await c.transport(source + "/restore", { method: "POST", body: "{}" })).status,
+    200,
+  );
+  assert.equal((await c.transport(source + "/restore", { method: "GET" })).status, 400);
+  assert.equal(
+    (await c.transport(source + "/restore?other=1", { method: "POST", body: "{}" })).status,
+    400,
+  );
+  assert.deepEqual(
+    calls.map((x) => [x.method, x.ref]),
+    [
+      ["GET", ref("A")],
+      ["POST", ref("A")],
+    ],
+  );
+  assert.equal(
+    captureBoundStudioTransport({ mode: "public", controller: f.controller, transport }),
+    null,
+  );
+  c.close();
 });

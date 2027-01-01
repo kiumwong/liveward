@@ -101,12 +101,32 @@ export function savedCardPreview(document, html) {
   };
 }
 
-export function createDashboardV8Card({ document: doc, project, badge, onOpen, onPreview }) {
+export const dashboardPublicationLabel = (state) =>
+  ({
+    private: "Private draft",
+    published: "Published",
+    unpublished_changes: "Unpublished changes",
+    unconfirmed: "Publication unconfirmed",
+  })[state] ?? "Publication status unavailable";
+
+export function createDashboardV8Card({
+  document: doc,
+  project,
+  badge,
+  onOpen,
+  onPreview,
+  onMore,
+  onPublish,
+}) {
   const name = project.title || "Untitled website";
   const hasDraft = typeof project.revisionId === "string" && project.revisionId.length > 0;
   const card = doc.createElement("li");
   card.className = "lw-workspace-card lw-v8-project-row";
-  if (card.dataset) card.dataset.lwTitle = name.toLowerCase();
+  if (card.dataset) {
+    card.dataset.lwTitle = name.toLowerCase();
+    card.dataset.lwSortName = name;
+    card.dataset.lwPublication = project.publicationState ?? "unknown";
+  }
   const summary = doc.createElement("div");
   summary.className = "lw-v8-project-summary";
   const placeholder = doc.createElement("span");
@@ -116,18 +136,48 @@ export function createDashboardV8Card({ document: doc, project, badge, onOpen, o
   const title = doc.createElement("h2");
   title.textContent = name;
   const caption = doc.createElement("small");
-  const captionText =
-    badge || (hasDraft ? "Saved website · Private draft" : "Idea only · Not saved yet");
+  const publication = doc.createElement("span");
+  publication.className = "lw-v8-project-state";
+  publication.dataset.state = project.publicationState ?? "unknown";
+  publication.textContent = dashboardPublicationLabel(project.publicationState);
+  const captionText = badge || (hasDraft ? "Saved website" : "Idea only · Not saved yet");
   caption.textContent = captionText;
-  details.append(title, caption);
+  details.append(publication, title, caption);
   summary.append(placeholder, details);
   const open = doc.createElement("button");
   open.type = "button";
-  open.textContent = hasDraft ? "Open draft" : "Open website";
+  open.className = "lw-v8-project-edit primary";
+  open.textContent = hasDraft ? "Edit website" : "Continue idea";
   open.setAttribute("aria-label", open.textContent + ": " + name);
   if (open.dataset) open.dataset.projectId = project.projectId;
   open.addEventListener("click", () => onOpen(project));
-  card.append(summary, open);
+  if (hasDraft && (typeof onMore === "function" || typeof onPublish === "function")) {
+    const actions = doc.createElement("div");
+    actions.className = "lw-v8-project-actions";
+    actions.appendChild(open);
+    if (typeof onPublish === "function") {
+      const publish = doc.createElement("button");
+      publish.type = "button";
+      publish.textContent =
+        project.publicationState === "published"
+          ? "Manage site"
+          : project.publicationState === "unpublished_changes"
+            ? "Review changes"
+            : "Review & publish";
+      publish.setAttribute("aria-label", publish.textContent + ": " + name);
+      publish.addEventListener("click", () => onPublish(project));
+      actions.appendChild(publish);
+    }
+    if (typeof onMore === "function") {
+      const more = doc.createElement("button");
+      more.type = "button";
+      more.textContent = "•••";
+      more.setAttribute("aria-label", "More options for " + name);
+      more.addEventListener("click", () => onMore(project, more));
+      actions.appendChild(more);
+    }
+    card.append(summary, actions);
+  } else card.append(summary, open);
   if (!hasDraft || typeof onPreview !== "function") {
     placeholder.setAttribute("aria-hidden", "true");
     return { card, open };

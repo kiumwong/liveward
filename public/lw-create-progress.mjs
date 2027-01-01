@@ -327,6 +327,8 @@ const REASON_COPY = {
   // allowance when shared capacity may be what ran out (Dot #1).
   "limit-personal": "You've used today's free generations. Your idea is kept.",
   "limit-shared": "Today's shared free allowance is used up. Your idea is kept.",
+  "limit-model":
+    "There isn't enough of today's shared free allowance left for this AI model. Your idea is kept. The default model needs less, so it may still work.",
   "limit-unknown": "Today's free generations are used up. Your idea is kept.",
   "sign-in":
     "Sign in to create your website. Your idea is kept — it didn’t count against your allowance.",
@@ -341,6 +343,26 @@ const REASON_COPY = {
     "Please confirm before creating. Your idea is kept — it didn’t count against your allowance.",
   "edit-brief": "Check your idea and try again. It didn’t count against your allowance.",
 };
+// Why a Google model failed (src/gemini-testing.mjs).
+const counted = (why) =>
+  why +
+  " That generation counted against your allowance. Your idea is kept. Trying again uses another generation.";
+Object.assign(REASON_COPY, {
+  ai_busy: counted(
+    "Google’s free model is too busy right now. Try again later or choose another model.",
+  ),
+  ai_quota: counted("Google’s free limit for this model is used up for now. Choose another model."),
+  ai_timeout: counted(
+    "Google’s model took too long to answer. Try a shorter idea or another model.",
+  ),
+  ai_model: counted("Google didn’t accept this request for this model. Choose another model."),
+  ai_length: counted("Google’s model ran out of room. Try a shorter idea or another model."),
+  ai_declined: counted("Google’s model declined this idea. Change it or choose another model."),
+  ai_format: counted(
+    "Google’s model answered, but not in a form we can turn into a website. Try again or choose another model.",
+  ),
+  ai_error: counted("Google’s model couldn’t finish. Choose another model."),
+});
 const COUNTED_COPY =
   "That didn’t generate, and that generation counted against your allowance. Your idea is kept. Trying again uses another generation.";
 export const reasonCopy = (reason) => REASON_COPY[reason] ?? COUNTED_COPY;
@@ -382,7 +404,7 @@ function fail(state, { counted, safeMessage, reason, resetAtUtc, limitScope } = 
         : c
           ? "counted"
           : "not-counted";
-  const scope = limitScope === "personal" || limitScope === "shared" ? limitScope : null;
+  const scope = ["personal", "shared", "model"].includes(limitScope) ? limitScope : null;
   const copy =
     r === "limit"
       ? REASON_COPY[`limit-${scope ?? "unknown"}`] + formatResetLocal(resetAtUtc)
@@ -726,15 +748,20 @@ export function mapCreateOutcome(result, { attemptId } = {}) {
                 : counted === null
                   ? "unconfirmed"
                   : counted
-                    ? "counted"
+                    ? sourceStatus === "failed_counted" &&
+                      Object.hasOwn(REASON_COPY, result?.reason)
+                      ? result.reason
+                      : "counted"
                     : "not-counted";
   const limitScope =
     reason === "limit"
       ? result?.reason === "personal_generate" || result?.reason === "personal_refine"
         ? "personal"
-        : result?.reason === "shared_attempts" || result?.reason === "shared_compute"
-          ? "shared"
-          : null
+        : result?.modelLimited === true
+          ? "model"
+          : result?.reason === "shared_attempts" || result?.reason === "shared_compute"
+            ? "shared"
+            : null
       : null;
   const resetAtUtc =
     reason === "limit" &&

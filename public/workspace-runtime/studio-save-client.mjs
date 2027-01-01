@@ -163,6 +163,7 @@ export function createStudioSaveClient({
     body,
     method = body === undefined ? "GET" : "POST",
     expectedStatus = 200,
+    readHeaders = undefined,
   ) {
     // No await between the epoch check and transport invocation.
     if (!currentContext()) return changed();
@@ -172,7 +173,9 @@ export function createStudioSaveClient({
       redirect: "error",
       cache: "no-store",
       ...(body === undefined
-        ? {}
+        ? readHeaders
+          ? { headers: readHeaders }
+          : {}
         : {
             headers: { "Content-Type": "application/json", "X-Liveward-Mutation": "1" },
             body: JSON.stringify(body),
@@ -438,16 +441,31 @@ export function createStudioSaveClient({
     };
   }
   return Object.freeze({
-    list() {
+    list({ dashboard = false } = {}) {
       return readOnly(async () => {
-        const result = await request("/api/projects");
+        const result = await request(
+          "/api/projects",
+          undefined,
+          "GET",
+          200,
+          dashboard ? { Accept: "application/vnd.liveward.dashboard+json" } : undefined,
+        );
         if (result.status !== "ok") return result;
         const value = result.value;
         if (
           !exactKeys(value, ["projects"]) ||
           !Array.isArray(value.projects) ||
           value.projects.length > 50 ||
-          !value.projects.every(validSummary) ||
+          !value.projects.every((p) => {
+            if (!dashboard || !p || !Object.hasOwn(p, "publicationState")) return validSummary(p);
+            const { publicationState, ...summary } = p;
+            return (
+              validSummary(summary) &&
+              ["private", "published", "unpublished_changes", "unconfirmed"].includes(
+                publicationState,
+              )
+            );
+          }) ||
           new Set(value.projects.map((p) => p.id)).size !== value.projects.length
         )
           return unknown();

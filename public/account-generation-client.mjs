@@ -271,6 +271,12 @@ function decode(raw, type, status, kind, structured = false) {
         (body.reason !== "personal_refine" || kind === "refine")
         ? { status: "limit", reason: body.reason }
         : null;
+    if (
+      body.status === "failed_counted" &&
+      exact(body, ["status", "reason"]) &&
+      /^ai_[a-z]{1,20}$/.test(body.reason)
+    )
+      return { status: "failed_counted", reason: body.reason };
     return exact(body, ["status"]) ? { status: body.status } : null;
   } catch {
     return null;

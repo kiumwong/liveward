@@ -9,6 +9,7 @@ import {
   createAccountGenerationStatusHttp,
   GENERATION_STATUS_PATH,
 } from "./account-generation-status.mjs";
+import { createTestingModelsHttp, geminiTesting, MODELS_PATH } from "./gemini-testing.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import {
   ACCOUNT_PHOTO_PATH,
@@ -110,6 +111,18 @@ export function createAccountWorkspaceCandidateRouter({
           readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
         })(request);
       }
+      if (path === MODELS_PATH) {
+        const accountBinding = await createWorkspaceAccountBinding({
+          mode,
+          db: env.DB.withSession("first-primary"),
+          key: localKey,
+        });
+        return await createTestingModelsHttp({
+          studioOrigin,
+          accountBinding,
+          gemini: geminiTesting(env),
+        })(request);
+      }
       if (reference || photo) {
         const accountBinding = await createWorkspaceAccountBinding({
           mode,
@@ -163,6 +176,7 @@ export function createAccountWorkspaceCandidateRouter({
           // Only where the owner can turn the form on when publishing.
           forms: canPublish && publishing.forms === true,
           photos: studioPhotoInspirationEnabled(env),
+          gemini: geminiTesting(env),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }
@@ -188,6 +202,7 @@ export function createAccountWorkspaceCandidateRouter({
         studioOrigin,
         db: env.DB,
         key: localKey,
+        dashboardPublication: !!publishing,
         // Off unless this exact switch is set (#69); not set anywhere.
         sectionEditing: structuredGenerationEnabled(env),
         rollingAutosave: mode === "test" && rollingAutosave === true,

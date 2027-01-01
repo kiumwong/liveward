@@ -2555,6 +2555,26 @@ async function bootstrapStudioJoinInner({
   });
   generationRef.current = generation;
   let creatingFromPrompt = false;
+  // Create is making a new website: none is open, or the open one has never been saved. Refine,
+  // and Create over a saved page, never count.
+  let newWebsiteRunning = false;
+  const openWebsiteHasSavedPage = () => {
+    try {
+      if ((appSeam?.getCurrentProjectId?.() ?? null) === null) return false;
+      const head = mount.readCanonicalHead?.();
+      return !head || head.revisionId !== null;
+    } catch {
+      return true;
+    }
+  };
+  // The tab was hidden with its lease kept: on return nothing shows until the session is checked.
+  let viewCovered = false;
+  const coverView = (on) => {
+    viewCovered = on;
+    const view = doc.getElementById?.("studioMain");
+    if (on) view?.setAttribute?.("data-account-check", "pending");
+    else view?.removeAttribute?.("data-account-check");
+  };
   let waitingForAccount = false;
   // The account the page last showed as signed in, so a press is never sent as another one.
   let displayedAccountRef = null;
@@ -2612,6 +2632,14 @@ async function bootstrapStudioJoinInner({
       }
       if (statusLine?.textContent === checking) statusLine.textContent = "";
     }
+    newWebsiteRunning = kind === "generate" && !openWebsiteHasSavedPage();
+    try {
+      return await runSubmit(kind, inspiration, say);
+    } finally {
+      newWebsiteRunning = false;
+    }
+  };
+  const runSubmit = async (kind, inspiration, say) => {
     let r = await generation.submit(kind, inspiration);
     const noWebsiteOpen = (x) =>
       x.status === "blocked" &&
@@ -2781,6 +2809,7 @@ async function bootstrapStudioJoinInner({
       ports &&
       (lifecycleHolds + (creatingFromPrompt ? 1 : 0) > 0 ||
         draftNeedsProtection() ||
+        viewCovered ||
         protectingEditor)
     ) {
       const held = ports.getIdentity();
@@ -2802,8 +2831,24 @@ async function bootstrapStudioJoinInner({
         } catch {
           kept = false;
         }
-        if (kept) return ports.getIdentity();
+        if (kept) {
+          if (viewCovered) {
+            coverView(false);
+            // A covered element cannot hold focus: put it on the screen that is showing now.
+            const at = ["editorHeading", "lw-landing-progress-heading"]
+              .map((id) => doc.getElementById?.(id))
+              .find((el) => el?.checkVisibility?.());
+            at?.focus?.({ preventScroll: true });
+          }
+          return ports.getIdentity();
+        }
       }
+    }
+    if (viewCovered) {
+      if (!lifecycleCurrent()) return null;
+      // Not confirmed as the same session: fence, which clears the old view, before showing it.
+      ports?.invalidate();
+      coverView(false);
     }
     const presentationToken = ++presentationRefresh;
     const sequenceAtStart = returnSequence;
@@ -2932,6 +2977,8 @@ async function bootstrapStudioJoinInner({
       logout: doc.getElementById?.("publicAccountLogout"),
       refresh: refreshIdentity,
       start: true,
+      keepWhileHidden: () => newWebsiteRunning,
+      onKept: () => coverView(true),
     });
     lifecycleRef = lifecycle;
     await lifecycle.initial?.catch(() => {});
@@ -3013,6 +3060,7 @@ export function createCreationContract({
     return true;
   };
   let busy = false;
+  let loadTestingModels = null;
   let referenceClient = null;
   let photos = false;
   // Checked links for one account, by URL: Create reuses exactly what was
@@ -3051,6 +3099,26 @@ export function createCreationContract({
       referenceClient = client;
       photos = options.photos === true && typeof client.resolvePhoto === "function";
     },
+    // Founder testing models (gemini-testing.mjs). They join the page's own model
+    // list, which the canonical flow reads, only while the server offers them.
+    enableTestingModels(load) {
+      if (typeof load === "function") loadTestingModels = load;
+    },
+    async testingModels() {
+      const models = loadTestingModels ? await loadTestingModels() : [];
+      const box = doc?.getElementById?.("model");
+      if (box) {
+        for (const o of [...box.options]) if (o.dataset.testing) o.remove();
+        for (const { id, label } of models) {
+          const o = doc.createElement("option");
+          o.value = id;
+          o.textContent = label;
+          o.dataset.testing = "true";
+          box.append(o);
+        }
+      }
+      return models;
+    },
     // What happened to a generation whose response this page never received (#245).
     attemptRecovery,
     // Declared only because tests/creation-contract-templates.test.mjs proves, for every
@@ -3071,6 +3139,12 @@ export function createCreationContract({
       const tpl = input.selectedTemplate ?? -1;
       if (!Number.isInteger(tpl) || tpl < -1)
         return freeze({ status: "blocked", reason: "invalid_input" });
+      // The chosen AI model applies to this one creation. Refinement keeps the server's
+      // default: a page can be too long for the smaller models.
+      const modelBox = doc?.getElementById?.("model");
+      const model = input.model ?? "auto";
+      if (model !== "auto" && ![...(modelBox?.options ?? [])].some((o) => o.value === model))
+        return freeze({ status: "blocked", reason: "invalid_input", counted: false });
       // The signed-in session is captured BEFORE anything is sent; no verified session, no create.
       const before = identityHolder?.get?.();
       if (!before?.accountRef) return freeze({ status: "blocked", reason: "unverified" });
@@ -3087,6 +3161,7 @@ export function createCreationContract({
         // A fresh creation never inherits an old or template name: blank clears the box,
         // so the canonical flow applies its neutral default name.
         setBox("title", name);
+        if (modelBox) modelBox.value = model;
         // Keep the identity check above on the original objects. Only add
         // selected IDs that actually appeared on this source.
         const selectedReferences = references.map((ref, i) => {
@@ -3122,6 +3197,7 @@ export function createCreationContract({
           },
         });
       } finally {
+        if (modelBox) modelBox.value = "auto";
         busy = false;
       }
     },

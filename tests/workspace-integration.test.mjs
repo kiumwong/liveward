@@ -663,3 +663,109 @@ test("Studio save controller reconciles lost receipt and reopens exact document 
   assert.equal(reopened.status, "ok");
   assert.equal(reopened.project.revision.html, latestHtml);
 });
+
+// Dashboard details are negotiated only by the current client: old tabs keep
+// their exact summary shape; no public data or other owner's project crosses
+// the bound list. These are synthetic D1 rows, not production.
+test("dashboard status reads settled publication and saved revisions without document fetch", async (t) => {
+  const db = await localD1(t);
+  const { workspacePublicationSchema } = await import("../src/workspace/publication.mjs");
+  await db.batch(workspacePublicationSchema.map((sql) => db.prepare(sql)));
+  const store = createD1WorkspaceStore(db, { dashboardPublication: true });
+  const a = { sessionDigest: await digestToken(TOKENS.a), now };
+  const b = { sessionDigest: await digestToken(TOKENS.b), now };
+  const ids = {};
+  for (const [name, context] of [
+    ["Private", a],
+    ["Published", a],
+    ["Unpublished", a],
+    ["Pending", a],
+    ["Other account", b],
+  ]) {
+    const result = await store.create({
+      ...context,
+      operationId: uid(),
+      title: name,
+      brief: "synthetic",
+    });
+    assert.equal(result.status, "ok");
+    ids[name] = result.project.id;
+  }
+  for (const [name, epoch, servedEpoch, same] of [
+    ["Published", 1, 1, true],
+    ["Unpublished", 1, 1, false],
+    ["Pending", 2, 1, true],
+    ["Other account", 1, 1, true],
+  ]) {
+    const saved = uid();
+    await db
+      .prepare("UPDATE workspace_projects SET revision_id=?,draft_version=1 WHERE id=?")
+      .bind(saved, ids[name])
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO publications
+      (project_id,site_id,epoch,desired_revision,confirmed_epoch,confirmed_revision,confirmed_state,served_epoch,served_revision,served_state,served_at)
+      VALUES(?,?,?,?,?,?,'live',?,?,'live',?)`,
+      )
+      .bind(
+        ids[name],
+        name.toLowerCase().replaceAll(" ", "-"),
+        epoch,
+        saved,
+        servedEpoch,
+        same ? saved : uid(),
+        servedEpoch,
+        same ? saved : uid(),
+        now,
+      )
+      .run();
+  }
+  const run = createWorkspaceHttp({ mode: "test", studioOrigin: origin, store, clock: () => now });
+  const list = async (token, dashboard) =>
+    (
+      await run(
+        new Request(origin + "/api/projects", {
+          headers: {
+            Cookie: "__Host-liveward_session=" + token,
+            Origin: origin,
+            ...(dashboard ? { Accept: "application/vnd.liveward.dashboard+json" } : {}),
+          },
+        }),
+      )
+    ).json();
+  const legacy = await list(TOKENS.a, false);
+  assert.equal(legacy.projects.length, 4);
+  assert.ok(legacy.projects.every((p) => !("publicationState" in p)));
+  const detailed = await list(TOKENS.a, true);
+  assert.deepEqual(
+    Object.fromEntries(detailed.projects.map((p) => [p.title, p.publicationState])),
+    {
+      Private: "private",
+      Published: "published",
+      Unpublished: "unpublished_changes",
+      Pending: "unconfirmed",
+    },
+  );
+  assert.deepEqual(
+    (await list(TOKENS.b, true)).projects.map((p) => p.title),
+    ["Other account"],
+  );
+  assert.ok(detailed.projects.every((p) => !("brief" in p) && !("html" in p)));
+  const client = createStudioSaveClient({
+    mode: "test",
+    transport: (path, init) =>
+      run(
+        new Request(origin + path, {
+          ...init,
+          headers: {
+            ...init.headers,
+            Cookie: "__Host-liveward_session=" + TOKENS.a,
+            Origin: origin,
+          },
+        }),
+      ),
+  });
+  assert.equal((await client.list({ dashboard: true })).status, "ok");
+  assert.equal((await client.list()).status, "ok");
+});

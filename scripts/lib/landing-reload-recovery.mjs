@@ -63,7 +63,7 @@ export async function rehearseReloadDuringCreate({
       };
       const useCheapModel = () =>
         page.evaluate(() => {
-          const model = globalThis.document.getElementById("model");
+          const model = globalThis.document.getElementById("lw-landing-model");
           model.value = "gemma";
           model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
         });
