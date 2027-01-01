@@ -85,24 +85,53 @@ export async function reservePhotoCheck(db, accountId, now = Date.now()) {
   return reserved.results.length === 2;
 }
 
+const MAX_PHOTO_SIDE = 1600;
+// Width and height from the file header, or null. Pixel data is never decoded here.
+function pixelSize(type, b) {
+  const be = (i) => (b[i] << 8) | b[i + 1];
+  const le = (i) => b[i] | (b[i + 1] << 8);
+  if (type === "png") {
+    if (b.length < 24 || be(16) || be(20)) return null;
+    return [be(18), be(22)];
+  }
+  if (type === "webp") {
+    if (b.length < 30) return null;
+    const chunk = String.fromCharCode(...b.subarray(12, 16));
+    if (chunk === "VP8X") return [(le(24) | (b[26] << 16)) + 1, (le(27) | (b[29] << 16)) + 1];
+    if (chunk === "VP8 ") return [le(26) & 0x3fff, le(28) & 0x3fff];
+    if (chunk === "VP8L")
+      return [(le(21) & 0x3fff) + 1, ((b[22] >> 6) | (b[23] << 2) | ((b[24] & 0x0f) << 10)) + 1];
+    return null;
+  }
+  // JPEG: walk the segments to the frame header.
+  for (let i = 2; i + 8 < b.length && b[i] === 0xff; i += 2 + be(i + 2)) {
+    const marker = b[i + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
+      return [be(i + 7), be(i + 5)];
+    if (be(i + 2) < 2) return null;
+  }
+  return null;
+}
+
 // The browser always sends a re-encoded copy; anything else is refused unread.
 export function photoInput(value) {
   if (typeof value !== "string" || value.length > MAX_PHOTO_CHARS) return null;
   const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
   if (!match) return null;
-  let head;
+  let bytes;
   try {
-    atob(match[2]);
-    head = atob(match[2].slice(0, 16));
+    bytes = Uint8Array.from(atob(match[2]), (c) => c.charCodeAt(0));
   } catch {
     return null;
   }
+  const head = String.fromCharCode(...bytes.subarray(0, 12));
   const real = {
     jpeg: head.startsWith("\xff\xd8\xff"),
     png: head.startsWith("\x89PNG\r\n\x1a\n"),
     webp: head.startsWith("RIFF") && head.slice(8, 12) === "WEBP",
   }[match[1]];
-  return real ? value : null;
+  const size = real && pixelSize(match[1], bytes);
+  return size && size.every((n) => n > 0 && n <= MAX_PHOTO_SIDE) ? value : null;
 }
 
 const fail = (code, status = 502) => {

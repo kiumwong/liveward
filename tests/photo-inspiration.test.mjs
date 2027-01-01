@@ -29,7 +29,8 @@ import { loadPhotoInspirationFlag } from "../public/studio-landing-config-client
 const origin = "https://studio.example.invalid";
 const accountRef = "w1_" + "A".repeat(43);
 const png =
-  "data:image/png;base64," + Buffer.from("\x89PNG\r\n\x1a\nsynthetic", "latin1").toString("base64");
+  "data:image/png;base64," +
+  Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0", "latin1").toString("base64");
 const look = {
   colors: ["#AA5533", "#fff8ee"],
   mood: ["Warm", "rustic"],
@@ -171,6 +172,27 @@ test("the AI is not asked without a session, permission, a real image and room i
     if (status !== 429) assert.equal(f.reserved(), 0);
   }
   for (const type of ["svg+xml", "gif"]) assert.equal(photoInput(png.replace("png", type)), null);
+  // Larger than the page ever sends, in each format, read from the file header only.
+  const image = (type, bytes) =>
+    photoInput("data:image/" + type + ";base64," + Buffer.from(bytes).toString("base64"));
+  const jpegOf = (w) => [
+    ...[0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0],
+    ...[0xff, 0xc0, 0, 11, 8, 1, 0, w >> 8, w & 255, 1, 0, 0],
+  ];
+  const webpOf = (chunk, rest) => [...Buffer.from("RIFF\0\0\0\0WEBP" + chunk), ...rest];
+  const pad = (n) => Array(n).fill(0);
+  const vp8x = (w) => webpOf("VP8X", [...pad(8), (w - 1) & 255, (w - 1) >> 8, 0, 99, 0, 0]);
+  const vp8 = (w) => webpOf("VP8 ", [...pad(10), w & 255, w >> 8, 100, 0]);
+  const vp8l = (w) => webpOf("VP8L", [...pad(5), (w - 1) & 255, (w - 1) >> 8, 1, ...pad(6)]);
+  for (const [type, make] of [
+    ["jpeg", jpegOf],
+    ["webp", vp8x],
+    ["webp", vp8],
+    ["webp", vp8l],
+  ]) {
+    assert.ok(image(type, make(1600)), type);
+    assert.equal(image(type, make(1601)), null, type);
+  }
   // Signed out while the AI was working: no answer for the ended session.
   const late = await route({ sessions: ["authenticated", "anonymous"] }).handle(request());
   assert.equal(late.status, 401);

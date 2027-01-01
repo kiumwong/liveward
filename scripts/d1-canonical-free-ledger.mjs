@@ -1,4 +1,5 @@
 import { readFreeQuota } from "../src/free-quota-projection.mjs";
+import { PHOTO_NEURONS, reservePhotoCheck } from "../src/photo-inspiration.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -557,6 +558,34 @@ try {
   await setPhoto(75);
   assert.equal((await readFreeQuota(b, photoContext)).sharedComputeExhausted, false);
   assert.equal((await reserve(b, withPhotos)).status, "reserved");
+  // Both at once with room for only one: 9,965 used, a photo needs 35 and a generation 25.
+  assert.equal(PHOTO_NEURONS, 35);
+  const wins = { photo: 0, generation: 0 };
+  for (let round = 0; round < 8; round++) {
+    const name = "acct-photo-race-" + round;
+    const racer = await session(name);
+    await a.batch([
+      sql("UPDATE generation_quota SET count=20 WHERE day=?", time.day),
+      sql("UPDATE generation_quota SET count=9965 WHERE day=?", "!neurons:" + time.day),
+      sql("DELETE FROM generation_quota WHERE day>='!photo:' AND day<'!photo;'"),
+    ]);
+    const photo = () => reservePhotoCheck(round % 2 ? a : b, name).catch(() => false);
+    const generation = () =>
+      reserve(round % 2 ? b : a, req(racer, name, "photo-race-" + round, "generation"));
+    const [first, second] = await Promise.all(
+      round % 4 < 2 ? [photo(), generation()] : [generation(), photo()],
+    );
+    const [photoWon, made] = round % 4 < 2 ? [first, second] : [second, first];
+    assert.equal(Number(photoWon) + Number(made.status === "reserved"), 1);
+    wins[photoWon ? "photo" : "generation"]++;
+    const held = await sql(
+      "SELECT SUM(count) AS n FROM generation_quota WHERE day IN (?,?)",
+      "!neurons:" + time.day,
+      "!photo:" + time.day,
+    ).first("n");
+    assert.equal(held, photoWon ? 10000 : 9990);
+  }
+  console.log("PASS photo check against generation at the ceiling, two runtimes:", wins);
   console.log(
     "PASS: canonical Free ledger fences, retries, quotas, dispatch/settlement, rollover and cleanup (real local Workerd D1)",
   );
