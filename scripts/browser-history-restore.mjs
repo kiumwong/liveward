@@ -20,7 +20,7 @@ const html = (label) => "<html><body>" + label + "</body></html>";
 import { chromium } from "playwright-core";
 import { stageWorkspaceBrowserAssets } from "./stage-workspace-browser.mjs";
 
-async function run(width, preflight, rolling = false, nativeStudio = false) {
+async function run(width, preflight, rolling = false, nativeStudio = false, dashboardOnly = false) {
   const root = await mkdtemp(join(tmpdir(), "lw60-d1-history-"));
   const mf = new Miniflare({
     resourcePersistencePath: join(root, "data"),
@@ -77,7 +77,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     ]);
     let activeSession = session;
     const alternateSession = Buffer.alloc(32, 8).toString("base64url");
-    if (nativeStudio) {
+    if (nativeStudio || dashboardOnly) {
       const alternate = uid(),
         alternateDigest = await digestToken(alternateSession);
       const alternateState = "synthetic-history-alternate";
@@ -131,6 +131,8 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     let restoreWrites = 0,
       dropRestore = false,
       dropRolling = false;
+    let holdHistoryPreview = false,
+      releaseHistoryPreview = null;
     const requests = [];
     const transport = async (path, init = {}) => {
       const headers = new Headers(init.headers);
@@ -139,6 +141,12 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       const method = init.method ?? "GET";
       requests.push({ path, method });
       const response = await route(new Request(origin + path, { ...init, headers }), env);
+      if (method === "GET" && /\/history\/[^/]+$/.test(path) && holdHistoryPreview) {
+        holdHistoryPreview = false;
+        await new Promise((resolve) => {
+          releaseHistoryPreview = resolve;
+        });
+      }
       if (method === "PUT" && path.endsWith("/rolling-draft") && dropRolling) {
         dropRolling = false;
         assert.equal(response.status, 200);
@@ -204,7 +212,10 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     assert.equal(second.draftVersion, 2);
 
     const stage = join(root, "runtime");
-    await stageWorkspaceBrowserAssets({ mode: "test", outputDir: stage });
+    await stageWorkspaceBrowserAssets({
+      mode: dashboardOnly ? "production" : "test",
+      outputDir: stage,
+    });
     assert.equal((await (await read(path)).json()).project.revisionId, second.revisionId);
     if (preflight) {
       console.log("PASS synthetic local D1 setup and staged browser graph (no browser)");
@@ -232,9 +243,9 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       let homeClicks=0;
       document.getElementById("homeButton").addEventListener("click",()=>homeClicks++);
       window.fixtureHomeClicks=()=>homeClicks;
-      const ports=createVerifiedWorkspacePorts({mode:"test",generated,fetchFn:fetch.bind(window),
+      const ports=createVerifiedWorkspacePorts({mode:${dashboardOnly ? "generated.productionMode" : '"test"'},generated,fetchFn:fetch.bind(window),
         hide:()=>{},readIndexedDB:()=>indexedDB,allowTransfer:()=>true,allowBriefTransfer:()=>true,
-        name:"lw-test-history-native",rollingAutosave:${rolling}});
+        name:"${dashboardOnly ? "lw-workspace-v1-history-native" : "lw-test-history-native"}",rollingAutosave:${rolling}});
       await ports.refresh();
       mount=createStudioMount({document,fetchFn:fetch.bind(window),events:window,
         flags:{workspaceMountEnabled:true,canonicalClientEnabled:true},
@@ -247,6 +258,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       await mount.refreshProjects();
       document.body.dataset.fixtureReady="yes";
       window.fixtureHead=()=>mount.readCanonicalHead();
+      window.fixtureRefresh=()=>mount.refreshProjects();
     `;
     await context.route("**/*", async (intercept) => {
       const req = intercept.request();
@@ -387,6 +399,104 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       return;
     }
     await page.getByRole("heading", { name: "My websites", level: 1 }).waitFor();
+    if (dashboardOnly) {
+      const more = page.getByRole("button", { name: "More options for Cafe", exact: true });
+      await more.click();
+      await page.getByRole("button", { name: "Version history", exact: true }).click();
+      await page
+        .getByRole("button", { name: /Saved version/ })
+        .first()
+        .click();
+      const dialog = page.locator(".lw-v8-project-dialog[open]");
+      await dialog.getByRole("heading", { name: "Compare drafts" }).waitFor();
+      await dialog.getByRole("button", { name: "Restore to draft" }).waitFor();
+      assert.equal(await dialog.locator("iframe").count(), 2);
+      await dialog.getByRole("button", { name: "Back to history" }).click();
+      await dialog
+        .getByRole("button", { name: /Saved version/ })
+        .first()
+        .waitFor();
+      await dialog.getByRole("button", { name: "Close" }).click();
+      assert.equal(restoreWrites, 0);
+      // Fence a held old-account preview before a different account paints.
+      await more.click();
+      await page.getByRole("button", { name: "Version history", exact: true }).click();
+      holdHistoryPreview = true;
+      await page
+        .getByRole("button", { name: /Saved version/ })
+        .first()
+        .click();
+      const waitUntil = Date.now() + 8000;
+      while (!releaseHistoryPreview && Date.now() < waitUntil)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(releaseHistoryPreview);
+      activeSession = alternateSession;
+      await page.evaluate(() => globalThis.dispatchEvent(new globalThis.PopStateEvent("popstate")));
+      await dialog.waitFor({ state: "detached" });
+      releaseHistoryPreview();
+      assert.equal(restoreWrites, 0);
+      activeSession = session;
+      await page.reload();
+      await ready();
+      await more.click();
+      await page.getByRole("button", { name: "Version history", exact: true }).click();
+      await page
+        .getByRole("button", { name: /Saved version/ })
+        .first()
+        .click();
+      dropRestore = true;
+      await page.getByRole("button", { name: "Restore to draft" }).click();
+      await page.getByRole("button", { name: "Check restore status" }).waitFor();
+      assert.equal(restoreWrites, 1);
+      // A lost acknowledgement retains the visible read-only recovery route.
+      assert.equal(await dialog.getByRole("button", { name: "Close" }).isDisabled(), true);
+      assert.equal(
+        await dialog
+          .getByRole("button", { name: "Check restore status" })
+          .evaluate((button) => button === globalThis.document.activeElement),
+        true,
+      );
+      await page.keyboard.press("Escape");
+      assert.equal(await dialog.count(), 1);
+      assert.equal(
+        await dialog.getByRole("button", { name: "Check restore status" }).isVisible(),
+        true,
+      );
+      const requestsBeforeRefresh = requests.length;
+      assert.equal(
+        await page.evaluate(async () => (await globalThis.fixtureRefresh()).reason),
+        "restore_pending",
+      );
+      assert.equal(requests.length, requestsBeforeRefresh);
+      assert.equal(await dialog.count(), 1);
+      dropRestore = false;
+      const checkStart = requests.length;
+      await page.getByRole("button", { name: "Check restore status" }).click();
+      await page.waitForFunction(
+        (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
+        html("One"),
+      );
+      assert.ok(requests.slice(checkStart).every((row) => row.method === "GET"));
+      const restored = (await (await read(path)).json()).project;
+      assert.equal(restored.draftVersion, 3);
+      assert.equal(restored.revision.html, html("One"));
+      assert.equal(restoreWrites, 1);
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(pageErrors, []);
+      assert.equal(
+        await page.evaluate(
+          () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+        ),
+        false,
+      );
+      console.log(
+        "PASS Direct V8 dashboard More → history → compare → cancel no write → restore exact revision at " +
+          width +
+          "px",
+      );
+      await context.close();
+      return;
+    }
     const search = page.locator("#lw-workspace-project-search");
     await search.fill("Cafe");
     assert.equal(await page.getByText("Another website", { exact: true }).isVisible(), false);
@@ -705,10 +815,13 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
 const preflight = process.argv.includes("--preflight");
 const nativeStudio = process.argv.includes("--rolling-studio");
 const rollingOnly = process.argv.includes("--rolling") || nativeStudio;
-if (preflight) await run(1440, true, rollingOnly);
+if (process.argv.includes("--dashboard-history-only")) {
+  for (const width of [1440, 390]) await run(width, false, false, false, true);
+} else if (preflight) await run(1440, true, rollingOnly);
 else {
   for (const width of [1440, 390]) await run(width, false, rollingOnly, nativeStudio);
   if (!rollingOnly && !process.argv.includes("--history-only")) {
+    for (const width of [1440, 390]) await run(width, false, false, false, true);
     for (const width of [1440, 390]) await run(width, false, true, false);
     for (const width of [1440, 390]) await run(width, false, true, true);
   }
