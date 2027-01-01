@@ -11,6 +11,7 @@ export function createVerifiedWorkspacePorts({
   allowTransfer,
   allowBriefTransfer,
   name,
+  rollingAutosave = false,
 } = {}) {
   if (
     (mode !== "test" && !(typeof mode === "symbol" && mode === generated?.productionMode)) ||
@@ -111,6 +112,7 @@ export function createVerifiedWorkspacePorts({
         allowBriefTransfer,
         // #69: an unchanged section-based Create page keeps its sections.
         sectionsFor: generatedSectionsFor,
+        rollingAutosave: mode === "test" && rollingAutosave === true,
       }),
     currentBuffer: () => controller.current(),
   });

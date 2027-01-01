@@ -61,7 +61,8 @@ const validRecord = (r, projectId) =>
   version(r.draftVersion) &&
   (r.draftVersion === 0 ? r.baseRevisionId === null : id(r.baseRevisionId)) &&
   typeof r.contentHash === "string" &&
-  /^[0-9a-f]{64}$/.test(r.contentHash);
+  /^[0-9a-f]{64}$/.test(r.contentHash) &&
+  (r.rollingToken === undefined || (id(r.rollingToken) && r.draftVersion > 0));
 
 // A section revision opens in Studio as the page the trusted renderer makes
 // for it, without the renderer's CSP meta: the same bytes section-based
@@ -95,8 +96,10 @@ export function createStudioSaveClient({
   // section-based Create rendered into these page bytes, or null. Only a
   // first Save of a new website uses it; anything else saves the HTML.
   sectionsFor = null,
+  rollingAutosave = false,
 } = {}) {
   const enabled = studioModeAllowed(mode);
+  const rollingEnabled = mode === "test" && rollingAutosave === true;
   const firstSaveSections = (html) => {
     try {
       const s = typeof sectionsFor === "function" ? sectionsFor(html) : null;
@@ -163,6 +166,11 @@ export function createStudioSaveClient({
     if (response.status === 409 && exactError(value, "session_changed")) return changed();
     if (response.status === 409 && exactError(value, "conflict")) {
       return { status: "conflict" };
+    }
+    if (rollingEnabled && response.status === 409 && path.includes("/rolling-draft")) {
+      for (const status of ["stale_base", "unsupported_revision"]) {
+        if (exactError(value, status)) return { status };
+      }
     }
     if (response.status === 503 && exactError(value, "capacity_unavailable")) {
       return { status: "capacity" };
@@ -274,16 +282,24 @@ export function createStudioSaveClient({
     // section revision; every other Save stores the HTML document (#69).
     const sections =
       record.draftVersion === 0 && record.baseRevisionId === null ? firstSaveSections(html) : null;
-    const result = await request(route(record.projectId) + "/draft", {
-      operationId: record.operationId,
-      baseRevisionId: record.baseRevisionId,
-      draftVersion: record.draftVersion,
-      ...(sections ? { revision: sections } : { document: { documentContractVersion: 1, html } }),
-    });
+    if (record.rollingToken !== undefined && !rollingEnabled) return unknown();
+    const result = await request(
+      route(record.projectId) + (record.rollingToken ? "/rolling-draft/promote" : "/draft"),
+      {
+        operationId: record.operationId,
+        baseRevisionId: record.baseRevisionId,
+        draftVersion: record.draftVersion,
+        ...(record.rollingToken ? { expectedToken: record.rollingToken } : {}),
+        ...(sections ? { revision: sections } : { document: { documentContractVersion: 1, html } }),
+      },
+    );
     // A terminal refusal after a previous unknown attempt is not sufficient
     // to discard that original operation. Keep the journal for status check.
     if (result.status !== "ok") {
-      if (firstAttempt && (result.status === "capacity" || result.status === "conflict")) {
+      if (
+        firstAttempt &&
+        ["capacity", "conflict", "stale_base", "unsupported_revision"].includes(result.status)
+      ) {
         if (!currentContext()) return changed();
         if (!(await journal.clear(record.projectId, record.operationId))) return unknown();
       }
@@ -324,6 +340,30 @@ export function createStudioSaveClient({
       busy.delete(projectId);
     }
   }
+  async function readRollingSnapshot(projectId) {
+    if (!rollingEnabled) return { status: "disabled" };
+    if (!id(projectId)) return { status: "invalid" };
+    const r = await request(route(projectId) + "/rolling-draft");
+    if (r.status !== "ok") return r;
+    const value = r.value;
+    if (!exactKeys(value, ["rolling"])) return unknown();
+    if (value.rolling === null) return { status: "ok", rolling: null };
+    const slot = value.rolling;
+    if (
+      !exactKeys(slot, ["token", "baseRevisionId", "draftVersion", "html", "updatedAt", "stale"]) ||
+      !id(slot.token) ||
+      !id(slot.baseRevisionId) ||
+      !version(slot.draftVersion) ||
+      slot.draftVersion < 1 ||
+      !validPrivateDocument({ documentContractVersion: 1, html: slot.html }) ||
+      !Number.isSafeInteger(slot.updatedAt) ||
+      slot.updatedAt < 0 ||
+      typeof slot.stale !== "boolean"
+    )
+      return unknown();
+    return { status: "ok", rolling: slot };
+  }
+
   // List and history do not acquire the mutation lock, touch the journal,
   // or perform Save/Check. They may run with denied IndexedDB; the mounted
   // caller must still fence paint against its own current project and epoch.
@@ -448,8 +488,13 @@ export function createStudioSaveClient({
     reopen(projectId) {
       return guarded(projectId, () => current(projectId));
     },
-    save({ projectId, baseRevisionId, draftVersion, html } = {}) {
+    save({ projectId, baseRevisionId, draftVersion, html, rollingToken } = {}) {
       return guarded(projectId, async () => {
+        if (
+          rollingToken !== undefined &&
+          (!rollingEnabled || !id(rollingToken) || draftVersion < 1)
+        )
+          return { status: "invalid" };
         if (
           !version(draftVersion) ||
           !(draftVersion === 0 ? baseRevisionId === null : id(baseRevisionId)) ||
@@ -473,12 +518,18 @@ export function createStudioSaveClient({
         ) {
           return { status: "conflict" };
         }
+        if (rollingEnabled && draftVersion > 0 && rollingToken === undefined) {
+          const working = await readRollingSnapshot(projectId);
+          if (working.status !== "ok") return working;
+          if (working.rolling) return { status: "rolling_resolution_required" };
+        }
         const record = {
           projectId,
           operationId: newId(),
           baseRevisionId,
           draftVersion,
           contentHash: await hash(html),
+          ...(rollingToken !== undefined ? { rollingToken } : {}),
         };
         if (!validRecord(record, projectId)) return { status: "invalid" };
         // Reserve atomically before the first write. Journal stores no HTML.
@@ -489,6 +540,73 @@ export function createStudioSaveClient({
         // Only a definitive write refusal on the first attempt clears the
         // journal. A failed confirmation read must preserve the operation.
         return dispatch(record, html, true);
+      });
+    },
+    // Local rolling mode. The lease-bound caller holds the token from an
+    // exact read/ack. An unconfirmed write is resolved by reading the slot;
+    // never silently replay or proceed with another token.
+    readRolling(projectId) {
+      return readOnly(() => readRollingSnapshot(projectId));
+    },
+    putRolling({ projectId, operationId, baseRevisionId, draftVersion, expectedToken, html } = {}) {
+      return guarded(projectId, async () => {
+        if (!rollingEnabled) return { status: "disabled" };
+        if (
+          !id(operationId) ||
+          !id(baseRevisionId) ||
+          !version(draftVersion) ||
+          draftVersion < 1 ||
+          !(expectedToken === null || id(expectedToken)) ||
+          operationId === expectedToken ||
+          !validPrivateDocument({ documentContractVersion: 1, html })
+        )
+          return { status: "invalid" };
+        if ((await allowTransfer(html)) !== true) return { status: "local_only" };
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        if (pending.record) return { status: "pending_operation" };
+        const live = await current(projectId, { render: false });
+        if (live.status === "structured") return { status: "unsupported_revision" };
+        if (live.status !== "ok") return live;
+        if (
+          live.project.revisionId !== baseRevisionId ||
+          live.project.draftVersion !== draftVersion
+        )
+          return { status: "conflict" };
+        const r = await request(
+          route(projectId) + "/rolling-draft",
+          {
+            operationId,
+            baseRevisionId,
+            draftVersion,
+            expectedToken,
+            document: { documentContractVersion: 1, html },
+          },
+          "PUT",
+        );
+        if (r.status !== "ok") return r;
+        if (
+          !exactKeys(r.value, ["token", "baseRevisionId", "draftVersion"]) ||
+          r.value.token !== operationId ||
+          r.value.baseRevisionId !== baseRevisionId ||
+          r.value.draftVersion !== draftVersion
+        )
+          return unknown();
+        return { status: "confirmed", ...r.value };
+      });
+    },
+    discardRolling({ projectId, expectedToken, confirmed = false } = {}) {
+      return guarded(projectId, async () => {
+        if (!rollingEnabled) return { status: "disabled" };
+        if (confirmed !== true || !id(expectedToken)) return { status: "invalid" };
+        const pending = await readPending(projectId);
+        if (pending.status) return pending;
+        if (pending.record) return { status: "pending_operation" };
+        const r = await request(route(projectId) + "/rolling-draft/discard", { expectedToken });
+        if (r.status !== "ok") return r;
+        return exactKeys(r.value, ["rolling"]) && r.value.rolling === null
+          ? { status: "confirmed" }
+          : unknown();
       });
     },
     check(projectId, { includeContext = false } = {}) {

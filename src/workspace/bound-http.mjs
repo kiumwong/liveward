@@ -5,6 +5,7 @@ import { createWorkspaceAccountBinding } from "./account-binding.mjs";
 import { createD1WorkspaceStore } from "./d1.mjs";
 import { createWorkspaceHttp } from "./http.mjs";
 import { createRevisionStore } from "./revisions.mjs";
+import { createRollingAutosaveStore } from "./rolling-autosave.mjs";
 import { createProjectRevisionRestore } from "./project-revision-restore.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { createAccountGenerationDelivery } from "../account-generation-delivery.mjs";
@@ -24,6 +25,7 @@ export async function createBoundWorkspaceHttp({
   clock = Date.now,
   sectionEditing = false,
   historyRestore = false,
+  rollingAutosave = false,
 }) {
   const sourceFence = workspaceSourceFence(mode);
   const accountBinding = await createWorkspaceAccountBinding({ mode, db, key, clock });
@@ -50,12 +52,21 @@ export async function createBoundWorkspaceHttp({
       clock,
       sectionEditing: sectionEditing === true,
       historyRestore: historyRestore === true,
+      rollingAutosave: mode === "test" && rollingAutosave === true,
       bindStores: (expectedAccountId) => {
         owner = expectedAccountId;
-        const revisions = createRevisionStore(db, { expectedAccountId, sourceFence });
+        const revisions = createRevisionStore(db, {
+          expectedAccountId,
+          sourceFence,
+          rollingAutosave: mode === "test" && rollingAutosave === true,
+        });
         return {
           store: createD1WorkspaceStore(db, { expectedAccountId, sourceFence }),
           revisions,
+          rolling:
+            mode === "test" && rollingAutosave === true
+              ? createRollingAutosaveStore(db, { mode, expectedAccountId, sourceFence })
+              : null,
           restore:
             historyRestore === true
               ? createProjectRevisionRestore(db, {

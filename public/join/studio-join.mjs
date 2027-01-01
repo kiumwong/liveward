@@ -2149,6 +2149,7 @@ async function bootstrapStudioJoinInner({
       allowTransfer: productionWorkspace
         ? (html) => mount?.authorizeCloudDraftTransfer?.(html) === true
         : localWorkspacePolicy.allowTransfer,
+      rollingAutosave: !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true,
       allowBriefTransfer: productionWorkspace
         ? (input) => mount?.authorizeCloudBriefTransfer?.(input) === true
         : localWorkspacePolicy.allowBriefTransfer,
@@ -2170,6 +2171,7 @@ async function bootstrapStudioJoinInner({
     const adapter = createCanonicalAdapter({
       flags: { WORKSPACE_MOUNT_ENABLED: true, CANONICAL_CLIENT_ENABLED: true },
       captureClient,
+      rollingAutosave: !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true,
       getDraftHtml: () => appSeam?.getHtml?.() ?? "",
       setDraftHtml: (html, project) => {
         if (appSeam?.replaceCanonicalProject?.(html, project) !== true)

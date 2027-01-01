@@ -107,6 +107,9 @@ export function createRevisionStore(
     limits = WORKSPACE_STORAGE_LIMITS,
     expectedAccountId,
     sourceFence,
+    // Local rehearsal: ordinary Apply cannot bypass promotion of an active
+    // rolling slot. Production composition does not pass this option.
+    rollingAutosave = false,
   } = {},
 ) {
   const budget = checkedLimits(limits);
@@ -247,6 +250,7 @@ export function createRevisionStore(
                  p.draft_version+1, ?6, ?7, ?2
           FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?8
           WHERE p.draft_version=?9 AND p.revision_id IS ?10
+            ${rollingAutosave === true ? "AND NOT EXISTS(SELECT 1 FROM workspace_rolling_drafts w WHERE w.project_id=p.id AND w.owner=a.id)" : ""}
             AND (SELECT COUNT(*) FROM workspace_revisions r WHERE r.project_id=p.id)<?11
             AND (SELECT COUNT(*) FROM workspace_draft_operations d WHERE d.owner=a.id)<?12
             AND ${fitsBudget(13)}
