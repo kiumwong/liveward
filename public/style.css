@@ -3476,3 +3476,8 @@ html[data-workspace-mount="on"] #lw-photo a {
   color: #214d41;
   font-weight: 650;
 }
+
+/* #281 Direct V8: the open contextual tool is visibly the active one. */
+html[data-workspace-mount="on"] #editor .inspector-group[open] > summary {
+  color: var(--editor-green);
+}

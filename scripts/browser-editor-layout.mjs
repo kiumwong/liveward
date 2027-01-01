@@ -3,10 +3,10 @@
 // No script bootstrap, API calls, account data or generated website content.
 //
 // Two editor surfaces share this markup (#281):
-// - workspace-off: the legacy Design/Sections/Refine/Photos tab row is
+// - workspace-off: the Sections/Design/Refine/Media tab row is
 //   visible and must keep its one-row, 44px, non-squished geometry.
-// - workspace-on: the same #300 full-width row stays visible above the
-//   stacked V8 inspector (founder regression 2026-12-31 hid it); assert
+// - workspace-on: the same full-width row stays visible above the
+//   Direct V8 contextual inspector (one tool group open); assert
 //   its geometry too, plus disclosure summaries visible, at least 44px,
 //   and actually expanding to their controls.
 import assert from "node:assert/strict";
@@ -30,10 +30,15 @@ const toolbarHarness = [
   "const $ = (id) => document.getElementById(id);",
   "const renderSectionsOutline = () => {};",
   sliceBetween(appSource, "function syncEditorPanels()", "// Workspace mount flips"),
+  sliceBetween(
+    appSource,
+    'for (const group of document.querySelectorAll?.(".inspector-group") || [])',
+    '$("addSection") &&',
+  ),
   sliceBetween(appSource, "function selectTab(name)", "// --- Session projects"),
   sliceBetween(
     appSource,
-    'for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {\n  $("tab" + tabName).addEventListener("keydown"',
+    'for (const tabName of ["Sections", "Design", "Refine", "Photos"]) {\n  $("tab" + tabName).addEventListener("keydown"',
     '$("profilePanel")',
   ),
   '$("tabDesign").onclick = () => selectTab("Design");',
@@ -212,7 +217,7 @@ try {
         })(),
       };
     });
-    assert.deepEqual(toolbar.labels, ["Design", "Sections", "Refine", "Photos"]);
+    assert.deepEqual(toolbar.labels, ["Sections", "Design", "Refine", "Media"]);
     assert.equal(toolbar.rows, width <= 360 ? 2 : 1, `on ${width}x${height}: toolbar rows`);
     assert.ok(toolbar.minHeight >= 44, `on ${width}x${height}: toolbar under 44px`);
     assert.equal(
@@ -222,8 +227,8 @@ try {
     );
     if ([1440, 390, 360].includes(width)) {
       // Real clicks on all four controls with the shipped handler: each
-      // opens/focuses its group (Photos -> Components), keeps every
-      // panel stacked, and retains draft text and the editor route.
+      // opens/focuses only its group (Media -> components host), keeps
+      // panels mounted, and retains draft text and the editor route.
       await page.addScriptTag({ content: toolbarHarness });
       await page.locator("#tabRefine").click();
       assert.equal(
@@ -238,8 +243,8 @@ try {
       );
       await page.locator("#refineInput").fill("draft text stays");
       for (const [tab, group] of [
-        ["Design", "design"],
         ["Sections", "sections"],
+        ["Design", "design"],
         ["Refine", "refine"],
         ["Photos", "components"],
       ]) {
@@ -253,6 +258,9 @@ try {
             panelsVisible: ["design", "sections", "refine", "photos"].every(
               (name) => !document.getElementById(name + "Panel").hidden,
             ),
+            openGroups: [...document.querySelectorAll(".inspector-group")]
+              .filter((el) => el.open)
+              .map((el) => el.dataset.inspectorGroup),
             draft: document.getElementById("refineInput").value,
             editorVisible: !document.getElementById("editor").hidden,
           };
@@ -264,20 +272,23 @@ try {
             focused: true,
             selected: "tab" + tab,
             panelsVisible: true,
+            openGroups: [group],
             draft: "draft text stays",
             editorVisible: true,
           },
           `on ${width}x${height}: toolbar ${tab} click ${JSON.stringify(state)}`,
         );
       }
-      // Keyboard: ArrowRight from Design selects Sections and moves focus.
-      await page.locator("#tabDesign").focus();
+      // Keyboard: ArrowRight from Sections selects Design and moves focus.
+      await page.locator("#tabSections").focus();
       await page.keyboard.press("ArrowRight");
       const keyboard = await page.evaluate(() => ({
         active: document.activeElement?.id,
-        sectionsOpen: document.querySelector('[data-inspector-group="sections"]').open,
+        designOpen: document.querySelector('[data-inspector-group="design"]').open,
+        openCount: [...document.querySelectorAll(".inspector-group")].filter((el) => el.open)
+          .length,
       }));
-      assert.deepEqual(keyboard, { active: "tabSections", sectionsOpen: true });
+      assert.deepEqual(keyboard, { active: "tabDesign", designOpen: true, openCount: 1 });
       // Restore default group state for the summary assertions below.
       await page.evaluate(() => {
         for (const group of document.querySelectorAll(".inspector-group")) {
@@ -298,8 +309,9 @@ try {
       );
       await summary.click({ trial: true });
     }
-    // Dot #303: all four summaries in normal Tab order (no tabindex=-1),
-    // and Page sections toggles by keyboard Enter/Space, not only pointer.
+    // All four summaries in normal Tab order (no tabindex=-1). On harness
+    // widths the shipped handler keeps the active contextual tool open;
+    // other widths use native disclosure toggling in this layout fixture.
     const tabIndexes = await summaries.evaluateAll((els) => els.map((el) => el.tabIndex));
     assert.deepEqual(tabIndexes, [0, 0, 0, 0], `on ${width}x${height}: summary tabIndex`);
     const sections = page.locator("#sectionsSummary");
@@ -307,20 +319,20 @@ try {
     await page.keyboard.press("Enter");
     assert.equal(
       await page.locator('[data-inspector-group="sections"]').evaluate((el) => el.open),
-      false,
-      `on ${width}x${height}: Enter must collapse Page sections`,
+      [1440, 390, 360].includes(width) ? true : false,
+      `on ${width}x${height}: Enter on Sections summary`,
     );
     await page.keyboard.press("Space");
     assert.equal(
       await page.locator('[data-inspector-group="sections"]').evaluate((el) => el.open),
       true,
-      `on ${width}x${height}: Space must reopen Page sections`,
+      `on ${width}x${height}: Space must keep/reopen Sections`,
     );
     // Components expands to the photo upload; Refine expands to its input.
     await page.locator('[data-inspector-group="components"] > summary').click();
     assert.ok(
       await page.locator("#imageUpload").isVisible(),
-      `on ${width}x${height}: photo upload not visible after expanding Components`,
+      `on ${width}x${height}: photo upload not visible after expanding Media`,
     );
     await page.locator('[data-inspector-group="refine"] > summary').click();
     assert.ok(
