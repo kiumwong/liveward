@@ -36,6 +36,7 @@ export function mountDashboardHistoryMenu({
     serial = 0,
     captured = null,
     flow = null,
+    previewPorts = null,
     base = null;
   const current = () => alive && dialog.open && isCurrent();
   // Keep the pending Check route available until the receipt is resolved.
@@ -64,6 +65,7 @@ export function mountDashboardHistoryMenu({
     serial++;
     flow?.cancel();
     flow = null;
+    previewPorts = null;
     base = null;
     if (dialog.open) dialog.close();
     dialog.remove();
@@ -147,8 +149,10 @@ export function mountDashboardHistoryMenu({
         transport: captured.restoreTransport,
         contextIsCurrent: () => valid() && captured.contextIsCurrent(),
       });
+      previewPorts = ports;
       flow = createProjectRestoreFlow({
         ...ports,
+        allowStructured: true,
         journal: captured.journal,
         getHead: () =>
           valid() && captured.contextIsCurrent() && base ? { ...base, clean: canRestore() } : null,
@@ -167,7 +171,7 @@ export function mountDashboardHistoryMenu({
         const time = doc.createElement("small");
         time.textContent = new Date(row.createdAt).toLocaleString();
         b.appendChild(time);
-        b.disabled = row.current || !canRestore();
+        b.disabled = row.current;
       }
       text(
         "small",
@@ -194,12 +198,51 @@ export function mountDashboardHistoryMenu({
     body.appendChild(frame);
     return true;
   }
+  // Viewing a confirmed historical version never depends on the editor
+  // being clean. Use read-only exact endpoints without creating any restore
+  // intent when Save/Restore is blocked by local work.
+  async function compareOnly(row, valid) {
+    const head = base;
+    const ports = previewPorts;
+    if (!head || !ports) return { phase: "blocked" };
+    const active = () => valid() && base === head && captured?.contextIsCurrent?.();
+    try {
+      const r = await ports.preview({
+        projectId: head.projectId,
+        sourceRevisionId: row.revisionId,
+      });
+      if (
+        !active() ||
+        r?.status !== "ok" ||
+        r.projectId !== head.projectId ||
+        r.sourceRevisionId !== row.revisionId ||
+        r.revisionId !== head.revisionId ||
+        r.draftVersion !== head.draftVersion ||
+        r.revision?.id !== "rev-" + row.revisionId
+      )
+        return { phase: "blocked" };
+      if (r.revision.documentContractVersion === 1 && typeof r.revision.html === "string")
+        return { phase: "preview", revision: r.revision };
+      if (r.revision.sectionContractVersion === 1) {
+        const rendered = await ports.readRendered({
+          projectId: head.projectId,
+          revisionId: row.revisionId,
+        });
+        if (active() && rendered?.status === "ok" && typeof rendered.html === "string")
+          return { phase: "preview", revision: { ...r.revision, html: rendered.html } };
+      }
+    } catch {
+      /* read only; never imply success */
+    }
+    return { phase: "blocked" };
+  }
   async function compare(row, valid) {
-    if (!valid() || busy() || !canRestore()) return;
+    if (!valid() || busy()) return;
     const selected = flow;
     show("Compare drafts");
     text("p", "Opening saved version…");
-    const state = await selected.select(row.revisionId);
+    const allowRestore = canRestore();
+    const state = await (allowRestore ? selected.select(row.revisionId) : compareOnly(row, valid));
     if (!valid() || flow !== selected) return;
     show("Compare drafts");
     if (
@@ -215,7 +258,9 @@ export function mountDashboardHistoryMenu({
       return;
     }
     text("small", "Simplified previews; restoring retains the exact saved content.");
-    action("Restore to draft", () => void settle(selected.confirm, valid), true);
+    if (allowRestore && canRestore())
+      action("Restore to draft", () => void settle(selected.confirm, valid), true);
+    else text("p", "Save or explicitly discard your unsaved edits before restoring.");
     action("Back to history", () => {
       selected.cancel();
       void history();
