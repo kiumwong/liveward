@@ -2832,7 +2832,14 @@ async function bootstrapStudioJoinInner({
           kept = false;
         }
         if (kept) {
-          if (viewCovered) coverView(false);
+          if (viewCovered) {
+            coverView(false);
+            // A covered element cannot hold focus: put it on the screen that is showing now.
+            const at = ["editorHeading", "lw-landing-progress-heading"]
+              .map((id) => doc.getElementById?.(id))
+              .find((el) => el?.checkVisibility?.());
+            at?.focus?.({ preventScroll: true });
+          }
           return ports.getIdentity();
         }
       }

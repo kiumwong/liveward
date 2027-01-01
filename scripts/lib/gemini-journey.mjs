@@ -134,6 +134,13 @@ export async function runGeminiJourney({
     await p.waitForTimeout(3000); // the whole answer lands while the tab is hidden
     await showTab("visible");
     await p
+      .waitForFunction(
+        () => globalThis.document.activeElement?.id === "editorHeading",
+        {},
+        { timeout: 15000 },
+      )
+      .catch(() => {});
+    await p
       .locator("#lw-landing-progress")
       .waitFor({ state: "hidden", timeout: 15000 })
       .catch(async () => {
@@ -142,6 +149,11 @@ export async function runGeminiJourney({
       });
     await waitHtml();
     assert.match(await html(), /liveward-sections\//, label + "a section-based page");
+    assert.equal(
+      await p.evaluate(() => globalThis.document.activeElement?.id),
+      "editorHeading",
+      label + "focus is on the editor after coming back",
+    );
     const calls = (await googleCalls()).slice(google);
     assert.deepEqual(
       calls.map((c) => c.model),
@@ -326,7 +338,7 @@ export async function runGeminiJourney({
         globalThis.__shown = 0;
         globalThis.setInterval(() => {
           const shown =
-            getComputedStyle(document.getElementById("studioMain")).opacity !== "0" &&
+            getComputedStyle(document.getElementById("preview")).visibility === "visible" &&
             !document.getElementById("editor").hidden &&
             /Corner Cafe/.test(globalThis.__LW_JOIN_SEAM__?.getHtml?.() ?? "");
           globalThis.__shown += shown ? 1 : 0;
