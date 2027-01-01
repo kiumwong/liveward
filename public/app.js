@@ -2721,7 +2721,7 @@ function syncEditorPanels() {
     panel.setAttribute("aria-labelledby", on ? tabName.toLowerCase() + "Heading" : "tab" + tabName);
   }
   // V8 hierarchy: compact disclosure groups workspace-on (Page sections
-  // open, palette/Components/Refine collapsed by default, then whatever
+  // open, palette/Photos/Refine collapsed by default, then whatever
   // the user last chose); workspace-off every group is forced open so
   // legacy tabs alone control panel visibility. User choice is recorded
   // on summary click only: a toggle listener would also fire for these
@@ -2774,7 +2774,7 @@ function selectTab(name) {
   if (tabs?.dataset) tabs.dataset.lastTab = name;
   if (name === "Sections") renderSectionsOutline();
   if (on) {
-    // Photos lives inside the Components disclosure group.
+    // Photos is its own disclosure group (V8 overview), like the toolbar tab.
     const groupName = {
       Design: "design",
       Sections: "sections",

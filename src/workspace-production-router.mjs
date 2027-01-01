@@ -36,9 +36,14 @@ const protectedPath = (path) =>
   path.startsWith("/api/projects/") ||
   path === "/api/workspace" ||
   path.startsWith("/api/workspace/") ||
-  ["/api/generate", "/api/publish", "/api/unpublish", "/api/references", "/api/metrics"].includes(
-    path,
-  );
+  [
+    "/api/generate",
+    "/api/publish",
+    "/api/unpublish",
+    "/api/references",
+    "/api/references/photo",
+    "/api/metrics",
+  ].includes(path);
 const refuse = (status, code) =>
   Response.json(
     { status: code },

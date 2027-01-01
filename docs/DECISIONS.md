@@ -110,3 +110,7 @@ The optional private Worker secret `FOUNDER_ALLOWANCE_ACCOUNT_ID` identifies exa
 ## Opening forms (#62, December 31, 2026)
 
 Founder decision (Dave, decision card in the project thread): open working forms to every account, for free, without waiting for an attorney's check of the privacy wording. Forms keep the contact address already on Liveward's website. This covers the replies database, the change to the websites database, the spam check, the forms service and switching forms on. It doesn't cover email, paid services or which plans include forms.
+
+## Photo or screenshot as inspiration (#176, January 1, 2027)
+
+Founder decision (Dave, decision card in the project thread): build "borrow the look", switched off. Workers AI reads one image and returns only colors, mood words and Feature Library layouts from fixed lists. A live model test, the privacy wording, release and switch-on each still need the founder's approval. See [scope and limits](reference-system-roadmap.md#photo-or-screenshot-as-inspiration-176-2027-01-01).

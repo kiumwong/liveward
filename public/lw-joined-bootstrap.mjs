@@ -23,6 +23,7 @@ export function createJoinedBootstrap({
         // account change (Kevin #226).
         templateSupported: controller.templateSupported,
         inspirationSupported: controller.inspirationSupported,
+        photoInspirationSupported: controller.photoInspirationSupported === true,
         identityKey: controller.identityKey ? () => controller.identityKey() : undefined,
         hold: controller.hold ? () => controller.hold() : undefined,
         attemptRecovery: controller.attemptRecovery ?? null,

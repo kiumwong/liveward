@@ -21,6 +21,14 @@ export const STUDIO_INSPIRATION_CONFIG_PATH = "/api/studio/inspiration-config";
 export const studioInspirationEnabled = (env) =>
   env?.WORKSPACE_MOUNT_ENABLED === "true" && env?.WORKSPACE_INSPIRATION === "on";
 
+// Photos as inspiration (#176): a second switch on top of the one above, default
+// off. It gates the config answer, the photo route and photo records in Create.
+export const STUDIO_PHOTO_INSPIRATION_CONFIG_PATH = "/api/studio/photo-inspiration-config";
+export const studioPhotoInspirationEnabled = (env) =>
+  studioInspirationEnabled(env) && env.WORKSPACE_PHOTO_INSPIRATION === "on";
+export const studioPhotoInspirationConfig = (request, options) =>
+  flagConfig(request, STUDIO_PHOTO_INSPIRATION_CONFIG_PATH, "photoInspirationEnabled", options);
+
 export const studioLandingConfig = (request, options) =>
   flagConfig(request, STUDIO_LANDING_CONFIG_PATH, "r92LandingEnabled", options);
 export const studioInspirationConfig = (request, options) =>

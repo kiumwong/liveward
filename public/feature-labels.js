@@ -36,3 +36,25 @@ export const MAX_LIBRARY_FEATURES = 6;
 export function tooClose(borrowed, detected) {
   return borrowed >= 5 || (borrowed >= 3 && borrowed * 4 >= detected * 3);
 }
+// The only words a photo check may use for an image's mood (#176).
+export const PHOTO_MOODS = Object.freeze([
+  "airy",
+  "bold",
+  "calm",
+  "classic",
+  "cozy",
+  "dark",
+  "earthy",
+  "elegant",
+  "fresh",
+  "friendly",
+  "handmade",
+  "minimal",
+  "modern",
+  "natural",
+  "playful",
+  "retro",
+  "rustic",
+  "vibrant",
+  "warm",
+]);

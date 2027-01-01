@@ -2167,13 +2167,15 @@ html[data-workspace-mount="on"] #lw-landing-root.lw-exploring > .lw-landing-card
 html[data-workspace-mount="on"] #lw-landing-root.lw-exploring > .lw-landing-templates {
   display: none;
 }
-html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-landing-rights) {
+html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-landing-rights),
+html[data-workspace-mount="on"] #lw-inspiration label:has(#lw-photo-rights) {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 44px;
 }
-html[data-workspace-mount="on"] #lw-landing-rights {
+html[data-workspace-mount="on"] #lw-landing-rights,
+html[data-workspace-mount="on"] #lw-photo-rights {
   width: 20px;
   min-height: 20px;
   height: 20px;
@@ -2312,7 +2314,8 @@ html[data-workspace-mount="on"] #lw-inspiration .filters button {
   font-size: 12px;
   padding: 7px 10px;
 }
-html[data-workspace-mount="on"] #lw-inspiration #lw-landing-inspire-title {
+html[data-workspace-mount="on"] #lw-inspiration #lw-landing-inspire-title,
+html[data-workspace-mount="on"] #lw-photo-title {
   font-size: 14px;
 }
 html[data-workspace-mount="on"] #lw-inspiration-bar {
@@ -3417,4 +3420,59 @@ html[data-workspace-mount="on"]
   > #reviewBlocked
   + p.hint {
   display: none;
+}
+html[data-workspace-mount="on"] #lw-photo {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--lw-line);
+}
+html[data-workspace-mount="on"] #lw-photo-preview:not([hidden]),
+html[data-workspace-mount="on"] .lw-photo-found {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+html[data-workspace-mount="on"] .lw-photo-found {
+  grid-column: 1 / -1;
+}
+html[data-workspace-mount="on"] #lw-photo-preview img,
+html[data-workspace-mount="on"] .lw-photo-found img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 10px;
+}
+html[data-workspace-mount="on"] .lw-photo-found p {
+  margin: 0;
+}
+html[data-workspace-mount="on"] .lw-photo-colors {
+  display: flex;
+  gap: 4px;
+}
+html[data-workspace-mount="on"] .lw-photo-colors i {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--lw-line);
+  border-radius: 50%;
+}
+html[data-workspace-mount="on"] #lw-photo button {
+  min-height: 44px;
+}
+html[data-workspace-mount="on"] #lw-photo-file::file-selector-button {
+  min-height: 36px;
+  margin-right: 12px;
+  padding: 6px 14px;
+  border: 1px solid var(--lw-line);
+  border-radius: 10px;
+  background: white;
+  color: #214d41;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+html[data-workspace-mount="on"] #lw-photo a {
+  color: #214d41;
+  font-weight: 650;
 }

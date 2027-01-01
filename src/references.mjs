@@ -2,7 +2,12 @@ import { partialStructure } from "./partial-reference.mjs";
 import { compactHtml, pageWindow } from "./html-compact.mjs";
 import { safeVisual, projectReference } from "./visual-reference.mjs";
 import { detectFeatures, safeFeatures, PATTERNS } from "./feature-detect.mjs";
-import { LIBRARY_FEATURES, MAX_LIBRARY_FEATURES, tooClose } from "../public/feature-labels.js";
+import {
+  LIBRARY_FEATURES,
+  MAX_LIBRARY_FEATURES,
+  PHOTO_MOODS,
+  tooClose,
+} from "../public/feature-labels.js";
 // Reference providers return observations, never executable source or instructions.
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA1 = /^[a-f0-9]{40}$/i;
@@ -203,10 +208,37 @@ function safeObservations(o) {
     ...(Array.isArray(o.features) ? { features: safeFeatures(o.features) } : {}),
   };
 }
-export function validateEvidence(value) {
+// A photo or screenshot has only these fields (#176): no source, no text and
+// nothing that identifies the image.
+function photoRecord(e) {
+  if (typeof e.digest !== "string" || !SHA256.test(e.digest) || !plain(e.observations))
+    fail("Invalid reference evidence.");
+  const { colors, features = [] } = safeObservations(e.observations);
+  const words = Array.isArray(e.observations.mood) ? e.observations.mood : [];
+  const trait = userIntent(e.trait);
+  const borrow = borrowIds(e.borrow, features);
+  return {
+    schemaVersion: 1,
+    kind: "photo",
+    provider: "workers-ai-vision",
+    source: "local:photo",
+    digest: e.digest.toLowerCase(),
+    policy: "analysis-only",
+    observations: {
+      colors: colors.slice(0, 6),
+      mood: PHOTO_MOODS.filter((word) => words.includes(word)).slice(0, 4),
+      features,
+    },
+    ...(trait ? { trait } : {}),
+    ...(borrow.length ? { borrow } : {}),
+  };
+}
+// Photo records are refused unless the caller's switch is on.
+export function validateEvidence(value, { photos = false } = {}) {
   if (!Array.isArray(value) || value.length > 3)
     fail("At most three reference records are supported.");
   return value.map((e) => {
+    if (photos && plain(e) && e.schemaVersion === 1 && e.kind === "photo") return photoRecord(e);
     if (!plain(e) || e.schemaVersion !== 1 || !["website", "repository", "rea"].includes(e.kind))
       fail("Invalid reference evidence.");
     const kind = e.kind;
@@ -512,6 +544,12 @@ export function evidenceContext(evidence) {
     ...(e.coverage === "partial" ? { coverage: "partial" } : {}),
     ...(e.sourceSampled === true ? { sourceSampled: true } : {}),
     ...(e.trait ? { userWantsToBorrow: e.trait } : {}),
+    ...(e.kind === "photo"
+      ? {
+          guidance:
+            "The user's own photo or screenshot: base the palette on these colors and the overall feel on the mood words. The image itself is not available for the page.",
+        }
+      : {}),
     usage: "original-design-only",
   }));
 }

@@ -240,7 +240,9 @@ export function instructions(picks, notes, refs) {
     }
   };
   add("Feature Library", picks, notes);
-  refs.forEach((r, i) => add("Website " + (i + 1), r.borrow ?? [], r.notes));
+  refs.forEach((r, i) =>
+    add((r.kind === "photo" ? "Photo " : "Website ") + (i + 1), r.borrow ?? [], r.notes),
+  );
   return lines.length ? "\n\nFeature instructions:\n" + lines.join("\n") : "";
 }
 export function mountLibrary(doc, read, apply, readNotes, sites) {
@@ -320,8 +322,11 @@ export function mountLibrary(doc, read, apply, readNotes, sites) {
     }
     const refs = sites.list();
     for (const site of refs) {
-      group(new globalThis.URL(site.url).hostname, site.borrow ?? [], site.notes, (id) =>
-        sites.unpick(site, id),
+      group(
+        site.label ?? new globalThis.URL(site.url).hostname,
+        site.borrow ?? [],
+        site.notes,
+        (id) => sites.unpick(site, id),
       );
     }
     if (draft.size) group("Feature Library", draft, draftNotes, toggle);
@@ -329,7 +334,9 @@ export function mountLibrary(doc, read, apply, readNotes, sites) {
       const empty = doc.createElement("div");
       empty.className = "lw-choices-empty";
       empty.textContent = refs.length
-        ? "Select features to borrow, or keep the website as overall design inspiration."
+        ? "Select features to borrow, or keep the " +
+          (refs.every((r) => r.kind === "photo") ? "photo" : "website") +
+          " as overall design inspiration."
         : "Choose features from analyzed websites or Liveward’s library.";
       list.append(empty);
     }
@@ -459,20 +466,24 @@ export function mountLibrary(doc, read, apply, readNotes, sites) {
     commit() {
       apply(normalizePicks([...draft]), draftNotes);
     },
-    showDetected(parent, detected, selected, change, notes, save) {
+    showDetected(parent, detected, selected, change, notes, save, source = "website") {
       const group = doc.createElement("fieldset");
       group.className = "lw-detected";
       const title = doc.createElement("legend");
       title.textContent = detected.length
-        ? "Choose features from this website"
-        : "No specific features found. Try the Feature Library.";
+        ? "Choose features from this " + source
+        : source === "photo"
+          ? "Its colors and mood guide your design. For layouts, try the Feature Library."
+          : "No specific features found. Try the Feature Library.";
       group.append(title);
       if (!detected.length) group.append(button("Browse Feature Library", () => open.click()));
       const warning = doc.createElement("p");
       warning.setAttribute("role", "status");
       const warn = () => {
         warning.textContent = tooClose(selected.length, detected.length)
-          ? "You've picked a lot of this site, so Liveward will aim for different colors, fonts and section order to keep your site your own. Check the preview."
+          ? "You've picked a lot of this " +
+            (source === "website" ? "site" : source) +
+            ", so Liveward will aim for different colors, fonts and section order to keep your site your own. Check the preview."
           : "";
         warning.hidden = !warning.textContent;
       };
