@@ -943,6 +943,12 @@ footer {
   outline-offset: 2px;
 }
 
+/* Back from another tab during Create: nothing shows until the account is checked again. */
+#studioMain[data-account-check="pending"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* #245 dedicated Create progress screen: centred column, truthful
    indeterminate indicator (no percentage/steps), 44px actions. */
 html[data-workspace-mount="on"] .lw-landing-progress {

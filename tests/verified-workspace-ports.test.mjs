@@ -123,6 +123,7 @@ test("account-owned memory recovery does not expose A draft to B, allows same A 
 import { connectVerifiedWorkspaceLifecycle } from "../public/join/verified-workspace-ports.mjs";
 test("a running Create keeps its lease across a tab switch, but not across leaving or signing out", async () => {
   let running = true;
+  let kept = 0;
   const ports = createVerifiedWorkspacePorts({
     mode: "test",
     generated,
@@ -150,6 +151,7 @@ test("a running Create keeps its lease across a tab switch, but not across leavi
       checks++;
     },
     keepWhileHidden: () => running,
+    onKept: () => kept++,
   });
   try {
     await ports.refresh();
@@ -160,9 +162,20 @@ test("a running Create keeps its lease across a tab switch, but not across leavi
     await disconnect.whenIdle();
     assert.equal(checks, 1, "coming back still re-checks the session");
     assert.equal(ports.getIdentity().epoch, held.epoch);
+    assert.equal(kept, 1);
+    // A real navigation while hidden ends the kept lease; only becoming visible resumes.
+    show("hidden");
+    win.dispatchEvent(new Event("popstate"));
+    assert.equal(ports.getIdentity(), null);
+    assert.equal(await ports.refresh(), null);
+    assert.equal(checks, 1);
+    show("visible");
+    await disconnect.whenIdle();
+    await ports.refresh();
     running = false;
     show("hidden");
     assert.equal(ports.getIdentity(), null);
+    assert.equal(kept, 2, "nothing is kept when no Create is running");
     running = true;
     for (const leave of [
       () => win.dispatchEvent(new Event("pagehide")),
