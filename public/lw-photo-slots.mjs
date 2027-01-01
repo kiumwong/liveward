@@ -85,10 +85,21 @@ export function figureBounds(html, index) {
   if (closeAt < 0) return null;
   return { open, closeAt, end: closeAt + "</figure>".length };
 }
+// A figcaption belongs to one photo only when its figure holds exactly
+// that photo. A multi-image figure's caption is shared group markup:
+// never attribute it to, rewrite it from, or reorder it with one slot.
+export const figureImageCount = (html, b) =>
+  b
+    ? (
+        String(html)
+          .slice(b.open, b.end)
+          .match(/<img\b/gi) ?? []
+      ).length
+    : 0;
 export function slotCaption(html, slot) {
   if (!slot) return "";
   const b = figureBounds(html, slot.index);
-  if (!b) return "";
+  if (!b || figureImageCount(html, b) !== 1) return "";
   const m = String(html)
     .slice(b.open, b.end)
     .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
@@ -129,6 +140,8 @@ export function listPhotoSlots(html) {
       frameDesktop: parseFrame(attr(tag, "data-lw-frame-desktop")),
       framePhone: parseFrame(attr(tag, "data-lw-frame-phone")),
       caption: slotCaption(String(html ?? ""), { index: m.index }),
+      sharedFigure:
+        figureImageCount(String(html ?? ""), figureBounds(String(html ?? ""), m.index)) > 1,
     });
   }
   return out;
@@ -237,7 +250,10 @@ export function applySlotEdit(html, id, edit) {
     const placed = listPhotoSlots(next).find((s) => s.id === (edit.id ?? id));
     const b = placed ? figureBounds(next, placed.index) : null;
     const fig = caption ? `<figcaption>${esc(caption)}</figcaption>` : "";
-    if (b) {
+    if (b && figureImageCount(next, b) !== 1) {
+      // Shared group caption: leave the figure exactly as authored; the
+      // rest of this slot edit still applies.
+    } else if (b) {
       const figure = next.slice(b.open, b.end);
       const cleaned = /<figcaption\b[\s\S]*?<\/figcaption>/i.test(figure)
         ? figure.replace(/<figcaption\b[\s\S]*?<\/figcaption>/i, () => fig)
@@ -367,6 +383,9 @@ export function movePhotoSlot(html, id, direction) {
   const other = list[at + (direction < 0 ? -1 : 1)];
   if (at < 0) return { ok: false, reason: "no_photo" };
   if (!other) return { ok: false, reason: "at_edge" };
+  // Never pull one photo out of (or into) a multi-image figure: the
+  // shared caption and group structure would be silently stranded.
+  if (list[at].sharedFigure || other.sharedFigure) return { ok: false, reason: "shared_figure" };
   const unit = (s) => {
     const b = figureBounds(doc, s.index);
     // Move the figure as one unit only when it holds exactly this photo.

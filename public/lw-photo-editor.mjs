@@ -1079,7 +1079,11 @@ export function mountPhotoEditor(host) {
             fenceProject();
             const out = movePhotoSlot(getHtml(), s.id, dir);
             if (!out.ok) {
-              say("That photo can't move there.");
+              say(
+                out.reason === "shared_figure"
+                  ? "That photo shares a group caption with other photos, so it can't be moved on its own."
+                  : "That photo can't move there.",
+              );
               return;
             }
             earlierHtml = getHtml();
@@ -1164,8 +1168,34 @@ export function mountPhotoEditor(host) {
         });
         file.hidden = true;
         body.append(file);
-        action("Upload image", () => file.click(), true);
+        // Fence at picker opening, not only on delivery: a picker opened
+        // in project A and delivered after A→B (or A→B→A) must not start
+        // decoding under the new project and populate its uploads.
+        let pickerFence = null;
+        action(
+          "Upload image",
+          () => {
+            fenceProject();
+            pickerFence = { epoch: projectEpoch, project: parseProjectKey(), input: file };
+            file.click();
+          },
+          true,
+        );
         file.onchange = async () => {
+          const opened = pickerFence;
+          pickerFence = null;
+          const now = parseProjectKey();
+          if (
+            !opened ||
+            opened.input !== file ||
+            !file.isConnected ||
+            opened.epoch !== projectEpoch ||
+            (opened.project?.epoch ?? null) !== (now?.epoch ?? null) ||
+            (opened.project?.id ?? "") !== (now?.id ?? "")
+          ) {
+            file.value = "";
+            return;
+          }
           fenceProject();
           const files = [...(file.files ?? [])];
           file.value = "";
@@ -1391,6 +1421,11 @@ export function mountPhotoEditor(host) {
       // field); never clobber text the person is actively typing.
       if (document.activeElement !== alt || alt.value === renderedAlt) alt.value = d.alt;
       if (document.activeElement !== caption) caption.value = d.caption ?? "";
+      caption.disabled = !adding && !!s.sharedFigure;
+      captionHint.textContent =
+        !adding && s.sharedFigure
+          ? "This photo shares a group caption with other photos, so its caption can't be edited on its own."
+          : "Optional visible text under this photo. Leave empty for no caption.";
       renderedAlt = d.alt;
       alt.disabled = d.decorative;
       decorative.checked = d.decorative;

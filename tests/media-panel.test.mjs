@@ -79,3 +79,43 @@ test("media panel exposes the six Direct categories and truthful planned states"
   // existing Photos/Media host Kevin's shell preserves.
   assert.doesNotMatch(src, /tabSections.*Media|mediaTab.*tabPhotos/);
 });
+
+test("shared multi-image figure caption is never attributed or rewritten", () => {
+  const html = page(
+    `<figure>${img("a", "A")}${img("b", "B")}<figcaption>Shared</figcaption></figure>` +
+      img("c", "C"),
+  );
+  assert.deepEqual(
+    listPhotoSlots(html).map((s) => [s.id, s.caption, s.sharedFigure]),
+    [
+      ["a", "", true],
+      ["b", "", true],
+      ["c", "", false],
+    ],
+  );
+  for (const edit of [{ caption: "Mine" }, { caption: "" }, { alt: "A2", caption: "" }]) {
+    const out = applySlotEdit(html, "a", edit);
+    assert.equal(out.ok, true);
+    assert.match(out.html, /<figcaption>Shared<\/figcaption>/);
+    assert.doesNotMatch(out.html, /Mine/);
+  }
+  assert.deepEqual(movePhotoSlot(html, "b", 1), { ok: false, reason: "shared_figure" });
+  assert.deepEqual(movePhotoSlot(html, "c", -1), { ok: false, reason: "shared_figure" });
+});
+
+test("mixed bare and single-image figure reorder keeps caption with its photo", () => {
+  const html = page(
+    img("a", "A") + `<figure>${img("b", "B")}<figcaption>Cap B</figcaption></figure>`,
+  );
+  const out = movePhotoSlot(html, "b", -1);
+  assert.equal(out.ok, true);
+  assert.deepEqual(
+    listPhotoSlots(out.html).map((s) => [s.id, s.caption]),
+    [
+      ["b", "Cap B"],
+      ["a", ""],
+    ],
+  );
+  // Exact undo is the editor restoring prior HTML; the move is one unit.
+  assert.equal(movePhotoSlot(out.html, "b", 1).html, html);
+});
