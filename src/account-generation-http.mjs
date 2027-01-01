@@ -1,5 +1,6 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
+import { geminiModel } from "./gemini-testing.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -75,6 +76,7 @@ function prepare(
   photoOptions = null,
   forms = false,
   photos = false,
+  gemini = null,
 ) {
   if (
     !body ||
@@ -104,7 +106,9 @@ function prepare(
     (body.html != null && !completeDocument(body.html))
   )
     return { status: "invalid_input" };
-  const model = chooseModel(body.model, configuredModel);
+  // Founder testing models never see an existing page, only a new idea.
+  const external = gemini && body.html == null ? geminiModel(body.model) : null;
+  const model = external ?? chooseModel(body.model, configuredModel);
   if (!model)
     return {
       status: body.model === undefined || body.model === "auto" ? "unavailable" : "invalid_input",
@@ -139,7 +143,7 @@ function prepare(
         messages,
         completionParam: model.completionParam ?? "max_tokens",
         maxTokens: model.max,
-        neurons: dispatchBound(model, messages),
+        neurons: external ? 1 : dispatchBound(model, messages),
       },
     };
   } catch (error) {
@@ -172,10 +176,13 @@ function response(result) {
 }
 
 // Only a provider response actually received before output validation fails
-// can be classified as failed_counted. A thrown provider call remains unknown.
-function dispatchOnce(provider, photoOptions = null) {
+// can be classified as failed_counted. A thrown provider call remains unknown,
+// except for a free external model: an unknown result blocks the account's next
+// Create to prevent an overlapping charge, and these have none.
+function dispatchOnce(provider, photoOptions = null, gemini = null) {
   return async (input) => {
-    const model = chooseModel(undefined, input.modelId);
+    const external = gemini ? geminiModel(input.modelId) : null;
+    const model = external ?? chooseModel(undefined, input.modelId);
     if (
       !model ||
       model.max !== input.maxTokens ||
@@ -188,7 +195,7 @@ function dispatchOnce(provider, photoOptions = null) {
       async run(id, options) {
         if (invoked) throw Error("Duplicate provider invocation refused");
         invoked = true;
-        const result = await provider.run(id, options);
+        const result = await (external ? gemini.provider : provider).run(id, options);
         received = true;
         return result;
       },
@@ -206,7 +213,7 @@ function dispatchOnce(provider, photoOptions = null) {
       const result = await generateText(single, model, input.messages, undefined, photoOptions);
       return { status: "completed", html: result.html };
     } catch {
-      return { status: received ? "failed_counted" : "unknown" };
+      return { status: received || external ? "failed_counted" : "unknown" };
     }
   };
 }
@@ -223,6 +230,7 @@ export function createAccountGenerationHttp({
   photoOptions = null,
   photos = false, // whether a checked photo may be used as inspiration (#176)
   forms = false, // whether a website can have a working form
+  gemini = null, // founder testing models (gemini-testing.mjs)
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -246,6 +254,7 @@ export function createAccountGenerationHttp({
       photoOptions,
       forms === true,
       photos === true,
+      gemini,
     );
     if (prepared.status !== "prepared") return response({ status: prepared.status });
     const execute = () => {
@@ -257,7 +266,8 @@ export function createAccountGenerationHttp({
         accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
-        dispatch: dispatchOnce(provider, photoOptions),
+        dispatch: dispatchOnce(provider, photoOptions, gemini),
+        admitAccount: geminiModel(prepared.input.modelId) ? gemini.allows : null,
         verifyDelivery,
       });
       // A disconnected browser may cancel this request's work. This buys an

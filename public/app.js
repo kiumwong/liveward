@@ -3431,6 +3431,16 @@ fetch("/api/model-default")
   })
   .then((r) => {
     $("model").options[0].textContent = "Default · " + r.label;
+    // The Create page names the default once, not again below it.
+    const choices = $("lw-landing-model");
+    if (choices) {
+      choices.options[0].textContent = "Default · " + r.label;
+      const same = [...choices.options].findIndex((o, i) => i > 0 && o.textContent === r.label);
+      if (same > 0) {
+        if (choices.selectedIndex === same) choices.value = "auto";
+        choices.remove(same);
+      }
+    }
   })
   .catch(() => {
     $("model").options[0].textContent = "Default · Unavailable";

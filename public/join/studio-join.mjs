@@ -3013,6 +3013,7 @@ export function createCreationContract({
     return true;
   };
   let busy = false;
+  let loadTestingModels = null;
   let referenceClient = null;
   let photos = false;
   // Checked links for one account, by URL: Create reuses exactly what was
@@ -3051,6 +3052,26 @@ export function createCreationContract({
       referenceClient = client;
       photos = options.photos === true && typeof client.resolvePhoto === "function";
     },
+    // Founder testing models (gemini-testing.mjs). They join the page's own model
+    // list, which the canonical flow reads, only while the server offers them.
+    enableTestingModels(load) {
+      if (typeof load === "function") loadTestingModels = load;
+    },
+    async testingModels() {
+      const models = loadTestingModels ? await loadTestingModels() : [];
+      const box = doc?.getElementById?.("model");
+      if (box) {
+        for (const o of [...box.options]) if (o.dataset.testing) o.remove();
+        for (const { id, label } of models) {
+          const o = doc.createElement("option");
+          o.value = id;
+          o.textContent = label;
+          o.dataset.testing = "true";
+          box.append(o);
+        }
+      }
+      return models;
+    },
     // What happened to a generation whose response this page never received (#245).
     attemptRecovery,
     // Declared only because tests/creation-contract-templates.test.mjs proves, for every
@@ -3071,6 +3092,12 @@ export function createCreationContract({
       const tpl = input.selectedTemplate ?? -1;
       if (!Number.isInteger(tpl) || tpl < -1)
         return freeze({ status: "blocked", reason: "invalid_input" });
+      // The chosen AI model applies to this one creation. Refinement keeps the server's
+      // default: a page can be too long for the smaller models.
+      const modelBox = doc?.getElementById?.("model");
+      const model = input.model ?? "auto";
+      if (model !== "auto" && ![...(modelBox?.options ?? [])].some((o) => o.value === model))
+        return freeze({ status: "blocked", reason: "invalid_input", counted: false });
       // The signed-in session is captured BEFORE anything is sent; no verified session, no create.
       const before = identityHolder?.get?.();
       if (!before?.accountRef) return freeze({ status: "blocked", reason: "unverified" });
@@ -3087,6 +3114,7 @@ export function createCreationContract({
         // A fresh creation never inherits an old or template name: blank clears the box,
         // so the canonical flow applies its neutral default name.
         setBox("title", name);
+        if (modelBox) modelBox.value = model;
         // Keep the identity check above on the original objects. Only add
         // selected IDs that actually appeared on this source.
         const selectedReferences = references.map((ref, i) => {
@@ -3122,6 +3150,7 @@ export function createCreationContract({
           },
         });
       } finally {
+        if (modelBox) modelBox.value = "auto";
         busy = false;
       }
     },
