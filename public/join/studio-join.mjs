@@ -2222,6 +2222,9 @@ async function bootstrapStudioJoinInner({
     link.href = "/workspace-dashboard-v8.css";
     doc.head.appendChild(link);
   }
+  const createRollingDraftController = sharedAdapter?.rollingEnabled
+    ? (await import("../rolling-draft-controller.mjs")).createRollingDraftController
+    : null;
   mount = createStudioMount({
     document: doc,
     fetchFn,
@@ -2232,6 +2235,7 @@ async function bootstrapStudioJoinInner({
     verifiedWorkspacePorts: ports,
     historyRestoreEnabled,
     dashboardV8Enabled,
+    createRollingDraftController,
     rollingAutosaveMs:
       !productionWorkspace && localWorkspacePolicy?.rollingAutosave === true
         ? localWorkspacePolicy.rollingAutosaveMs

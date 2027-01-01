@@ -31,7 +31,6 @@
 //   dashboard navigation.
 import { generatedSectionsFor } from "./section-generated.mjs";
 import { cloudDraftConsent, cloudAutosaveConsent } from "./cloud-draft-consent.mjs";
-import { createRollingDraftController } from "./rolling-draft-controller.mjs";
 import {
   createSession,
   acceptIdentityRead,
@@ -259,6 +258,7 @@ export function createStudioMount({
   canAutosaveCanonical = () => false,
   rollingAutosaveMs = 10000,
   rollingAutosave = false,
+  createRollingDraftController = null,
 } = {}) {
   const root = doc?.documentElement;
   if (!mountEnabled(flags)) {
@@ -284,6 +284,8 @@ export function createStudioMount({
   const canonicalAdapter =
     suppliedCanonicalAdapter ??
     createCanonicalAdapter({ flags, captureClient, getDraftHtml, setDraftHtml, rollingAutosave });
+  if (canonicalAdapter.rollingEnabled && typeof createRollingDraftController !== "function")
+    throw Error("Rolling autosave composition unavailable");
   let canonicalHead = null;
   let canonicalStructuredHead = false;
   let confirmedRollingBaseHtml = null;
@@ -3581,7 +3583,7 @@ export function createStudioMount({
     return current() ? artifact : { interrupted: true };
   }
 
-  if (canonicalAdapter.rollingEnabled) {
+  if (canonicalAdapter.rollingEnabled && typeof createRollingDraftController === "function") {
     const rollingCurrent = (head) =>
       canonicalHead === head &&
       identityMatches(session.identity) &&

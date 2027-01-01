@@ -224,6 +224,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
     // IndexedDB, actual workspace mount; the editor text area is a synthetic app seam.
     const fixtureModule = `
       import {createStudioMount} from "/workspace-mount.mjs";
+      import {createRollingDraftController} from "/rolling-draft-controller.mjs";
       import {createVerifiedWorkspacePorts} from "/join/verified-workspace-ports.mjs";
       import * as generated from "/runtime/entry.mjs";
       const field=document.getElementById("fixtureDraft");
@@ -238,7 +239,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false) {
       mount=createStudioMount({document,fetchFn:fetch.bind(window),events:window,
         flags:{workspaceMountEnabled:true,canonicalClientEnabled:true},
         captureClient:ports.captureClient,verifiedWorkspacePorts:ports,historyRestoreEnabled:true,dashboardV8Enabled:true,
-        rollingAutosave:${rolling},rollingAutosaveMs:250,canAutosaveCanonical:()=>true,
+        rollingAutosave:${rolling},createRollingDraftController,rollingAutosaveMs:250,canAutosaveCanonical:()=>true,
         getDraftHtml:()=>field.value,setDraftHtml:html=>{field.value=html;document.dispatchEvent(new CustomEvent("liveward:stage",{detail:"editor"}));}});
       field.addEventListener("input",()=>mount.edit(field.value));
       await mount.refreshIdentity();
