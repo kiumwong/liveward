@@ -12,6 +12,7 @@
 //   than the escaped section id.
 // - Theme CSS is accepted only if it exactly matches compileTheme's fixed
 //   format (one selector, six known custom properties, hex values).
+// - A stored theme (#68) is seven checked hex values, written to fixed names.
 // - Section ids are validated identifiers; they are used as element ids and
 //   in-page "#id" links only.
 import { CONTENT_CSP } from "../public/content-csp.js";
@@ -20,6 +21,7 @@ import { emitPhoneFrameCss } from "../public/lw-photo-slots.mjs";
 import { adaptPixabayCatalog } from "./pixabay-catalog-adapter.mjs";
 import { PIXABAY_PHOTO_CATALOG } from "../public/pixabay-photos.js";
 import { curatedCreditsFooter } from "../public/curated-credits.js";
+import { THEME_TOKENS, exactTheme } from "../public/section-theme.mjs";
 
 // Section photos (#69): the stored photo names a catalog asset; its alt text
 // and credit come from the catalog, never from revision data. The image bytes
@@ -103,6 +105,28 @@ const DEFAULT_THEME = `[data-liveward-theme="1"] {
 }
 `;
 
+// A stored theme (#68): one :root block with the seven V8 tokens, mapped onto
+// the page. Header and alternating bands use Surface, the hero is Text on
+// Background reversed, footer copy is Muted text and dividers are Lines, so
+// each text pair on the page is one the V8 panel's contrast checks cover. Low
+// contrast is the panel's warning to give, not a reason to refuse the page.
+const THEME_MAP = `[data-liveward-theme="1"] {
+  --lw-primary: var(--ink);
+  --lw-background: var(--bg);
+  --lw-text: var(--ink);
+  --lw-accent: var(--accent);
+  --lw-on-primary: var(--bg);
+  --lw-on-accent: var(--accent-ink);
+  --lw-alt: var(--surface);
+}
+`;
+const THEME_RULES = `.lw-header{background:var(--surface);border-color:var(--line)}
+.lw-footer{border-color:var(--line)}
+.lw-footer p{color:var(--muted)}
+`;
+const storedThemeCss = (theme) =>
+  `:root {\n${THEME_TOKENS.map((token) => `  ${token}: ${theme[token]};\n`).join("")}}\n${THEME_MAP}`;
+
 const BASE_CSS = `*,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--lw-background);color:var(--lw-text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
@@ -172,6 +196,8 @@ function renderSection(section, index, h1Index) {
 // Returns { html, sections } where sections lists the rendered ids in order.
 export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) {
   validateManifest(revision);
+  const stored = Object.hasOwn(revision, "theme") ? exactTheme(revision.theme) : null;
+  if (stored && themeCss !== undefined) throw Error("Invalid theme CSS");
   if (themeCss !== undefined && (typeof themeCss !== "string" || !THEME_CSS.test(themeCss)))
     throw Error("Invalid theme CSS");
   if (themeContrast(themeCss ?? DEFAULT_THEME).some((check) => !check.passes))
@@ -189,6 +215,8 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
   if (h1Index < 0) h1Index = revision.sections.findIndex(content);
   const theme = themeCss ?? DEFAULT_THEME;
   const alt = `[data-liveward-theme="1"] {\n  --lw-alt: ${themeColors(theme).alt};\n}\n`;
+  // Without a stored theme these bytes are exactly as before #68.
+  const css = stored ? storedThemeCss(stored) + BASE_CSS + THEME_RULES : theme + alt + BASE_CSS;
   const body = revision.sections.map((s, i) => renderSection(s, i, h1Index)).join("\n");
   // The same credits footer as photo pages, for the photos actually shown.
   const sections = revision.sections;
@@ -211,7 +239,7 @@ export function renderRevision(revision, { themeCss, title, lang = "en" } = {}) 
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="generator" content="liveward-sections/${RENDERER_VERSION}">` +
     `<title>${escapeHtml(pageTitle)}</title>` +
-    `<style>${theme}${alt}${BASE_CSS}</style></head>` +
+    `<style>${css}</style></head>` +
     `<body data-liveward-theme="1">${before}\n${body}\n${credits}\n${after}</body></html>`;
   // Per-photo phone framing, written exactly as the photo editor writes it.
   const page = emitPhoneFrameCss(html);
@@ -258,7 +286,7 @@ const DIAGNOSTICS = [
   [/Invalid record/, "invalid_record"],
   [/Invalid photo/, "invalid_photo"],
   [/Page too large/, "page_too_large"],
-  [/Invalid theme CSS/, "invalid_theme"],
+  [/Invalid theme/, "invalid_theme"],
   [/Theme contrast below minimum/, "theme_contrast"],
   [/Invalid language/, "invalid_language"],
 ];

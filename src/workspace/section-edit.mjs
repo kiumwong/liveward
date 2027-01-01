@@ -6,7 +6,8 @@
 // byte-identical. HTML is always rendered from the revision by the trusted
 // renderer (src/section-render.mjs), never accepted from the browser.
 // Errors carry fixed codes and never echo field text.
-import { previewEdit, storedSections, validateManifest } from "../section.mjs";
+import { previewEdit, storedRevision, storedSections, validateManifest } from "../section.mjs";
+import { ORIGINAL_THEME, exactTheme, sameTheme, themeOf } from "../../public/section-theme.mjs";
 import { revisionProblems } from "../section-rules.mjs";
 import { tryRenderRevision } from "../section-render.mjs";
 
@@ -20,6 +21,8 @@ export const SECTION_EDIT_CODES = Object.freeze([
   "unknown_section",
   "invalid_kind",
   "section_limit",
+  "invalid_theme",
+  "page_too_large",
 ]);
 
 // Kinds a customer may add from Components (#281). Header, hero and
@@ -84,11 +87,7 @@ export function editSection(base, sectionId, changes) {
   // Only plain field values and the photo are stored; keep the stored shape exact.
   return {
     ok: true,
-    revision: {
-      id: base.id,
-      sectionContractVersion: base.sectionContractVersion,
-      sections: storedSections(edited.sections),
-    },
+    revision: { id: base.id, ...storedRevision(edited) },
   };
 }
 
@@ -120,11 +119,7 @@ export function addSection(base, kind) {
       }
     sections.push(section);
   } else sections.splice(footerAt, 0, section);
-  const revision = {
-    id: base.id,
-    sectionContractVersion: base.sectionContractVersion,
-    sections,
-  };
+  const revision = { id: base.id, ...storedRevision({ ...base, sections }) };
   try {
     validateManifest(revision);
   } catch {
@@ -133,6 +128,21 @@ export function addSection(base, kind) {
   if (revisionProblems(revision).some((p) => p.id === sectionId))
     return { ok: false, code: "invalid_text" };
   return { ok: true, revision, sectionId };
+}
+
+// Replace the colours of the whole page (#68). Sections, photos and credits
+// are untouched. The original colours are stored as no theme, so Reset gives
+// back the original page exactly. Returns the page with the revision, or a
+// fixed error code.
+export function editTheme(base, value) {
+  validateManifest(base);
+  const theme = exactTheme(value);
+  if (!theme) return { ok: false, code: "invalid_theme" };
+  const revision = { id: base.id, ...storedRevision(base), theme };
+  if (sameTheme(theme, ORIGINAL_THEME)) delete revision.theme;
+  const rendered = tryRenderRevision(revision);
+  if (!rendered.ok) return { ok: false, code: rendered.code };
+  return { ok: true, revision, html: rendered.html, changed: !sameTheme(theme, themeOf(base)) };
 }
 
 // The page for a stored revision: rendered for a manifest, the stored

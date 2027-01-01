@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { previewEdit, validateManifest } from "../src/section.mjs";
+import { ORIGINAL_THEME } from "../public/section-theme.mjs";
 const fixture = () => ({
   id: "rev-a",
   sectionContractVersion: 1,
-  theme: { primary: "#123456" },
+  // The stored theme shape since #68.
+  theme: { ...ORIGINAL_THEME },
   liveRevision: "rev-old",
   sections: [
     { id: "hero", kind: "hero", fields: { title: "Old", ctaTarget: "contact" }, asset: "photo-a" },

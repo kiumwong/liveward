@@ -20,7 +20,7 @@
 //   contract needs ids that start with a letter, so contractRevisionId() adds
 //   the "rev-" prefix only when building a section revision object.
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
-import { MAX_MANIFEST_BYTES, storedSections, validateManifest } from "../section.mjs";
+import { MAX_MANIFEST_BYTES, storedRevision, validateManifest } from "../section.mjs";
 import { decodePrivateDocument, encodePrivateDocument } from "./document.mjs";
 
 // Section text keeps its 64 KiB; embedded photos have their own budget.
@@ -87,10 +87,7 @@ function encode(revision) {
     return encodePrivateDocument(revision);
   }
   validateManifest(revision);
-  const content = JSON.stringify({
-    sectionContractVersion: revision.sectionContractVersion,
-    sections: storedSections(revision.sections),
-  });
+  const content = JSON.stringify(storedRevision(revision));
   if (new TextEncoder().encode(content).byteLength > MAX_CONTENT) throw Error("Revision too large");
   return content;
 }

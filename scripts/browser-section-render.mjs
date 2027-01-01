@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { renderRevision } from "../src/section-render.mjs";
+import { PALETTE_PRESETS } from "../public/join/palette-studio.mjs";
 
 const base = {
   id: "rev-a",
@@ -46,6 +47,11 @@ const custom = `[data-liveward-theme="1"] {
 const pages = new Map([
   ["/default", renderRevision(base).html],
   ["/custom", renderRevision(base, { themeCss: custom }).html],
+  // Stored themes (#68), one light and one dark V8 preset whose checks all pass.
+  ...PALETTE_PRESETS.filter((p) => ["Minimal", "Midnight"].includes(p.name)).map((p) => [
+    "/theme-" + p.name.toLowerCase(),
+    renderRevision({ ...base, theme: p.palette }).html,
+  ]),
 ]);
 const profile = mkdtempSync(join(tmpdir(), "lw-sections-"));
 let server, chrome, ws;
@@ -190,7 +196,7 @@ try {
     }
   }
   console.log(
-    "PASS: section renderer contrast in Chromium — every heading, paragraph and link at least 4.5:1 on its computed background (default and custom themes, second hero, tinted sections); CTA focus rings at least 3:1; exactly one h1",
+    "PASS: section renderer contrast in Chromium — every heading, paragraph and link at least 4.5:1 on its computed background (default, custom and stored themes, second hero, tinted sections); CTA focus rings at least 3:1; exactly one h1",
   );
 } finally {
   ws?.close();

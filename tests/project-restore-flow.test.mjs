@@ -336,3 +336,12 @@ test("structured restore with lost acknowledgement checks read-only and detects 
   assert.equal((await flow.checkStatus()).phase, "restored");
   assert.equal(f.writes.length, 1);
 });
+
+test("structured restore is not confirmed when the reopened colours differ (#68)", async () => {
+  const f = structuredFixture();
+  f.sourceManifest.theme = { "--bg": "#eff5f7" };
+  f.restoredManifest.theme = { "--bg": "#202722" };
+  const flow = createProjectRestoreFlow(f.ports);
+  assert.equal((await flow.select(f.source)).phase, "preview");
+  assert.notEqual((await flow.confirm()).phase, "restored");
+});

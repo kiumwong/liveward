@@ -7,7 +7,12 @@
 // the contract can't hold) returns null and the page is saved as a whole
 // page, exactly as before, so no change is ever lost or reshaped silently.
 import { CONTENT_CSP } from "../public/content-csp.js";
-import { PHOTO_FIGURE_STYLE, storedSections, validateManifest } from "./section.mjs";
+import {
+  PHOTO_FIGURE_STYLE,
+  storedRevision,
+  storedSections,
+  validateManifest,
+} from "./section.mjs";
 import { PHOTO_ASSETS, tryRenderRevision } from "./section-render.mjs";
 import { curatedCreditsFooter, extractCreditsFooter } from "../public/curated-credits.js";
 
@@ -106,9 +111,8 @@ export function liftSectionPhotos(base, html) {
       .filter(Boolean);
     if (credited.join(" ") !== shown.join(" ")) sections[sections.length - 1].credits = credited;
     const candidate = {
+      ...storedRevision({ ...base, sections }),
       id: base.id,
-      sectionContractVersion: base.sectionContractVersion,
-      sections,
     };
     validateManifest(candidate);
     const rendered = tryRenderRevision(candidate);
