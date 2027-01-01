@@ -117,6 +117,7 @@ try {
     "feature-labels.js",
     "curated-photos.js",
     "curated-detection.js",
+    "refine-presentation.mjs",
     "curated-credits.js",
     "curated-photos-data.js",
     "photo-swap.js",
