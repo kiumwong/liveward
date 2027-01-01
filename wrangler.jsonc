@@ -22,6 +22,9 @@
     // Real photos from the catalog in public/photos, picked per site by the
     // model (#165). Set back to "false" to return to café and florist only.
     "ASSETS_PHOTOS_ENABLED": "true",
+    // Working forms on published websites (docs/V0.6-forms.md). "off" keeps
+    // stored replies readable, and publishes forms switched off.
+    "SITE_FORMS": "on",
   },
   "d1_databases": [
     {
@@ -46,6 +49,14 @@
       "database_name": "liveward-public-sites",
       "database_id": "88e938f0-45ec-4e2f-98f2-d14add04f967",
       "migrations_dir": "public-sites-migrations",
+    },
+    // Replies to forms on published websites. Written by the forms service
+    // (wrangler.forms.jsonc); Studio reads and deletes them for their owner.
+    {
+      "binding": "FORM_REPLIES",
+      "database_name": "liveward-form-replies",
+      "database_id": "8d58fa33-9e93-419e-b032-0236782dad96",
+      "migrations_dir": "form-replies-migrations",
     },
   ],
   // Hourly sign-in cleanup (src/auth/public-oauth-retention.mjs), gated by

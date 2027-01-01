@@ -7,7 +7,12 @@
   // fetch() must refuse redirects, and reach the public site as a visitor does.
   "compatibility_date": "2026-03-24",
   "compatibility_flags": ["fetch_redirect_error", "global_fetch_strictly_public"],
-  "vars": { "CLOUDFLARE_ACCOUNT_ID": "3ebd6e1ef3ec9a510212708e40c49302" },
+  "vars": {
+    "CLOUDFLARE_ACCOUNT_ID": "3ebd6e1ef3ec9a510212708e40c49302",
+    // Published pages may send a form to the forms service, and nowhere else
+    // (docs/V0.6-forms.md). Changing it redeploys every live site once.
+    "SITE_FORMS": "on",
+  },
   "d1_databases": [
     {
       "binding": "PUBLIC_SITES",
