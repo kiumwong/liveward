@@ -175,6 +175,8 @@ try {
     await page.locator("#lw-landing-auth-dialog[open]").waitFor();
     await page.evaluate(() => globalThis.document.getElementById("lw-landing-auth-dialog").close());
     await page.evaluate(() => globalThis.signIn());
+    // The anonymous brief survives signing in as its owner.
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
     assert.ok(await page.isVisible("#lw-photo-file"));
     assert.ok(await page.isHidden("#lw-photo-preview"));
 
@@ -280,10 +282,17 @@ try {
     assert.equal(await page.locator(chip).count(), 1);
     await page.evaluate(() => (globalThis.fail = null));
 
-    // Another account signs in while a check runs: every photo is gone.
+    // A same-owner recheck keeps the brief and the applied photo.
+    await page.evaluate(() => globalThis.landing.setSignedIn(true));
+    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
+    assert.equal((await refs()).length, 1);
+
+    // Another account signs in while a check runs: every photo is gone, and
+    // the first account's unassociated brief is never shown to the second.
     await page.evaluate(() => (globalThis.hold = true));
     await add();
     await page.waitForFunction(() => !!globalThis.answer);
+    const readsBeforeSwitch = await reads();
     await page.evaluate(() => {
       const w = globalThis;
       w.who = { ...w.who, accountRef: "w1_" + "b".repeat(43), epoch: 2 };
@@ -296,7 +305,9 @@ try {
     assert.ok(await page.isHidden("#lw-inspiration"));
     await page.click("#lw-route-inspiration");
     assert.ok(await page.isHidden("#lw-photo-preview"));
-    assert.equal(await page.inputValue("#lw-landing-brief"), "Café");
+    assert.equal(await page.inputValue("#lw-landing-brief"), "");
+    assert.doesNotMatch(await stored(), /Café|photo:/);
+    assert.equal(await reads(), readsBeforeSwitch);
     assert.deepEqual(errors, []);
     await page.close();
     console.log("PASS photo inspiration at " + width + "px");
