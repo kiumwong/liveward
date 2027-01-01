@@ -3,7 +3,7 @@
 // to improve its products and people may read it, and the free tier may not
 // serve users in the EEA, Switzerland or the UK. So no customer reaches these:
 // the server lists and runs them only for FOUNDER_ALLOWANCE_ACCOUNT_ID, and
-// only while GEMINI_API_KEY is set. Opening them to anyone else needs the
+// only while GEMINI_API_KEY is set and GEMINI_IN_CREATE is "founder". Opening them to anyone else needs the
 // consent box, privacy policy and region check in docs/DECISIONS.md (Dec 10).
 import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 
@@ -37,10 +37,11 @@ export const GEMINI_MODELS = Object.freeze([
 export const RECOMMENDED_GEMINI = "gemini-3.6-flash";
 export const geminiModel = (id) => GEMINI_MODELS.find((m) => m.id === id) ?? null;
 
-// Null unless both private settings are present.
+// Null unless switched on with both private settings present. One call per attempt, never retried.
 export function geminiTesting(env, fetchImpl = globalThis.fetch) {
   const founder = founderAllowanceAccount(env?.FOUNDER_ALLOWANCE_ACCOUNT_ID);
   const key = env?.GEMINI_API_KEY;
+  if (env?.GEMINI_IN_CREATE !== "founder") return null;
   if (!founder || typeof key !== "string" || !key) return null;
   return Object.freeze({
     allows: (accountId) => accountId === founder,

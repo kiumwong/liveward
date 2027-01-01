@@ -247,6 +247,15 @@ function fixtureMeter(){
  }
  return {counts,wrap};
 }
+const googleCalls=[];
+const ordinaryFetch=globalThis.fetch;
+globalThis.fetch=async(url,init)=>{
+  if(typeof url!=="string"||new URL(url).hostname!=="generativelanguage.googleapis.com")return ordinaryFetch(url,init);
+  const body=JSON.parse(init.body);
+  googleCalls.push({model:body.model,messages:JSON.stringify(body.messages)});
+  if(mockFailure==="throw")return new Response("overloaded",{status:503});
+  return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}});
+};
 const candidate=createAccountWorkspaceCandidateWorker({
   mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
   ledgerForRequest:makeFreeLedgerForRequest,
@@ -262,6 +271,9 @@ export default {async fetch(req,env,ctx){
     const manifestSha256=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");
     const measure=fixtureMeter();
     const sectionsOn=req.headers.get("X-Fixture-Sections")==="on";
+    // Only this local fixture can switch Gemini on; Google itself is the stub below.
+    const geminiMode=req.headers.get("X-Fixture-Gemini");
+    if(geminiMode)req=new Request(req,{cf:{country:"US"}});
     const rollingOn=${JSON.stringify(rollingProduction)}&&req.headers.get("X-Fixture-Rolling")==="on";
 
     const productionEnv={...env,...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
@@ -275,6 +287,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
+      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
@@ -285,6 +298,8 @@ export default {async fetch(req,env,ctx){
   }
   if (req.method === "GET" && new URL(req.url).pathname === "/__fixture/mock-calls")
     return Response.json(mockCalls);
+  if (req.method === "GET" && new URL(req.url).pathname === "/__fixture/google-calls")
+    return Response.json(googleCalls);
   if (req.method === "GET" && new URL(req.url).pathname === "/__fixture/last-provider-input")
     return Response.json(lastProviderInput);
   if (req.method === "POST" && new URL(req.url).pathname === "/__fixture/hold-provider") {

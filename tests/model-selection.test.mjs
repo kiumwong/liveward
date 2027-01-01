@@ -17,7 +17,11 @@ const accountRef = "w1_" + "A".repeat(43);
 const cookie = "__Host-liveward_session=" + "A".repeat(43);
 const html =
   "<!doctype html><html><head><title>Studio</title></head><body><main><h1>Studio</h1></main></body></html>";
-const env = { FOUNDER_ALLOWANCE_ACCOUNT_ID: founder, GEMINI_API_KEY: "test-key" };
+const env = {
+  FOUNDER_ALLOWANCE_ACCOUNT_ID: founder,
+  GEMINI_API_KEY: "test-key",
+  GEMINI_IN_CREATE: "founder",
+};
 const binding = (accountId) => ({
   authorize: async () => ({
     status: "authenticated",
@@ -114,7 +118,12 @@ test("no other account, and no one without the key, reaches Google", async () =>
   const other = generation({ accountId: customer });
   assert.equal((await other.send({ model: "gemini-3.6-flash" })).status, "forbidden");
   assert.deepEqual(other.calls.reserved, []);
-  for (const settings of [{ ...env, GEMINI_API_KEY: undefined }, { GEMINI_API_KEY: "test-key" }]) {
+  for (const settings of [
+    { ...env, GEMINI_API_KEY: undefined },
+    { GEMINI_API_KEY: "test-key", GEMINI_IN_CREATE: "founder" },
+    { ...env, GEMINI_IN_CREATE: "off" },
+    { ...env, GEMINI_IN_CREATE: undefined },
+  ]) {
     const off = generation({ settings });
     assert.equal((await off.send({ model: "gemini-3.6-flash" })).status, "invalid_input");
   }

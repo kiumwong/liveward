@@ -48,6 +48,8 @@ export async function runJoinedStudioBridge({
   inspirationOnly = process.argv.includes("--inspiration-only"),
   // #69 P0: the section editing journey alone, with section editing on.
   sectionsOnly = process.argv.includes("--sections-only"),
+  // With --landing-only: a Gemini model chosen in Create, with Google stubbed.
+  geminiOnly = process.argv.includes("--gemini-only"),
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -163,7 +165,8 @@ export async function runJoinedStudioBridge({
             path === "/api/metrics"
           ) {
             headers.set("X-Fixture-Production", "1");
-            if (sectionsOnly) headers.set("X-Fixture-Sections", "on");
+            if (sectionsOnly || geminiOnly) headers.set("X-Fixture-Sections", "on");
+            if (geminiOnly) headers.set("X-Fixture-Gemini", "founder");
             if (rollingOnly) headers.set("X-Fixture-Rolling", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
@@ -439,7 +442,7 @@ export async function runJoinedStudioBridge({
     }
     // #310: check the real joined first paint before the person clicks Create.
     // The local fixture founder binding is scoped to this synthetic account.
-    if (landingOnly && !inspirationOnly) {
+    if (landingOnly && !inspirationOnly && !geminiOnly) {
       for (const width of [1440, 390]) {
         for (const founder of [false, true]) {
           const usageContext = await browser.newContext({
@@ -623,6 +626,21 @@ export async function runJoinedStudioBridge({
       }
     }
     for (const width of [1440, 390]) {
+      if (geminiOnly) {
+        const { runGeminiJourney } = await import("./gemini-journey.mjs");
+        await runGeminiJourney({
+          browser,
+          width,
+          listenerOrigin,
+          mf,
+          fixtureOrigin,
+          db,
+          counts,
+          founder: createAccounts[width === 1440 ? "desktop" : "mobile"].ok,
+          customer: createAccounts[width === 1440 ? "desktop" : "mobile"].fail,
+        });
+        continue;
+      }
       if (sectionsOnly) {
         const { runSectionJourney } = await import("./section-journey.mjs");
         await runSectionJourney({

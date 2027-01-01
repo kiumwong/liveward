@@ -25,6 +25,9 @@
     // Working forms on published websites (docs/V0.6-forms.md). "off" keeps
     // stored replies readable, and publishes forms switched off.
     "SITE_FORMS": "on",
+    // Free Google Gemini models in Create (src/gemini-testing.mjs): "founder"
+    // or "off". Only for a Google project with no billing (docs/DECISIONS.md).
+    "GEMINI_IN_CREATE": "off",
   },
   "d1_databases": [
     {
