@@ -331,6 +331,7 @@ export function createLandingCreateController({
           failedUrls: r?.failedUrls ?? [],
           failures: r?.failures ?? [],
           limits: r?.limits ?? [],
+          looks: r?.looks ?? [],
           // Only catalog IDs leave the account-bound cache. Never persist evidence.
           detected:
             r?.detected ??
@@ -350,6 +351,9 @@ export function createLandingCreateController({
     // Read live: the contract turns it on only after the server says so.
     get inspirationSupported() {
       return !contract || contract.inspirationSupported === true;
+    },
+    get photoInspirationSupported() {
+      return contract?.photoInspirationSupported === true;
     },
     async create({ consent = false } = {}) {
       const state = getLandingState();

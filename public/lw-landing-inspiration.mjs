@@ -71,6 +71,34 @@ const INSPIRATION_FAILURES = new Map([
 export const inspirationFailureCopy = (code) =>
   INSPIRATION_FAILURES.get(code) ?? "Couldn't check this website. Retry or remove it.";
 
+// The same for a photo or screenshot (#176).
+const PHOTO_FAILURES = new Map([
+  ["disabled", "Photos aren't available right now. Remove this photo to create."],
+  [
+    "photo_limit",
+    "Today's limit for checking photos is reached. Remove this photo to create now, or retry after midnight UTC.",
+  ],
+  ["not_checked", "This photo hasn't been checked. Retry or remove it."],
+  ["sign_in_required", "Sign in, then retry."],
+  ["session_changed", "Your sign-in changed. Retry."],
+  ["photo_unclear", "We couldn't find a clear style in this photo. Retry or use another one."],
+  ["photo_timeout", "Checking this photo took too long. Retry or remove it."],
+]);
+export const photoFailureCopy = (code) =>
+  PHOTO_FAILURES.get(code) ?? "Couldn't check this photo. Retry or remove it.";
+// Why a chosen file can't be used. Nothing has been sent at this point.
+const PHOTO_FILE_PROBLEMS = new Map([
+  ["too_large", "This file is over 25 MB. Choose a smaller photo."],
+  ["unsupported_type", "Choose a JPG, PNG, WebP or iPhone (HEIC) photo."],
+  [
+    "heic_unreadable",
+    "This browser can't open iPhone HEIC photos. Use Safari, or save the photo as JPG first.",
+  ],
+  ["too_many_pixels", "This photo has too many pixels. Choose a smaller one."],
+]);
+export const photoFileCopy = (reason) =>
+  PHOTO_FILE_PROBLEMS.get(reason) ?? "We couldn't open this photo. Choose another one.";
+
 // What "ready" rests on: say so when only part of a website was read (#54, #205).
 const INSPIRATION_LIMITS = new Map([
   ["partial", "Ready. This page is very large, so only part of its structure was read."],

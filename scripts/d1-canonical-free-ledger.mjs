@@ -540,6 +540,23 @@ try {
     { day: "!neurons:" + time.day, count: 10000 },
     { day: time.day, count: 25 },
   ]);
+  // Photo checks (#176) spend the same Neurons without being attempts.
+  const photoUser = await session("acct-photo");
+  const photoContext = { sessionDigest: photoUser, accountId: "acct-photo" };
+  await a.batch([
+    sql("UPDATE generation_quota SET count=24 WHERE day=?", time.day),
+    sql("UPDATE generation_quota SET count=9900 WHERE day=?", "!neurons:" + time.day),
+    sql("INSERT INTO generation_quota VALUES (?,100)", "!photo:" + time.day),
+  ]);
+  assert.equal((await readFreeQuota(b, photoContext)).sharedComputeExhausted, true);
+  const setPhoto = (count) =>
+    sql("UPDATE generation_quota SET count=? WHERE day=?", count, "!photo:" + time.day).run();
+  await setPhoto(76);
+  const withPhotos = req(photoUser, "acct-photo", "after-photos", "generation");
+  assert.equal((await reserve(b, withPhotos)).reason, "shared_compute");
+  await setPhoto(75);
+  assert.equal((await readFreeQuota(b, photoContext)).sharedComputeExhausted, false);
+  assert.equal((await reserve(b, withPhotos)).status, "reserved");
   console.log(
     "PASS: canonical Free ledger fences, retries, quotas, dispatch/settlement, rollover and cleanup (real local Workerd D1)",
   );

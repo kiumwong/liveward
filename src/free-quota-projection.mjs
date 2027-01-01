@@ -26,7 +26,8 @@ SELECT actor.*, (actor.account_id IS ?3) AS personal_unlimited,
  EXISTS(SELECT 1 FROM account_operations o WHERE o.account_id=actor.account_id
  AND o.state IN ('reserved','dispatched','unknown')) AS in_flight,
  (SELECT count FROM generation_quota WHERE day=actor.day) AS attempts,
- (SELECT count FROM generation_quota WHERE day='!neurons:'||actor.day) AS neurons
+ (SELECT count FROM generation_quota WHERE day='!neurons:'||actor.day) AS neurons,
+ COALESCE((SELECT count FROM generation_quota WHERE day='!photo:'||actor.day),0) AS photo
  ,canonical_day.attempts AS canonical_attempts,
  canonical_day.neurons AS canonical_neurons
 FROM actor CROSS JOIN canonical_day
@@ -57,6 +58,7 @@ export async function readFreeQuota(db, ctx, founderAccount = null) {
       ![0, 1].includes(r.personal_unlimited) ||
       !counted(attempts) ||
       !counted(neurons) ||
+      !counted(r.photo) ||
       (attempts === 0 && neurons !== 0) ||
       neurons < attempts ||
       attempts < r.canonical_attempts ||
@@ -77,7 +79,7 @@ export async function readFreeQuota(db, ctx, founderAccount = null) {
       generateRemaining: unlimited ? shared : Math.max(0, 2 - r.used_generate),
       refineRemaining: unlimited ? shared : Math.max(0, 3 - r.used_refine),
       sharedAttemptsRemaining: shared,
-      sharedComputeExhausted: neurons >= DAILY_NEURON_LIMIT,
+      sharedComputeExhausted: neurons + r.photo >= DAILY_NEURON_LIMIT,
       inFlight: r.in_flight === 1,
     };
   } catch {

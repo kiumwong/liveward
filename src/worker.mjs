@@ -45,10 +45,13 @@ import { STUDIO_SECTION_CONFIG_PATH, studioSectionConfig } from "./studio-sectio
 import {
   STUDIO_INSPIRATION_CONFIG_PATH,
   STUDIO_LANDING_CONFIG_PATH,
+  STUDIO_PHOTO_INSPIRATION_CONFIG_PATH,
   STUDIO_PUBLISHING_CONFIG_PATH,
   studioInspirationConfig,
   studioInspirationEnabled,
   studioLandingConfig,
+  studioPhotoInspirationConfig,
+  studioPhotoInspirationEnabled,
   studioPublishingConfig,
 } from "./studio-landing-config.mjs";
 import { productionWorkspaceRoute } from "./workspace-production-router.mjs";
@@ -182,9 +185,9 @@ export async function reserveGeneration(db, day, neurons) {
   const key = "!neurons:" + day;
   const result = await db
     .prepare(
-      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
+      "WITH previous AS MATERIALIZED (SELECT COALESCE((SELECT count FROM generation_quota WHERE day=?1),0) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons, COALESCE((SELECT count FROM generation_quota WHERE day=?6),0) AS photo), deltas(day,delta) AS (VALUES (?1,1),(?2,?3)) INSERT INTO generation_quota(day,count) SELECT day,delta FROM deltas,previous WHERE attempts BETWEEN 0 AND ?4 AND (neurons IS NOT NULL OR attempts=0) AND COALESCE(neurons,0) BETWEEN 0 AND ?5-?3-photo AND photo>=0 ON CONFLICT(day) DO UPDATE SET count=generation_quota.count+excluded.count RETURNING day,count",
     )
-    .bind(day, key, neurons, DAILY_ATTEMPT_LIMIT - 1, DAILY_NEURON_LIMIT)
+    .bind(day, key, neurons, DAILY_ATTEMPT_LIMIT - 1, DAILY_NEURON_LIMIT, "!photo:" + day)
     .all();
   if (!result?.success || !Array.isArray(result.results)) throw Error("Quota unavailable");
   if (result.results.length === 0) return null;
@@ -211,14 +214,21 @@ export async function quotaExhaustion(db, day, neurons) {
   try {
     const row = await db
       .prepare(
-        "SELECT (SELECT count FROM generation_quota WHERE day=?1) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons",
+        "SELECT (SELECT count FROM generation_quota WHERE day=?1) AS attempts, (SELECT count FROM generation_quota WHERE day=?2) AS neurons, COALESCE((SELECT count FROM generation_quota WHERE day=?3),0) AS photo",
       )
-      .bind(day, "!neurons:" + day)
+      .bind(day, "!neurons:" + day, "!photo:" + day)
       .first();
     const ok = (v, max) => Number.isSafeInteger(v) && v >= 0 && v <= max;
-    if (!ok(row?.attempts, DAILY_ATTEMPT_LIMIT) || !ok(row?.neurons, DAILY_NEURON_LIMIT))
+    if (
+      !ok(row?.attempts, DAILY_ATTEMPT_LIMIT) ||
+      !ok(row?.neurons, DAILY_NEURON_LIMIT) ||
+      !ok(row.photo, DAILY_NEURON_LIMIT)
+    )
       return "unknown";
-    if (row.attempts >= DAILY_ATTEMPT_LIMIT || row.neurons + neurons > DAILY_NEURON_LIMIT)
+    if (
+      row.attempts >= DAILY_ATTEMPT_LIMIT ||
+      row.neurons + row.photo + neurons > DAILY_NEURON_LIMIT
+    )
       return "exhausted";
     return "unknown";
   } catch {
@@ -770,6 +780,8 @@ async function fetchWorker(req, env, candidate = null, ctx = undefined) {
     return studioLandingConfig(req, { enabled: env?.R92_FE1_ENABLED === "true" });
   if (path === STUDIO_INSPIRATION_CONFIG_PATH)
     return studioInspirationConfig(req, { enabled: studioInspirationEnabled(env) });
+  if (path === STUDIO_PHOTO_INSPIRATION_CONFIG_PATH)
+    return studioPhotoInspirationConfig(req, { enabled: studioPhotoInspirationEnabled(env) });
   if (path === STUDIO_PUBLISHING_CONFIG_PATH) return studioPublishingConfig(req);
   if (isGoogleAuthPath(path) || isPublicGoogleAuthPath(path))
     return createAuthDispatcher(env, {

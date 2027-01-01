@@ -3,6 +3,7 @@ import { workspaceModeAllowed, workspaceSourceFence } from "./workspace-producti
 // migration, paid provider or production activation is introduced here.
 import { createAccountGenerationHttp } from "./account-generation-http.mjs";
 import { assetsPhotosOptions } from "./photo-options.mjs";
+import { reservePhotoCheck } from "./photo-inspiration.mjs";
 import { structuredGenerationEnabled } from "./section-generation.mjs";
 import {
   createAccountGenerationStatusHttp,
@@ -10,13 +11,16 @@ import {
 } from "./account-generation-status.mjs";
 import { createAccountQuotaHttp } from "./account-quota-http.mjs";
 import {
+  ACCOUNT_PHOTO_PATH,
   ACCOUNT_REFERENCE_PATH,
+  createAccountPhotoHttp,
   createAccountReferenceHttp,
   reserveReferenceCheck,
 } from "./account-reference-http.mjs";
 import {
   STUDIO_PUBLISHING_CONFIG_PATH,
   studioInspirationEnabled,
+  studioPhotoInspirationEnabled,
   studioPublishingConfig,
 } from "./studio-landing-config.mjs";
 import { STUDIO_CONFIG_PATH, studioWorkspaceConfig } from "./studio-workspace-config.mjs";
@@ -81,12 +85,14 @@ export function createAccountWorkspaceCandidateRouter({
     // External reference reads stay off until they are independently reviewed
     // and WORKSPACE_INSPIRATION is separately switched on (#229).
     const reference = path === ACCOUNT_REFERENCE_PATH;
+    const photo = path === ACCOUNT_PHOTO_PATH;
     if (
       ["/api/publish", "/api/unpublish", "/api/metrics"].includes(path) ||
-      (reference && !studioInspirationEnabled(env))
+      (reference && !studioInspirationEnabled(env)) ||
+      (photo && !studioPhotoInspirationEnabled(env))
     )
       return refusal(404, "disabled");
-    if (!workspace && !generation && !reference) return null;
+    if (!workspace && !generation && !reference && !photo) return null;
     try {
       if (!env?.DB || typeof env.DB.withSession !== "function") return refusal(503, "unavailable");
       if (path === "/api/workspace/quota") {
@@ -103,12 +109,19 @@ export function createAccountWorkspaceCandidateRouter({
           readQuota: typeof readQuota === "function" ? (ctx) => readQuota(env.DB, ctx) : undefined,
         })(request);
       }
-      if (reference) {
+      if (reference || photo) {
         const accountBinding = await createWorkspaceAccountBinding({
           mode,
           db: env.DB.withSession("first-primary"),
           key: localKey,
         });
+        if (photo)
+          return await createAccountPhotoHttp({
+            studioOrigin,
+            accountBinding,
+            reserve: (accountId) => reservePhotoCheck(env.DB, accountId),
+            provider,
+          })(request);
         return await createAccountReferenceHttp({
           studioOrigin,
           accountBinding,
@@ -148,6 +161,7 @@ export function createAccountWorkspaceCandidateRouter({
           photoOptions: assetsPhotosOptions(env, new URL(request.url)),
           // Only where the owner can turn the form on when publishing.
           forms: canPublish && publishing.forms === true,
+          photos: studioPhotoInspirationEnabled(env),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }

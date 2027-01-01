@@ -155,6 +155,7 @@ export async function runJoinedStudioBridge({
             path.startsWith("/api/workspace/") ||
             path === "/api/generate" ||
             path === "/api/references" ||
+            path === "/api/references/photo" ||
             path === "/api/publish" ||
             path === "/api/unpublish" ||
             path === "/api/metrics"
@@ -169,7 +170,7 @@ export async function runJoinedStudioBridge({
             // Only allow passive account/session/health/model reads in this harness.
             if (
               req.method !== "GET" ||
-              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|publishing)-config)$/.test(
+              !/^\/api\/(?:auth\/[^?]*session|health|model-default|studio\/(?:landing|inspiration|photo-inspiration|publishing)-config)$/.test(
                 path,
               )
             ) {
@@ -2172,6 +2173,26 @@ async function runInspirationJourney({
     await settled();
     await use();
 
+    // A screenshot as the third source (#176): checked once through the real route and
+    // D1 limits, with a synthetic answer. Only its style goes on to Create.
+    await p.click("#lw-route-inspiration");
+    await p.setInputFiles("#lw-photo-file", {
+      name: "screenshot.png",
+      mimeType: "image/png",
+      buffer: await p.locator("#lw-inspiration-heading").screenshot(),
+    });
+    await p.locator("#lw-photo-preview").waitFor({ state: "visible" });
+    await p.fill("#lw-photo-trait", "the cozy feel");
+    await p.check("#lw-photo-rights");
+    await p.click("#lw-photo-analyze");
+    await settled();
+    assert.equal((await notes())[2], "Ready");
+    assert.match(await providerInput(), /image_url/);
+    await chips.nth(2).locator(".lw-detected button").first().click();
+    await p.click("#lw-sample [data-pick]");
+    await shot("photo");
+    await use();
+
     // A choice left behind in Inspiration is not part of the idea.
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
@@ -2193,6 +2214,10 @@ async function runInspirationJourney({
     assert.match(sent, /Group questions by topic/);
     assert.match(sent, /pattern\W+faq\W+variant\W+accordion/);
     assert.doesNotMatch(sent, /pattern\W+newsletter/, "staged choices are not sent");
+    assert.match(sent, /a1b2c3[^]*cozy/, "the photo's colors and mood are sent");
+    assert.match(sent, /pattern\W+gallery\W+variant\W+masonry/);
+    assert.match(sent, /the cozy feel/);
+    assert.doesNotMatch(sent, /base64|image_url/, "the photo itself is not sent again");
     assert.match(sent, /Feature Library \/ Common questions/);
     assert.match(sent, /the opening hours block/);
     assert.doesNotMatch(

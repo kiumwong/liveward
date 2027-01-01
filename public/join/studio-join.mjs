@@ -2986,6 +2986,7 @@ export function createCreationContract({
   };
   let busy = false;
   let referenceClient = null;
+  let photos = false;
   // Checked links for one account, by URL: Create reuses exactly what was
   // checked before consent instead of reading the websites a second time.
   let checked = { accountRef: null, evidence: new Map() };
@@ -3014,8 +3015,13 @@ export function createCreationContract({
     get inspirationSupported() {
       return referenceClient !== null;
     },
-    enableInspiration(client) {
-      if (typeof client?.resolve === "function") referenceClient = client;
+    get photoInspirationSupported() {
+      return photos;
+    },
+    enableInspiration(client, options = {}) {
+      if (typeof client?.resolve !== "function") return;
+      referenceClient = client;
+      photos = options.photos === true && typeof client.resolvePhoto === "function";
     },
     // What happened to a generation whose response this page never received (#245).
     attemptRecovery,
@@ -3110,6 +3116,8 @@ export function createCreationContract({
       return freeze({ view: view ?? null, known: !!view, stale: !fresh });
     },
     clearQuota: () => quotaAdapter.clearForOperation?.(),
+    // A photo (#176) has a page-made "photo:" key as its url and brings its image;
+    // the image is used for this one check and never kept here.
     // refs: [{ url, trait, authorized }]. All-or-nothing: references are
     // returned only when every link has evidence; otherwise failures says why
     // for each one, and limits names each link read only in part. Links already checked are not read again; failed ones are,
@@ -3131,7 +3139,11 @@ export function createCreationContract({
           const trait = r.trait ?? "";
           const kept = checkedEvidence(known, r);
           if (kept) return { evidence: kept };
-          const out = await referenceClient.resolve(r.url);
+          const photo = r.url.startsWith("photo:");
+          if (photo && !(photos && r.image)) return { code: "photo_failed" };
+          const out = photo
+            ? await referenceClient.resolvePhoto(r.image)
+            : await referenceClient.resolve(r.url);
           return out.status === "resolved"
             ? { evidence: freeze({ ...out.evidence, ...(trait ? { trait } : {}) }) }
             : { code: out.code };
@@ -3171,6 +3183,11 @@ export function createCreationContract({
         ),
         detected: outcomes.map(({ evidence }) =>
           evidence ? (evidence.observations?.features ?? []).map((f) => f.id) : null,
+        ),
+        looks: outcomes.map(({ evidence }) =>
+          evidence?.kind === "photo"
+            ? { colors: evidence.observations.colors, mood: evidence.observations.mood }
+            : null,
         ),
       });
     },

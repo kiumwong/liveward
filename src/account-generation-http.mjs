@@ -74,6 +74,7 @@ function prepare(
   structuredGeneration = false,
   photoOptions = null,
   forms = false,
+  photos = false,
 ) {
   if (
     !body ||
@@ -109,8 +110,8 @@ function prepare(
       status: body.model === undefined || body.model === "auto" ? "unavailable" : "invalid_input",
     };
   try {
-    const references = validateEvidence(body.references ?? []);
-    if (references.some((reference) => reference.kind !== "website"))
+    const references = validateEvidence(body.references ?? [], { photos });
+    if (references.some((reference) => !["website", "photo"].includes(reference.kind)))
       return { status: "invalid_input" };
     const library = validateLibraryFeatures(body.libraryFeatures);
     const html = body.html == null ? null : stripInjectedFonts(body.html);
@@ -220,6 +221,7 @@ export function createAccountGenerationHttp({
   deliveryDb,
   structuredGeneration = false,
   photoOptions = null,
+  photos = false, // whether a checked photo may be used as inspiration (#176)
   forms = false, // whether a website can have a working form
   waitUntil,
 }) {
@@ -243,6 +245,7 @@ export function createAccountGenerationHttp({
       structuredGeneration === true,
       photoOptions,
       forms === true,
+      photos === true,
     );
     if (prepared.status !== "prepared") return response({ status: prepared.status });
     const execute = () => {
