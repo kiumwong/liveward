@@ -290,6 +290,7 @@ export function createStudioMount({
   let canonicalStructuredHead = false;
   let confirmedRollingBaseHtml = null;
   let rollingController = null;
+  const rollingSaveBlockedCopy = "Save not completed — your changes are still here";
   let canonicalSiteTitle = null;
   let canonicalOwner = null;
   let canonicalSelection = 0;
@@ -779,18 +780,26 @@ export function createStudioMount({
       rollingVisible &&
       !canonicalBusy &&
       !saveUnknown &&
-      ["autosaved", "unsaved", "failed"].includes(rollingView.phase) &&
+      ["autosaved", "unsaved", "failed", "paused", "limited"].includes(rollingView.phase) &&
       rollingView.hasCopy;
     rollingRecover.hidden =
       !rollingCopyChoice || rollingView.phase !== "choice" || editorBuffer.view().dirty;
     rollingDiscard.hidden = !(rollingCopyChoice || rollingCopyResolved);
     rollingExport.hidden = rollingDiscard.hidden;
     rollingCheck.hidden =
-      !rollingVisible || canonicalBusy || saveUnknown || rollingView.phase !== "unavailable";
+      !rollingVisible ||
+      canonicalBusy ||
+      saveUnknown ||
+      !["unavailable", "paused", "limited"].includes(rollingView.phase);
     rollingActions.hidden =
       rollingRecover.hidden && rollingDiscard.hidden && rollingExport.hidden && rollingCheck.hidden;
     const rollingLabel =
-      rollingVisible && !canonicalBusy && !saveUnknown && !canonicalConflict && !canonicalCapacity
+      rollingVisible &&
+      !canonicalBusy &&
+      !saveUnknown &&
+      !canonicalConflict &&
+      !canonicalCapacity &&
+      externalSaveLabel !== rollingSaveBlockedCopy
         ? ({
             checking: "Checking working draft…",
             choice: "A private working draft is available — recover or discard",
@@ -798,6 +807,8 @@ export function createStudioMount({
             writing: "Autosaving working draft…",
             autosaved: "Autosaved working draft — Save to keep a version",
             failed: "Working draft not autosaved — use Save or export",
+            paused: "Autosave paused — use Save or check working draft",
+            limited: "Daily autosave limit reached — use Save to keep changes",
             unavailable: "Working draft unconfirmed — check before saving",
           }[rollingView.phase] ?? null)
         : null;
@@ -2131,12 +2142,20 @@ export function createStudioMount({
       canonicalAttempt = null;
       canonicalConflict = result.kind === "newer_revision" || result.kind === "conflict";
       canonicalCapacity = result.reason === "capacity" && !canonicalConflict;
-      if (canonicalCapacity) editorBuffer.resolveUnknown({ outcome: "not_saved" });
+      const rollingSaveBlocked =
+        !!promotion.rollingToken &&
+        ["storage_unavailable", "local_only", "invalid", "busy", "unsupported_revision"].includes(
+          result.reason,
+        );
+      if (canonicalCapacity || rollingSaveBlocked)
+        editorBuffer.resolveUnknown({ outcome: "not_saved" });
       externalSaveLabel = canonicalConflict
         ? "A newer version exists — reopen before saving"
         : canonicalCapacity
           ? "Save limit reached — unsaved changes"
-          : "Unsaved changes";
+          : rollingSaveBlocked
+            ? rollingSaveBlockedCopy
+            : "Unsaved changes";
       if (result.reason === "rolling_resolution_required") {
         void rollingController?.refresh();
         showNote(actionNoteEl, "A working draft exists. Check or resolve it before saving.");
@@ -3744,6 +3763,44 @@ export function createStudioMount({
     },
     recoverCanonicalLocalDraft,
     readConfirmedFaviconArtifact,
+    authorizeRollingDraftTransfer({ projectId, baseRevisionId, draftVersion, html } = {}) {
+      const selected = canonicalHead,
+        owner = fencedCanonicalOwner();
+      if (
+        !selected ||
+        !owner ||
+        owner.expiresAt <= now() ||
+        !identityMatches(session.identity) ||
+        selected.projectId !== projectId ||
+        selected.revisionId !== baseRevisionId ||
+        selected.draftVersion !== draftVersion ||
+        !selected.revisionId ||
+        canonicalStructuredHead ||
+        canonicalBusy ||
+        creating ||
+        checking ||
+        returnChecking ||
+        saveUnknown ||
+        canonicalConflict ||
+        canonicalCapacity ||
+        restorePending() ||
+        !isOnline ||
+        (mountStage !== null && mountStage !== "editor") ||
+        rollingController?.view().phase !== "writing" ||
+        typeof html !== "string" ||
+        getDraftHtml() !== html ||
+        editorBuffer.view().html !== html
+      )
+        return false;
+      try {
+        return (
+          canAutosaveCanonical(projectId) === true &&
+          cloudAutosaveConsent(html, confirmedRollingBaseHtml)
+        );
+      } catch {
+        return false;
+      }
+    },
     authorizeCloudDraftTransfer(html) {
       if (
         !canonicalHead ||

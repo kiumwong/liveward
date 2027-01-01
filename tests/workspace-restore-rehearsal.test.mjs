@@ -295,7 +295,11 @@ test("synthetic backup stays frozen until owner erase is replayed and surviving 
 
 test("rolling backup evidence includes exact private slot and erasure replay, not only immutable versions", async (t) => {
   const extraSchema = await rollingAutosaveSchema();
-  const extraTables = ["workspace_rolling_drafts", "workspace_rolling_promote_commands"];
+  const extraTables = [
+    "workspace_rolling_drafts",
+    "workspace_rolling_promote_commands",
+    "workspace_rolling_daily_budget",
+  ];
   const source = fixture(t, null, extraSchema, extraTables);
   const projects = createD1WorkspaceStore(source.db);
   const revisions = createRevisionStore(source.db);
@@ -359,7 +363,7 @@ test("rolling backup evidence includes exact private slot and erasure replay, no
   assert.equal(fresh.status, "ok");
   const expected = await captureRevisionEvidence(source.db, opts);
   assert.equal(expected.status, "captured");
-  assert.equal(expected.version, 3);
+  assert.equal(expected.version, 4);
   assert.equal(expected.count, 1);
   assert.equal(expected.rollingCount, 1);
   // Deliberate refusal: v2 cannot bless a schema containing private rolling bytes.
@@ -396,6 +400,17 @@ test("rolling backup evidence includes exact private slot and erasure replay, no
   assert.deepEqual(await verifyRevisionEvidence(oldRestored.db, { ...opts, expected }), {
     status: "frozen",
   });
+  assert.equal(
+    restored.sql.prepare("SELECT accepted_writes FROM workspace_rolling_daily_budget").get()
+      .accepted_writes,
+    3,
+  );
+  // Same version/working bytes but older shared budget must not be released.
+  restored.sql.exec("UPDATE workspace_rolling_daily_budget SET accepted_writes=2");
+  assert.deepEqual(await verifyRevisionEvidence(restored.db, { ...opts, expected }), {
+    status: "frozen",
+  });
+  restored.sql.exec("UPDATE workspace_rolling_daily_budget SET accepted_writes=3");
   const reader = createRollingAutosaveStore(restored.db, { mode: "test" });
   const copy = await reader.read({ ...survivor.head });
   assert.equal(copy.rolling.token, nextToken);

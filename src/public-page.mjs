@@ -2,6 +2,7 @@
 // recorded; the result is what the customer reviews, and what is stored and
 // served.
 import { repairDocument } from "../public/design.js";
+import { formsPerWebsite } from "./plan-capabilities.mjs";
 import { PublicationError } from "./publication.mjs";
 import { formIdFor, markForms, openForms, validContact } from "./site-forms.mjs";
 import { existingMarker, stripSavedFaviconMarker } from "../public/v1-favicon-marker.mjs";
@@ -52,10 +53,7 @@ export function switchOffForms(html) {
 export function createPageBuilder({ planOf, badge, savedFavicon = false, forms = false }) {
   if (typeof planOf !== "function" || typeof badge !== "function")
     throw Error("A plan lookup and a badge step are required");
-  return async function build(
-    saved,
-    { owner, projectId, revisionId, documentContractVersion, form },
-  ) {
+  async function build(saved, { owner, projectId, revisionId, documentContractVersion, form }) {
     // Only the owner-scoped workspace builder supplies this v1 discriminator,
     // never the request or a mutable editor draft. Structured manifests and
     // older independent publication sources do not acquire favicon intent.
@@ -69,7 +67,11 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
     // Photos were embedded when the document was saved; nothing is fetched.
     if (form && (forms !== true || !validContact(form.contact)))
       throw new PublicationError("invalid", "Invalid form choice.");
-    const marked = form && projectId ? markForms(saved, form.contact) : { html: saved, forms: [] };
+    const plan = await planOf(owner);
+    const marked =
+      form && projectId
+        ? markForms(saved, form.contact, formsPerWebsite(plan))
+        : { html: saved, forms: [] };
     const { html: repaired, report } = repairDocument(switchOffForms(marked.html), "preserve");
     const html = report.unsupported
       ? null
@@ -81,7 +83,6 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
         );
     if (html === null)
       throw new PublicationError("unsupported_content", "The page has content we can't publish.");
-    const plan = await planOf(owner);
     // A saved document may omit the doctype; a public page always has one.
     const page = /^\s*<!doctype html>/i.test(html) ? html : "<!doctype html>" + html;
     try {
@@ -102,5 +103,9 @@ export function createPageBuilder({ planOf, badge, savedFavicon = false, forms =
       if (e?.code !== "badge_placement") throw e;
       throw new PublicationError("unsupported_content", "The page has content we can't publish.");
     }
-  };
+  }
+  // How many of a page's forms its owner could turn on.
+  build.readyForms = async (saved, owner) =>
+    forms === true ? markForms(saved, "", formsPerWebsite(await planOf(owner))).forms.length : 0;
+  return build;
 }

@@ -15,10 +15,11 @@ export function createRollingDraftController({
   let selected = null,
     phase = "idle",
     slot = null,
+    writeAllowed = true,
     timer = null;
   let revision = 0,
     queuedHtml = null;
-  const view = () => ({ phase, hasCopy: !!slot, stale: slot?.stale === true });
+  const view = () => ({ phase, hasCopy: !!slot, stale: slot?.stale === true, writeAllowed });
   const report = () => onChange(view());
   function cancelTimer() {
     if (timer !== null) clearTimer(timer);
@@ -29,6 +30,7 @@ export function createRollingDraftController({
     cancelTimer();
     selected = null;
     slot = null;
+    writeAllowed = true;
     phase = "idle";
     queuedHtml = null;
     revision++;
@@ -56,8 +58,13 @@ export function createRollingDraftController({
     report();
     const r = await readSlot(s);
     if (!current(s)) return view();
+    if (r?.status === "disabled") {
+      clear();
+      return view();
+    }
     if (r?.status !== "ok") phase = "unavailable";
     else {
+      writeAllowed = r.writeAllowed !== false;
       slot = r.rolling;
       phase = !slot ? "ready" : matches(s, slot) ? "choice" : "stale";
     }
@@ -90,6 +97,7 @@ export function createRollingDraftController({
       report();
       return false;
     }
+    writeAllowed = r.writeAllowed !== false;
     slot = r.rolling;
     if (!slot || slot.token !== prior.token || !matches(s, slot)) {
       phase = !slot ? "ready" : matches(s, slot) ? "choice" : "stale";
@@ -106,7 +114,7 @@ export function createRollingDraftController({
     if (
       !current(s) ||
       !slot ||
-      !["choice", "stale", "autosaved", "failed", "unsaved"].includes(phase)
+      !["choice", "stale", "autosaved", "failed", "unsaved", "paused", "limited"].includes(phase)
     )
       return false;
     const expectedToken = slot.token;
@@ -134,7 +142,10 @@ export function createRollingDraftController({
   function promotion() {
     cancelTimer();
     if (!selected) return { allowed: true };
-    if (!current(selected) || !["ready", "autosaved", "unsaved", "failed"].includes(phase))
+    if (
+      !current(selected) ||
+      !["ready", "autosaved", "unsaved", "failed", "paused", "limited"].includes(phase)
+    )
       return { allowed: false, reason: "rolling_resolution_required" };
     if (slot && !matches(selected, slot))
       return { allowed: false, reason: "rolling_resolution_required" };
@@ -149,13 +160,13 @@ export function createRollingDraftController({
     if (
       !current(s) ||
       s.structured ||
-      !["ready", "autosaved", "unsaved"].includes(phase) ||
+      !["ready", "autosaved", "unsaved", "paused"].includes(phase) ||
       (slot && !matches(s, slot))
     )
       return false;
-    phase = "unsaved";
+    phase = writeAllowed ? "unsaved" : "paused";
     report();
-    if (!canWrite(s.head, html)) return false;
+    if (!writeAllowed || !canWrite(s.head, html)) return false;
     timer = setTimer(async () => {
       timer = null;
       if (!current(s) || seq !== revision || !canWrite(s.head, html)) return;
@@ -193,10 +204,15 @@ export function createRollingDraftController({
           read.rolling.html === html &&
           matches(s, read.rolling)
         ) {
+          writeAllowed = read.writeAllowed !== false;
           slot = read.rolling;
           phase = seq === revision ? "autosaved" : "unsaved";
         } else phase = "unavailable";
-      } else if (["capacity", "local_only", "invalid"].includes(r?.status)) phase = "failed";
+      } else if (r?.status === "rolling_paused") {
+        writeAllowed = false;
+        phase = "paused";
+      } else if (r?.status === "rolling_limit") phase = "limited";
+      else if (["capacity", "local_only", "invalid"].includes(r?.status)) phase = "failed";
       else phase = "unavailable";
       report();
       if (phase === "unsaved" && seq !== revision && queuedHtml !== null) queue(queuedHtml);
@@ -210,7 +226,7 @@ export function createRollingDraftController({
     if (
       !current(s) ||
       !token ||
-      !["choice", "stale", "autosaved", "unsaved", "failed"].includes(phase)
+      !["choice", "stale", "autosaved", "unsaved", "failed", "paused", "limited"].includes(phase)
     )
       return null;
     const r = await readSlot(s);

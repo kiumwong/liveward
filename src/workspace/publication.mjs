@@ -16,7 +16,7 @@ import {
   runChange,
   SCHEMA_PUBLICATION,
 } from "../publication.mjs";
-import { formIdFor, markForms, validContact } from "../site-forms.mjs";
+import { formIdFor, validContact } from "../site-forms.mjs";
 import { validateManifest } from "../section.mjs";
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
 import { createFormReplies } from "./form-replies.mjs";
@@ -152,8 +152,9 @@ export function createWorkspacePublisher({
       const page = await prepareArtifact(
         db,
         { owner, projectId, revisionId, form },
-        (stored, context) => {
-          if (forms && inbox) ready = markForms(savedPage(stored, revisionId), "").forms.length;
+        async (stored, context) => {
+          if (forms && inbox)
+            ready = await buildPage.readyForms(savedPage(stored, revisionId), owner);
           return build(stored, context);
         },
       );

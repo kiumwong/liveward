@@ -8,7 +8,10 @@ import { Miniflare } from "miniflare";
 import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import { createD1WorkspaceStore } from "../src/workspace/d1.mjs";
 import { createRevisionStore, WORKSPACE_STORAGE_LIMITS } from "../src/workspace/revisions.mjs";
-import { createRollingAutosaveStore } from "../src/workspace/rolling-autosave.mjs";
+import {
+  createRollingAutosaveStore,
+  ROLLING_DAILY_WRITE_LIMIT,
+} from "../src/workspace/rolling-autosave.mjs";
 import { checkWorkspaceAccounting } from "../src/workspace/accounting-reconcile.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
@@ -507,8 +510,69 @@ test("structured revision cannot be converted by rolling write at the server bou
 });
 
 test("unapproved production mode cannot mount rolling autosave", () => {
-  assert.throws(
-    () => createRollingAutosaveStore({}, { mode: "production" }),
-    /local review candidate/,
+  assert.throws(() => createRollingAutosaveStore({}, { mode: "production" }), /verified schema/);
+});
+
+test("shared daily autosave budget is atomic, idempotent, owner independent and does not prevent explicit Save", async (t) => {
+  const f = await fixture(t);
+  const a = await f.makeProject(),
+    b = await f.makeProject("b");
+  const day = Math.floor(now / 86400000);
+  await f.db
+    .prepare("INSERT INTO workspace_rolling_daily_budget VALUES (1,?,?)")
+    .bind(day, ROLLING_DAILY_WRITE_LIMIT - 1)
+    .run();
+  const request = (c, head) => ({
+    ...ctx(c),
+    ...head,
+    operationId: id(),
+    expectedToken: null,
+    html: page(c),
+  });
+  const one = request("a", a),
+    two = request("b", b);
+  const results = await Promise.all([f.store.put(one), f.store.put(two)]);
+  assert.equal(results.filter((x) => x.status === "ok").length, 1);
+  assert.equal(results.filter((x) => x.status === "rolling_limit").length, 1);
+  const winning = results[0].status === "ok" ? one : two,
+    lost = winning === one ? two : one;
+  const receipt = results.find((x) => x.status === "ok");
+  assert.deepEqual(
+    await f.store.put(winning),
+    receipt,
+    "current token replay does not consume a second write",
+  );
+  const denied = await f.store.put({
+    ...winning,
+    operationId: id(),
+    expectedToken: receipt.token,
+    html: page("denied"),
+  });
+  assert.equal(denied.status, "rolling_limit");
+  assert.equal((await f.store.read(winning)).rolling.html, winning.html);
+  const before = await f.db.prepare("SELECT * FROM workspace_rolling_daily_budget").first();
+  assert.equal(before.accepted_writes, ROLLING_DAILY_WRITE_LIMIT);
+  const saved = await f.store.promote({
+    ...winning,
+    operationId: id(),
+    expectedToken: receipt.token,
+  });
+  assert.equal(saved.status, "ok", "explicit Save remains available");
+  assert.deepEqual(
+    await f.db.prepare("SELECT * FROM workspace_rolling_daily_budget").first(),
+    before,
+  );
+  assert.equal((await f.store.put(lost)).status, "rolling_limit", "promotion cannot reset count");
+  // Backwards day is a definitive refusal, not another allowance.
+  assert.equal((await f.store.put({ ...lost, now: now - 86400000 })).status, "rolling_limit");
+  await f.db
+    .prepare("UPDATE auth_account_sessions SET expires_at=? WHERE revoked=0")
+    .bind(now + 2 * 86400000)
+    .run();
+  const next = await f.store.put({ ...lost, now: now + 86400000 });
+  assert.equal(next.status, "ok");
+  assert.equal(
+    (await f.db.prepare("SELECT * FROM workspace_rolling_daily_budget").first()).accepted_writes,
+    1,
   );
 });

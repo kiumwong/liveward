@@ -1,4 +1,7 @@
-import { workspaceModeAllowed } from "../workspace-production-policy.mjs";
+import {
+  workspaceModeAllowed,
+  workspaceRollingCapability,
+} from "../workspace-production-policy.mjs";
 import { allowSessionMutation } from "../auth/request-security.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { MAX_REVISIONS } from "./revisions.mjs";
@@ -10,7 +13,7 @@ import {
 } from "../section.mjs";
 import { liftSectionPhotos } from "../section-photo-lift.mjs";
 import { MAX_DOCUMENT_REQUEST_BYTES, validPrivateDocument } from "./document.mjs";
-import { editSection, isStructured, revisionHtml } from "./section-edit.mjs";
+import { addSection, editSection, isStructured, revisionHtml } from "./section-edit.mjs";
 import { revisionProblems } from "../section-rules.mjs";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -187,20 +190,32 @@ export function createWorkspaceHttp({
   // Rolling working-copy routes are local review only until schema, restore,
   // erasure and release gates are independently accepted.
   rollingAutosave = false,
+  rollingWritesAllowed = rollingAutosave,
 }) {
+  const capability =
+    mode === "test"
+      ? {
+          available: rollingAutosave === true,
+          writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
+        }
+      : workspaceRollingCapability(mode);
   return async function handle(request) {
     const url = new URL(request.url);
     // Groups: 1 project, 2 sub-route, 3 historical source, 4 restore suffix, 5 operation, 6 draft action, 7 revision.
     const match =
-      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
+      /^\/api\/projects(?:\/([^/]+)(\/history(?:\/([^/]+)(\/restore)?)?|\/draft(?:\/operations\/([^/]+)|\/(section|section-preview|section-add|section-add-preview|undo|redo))?|\/revisions\/([^/]+))?)?$/.exec(
         url.pathname,
       );
     const bindingRoute = url.pathname === "/api/workspace/account-binding";
+    const capabilityRoute = url.pathname === "/api/workspace/rolling-capability";
     const rollingMatch = /^\/api\/projects\/([^/]+)\/rolling-draft(?:\/(promote|discard))?$/.exec(
       url.pathname,
     );
-    if (!match && !bindingRoute && !rollingMatch) return null;
-    if (rollingMatch && (mode !== "test" || rollingAutosave !== true || !bindStores))
+    if (!match && !bindingRoute && !rollingMatch && !capabilityRoute) return null;
+    if (
+      (rollingMatch && !capability.available) ||
+      ((rollingMatch || capabilityRoute) && !bindStores)
+    )
       return error("not_found", 404);
     if (!workspaceModeAllowed(mode)) return error("not_found", 404);
     try {
@@ -221,6 +236,8 @@ export function createWorkspaceHttp({
       let action = null;
       if (bindingRoute) {
         action = method === "GET" ? "accountBinding" : null;
+      } else if (capabilityRoute) {
+        action = method === "GET" ? "rollingCapability" : null;
       } else if (rollingMatch) {
         action =
           rollingMatch[2] === "promote"
@@ -254,6 +271,8 @@ export function createWorkspaceHttp({
             : {
                 section: "applySection",
                 "section-preview": "previewSection",
+                "section-add": "applyAddSection",
+                "section-add-preview": "previewAddSection",
                 undo: "undo",
                 redo: "redo",
               }[match[6]];
@@ -376,8 +395,12 @@ export function createWorkspaceHttp({
         return error("outcome_unconfirmed", 503);
       if (authorizedUntil !== null && now >= authorizedUntil) return error("session_ended", 401);
       const context = { sessionDigest, now };
+      if (capabilityRoute)
+        return json({ available: capability.available, writeAllowed: capability.writeAllowed });
       if (rollingMatch) {
         if (!rolling) return error("outcome_unconfirmed", 503);
+        if (action === "rollingPut" && !capability.writeAllowed)
+          return error("rolling_paused", 409);
         const rollingContext = { ...context, projectId: rollingMatch[1] };
         let result;
         if (action === "rollingRead") {
@@ -459,6 +482,8 @@ export function createWorkspaceHttp({
           }
         }
         if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status === "rolling_limit" && action === "rollingPut")
+          return error("rolling_limit", 429);
         if (result?.status === "stale_base" || result?.status === "unsupported_revision")
           return error(result.status, 409);
         return resultResponse(result, action);
@@ -641,6 +666,54 @@ export function createWorkspaceHttp({
         if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
           return error("outcome_unconfirmed", 503);
         return json({ revisionId: result.revisionId, draftVersion: result.draftVersion });
+      }
+      if (action === "previewAddSection" || action === "applyAddSection") {
+        const keys =
+          action === "applyAddSection"
+            ? ["operationId", "baseRevisionId", "draftVersion", "kind"]
+            : ["baseRevisionId", "kind"];
+        if (
+          !exactKeys(body, keys) ||
+          !isRevisionUuid(body.baseRevisionId) ||
+          typeof body.kind !== "string" ||
+          (action === "applyAddSection" &&
+            (!isRevisionUuid(body.operationId) || !validDraftVersion(body.draftVersion)))
+        )
+          return error("invalid_request", 400);
+        const base = await revisions.revisionAt({
+          ...context,
+          projectId: match[1],
+          revisionId: body.baseRevisionId,
+        });
+        if (base?.status !== "ok") return resultResponse(base, action);
+        if (base.revisionId !== body.baseRevisionId) return error("outcome_unconfirmed", 503);
+        const stored = checkRevision(base.revision, body.baseRevisionId);
+        if (!isStructured(stored)) return error("not_structured", 409);
+        const added = addSection(stored, body.kind);
+        if (!added.ok) return invalidEdit(added.code);
+        if (action === "previewAddSection") {
+          const revision = { ...added.revision, id: "rev-candidate" };
+          const html = revisionHtml(revision);
+          if (typeof html !== "string") return invalidEdit("invalid_text");
+          return json({ revision, html, sectionId: added.sectionId });
+        }
+        const result = await revisions.apply({
+          ...context,
+          projectId: match[1],
+          operationId: body.operationId,
+          baseRevisionId: body.baseRevisionId,
+          draftVersion: body.draftVersion,
+          revision: { ...added.revision, id: "draft" },
+        });
+        if (result?.status === "invalid") return error("invalid_request", 400);
+        if (result?.status !== "ok") return resultResponse(result, action);
+        if (!isRevisionUuid(result.revisionId) || result.draftVersion !== body.draftVersion + 1)
+          return error("outcome_unconfirmed", 503);
+        return json({
+          revisionId: result.revisionId,
+          draftVersion: result.draftVersion,
+          sectionId: added.sectionId,
+        });
       }
       if (action === "undo") {
         if (

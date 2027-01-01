@@ -13,6 +13,7 @@ export async function captureBoundWorkspaceClient({
   readIndexedDB,
   name,
   allowTransfer,
+  allowRollingTransfer,
   allowBriefTransfer,
   deadlineMs,
   storageDeadlineMs,
@@ -51,6 +52,7 @@ export async function captureBoundWorkspaceClient({
       indexedDB: storage,
       name,
       storageDeadlineMs,
+      rollingAutosave,
     });
   } catch (error) {
     captured.close();
@@ -75,6 +77,7 @@ export async function captureBoundWorkspaceClient({
     contextIsCurrent,
     journal,
     allowTransfer,
+    allowRollingTransfer,
     allowBriefTransfer,
     newId,
     sectionsFor,

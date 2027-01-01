@@ -2,7 +2,7 @@ import { studioModeAllowed, studioJournalPrefix } from "./studio-client-mode.mjs
 // Local-only IndexedDB journal for pending save identity. No HTML, brief,
 // email, account profile, cookie, or credential is stored. Transactions
 // provide cross-tab reservation and compare-and-clear semantics.
-export function createWorkspaceJournal({ indexedDB, name, mode } = {}) {
+export function createWorkspaceJournal({ indexedDB, name, mode, rollingAutosave = false } = {}) {
   if (
     !studioModeAllowed(mode) ||
     !indexedDB ||
@@ -10,6 +10,7 @@ export function createWorkspaceJournal({ indexedDB, name, mode } = {}) {
     !name.startsWith(studioJournalPrefix(mode))
   )
     throw Error("Local workspace journal requires explicit test configuration");
+  const rollingEnabled = mode === "test" || rollingAutosave === true;
   let opening;
   const open = () =>
     (opening ??= new Promise((resolve, reject) => {
@@ -56,7 +57,7 @@ export function createWorkspaceJournal({ indexedDB, name, mode } = {}) {
       const { projectId, operationId, baseRevisionId, draftVersion, contentHash, rollingToken } =
         record;
       const rolling =
-        mode === "test" &&
+        rollingEnabled &&
         typeof rollingToken === "string" &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rollingToken)
           ? { rollingToken }

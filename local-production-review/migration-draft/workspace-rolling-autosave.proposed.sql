@@ -14,6 +14,34 @@ CREATE TABLE workspace_rolling_drafts (
   UNIQUE(owner,operation_id)
 ) STRICT;
 
+-- Provisional shared daily admission budget. No identity or document data.
+-- Successful automatic replacements alone count. Do not reset on discard,
+-- promotion or owner deletion. Keep this singleton in any restored source;
+-- a backwards day fails closed rather than reopening the day's allowance.
+CREATE TABLE workspace_rolling_daily_budget (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  utc_day INTEGER NOT NULL CHECK(utc_day>=0),
+  accepted_writes INTEGER NOT NULL CHECK(accepted_writes BETWEEN 1 AND 500)
+) STRICT;
+
+CREATE TRIGGER workspace_rolling_daily_insert AFTER INSERT ON workspace_rolling_drafts BEGIN
+  INSERT INTO workspace_rolling_daily_budget(singleton,utc_day,accepted_writes)
+    VALUES(1,CAST(NEW.written_at/86400000 AS INTEGER),1)
+  ON CONFLICT(singleton) DO UPDATE SET
+    accepted_writes=CASE WHEN excluded.utc_day=utc_day THEN accepted_writes+1 ELSE 1 END,
+    utc_day=excluded.utc_day WHERE excluded.utc_day>=utc_day;
+  SELECT RAISE(ABORT,'rolling budget clock reversed') WHERE changes()<>1;
+END;
+
+CREATE TRIGGER workspace_rolling_daily_update AFTER UPDATE ON workspace_rolling_drafts BEGIN
+  INSERT INTO workspace_rolling_daily_budget(singleton,utc_day,accepted_writes)
+    VALUES(1,CAST(NEW.written_at/86400000 AS INTEGER),1)
+  ON CONFLICT(singleton) DO UPDATE SET
+    accepted_writes=CASE WHEN excluded.utc_day=utc_day THEN accepted_writes+1 ELSE 1 END,
+    utc_day=excluded.utc_day WHERE excluded.utc_day>=utc_day;
+  SELECT RAISE(ABORT,'rolling budget clock reversed') WHERE changes()<>1;
+END;
+
 CREATE TRIGGER workspace_rolling_draft_insert_guard BEFORE INSERT ON workspace_rolling_drafts BEGIN
   SELECT RAISE(ABORT,'rolling draft invalid base') WHERE NOT EXISTS (
     SELECT 1 FROM workspace_projects p JOIN workspace_revisions r ON r.id=p.revision_id

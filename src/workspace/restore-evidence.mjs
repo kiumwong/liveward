@@ -13,6 +13,55 @@ async function sha256(value) {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Independent aggregate proof is required even if a restored source has no
+// surviving projects. No owner IDs or document content are included.
+export async function captureRollingBudgetEvidence(db, { mode } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  try {
+    const b = await db
+      .prepare(
+        "SELECT singleton,utc_day,accepted_writes FROM workspace_rolling_daily_budget LIMIT 2",
+      )
+      .all();
+    if (b?.success !== true || !Array.isArray(b.results) || b.results.length > 1)
+      return { status: "unavailable" };
+    const row = b.results[0] ?? null;
+    if (
+      row &&
+      (row.singleton !== 1 ||
+        !Number.isSafeInteger(row.utc_day) ||
+        row.utc_day < 0 ||
+        !Number.isSafeInteger(row.accepted_writes) ||
+        row.accepted_writes < 1 ||
+        row.accepted_writes > 500)
+    )
+      return { status: "unavailable" };
+    return { status: "captured", utcDay: row?.utc_day ?? null, writes: row?.accepted_writes ?? 0 };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+export async function verifyRollingBudgetEvidence(db, { mode, expected } = {}) {
+  if (mode !== "test") return { status: "disabled" };
+  if (
+    expected?.status !== "captured" ||
+    !(expected.utcDay === null
+      ? expected.writes === 0
+      : Number.isSafeInteger(expected.utcDay) &&
+        expected.utcDay >= 0 &&
+        Number.isSafeInteger(expected.writes) &&
+        expected.writes >= 1 &&
+        expected.writes <= 500)
+  )
+    return { status: "unavailable" };
+  const actual = await captureRollingBudgetEvidence(db, { mode });
+  return actual.status === "captured" &&
+    actual.utcDay === expected.utcDay &&
+    actual.writes === expected.writes
+    ? { status: "consistent" }
+    : { status: "frozen" };
+}
+
 // Bounded to the synthetic rehearsal. A larger scope is unavailable rather
 // than silently truncated. Keyset reads require a genuinely frozen source.
 export async function captureRevisionEvidence(db, { mode, owner, includeRolling = false } = {}) {
@@ -20,16 +69,16 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
   if (typeof owner !== "string" || !owner || owner.length > 128) return { status: "unavailable" };
   try {
     // A v2 packet must not silently certify a restored database containing
-    // additional working copies. Explicit rolling mode requires both tables.
+    // additional working copies. Explicit rolling mode requires all three tables.
     const shape = await db
       .prepare(
-        "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('workspace_rolling_drafts','workspace_rolling_promote_commands') ORDER BY name",
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('workspace_rolling_drafts','workspace_rolling_promote_commands','workspace_rolling_daily_budget') ORDER BY name",
       )
       .all();
     if (
       shape?.success !== true ||
       !Array.isArray(shape.results) ||
-      shape.results.length !== (includeRolling === true ? 2 : 0)
+      shape.results.length !== (includeRolling === true ? 3 : 0)
     )
       return { status: "unavailable" };
     if (includeRolling === true) {
@@ -40,8 +89,18 @@ export async function captureRevisionEvidence(db, { mode, owner, includeRolling 
     }
     let cursor = "";
     let count = 0;
-    const version = includeRolling === true ? 3 : 2;
+    const version = includeRolling === true ? 4 : 2;
     let digest = await sha256(JSON.stringify(["workspace-revision-evidence-v" + version, owner]));
+    if (includeRolling === true) {
+      // Source is frozen for the entire evidence capture. Include the
+      // identity-free daily admission row so restoring older budget evidence
+      // cannot silently reset the automatic-write allowance.
+      const budget = await captureRollingBudgetEvidence(db, { mode });
+      if (budget.status !== "captured") return { status: "unavailable" };
+      digest = await sha256(
+        JSON.stringify([digest, "rolling-budget", budget.utcDay, budget.writes]),
+      );
+    }
     let projectCount = 0;
     // A consistent older pointer (for example, before a committed Undo)
     // can reference all the same immutable revisions. Bind the independently
@@ -196,7 +255,7 @@ export async function verifyRevisionEvidence(
   if (mode !== "test") return { status: "disabled" };
   if (
     expected?.status !== "captured" ||
-    expected.version !== (includeRolling === true ? 3 : 2) ||
+    expected.version !== (includeRolling === true ? 4 : 2) ||
     (includeRolling === true &&
       (!Number.isSafeInteger(expected.rollingCount) ||
         expected.rollingCount < 0 ||

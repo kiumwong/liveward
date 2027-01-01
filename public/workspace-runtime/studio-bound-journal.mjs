@@ -8,7 +8,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const isId = (value) => typeof value === "string" && uuid.test(value);
 const changed = () => Error("Workspace journal lease changed");
 const keys = ["projectId", "operationId", "baseRevisionId", "draftVersion", "contentHash"];
-function metadata(input, mode) {
+function metadata(input, rollingEnabled) {
   if (!input || typeof input !== "object") throw Error("Invalid pending save metadata");
   const value = Object.fromEntries(keys.map((key) => [key, input[key]]));
   if (
@@ -23,7 +23,7 @@ function metadata(input, mode) {
   )
     throw Error("Invalid pending save metadata");
   if (input.rollingToken !== undefined) {
-    if (mode !== "test" || !isId(input.rollingToken) || value.draftVersion < 1)
+    if (!rollingEnabled || !isId(input.rollingToken) || value.draftVersion < 1)
       throw Error("Invalid rolling receipt token");
     value.rollingToken = input.rollingToken;
   }
@@ -38,6 +38,7 @@ export async function captureBoundWorkspaceJournal({
   name,
   journalFactory = createWorkspaceJournal,
   storageDeadlineMs = 5000,
+  rollingAutosave = false,
 } = {}) {
   if (
     !studioModeAllowed(mode) ||
@@ -50,6 +51,7 @@ export async function captureBoundWorkspaceJournal({
     storageDeadlineMs > 60000
   )
     throw Error("Local bound journal requires explicit test configuration");
+  const rollingEnabled = mode === "test" || rollingAutosave === true;
   const captured = controller?.capture();
   if (!captured?.signal || !/^w1_[A-Za-z0-9_-]{43}$/.test(captured.accountRef)) return null;
   const currentLease = () => {
@@ -69,7 +71,12 @@ export async function captureBoundWorkspaceJournal({
     .join("");
   let journal;
   try {
-    journal = journalFactory({ mode, indexedDB, name: name + "-owner-" + namespace });
+    journal = journalFactory({
+      mode,
+      indexedDB,
+      name: name + "-owner-" + namespace,
+      rollingAutosave,
+    });
   } catch {
     // No memory fallback: saves require a durable receipt. A verified user
     // may still reopen a remote project without accessing local storage.
@@ -151,17 +158,17 @@ export async function captureBoundWorkspaceJournal({
       if (!current()) throw changed();
       if (value === null) return null;
       const expectedKeys =
-        mode === "test" && Object.hasOwn(value, "rollingToken") ? [...keys, "rollingToken"] : keys;
+        rollingEnabled && Object.hasOwn(value, "rollingToken") ? [...keys, "rollingToken"] : keys;
       if (
         value.projectId !== projectId ||
         Object.keys(value).length !== expectedKeys.length ||
         !expectedKeys.every((key) => Object.hasOwn(value, key))
       )
         throw Error("Invalid stored metadata");
-      return metadata(value, mode);
+      return metadata(value, rollingEnabled);
     },
     async reserve(value) {
-      const record = metadata(value, mode);
+      const record = metadata(value, rollingEnabled);
       return run(() => journal.reserve(record));
     },
     async clear(projectId, operationId) {

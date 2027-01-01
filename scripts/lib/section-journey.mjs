@@ -264,7 +264,70 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(afterPhotos.revision.sections[0].fields.title, "Morning Cafe");
     assert.match(await html(), /alt="Our counter"/, label + ": photos kept through a section edit");
     assert.match(await html(), /alt="Added photo"/);
-    const photoVersion = afterPhotos.draftVersion;
+
+    // 5c. Add section (#281/#308): Preview writes nothing, Apply saves one
+    // revision with the new section and every photo kept, Undo removes it,
+    // Redo brings it back.
+    await openSections();
+    const addAbout = panel.locator('[data-add-kind="about"]');
+    await p.waitForFunction(
+      () => !globalThis.document.querySelector('#sectionsPanel [data-add-kind="about"]')?.disabled,
+      {},
+      { timeout: 20000 },
+    );
+    await addAbout.scrollIntoViewIfNeeded();
+    const beforeAdd = writes.length;
+    await addAbout.click();
+    await p.waitForFunction(
+      () =>
+        globalThis.document
+          .getElementById("sectionsPanel")
+          ?.querySelector('[data-section-action="apply"]:not([disabled])'),
+      {},
+      { timeout: 20000 },
+    );
+    assert.equal(
+      (await current()).draftVersion,
+      afterPhotos.draftVersion,
+      label + ": add Preview saves nothing",
+    );
+    await act("apply");
+    await waitHtml(/About us/);
+    await saved();
+    assert.deepEqual(
+      writes.slice(beforeAdd).filter((w) => w.includes("/draft")),
+      ["/api/projects/:id/draft/section-add-preview", "/api/projects/:id/draft/section-add"],
+      label + ": one add Preview, one add Apply",
+    );
+    const added = await current();
+    assert.equal(added.draftVersion, afterPhotos.draftVersion + 1, label + ": add saved once");
+    assert.ok(
+      added.revision.sections.some((x) => x.id === "about"),
+      label + ": about stored",
+    );
+    assert.match(await html(), /alt="Our counter"/, label + ": photos kept through Add section");
+    assert.match(await html(), /alt="Added photo"/);
+    assert.match(await html(), /Illustrative stock photos:/, label + ": credits kept");
+    await act("undo");
+    await p.waitForFunction(
+      () => !/About us/.test(globalThis.__LW_JOIN_SEAM__?.getHtml?.() ?? ""),
+      {},
+      { timeout: 20000 },
+    );
+    assert.ok(
+      !(await current()).revision.sections.some((x) => x.id === "about"),
+      label + ": Undo removes it",
+    );
+    await act("redo");
+    await waitHtml(/About us/);
+    await saved();
+    const redone = await current();
+    assert.ok(
+      redone.revision.sections.some((x) => x.id === "about"),
+      label + ": Redo restores it",
+    );
+    assert.match(await html(), /alt="Added photo"/);
+    const photoVersion = redone.draftVersion;
 
     // 6. Reload and reopen from My websites: the same page, still editable.
     const id = await projectId();
@@ -353,7 +416,7 @@ export async function runSectionJourney({ browser, width, listenerOrigin, get, c
     assert.equal(counts.generation, generations + 1, label + ": still no further generation");
     assert.equal(errors.length, 0, errors.join("; ").slice(0, 300));
     console.log(
-      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> photo Replace and Add saved as sections -> section edit again -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
+      `PASS #69 section journey ${width}px: Create (section-based) -> first Save without reopen -> select -> edit -> Preview (no write) -> Apply (one revision) -> Undo -> Redo -> photo Replace and Add saved as sections -> section edit again -> Add section Preview/Apply/Undo/Redo with photos kept -> reload and reopen, still editable -> whole-page edit saved as a page, reopened exactly, Sections say unavailable`,
     );
   } finally {
     await context.close();

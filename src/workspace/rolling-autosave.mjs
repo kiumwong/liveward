@@ -1,9 +1,14 @@
-// Local contract slice: bounded, owner-fenced rolling working copy.
-// Not mounted in production; schema/restore/erasure/HTTP/client gates remain.
+// Bounded, owner-fenced rolling working copy.
+// A production request requires exact schema/source/receipt attestation and
+// an explicit writes flag; the current deployment does not authorize either.
 // Never change immutable history, published pointers, or the eight-document
 // cap on an automatic write. Promotion is an explicit Save and uses the
 // existing immutable receipt in one D1 statement/transaction.
 import { createWorkspaceActorScope } from "./actor-scope.mjs";
+import {
+  workspaceRollingCapability,
+  workspaceSourceFence,
+} from "../workspace-production-policy.mjs";
 import { WORKSPACE_STORAGE_LIMITS, MAX_REVISIONS, MAX_DRAFT_OPERATIONS } from "./revisions.mjs";
 import { encodePrivateDocument, decodePrivateDocument } from "./document.mjs";
 
@@ -29,6 +34,13 @@ const budgetSql = (byteParam, projectParam, accountParam, dbParam) =>
 const currentHtml = `EXISTS(SELECT 1 FROM workspace_revisions v
   WHERE v.id=p.revision_id AND v.project_id=p.id AND v.owner=a.id
     AND json_extract(v.content,'$.documentContractVersion')=1)`;
+// Keep the admission predicate in the same atomic D1 statement as the
+// write. Triggers independently increment the single shared counter and
+// enforce the ceiling even if another writer attempts to bypass this store.
+export const ROLLING_DAILY_WRITE_LIMIT = 500;
+const dailyBudget = `NOT EXISTS(SELECT 1 FROM workspace_rolling_daily_budget
+  WHERE singleton=1 AND (utc_day>CAST(?2/86400000 AS INTEGER)
+    OR (utc_day=CAST(?2/86400000 AS INTEGER) AND accepted_writes>=${ROLLING_DAILY_WRITE_LIMIT})))`;
 const currentSlot = "(r.base_revision_id=p.revision_id AND r.base_draft_version=p.draft_version)";
 const checkedLimits = (limits) =>
   Object.keys(WORKSPACE_STORAGE_LIMITS).map((k) => {
@@ -48,7 +60,14 @@ export function createRollingAutosaveStore(
     newId = () => crypto.randomUUID(),
   } = {},
 ) {
-  if (mode !== "test") throw Error("Rolling autosave is a local review candidate");
+  const capability =
+    mode === "test" ? { available: true, writeAllowed: true } : workspaceRollingCapability(mode);
+  if (!capability.available) throw Error("Rolling autosave requires the verified schema");
+  if (mode !== "test") {
+    // The immutable source/incarnation fence must be the same capability, not
+    // a caller-supplied identity or alternate database.
+    if (sourceFence !== workspaceSourceFence(mode)) throw Error("Rolling source fence unavailable");
+  }
   const [projectBytes, accountBytes, databaseBytes, documents] = checkedLimits(limits);
   const scope = createWorkspaceActorScope(expectedAccountId, sourceFence);
   const headValid = (x) =>
@@ -103,6 +122,7 @@ export function createRollingAutosaveStore(
   }
 
   async function put(input) {
+    if (!capability.writeAllowed) return result("paused");
     if (!ctxValid(input)) return result("session_ended");
     if (
       !headValid(input) ||
@@ -158,7 +178,7 @@ export function createRollingAutosaveStore(
       FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
       LEFT JOIN workspace_rolling_drafts r ON r.project_id=p.id
       WHERE p.revision_id=?4 AND p.draft_version=?5 AND ${currentHtml}
-        AND ${expected} AND ${budget}
+        AND ${expected} AND ${budget} AND ${dailyBudget}
         AND NOT EXISTS(SELECT 1 FROM workspace_rolling_drafts q WHERE q.owner=a.id AND q.operation_id=?7)
       ON CONFLICT(project_id) DO UPDATE SET
         operation_id=excluded.operation_id,fingerprint=excluded.fingerprint,
@@ -180,6 +200,7 @@ export function createRollingAutosaveStore(
         WHEN r.project_id IS NOT NULL AND NOT ${currentSlot} THEN 'stale_base'
         WHEN NOT ${expected} THEN 'conflict'
         WHEN NOT ${budget} THEN 'capacity'
+        WHEN NOT ${dailyBudget} THEN 'rolling_limit'
         ELSE 'conflict' END AS status,
         r.operation_id AS token,r.base_revision_id,r.base_draft_version
       FROM (SELECT 1) LEFT JOIN actor a ON 1

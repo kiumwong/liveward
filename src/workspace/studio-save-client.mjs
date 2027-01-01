@@ -87,6 +87,7 @@ export function createStudioSaveClient({
   transport,
   journal,
   allowTransfer = () => false,
+  allowRollingTransfer = null,
   allowBriefTransfer = () => false,
   // A mounted caller must bind this synchronous predicate to its captured
   // account/session epoch. The default is for isolated legacy test fixtures.
@@ -99,7 +100,31 @@ export function createStudioSaveClient({
   rollingAutosave = false,
 } = {}) {
   const enabled = studioModeAllowed(mode);
-  const rollingEnabled = mode === "test" && rollingAutosave === true;
+  const rollingEnabled = enabled && rollingAutosave === true;
+  let rollingCapability =
+    mode === "test" && rollingEnabled ? { available: true, writeAllowed: true } : null;
+  async function ensureRollingCapability(refresh = false) {
+    if (!rollingEnabled) return { status: "disabled" };
+    if (mode === "test" || (rollingCapability && !refresh))
+      return { status: "ok", value: rollingCapability };
+    const result = await request("/api/workspace/rolling-capability");
+    if (result.status !== "ok") {
+      rollingCapability = null;
+      return result;
+    }
+    const cap = result.value;
+    if (
+      !exactKeys(cap, ["available", "writeAllowed"]) ||
+      typeof cap.available !== "boolean" ||
+      typeof cap.writeAllowed !== "boolean" ||
+      (!cap.available && cap.writeAllowed)
+    ) {
+      rollingCapability = null;
+      return unknown();
+    }
+    rollingCapability = { available: cap.available, writeAllowed: cap.writeAllowed };
+    return { status: "ok", value: rollingCapability };
+  }
   const firstSaveSections = (html) => {
     try {
       const s = typeof sectionsFor === "function" ? sectionsFor(html) : null;
@@ -168,10 +193,17 @@ export function createStudioSaveClient({
       return { status: "conflict" };
     }
     if (rollingEnabled && response.status === 409 && path.includes("/rolling-draft")) {
-      for (const status of ["stale_base", "unsupported_revision"]) {
+      for (const status of ["stale_base", "unsupported_revision", "rolling_paused"]) {
         if (exactError(value, status)) return { status };
       }
     }
+    if (
+      rollingEnabled &&
+      response.status === 429 &&
+      path.endsWith("/rolling-draft") &&
+      exactError(value, "rolling_limit")
+    )
+      return { status: "rolling_limit" };
     if (response.status === 503 && exactError(value, "capacity_unavailable")) {
       return { status: "capacity" };
     }
@@ -340,14 +372,18 @@ export function createStudioSaveClient({
       busy.delete(projectId);
     }
   }
-  async function readRollingSnapshot(projectId) {
+  async function readRollingSnapshot(projectId, refreshCapability = true) {
     if (!rollingEnabled) return { status: "disabled" };
+    const capability = await ensureRollingCapability(refreshCapability);
+    if (capability.status !== "ok") return capability;
+    if (!capability.value.available) return { status: "disabled" };
+    const presentation = mode === "test" ? {} : { writeAllowed: capability.value.writeAllowed };
     if (!id(projectId)) return { status: "invalid" };
     const r = await request(route(projectId) + "/rolling-draft");
     if (r.status !== "ok") return r;
     const value = r.value;
     if (!exactKeys(value, ["rolling"])) return unknown();
-    if (value.rolling === null) return { status: "ok", rolling: null };
+    if (value.rolling === null) return { status: "ok", rolling: null, ...presentation };
     const slot = value.rolling;
     if (
       !exactKeys(slot, ["token", "baseRevisionId", "draftVersion", "html", "updatedAt", "stale"]) ||
@@ -361,7 +397,7 @@ export function createStudioSaveClient({
       typeof slot.stale !== "boolean"
     )
       return unknown();
-    return { status: "ok", rolling: slot };
+    return { status: "ok", rolling: slot, ...presentation };
   }
 
   // List and history do not acquire the mutation lock, touch the journal,
@@ -519,9 +555,14 @@ export function createStudioSaveClient({
           return { status: "conflict" };
         }
         if (rollingEnabled && draftVersion > 0 && rollingToken === undefined) {
-          const working = await readRollingSnapshot(projectId);
-          if (working.status !== "ok") return working;
+          const working = await readRollingSnapshot(projectId, false);
+          if (working.status !== "ok" && working.status !== "disabled") return working;
           if (working.rolling) return { status: "rolling_resolution_required" };
+        }
+        if (rollingToken !== undefined) {
+          const capability = await ensureRollingCapability();
+          if (capability.status !== "ok") return capability;
+          if (!capability.value.available) return { status: "rolling_resolution_required" };
         }
         const record = {
           projectId,
@@ -551,6 +592,10 @@ export function createStudioSaveClient({
     putRolling({ projectId, operationId, baseRevisionId, draftVersion, expectedToken, html } = {}) {
       return guarded(projectId, async () => {
         if (!rollingEnabled) return { status: "disabled" };
+        const capability = await ensureRollingCapability();
+        if (capability.status !== "ok") return capability;
+        if (!capability.value.available) return { status: "disabled" };
+        if (!capability.value.writeAllowed) return { status: "rolling_paused" };
         if (
           !id(operationId) ||
           !id(baseRevisionId) ||
@@ -561,7 +606,13 @@ export function createStudioSaveClient({
           !validPrivateDocument({ documentContractVersion: 1, html })
         )
           return { status: "invalid" };
-        if ((await allowTransfer(html)) !== true) return { status: "local_only" };
+        const transfer =
+          typeof allowRollingTransfer === "function"
+            ? await allowRollingTransfer({ projectId, baseRevisionId, draftVersion, html })
+            : mode === "test"
+              ? await allowTransfer(html)
+              : false;
+        if (transfer !== true) return { status: "local_only" };
         const pending = await readPending(projectId);
         if (pending.status) return pending;
         if (pending.record) return { status: "pending_operation" };
@@ -584,6 +635,8 @@ export function createStudioSaveClient({
           },
           "PUT",
         );
+        if (r.status === "rolling_paused" && rollingCapability)
+          rollingCapability = { ...rollingCapability, writeAllowed: false };
         if (r.status !== "ok") return r;
         if (
           !exactKeys(r.value, ["token", "baseRevisionId", "draftVersion"]) ||
@@ -598,6 +651,9 @@ export function createStudioSaveClient({
     discardRolling({ projectId, expectedToken, confirmed = false } = {}) {
       return guarded(projectId, async () => {
         if (!rollingEnabled) return { status: "disabled" };
+        const capability = await ensureRollingCapability();
+        if (capability.status !== "ok") return capability;
+        if (!capability.value.available) return { status: "disabled" };
         if (confirmed !== true || !id(expectedToken)) return { status: "invalid" };
         const pending = await readPending(projectId);
         if (pending.status) return pending;

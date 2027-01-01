@@ -46,7 +46,7 @@ const ROUTES = [
   ["GET", /^revisions\/[^/.][^/]*$/],
   ["GET", /^draft\/operations\/[^/.][^/]*$/],
   ["GET", /^history$/],
-  ["POST", /^draft(\/(section-preview|section|undo|redo))?$/],
+  ["POST", /^draft(\/(section-preview|section|section-add-preview|section-add|undo|redo))?$/],
 ];
 
 export function createSectionTransport({ fetchFn, projectId, accountRef, getAccountRef } = {}) {

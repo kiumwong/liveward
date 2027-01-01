@@ -9,6 +9,7 @@ export function createVerifiedWorkspacePorts({
   hide,
   readIndexedDB,
   allowTransfer,
+  allowRollingTransfer,
   allowBriefTransfer,
   name,
   rollingAutosave = false,
@@ -109,10 +110,11 @@ export function createVerifiedWorkspacePorts({
         readIndexedDB,
         name: journalName,
         allowTransfer,
+        allowRollingTransfer,
         allowBriefTransfer,
         // #69: an unchanged section-based Create page keeps its sections.
         sectionsFor: generatedSectionsFor,
-        rollingAutosave: mode === "test" && rollingAutosave === true,
+        rollingAutosave: rollingAutosave === true,
       }),
     currentBuffer: () => controller.current(),
   });

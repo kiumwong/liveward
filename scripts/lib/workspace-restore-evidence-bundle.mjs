@@ -3,7 +3,10 @@
 import { matchesVerifiedWorkspaceBackup } from "./workspace-backup-artifact.mjs";
 import { checkPinnedWorkspaceSchema } from "./workspace-schema-review.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
-import { verifyRevisionEvidence } from "../../src/workspace/restore-evidence.mjs";
+import {
+  verifyRevisionEvidence,
+  verifyRollingBudgetEvidence,
+} from "../../src/workspace/restore-evidence.mjs";
 import {
   checkWorkspaceAccounting,
   checkWorkspacePointers,
@@ -61,7 +64,13 @@ async function withinFixtureScanBudget(db, manifest) {
 // does not make the source and ledger reads atomic.
 export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, options) {
   try {
-    const { sweep, expectedOwners, fixtureSchemaPin } = options ?? {};
+    const {
+      sweep,
+      expectedOwners,
+      fixtureSchemaPin,
+      includeRolling = false,
+      expectedRollingBudget,
+    } = options ?? {};
     if (
       sweep?.mode !== "test" ||
       !matchesVerifiedWorkspaceBackup(source, sweep) ||
@@ -71,14 +80,17 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       return held("input");
     let cursor = "",
       projectTotal = 0,
-      revisionTotal = 0;
+      revisionTotal = 0,
+      rollingTotal = 0;
     for (const row of expectedOwners) {
       const e = row?.evidence;
       if (
         !sourceIdValid(row?.owner) ||
         row.owner <= cursor ||
         e?.status !== "captured" ||
-        e.version !== 2 ||
+        e.version !== (includeRolling === true ? 4 : 2) ||
+        (includeRolling === true &&
+          (!count(e.rollingCount, maxProjects) || e.rollingCount > e.projectCount)) ||
         !count(e.projectCount, maxProjects) ||
         e.projectCount < 1 ||
         !count(e.count, maxRevisions) ||
@@ -89,11 +101,28 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       cursor = row.owner;
       projectTotal += e.projectCount;
       revisionTotal += e.count;
+      if (includeRolling === true) rollingTotal += e.rollingCount;
     }
     if (projectTotal > maxProjects || revisionTotal > maxRevisions) return held("scope_bound");
     // Schema trust and the read budget precede every whole-workspace scan.
     const schema = await checkPinnedWorkspaceSchema(source, fixtureSchemaPin, { mode: "test" });
     if (schema.status !== "fixture_schema_matches") return held("fixture_schema");
+    const rollingTables = schema.manifest.filter(
+      (row) =>
+        row.type === "table" &&
+        [
+          "workspace_rolling_drafts",
+          "workspace_rolling_promote_commands",
+          "workspace_rolling_daily_budget",
+        ].includes(row.name),
+    );
+    if (rollingTables.length !== (includeRolling === true ? 3 : 0)) return held("fixture_schema");
+    const checkBudget = async () =>
+      includeRolling !== true ||
+      (await verifyRollingBudgetEvidence(source, { mode: "test", expected: expectedRollingBudget }))
+        .status === "consistent";
+    if (!(await checkBudget())) return held("rolling_budget_evidence");
+
     if (!(await withinFixtureScanBudget(source, schema.manifest)))
       return held("source_scope_bound");
     const baseline = await verifyFrozenWorkspaceSweep(source, ledger, sweep);
@@ -112,16 +141,30 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
         FROM (SELECT length(CAST(content AS BLOB)) AS bytes FROM workspace_revisions LIMIT ?)`,
           )
           .bind(maxRevisions + 1),
+        ...(includeRolling === true
+          ? [
+              source
+                .prepare(
+                  "SELECT count(*) AS rolling,coalesce(sum(bytes),0) AS bytes FROM (SELECT length(CAST(content AS BLOB)) AS bytes FROM workspace_rolling_drafts LIMIT ?)",
+                )
+                .bind(maxProjects + 1),
+            ]
+          : []),
       ]);
     const checkSnapshot = async () => {
-      const [owners, projects, revs] = await snapshot();
+      const [owners, projects, revs, rolling] = await snapshot();
       return (
         [owners, projects, revs].every((r) => r?.success === true) &&
         owners.results?.length === expectedOwners.length &&
         expectedOwners.every((row, i) => row.owner === owners.results[i].owner) &&
         projects.results?.[0]?.projects === projectTotal &&
         revs.results?.[0]?.revisions === revisionTotal &&
-        count(revs.results?.[0]?.bytes, maxBytes)
+        count(revs.results?.[0]?.bytes, maxBytes) &&
+        (includeRolling !== true ||
+          (rolling?.success === true &&
+            rolling.results?.[0]?.rolling === rollingTotal &&
+            count(rolling.results?.[0]?.bytes, maxBytes) &&
+            revs.results[0].bytes + rolling.results[0].bytes <= maxBytes))
       );
     };
     if (!(await checkSnapshot())) return held("workspace_inventory");
@@ -131,6 +174,7 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
           mode: "test",
           owner: row.owner,
           expected: row.evidence,
+          includeRolling: includeRolling === true,
         });
         if (result.status !== "consistent") return false;
       }
@@ -138,7 +182,12 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
     };
     if (!(await checkRevisionDigests())) return held("workspace_evidence");
     if (
-      (await checkWorkspaceAccounting(source, { mode: "test" })).status !== "consistent" ||
+      (
+        await checkWorkspaceAccounting(source, {
+          mode: "test",
+          rollingAutosave: includeRolling === true,
+        })
+      ).status !== "consistent" ||
       (await checkWorkspacePointers(source, { mode: "test" })).status !== "consistent"
     )
       return held("workspace_consistency");
@@ -152,7 +201,8 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       (await verifyFrozenWorkspaceSweep(source, ledger, sweep)).covered !== true ||
       !(await withinFixtureScanBudget(source, schema.manifest)) ||
       !(await checkSnapshot()) ||
-      !(await checkRevisionDigests())
+      !(await checkRevisionDigests()) ||
+      !(await checkBudget())
     )
       return held("final_fence");
     return {
@@ -161,6 +211,7 @@ export async function verifyWorkspaceRestoreEvidenceBundle(source, ledger, optio
       ownersChecked: expectedOwners.length,
       projectsChecked: projectTotal,
       revisionsChecked: revisionTotal,
+      ...(includeRolling === true ? { rollingChecked: rollingTotal } : {}),
       receiptsChecked: baseline.receipts,
     };
   } catch {

@@ -9,6 +9,12 @@ import {
 // Worker verifies the exact reviewed build and runtime prerequisites. It is
 // never a string accepted from an environment variable or request.
 const modes = new WeakMap();
+const rollingModes = new WeakMap();
+// Only a process-local verified production mode may carry the attested
+// rolling schema capability. Flags alone cannot construct it, and pausing
+// automatic writes must keep existing private recovery/promotion possible.
+export const workspaceRollingCapability = (mode) =>
+  rollingModes.get(mode) ?? Object.freeze({ available: false, writeAllowed: false });
 export const workspaceSourceFence = (mode) => modes.get(mode);
 export const workspaceModeAllowed = (mode) => mode === "test" || modes.has(mode);
 export const productionWorkspaceRequested = (env) =>
@@ -32,6 +38,15 @@ export const WORKSPACE_MODULES = Object.freeze(
   ].sort(),
 );
 const hex = /^[0-9a-f]{64}$/;
+const rollingPinsValid = (release) => {
+  const a = release.rollingSchemaSha256,
+    b = release.rollingPublishingSchemaSha256;
+  if (a === undefined && b === undefined) return true;
+  if (!hex.test(a ?? "") || !hex.test(b ?? "") || !hex.test(release.publishingSchemaSha256 ?? ""))
+    return false;
+  const pins = [release.schemaSha256, release.publishingSchemaSha256, a, b];
+  return new Set(pins).size === pins.length;
+};
 const validRelease = (release) =>
   release &&
   typeof release.manifestSha256 === "string" &&
@@ -40,6 +55,7 @@ const validRelease = (release) =>
   hex.test(release.schemaSha256 ?? "") &&
   hex.test(release.receiptSchemaSha256 ?? "") &&
   (release.publishingSchemaSha256 === undefined || hex.test(release.publishingSchemaSha256)) &&
+  rollingPinsValid(release) &&
   sourceIdValid(release.sourceId) &&
   sourceIdValid(release.incarnation);
 const sha256 = async (bytes) =>
@@ -169,13 +185,20 @@ export async function verifyProductionWorkspace({
       primary.prepare(productionSchemaQuery).all(),
       receiptPrimary.prepare(productionSchemaQuery).all(),
     ]);
-    // Two reviewed schemas are accepted: before and after the publishing tables
-    // (#62). Only the second one can serve publishing requests.
+    // Existing schemas before and after publishing are accepted. A later release
+    // may optionally pin both compatible rolling variants; publishing requires
+    // its own schema variant and rolling requires its exact variant.
     const schema = result?.success === true ? await productionSchemaDigest(result.results) : null;
-    const publishingSchema = schema !== null && schema === release.publishingSchemaSha256;
+    const rollingSchema =
+      schema !== null &&
+      (schema === release.rollingSchemaSha256 || schema === release.rollingPublishingSchemaSha256);
+    const publishingSchema =
+      schema !== null &&
+      (schema === release.publishingSchemaSha256 ||
+        schema === release.rollingPublishingSchemaSha256);
     if (
       schema === null ||
-      (schema !== release.schemaSha256 && !publishingSchema) ||
+      (schema !== release.schemaSha256 && !publishingSchema && !rollingSchema) ||
       receiptSchema?.success !== true ||
       (await productionReceiptSchemaDigest(receiptSchema.results)) !== release.receiptSchemaSha256
     )
@@ -219,6 +242,13 @@ export async function verifyProductionWorkspace({
     modes.set(
       mode,
       Object.freeze({ sourceId: release.sourceId, incarnation: release.incarnation }),
+    );
+    rollingModes.set(
+      mode,
+      Object.freeze({
+        available: rollingSchema,
+        writeAllowed: rollingSchema && env.WORKSPACE_ROLLING_AUTOSAVE === "on",
+      }),
     );
     const key = Uint8Array.from(env.WORKSPACE_ACCOUNT_REF_KEY.match(/../g), (v) =>
       Number.parseInt(v, 16),

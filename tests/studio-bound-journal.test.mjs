@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { captureBoundWorkspaceJournal } from "../src/workspace/studio-bound-journal.mjs";
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
+import { PRODUCTION_STUDIO_MODE } from "../src/workspace/studio-client-mode.mjs";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const operationId = "22222222-2222-4222-8222-222222222222";
@@ -21,13 +22,13 @@ const deferred = () => {
   });
   return { resolve, promise };
 };
-function fixture() {
+function fixture(mode = "test") {
   let owner = "A",
     now = 1000;
   const stores = new Map(),
     calls = [];
   const controller = createStudioBindingController({
-    mode: "test",
+    mode,
     hide: () => {},
     clock: () => now,
     setTimer: () => 1,
@@ -66,9 +67,9 @@ function fixture() {
   };
   const capture = (extra) =>
     captureBoundWorkspaceJournal({
-      mode: "test",
+      mode,
       controller,
-      name: "lw-test-pending",
+      name: mode === "test" ? "lw-test-pending" : "lw-workspace-v1-pending",
       journalFactory,
       ...extra,
     });
@@ -260,4 +261,26 @@ test("local rolling promotion receipt retains only bounded metadata, never the w
   assert.equal(await (await f.capture()).read(projectId), null);
   await f.switchTo("A");
   assert.deepEqual(await (await f.capture()).read(projectId), rolling);
+});
+
+test("production bound journal retains rolling promotion metadata only under explicit composition", async () => {
+  const f = fixture(PRODUCTION_STUDIO_MODE);
+  await f.controller.refresh();
+  const rolling = {
+    ...record,
+    baseRevisionId: otherId,
+    draftVersion: 1,
+    rollingToken: "44444444-4444-4444-8444-444444444444",
+  };
+  const off = await f.capture();
+  await assert.rejects(off.reserve(rolling), /Invalid rolling receipt token/);
+  const on = await f.capture({ rollingAutosave: true });
+  assert.equal(await on.reserve({ ...rolling, html: "never stored" }), true);
+  assert.deepEqual(await on.read(projectId), rolling);
+  await assert.rejects(off.read(projectId), /Invalid stored metadata/);
+  await f.switchTo("B");
+  const other = await f.capture({ rollingAutosave: true });
+  assert.equal(await other.read(projectId), null);
+  await f.switchTo("A");
+  assert.deepEqual(await (await f.capture({ rollingAutosave: true })).read(projectId), rolling);
 });

@@ -755,12 +755,21 @@ test("local exact Studio history mount restores through captured bound transport
 
 test("rolling draft bound route stays off normally, and uses owner, origin and exact slot fences when rehearsed", async (t) => {
   const off = await fixture(t);
+  assert.deepEqual(
+    await (await off.request(1, off.refA, "/api/workspace/rolling-capability")).json(),
+    { available: false, writeAllowed: false },
+  );
   assert.equal(
     (await off.request(1, off.refA, "/api/projects/" + uid() + "/rolling-draft")).status,
     404,
   );
   const f = await fixture(t, { rollingAutosave: true });
   const { request, refA, refB, sql } = f;
+  assert.deepEqual(await (await request(1, refA, "/api/workspace/rolling-capability")).json(), {
+    available: true,
+    writeAllowed: true,
+  });
+  assert.equal((await request(2, refA, "/api/workspace/rolling-capability")).status, 409);
   const created = await request(1, refA, "/api/projects", "POST", {
     operationId: uid(),
     title: "Draft",
@@ -809,6 +818,54 @@ test("rolling draft bound route stays off normally, and uses owner, origin and e
   assert.equal(put.headers.get("Cache-Control"), "no-store, private");
   const receipt = await put.json();
   assert.equal(receipt.token, working.operationId);
+  // A paused automatic-write mode must still allow the exact owner to
+  // retrieve and explicitly promote/discard a previously confirmed copy.
+  const paused = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db: f.db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => f.now,
+    rollingAutosave: true,
+    rollingWritesAllowed: false,
+  });
+  const pausedRequest = (path, method = "GET", body) =>
+    paused(
+      new Request(origin + path, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + token(1),
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          "X-Liveward-Account-Ref": refA,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+  assert.deepEqual(await (await pausedRequest("/api/workspace/rolling-capability")).json(), {
+    available: true,
+    writeAllowed: false,
+  });
+  const pauseRefusal = await pausedRequest(url, "PUT", {
+    ...working,
+    operationId: uid(),
+    expectedToken: receipt.token,
+  });
+  assert.equal(pauseRefusal.status, 409);
+  assert.deepEqual(await pauseRefusal.json(), { error: "rolling_paused" });
+  assert.equal((await (await pausedRequest(url)).json()).rolling.token, receipt.token);
+  assert.equal(
+    (
+      await pausedRequest(path + "/draft", "POST", {
+        operationId: uid(),
+        baseRevisionId: head.revisionId,
+        draftVersion: head.draftVersion,
+        document,
+      })
+    ).status,
+    409,
+  );
   const restored = await request(3, refA, url);
   assert.equal(restored.status, 200);
   assert.equal((await restored.json()).rolling.html, working.document.html);
@@ -835,7 +892,7 @@ test("rolling draft bound route stays off normally, and uses owner, origin and e
     document: { documentContractVersion: 1, html: "<html><body>Explicit Save</body></html>" },
   };
   assert.equal((await request(2, refB, url + "/promote", "POST", promotion)).status, 404);
-  const saved = await request(1, refA, url + "/promote", "POST", promotion);
+  const saved = await pausedRequest(url + "/promote", "POST", promotion);
   assert.equal(saved.status, 200);
   const committed = await saved.json();
   assert.deepEqual(

@@ -41,6 +41,7 @@ export async function runJoinedStudioBridge({
   projectId,
   manifestSha256,
   native = false,
+  rollingOnly = false,
   landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
   // With --landing-only: the inspiration journey alone, in its own run, because the shared
   // fixture pool has no room for it beside the landing and reload journeys.
@@ -134,6 +135,7 @@ export async function runJoinedStudioBridge({
                 "x-fixture-production",
                 "x-fixture-default",
                 "x-fixture-rollback",
+                "x-fixture-rolling",
               ].includes(k)
             )
               headers.set(k, v);
@@ -161,6 +163,7 @@ export async function runJoinedStudioBridge({
           ) {
             headers.set("X-Fixture-Production", "1");
             if (sectionsOnly) headers.set("X-Fixture-Sections", "on");
+            if (rollingOnly) headers.set("X-Fixture-Rolling", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
             response = await mf.dispatchFetch(sameFixture, init);
@@ -296,6 +299,143 @@ export async function runJoinedStudioBridge({
       headless: true,
       executablePath: process.env.CHROME_BIN ?? "google-chrome",
     });
+    if (rollingOnly) {
+      for (const width of [1440, 390]) {
+        const context = await browser.newContext({
+          viewport: { width, height: 900 },
+          ignoreHTTPSErrors: true,
+        });
+        try {
+          await context.route("**/*", (r) =>
+            new URL(r.request().url()).origin === listenerOrigin ? r.continue() : r.abort(),
+          );
+          await context.addCookies([
+            {
+              name: "__Host-liveward_session",
+              value: account.token,
+              domain: "127.0.0.1",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "Strict",
+            },
+          ]);
+          const p = await context.newPage();
+          const errors = [];
+          p.on("pageerror", (err) => errors.push(err.message));
+          let puts = 0;
+          p.on("request", (r) => {
+            if (r.method() === "PUT" && new URL(r.url()).pathname.endsWith("/rolling-draft"))
+              puts++;
+          });
+          const headers = { ...cookie, "X-Liveward-Account-Ref": accountRef };
+          const path = "/api/projects/" + projectId;
+          const prior = (await (await get(path, headers)).json()).project;
+          const before = await mockCount();
+          const open = async () => {
+            await p.waitForFunction(
+              () =>
+                globalThis.document.documentElement.dataset.workspaceMount === "on" &&
+                globalThis.document.getElementById("projectsButton")?.disabled === false &&
+                !globalThis.document.documentElement.dataset.studioFirstPaint,
+              {},
+              { timeout: 20000 },
+            );
+            const button = p
+              .locator("#workspaceProjectList button[data-project-id='" + projectId + "']")
+              .first();
+            if (!(await button.isVisible())) await p.locator("#projectsButton").click();
+            await button.waitFor({ state: "visible", timeout: 15000 });
+            await button.click();
+          };
+          const responseTrace = [];
+          p.on("response", (r) => {
+            const u = new URL(r.url());
+            if (u.pathname.startsWith("/api/"))
+              responseTrace.push([
+                r.request().method(),
+                u.pathname.replace(/[0-9a-f-]{36}/g, "id"),
+                r.status(),
+              ]);
+          });
+          const status = async (text) => {
+            try {
+              await p.waitForFunction(
+                (t) =>
+                  globalThis.document.getElementById("workspaceSaveStatus")?.textContent.trim() ===
+                  t,
+                text,
+                { timeout: 25000 },
+              );
+            } catch (error) {
+              console.error(
+                "Rolling native status",
+                text,
+                await p.evaluate(() => ({
+                  status: globalThis.document.getElementById("workspaceSaveStatus")?.textContent,
+                  notes: [...globalThis.document.querySelectorAll("[id*='Note'],[role='alert']")]
+                    .filter((el) => !el.hidden && el.getClientRects().length)
+                    .map((el) => el.textContent)
+                    .filter(Boolean)
+                    .slice(0, 8),
+                  saveDisabled: globalThis.document.getElementById("workspaceSave")?.disabled,
+                })),
+                responseTrace.slice(-18),
+              );
+              throw error;
+            }
+          };
+          await p.goto(listenerOrigin);
+          await open();
+          await status("Saved");
+          const edited = prior.revision.html.replace(
+            "</body>",
+            "<!-- rolling native " + width + " -->\n</body>",
+          );
+          await p.locator("#showCode").click();
+          await p.locator("#code").fill(edited);
+          await p.waitForTimeout(400);
+          assert.equal(puts, 0, "uncommitted code did not autosave");
+          await p.locator("#showPreview").click();
+          await status("Autosaved working draft — Save to keep a version");
+          assert.equal(puts, 1, "one actual automatic write");
+          const working = (await (await get(path + "/rolling-draft", headers)).json()).rolling;
+          assert.equal(working.html, edited);
+          assert.equal(
+            (await (await get(path, headers)).json()).project.revisionId,
+            prior.revisionId,
+          );
+          await p.reload();
+          await open();
+          await p.getByRole("button", { name: "Recover working draft", exact: true }).click();
+          await status("Autosaved working draft — Save to keep a version");
+          await p.locator("#workspaceSave").click();
+          await status("Saved");
+          const saved = (await (await get(path, headers)).json()).project;
+          assert.equal(saved.revision.html, edited);
+          assert.equal(saved.draftVersion, prior.draftVersion + 1);
+          assert.deepEqual(await (await get(path + "/rolling-draft", headers)).json(), {
+            rolling: null,
+          });
+          assert.equal(await mockCount(), before);
+          assert.equal(
+            await p.evaluate(
+              () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth,
+            ),
+            false,
+          );
+          assert.deepEqual(errors, []);
+          console.log(
+            "PASS " +
+              width +
+              "px actual production-mode Studio rolling write, reload/recover and explicit Save promotion, exact real D1",
+          );
+        } finally {
+          await context.close();
+        }
+      }
+      return;
+    }
     // #310: check the real joined first paint before the person clicks Create.
     // The local fixture founder binding is scoped to this synthetic account.
     if (landingOnly && !inspirationOnly) {

@@ -198,3 +198,45 @@ test("a working copy on an older or structured head is export/discard only", asy
   assert.equal(f.ctrl.promotion().allowed, true);
   assert.equal(f.ctrl.queue("structured"), false);
 });
+
+test("unavailable schema does not block ordinary Save; paused writes retain recover/promotion", async () => {
+  const f = fixture({ override: { readRolling: async () => ({ status: "disabled" }) } });
+  await f.ctrl.bind(head);
+  assert.equal(f.ctrl.view().phase, "idle");
+  assert.deepEqual(f.ctrl.promotion(), { allowed: true });
+  assert.equal(f.ctrl.queue("manual"), false);
+  const paused = fixture({
+    override: {
+      readRolling: async () => ({
+        status: "ok",
+        writeAllowed: false,
+        rolling: { token: "p", baseRevisionId: "r", draftVersion: 1, html: "working" },
+      }),
+    },
+  });
+  await paused.ctrl.bind(head);
+  assert.equal(paused.ctrl.view().phase, "choice");
+  assert.equal(await paused.ctrl.recover(), true);
+  assert.equal(paused.ctrl.queue("latest"), false);
+  assert.equal(paused.ctrl.view().phase, "paused");
+  assert.deepEqual(paused.ctrl.promotion(), { allowed: true, rollingToken: "p" });
+  await paused.fire();
+  assert.equal(paused.writes, 0);
+});
+
+test("daily limit stops automatic retries without preventing manual Save or export", async () => {
+  const f = fixture({
+    initial: { token: "old", baseRevisionId: "r", draftVersion: 1, html: "old" },
+    override: {
+      putRolling: async () => ({ status: "rolling_limit" }),
+    },
+  });
+  await f.ctrl.bind(head);
+  assert.equal(await f.ctrl.recover(), true);
+  f.ctrl.queue("new");
+  await f.fire();
+  assert.equal(f.ctrl.view().phase, "limited");
+  assert.equal(f.ctrl.queue("another"), false);
+  assert.deepEqual(f.ctrl.promotion(), { allowed: true, rollingToken: "old" });
+  assert.equal(await f.ctrl.readExport(), "old");
+});
