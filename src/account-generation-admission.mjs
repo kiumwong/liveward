@@ -145,6 +145,8 @@ export async function runAccountGeneration({
   dispatch,
   verifyDelivery,
   expectedIngress,
+  // Set for a model only some accounts may use; checked before anything is reserved.
+  admitAccount = null,
 }) {
   if (!workspaceModeAllowed(mode)) return refused("disabled");
   try {
@@ -187,6 +189,7 @@ export async function runAccountGeneration({
     )
       return unknown();
     const accountId = binding.accountId;
+    if (admitAccount && admitAccount(accountId) !== true) return refused("forbidden");
     const checked = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
     if (
       checked.status !== "valid" ||

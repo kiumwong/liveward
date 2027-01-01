@@ -327,6 +327,8 @@ const REASON_COPY = {
   // allowance when shared capacity may be what ran out (Dot #1).
   "limit-personal": "You've used today's free generations. Your idea is kept.",
   "limit-shared": "Today's shared free allowance is used up. Your idea is kept.",
+  "limit-model":
+    "There isn't enough of today's shared free allowance left for this AI model. Your idea is kept. The default model needs less, so it may still work.",
   "limit-unknown": "Today's free generations are used up. Your idea is kept.",
   "sign-in":
     "Sign in to create your website. Your idea is kept — it didn’t count against your allowance.",
@@ -382,7 +384,7 @@ function fail(state, { counted, safeMessage, reason, resetAtUtc, limitScope } = 
         : c
           ? "counted"
           : "not-counted";
-  const scope = limitScope === "personal" || limitScope === "shared" ? limitScope : null;
+  const scope = ["personal", "shared", "model"].includes(limitScope) ? limitScope : null;
   const copy =
     r === "limit"
       ? REASON_COPY[`limit-${scope ?? "unknown"}`] + formatResetLocal(resetAtUtc)
@@ -732,9 +734,11 @@ export function mapCreateOutcome(result, { attemptId } = {}) {
     reason === "limit"
       ? result?.reason === "personal_generate" || result?.reason === "personal_refine"
         ? "personal"
-        : result?.reason === "shared_attempts" || result?.reason === "shared_compute"
-          ? "shared"
-          : null
+        : result?.modelLimited === true
+          ? "model"
+          : result?.reason === "shared_attempts" || result?.reason === "shared_compute"
+            ? "shared"
+            : null
       : null;
   const resetAtUtc =
     reason === "limit" &&

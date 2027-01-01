@@ -313,7 +313,18 @@
           </details>
           <details>
             <summary>Advanced settings <span>AI model</span></summary>
-            <p>Model choices appear here when generation is switched on.</p>
+            <label for="lw-landing-model">AI model</label>
+            <select id="lw-landing-model" aria-describedby="lw-landing-model-hint">
+              <option value="auto">Default</option>
+              <option value="gemma">Gemma 4 26B</option>
+              <option value="qwen">Qwen 2.5 Coder</option>
+              <option value="glm">GLM 4.7 Flash</option>
+              <option value="gpt">GPT-OSS 120B</option>
+            </select>
+            <p id="lw-landing-model-hint" class="lw-landing-minor">
+              Writes your first draft. Other models use more of today’s shared free allowance, so
+              they can run out sooner than the default.
+            </p>
           </details>
         </section>
         <section

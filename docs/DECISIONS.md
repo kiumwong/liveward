@@ -114,3 +114,12 @@ Founder decision (Dave, decision card in the project thread): open working forms
 ## Photo or screenshot as inspiration (#176, January 1, 2027)
 
 Founder decision (Dave, decision card in the project thread): build "borrow the look", switched off. Workers AI reads one image and returns only colors, mood words and Feature Library layouts from fixed lists. A live model test, the privacy wording, release and switch-on each still need the founder's approval. See [scope and limits](reference-system-roadmap.md#photo-or-screenshot-as-inspiration-176-2027-01-01).
+
+## Choosing the AI model in Create (January 1, 2027)
+
+Founder request (Dave, project thread): a list of AI models in Create, with Gemma as the default, Gemini 3.6 Flash marked recommended, and every free AI Studio model listed, for the founder's own testing.
+
+- Everyone can choose among the four Workers AI models already allowed by the server. A choice applies to that one creation; refinement keeps the default. In the worst case one page reserves about 350 to 390 neurons with Gemma, 670 to 690 with GLM, 1,000 to 1,120 with GPT-OSS and 1,380 to 1,620 with Qwen, out of 10,000 shared a day, so other choices use up the shared day sooner.
+- The free Gemini models (`src/gemini-testing.mjs`) are listed for, and accepted from, only the account in `FOUNDER_ALLOWANCE_ACCOUNT_ID`, and only while `GEMINI_API_KEY` is set. The server checks this before reserving anything. They never receive an existing page. Each call uses one of the 25 shared daily attempts and 1 unit of the neuron count.
+- This is not the customer fallback decided on December 10, 2026. Offering Gemini to anyone else still needs its consent box, privacy policy and region check.
+- To switch Gemini off, remove `GEMINI_API_KEY`.

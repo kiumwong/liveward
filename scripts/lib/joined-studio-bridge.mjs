@@ -876,11 +876,11 @@ export async function runJoinedStudioBridge({
               { timeout: 20000 },
             );
             await lp.fill("#lw-landing-brief", "A bakery called Rise & Crumb " + marker);
-            // The landing has no model control. Use the cheaper fixture model so the shared
+            // Choose the cheaper fixture model so the shared
             // daily pool still has room for the Studio cases that follow (the default model
             // reserves about 1,100 units a call here, this one about 310).
             await lp.evaluate(() => {
-              const model = globalThis.document.getElementById("model");
+              const model = globalThis.document.getElementById("lw-landing-model");
               model.value = "gemma";
               model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
             });
@@ -2206,7 +2206,7 @@ async function runInspirationJourney({
     assert.equal(await p.inputValue("#lw-landing-brief"), brief, "the brief survives sign-in");
     assert.equal(await chips.count(), 3, "the websites survive sign-in");
     await p.evaluate(() => {
-      const model = globalThis.document.getElementById("model");
+      const model = globalThis.document.getElementById("lw-landing-model");
       model.value = "gemma";
       model.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
     });
