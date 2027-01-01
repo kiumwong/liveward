@@ -21,20 +21,21 @@ const sameHead = (a, b) =>
   a.revisionId === b.revisionId &&
   a.draftVersion === b.draftVersion;
 
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])]),
+    );
+  return value;
+}
 function comparable(revision) {
   if (revision?.documentContractVersion === 1 && typeof revision.html === "string")
     return JSON.stringify([1, revision.html]);
-  if (revision?.sectionContractVersion === 1 && Array.isArray(revision.sections)) {
-    return JSON.stringify([
-      1,
-      revision.sections.map((section) => [
-        section.id,
-        section.kind,
-        Object.entries(section.fields ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-      ]),
-      "structured",
-    ]);
-  }
+  if (revision?.sectionContractVersion === 1 && Array.isArray(revision.sections))
+    return JSON.stringify(["structured", canonical(revision.sections)]);
   return null;
 }
 
@@ -57,6 +58,8 @@ export function createProjectRestoreFlow({
   preview,
   restore,
   readCurrent,
+  readRendered,
+  allowStructured = false,
   check,
   journal,
   newId = () => globalThis.crypto.randomUUID(),
@@ -118,13 +121,39 @@ export function createProjectRestoreFlow({
       return fail("unavailable");
     }
     if (content === null) return fail("unavailable");
-    // The existing durable save journal verifies the hash of private HTML.
-    // Structured revisions need a separately agreed recovery contract.
-    if (result.revision.documentContractVersion !== 1) return fail("unsupported");
-    selected = { captured, sourceRevisionId, content, html: result.revision.html };
+    // The existing journal hashes the trusted Studio rendering, not a
+    // conversion of structured data. Verify the exact historical manifest
+    // (all fields, photos, credits and ordering) before enabling Restore.
+    const structured = result.revision.sectionContractVersion === 1;
+    let html = result.revision.html;
+    if (structured) {
+      if (!allowStructured || typeof readRendered !== "function") return fail("unsupported");
+      let rendered;
+      try {
+        rendered = await readRendered({
+          projectId: captured.projectId,
+          revisionId: sourceRevisionId,
+        });
+      } catch {
+        return token === generation ? fail("unavailable") : state;
+      }
+      if (token !== generation) return state;
+      if (!sameHead(captured, head())) return fail("conflict");
+      if (
+        rendered?.status !== "ok" ||
+        rendered.projectId !== captured.projectId ||
+        rendered.revisionId !== sourceRevisionId ||
+        rendered.revision?.id !== "rev-" + sourceRevisionId ||
+        comparable(rendered.revision) !== content ||
+        typeof rendered.html !== "string"
+      )
+        return fail("unavailable");
+      html = rendered.html;
+    }
+    selected = { captured, sourceRevisionId, content, html, structured };
     return set("preview", {
       sourceRevisionId,
-      revision: result.revision,
+      revision: structured ? { ...result.revision, html } : result.revision,
       message: "Restore this version as a new private draft? Your saved history is kept.",
     });
   }
@@ -175,6 +204,29 @@ export function createProjectRestoreFlow({
     } catch {
       return unknown();
     }
+    let renderedHtml = null;
+    if (intent.structured) {
+      let rendered;
+      try {
+        rendered = await readRendered({
+          projectId: current.projectId,
+          revisionId: current.revisionId,
+        });
+      } catch {
+        return unknown();
+      }
+      if (!sameHead(intent.captured, head())) return detached();
+      if (
+        rendered?.status !== "ok" ||
+        rendered.projectId !== current.projectId ||
+        rendered.revisionId !== current.revisionId ||
+        rendered.revision?.id !== "rev-" + current.revisionId ||
+        comparable(rendered.revision) !== intent.content ||
+        rendered.html !== intent.html
+      )
+        return unknown();
+      renderedHtml = rendered.html;
+    }
     if (!(await clearIntent(intent))) return unknown();
     if (!sameHead(intent.captured, head())) return detached();
     pending = null;
@@ -183,7 +235,7 @@ export function createProjectRestoreFlow({
       projectId: current.projectId,
       revisionId: current.revisionId,
       draftVersion: current.draftVersion,
-      revision: current.revision,
+      revision: intent.structured ? { ...current.revision, html: renderedHtml } : current.revision,
       message: copy.restored,
     });
   }

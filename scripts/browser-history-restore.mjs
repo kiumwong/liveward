@@ -8,6 +8,7 @@ import { publicOAuthSchema } from "../src/auth/public-oauth-allocation.mjs";
 import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mjs";
 import { digestToken } from "../src/auth/session.mjs";
 import { createAccountWorkspaceCandidateRouter } from "../src/account-workspace-candidate.mjs";
+import { CONTENT_CSP } from "../public/content-csp.js";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "../tests/fixtures/section-revisions-schema.mjs";
@@ -20,7 +21,14 @@ const html = (label) => "<html><body>" + label + "</body></html>";
 import { chromium } from "playwright-core";
 import { stageWorkspaceBrowserAssets } from "./stage-workspace-browser.mjs";
 
-async function run(width, preflight, rolling = false, nativeStudio = false, dashboardOnly = false) {
+async function run(
+  width,
+  preflight,
+  rolling = false,
+  nativeStudio = false,
+  dashboardOnly = false,
+  structured = false,
+) {
   const root = await mkdtemp(join(tmpdir(), "lw60-d1-history-"));
   const mf = new Miniflare({
     resourcePersistencePath: join(root, "data"),
@@ -127,6 +135,7 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       DB: db,
       WORKSPACE_MOUNT_ENABLED: "true",
       WORKSPACE_HISTORY_RESTORE_ENABLED: "true",
+      ...(structured ? { WORKSPACE_SECTION_EDITING: "on" } : {}),
     };
     let restoreWrites = 0,
       dropRestore = false,
@@ -193,12 +202,38 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       ).status,
       201,
     );
+    const firstManifest = {
+      sectionContractVersion: 1,
+      sections: [
+        {
+          id: "hero",
+          kind: "hero",
+          fields: { title: "One", body: "Retained structured draft" },
+          photos: [
+            {
+              attrs: [
+                ["class", "lw-photo"],
+                [
+                  "src",
+                  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==",
+                ],
+                ["alt", "Private retained image"],
+                ["data-lw-photo-id", "retained-photo"],
+                ["data-lw-photo-source", "upload:local"],
+              ],
+            },
+          ],
+        },
+      ],
+    };
     const first = await (
       await write(path + "/draft", {
         operationId: uid(),
         baseRevisionId: null,
         draftVersion: 0,
-        document: { documentContractVersion: 1, html: html("One") },
+        ...(structured
+          ? { revision: firstManifest }
+          : { document: { documentContractVersion: 1, html: html("One") } }),
       })
     ).json();
     const second = await (
@@ -210,6 +245,31 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       })
     ).json();
     assert.equal(second.draftVersion, 2);
+    let expectedRestored = html("One");
+    if (structured) {
+      const rendered = await (await read(path + "/revisions/" + first.revisionId)).json();
+      assert.equal(rendered.revisionId, first.revisionId);
+      assert.deepEqual(rendered.revision.sections, firstManifest.sections);
+      expectedRestored = rendered.html.replace(
+        '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_CSP + '">',
+        "",
+      );
+      env.WORKSPACE_SECTION_EDITING = "off";
+      assert.equal((await read(path + "/revisions/" + first.revisionId)).status, 404);
+      assert.equal(
+        (
+          await write(path + "/history/" + first.revisionId + "/restore", {
+            operationId: uid(),
+            baseRevisionId: second.revisionId,
+            draftVersion: 2,
+          })
+        ).status,
+        400,
+      );
+      assert.equal((await (await read(path)).json()).project.revisionId, second.revisionId);
+      env.WORKSPACE_SECTION_EDITING = "on";
+      restoreWrites = 0;
+    }
 
     const stage = join(root, "runtime");
     await stageWorkspaceBrowserAssets({
@@ -401,6 +461,39 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
     await page.getByRole("heading", { name: "My websites", level: 1 }).waitFor();
     if (dashboardOnly) {
       const more = page.getByRole("button", { name: "More options for Cafe", exact: true });
+      if (structured) {
+        await page.getByRole("button", { name: "Edit website: Cafe", exact: true }).click();
+        await page.waitForFunction(
+          () => globalThis.document.getElementById("workspaceSaveStatus").textContent === "Saved",
+        );
+        await page.locator("#fixtureDraft").fill(html("Unsaved local edits"));
+        await page.waitForFunction(
+          () =>
+            globalThis.document.getElementById("workspaceSaveStatus").textContent ===
+            "Unsaved changes",
+        );
+        await page.evaluate(() =>
+          globalThis.document.dispatchEvent(
+            new CustomEvent("liveward:stage", { detail: "projects" }),
+          ),
+        );
+        await more.click();
+        await page.getByRole("button", { name: "Version history", exact: true }).click();
+        await page
+          .getByRole("button", { name: /Saved version/ })
+          .first()
+          .click();
+        const readOnly = page.locator(".lw-v8-project-dialog[open]");
+        await readOnly.locator("iframe").nth(1).waitFor();
+        assert.equal(await readOnly.getByRole("button", { name: "Restore to draft" }).count(), 0);
+        assert.match(await readOnly.textContent(), /Save or explicitly discard/);
+        await readOnly.getByRole("button", { name: "Close" }).click();
+        assert.equal(restoreWrites, 0);
+        assert.equal(await page.locator("#fixtureDraft").inputValue(), html("Unsaved local edits"));
+        await page.reload();
+        await ready();
+      }
+
       await more.click();
       await page.getByRole("button", { name: "Version history", exact: true }).click();
       await page
@@ -487,14 +580,33 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       await page.getByRole("button", { name: "Check restore status" }).click();
       await page.waitForFunction(
         (expected) => globalThis.document.getElementById("fixtureDraft").value === expected,
-        html("One"),
+        expectedRestored,
       );
       assert.ok(requests.slice(checkStart).every((row) => row.method === "GET"));
       const restored = (await (await read(path)).json()).project;
       assert.equal(restored.draftVersion, 3);
-      assert.equal(restored.revision.html, html("One"));
+      if (structured) {
+        assert.equal(restored.revision.sectionContractVersion, 1);
+        assert.deepEqual(restored.revision.sections, firstManifest.sections);
+        assert.notEqual(restored.revisionId, first.revisionId);
+      } else assert.equal(restored.revision.html, html("One"));
       assert.equal(restoreWrites, 1);
       assert.equal(await dialog.count(), 0);
+      if (structured) {
+        // Prove the restored revision is still section-editable, not a flattened document.
+        const editResponse = await write(path + "/draft/section", {
+          operationId: uid(),
+          baseRevisionId: restored.revisionId,
+          draftVersion: restored.draftVersion,
+          sectionId: "hero",
+          changes: { title: "Edited restored section" },
+        });
+        assert.equal(editResponse.status, 200);
+        const edited = (await (await read(path)).json()).project;
+        assert.equal(edited.revision.sectionContractVersion, 1);
+        assert.equal(edited.revision.sections[0].fields.title, "Edited restored section");
+        assert.equal(edited.draftVersion, 4);
+      }
       assert.deepEqual(pageErrors, []);
       assert.equal(
         await page.evaluate(
@@ -503,7 +615,9 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
         false,
       );
       console.log(
-        "PASS Direct V8 dashboard More → history → compare → cancel no write → restore exact revision at " +
+        "PASS Direct V8 dashboard More → history → compare → cancel no write → restore exact " +
+          (structured ? "structured " : "document ") +
+          "revision at " +
           width +
           "px",
       );
@@ -828,13 +942,16 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
 const preflight = process.argv.includes("--preflight");
 const nativeStudio = process.argv.includes("--rolling-studio");
 const rollingOnly = process.argv.includes("--rolling") || nativeStudio;
-if (process.argv.includes("--dashboard-history-only")) {
+if (process.argv.includes("--dashboard-structured-history-only")) {
+  for (const width of [1440, 390]) await run(width, false, false, false, true, true);
+} else if (process.argv.includes("--dashboard-history-only")) {
   for (const width of [1440, 390]) await run(width, false, false, false, true);
 } else if (preflight) await run(1440, true, rollingOnly);
 else {
   for (const width of [1440, 390]) await run(width, false, rollingOnly, nativeStudio);
   if (!rollingOnly && !process.argv.includes("--history-only")) {
     for (const width of [1440, 390]) await run(width, false, false, false, true);
+    for (const width of [1440, 390]) await run(width, false, false, false, true, true);
     for (const width of [1440, 390]) await run(width, false, true, false);
     for (const width of [1440, 390]) await run(width, false, true, true);
   }
