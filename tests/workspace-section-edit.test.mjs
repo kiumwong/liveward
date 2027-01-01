@@ -384,7 +384,12 @@ test("colours (#68): preview, one Apply, replay, stale, text edit, Undo, Redo, r
   assert.equal(redone.status, 200);
   assert.equal(await html(redone.body.revisionId), preview.body.html);
 
-  // Reset stores no theme: the original page, byte for byte.
+  // Reset previews and stores the original page, byte for byte.
+  const resetPreview = await f.call("/draft/theme-preview", "POST", {
+    baseRevisionId: redone.body.revisionId,
+    theme: { ...ORIGINAL_THEME },
+  });
+  assert.equal(resetPreview.body.html, original);
   const reset = await f.call("/draft/theme", "POST", {
     operationId: uid(),
     baseRevisionId: redone.body.revisionId,

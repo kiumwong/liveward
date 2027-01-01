@@ -125,6 +125,25 @@ test("the panel reads a themed page and its local preview equals the server's pa
   );
 });
 
+test("Reset previews from the server's page; a local token rewrite is not the original page", () => {
+  const themedHtml = renderRevision(themed()).html;
+  const original = renderRevision(base()).html;
+  // The server preview and Apply both use editTheme, so their pages agree.
+  const reset = editTheme(themed(), { ...ORIGINAL_THEME });
+  assert.equal(reset.html, original);
+  assert.equal(renderRevision(reset.revision).html, original);
+  const local = previewPalette(themedHtml, { ...ORIGINAL_THEME });
+  assert.equal(local.status, "previewing");
+  assert.notEqual(local.html, original);
+  // The original page has no tokens; a server preview starts local ones again.
+  assert.equal(previewPalette(original, preset("Ocean")).status, "unsupported");
+  const again = editTheme(reset.revision, preset("Ocean")).html;
+  assert.equal(
+    previewPalette(again, preset("Midnight")).html,
+    renderRevision(themed("Midnight")).html,
+  );
+});
+
 test("low contrast is the panel's warning, not a refusal", () => {
   const faint = { ...preset("Ocean"), "--ink": "#dddddd" };
   assert.ok(contrastWarnings(faint).length);
