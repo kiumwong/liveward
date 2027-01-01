@@ -411,6 +411,19 @@ async function run(width, preflight, rolling = false, nativeStudio = false, dash
       await dialog.getByRole("heading", { name: "Compare drafts" }).waitFor();
       await dialog.getByRole("button", { name: "Restore to draft" }).waitFor();
       assert.equal(await dialog.locator("iframe").count(), 2);
+      // V8 compare uses compact previews, not the legacy 600px editor canvas.
+      const previewSizes = await dialog.locator("iframe").evaluateAll((frames) =>
+        frames.map((frame) => ({
+          height: frame.getBoundingClientRect().height,
+          width: frame.getBoundingClientRect().width,
+        })),
+      );
+      assert.ok(
+        previewSizes.every(({ height, width }) => height <= 205 && height >= 190 && width > 0),
+      );
+      const restoreButton = dialog.getByRole("button", { name: "Restore to draft" });
+      await restoreButton.scrollIntoViewIfNeeded();
+      assert.equal(await restoreButton.isVisible(), true);
       await dialog.getByRole("button", { name: "Back to history" }).click();
       await dialog
         .getByRole("button", { name: /Saved version/ })
