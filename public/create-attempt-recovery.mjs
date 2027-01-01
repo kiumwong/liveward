@@ -97,6 +97,18 @@ export function createAttemptRecovery({
   };
   return Object.freeze({
     pending,
+    // The recorded sender ref, identity not yet verified: lets the
+    // composer offer an early Create press that settles the account
+    // check and lands on recovery, without showing the held brief
+    // or treating the record as proof of who is signed in now.
+    unresolvedRef() {
+      const record = read();
+      return OP_ID.test(record?.operationId ?? "") &&
+        REF.test(record.accountRef ?? "") &&
+        Number.isSafeInteger(record.sentAt)
+        ? record.accountRef
+        : null;
+    },
     clear,
     // Called immediately before the request leaves.
     sent({ operationId, accountRef, kind } = {}) {

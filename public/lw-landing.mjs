@@ -33,13 +33,26 @@ import {
 } from "/lw-create-progress.mjs";
 
 import {
-  LANDING_STATE_KEY as STATE_KEY,
-  clearedTombstone,
-  decidePersist,
-  decideRestore,
-  decideStorageEvent,
-  nextSavedAt,
-  parseStoredLandingState,
+  CONTINUATION_CONSUMED_KEY,
+  CONTINUATION_KEY,
+  CONTINUATION_PROOF_KEY,
+  GUEST_OWNER,
+  LANDING_STATE_KEY as LEGACY_STATE_KEY,
+  SESSION_DRAFT_CONSUMED_KEY,
+  SESSION_DRAFT_KEY,
+  addConsumedContinuation,
+  addConsumedSessionDraft,
+  continuationNonce,
+  decideAssociationConsumption,
+  decideSessionDraft,
+  makeContinuation,
+  makeSessionDraft,
+  parseConsumedContinuations,
+  parseConsumedSessionDrafts,
+  parseContinuation,
+  parseReturnProof,
+  parseSessionDraft,
+  sessionDraftOwner,
 } from "/lw-landing-state.mjs";
 
 // An unresolved attempt is checked at 2 s, then less and less often, up to
@@ -170,7 +183,11 @@ export function mountLanding({
     );
   const committedRefs = () =>
     beforeInspiration
-      ? beforeInspiration.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes }))
+      ? beforeInspiration.map(({ ref, borrow, notes }) => ({
+          ...ref,
+          borrow,
+          notes,
+        }))
       : [...inspireRefs];
   const heldPicks = () => [...(beforeInspiration ?? []), ...(stagedInspiration ?? [])];
   const everyRef = () => [...new Set([...inspireRefs, ...heldPicks().map((held) => held.ref)])];
@@ -237,16 +254,7 @@ export function mountLanding({
   );
 
   const durableStore = storage ?? safeStorage("localStorage");
-  const sessionStore = storage ? null : safeStorage("sessionStorage");
-  // "durable" = restorable for up to 7 days; "session" = durable
-  // storage failed/unavailable, kept only for this browser session;
-  // "none" = nothing could be saved. Copy must match the mode.
-  let persistenceMode = durableStore ? "durable" : sessionStore ? "session" : "none";
-  // Two-tab guard: savedAt + exact bytes this tab last wrote,
-  // restored, or adopted. A newer (or same-millisecond different)
-  // stored value is another tab's latest intent and wins.
-  let lastKnownSavedAt = null;
-  let lastKnownRaw = null;
+  const sessionStore = storage ?? safeStorage("sessionStorage");
   function safeStorage(name) {
     try {
       return globalThis[name] ?? null;
@@ -255,10 +263,7 @@ export function mountLanding({
     }
   }
   function retentionCopy() {
-    if (persistenceMode === "durable")
-      return "your idea can be restored in this browser for up to 7 days";
-    if (persistenceMode === "session") return "your idea is kept only for this browser session";
-    return "your idea can't be saved in this browser, so keep this tab open";
+    return "your unfinished idea stays in this browser session until you create it";
   }
   function refreshRetentionNote() {
     const note = $("lw-landing-minor-note");
@@ -268,16 +273,16 @@ export function mountLanding({
       : "Sign in to create — " + retentionCopy() + ".";
     syncMinorNote();
   }
-  function setPersistenceMode(mode) {
-    if (mode === persistenceMode) return;
-    persistenceMode = mode;
-    refreshRetentionNote();
-  }
-  function readStored(store) {
-    try {
-      return parseStoredLandingState(store?.getItem(STATE_KEY), Date.now());
-    } catch {
-      return { kind: "invalid", savedAt: null };
+  // #228: the former global 7-day draft is retired. Remove it from
+  // both stores whenever seen; never restore or adopt it, including
+  // writes from an older tab still running the previous build.
+  function retireLegacyDraft() {
+    for (const store of [durableStore, sessionStore]) {
+      try {
+        if (store?.getItem(LEGACY_STATE_KEY) != null) store.removeItem(LEGACY_STATE_KEY);
+      } catch {
+        void 0;
+      }
     }
   }
   // Another account or another tab's idea never inherits these staged choices.
@@ -313,6 +318,7 @@ export function mountLanding({
         if (
           r &&
           typeof r.url === "string" &&
+          !r.url.startsWith("photo:") &&
           inspireRefs.length < 3 &&
           !inspireRefs.some((x) => x.url === r.url)
         )
@@ -330,6 +336,37 @@ export function mountLanding({
             // pending again until checked before Create (#229).
             state: "pending",
           });
+    // Staged (not yet applied) inspiration choices are part of the
+    // unfinished idea and survive the session too; they stay
+    // staged, never silently committed by a restore.
+    if (Array.isArray(state.stagedRefs) && state.stagedRefs.length) {
+      const staged = [];
+      for (const r of state.stagedRefs)
+        if (
+          r &&
+          typeof r.url === "string" &&
+          !r.url.startsWith("photo:") &&
+          staged.length < 3 &&
+          !staged.some((x) => x.ref.url === r.url)
+        )
+          staged.push({
+            ref: {
+              url: r.url,
+              trait: typeof r.trait === "string" ? r.trait.slice(0, 200) : "",
+              ...(Array.isArray(r.borrow)
+                ? {
+                    borrow: normalizePicksForSource(r.borrow),
+                    notes: selectedNotes(r.borrow, r.notes),
+                  }
+                : {}),
+              authorized: r.authorized === true,
+              state: "pending",
+            },
+            borrow: Array.isArray(r.borrow) ? normalizePicksForSource(r.borrow) : undefined,
+            notes: selectedNotes(r.borrow, r.notes),
+          });
+      if (staged.length) stagedInspiration = staged;
+    }
   }
   function clearComposer() {
     discardStagedChoices();
@@ -340,218 +377,470 @@ export function mountLanding({
     libraryFeatures = [];
     libraryNotes = {};
     inspireRefs.length = 0;
+    clearPhotoDraft();
+    photoImages.clear();
     autoName = false;
   }
-  function adoptStored(decision) {
-    const stored = decision.stored;
-    lastKnownSavedAt = stored.savedAt;
-    lastKnownRaw = stored.raw;
-    if (decision.action === "adopt-clear") clearComposer();
-    else applyStoredState(stored.state);
+  function stagedRefs() {
+    const staged = beforeInspiration ? inspireRefs.map(copyPicks) : (stagedInspiration ?? []);
+    return staged.map(({ ref, borrow, notes }) => ({ ...ref, borrow, notes, state: undefined }));
+  }
+  function composerState() {
+    // A photo inspiration is never saved: no image, ref or label
+    // in the session draft or sign-in continuation (#176 + #228).
+    const staged = stagedRefs().filter((r) => !isPhoto(r));
+    return {
+      brief: brief.value,
+      siteName: $("lw-landing-site-name").value.trim(),
+      selectedTemplate,
+      inspireRefs: committedRefs().filter((r) => !isPhoto(r)),
+      ...(staged.length ? { stagedRefs: staged } : {}),
+      ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
+    };
+  }
+  const composerEmpty = () => {
+    const c = composerState();
+    return (
+      !c.brief &&
+      !c.siteName &&
+      c.selectedTemplate < 0 &&
+      !c.inspireRefs.length &&
+      !c.stagedRefs?.length &&
+      !libraryFeatures.length
+    );
+  };
+  // Session home draft (founder correction 2026-12-31): a genuine
+  // NEW unassociated unfinished idea persists in sessionStorage
+  // for this browser session (refresh / navigation / sign-in
+  // continuation in this tab), identity-fenced guest-or-one-
+  // account. Never localStorage: a fresh browser session and the
+  // retired 7-day draft both start empty. Consumed (deleted +
+  // tombstoned + broadcast) once a project is created/associated,
+  // on explicit New website, and on sign-out/account switch.
+  let sessionDraftId = null;
+  let heldSessionDraft = null; // parsed draft awaiting identity answer
+  // Last verified identity key shown in this tab. The workspace
+  // lifecycle fences identity synchronously on pagehide (pause
+  // invalidates it) before this piece's pagehide persist runs, so
+  // at reload the live key is already gone; the last verified key
+  // is what binds the dispatched/unassociated brief to its owner.
+  let displayedKey = null;
+  function identityKeyNow() {
+    try {
+      return createController?.identityKey?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+  // Identity keys carry an epoch that increments on every
+  // pageshow/focus recheck of the SAME account. Account-change
+  // fences must compare the account ref (via its owner hash),
+  // never the epoch: an epoch bump is not a sign-out or switch
+  // and must not clear the retained new brief (Dot 8261012201,
+  // consent retry after a recoverable account-check failure).
+  function sameIdentity(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const owner = sessionDraftOwner(a);
+    return owner !== null && owner === sessionDraftOwner(b);
+  }
+  function ownerForWrite() {
+    if (!signedIn) return GUEST_OWNER;
+    // A temporarily fenced identity (pagehide pause, account
+    // recheck) is not a sign-out or switch: bind to the last
+    // verified owner shown here. The draft stays owner-fenced,
+    // so a different account's answer discards it unshown and
+    // only the same owner restores it; a confirmed sign-out or
+    // switch still consumes it in setSignedIn. With no verified
+    // owner ever shown, fail closed and write nothing new.
+    return sessionDraftOwner(identityKeyNow() ?? displayedKey);
+  }
+  function sessionDraftConsumed(draftId) {
+    try {
+      return Boolean(
+        parseConsumedSessionDrafts(durableStore?.getItem(SESSION_DRAFT_CONSUMED_KEY), Date.now())[
+          draftId
+        ],
+      );
+    } catch {
+      return false;
+    }
+  }
+  function tombstoneSessionDraft(draftId) {
+    if (!draftId) return;
+
+    try {
+      durableStore?.setItem(
+        SESSION_DRAFT_CONSUMED_KEY,
+        addConsumedSessionDraft(
+          durableStore?.getItem(SESSION_DRAFT_CONSUMED_KEY),
+          draftId,
+          Date.now(),
+        ),
+      );
+    } catch {
+      void 0;
+    }
+    try {
+      continuationChannel?.postMessage({ type: "discard-session-draft", draftId });
+    } catch {
+      void 0;
+    }
+  }
+  function deleteSessionDraft() {
+    try {
+      sessionStore?.removeItem(SESSION_DRAFT_KEY);
+    } catch {
+      void 0;
+    }
+  }
+  // End the home draft lineage everywhere it was copied: project
+  // association, explicit fresh start, sign-out/switch.
+  function consumeSessionDraft() {
+    const ids = new Set([sessionDraftId, heldSessionDraft?.draftId].filter(Boolean));
+    try {
+      const stored = parseSessionDraft(sessionStore?.getItem(SESSION_DRAFT_KEY), Date.now());
+      if (stored.kind === "state") ids.add(stored.draftId);
+    } catch {
+      void 0;
+    }
+    sessionDraftId = null;
+    heldSessionDraft = null;
+    deleteSessionDraft();
+    for (const id of ids) tombstoneSessionDraft(id);
+  }
+  function persist() {
+    retireLegacyDraft();
+    if (composerEmpty()) {
+      // An empty composer while a draft is held for the identity
+      // answer is the hold state, not the customer clearing it.
+      if (!heldSessionDraft) {
+        deleteSessionDraft();
+        sessionDraftId = null;
+      }
+      return;
+    }
+    if (heldSessionDraft) {
+      // Typing a new idea before the identity answer supersedes
+      // the held draft; tombstone it so a copied tab cannot
+      // revive the previous lineage.
+      tombstoneSessionDraft(heldSessionDraft.draftId);
+      heldSessionDraft = null;
+      sessionDraftId = null;
+    }
+    const owner = ownerForWrite();
+    if (!owner) {
+      // Signed in but no verified owner ever shown in this tab:
+      // write nothing new, and never delete an existing draft on
+      // an unverifiable identity — reload during a dispatched
+      // Create must keep the same owner's unassociated brief
+      // while recovery is unresolved. The stored copy stays
+      // owner-fenced and resolves only on a verified answer.
+      return;
+    }
+    if (!sessionDraftId) sessionDraftId = newContinuationNonce();
+    if (!sessionDraftId) return; // no strong randomness: keep tab-only
+    try {
+      sessionStore?.setItem(
+        SESSION_DRAFT_KEY,
+        makeSessionDraft(composerState(), owner, sessionDraftId, Date.now()),
+      );
+    } catch {
+      void 0;
+    }
+  }
+  // Explicit Create -> sign-in return transaction only (Dot
+  // 8238778815): session-scoped record + random single-use nonce.
+  // The record alone never revives a brief: sign-in.html must
+  // adopt the transaction in this tab and mint a short-lived
+  // return proof on its authenticated Continue CTA. A plain
+  // homepage visit discards the record; consumed/discarded nonces
+  // are tombstoned in local storage (nonce only) and broadcast so
+  // a duplicated tab's copied session storage cannot consume the
+  // same transaction afterwards.
+  let pendingContinuation = null;
+  let pendingContinuationNonce = null;
+  const continuationChannel =
+    typeof globalThis.BroadcastChannel === "function"
+      ? new globalThis.BroadcastChannel("lw-landing-continuation-v1")
+      : null;
+  function tombstoneContinuation(nonce) {
+    if (!nonce) return;
+    try {
+      durableStore?.setItem(
+        CONTINUATION_CONSUMED_KEY,
+        addConsumedContinuation(
+          durableStore?.getItem(CONTINUATION_CONSUMED_KEY),
+          nonce,
+          Date.now(),
+        ),
+      );
+    } catch {
+      void 0;
+    }
+    try {
+      continuationChannel?.postMessage({ type: "discard", nonce });
+    } catch {
+      void 0;
+    }
+  }
+  function continuationConsumed(nonce) {
+    try {
+      return Boolean(
+        parseConsumedContinuations(durableStore?.getItem(CONTINUATION_CONSUMED_KEY), Date.now())[
+          nonce
+        ],
+      );
+    } catch {
+      return false;
+    }
+  }
+  // Another tab ended this transaction (consume/cancel/plain
+  // discard): drop any held-but-unapplied copy here too. An idea
+  // already applied and visible in this live tab is untouched.
+  continuationChannel?.addEventListener?.("message", (e) => {
+    // A copied tab's draft lineage was consumed elsewhere
+    // (project created, fresh start, sign-out): drop it here too
+    // so prior private content is not left on screen.
+    if (e?.data?.type === "discard-session-draft") {
+      const { draftId, owner } = e.data;
+      const mine =
+        (draftId && (draftId === sessionDraftId || draftId === heldSessionDraft?.draftId)) ||
+        (owner && owner !== GUEST_OWNER && owner === sessionDraftOwner(identityKeyNow())) ||
+        (owner && owner !== GUEST_OWNER && heldSessionDraft?.owner === owner);
+      if (mine) {
+        sessionDraftId = null;
+        heldSessionDraft = null;
+        deleteSessionDraft();
+        clearComposer();
+        createdFingerprint = null;
+        renderGallery($("lw-landing-search").value);
+        renderInspire();
+        sync(false);
+      }
+      return;
+    }
+    const nonce = e?.data?.nonce;
+    if (!nonce || e.data.type !== "discard") return;
+    if (pendingContinuationNonce === nonce) {
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+    }
+    try {
+      if (continuationNonce(sessionStore?.getItem(CONTINUATION_KEY)) === nonce) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+      }
+    } catch {
+      void 0;
+    }
+  });
+  function newContinuationNonce() {
+    try {
+      const bytes = new Uint8Array(16);
+      globalThis.crypto.getRandomValues(bytes);
+      return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null; // No strong randomness: fail fresh, save nothing.
+    }
+  }
+  function saveContinuation() {
+    persist();
+    retireLegacyDraft();
+    let previousNonce = null;
+    try {
+      previousNonce = continuationNonce(sessionStore?.getItem(CONTINUATION_KEY));
+      sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+      if (composerEmpty()) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        tombstoneContinuation(previousNonce);
+        return null;
+      }
+      // No Web Locks: sign-in.html cannot prove transaction
+      // ownership against a copied tab and fails closed, so do
+      // not save a continuation it could never honour. The
+      // customer still signs in and returns to a fresh homepage.
+      const nonce =
+        typeof globalThis.navigator?.locks?.request === "function" ? newContinuationNonce() : null;
+      if (!nonce) {
+        sessionStore?.removeItem(CONTINUATION_KEY);
+        tombstoneContinuation(previousNonce);
+        return null;
+      }
+      sessionStore?.setItem(CONTINUATION_KEY, makeContinuation(composerState(), Date.now(), nonce));
+      // A superseded transaction can never be consumed by a copy.
+      if (previousNonce && previousNonce !== nonce) tombstoneContinuation(previousNonce);
+      return nonce;
+    } catch {
+      return null;
+    }
+  }
+  function clearContinuation() {
+    pendingContinuation = null;
+    const heldNonce = pendingContinuationNonce;
+    pendingContinuationNonce = null;
+    let storedNonce = null;
+    try {
+      storedNonce = continuationNonce(sessionStore?.getItem(CONTINUATION_KEY));
+      sessionStore?.removeItem(CONTINUATION_KEY);
+      sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+    } catch {
+      void 0;
+    }
+    tombstoneContinuation(heldNonce ?? storedNonce);
+  }
+  function restoreContinuation() {
+    retireLegacyDraft();
+    let raw = null;
+    let proofRaw = null;
+    try {
+      raw = sessionStore?.getItem(CONTINUATION_KEY);
+      proofRaw = sessionStore?.getItem(CONTINUATION_PROOF_KEY);
+      // Consume/discard once on this mount whatever the outcome:
+      // a later direct homepage visit must never resurrect it.
+      if (raw != null) sessionStore?.removeItem(CONTINUATION_KEY);
+      if (proofRaw != null) sessionStore?.removeItem(CONTINUATION_PROOF_KEY);
+    } catch {
+      void 0;
+    }
+    const now = Date.now();
+    const parsed = parseContinuation(raw, now);
+    const proof = parseReturnProof(proofRaw, now);
+    const recordNonce = continuationNonce(raw);
+    pendingContinuation = null;
+    pendingContinuationNonce = null;
+    if (
+      parsed.kind === "state" &&
+      proof.kind === "state" &&
+      proof.nonce === parsed.nonce &&
+      !continuationConsumed(parsed.nonce)
+    ) {
+      // Genuine sign-in return in the owning tab. Spend the
+      // transaction immediately (tombstone + broadcast) and hold
+      // the idea in memory only, applied on the first confirmed
+      // signed-in answer; a signed-out/account-changed answer
+      // discards it (see setSignedIn).
+      pendingContinuation = parsed.state;
+      pendingContinuationNonce = parsed.nonce;
+      tombstoneContinuation(parsed.nonce);
+    } else if (recordNonce && !continuationConsumed(recordNonce)) {
+      if (proofRaw != null || parsed.kind !== "state") {
+        // A proof was presented but is invalid/expired/mismatched,
+        // or the record itself is expired/invalid: end the
+        // transaction everywhere, including copied tabs.
+        tombstoneContinuation(recordNonce);
+        if (proof.kind === "state" && proof.nonce !== recordNonce)
+          tombstoneContinuation(proof.nonce);
+      } else {
+        // Plain homepage visit with a still-valid record and no
+        // return proof: discard this tab's copy. If the owning
+        // tab is currently on sign-in.html it holds the transaction
+        // lock, and this mount is a duplicated/other tab, so do
+        // not kill the owner's in-flight return; otherwise the
+        // transaction was abandoned and is ended everywhere.
+        const locks = globalThis.navigator?.locks;
+        if (locks?.request) {
+          locks
+            .request("lw-landing-continuation-" + recordNonce, { ifAvailable: true }, (lock) => {
+              if (lock) tombstoneContinuation(recordNonce);
+            })
+            .catch(() => tombstoneContinuation(recordNonce));
+        } else tombstoneContinuation(recordNonce);
+      }
+    }
+    clearComposer();
+    restoreSessionDraft();
+  }
+  // Session draft restore: guest drafts restore at once (or hold
+  // behind a pending sign-in continuation, which is fresher);
+  // account-owned drafts hold unapplied until the identity answer
+  // proves the same account, so a refresh after sign-out/switch
+  // in another tab never flashes the prior account's idea.
+  function restoreSessionDraft() {
+    let raw = null;
+    try {
+      raw = sessionStore?.getItem(SESSION_DRAFT_KEY);
+    } catch {
+      void 0;
+    }
+    if (raw == null) return;
+    const parsed = parseSessionDraft(raw, Date.now());
+    if (parsed.kind !== "state" || sessionDraftConsumed(parsed.draftId)) {
+      deleteSessionDraft();
+      return;
+    }
+    if (parsed.owner === GUEST_OWNER && !pendingContinuation) {
+      sessionDraftId = parsed.draftId;
+      applyStoredState(parsed.state);
+      return;
+    }
+    heldSessionDraft = parsed;
+  }
+  // Resolve a held session draft on the identity answer.
+  // identity: {kind:"signed-out"} | {kind:"account", owner}.
+  function resolveSessionDraft(identity) {
+    if (!heldSessionDraft) return;
+    const held = heldSessionDraft;
+    heldSessionDraft = null;
+    const decision = decideSessionDraft(held.owner, identity);
+    if (decision === "discard" || sessionDraftConsumed(held.draftId)) {
+      deleteSessionDraft();
+      tombstoneSessionDraft(held.draftId);
+      createdFingerprint = null;
+      return;
+    }
+    if (!composerEmpty()) {
+      // A live idea already on screen wins; the held copy ends.
+      deleteSessionDraft();
+      tombstoneSessionDraft(held.draftId);
+      return;
+    }
+    sessionDraftId = held.draftId;
+    applyStoredState(held.state);
+    renderGallery($("lw-landing-search").value);
+    renderInspire();
+    // Rebind a guest draft to the account that just signed in
+    // (adopt-rebind); a same-account restore rewrites as itself.
+    persist();
+    sync(false);
+  }
+  // Explicit New website: a genuinely fresh composer; the
+  // unfinished session draft is discarded. Ordinary Home /
+  // navigation is NOT fresh: the unassociated idea persists for
+  // the session. Saved websites (editor/dashboard) untouched.
+  function freshStart(announceIt = true) {
+    clearComposer();
+    createdFingerprint = null;
+    clearContinuation();
+    consumeSessionDraft();
+    retireLegacyDraft();
     renderGallery($("lw-landing-search").value);
     renderInspire();
     sync(false);
-    announce(
-      decision.action === "adopt-clear"
-        ? "Updated in another tab. The saved idea was cleared there, so this tab is cleared too."
-        : "Updated in another tab. Your latest saved idea is shown here.",
-    );
-  }
-  function persist() {
-    if (beforeInspiration) return;
-    // Re-read durable storage first: if another tab wrote newer
-    // work or cleared the brief since this tab last knew, adopt
-    // that intent instead of overwriting/resurrecting it.
-    if (durableStore) {
-      const decision = decidePersist({
-        lastKnownSavedAt,
-        lastKnownRaw,
-        stored: readStored(durableStore),
-      });
-      if (decision.action !== "write") {
-        adoptStored(decision);
-        return;
-      }
-    }
-    const siteName = $("lw-landing-site-name").value.trim();
-    // Clearing the composer writes a timestamped tombstone (no
-    // brief content) so an older tab cannot resurrect the brief;
-    // an empty brief itself is never kept in the browser.
-    const empty =
-      !brief.value &&
-      !siteName &&
-      selectedTemplate < 0 &&
-      inspireRefs.every(isPhoto) &&
-      !libraryFeatures.length;
-    const savedAt = nextSavedAt(Date.now(), lastKnownSavedAt);
-    const raw = empty
-      ? clearedTombstone(Date.now(), lastKnownSavedAt)
-      : JSON.stringify({
-          brief: brief.value,
-          siteName,
-          selectedTemplate,
-          inspireRefs: inspireRefs.filter((r) => !isPhoto(r)),
-          ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
-          savedAt,
-        });
-    const writtenSavedAt = empty ? JSON.parse(raw).savedAt : savedAt;
-    try {
-      if (!durableStore) throw new Error("durable storage unavailable");
-      durableStore.setItem(STATE_KEY, raw);
-      lastKnownSavedAt = writtenSavedAt;
-      lastKnownRaw = raw;
-      setPersistenceMode("durable");
-      // Only drop the session copy once the durable write
-      // succeeded, so a failed migration never loses the brief.
-      try {
-        sessionStore?.removeItem(STATE_KEY);
-      } catch {
-        void 0;
-      }
-      return;
-    } catch {
-      void 0;
-    }
-    try {
-      if (!sessionStore) throw new Error("session storage unavailable");
-      sessionStore.setItem(STATE_KEY, raw);
-      lastKnownSavedAt = writtenSavedAt;
-      lastKnownRaw = raw;
-      setPersistenceMode("session");
-    } catch {
-      setPersistenceMode("none");
-    }
-  }
-  function restore() {
-    try {
-      const durable = durableStore ? readStored(durableStore) : { kind: "empty" };
-      const session = sessionStore ? readStored(sessionStore) : { kind: "empty" };
-      // The saved idea is still the one shown here, so keep what is staged on top of it,
-      // and any photo in it, which is never saved.
-      const live = [durable, session].find((copy) => copy.kind !== "empty");
-      if (
-        (beforeInspiration || stagedInspiration || inspireRefs.some(isPhoto)) &&
-        !["expired", "legacy"].includes(live?.kind) &&
-        (live?.raw ?? null) === lastKnownRaw
-      )
-        return;
-      // Past the restore window (or pre-decision durable value with
-      // no savedAt): remove on this visit (not a guaranteed timed
-      // deletion). An expired copy never wins over a live one.
-      if (durable.kind === "expired" || durable.kind === "legacy") {
-        try {
-          durableStore?.removeItem(STATE_KEY);
-        } catch {
-          void 0;
-        }
-      }
-      if (session.kind === "expired") {
-        try {
-          sessionStore?.removeItem(STATE_KEY);
-        } catch {
-          void 0;
-        }
-      }
-      // The session copy is the durable-failure fallback (or legacy
-      // state), so it can be newer than the durable copy; whichever
-      // copy is latest wins, including clear tombstones.
-      const decision = decideRestore({ durable, session });
-      if (decision.source === "durable") {
-        lastKnownSavedAt = durable.savedAt;
-        lastKnownRaw = durable.raw;
-        if (durable.kind === "cleared") clearComposer();
-        else applyStoredState(durable.state);
-        setPersistenceMode("durable");
-        // The durable copy (or its clear tombstone) won, so any
-        // session copy is stale: discard it now, or an
-        // un-timestamped legacy copy could be restored again once
-        // the durable window expires (Dot #58 QA, 8140970374).
-        if (session.kind !== "empty") {
-          try {
-            sessionStore?.removeItem(STATE_KEY);
-          } catch {
-            void 0;
-          }
-        }
-        return;
-      }
-      if (decision.source === "session") {
-        const stored = decision.stored;
-        lastKnownSavedAt = stored.savedAt;
-        lastKnownRaw = stored.raw;
-        if (stored.kind === "cleared") clearComposer();
-        else applyStoredState(stored.state);
-        // Truthful copy first: until a durable write actually
-        // succeeds this brief is only kept for the session, even
-        // when a localStorage object exists but throws on writes.
-        setPersistenceMode("session");
-        // Attempt migration now (mount included, not only on the
-        // next edit), preserving the original savedAt so the
-        // 7-day window does not slide; legacy state starts its
-        // window at migration. Keep the session copy until the
-        // durable write succeeds, so failure never loses it.
-        if (durableStore) {
-          const fresh = readStored(durableStore);
-          const freshDecision = decideRestore({ durable: fresh, session: stored });
-          if (freshDecision.source === "durable") {
-            lastKnownSavedAt = fresh.savedAt;
-            lastKnownRaw = fresh.raw;
-            if (fresh.kind === "cleared") clearComposer();
-            else applyStoredState(fresh.state);
-            setPersistenceMode("durable");
-            // Same stale-session discard as the durable-winner
-            // branch above: the session copy lost, so it must not
-            // outlive the durable window and restore later.
-            try {
-              sessionStore?.removeItem(STATE_KEY);
-            } catch {
-              void 0;
-            }
-            return;
-          }
-          const migratedSavedAt = stored.kind === "legacy" ? Date.now() : stored.savedAt;
-          const migratedRaw =
-            stored.kind === "legacy"
-              ? JSON.stringify({ ...stored.state, savedAt: migratedSavedAt })
-              : stored.raw;
-          try {
-            durableStore.setItem(STATE_KEY, migratedRaw);
-            lastKnownSavedAt = migratedSavedAt;
-            lastKnownRaw = migratedRaw;
-            setPersistenceMode("durable");
-            try {
-              sessionStore?.removeItem(STATE_KEY);
-            } catch {
-              void 0;
-            }
-          } catch {
-            void 0; // stays session-only; copy already says so
-          }
-        }
-        return;
-      }
-      // No live copy anywhere: absent/expired state is the latest
-      // intent (cleared or expiry-removed elsewhere), so clear
-      // stale fields unless nothing could be saved in this tab.
-      const settled = (k) => k === "empty" || k === "expired" || k === "legacy";
-      if (persistenceMode !== "none" && settled(durable.kind) && settled(session.kind)) {
-        clearComposer();
-        if (durable.kind === "empty" && session.kind === "empty") {
-          lastKnownSavedAt = null;
-          lastKnownRaw = null;
-        }
-      }
-    } catch {
-      void 0;
-    }
+    if (announceIt) announce("New website. Start with a fresh idea.");
   }
 
   function sync(persistState = true) {
     const unchangedCreated =
       createdFingerprint !== null && briefFingerprint() === createdFingerprint;
     const n = brief.value.length + featureText().length;
+    // Reload during a dispatched Create, again: the brief is held
+    // unshown until the account answer, which would disable the
+    // only press that can ask for that answer. When the held
+    // draft's owner is the unresolved attempt's sender, Create
+    // stays pressable; the press settles the check and ends on
+    // the recovery screen, never consent or a resend (#245).
+    const heldAttemptPress =
+      !brief.value.trim() &&
+      heldSessionDraft &&
+      sessionDraftOwner(JSON.stringify({ ref: attemptRecovery()?.unresolvedRef?.() ?? "" })) ===
+        heldSessionDraft.owner;
     start.disabled =
-      creating || checkingInspiration || !brief.value.trim() || unchangedCreated || n > 4000;
+      creating ||
+      checkingInspiration ||
+      (!brief.value.trim() && !heldAttemptPress) ||
+      unchangedCreated ||
+      n > 4000;
     start.textContent = creating
       ? "Creating your website…"
       : unchangedCreated
@@ -897,7 +1186,6 @@ export function mountLanding({
   }
 
   let sessionChange = 0;
-  let displayedKey = null;
   // The same account checked again keeps its photos; any other account does not.
   const accountOf = (key) => {
     try {
@@ -906,14 +1194,67 @@ export function mountLanding({
       return key;
     }
   };
-  function setSignedIn(v) {
+  // Account-changed recheck (Dot 8262324810): the answer may be a
+  // transient other-account cookie; the original account can
+  // return. Hold its unassociated draft owner-fenced and unshown
+  // instead of tombstoning it: same account restores it, a
+  // confirmed other account / sign-out discards it via
+  // resolveSessionDraft. No discard broadcast on hold.
+  function holdSessionDraft(priorOwner) {
+    if (heldSessionDraft || composerEmpty() || !priorOwner) return false;
+    const draftId = sessionDraftId || newContinuationNonce();
+    if (!draftId) return false;
+    const state = composerState();
+    heldSessionDraft = {
+      kind: "state",
+      state: { ...state, intent: "home-session-draft", owner: priorOwner, draftId },
+      owner: priorOwner,
+      draftId,
+    };
+    sessionDraftId = draftId;
+    try {
+      sessionStore?.setItem(
+        SESSION_DRAFT_KEY,
+        makeSessionDraft(state, priorOwner, draftId, Date.now()),
+      );
+    } catch {
+      void 0;
+    }
+    return true;
+  }
+  function setSignedIn(v, reason = null) {
+    // A confirmed signed-out / account-changed answer ends an
+    // explicit sign-in continuation (Google cancel return): the
+    // held idea is discarded, never applied on a later sign-in.
+    if (!v && pendingContinuation) {
+      // Signed-out / account-changed answer ends the transaction.
+      tombstoneContinuation(pendingContinuationNonce);
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+    }
+
     const nextKey = v ? (createController?.identityKey?.() ?? null) : null;
     const switched = v !== signedIn || displayedKey !== nextKey;
     const firstVerified = v && nextKey !== null && displayedKey === null && !signedIn;
     // The first account answer is about the same visitor, so it replaces nobody.
-    const replaced = switched && signedIn && !(v && displayedKey === null);
-    const newPerson = signedIn && (!v || accountOf(displayedKey) !== accountOf(nextKey));
-    displayedKey = nextKey;
+    const replaced =
+      switched &&
+      signedIn &&
+      // Signed in with no key yet is identity-unknown (fenced or
+      // still checking), never a replacement: the brief and its
+      // owner-bound draft stay until a verified answer resolves.
+      !(v && !nextKey) &&
+      !(v && displayedKey === null) &&
+      (!v || !sameIdentity(displayedKey, nextKey));
+    const displayedKeyBefore = displayedKey;
+    // A signed-in answer without a key yet is identity-unknown,
+    // not a new owner: keep the last verified key so a fenced
+    // persist still binds to that owner (see ownerForWrite).
+    displayedKey = nextKey ?? (v ? displayedKey : null);
+
+    const newPerson =
+      signedIn && (!v || (nextKey !== null && !sameIdentity(displayedKeyBefore, nextKey)));
+    const hadPhoto = everyRef().some(isPhoto);
     // Changed account (#230): never keep the previous account's
     // quota copy/state on screen; consent re-checks from scratch.
     if (switched) {
@@ -937,6 +1278,32 @@ export function mountLanding({
       const accountDialog = $("accountSignOutDialog");
       if (accountDialog?.open) accountDialog.close();
       if ($("profilePanel") && !$("profilePanel").hidden) $("profileClose")?.click?.();
+      // Logout / account switch: the previous account's idea must
+      // not stay visible or be inherited by the next account, in
+      // this tab or a copied one (owner broadcast + tombstone).
+      // An account-changed recheck instead holds it unshown for
+      // its owner (see holdSessionDraft); createdFingerprint is
+      // held with it so a restored already-created brief cannot
+      // duplicate the generation.
+      const priorOwner = sessionDraftOwner(displayedKeyBefore);
+      const held = reason === "account_changed" && holdSessionDraft(priorOwner);
+      clearComposer();
+      if (!held) createdFingerprint = null;
+      clearContinuation();
+      if (!held) {
+        consumeSessionDraft();
+        if (priorOwner) {
+          try {
+            continuationChannel?.postMessage({
+              type: "discard-session-draft",
+              owner: priorOwner,
+            });
+          } catch {
+            void 0;
+          }
+        }
+      }
+      retireLegacyDraft();
     }
     if (switched && $("lw-account-menu")) {
       $("lw-account-menu").hidden = true;
@@ -952,8 +1319,44 @@ export function mountLanding({
         ref.state = "pending";
       }
     }
-    const photosDropped = newPerson && dropPhotos();
+    const photosDropped = newPerson && (hadPhoto || dropPhotos());
     signedIn = v;
+    if (v && pendingContinuation && composerEmpty()) {
+      applyStoredState(pendingContinuation);
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+      // The continuation is the fresher copy; any held session
+      // draft of the same lineage is superseded, then the idea
+      // persists rebound to this account for the session.
+      if (heldSessionDraft) {
+        sessionDraftId = heldSessionDraft.draftId;
+        heldSessionDraft = null;
+      }
+      renderGallery($("lw-landing-search").value);
+      persist();
+      sync(false);
+    } else if (v) {
+      pendingContinuation = null;
+      pendingContinuationNonce = null;
+      // No identity key yet: identity is still unknown, so an
+      // account-owned draft stays held rather than discarded.
+      if (nextKey) resolveSessionDraft({ kind: "account", owner: sessionDraftOwner(nextKey) });
+      // Guest draft already on screen: rebind it to this account
+      // so a later sign-out/switch fences it.
+      if (!heldSessionDraft && !composerEmpty()) persist();
+    } else if (!replaced && reason !== "account_changed") {
+      // Confirmed signed-out (incl. Google cancel return): a
+      // guest unfinished idea persists for the session; an
+      // account-owned held draft is discarded, never shown. A
+      // repeat account-changed answer while already signed out
+      // is not a sign-out: the held draft stays held for its
+      // owner until a ready/signed-out answer resolves it.
+      resolveSessionDraft({ kind: "signed-out" });
+    }
+    if (replaced) {
+      renderGallery($("lw-landing-search").value);
+      sync(false);
+    }
     renderInspire();
     if (photosDropped) announce("Your sign-in changed, so your photo was removed.");
     if (v) resumeInterruptedCreate();
@@ -962,6 +1365,83 @@ export function mountLanding({
     $("lw-landing-my-websites").hidden = !v;
     $("lw-landing-profile").hidden = !v;
     refreshRetentionNote();
+  }
+
+  // A held draft (account-changed recheck, or an account-owned
+  // session draft awaiting its identity answer) clears the
+  // composer, which disables Create — so nothing the customer
+  // can press would ever ask for the answer that restores it
+  // (Dot 8263566300, joined actual entry). Returning to the
+  // page must ask: settle the running account check and apply
+  // its answer. Only the draft owner's return restores it (a
+  // guest draft is adopted by the first signed-in account);
+  // signed-out discards it. A recheck that settles under the
+  // other account — an ordinary focus/pageshow while that
+  // account's cookie is still current — is NOT a confirmed
+  // switch: the hold exists precisely because that answer may
+  // be transient, so it keeps the draft held unshown for its
+  // owner instead of discarding it (Dot 8264178717: the joined
+  // bridge's focus recheck under the other account discarded
+  // the held idea, leaving Create disabled with no way back).
+  // A confirmed switch still discards through the explicit
+  // signed-in answer (entry/Create) or a new idea superseding
+  // the hold. A still-pending answer retries a bounded number
+  // of times so one slow check cannot strand the composer.
+  // One recheck at a time, and a draft that was
+  // superseded/discarded while waiting is never revived.
+  let heldRecheckInFlight = false;
+  let heldRecheckTimer = null;
+  async function recheckHeldSessionDraft(attempt = 0) {
+    if (!heldSessionDraft || heldRecheckInFlight || !createController?.settleAccount) return;
+    if (heldRecheckTimer !== null && attempt === 0) return;
+    heldRecheckInFlight = true;
+    const heldId = heldSessionDraft.draftId;
+    const heldOwner = heldSessionDraft.owner;
+    let retry = false;
+    try {
+      // Let the workspace's own page-return recheck start first,
+      // so settle waits for that answer instead of reading the
+      // previous check's signed-out/changed state as current.
+      await new Promise((resolve) => {
+        if (typeof globalThis.setTimeout === "function") globalThis.setTimeout(resolve, 0);
+        else resolve();
+      });
+      const r = await createController.settleAccount({});
+      if (!heldSessionDraft || heldSessionDraft.draftId !== heldId) return;
+      // The settle label is relative to the account last
+      // displayed, which the account-changed check itself moved
+      // to the other account: the owner's return can still read
+      // "account_changed", and the other account can read
+      // "ready". Resolve by the actual verified identity
+      // against the held draft's owner instead of the label.
+      const key = identityKeyNow();
+      const owner = key ? sessionDraftOwner(key) : null;
+      if (owner && (owner === heldOwner || heldOwner === GUEST_OWNER)) setSignedIn(true);
+      else if (r?.status === "signed_out" && !key) setSignedIn(false);
+      else if (!key && attempt < 3) retry = true;
+      // Other account / account-changed with an identity: keep
+      // held unshown; the owner's return (or sign-out, or a new
+      // idea) resolves it. Never discard on this answer.
+    } catch {
+      // Unanswered check: keep the draft held, never discard on
+      // a failure; retry bounded, then the next return asks.
+      retry = attempt < 3;
+    } finally {
+      heldRecheckInFlight = false;
+      if (
+        retry &&
+        heldSessionDraft?.draftId === heldId &&
+        typeof globalThis.setTimeout === "function"
+      ) {
+        heldRecheckTimer = globalThis.setTimeout(
+          () => {
+            heldRecheckTimer = null;
+            void recheckHeldSessionDraft(attempt + 1);
+          },
+          1000 * (attempt + 1),
+        );
+      }
+    }
   }
 
   // #245 dedicated progress screen (joined flow): consent Continue
@@ -1019,7 +1499,11 @@ export function mountLanding({
   // Reload recovery (#245): the page lost the response of a generation it
   // already sent. Ask the server what happened to that exact operation; never
   // send it again.
-  const attemptRecovery = () => createController?.attemptRecovery ?? null;
+  // Function declaration: sync() consults it for the held-attempt
+  // press before this point in the mount body executes.
+  function attemptRecovery() {
+    return createController?.attemptRecovery ?? null;
+  }
   const awaitingAttempt = () =>
     !creating &&
     (progress.unreconciled ||
@@ -1370,7 +1854,7 @@ export function mountLanding({
     $(id).onclick = () => openDlg($("lw-landing-auth-dialog"));
   $("lw-landing-auth-dismiss").onclick = () => closeDlg($("lw-landing-auth-dialog"));
   $("lw-landing-google-continue").onclick = async () => {
-    persist();
+    const continuationNonceValue = saveContinuation();
     $("lw-landing-auth-dialog").close();
     if (auth?.signIn) {
       let r = null;
@@ -1380,15 +1864,22 @@ export function mountLanding({
         r = null; // fall through to the real sign-in page
       }
       if (r?.signedIn) {
+        clearContinuation();
         setSignedIn(true);
         announce("Signed in. Your idea is kept — nothing was created.");
         (brief.value.trim() ? start : brief).focus();
         return;
       }
     }
-    // Real entry: existing sign-in page; state persisted for return.
-    if (navigate) navigate("/sign-in.html");
-    else globalThis.location?.assign("/sign-in.html");
+    // Real entry: existing sign-in page, carrying the bounded
+    // return-transaction nonce in the hash (never sent to a
+    // server; sign-in.html strips it on adoption). Without a
+    // nonce there is no continuation to return to.
+    const signInUrl = continuationNonceValue
+      ? "/sign-in.html#lw-return=" + continuationNonceValue
+      : "/sign-in.html";
+    if (navigate) navigate(signInUrl);
+    else globalThis.location?.assign(signInUrl);
   };
   $("lw-landing-profile").onclick = async () => {
     // The profile entry opens account actions; sign-out always requires
@@ -1454,7 +1945,10 @@ export function mountLanding({
         everyRef().map((r) => ({ url: r.url })),
       );
     } catch {
-      result = { status: "references_unresolved", failedUrls: checked.map((r) => r.url) };
+      result = {
+        status: "references_unresolved",
+        failedUrls: checked.map((r) => r.url),
+      };
     } finally {
       checkingInspiration = false;
       release?.();
@@ -1564,11 +2058,13 @@ export function mountLanding({
       start.removeAttribute("aria-busy");
     }
     if (account.status === "account_changed") {
-      setSignedIn(false);
+      setSignedIn(false, "account_changed");
       consentIdentityKey = null;
       consentQuotaState = "checking";
       createController.clearQuota?.();
-      announce("Your account changed, so nothing was created. Your idea is kept.");
+      announce(
+        "Your account changed, so nothing was created. Your idea is kept for your account and is not shown.",
+      );
       return false;
     }
     if (account.status === "account_check_pending") {
@@ -1580,7 +2076,11 @@ export function mountLanding({
     }
     announce("");
     const active = account.status === "ready";
-    if (signedIn !== active || (active && displayedKey !== createController.identityKey?.()))
+    if (
+      signedIn !== active ||
+      (active && displayedKey !== createController.identityKey?.()) ||
+      (!active && heldSessionDraft)
+    )
       setSignedIn(active);
     if (active) consentIdentityKey = account.key;
     // The answer can bring back an interrupted Create (#245). Its recovery
@@ -1680,7 +2180,8 @@ export function mountLanding({
       if (
         request === consentQuotaRequest &&
         $("lw-landing-consent-dialog").open &&
-        (consentIdentityKey === null || createController?.identityKey?.() === consentIdentityKey)
+        (consentIdentityKey === null ||
+          sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey))
       ) {
         // #230 (Dot 8192370228): view.copy is the compact bucket line;
         // the exact local reset (founder ruling) is secondary text
@@ -1706,7 +2207,7 @@ export function mountLanding({
         request === consentQuotaRequest &&
         $("lw-landing-consent-dialog").open &&
         consentIdentityKey !== null &&
-        createController?.identityKey?.() !== consentIdentityKey
+        !sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey)
       ) {
         // Account changed during quota check: discard counts, show
         // unavailable (never stale known), Continue stays fenced by
@@ -1755,12 +2256,18 @@ export function mountLanding({
       if (unchecked) focusInspiration();
       return;
     }
-    if (consentIdentityKey !== null && createController?.identityKey?.() !== consentIdentityKey) {
+    if (
+      consentIdentityKey !== null &&
+      !sameIdentity(createController?.identityKey?.() ?? null, consentIdentityKey)
+    ) {
       consentIdentityKey = null;
       consentQuotaState = "checking";
       createController?.clearQuota?.();
       closeDlg($("lw-landing-consent-dialog"));
-      announce("Your account changed, so nothing was created. Your idea is kept.");
+      setSignedIn(false, "account_changed");
+      announce(
+        "Your account changed, so nothing was created. Your idea is kept for your account and is not shown.",
+      );
       return;
     }
     if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
@@ -1801,19 +2308,56 @@ export function mountLanding({
           if (applyProgress({ type: "TICK", at: Date.now() }).accepted) showProgress(false);
         }, ms),
       );
+      const dispatchedIdentityKey = identityKeyNow();
       try {
         const r = await createController.create({ consent });
         const mapped = mapCreateOutcome(r, { attemptId });
-        applyProgress(mapped.event);
+        const progressResult = applyProgress(mapped.event);
+        // Dot 8260472171: a rejected (late/duplicate/stale) result,
+        // or one landing after sign-out/account switch, must not
+        // drive association side effects — no progress screen, no
+        // lastCompletedResult, no continuation clear, no editor
+        // handoff. A newer pending continuation/editor state wins.
+        if (!progressResult.accepted || !sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+          return;
         showProgress();
-        if (mapped.classification === "completed") {
-          // Dispatched fingerprint, not recomputed (Dot #3).
-          createdFingerprint = dispatchedFingerprint;
+        if (mapped.classification === "completed" || r?.handoff?.projectId || r?.projectId) {
+          // Project created/associated: consume the home draft only
+          // if this accepted outcome belongs to the exact dispatched
+          // brief and the composer still holds it (Dot 8258959681).
+          // Content then lives only in the project; home is empty
+          // and reopening restores project state. A brief changed or
+          // newly typed in flight is a separate unassociated idea:
+          // keep it (and its session draft) untouched. A late or
+          // duplicate response consumes nothing.
           lastCompletedResult = r;
-          // Create success lands/focuses the editor (ChatGPT gate);
-          // finally must not steal focus back to Create. A failed
-          // editor open shows the truthful recovery screen (Dot #2).
-          await openEditorFromProgress();
+          const consumption = decideAssociationConsumption({
+            dispatchedFingerprint,
+            currentFingerprint: briefFingerprint(),
+            accepted: progressResult.accepted,
+          });
+          if (consumption === "consume") {
+            clearComposer();
+            createdFingerprint = null;
+            consumeSessionDraft();
+          } else if (consumption === "keep-new-draft") {
+            // Record what was created so reverting to the exact
+            // dispatched brief cannot duplicate the generation,
+            // while the changed/new idea stays creatable.
+            createdFingerprint = dispatchedFingerprint;
+            persist();
+          }
+          clearContinuation();
+          renderGallery($("lw-landing-search").value);
+          renderInspire();
+          if (mapped.classification === "completed") {
+            // Create success lands/focuses the editor (ChatGPT
+            // gate); finally must not steal focus back to Create.
+            // A failed editor open shows the truthful recovery
+            // screen (Dot #2). Handoff-declined keeps its recovery
+            // screen; the project is reachable via My websites.
+            await openEditorFromProgress();
+          }
         }
         if (mapped.counted === null) void watchAttempt();
         if (r?.status === "references_unresolved") {
@@ -1827,14 +2371,19 @@ export function mountLanding({
           createController?.clearQuota?.();
         }
       } catch {
-        applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
-        showProgress();
+        const rejected = applyProgress({ type: "REJECT_UNCONFIRMED", attemptId });
+        if (rejected.accepted && sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+          showProgress();
       } finally {
-        for (const t of progressTimers) globalThis.clearTimeout?.(t);
-        progressTimers = [];
-        creating = false;
-        start.removeAttribute("aria-busy");
-        sync();
+        // A stale attempt must not clear a newer attempt's timers
+        // or creating flag (Dot 8260472171 fence completion).
+        if (progress.attemptId === attemptId) {
+          for (const t of progressTimers) globalThis.clearTimeout?.(t);
+          progressTimers = [];
+          creating = false;
+          start.removeAttribute("aria-busy");
+          sync();
+        }
         // Focus stays on the progress heading (or editor); never
         // steal it back to the hidden composer.
       }
@@ -1855,6 +2404,8 @@ export function mountLanding({
       "pending",
     );
     createStatus?.scrollIntoView?.({ block: "nearest" });
+    const dispatchedFingerprint = briefFingerprint();
+    const dispatchedIdentityKey = identityKeyNow();
     try {
       const r = await generation.create({
         brief: brief.value,
@@ -1863,6 +2414,29 @@ export function mountLanding({
         references: [...inspireRefs],
         selectedTemplate,
       });
+      // Legacy path fence (Dot 8260472171): a result landing after
+      // sign-out/account switch belongs to the previous identity;
+      // it must not consume the draft, clear a newer continuation,
+      // or announce readiness to the current account.
+      if (!sameIdentity(identityKeyNow(), dispatchedIdentityKey)) return;
+      if (r?.ok && (r.projectId || r.handedOff)) {
+        const consumption = decideAssociationConsumption({
+          dispatchedFingerprint,
+          currentFingerprint: briefFingerprint(),
+          accepted: true,
+        });
+        if (consumption === "consume") {
+          clearComposer();
+          createdFingerprint = null;
+          consumeSessionDraft();
+        } else if (consumption === "keep-new-draft") {
+          createdFingerprint = dispatchedFingerprint;
+          persist();
+        }
+        clearContinuation();
+        renderGallery($("lw-landing-search").value);
+        renderInspire();
+      }
       announce(
         r?.ok
           ? "Your website draft is ready in the editor."
@@ -1870,12 +2444,13 @@ export function mountLanding({
         r?.ok ? "" : "error",
       );
     } catch {
-      announce("That didn't generate. Your idea is kept.", "error");
+      if (sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+        announce("That didn't generate. Your idea is kept.", "error");
     } finally {
       creating = false;
       start.removeAttribute("aria-busy");
       sync();
-      start.focus();
+      if (sameIdentity(identityKeyNow(), dispatchedIdentityKey)) start.focus();
     }
   };
 
@@ -1894,61 +2469,61 @@ export function mountLanding({
   }
   // Escape (cancel) likewise keeps the typed goal for reopening.
 
-  // Back/Forward + BFCache/reload: re-read persisted landing state,
-  // never re-mount or duplicate listeners.
+  // Back/Forward + BFCache: never rehydrate from storage. What is
+  // in this live tab stays (explicit sign-in return, interrupted
+  // Create recovery); a stored stale draft cannot reappear.
   const onPageShow = () => {
-    // Re-read only: a bare pageshow/popstate must never re-save,
-    // or a stale tab would resurrect a cleared/expired brief and
-    // every visit would slide the 7-day window forward.
-    restore();
+    retireLegacyDraft();
+    // BFCache/copied tab that missed the consumption broadcast:
+    // a tombstoned lineage must not stay on screen.
+    if (sessionDraftId && sessionDraftConsumed(sessionDraftId)) {
+      sessionDraftId = null;
+      heldSessionDraft = null;
+      deleteSessionDraft();
+      clearComposer();
+      createdFingerprint = null;
+    }
     renderGallery($("lw-landing-search").value);
     renderInspire();
     sync(false);
     refreshRetentionNote();
+    // Returning to the page is the moment the account is
+    // rechecked; a held draft resolves on that answer instead
+    // of leaving Create disabled with no way to ask.
+    void recheckHeldSessionDraft();
   };
   globalThis.addEventListener?.("pageshow", onPageShow);
+  globalThis.addEventListener?.("pagehide", () => persist());
   globalThis.addEventListener?.("popstate", onPageShow);
-  // Another tab wrote/cleared the saved brief: adopt at once.
-  // Injected storage (tests) has no cross-tab events to follow.
+  globalThis.addEventListener?.("focus", () => void recheckHeldSessionDraft());
+  // Another tab must not populate this composer. The only shared
+  // key an older build may still write is the retired legacy
+  // draft: remove it, adopt nothing.
   if (!storage && durableStore)
     globalThis.addEventListener?.("storage", (e) => {
-      if (e.key !== STATE_KEY) return;
-      if (e.storageArea && e.storageArea !== durableStore) return;
-      if (e.newValue == null) {
-        // Key removed elsewhere (clear/expiry cleanup in an older
-        // tab): adopt the empty intent if this tab had known
-        // stored state; never wipe a never-saved local brief.
-        if (!Number.isFinite(lastKnownSavedAt)) return;
-        clearComposer();
-        lastKnownSavedAt = null;
-        lastKnownRaw = null;
-        renderGallery($("lw-landing-search").value);
-        renderInspire();
-        sync(false);
-        announce(
-          "Updated in another tab. The saved idea was cleared there, so this tab is cleared too.",
-        );
-        return;
-      }
-      const decision = decideStorageEvent({
-        lastKnownSavedAt,
-        lastKnownRaw,
-        stored: parseStoredLandingState(e.newValue, Date.now()),
-      });
-      if (decision.action !== "ignore") adoptStored(decision);
+      if (e.key === LEGACY_STATE_KEY && e.newValue != null) retireLegacyDraft();
     });
+  // Ordinary Home / navigation keeps the unassociated unfinished
+  // idea for the browser session (founder 2026-12-31). Only an
+  // explicit New website starts fresh, unless a Create
+  // attempt/recovery is in flight (that flow owns the screen).
+  let internalRouteHome = false;
+  const freshUnlessCreating = () => {
+    if (
+      !internalRouteHome &&
+      !creating &&
+      progress.status === "idle" &&
+      !attemptRecovery()?.pending()
+    )
+      freshStart();
+  };
+  $("newProjectButton")?.addEventListener?.("click", freshUnlessCreating);
 
-  restore();
-  // Restored manual name must be visible in the collapsed summary,
-  // not hidden behind "Optional" after sign-in return (#228).
+  restoreContinuation();
   $("lw-landing-project-hint").textContent = $("lw-landing-site-name").value || "Optional";
   renderGallery();
   renderInspire();
   sync(false);
-  // Derive retention copy from the detected durable/session/none
-  // mode even when signed out at mount; setSignedIn only runs for
-  // a signed-in mount, so without this the static note can claim
-  // 7-day restore in a session-only/blocked-storage browser.
   refreshRetentionNote();
   if (auth?.signedIn) setSignedIn(true);
   const handle = Object.freeze({
@@ -1976,6 +2551,7 @@ export function mountLanding({
       if (next.onProfile) onProfile = next.onProfile;
       if (next.onEditorFocus) onEditorFocus = next.onEditorFocus;
       if (auth?.signedIn) setSignedIn(true);
+      else void recheckHeldSessionDraft();
     },
   });
   // Use existing Studio controls so Home, draft access and publishing keep their guards.
@@ -2029,8 +2605,15 @@ export function mountLanding({
       }
     };
     function home() {
-      // Explicit Home cancels a pending dashboard return even on the landing page.
-      $("homeButton").click();
+      // Route navigation reuses the Home control's stage guard (and
+      // cancels a pending dashboard return) without fresh-starting:
+      // only an explicit Home / New website choice clears the idea.
+      internalRouteHome = true;
+      try {
+        $("homeButton").click();
+      } finally {
+        internalRouteHome = false;
+      }
       return !root.hidden && progressPanel.hidden;
     }
     const site = $("lw-landing-inspire-dialog"),
@@ -2091,7 +2674,7 @@ export function mountLanding({
       else if ($("lw-photo-rights")) $("lw-photo-rights").checked = false;
       $("lw-landing-inspire-error").textContent = "";
       renderInspire();
-      sync(outcome === "commit");
+      sync();
       if (checkingInspiration) announce("Checking your inspiration websites\u2026", "pending");
       else if (stagedInspiration)
         announce("Staged choices kept in Inspiration. Use inspiration to add them to your idea.");

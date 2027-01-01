@@ -2365,24 +2365,41 @@ async function runInspirationJourney({
       /old notes|colours|example\.com/,
       "removed links and addresses are not sent",
     );
-    // Changing the links after a draft makes a new creation possible.
-    const createLabel = () => p.locator("#lw-landing-create").textContent();
-    assert.equal(await createLabel(), "Draft created");
-    await p.evaluate(() =>
-      globalThis.document.querySelector('.lw-landing-inspire-chip [aria-label^="Remove"]').click(),
+    // Fresh brief (#228): the accepted, project-associated outcome
+    // consumes the home draft, so home is empty again — brief and
+    // links cleared, session draft deleted, Create back to its
+    // fresh label and disabled until a new idea is typed. Wait for
+    // that committed state instead of sampling the button while
+    // association is still settling; the old "Draft created" label
+    // belonged to the retained-composer behaviour this replaces.
+    await p.waitForFunction(
+      () => {
+        const create = globalThis.document.getElementById("lw-landing-create");
+        return (
+          create.textContent === "Create website ↑" &&
+          create.disabled &&
+          globalThis.document.getElementById("lw-landing-brief").value === "" &&
+          !globalThis.document.querySelector(".lw-landing-inspire-chip") &&
+          globalThis.sessionStorage.getItem("lw-home-session-draft-v1") === null
+        );
+      },
+      {},
+      { timeout: 20000 },
     );
-    assert.match(await createLabel(), /^Create website/);
-    // Opening the editor keeps what is staged, too. Publishing isn't available here.
+    assert.equal(counts.generation, generated + 1, "consumption sends nothing again");
+    // The staged-but-unsent pick was part of the consumed draft and
+    // is discarded with it, never sent (asserted above) and not
+    // revived by opening the editor. Publishing isn't available here.
     const staged = '#lw-library input[value="newsletter-signup"]';
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
-    assert.ok(await p.isChecked(staged));
+    assert.equal(await p.isChecked(staged), false, "staged pick discarded with the draft");
     assert.ok(await p.isDisabled("#lw-route-publish"));
     await p.click("#lw-route-editor");
     assert.ok(await p.isHidden("#lw-inspiration"));
     await p.click("#lw-route-inspiration");
     await p.click("#lw-route-library");
-    assert.ok(await p.isChecked(staged));
+    assert.equal(await p.isChecked(staged), false, "staged pick stays discarded");
     assert.deepEqual(errors, []);
     console.log(
       "PASS native inspiration at " +
