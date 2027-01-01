@@ -1,6 +1,6 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
-import { geminiModel } from "./gemini-testing.mjs";
+import { geminiFailure, geminiModel } from "./gemini-testing.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -191,13 +191,19 @@ function dispatchOnce(provider, photoOptions = null, gemini = null) {
       return { status: "unknown" };
     let received = false;
     let invoked = false;
+    let httpStatus = null;
     const single = {
       async run(id, options) {
         if (invoked) throw Error("Duplicate provider invocation refused");
         invoked = true;
-        const result = await (external ? gemini.provider : provider).run(id, options);
-        received = true;
-        return result;
+        try {
+          const result = await (external ? gemini.provider : provider).run(id, options);
+          received = true;
+          return result;
+        } catch (error) {
+          httpStatus = error?.status ?? null;
+          throw error;
+        }
       },
     };
     try {
@@ -207,13 +213,18 @@ function dispatchOnce(provider, photoOptions = null, gemini = null) {
         // repair may make, so any other drift fails as a counted failure.
         const result = await generateSections(single, model, input.messages, "draft", photoOptions);
         const repaired = exactRepair(result.html);
-        if (!repaired) return { status: "failed_counted" };
+        if (!repaired)
+          return { status: "failed_counted", ...(external ? { reason: "ai_format" } : {}) };
         return { status: "completed", html: repaired.html, revision: result.revision };
       }
       const result = await generateText(single, model, input.messages, undefined, photoOptions);
       return { status: "completed", html: result.html };
-    } catch {
-      return { status: received || external ? "failed_counted" : "unknown" };
+    } catch (error) {
+      if (!external) return { status: received ? "failed_counted" : "unknown" };
+      const reason = geminiFailure(error, httpStatus);
+      // The model, the reason and the HTTP status only: never the idea or the reply.
+      console.warn("Liveward Gemini", model.id, reason, httpStatus ?? "");
+      return { status: "failed_counted", reason };
     }
   };
 }

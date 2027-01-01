@@ -303,7 +303,10 @@ export async function runAccountGeneration({
         return revision ? { status: "completed", html, revision } : { status: "completed", html };
       return delivery === "session_changed" ? refused("session_changed") : unknown();
     }
-    return refused(terminal);
+    // Why a Gemini call failed (gemini-testing.mjs); other models give no reason.
+    return terminal === "failed_counted" && /^ai_[a-z]{1,20}$/.test(outcome?.reason)
+      ? { status: terminal, reason: outcome.reason }
+      : refused(terminal);
   } catch {
     return unknown();
   }
