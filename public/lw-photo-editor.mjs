@@ -30,8 +30,10 @@ import {
   insertPhotoSlot,
   removePhotoSlot,
   missingAltSlots,
+  movePhotoSlot,
   DEFAULT_FRAME,
 } from "./lw-photo-slots.mjs";
+import { CURATED_CATALOG, photoDataUri } from "./curated-photos.js";
 import { downscaleUpload, isSupportedUpload, uploadBudgetChars } from "./lw-photo-upload.mjs";
 import { removePhotoCredit } from "./curated-credits.js";
 const el = (tag, attrs = {}, text = "") => {
@@ -184,6 +186,18 @@ export function mountPhotoEditor(host) {
     "Read aloud to screen-reader visitors. Up to 160 characters.",
   );
   alt.setAttribute("aria-describedby", "lwPhotoAltHint");
+  const captionLabel = el(
+    "label",
+    { htmlFor: "lwPhotoCaption" },
+    "Caption (shown under the photo)",
+  );
+  const caption = el("input", { id: "lwPhotoCaption", maxLength: 160 });
+  const captionHint = el(
+    "p",
+    { id: "lwPhotoCaptionHint", className: "hint" },
+    "Optional visible text under this photo. Leave empty for no caption.",
+  );
+  caption.setAttribute("aria-describedby", "lwPhotoCaptionHint");
   const altCount = el("p", { id: "lwPhotoAltCount" });
   altCount.setAttribute("aria-hidden", "true");
   // Decorative is an explicit choice, never inferred from an empty field:
@@ -279,7 +293,7 @@ export function mountPhotoEditor(host) {
   live.setAttribute("aria-atomic", "true");
   live.setAttribute("role", "status");
   const btnRow = el("div", { className: "row btnRow" });
-  const apply = el("button", { id: "lwPhotoApply", type: "button" }, "Apply photo change");
+  const apply = el("button", { id: "lwPhotoApply", type: "button" }, "Apply to draft");
   const cancel = el("button", { id: "lwPhotoCancel", type: "button" }, "Cancel");
   const undo = el("button", { id: "lwPhotoUndo", type: "button" }, "Undo photo change");
   const restore = el("button", { id: "lwPhotoRestore", type: "button" }, "Restore earlier version");
@@ -298,6 +312,9 @@ export function mountPhotoEditor(host) {
     altLabel,
     alt,
     altHint,
+    captionLabel,
+    caption,
+    captionHint,
     altCount,
     decorativeLabel,
     decorativeNote,
@@ -327,10 +344,28 @@ export function mountPhotoEditor(host) {
     live,
     btnRow,
   );
+  // Direct V8 Media panel (#165, prototype pinned in #332): Website,
+  // Uploads, Library, AI images, Brand, Unused. It lives in the inspector
+  // rail (the Photos/Media host Kevin's #331 shell preserves); choosing a
+  // placement or previewing a destination opens the existing dialog/sheet
+  // editor staged, so Apply to draft is still the only write and Cancel
+  // still writes nothing. AI images and Brand are truthful planned
+  // panels: no fake generation, no fake logo/favicon persistence.
+  const mediaStyle = el(
+    "style",
+    {},
+    `#lwMediaPanel{display:grid;gap:11px;min-width:0}#lwMediaTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}#lwMediaTabs button{padding:4px 1px;font-size:12px;min-height:44px;border-radius:9px;box-sizing:border-box}#lwMediaTabs button[aria-pressed=true]{background:#194f40;color:#fff;border-color:#194f40}#lwMediaBody{display:grid;grid-template-columns:minmax(0,1fr);gap:11px;min-width:0;overflow-wrap:anywhere}#lwMediaBody strong{font-size:14px}.lwMediaGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.lwMediaGrid.wideMedia{grid-template-columns:minmax(0,1fr)}#lwMediaBody .lwMediaTile{display:block;width:100%;max-width:100%;padding:0;text-align:left;overflow:hidden;background:#fff;border:1px solid #dce6df;border-radius:11px;cursor:pointer;font:inherit}#lwMediaBody .lwMediaTile:hover{border-color:#194f40}.lwMediaCrop{height:82px;display:grid;place-items:center;background:#eaf1e9;overflow:hidden;color:#194f40;font-size:24px}.lwMediaCrop img{display:block;width:100%;height:82px;object-fit:cover}.wideMedia .lwMediaCrop,.wideMedia .lwMediaCrop img{height:112px}.lwMediaTile .lwMediaCaption{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px;font-size:12px}#lwMediaBody select,#lwMediaBody input[type=search]{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;border:1px solid #cdd9cc;border-radius:10px;padding:10px;background:#fff;color:inherit;min-height:44px}#lwMediaBody button{min-height:44px;box-sizing:border-box}#lwMediaBody .lwMediaPrimary{background:#194f40;color:#fff;border-color:#194f40}.lwMediaUnit{display:grid;gap:4px;align-content:start}.lwMiniBrowser{background:#eff3ed;padding:12px;border-radius:10px;display:flex;align-items:center;gap:8px}`,
+  );
+  const mediaWrap = el("section", { id: "lwMediaPanel" });
+  mediaWrap.setAttribute("aria-label", "Media");
+  const mediaTabs = el("div", { id: "lwMediaTabs", role: "group" });
+  mediaTabs.setAttribute("aria-label", "Media category");
+  const mediaBody = el("div", { id: "lwMediaBody" });
+  mediaWrap.append(mediaStyle, mediaTabs, mediaBody);
   const dialogOpenBtn = el("button", { id: "lwPhotoDialogOpen", type: "button" }, "Edit photo");
   const dialog = el("dialog", { id: "lwPhotoDialog" });
   dialog.setAttribute("aria-labelledby", "lwPhotoTitle");
-  root.append(backdrop, openBtn, dialogOpenBtn, wrap, dialog);
+  root.append(backdrop, mediaWrap, openBtn, dialogOpenBtn, wrap, dialog);
 
   let adding = false,
     addDraft = null,
@@ -348,6 +383,14 @@ export function mountPhotoEditor(host) {
     drag = null,
     uploadSeq = 0,
     projectEpoch = 0;
+  // Media panel state. Session uploads are tab-only (Direct wording):
+  // they persist only once placed on the page and saved through the
+  // existing Save path. The project fence clears them on any switch.
+  let mediaTab = "Website",
+    mediaSearch = "",
+    mediaTarget = null,
+    sessionUploads = [],
+    mediaSig = "";
   // Phone bottom sheet (<=760px): dialog semantics, backdrop, scroll lock
   // and focus trap apply only while the sheet is actually shown; desktop
   // stays a static side panel with no dialog role or sheet chrome.
@@ -507,6 +550,13 @@ export function mountPhotoEditor(host) {
       sheetFolded = false;
       applySheet();
       title.focus();
+      // The dialog close event can land after this handler and reset
+      // focus to the (now hidden) desktop open button; re-assert the
+      // sheet title as the focus target on the next frame (Dot #328
+      // carry-over assertion in browser-photo-swap).
+      requestAnimationFrame(() => {
+        if (phoneMq.matches && sheetOpen) title.focus();
+      });
       return;
     }
     if (!phoneMq.matches && sheetOpen && sheetIntent) {
@@ -589,6 +639,7 @@ export function mountPhotoEditor(host) {
           decorative: !!addDraft?.decorative,
           altState: "missing",
           source: "upload:local",
+          caption: addDraft?.caption ?? "",
           frameDesktop: addDraft?.frameDesktop ?? { ...DEFAULT_FRAME },
           framePhone: addDraft?.framePhone ?? { ...DEFAULT_FRAME },
         }
@@ -606,6 +657,7 @@ export function mountPhotoEditor(host) {
     alt: s.alt,
     decorative: s.decorative,
     source: s.source,
+    caption: s.caption ?? "",
     frameDesktop: { ...s.frameDesktop },
     framePhone: { ...s.framePhone },
   });
@@ -614,6 +666,7 @@ export function mountPhotoEditor(host) {
     b.alt === s.alt &&
     b.decorative === s.decorative &&
     b.source === s.source &&
+    (b.caption ?? "") === (s.caption ?? "") &&
     b.frameDesktop.x === s.frameDesktop.x &&
     b.frameDesktop.y === s.frameDesktop.y &&
     b.frameDesktop.zoom === s.frameDesktop.zoom &&
@@ -743,6 +796,11 @@ export function mountPhotoEditor(host) {
     undoStack = [];
     earlierHtml = null;
     lastUpload = null;
+    sessionUploads = [];
+    mediaTarget = null;
+    mediaSearch = "";
+    mediaTab = "Website";
+    mediaSig = "";
     selectedId = null;
     renderedAlt = null;
     thumbSig = "";
@@ -821,6 +879,409 @@ export function mountPhotoEditor(host) {
       }
     }
   }
+  const openEditor = () => {
+    if (phoneMq.matches) openSheet();
+    else openDialog();
+  };
+  const mediaTile = (parent, src, label, onClick) => {
+    const b = el("button", { type: "button", className: "lwMediaTile" });
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    const crop = el("span", { className: "lwMediaCrop" });
+    if (src) {
+      const im = el("img", { alt: "", loading: "lazy", decoding: "async", draggable: false });
+      im.src = src;
+      crop.append(im);
+    } else crop.textContent = "＋";
+    b.append(crop, el("span", { className: "lwMediaCaption" }, label));
+    b.onclick = onClick;
+    parent.append(b);
+    return b;
+  };
+  function renderMedia() {
+    fenceProject();
+    const list = slots();
+    const placedSrcs = new Set(list.map((x) => x.src));
+    const sig = JSON.stringify([
+      mediaTab,
+      mediaSearch,
+      mediaTarget?.title ?? "",
+      selectedId,
+      list.map((x) => [x.id, x.src.length, x.src.slice(-16), x.caption ?? ""]),
+      sessionUploads.map((u) => [u.title, u.hidden, placedSrcs.has(u.src)]),
+      adding,
+    ]);
+    if (sig === mediaSig) return;
+    mediaSig = sig;
+    const searchWasFocused =
+      mediaBody.contains(document.activeElement) && document.activeElement.id === "lwMediaSearch";
+    mediaTabs.replaceChildren(
+      ...["Website", "Uploads", "Library", "AI images", "Brand", "Unused"].map((name) => {
+        const b = el("button", { type: "button" }, name);
+        b.dataset.mediaTab = name;
+        b.setAttribute("aria-pressed", String(mediaTab === name));
+        b.onclick = () => {
+          mediaTab = name;
+          mediaSearch = "";
+          mediaTarget = null;
+          mediaSig = "";
+          renderMedia();
+        };
+        return b;
+      }),
+    );
+    const body = mediaBody;
+    body.replaceChildren();
+    const box = (tag, text, parent = body) => {
+      const e = el(tag, {}, text);
+      parent.append(e);
+      return e;
+    };
+    const action = (text, fn, primary = false) => {
+      const b = box("button", text);
+      b.type = "button";
+      if (primary) b.className = "lwMediaPrimary";
+      b.onclick = fn;
+      return b;
+    };
+    const searchBox = () => {
+      const input = el("input", { id: "lwMediaSearch", type: "search", value: mediaSearch });
+      input.placeholder = "Search images";
+      input.setAttribute("aria-label", "Search images");
+      input.oninput = () => {
+        mediaSearch = input.value;
+        mediaSig = "";
+        renderMedia();
+      };
+      body.append(input);
+      if (searchWasFocused) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      return input;
+    };
+    const matches = (title) => title.toLowerCase().includes(mediaSearch.toLowerCase());
+    // Destination picker (Direct target()): choose where this image goes,
+    // then Preview placement stages it in the editor. Nothing is
+    // committed until Apply to draft inside the editor.
+    const targetView = () => {
+      const back = action("← " + mediaTab, () => {
+        mediaTarget = null;
+        mediaSig = "";
+        renderMedia();
+      });
+      back.focus({ preventScroll: true });
+      box("strong", mediaTarget.title);
+      const pick = el("select", { id: "lwMediaDestination" });
+      pick.setAttribute("aria-label", "Image destination");
+      for (const id of mediaTarget.eligible) {
+        const s = list.find((x) => x.id === id);
+        if (s) pick.append(el("option", { value: "slot:" + id }, photoName(s)));
+      }
+      if (mediaTarget.kind === "upload") pick.append(el("option", { value: "add" }, "Add to page"));
+      if (!pick.options.length) {
+        box(
+          "small",
+          "This library photo can't be placed on this website yet. Library photos replace a matching photo already on the page.",
+        );
+        return;
+      }
+      body.append(pick);
+      action(
+        "Preview placement",
+        () => {
+          const dest = pick.value;
+          const target = mediaTarget;
+          mediaTarget = null;
+          mediaSig = "";
+          invalidateUpload();
+          if (dest === "add") {
+            anchorId = current()?.id ?? null;
+            adding = true;
+            addDraft = {
+              src: target.src,
+              alt: "",
+              decorative: false,
+              source: "upload:local",
+              libraryId: "",
+              staleAlt: null,
+              caption: "",
+              placement: anchorId ? "after-selected" : "top",
+              frameDesktop: { ...DEFAULT_FRAME },
+              framePhone: { ...DEFAULT_FRAME },
+            };
+            sync();
+            say(
+              "Preview — this photo is not on your page yet. Add photo to page to keep it, or Cancel to leave your page unchanged.",
+            );
+          } else {
+            selectedId = dest.slice(5);
+            adding = false;
+            addDraft = null;
+            sync();
+            if (target.kind === "library") chooseLibrary(target.libraryId);
+            else {
+              const d = draft();
+              if (d) {
+                d.src = target.src;
+                d.source = "upload:local";
+                d.libraryId = "";
+                d.caption = "";
+                d.frameDesktop = { ...DEFAULT_FRAME };
+                d.framePhone = { ...DEFAULT_FRAME };
+                replaceAlt(d, "upload", "");
+              }
+              sync();
+              say(
+                "Preview placement — not saved. Apply to draft to keep it, or Cancel to leave your page unchanged.",
+              );
+            }
+          }
+          openEditor();
+        },
+        true,
+      );
+    };
+    if (mediaTarget) return targetView();
+    if (mediaTab === "Website") {
+      box(
+        "small",
+        `${list.length} image placement${list.length === 1 ? "" : "s"} · Select one to edit`,
+      );
+      if (!list.length)
+        box(
+          "small",
+          "No photos on this page yet. Add a photo below, or choose one from Uploads or Library.",
+        );
+      const grid = box("div", "");
+      grid.className = "lwMediaGrid" + (list.length === 1 ? " wideMedia" : "");
+      list.forEach((s, i) => {
+        const unit = el("div", { className: "lwMediaUnit" });
+        grid.append(unit);
+        mediaTile(unit, s.src, photoName(s) + (s.caption ? " — " + s.caption : ""), () => {
+          invalidateUpload();
+          selectedId = s.id;
+          adding = false;
+          addDraft = null;
+          sync();
+          say("Editing " + photoName(s) + ". Preview — not saved.");
+          openEditor();
+        });
+        const row = el("div", { className: "row" });
+        for (const [label, dir] of [
+          ["Move earlier", -1],
+          ["Move later", 1],
+        ]) {
+          const b = el("button", { type: "button" }, label);
+          b.disabled = dir < 0 ? i === 0 : i === list.length - 1;
+          b.setAttribute("aria-label", `${label}: ${photoName(s)}`);
+          b.onclick = () => {
+            fenceProject();
+            const out = movePhotoSlot(getHtml(), s.id, dir);
+            if (!out.ok) {
+              say("That photo can't move there.");
+              return;
+            }
+            earlierHtml = getHtml();
+            undoStack.push(getHtml());
+            drafts.clear();
+            selectedId = s.id;
+            commitOwn(out.html, `Moved photo ${s.id}`);
+            say(
+              photoName(s) +
+                (dir < 0 ? " moved earlier." : " moved later.") +
+                " Unsaved changes — Undo photo change brings it back.",
+            );
+            mediaSig = "";
+            sync();
+          };
+          row.append(b);
+        }
+        unit.append(row);
+      });
+      action("＋ Add a photo", () => {
+        addBtn.onclick();
+        openEditor();
+      });
+      action("＋ Add a gallery", () => {
+        const tab = document.getElementById("tabSections");
+        if (tab) tab.click();
+        say(
+          "Galleries are added from Sections. Choose Add section there, then place photos from Media.",
+        );
+      });
+    } else if (mediaTab === "Brand") {
+      box("small", "Reuse a logo in the site header and preview a browser icon.");
+      const grid = box("div", "");
+      grid.className = "lwMediaGrid";
+      for (const name of ["Logo", "Favicon"]) {
+        const unit = el("div", { className: "lwMediaUnit" });
+        grid.append(unit);
+        const tile = mediaTile(unit, null, name, () =>
+          say(
+            name +
+              " isn't available yet. Logo and favicon choices are planned and will save with your website when they arrive.",
+          ),
+        );
+        tile.dataset.brandTile = name;
+      }
+      const mini = box("div", "");
+      mini.className = "lwMiniBrowser";
+      box("span", "Your website", mini);
+      box(
+        "small",
+        "Browser tab preview · Logo and favicon editing is planned, not available yet, so nothing here changes your live site icon.",
+        mini,
+      );
+    } else if (mediaTab === "AI images") {
+      box("strong", "Generate or edit an image");
+      box(
+        "small",
+        "AI images are planned, not available yet. No image is generated and no allowance is used from this panel. Use your own uploads or the photo library for now.",
+      );
+    } else {
+      const stock = mediaTab === "Library";
+      const unused = mediaTab === "Unused";
+      if (mediaTab === "Uploads") {
+        const rightsRow = el("label", {});
+        rightsRow.style.cssText = "display:flex;align-items:center;gap:10px;min-height:44px";
+        const mediaRights = el("input", { id: "lwMediaRights", type: "checkbox" });
+        mediaRights.style.cssText = "width:24px;height:24px;min-height:24px";
+        mediaRights.checked = rights.checked;
+        mediaRights.onchange = () => {
+          rights.checked = mediaRights.checked;
+        };
+        rightsRow.append(
+          mediaRights,
+          document.createTextNode(" I own or have permission to use photos I upload."),
+        );
+        body.append(rightsRow);
+        const file = el("input", {
+          id: "lwMediaUpload",
+          type: "file",
+          multiple: true,
+          accept: "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif",
+        });
+        file.hidden = true;
+        body.append(file);
+        action("Upload image", () => file.click(), true);
+        file.onchange = async () => {
+          fenceProject();
+          const files = [...(file.files ?? [])];
+          file.value = "";
+          if (!files.length) return;
+          if (!rights.checked) {
+            sayError("Confirm you have the right to use photos you upload.");
+            mediaRights.focus();
+            return;
+          }
+          const epochAtStart = projectEpoch;
+          let added = 0;
+          for (const f of files) {
+            if (!isSupportedUpload(f)) continue;
+            const out = await downscaleUpload(f, {
+              budgetChars: uploadBudgetChars(getHtml().length, 0),
+            });
+            if (fenceProject() || epochAtStart !== projectEpoch) return;
+            if (out.ok && !sessionUploads.some((u) => u.src === out.src)) {
+              sessionUploads.push({ src: out.src, title: f.name || "My photo", hidden: false });
+              added++;
+            }
+          }
+          mediaSig = "";
+          renderMedia();
+          say(
+            added
+              ? `${added} image${added === 1 ? "" : "s"} added to uploads. Choose one to place it on your page.`
+              : "Those images couldn't be added. Choose JPEG, PNG, WebP or iPhone HEIC photos.",
+          );
+        };
+      }
+      box(
+        "small",
+        stock
+          ? "Choose a stock image to place on your site."
+          : unused
+            ? "Uploads with no current placements. Hiding an upload preserves undo history."
+            : "JPEG, PNG, WebP or iPhone HEIC. Stored in this tab only until you place and save them.",
+      );
+      searchBox();
+      const grid = box("div", "");
+      grid.className = "lwMediaGrid";
+      let shown = 0;
+      if (stock) {
+        const curated = listCurated ? listCurated(getHtml()) : [];
+        for (const asset of CURATED_CATALOG.assets) {
+          if (!matches(asset.title + " " + asset.industry)) continue;
+          shown++;
+          const eligible = curated
+            .filter((c) => c.alternatives.some((a) => a.id === asset.id))
+            .map((c) => list[c.documentPosition]?.id)
+            .filter(Boolean);
+          const onPage = curated.some((c) => c.id === asset.id);
+          const thumb = photoDataUri(
+            asset,
+            [...asset.variants].sort((a, b) => a.base64.length - b.base64.length)[0],
+          );
+          mediaTile(grid, thumb, asset.title + (onPage ? " · On your page" : ""), () => {
+            mediaTarget = { kind: "library", libraryId: asset.id, title: asset.title, eligible };
+            mediaSig = "";
+            renderMedia();
+          });
+        }
+      } else {
+        const derived = list
+          .filter((x) => x.source === "upload:local" || x.source === "embedded")
+          .filter((x) => !sessionUploads.some((u) => u.src === x.src))
+          .map((x) => ({ src: x.src, title: photoName(x), hidden: false, derived: true }));
+        for (const u of [...sessionUploads, ...derived]) {
+          const isUsed = placedSrcs.has(u.src);
+          if (unused && (isUsed || u.hidden || u.derived)) continue;
+          if (!matches(u.title)) continue;
+          shown++;
+          const unit = el("div", { className: "lwMediaUnit" });
+          grid.append(unit);
+          mediaTile(unit, u.src, u.title + (isUsed && !unused ? " · On your page" : ""), () => {
+            mediaTarget = {
+              kind: "upload",
+              src: u.src,
+              title: u.title,
+              eligible: list.map((x) => x.id),
+            };
+            mediaSig = "";
+            renderMedia();
+          });
+          if (unused) {
+            const hide = el("button", { type: "button" }, "Hide");
+            hide.onclick = () => {
+              u.hidden = true;
+              mediaSig = "";
+              renderMedia();
+            };
+            unit.append(hide);
+          }
+        }
+      }
+      if (!shown)
+        box(
+          "small",
+          mediaSearch
+            ? "No matches."
+            : unused
+              ? "No unused uploads."
+              : stock
+                ? "No library photos match."
+                : "Your uploads will appear here.",
+          grid,
+        ).style.gridColumn = "1/-1";
+      if (unused)
+        action("Restore hidden uploads", () => {
+          for (const u of sessionUploads) u.hidden = false;
+          mediaSig = "";
+          renderMedia();
+        });
+    }
+  }
   function sync(keepFocus = false) {
     fenceProject();
     noteExternalChange();
@@ -863,6 +1324,7 @@ export function mountPhotoEditor(host) {
     const empty = !s || !d;
     if (empty) {
       alt.value = "";
+      caption.value = "";
       renderedAlt = "";
       preview.removeAttribute("src");
       altWarning.hidden = true;
@@ -890,7 +1352,7 @@ export function mountPhotoEditor(host) {
     library.hidden = adding;
     removePhoto.hidden = adding;
     uploadLabel.textContent = adding ? "Choose your photo" : "Replace with your photo";
-    apply.textContent = adding ? "Add photo to page" : "Apply photo change";
+    apply.textContent = adding ? "Add photo to page" : "Apply to draft";
     previewWrap.hidden = empty || (adding && !d?.src);
     previewNote.textContent = adding
       ? d?.src
@@ -902,6 +1364,7 @@ export function mountPhotoEditor(host) {
     for (const c of [
       library,
       alt,
+      caption,
       decorative,
       rights,
       upload,
@@ -927,6 +1390,7 @@ export function mountPhotoEditor(host) {
       // rendered value (a replacement changed the draft under a focused
       // field); never clobber text the person is actively typing.
       if (document.activeElement !== alt || alt.value === renderedAlt) alt.value = d.alt;
+      if (document.activeElement !== caption) caption.value = d.caption ?? "";
       renderedAlt = d.alt;
       alt.disabled = d.decorative;
       decorative.checked = d.decorative;
@@ -1077,6 +1541,7 @@ export function mountPhotoEditor(host) {
     undo.disabled = !undoStack.length;
     restore.disabled = !earlierHtml || earlierHtml === getHtml();
     setSaveState();
+    renderMedia();
     applySheet();
     notifySelection();
     if (keepFocus) picker.focus();
@@ -1093,6 +1558,7 @@ export function mountPhotoEditor(host) {
       source: "upload:local",
       libraryId: "",
       staleAlt: null,
+      caption: "",
       placement: anchorId ? "after-selected" : "top",
       frameDesktop: { ...DEFAULT_FRAME },
       framePhone: { ...DEFAULT_FRAME },
@@ -1125,6 +1591,7 @@ export function mountPhotoEditor(host) {
     }
     d.libraryId = id;
     if (id) {
+      d.caption = ""; // a caption describes the old photo; never carry it over
       d.frameDesktop = { ...DEFAULT_FRAME };
       d.framePhone = { ...DEFAULT_FRAME };
       // Peek at the swap to learn the library photo's own description, so
@@ -1162,6 +1629,13 @@ export function mountPhotoEditor(host) {
     if (alt.value.trim() && d.staleAlt) d.staleAlt = null; // typing a new description resolves the prompt
     sync();
     alt.focus();
+  };
+  caption.oninput = () => {
+    const d = draft();
+    if (!d) return;
+    d.caption = caption.value;
+    sync();
+    caption.focus();
   };
   decorative.onchange = () => {
     const d = draft();
@@ -1355,6 +1829,7 @@ export function mountPhotoEditor(host) {
         d.src !== s.src ||
         d.alt !== s.alt ||
         d.decorative !== s.decorative ||
+        (d.caption ?? "") !== (s.caption ?? "") ||
         d.staleAlt ||
         JSON.stringify(d.frameDesktop) !== JSON.stringify(s.frameDesktop) ||
         JSON.stringify(d.framePhone) !== JSON.stringify(s.framePhone));
@@ -1441,6 +1916,8 @@ export function mountPhotoEditor(host) {
       }
       const d = draft();
       if (!d) return;
+      if (!sessionUploads.some((u) => u.src === out.src))
+        sessionUploads.push({ src: out.src, title: file.name || "My photo", hidden: false });
       d.src = out.src;
       d.source = "upload:local";
       d.libraryId = "";
@@ -1464,6 +1941,7 @@ export function mountPhotoEditor(host) {
         return;
       }
       const staleUpload = replaceAlt(d, "upload", "");
+      d.caption = "";
       d.frameDesktop = { ...DEFAULT_FRAME };
       d.framePhone = { ...DEFAULT_FRAME };
       lastUpload = {
@@ -1510,6 +1988,7 @@ export function mountPhotoEditor(host) {
         decorative: d.decorative,
         frameDesktop: d.frameDesktop,
         framePhone: d.framePhone,
+        caption: d.caption ?? "",
         placement: d.placement,
         anchorId,
       });
@@ -1553,6 +2032,7 @@ export function mountPhotoEditor(host) {
       d.src === s.src &&
       d.alt === s.alt &&
       d.decorative === s.decorative &&
+      (d.caption ?? "") === (s.caption ?? "") &&
       d.source === s.source &&
       JSON.stringify(d.frameDesktop) === JSON.stringify(s.frameDesktop) &&
       JSON.stringify(d.framePhone) === JSON.stringify(s.framePhone)
@@ -1603,6 +2083,7 @@ export function mountPhotoEditor(host) {
       alt: d.decorative ? "" : d.alt,
       decorative: d.decorative,
       source: d.source,
+      caption: d.libraryId ? "" : (d.caption ?? ""),
       frameDesktop: d.frameDesktop,
       framePhone: d.framePhone,
     };
@@ -1743,6 +2224,9 @@ export function mountPhotoEditor(host) {
         decorative: !!d?.decorative,
         staleAltPending: !!d?.staleAlt,
         missingAltCount: missingAltSlots(getHtml()).length,
+        mediaTab,
+        sessionUploads: sessionUploads.length,
+        caption: d ? (d.caption ?? "") : null,
         viewport,
         frame: d ? { ...(viewport === "desktop" ? d.frameDesktop : d.framePhone) } : null,
       };

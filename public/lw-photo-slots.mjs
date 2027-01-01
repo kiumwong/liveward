@@ -70,6 +70,30 @@ export function photoAltState({ alt = "", hasAlt = true, decorative = false } = 
 }
 export const missingAltSlots = (html) =>
   listPhotoSlots(html).filter((s) => s.altState === "missing");
+// Caption (Media editor, #165): the visible <figcaption> inside the
+// photo's wrapping <figure>, plain text only. A caption describes the
+// photo it sits with, so replacement clears it in the editor draft and
+// the curated swap already drops it (photo-swap.js withoutStaleCaption).
+const captionText = (inner) => unesc(String(inner ?? "").replace(/<[^>]*>/g, "")).trim();
+export function figureBounds(html, index) {
+  const doc = String(html ?? "");
+  const open = doc.lastIndexOf("<figure", index);
+  if (open < 0) return null;
+  const closeBefore = doc.lastIndexOf("</figure", index);
+  if (closeBefore > open) return null;
+  const closeAt = doc.indexOf("</figure>", index);
+  if (closeAt < 0) return null;
+  return { open, closeAt, end: closeAt + "</figure>".length };
+}
+export function slotCaption(html, slot) {
+  if (!slot) return "";
+  const b = figureBounds(html, slot.index);
+  if (!b) return "";
+  const m = String(html)
+    .slice(b.open, b.end)
+    .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+  return m ? captionText(m[1]) : "";
+}
 export function listPhotoSlots(html) {
   const out = [],
     seen = new Map();
@@ -104,6 +128,7 @@ export function listPhotoSlots(html) {
         (src.startsWith("data:") ? "embedded" : "external"),
       frameDesktop: parseFrame(attr(tag, "data-lw-frame-desktop")),
       framePhone: parseFrame(attr(tag, "data-lw-frame-phone")),
+      caption: slotCaption(String(html ?? ""), { index: m.index }),
     });
   }
   return out;
@@ -204,9 +229,31 @@ export function applySlotEdit(html, id, edit) {
   tag = setAttr(tag, "data-lw-frame-desktop", formatFrame(fd));
   tag = setAttr(tag, "data-lw-frame-phone", formatFrame(fp));
   tag = frameStyle(tag, fd);
-  const next = emitPhoneFrameCss(
-    html.slice(0, slot.index) + tag + html.slice(slot.index + slot.tag.length),
-  );
+  let next = html.slice(0, slot.index) + tag + html.slice(slot.index + slot.tag.length);
+  if (edit.caption !== undefined) {
+    const caption = String(edit.caption ?? "")
+      .trim()
+      .slice(0, 160);
+    const placed = listPhotoSlots(next).find((s) => s.id === (edit.id ?? id));
+    const b = placed ? figureBounds(next, placed.index) : null;
+    const fig = caption ? `<figcaption>${esc(caption)}</figcaption>` : "";
+    if (b) {
+      const figure = next.slice(b.open, b.end);
+      const cleaned = /<figcaption\b[\s\S]*?<\/figcaption>/i.test(figure)
+        ? figure.replace(/<figcaption\b[\s\S]*?<\/figcaption>/i, () => fig)
+        : figure.replace(/<\/figure>$/i, () => fig + "</figure>");
+      next = next.slice(0, b.open) + cleaned + next.slice(b.end);
+    } else if (caption && placed) {
+      // No wrapping figure yet: add a marginless one so the caption has a
+      // real, saved home instead of a Studio-only note. Undo restores the
+      // exact prior HTML, wrapper included.
+      next =
+        next.slice(0, placed.index) +
+        `<figure style="margin:0">${placed.tag}${fig}</figure>` +
+        next.slice(placed.index + placed.tag.length);
+    }
+  }
+  next = emitPhoneFrameCss(next);
   if (next.length > 160000) return { ok: false, reason: "does_not_fit" };
   const done = listPhotoSlots(next).find((s) => s.id === (edit.id ?? id));
   return {
@@ -257,6 +304,7 @@ export function insertPhotoSlot(
     framePhone,
     placement = "end",
     anchorId = null,
+    caption = "",
   } = {},
 ) {
   const doc = String(html ?? "");
@@ -276,6 +324,9 @@ export function insertPhotoSlot(
     (decorative ? ` data-lw-photo-decorative="true" role="presentation"` : "") +
     ` src="${esc(src)}"` +
     ` style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover;object-position:${Math.round(fd.x)}% ${Math.round(fd.y)}%;transform:scale(${Number(fd.zoom).toFixed(2)})">` +
+    (String(caption ?? "").trim()
+      ? `<figcaption>${esc(String(caption).trim().slice(0, 160))}</figcaption>`
+      : "") +
     `</figure>`;
   let at = -1;
   if (placement === "after-selected") {
@@ -300,6 +351,43 @@ export function insertPhotoSlot(
   return { ok: true, html: next, id };
 }
 
+// Reorder placed photos (Media Website tab, #165): swap this photo's
+// <img> tag with its neighbour's, so alt, caption figure, framing and
+// source travel with the photo. Captions stay with their figure: when
+// both photos are captioned figures the whole figures swap, otherwise
+// only the tags swap and a caption never lands under the wrong photo
+// (a lone caption figure keeps its caption with the departing photo by
+// moving the figure as one unit). Returns {ok,html} or
+// {ok:false,reason:"no_photo"|"at_edge"}; the editor commits it as one
+// draft change with Undo, exactly like Remove.
+export function movePhotoSlot(html, id, direction) {
+  const doc = String(html ?? "");
+  const list = listPhotoSlots(doc);
+  const at = list.findIndex((s) => s.id === id);
+  const other = list[at + (direction < 0 ? -1 : 1)];
+  if (at < 0) return { ok: false, reason: "no_photo" };
+  if (!other) return { ok: false, reason: "at_edge" };
+  const unit = (s) => {
+    const b = figureBounds(doc, s.index);
+    // Move the figure as one unit only when it holds exactly this photo.
+    if (b && (doc.slice(b.open, b.end).match(/<img\b/gi) ?? []).length === 1)
+      return { start: b.open, end: b.end, text: doc.slice(b.open, b.end) };
+    return { start: s.index, end: s.index + s.tag.length, text: s.tag };
+  };
+  const a = unit(list[at]);
+  const b = unit(other);
+  const [first, second] = a.start < b.start ? [a, b] : [b, a];
+  if (first.end > second.start) return { ok: false, reason: "at_edge" };
+  const next = emitPhoneFrameCss(
+    doc.slice(0, first.start) +
+      second.text +
+      doc.slice(first.end, second.start) +
+      first.text +
+      doc.slice(second.end),
+  );
+  if (next.length > 160000) return { ok: false, reason: "does_not_fit" };
+  return { ok: true, html: next };
+}
 export const slotManifest = (html) =>
   listPhotoSlots(html).map(
     ({ id, source, alt, altState, decorative, frameDesktop, framePhone }) => ({

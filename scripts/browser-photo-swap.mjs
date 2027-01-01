@@ -240,6 +240,122 @@ try {
     assert.equal(before.thumbs, 2);
     assert.match(before.thumbSrc, /^data:image\/webp;base64,/, "thumbnail of the current photo");
     assert.equal(before.addText, "Add a photo");
+    // Direct V8 Media panel (#165): six categories, Website placements,
+    // Library browse/search/destination staged preview, caption, reorder,
+    // truthful AI/Brand planned panels, Unused empty state. Cancel and
+    // staged preview write nothing; Apply to draft is the only write.
+    await evaluate(
+      '(()=>{const c=document.querySelector("#lwPhotoSheetClose");if(c)c.click();})()',
+    );
+    await delay(100);
+    const mediaTabs = await evaluate(
+      '[...document.querySelectorAll("#lwMediaTabs button")].map(b=>b.textContent)',
+    );
+    assert.deepEqual(mediaTabs, ["Website", "Uploads", "Library", "AI images", "Brand", "Unused"]);
+    assert.match(
+      await evaluate('document.querySelector("#lwMediaBody").textContent'),
+      /2 image placements · Select one to edit/,
+    );
+    assert.equal(
+      await evaluate('document.querySelectorAll("#lwMediaBody .lwMediaTile").length'),
+      2,
+      "Website placement tiles",
+    );
+    const codeBeforeMedia = await evaluate('document.querySelector("#code").value');
+    await evaluate('document.querySelector("[data-media-tab=Library]").click()');
+    await evaluate(
+      '(()=>{const s=document.querySelector("#lwMediaSearch");s.value="cake";s.dispatchEvent(new Event("input",{bubbles:true}));})()',
+    );
+    await waitFor(
+      () => evaluate('document.querySelectorAll("#lwMediaBody .lwMediaTile").length === 2'),
+      "Library search did not narrow to the cake photo",
+    );
+    await evaluate(
+      '[...document.querySelectorAll("#lwMediaBody .lwMediaTile")].find(t=>t.title==="cake").click()',
+    );
+    await waitFor(
+      () => evaluate('!!document.querySelector("#lwMediaDestination")'),
+      "Library destination picker did not open",
+    );
+    await evaluate(
+      '(()=>{const b=[...document.querySelectorAll("#lwMediaBody button")].find(x=>x.textContent==="Preview placement");b.click();})()',
+    );
+    await waitFor(
+      () => evaluate('document.querySelector("#lwPhotoAlt").value.includes("cake")'),
+      "Preview placement did not stage the library photo in the editor",
+    );
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      codeBeforeMedia,
+      "staged Preview placement writes nothing before Apply",
+    );
+    await evaluate('document.querySelector("#lwPhotoCancel").click()');
+    assert.equal(
+      await evaluate('document.querySelector("#code").value'),
+      codeBeforeMedia,
+      "Cancel after Preview placement writes nothing",
+    );
+    await evaluate('document.querySelector("#lwPhotoSheetClose").click()');
+    await delay(100);
+    // Caption through the Website tile, then reorder, then Undo both.
+    await evaluate('document.querySelector("[data-media-tab=Website]").click()');
+    await evaluate('document.querySelector("#lwMediaBody .lwMediaTile").click()');
+    await waitFor(
+      () => evaluate('!!document.querySelector("#lwPhotoCaption")'),
+      "Caption field missing in editor",
+    );
+    await evaluate(
+      '(()=>{const c=document.querySelector("#lwPhotoCaption");c.value="Fresh from the oven";c.dispatchEvent(new Event("input",{bubbles:true}));})()',
+    );
+    await evaluate('document.querySelector("#lwPhotoApply").click()');
+    await waitFor(
+      () =>
+        evaluate(
+          'document.querySelector("#code").value.includes("<figcaption>Fresh from the oven</figcaption>")',
+        ),
+      "Caption did not persist into the draft HTML on Apply to draft",
+    );
+    await evaluate('document.querySelector("#lwPhotoSheetClose").click()');
+    await delay(100);
+    await evaluate(
+      '(()=>{const b=[...document.querySelectorAll("#lwMediaBody button")].find(x=>x.getAttribute("aria-label")?.startsWith("Move later"));b.click();})()',
+    );
+    await waitFor(
+      () =>
+        evaluate(
+          '[...document.querySelectorAll("#lwPhotoPick option")].map(o=>o.value).join(",") === "product-1,hero"',
+        ),
+      "Move later did not reorder placements",
+    );
+    await evaluate('document.querySelector("#lwMediaBody .lwMediaTile").click()');
+    await evaluate('document.querySelector("#lwPhotoUndo").click()');
+    await evaluate('document.querySelector("#lwPhotoUndo").click()');
+    await waitFor(
+      () =>
+        evaluate('document.querySelector("#code").value === ' + JSON.stringify(codeBeforeMedia)),
+      "Undo did not restore the exact pre-Media document",
+    );
+    await evaluate('document.querySelector("#lwPhotoSheetClose").click()');
+    await delay(100);
+    for (const [tab, pattern] of [
+      ["AI images", /planned, not available yet/],
+      ["Brand", /Logo and favicon editing is planned/],
+      ["Unused", /No unused uploads\./],
+      ["Uploads", /Stored in this tab only/],
+    ]) {
+      await evaluate(`document.querySelector("[data-media-tab='${tab}']").click()`);
+      assert.match(
+        await evaluate('document.querySelector("#lwMediaBody").textContent'),
+        pattern,
+        tab + " panel wording",
+      );
+    }
+    await evaluate('document.querySelector("[data-media-tab=Website]").click()');
+    // Reopen the editor for the journeys below.
+    await evaluate(
+      '(()=>{const o=document.querySelector("#lwPhotoSheetOpen");if(o&&o.getClientRects().length)o.click();const d=document.querySelector("#lwPhotoDialogOpen");if(d&&d.getClientRects().length&&!document.querySelector("#lwPhotoDialog")?.open)d.click();})()',
+    );
+    await delay(100);
     // Layout: the editor controls fit the viewport.
     const box = await evaluate(
       '(()=>{const b=document.querySelector("#lwPhotoLibrary").getBoundingClientRect();return {left:b.left,right:b.right,width:b.width}})()',
@@ -287,6 +403,11 @@ try {
       assert.equal(onPhone.preview, dirty.preview, "dirty draft preview survives crossing");
       assert.equal(onPhone.code, dirty.code, "crossing neither applies nor cancels the draft");
       assert.equal(onPhone.sheetVisible, true, "phone sheet is shown and operable");
+      assert.equal(
+        onPhone.focus,
+        "lwPhotoTitle",
+        "focus lands on the sheet title after breakpoint transfer",
+      );
       // Fold: clipped controls below the head must leave tab order.
       await evaluate('document.querySelector("#lwPhotoSheetFold").click()');
       await waitFor(
