@@ -133,6 +133,7 @@ export function mapStatus(status) {
       return { action: "discard", reason: "signed_out", hideDraft: true, quarantineBuffers: true };
     case "stale_history":
       return { action: "discard", reason: "stale_history" };
+    case "stale_base":
     case "conflict":
       return { action: "conflict", reason: "conflict" };
     case "newer_revision":
@@ -152,6 +153,8 @@ export function mapStatus(status) {
       return { action: "blocked", reason: "not_found" };
     case "capacity":
       return { action: "blocked", reason: "capacity" };
+    case "rolling_resolution_required":
+      return { action: "blocked", reason: "rolling_resolution_required" };
     case "unsupported_revision":
       return { action: "blocked", reason: "unsupported_revision" };
     case "not_saved":
@@ -422,6 +425,7 @@ export function adaptReceiptResult(result, ctx = null) {
       "session_changed",
       "session_ended",
       "stale_history",
+      "stale_base",
       "conflict",
       "outcome_unconfirmed",
       "pending_operation",
@@ -432,6 +436,7 @@ export function adaptReceiptResult(result, ctx = null) {
       "not_found",
       "capacity",
       "unsupported_revision",
+      "rolling_resolution_required",
       "no_pending_operation",
       "disabled",
       "invalid",
@@ -440,7 +445,7 @@ export function adaptReceiptResult(result, ctx = null) {
     if (!known.includes(status)) return unknown(); // 200/undefined/junk
     return {
       ...mapped,
-      kind: mapped.unknown ? "still_unknown" : status,
+      kind: mapped.unknown ? "still_unknown" : status === "stale_base" ? "conflict" : status,
     };
   } catch {
     return unknown();
@@ -452,6 +457,7 @@ export function createCanonicalAdapter({
   captureClient = null, // async () => captureBoundWorkspaceClient(...) | null
   getDraftHtml = null,
   setDraftHtml = null,
+  rollingAutosave = false,
 } = {}) {
   const enabled = adapterEnabled(flags);
   let lease = null; // {client, contextIsCurrent, close}
@@ -576,8 +582,75 @@ export function createCanonicalAdapter({
       heads.set(projectId, { revisionId, draftVersion });
   };
 
+  // Rolling requests share the selected canonical lease and write lock.
+  // Never advance immutable Save pointers or expose a stale account's copy.
+  async function rollingRequest(projectId, method, fields = null) {
+    const head = writeBases.get(projectId);
+    if (!rollingAutosave || !enabled) return { status: "disabled" };
+    if (
+      !isId(projectId) ||
+      !head ||
+      !head.revisionId ||
+      heads.get(projectId) !== head ||
+      selectedProject !== projectId ||
+      inFlight.has(projectId) ||
+      unknown.has(projectId) ||
+      conflict.has(projectId)
+    )
+      return { status: "blocked" };
+    const selected = selection;
+    const idGen = identityGen;
+    inFlight.add(projectId);
+    try {
+      const l = await ensureLease();
+      if (
+        !l ||
+        idGen !== identityGen ||
+        selection !== selected ||
+        selectedProject !== projectId ||
+        writeBases.get(projectId) !== head
+      )
+        return { status: "session_changed" };
+      const gen = leaseGen;
+      if (typeof l.client[method] !== "function") return { status: "disabled" };
+      let result;
+      try {
+        result = await settleIdentity(
+          l,
+          gen,
+          await l.client[method](
+            method === "readRolling"
+              ? projectId
+              : {
+                  ...fields,
+                  projectId,
+                  baseRevisionId: head.revisionId,
+                  draftVersion: head.draftVersion,
+                },
+          ),
+        );
+      } catch {
+        return { status: "outcome_unconfirmed" };
+      }
+      if (
+        !leaseStill(l, gen) ||
+        selection !== selected ||
+        selectedProject !== projectId ||
+        writeBases.get(projectId) !== head
+      )
+        return { status: "session_changed" };
+      return result;
+    } finally {
+      inFlight.delete(projectId);
+    }
+  }
+
   return Object.freeze({
     enabled,
+    rollingEnabled: enabled && rollingAutosave === true,
+    readRolling: (projectId) => rollingRequest(projectId, "readRolling"),
+    putRolling: (projectId, fields) => rollingRequest(projectId, "putRolling", fields),
+    discardRolling: (projectId, fields) => rollingRequest(projectId, "discardRolling", fields),
     fe1: false,
     publishGate: () => ({ allowed: false, reason: "publishing_off" }),
     async captureRestorePorts(projectId) {
@@ -845,6 +918,11 @@ export function createCanonicalAdapter({
       if (selectedProject !== projectId) return { action: "blocked", reason: "wrong_editor" };
       if (head !== heads.get(projectId)) return { action: "blocked", reason: "reopen_first" };
       const capturedSelection = selection;
+      if (
+        ctxHead?.rollingToken !== undefined &&
+        (rollingAutosave !== true || !isId(ctxHead.rollingToken))
+      )
+        return { action: "blocked", reason: "invalid_rolling_token" };
       if (ctxHead) {
         // Mount-supplied selected head seeds the adapter (join never
         // calls adapter.open); a mismatch with a known head is stale.
@@ -906,7 +984,12 @@ export function createCanonicalAdapter({
           result = await settleIdentity(
             l,
             gen,
-            await l.client.save({ projectId, ...ctx, html: draft }),
+            await l.client.save({
+              projectId,
+              ...ctx,
+              html: draft,
+              ...(ctxHead?.rollingToken ? { rollingToken: ctxHead.rollingToken } : {}),
+            }),
           );
         } catch {
           result = null;

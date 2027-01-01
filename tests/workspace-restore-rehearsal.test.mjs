@@ -12,6 +12,8 @@ import {
   verifyRevisionEvidence,
 } from "../src/workspace/restore-evidence.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { createRollingAutosaveStore } from "../src/workspace/rolling-autosave.mjs";
+import { rollingAutosaveSchema } from "./fixtures/rolling-autosave-schema.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 
@@ -64,15 +66,17 @@ function adapter(sql) {
   };
 }
 
-function fixture(t, snapshot) {
+function fixture(t, snapshot, extraSchema = [], extraTables = []) {
+  const schemaFor = [...schema, ...extraSchema];
+  const tablesFor = [...tables, ...extraTables];
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec("PRAGMA foreign_keys=ON");
   const isTrigger = (statement) => statement.startsWith("CREATE TRIGGER");
   transaction(sql, () => {
-    for (const statement of schema.filter((entry) => !isTrigger(entry))) sql.exec(statement);
+    for (const statement of schemaFor.filter((entry) => !isTrigger(entry))) sql.exec(statement);
     if (snapshot) {
-      for (const table of tables) {
+      for (const table of tablesFor) {
         for (const row of snapshot[table]) {
           const values = Object.values(row);
           const placeholders = values.map(() => "?").join(",");
@@ -81,7 +85,7 @@ function fixture(t, snapshot) {
       }
     }
     // Restore committed rows without replaying their insert-side effects.
-    for (const statement of schema.filter(isTrigger)) sql.exec(statement);
+    for (const statement of schemaFor.filter(isTrigger)) sql.exec(statement);
   });
   return { sql, db: adapter(sql) };
 }
@@ -287,4 +291,128 @@ test("synthetic backup stays frozen until owner erase is replayed and surviving 
   assert.equal((await checkWorkspaceAccounting(restored.db, testMode)).status, "consistent");
   assert.equal((await verify(evidence)).status, "frozen");
   assert.equal(await mayReopen(evidence), false);
+});
+
+test("rolling backup evidence includes exact private slot and erasure replay, not only immutable versions", async (t) => {
+  const extraSchema = await rollingAutosaveSchema();
+  const extraTables = [
+    "workspace_rolling_drafts",
+    "workspace_rolling_promote_commands",
+    "workspace_rolling_daily_budget",
+  ];
+  const source = fixture(t, null, extraSchema, extraTables);
+  const projects = createD1WorkspaceStore(source.db);
+  const revisions = createRevisionStore(source.db);
+  const store = createRollingAutosaveStore(source.db, { mode: "test" });
+  async function seed(owner, ctx) {
+    source.sql
+      .prepare("INSERT INTO auth_accounts VALUES (?,'https://accounts.google.com',?,1)")
+      .run(owner, owner);
+    source.sql
+      .prepare("INSERT INTO auth_account_sessions VALUES (?,?,?,0)")
+      .run(ctx.sessionDigest, owner, now + 1000);
+    const created = await projects.create({
+      ...ctx,
+      operationId: operationId(),
+      title: "Synthetic rolling",
+      brief: "Local restore rehearsal",
+    });
+    assert.equal(created.status, "ok");
+    const projectId = created.project.id;
+    const save = await revisions.apply({
+      ...ctx,
+      projectId,
+      operationId: operationId(),
+      baseRevisionId: null,
+      draftVersion: 0,
+      revision: {
+        id: "draft",
+        documentContractVersion: 1,
+        html: "<html><body>Saved</body></html>",
+      },
+    });
+    assert.equal(save.status, "ok");
+    const head = { ...ctx, projectId, baseRevisionId: save.revisionId, draftVersion: 1 };
+    const put = await store.put({
+      ...head,
+      operationId: operationId(),
+      expectedToken: null,
+      html: "<html><body>Rolling A</body></html>",
+    });
+    assert.equal(put.status, "ok");
+    return { head, token: put.token };
+  }
+  const erased = await seed("synthetic-erased", actor("a"));
+  const survivor = await seed("synthetic-survivor", actor("b"));
+  const opts = { mode: "test", owner: "synthetic-survivor", includeRolling: true };
+  const snap = () =>
+    Object.fromEntries(
+      [...tables, ...extraTables].map((table) => [
+        table,
+        source.sql.prepare("SELECT * FROM " + table).all(),
+      ]),
+    );
+  const older = snap();
+  const nextToken = operationId();
+  const fresh = await store.put({
+    ...survivor.head,
+    operationId: nextToken,
+    expectedToken: survivor.token,
+    html: "<html><body>Rolling B</body></html>",
+  });
+  assert.equal(fresh.status, "ok");
+  const expected = await captureRevisionEvidence(source.db, opts);
+  assert.equal(expected.status, "captured");
+  assert.equal(expected.version, 4);
+  assert.equal(expected.count, 1);
+  assert.equal(expected.rollingCount, 1);
+  // Deliberate refusal: v2 cannot bless a schema containing private rolling bytes.
+  assert.deepEqual(await captureRevisionEvidence(source.db, { mode: "test", owner: opts.owner }), {
+    status: "unavailable",
+  });
+  const currentBackup = snap();
+  const restored = fixture(t, currentBackup, extraSchema, extraTables);
+  const oldRestored = fixture(t, older, extraSchema, extraTables);
+  for (const target of [source, restored, oldRestored]) {
+    eraseSyntheticOwner(target.sql, "synthetic-erased");
+    assert.equal(erasedOwnerAbsent(target.sql, "synthetic-erased"), true);
+    assert.equal(
+      target.sql
+        .prepare("SELECT count(*) AS n FROM workspace_rolling_drafts WHERE project_id=?")
+        .get(erased.head.projectId).n,
+      0,
+    );
+    assert.equal(
+      target.sql.prepare("SELECT count(*) AS n FROM workspace_rolling_promote_commands").get().n,
+      0,
+    );
+    assert.equal(
+      (await checkWorkspaceAccounting(target.db, { mode: "test", rollingAutosave: true })).status,
+      "consistent",
+    );
+    assert.equal((await checkWorkspacePointers(target.db, { mode: "test" })).status, "consistent");
+  }
+  assert.deepEqual(await verifyRevisionEvidence(restored.db, { ...opts, expected }), {
+    status: "consistent",
+  });
+  // Both backups are internally consistent with the same immutable head,
+  // but only the latest exact private working copy is eligible.
+  assert.deepEqual(await verifyRevisionEvidence(oldRestored.db, { ...opts, expected }), {
+    status: "frozen",
+  });
+  assert.equal(
+    restored.sql.prepare("SELECT accepted_writes FROM workspace_rolling_daily_budget").get()
+      .accepted_writes,
+    3,
+  );
+  // Same version/working bytes but older shared budget must not be released.
+  restored.sql.exec("UPDATE workspace_rolling_daily_budget SET accepted_writes=2");
+  assert.deepEqual(await verifyRevisionEvidence(restored.db, { ...opts, expected }), {
+    status: "frozen",
+  });
+  restored.sql.exec("UPDATE workspace_rolling_daily_budget SET accepted_writes=3");
+  const reader = createRollingAutosaveStore(restored.db, { mode: "test" });
+  const copy = await reader.read({ ...survivor.head });
+  assert.equal(copy.rolling.token, nextToken);
+  assert.equal(copy.rolling.html, "<html><body>Rolling B</body></html>");
 });

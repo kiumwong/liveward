@@ -28,3 +28,17 @@ test("normal user draft can be saved without image opt-in; no network or mutatio
   assert.equal(cloudDraftConsent(html, { includeImages: true }), true);
   assert.equal(cloudDraftConsent(null), false);
 });
+
+test("autosave accepts unchanged confirmed image data but not fresh or ambiguous image transfer", async () => {
+  const { cloudAutosaveConsent } = await import("../public/cloud-draft-consent.mjs");
+  const base = '<h1>Old</h1><img src="data:image/png;base64,AAAA">';
+  assert.equal(cloudAutosaveConsent(base.replace("Old", "New"), base), true);
+  assert.equal(cloudAutosaveConsent(base.replace("AAAA", "BBBB"), base), false);
+  assert.equal(
+    cloudAutosaveConsent(base + '<img src="d&#97;ta:image/png;base64,AAAA">', base),
+    false,
+  );
+  assert.equal(cloudAutosaveConsent(base + '<img src="blob:local">', base), false);
+  assert.equal(cloudAutosaveConsent("<h1>Text</h1>", null), false);
+  assert.equal(cloudAutosaveConsent("<h1>Text</h1>", base), true);
+});

@@ -16,13 +16,14 @@ import { createStudioMount } from "../public/workspace-mount.mjs";
 import { fakeDoc, findText } from "./fixtures/restore-mount-dom.mjs";
 import { fixtureRestoreJournal } from "./fixtures/project-restore-journal.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
+import { rollingAutosaveSchema } from "./fixtures/rolling-autosave-schema.mjs";
 
 const origin = "https://studio.example.invalid";
 const token = (n) => Buffer.alloc(32, n).toString("base64url");
 const uid = () => crypto.randomUUID();
 const document = { documentContractVersion: 1, html: "<html><body>Private</body></html>" };
 
-async function fixture(t, { historyRestore = false } = {}) {
+async function fixture(t, { historyRestore = false, rollingAutosave = false } = {}) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
   sql.exec("PRAGMA foreign_keys=ON");
@@ -32,6 +33,7 @@ async function fixture(t, { historyRestore = false } = {}) {
     ...publicCallbackSchema,
     ...workspaceSchema,
     ...sectionRevisionSchema,
+    ...(rollingAutosave ? await rollingAutosaveSchema() : []),
   ])
     sql.exec(statement);
   let beforeScoped = () => {};
@@ -119,6 +121,7 @@ async function fixture(t, { historyRestore = false } = {}) {
     key: new Uint8Array(32).fill(7),
     clock: () => now,
     historyRestore,
+    rollingAutosave,
   });
   const request = (n, ref, path, method = "GET", body) =>
     handle(
@@ -748,4 +751,278 @@ test("local exact Studio history mount restores through captured bound transport
   assert.equal(saved.kind, "saved");
   assert.equal(mount.readCanonicalHead().draftVersion, 4);
   assert.equal((await (await f.request(1, f.refA, path)).json()).project.revision.html, html);
+});
+
+test("rolling draft bound route stays off normally, and uses owner, origin and exact slot fences when rehearsed", async (t) => {
+  const off = await fixture(t);
+  assert.deepEqual(
+    await (await off.request(1, off.refA, "/api/workspace/rolling-capability")).json(),
+    { available: false, writeAllowed: false },
+  );
+  assert.equal(
+    (await off.request(1, off.refA, "/api/projects/" + uid() + "/rolling-draft")).status,
+    404,
+  );
+  const f = await fixture(t, { rollingAutosave: true });
+  const { request, refA, refB, sql } = f;
+  assert.deepEqual(await (await request(1, refA, "/api/workspace/rolling-capability")).json(), {
+    available: true,
+    writeAllowed: true,
+  });
+  assert.equal((await request(2, refA, "/api/workspace/rolling-capability")).status, 409);
+  const created = await request(1, refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Draft",
+    brief: "Private",
+  });
+  const { project } = await created.json(),
+    path = "/api/projects/" + project.id;
+  const first = await request(1, refA, path + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: null,
+    draftVersion: 0,
+    document,
+  });
+  assert.equal(first.status, 200);
+  const head = await first.json(),
+    url = path + "/rolling-draft";
+  const working = {
+    operationId: uid(),
+    baseRevisionId: head.revisionId,
+    draftVersion: head.draftVersion,
+    expectedToken: null,
+    document: { documentContractVersion: 1, html: "<html><body>Working</body></html>" },
+  };
+  assert.equal((await request(1, undefined, url, "PUT", working)).status, 409);
+  assert.equal((await request(2, refA, url, "PUT", working)).status, 409);
+  assert.equal((await request(2, refB, url, "PUT", working)).status, 404);
+  assert.equal((await request(2, refB, url)).status, 404);
+  assert.equal((await request(4, refA, url)).status, 401);
+  const crossOrigin = await f.handle(
+    new Request(origin + url, {
+      method: "PUT",
+      headers: {
+        Cookie: "__Host-liveward_session=" + token(1),
+        Origin: "https://elsewhere.invalid",
+        "Content-Type": "application/json",
+        "X-Liveward-Mutation": "1",
+        "X-Liveward-Account-Ref": refA,
+      },
+      body: JSON.stringify(working),
+    }),
+  );
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await request(1, refA, url, "PUT", { ...working, owner: f.a })).status, 400);
+  const put = await request(1, refA, url, "PUT", working);
+  assert.equal(put.status, 200);
+  assert.equal(put.headers.get("Cache-Control"), "no-store, private");
+  const receipt = await put.json();
+  assert.equal(receipt.token, working.operationId);
+  // A paused automatic-write mode must still allow the exact owner to
+  // retrieve and explicitly promote/discard a previously confirmed copy.
+  const paused = await createBoundWorkspaceHttp({
+    mode: "test",
+    studioOrigin: origin,
+    db: f.db,
+    key: new Uint8Array(32).fill(7),
+    clock: () => f.now,
+    rollingAutosave: true,
+    rollingWritesAllowed: false,
+  });
+  const pausedRequest = (path, method = "GET", body) =>
+    paused(
+      new Request(origin + path, {
+        method,
+        headers: {
+          Cookie: "__Host-liveward_session=" + token(1),
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-Liveward-Mutation": "1",
+          "X-Liveward-Account-Ref": refA,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+  assert.deepEqual(await (await pausedRequest("/api/workspace/rolling-capability")).json(), {
+    available: true,
+    writeAllowed: false,
+  });
+  const pauseRefusal = await pausedRequest(url, "PUT", {
+    ...working,
+    operationId: uid(),
+    expectedToken: receipt.token,
+  });
+  assert.equal(pauseRefusal.status, 409);
+  assert.deepEqual(await pauseRefusal.json(), { error: "rolling_paused" });
+  assert.equal((await (await pausedRequest(url)).json()).rolling.token, receipt.token);
+  assert.equal(
+    (
+      await pausedRequest(path + "/draft", "POST", {
+        operationId: uid(),
+        baseRevisionId: head.revisionId,
+        draftVersion: head.draftVersion,
+        document,
+      })
+    ).status,
+    409,
+  );
+  const restored = await request(3, refA, url);
+  assert.equal(restored.status, 200);
+  assert.equal((await restored.json()).rolling.html, working.document.html);
+  assert.equal(
+    (await request(1, refA, url, "PUT", { ...working, operationId: uid() })).status,
+    409,
+  );
+  assert.equal(
+    sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(project.id)
+      .n,
+    1,
+  );
+  const bypass = await request(1, refA, path + "/draft", "POST", {
+    operationId: uid(),
+    baseRevisionId: head.revisionId,
+    draftVersion: head.draftVersion,
+    document,
+  });
+  assert.equal(bypass.status, 409, "ordinary Save cannot bypass an active rolling slot");
+  const promotion = {
+    ...working,
+    operationId: uid(),
+    expectedToken: receipt.token,
+    document: { documentContractVersion: 1, html: "<html><body>Explicit Save</body></html>" },
+  };
+  assert.equal((await request(2, refB, url + "/promote", "POST", promotion)).status, 404);
+  const saved = await pausedRequest(url + "/promote", "POST", promotion);
+  assert.equal(saved.status, 200);
+  const committed = await saved.json();
+  assert.deepEqual(
+    await (await request(3, refA, url + "/promote", "POST", promotion)).json(),
+    committed,
+  );
+  assert.deepEqual(await (await request(1, refA, url)).json(), { rolling: null });
+  assert.equal(
+    sql.prepare("SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?").get(project.id)
+      .n,
+    2,
+  );
+  assert.equal((await request(1, refA, path)).status, 200);
+});
+
+test("local captured rolling client uses durable promotion receipt and owner-fenced exact slot", async (t) => {
+  const f = await fixture(t, { rollingAutosave: true });
+  const created = await f.request(1, f.refA, "/api/projects", "POST", {
+    operationId: uid(),
+    title: "Rolling client",
+    brief: "Synthetic",
+  });
+  const { project } = await created.json();
+  let cookie = 1,
+    pending = null,
+    losePromotion = false;
+  const controller = createStudioBindingController({
+    mode: "test",
+    clock: () => f.now,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    hide: () => {},
+    readBinding: async () =>
+      (await f.request(cookie, undefined, "/api/workspace/account-binding")).json(),
+  });
+  await controller.refresh();
+  const makeClient = () =>
+    createStudioSaveClient({
+      mode: "test",
+      rollingAutosave: true,
+      ...captureBoundStudioTransport({
+        mode: "test",
+        controller,
+        rollingAutosave: true,
+        transport: async (path, init) => {
+          const headers = new Headers(init.headers);
+          headers.set("Cookie", "__Host-liveward_session=" + token(cookie));
+          headers.set("Origin", origin);
+          const response = await f.handle(new Request(origin + path, { ...init, headers }));
+          if (losePromotion && path.endsWith("/rolling-draft/promote")) {
+            losePromotion = false;
+            throw Error("lost response after promotion");
+          }
+          return response;
+        },
+      }),
+      allowTransfer: () => true,
+      journal: {
+        read: async () => pending,
+        reserve: async (r) => {
+          if (pending) return false;
+          pending = { ...r };
+          return true;
+        },
+        clear: async (projectId, operationId) => {
+          if (pending?.projectId !== projectId || pending?.operationId !== operationId)
+            return false;
+          pending = null;
+          return true;
+        },
+      },
+    });
+  const client = makeClient();
+  const first = await client.save({
+    projectId: project.id,
+    baseRevisionId: null,
+    draftVersion: 0,
+    html: document.html,
+  });
+  assert.equal(first.status, "confirmed");
+  const base = {
+    projectId: project.id,
+    baseRevisionId: first.revisionId,
+    draftVersion: first.draftVersion,
+  };
+  const put = await client.putRolling({
+    ...base,
+    expectedToken: null,
+    operationId: uid(),
+    html: "<html><body>Rolling private</body></html>",
+  });
+  assert.equal(put.status, "confirmed");
+  const read = await client.readRolling(project.id);
+  assert.equal(read.rolling.token, put.token);
+  assert.equal(read.rolling.html, "<html><body>Rolling private</body></html>");
+  assert.equal(
+    (await client.reopen(project.id)).project.revision.html,
+    document.html,
+    "immutable reopen unchanged until explicit promotion",
+  );
+  losePromotion = true;
+  const wanted = "<html><body>Explicit latest private version</body></html>";
+  assert.equal(
+    (await client.save({ ...base, html: wanted })).status,
+    "rolling_resolution_required",
+  );
+  assert.equal(pending, null);
+  const promoted = await client.save({ ...base, rollingToken: put.token, html: wanted });
+  assert.equal(promoted.status, "outcome_unconfirmed");
+  assert.equal(pending.rollingToken, put.token, "metadata only identifies promotion receipt");
+  assert.equal(Object.hasOwn(pending, "html"), false);
+  assert.equal(
+    (
+      await client.putRolling({
+        ...base,
+        expectedToken: put.token,
+        operationId: uid(),
+        html: wanted,
+      })
+    ).status,
+    "pending_operation",
+  );
+  const anotherClient = makeClient();
+  const checked = await anotherClient.check(project.id);
+  assert.equal(checked.status, "confirmed");
+  assert.equal(pending, null);
+  assert.equal((await anotherClient.readRolling(project.id)).rolling, null);
+  assert.equal((await anotherClient.reopen(project.id)).project.revision.html, wanted);
+  cookie = 2;
+  await controller.refresh();
+  assert.equal((await anotherClient.readRolling(project.id)).status, "session_changed");
+  controller.invalidate();
 });

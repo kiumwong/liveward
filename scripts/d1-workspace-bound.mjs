@@ -52,6 +52,7 @@ before(async () => {
     "src/workspace/http.mjs",
     "src/workspace/project-revision-restore.mjs",
     "src/workspace/revisions.mjs",
+    "src/workspace/rolling-autosave.mjs",
     "src/workspace/schema-attestation.mjs",
     "src/workspace/section-edit.mjs",
     "src/workspace/source-fence.mjs",

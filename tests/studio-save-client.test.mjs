@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
+import { PRODUCTION_STUDIO_MODE } from "../src/workspace/studio-client-mode.mjs";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const operationId = "22222222-2222-4222-8222-222222222222";
@@ -507,4 +508,94 @@ test("old lease invalidated during brief transfer policy or acknowledgement cann
     assert.deepEqual(await client.saveBrief(briefInput), { status: "session_changed" });
     assert.equal(calls, stage === "policy" ? 0 : 1);
   }
+});
+
+test("production-composition rolling capability is explicit, pause-safe, and requires a separate automatic transfer seam", async () => {
+  let capability = { available: false, writeAllowed: false };
+  let limited = false;
+  let writes = 0,
+    transfers = 0;
+  const calls = [];
+  const transport = async (path, init) => {
+    calls.push({ path, method: init.method });
+    if (path === "/api/workspace/rolling-capability") return Response.json(capability);
+    if (path.endsWith("/rolling-draft") && init.method === "GET")
+      return Response.json({
+        rolling: {
+          token: operationId,
+          baseRevisionId: receiptId,
+          draftVersion: 1,
+          html,
+          updatedAt: 1000,
+          stale: false,
+        },
+      });
+    if (path.endsWith("/rolling-draft") && init.method === "PUT") {
+      writes++;
+      if (limited) return Response.json({ error: "rolling_limit" }, { status: 429 });
+      const body = JSON.parse(init.body);
+      return Response.json({ token: body.operationId, baseRevisionId: receiptId, draftVersion: 1 });
+    }
+    return Response.json({
+      project: {
+        id: projectId,
+        revisionId: receiptId,
+        draftVersion: 1,
+        revision: { id: "rev-" + receiptId, documentContractVersion: 1, html },
+      },
+    });
+  };
+  const client = createStudioSaveClient({
+    mode: PRODUCTION_STUDIO_MODE,
+    rollingAutosave: true,
+    transport,
+    journal: { read: async () => null },
+    allowTransfer: () => {
+      throw Error("automatic write must not use Save consent");
+    },
+    allowRollingTransfer: ({ projectId: p, baseRevisionId, html: h }) => {
+      transfers++;
+      return p === projectId && baseRevisionId === receiptId && h === html;
+    },
+  });
+  assert.deepEqual(await client.readRolling(projectId), { status: "disabled" });
+  assert.deepEqual(
+    calls.map((x) => x.path),
+    ["/api/workspace/rolling-capability"],
+  );
+  capability = { available: true, writeAllowed: false };
+  const recovered = await client.readRolling(projectId);
+  assert.equal(recovered.rolling.html, html);
+  assert.equal(recovered.writeAllowed, false);
+  const args = {
+    projectId,
+    operationId: otherId,
+    baseRevisionId: receiptId,
+    draftVersion: 1,
+    expectedToken: operationId,
+    html,
+  };
+  assert.deepEqual(await client.putRolling(args), { status: "rolling_paused" });
+  assert.equal(transfers, 0);
+  assert.equal(writes, 0);
+  capability = { available: true, writeAllowed: true };
+  await client.readRolling(projectId);
+  const saved = await client.putRolling(args);
+  assert.equal(saved.status, "confirmed");
+  assert.equal(transfers, 1);
+  assert.equal(writes, 1);
+  const withoutIntent = createStudioSaveClient({
+    mode: PRODUCTION_STUDIO_MODE,
+    rollingAutosave: true,
+    transport,
+    allowTransfer: () => true,
+    journal: { read: async () => null },
+  });
+  assert.deepEqual(await withoutIntent.putRolling(args), { status: "local_only" });
+  assert.equal(writes, 1);
+  limited = true;
+  assert.deepEqual(await client.putRolling(args), { status: "rolling_limit" });
+  assert.equal(writes, 2);
+  capability = { available: false, writeAllowed: true };
+  assert.deepEqual(await client.readRolling(projectId), { status: "outcome_unconfirmed" });
 });
