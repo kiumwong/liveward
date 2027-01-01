@@ -1,5 +1,7 @@
 # Resumable generation (#45)
 
+Match V8 typography, navigation and controls in progress and recovery screens. Keep task-specific generation and resume behavior. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 Original author: ChatGPT. Delivery owner since Dec 8, 2026 (LW-CLAUDE-03): Claude. Storage contract: Dot. Independent reviewer: Muse.
 
 ## Offline vertical slice

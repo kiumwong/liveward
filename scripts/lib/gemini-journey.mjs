@@ -97,6 +97,19 @@ export async function runGeminiJourney({
     await openCreate();
     await p.fill("#lw-landing-brief", "A corner cafe called Corner Cafe");
     await chooseGemini();
+    // The choice survives a reload with the unfinished idea, and a focus recheck of the account.
+    await p.reload();
+    await p.waitForFunction(
+      () => globalThis.document.getElementById("lw-landing-model")?.value === "gemini-3.6-flash",
+      {},
+      { timeout: 20000 },
+    );
+    assert.equal(
+      await p.inputValue("#lw-landing-brief"),
+      "A corner cafe called Corner Cafe",
+      label + "the idea survives a reload",
+    );
+    await p.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
     await p.click("#lw-landing-create");
     await consent();
     await waitHtml();

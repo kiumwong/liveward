@@ -1,5 +1,7 @@
 # Architecture
 
+Use shared Studio components, design tokens and responsive layout rules across feature boundaries. Keep customer site styling isolated from Studio controls. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 December 23, 2026 update: the description below includes historical pilot architecture. The inactive V0.5.9 Workspace adds account-bound private revision access, identity-epoch fencing and a separate receipt ledger prerequisite. Configuration presentation is not authority; authenticated access independently verifies the source and ledger. See [V0.5.9 launch gates](V0.5.9.md). Never allow old binaries access to transitioned schema.
 
 GitHub is the source of truth. Contributors (the founder and AI agents such as ChatGPT, Muse, Claude, Dot and Perplexity) propose changes via feature branches and pull requests. GitHub Actions validates code without cloud credentials. Cloudflare Workers Builds is the sole production deployer: every merge to `main` builds with `npm run check` and deploys. `main` changes only through merged pull requests; a pre-push hook and the `Main guard` workflow stand in for branch protection (see AGENTS.md).
