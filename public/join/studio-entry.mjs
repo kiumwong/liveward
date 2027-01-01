@@ -72,6 +72,12 @@ if (
               { photos: await loadPhotoInspirationFlag({ fetchFn }) },
             );
           }
+          if (joined.creationContract) {
+            const { createTestingModelsClient } = await import("../testing-models-client.mjs");
+            joined.creationContract.enableTestingModels(
+              createTestingModelsClient({ fetchFn, getIdentity: joined.identityHolder.get }),
+            );
+          }
           const { composeLandingPiece } = await import("../lw-landing-entry.mjs");
           const result = composeLandingPiece({
             document: globalThis.document,

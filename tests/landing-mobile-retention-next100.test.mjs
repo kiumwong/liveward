@@ -4,37 +4,33 @@ import test from "node:test";
 
 const read = (p) => readFile(new URL("../" + p, import.meta.url), "utf8");
 
-// Lane 1 next-100 (2026-12-27): brief successor fd87fb47 rebased on
-// main a722ce2a (#253) + ChatGPT mobile polish 6e57c7be (#58
-// 8138673943) + signed-out mount retention-copy correction
-// (ChatGPT 8139042808). Source assertions only; mounted 320/390/
-// 768/1440 proof remains Job's.
+// #228/#293 founder corrections (2026-12-29, 2026-12-31)
+// supersede the 7-day retention model: an unassociated unfinished
+// idea persists in this browser session only (identity-fenced);
+// a fresh browser session starts empty.
+// Mobile layout assertions below are retained unchanged.
 
-test("mount derives retention copy before any signed-in branch", async () => {
+test("mount restores session draft and derives truthful copy before signed-in branch", async () => {
   const landing = await read("public/lw-landing.mjs");
-  const mount = landing.slice(landing.lastIndexOf("\n  restore();"));
+  const mount = landing.slice(landing.lastIndexOf("\n  restoreContinuation();"));
   const syncAt = mount.indexOf("sync(false);");
   const refreshAt = mount.indexOf("refreshRetentionNote();");
   const signedInAt = mount.indexOf("if (auth?.signedIn) setSignedIn(true);");
   assert.ok(syncAt >= 0 && refreshAt > syncAt && signedInAt > refreshAt);
 });
 
-test("pageshow re-restore refreshes retention copy without persisting", async () => {
+test("pageshow retires legacy without rehydrating or persisting", async () => {
   const landing = await read("public/lw-landing.mjs");
-  const show = landing.slice(
-    landing.indexOf("const onPageShow"),
-    landing.indexOf('addEventListener?.("pageshow"'),
-  );
-  assert.match(show, /restore\(\);[\s\S]*sync\(false\);\s+refreshRetentionNote\(\);/);
-  assert.doesNotMatch(show, /persist\(\)/);
+  assert.doesNotMatch(landing, /function restore\(\)/);
+  assert.match(landing, /retireLegacyDraft\(\);/);
+  assert.doesNotMatch(landing, /restored in this browser for up to 7 days/);
 });
 
-test("retention copy stays truthful per persistence mode", async () => {
+test("retention copy stays truthful: browser-session only", async () => {
   const landing = await read("public/lw-landing.mjs");
-  assert.match(landing, /restored in this browser for up to 7 days/);
-  assert.match(landing, /kept only for this browser session/);
-  assert.match(landing, /can't be saved in this browser, so keep this tab open/);
-  // Signed-out copy never implies creation happened.
+  assert.match(landing, /your unfinished idea stays in this browser session until you create it/);
+  assert.doesNotMatch(landing, /stays in this tab/);
+  assert.doesNotMatch(landing, /can't be saved in this browser, so keep this tab open/);
   assert.match(landing, /"Sign in to create — " \+ retentionCopy\(\)/);
 });
 

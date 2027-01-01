@@ -71,6 +71,8 @@ const MESSAGES = Object.freeze({
   completed: "Your website draft is ready in the editor.",
   limit_personal: "You've used today's free generations. Your idea is kept.",
   limit_shared: "Today's shared free allowance is used up. Your idea is kept.",
+  limit_model:
+    "There isn't enough of today's shared free allowance left for this AI model. Your idea is kept. The default model needs less, so it may still work.",
   sign_in_required: "Sign in to create. Your idea is kept right here.",
   session_changed:
     "Your sign-in changed. We couldn't confirm whether generation finished or used your allowance. Your idea is kept. Check your usage before creating again.",
@@ -119,7 +121,9 @@ export function landingCreateMessage(result, options = {}) {
     const base =
       result.reason === "personal_generate" || result.reason === "personal_refine"
         ? MESSAGES.limit_personal
-        : MESSAGES.limit_shared;
+        : result.modelLimited === true
+          ? MESSAGES.limit_model
+          : MESSAGES.limit_shared;
     return `${base} ${formatQuotaReset(result.resetAtUtc, options)}`;
   }
   return MESSAGES[result.status] ?? MESSAGES.unknown;
@@ -211,6 +215,7 @@ const fingerprint = (s) =>
     siteName: s.siteName ?? "",
     selectedTemplate: s.selectedTemplate ?? -1,
     libraryFeatures: s.libraryFeatures ?? [],
+    model: s.model ?? "auto",
     references: (s.references ?? []).map((r) => [
       r.url ?? r.source ?? "",
       r.trait ?? "",
@@ -347,6 +352,8 @@ export function createLandingCreateController({
     },
     // Claude contract #233 has no stopWaiting: never show/claim a stop
     // control on that path. Legacy own-client path keeps its real one.
+    // Extra models for the signed-in account; almost always none.
+    testingModels: async () => (await contract?.testingModels?.()) ?? [],
     stopWaiting: () => (contract ? false : generation.stopWaiting()),
     // Read live: the contract turns it on only after the server says so.
     get inspirationSupported() {
@@ -368,6 +375,8 @@ export function createLandingCreateController({
       // selection is the explicit path to create from that prompt.
       if (contract && (state.selectedTemplate ?? -1) >= 0 && !templateSupported)
         return Object.freeze({ status: "template_unsupported" });
+      // The server's default model is asked for by leaving the model out.
+      const model = state.model && state.model !== "auto" ? { model: state.model } : {};
       const identityBefore = identityKey();
       if (contract && typeof getIdentity === "function" && identityBefore === null)
         return Object.freeze({ status: "sign_in_required" });
@@ -398,6 +407,7 @@ export function createLandingCreateController({
               prompt,
               siteName: state.siteName ?? "",
               selectedTemplate: state.selectedTemplate ?? -1,
+              ...model,
               ...(state.libraryFeatures?.length
                 ? { libraryFeatures: [...state.libraryFeatures] }
                 : {}),
@@ -409,6 +419,7 @@ export function createLandingCreateController({
           : await generation.submit({
               kind: "generate",
               prompt,
+              ...model,
               ...(state.libraryFeatures?.length
                 ? { libraryFeatures: [...state.libraryFeatures] }
                 : {}),
@@ -416,7 +427,14 @@ export function createLandingCreateController({
             });
         if (result.status !== "completed")
           return result.status === "limit"
-            ? Object.freeze({ ...result, resetAtUtc: nextQuotaResetAt(clock()).toISOString() })
+            ? Object.freeze({
+                ...result,
+                // Too little shared compute for this model; the default needs less.
+                ...(model.model && result.reason === "shared_compute"
+                  ? { modelLimited: true }
+                  : {}),
+                resetAtUtc: nextQuotaResetAt(clock()).toISOString(),
+              })
             : result;
         // Identity fence before handoff, independent of canApply:
         // Claude's fence may capture late (Kevin #226), so Job's

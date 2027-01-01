@@ -1,5 +1,7 @@
 # Liveward
 
+**Building a customer-facing feature?** Start with the [Studio V8 design standard](docs/STUDIO-DESIGN.md) and its downloadable prototype. Typography, sizing, formatting, layout and interactions are fixed. Sample photography can vary within the approved frames.
+
 **Release status (December 23, 2026):** V0.5.8 is the reported live release, including public Google sign-in. V0.5.9 private Workspace is an inactive candidate. See the [V0.5.9 scope and launch gates](docs/V0.5.9.md) for exact evidence, owners, exclusions and remaining approvals. Nothing here authorizes production changes.
 
 Bring your vision to life.

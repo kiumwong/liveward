@@ -1,5 +1,7 @@
 # Curated photography (issue #43, first slice)
 
+Placeholder subjects can vary. Keep approved Studio image frames and aspect ratios, follow licensing requirements and provide appropriate alternative text. See the [Studio V8 design standard](STUDIO-DESIGN.md).
+
 Real photographs for generated sites, from a small catalog of CC0
 photographs bundled locally as optimized WebP data. No network, no
 inference, no credentials, no migration. The first slice covers two
