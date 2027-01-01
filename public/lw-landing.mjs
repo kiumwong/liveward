@@ -151,6 +151,44 @@ export function mountLanding({
   // already produced a draft, so the fresh composer cannot silently
   // re-dispatch the same brief as a second generation.
   let createdFingerprint = null;
+  // The AI model for the first draft; "auto" is the server's default. A saved
+  // choice this page does not offer (yet) is remembered but not used.
+  const modelSelect = $("lw-landing-model");
+  const modelHint = $("lw-landing-model-hint");
+  const usualModelHint = modelHint?.textContent ?? "";
+  let wantedModel = "auto";
+  const modelChoice = () => modelSelect?.value || "auto";
+  const setModelChoice = (value) => {
+    wantedModel = typeof value === "string" ? value : "auto";
+    if (!modelSelect) return;
+    const option = [...modelSelect.options].find((o) => o.value === wantedModel);
+    modelSelect.value = option ? wantedModel : "auto";
+    modelHint.textContent = option?.dataset.testing
+      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details."
+      : usualModelHint;
+  };
+  // Models only this account may use. Asked again at every account check; the same
+  // person keeps the current list, and their choice, until the answer arrives.
+  let modelRequest = 0;
+  async function refreshTestingModels(samePerson) {
+    if (!modelSelect) return;
+    const request = ++modelRequest;
+    const show = (models) => {
+      for (const o of [...modelSelect.options]) if (o.dataset.testing) o.remove();
+      for (const { id, label, recommended } of models) {
+        const o = doc.createElement("option");
+        o.value = id;
+        o.textContent = label + (recommended ? " · Recommended" : "");
+        o.dataset.testing = "true";
+        modelSelect.append(o);
+      }
+      setModelChoice(wantedModel);
+    };
+    if (!samePerson) show([]);
+    const models = signedIn ? ((await createController?.testingModels?.()) ?? []) : [];
+    if (request !== modelRequest) return;
+    show(models);
+  }
   const briefFingerprint = () =>
     JSON.stringify({
       brief: brief.value,
@@ -158,6 +196,7 @@ export function mountLanding({
       selectedTemplate,
       libraryFeatures,
       featureInstructions: featureText(),
+      model: modelChoice(),
       refs: committedRefs().map((r) => [r.url, r.trait ?? "", r.borrow ?? []]),
     });
   // The idea as it was when consent was asked for.
@@ -312,6 +351,7 @@ export function mountLanding({
     // never append duplicates; cap and dedupe stored references.
     libraryFeatures = normalizePicks(state.libraryFeatures);
     libraryNotes = selectedNotes(libraryFeatures, state.libraryNotes);
+    setModelChoice(state.model);
     inspireRefs.length = 0;
     if (Array.isArray(state.inspireRefs))
       for (const r of state.inspireRefs)
@@ -377,6 +417,7 @@ export function mountLanding({
     libraryFeatures = [];
     libraryNotes = {};
     inspireRefs.length = 0;
+    setModelChoice("auto");
     clearPhotoDraft();
     photoImages.clear();
     autoName = false;
@@ -396,6 +437,7 @@ export function mountLanding({
       inspireRefs: committedRefs().filter((r) => !isPhoto(r)),
       ...(staged.length ? { stagedRefs: staged } : {}),
       ...(libraryFeatures.length ? { libraryFeatures, libraryNotes } : {}),
+      ...(wantedModel === "auto" ? {} : { model: wantedModel }),
     };
   }
   const composerEmpty = () => {
@@ -1247,6 +1289,7 @@ export function mountLanding({
       !(v && displayedKey === null) &&
       (!v || !sameIdentity(displayedKey, nextKey));
     const displayedKeyBefore = displayedKey;
+    const signedInBefore = signedIn;
     // A signed-in answer without a key yet is identity-unknown,
     // not a new owner: keep the last verified key so a fenced
     // persist still binds to that owner (see ownerForWrite).
@@ -1360,6 +1403,7 @@ export function mountLanding({
     renderInspire();
     if (photosDropped) announce("Your sign-in changed, so your photo was removed.");
     if (v) resumeInterruptedCreate();
+    if (switched) void refreshTestingModels(v && signedInBefore && !newPerson);
     $("lw-landing-login").hidden = v;
     $("lw-landing-get-started").hidden = v;
     $("lw-landing-my-websites").hidden = !v;
@@ -1848,6 +1892,11 @@ export function mountLanding({
     autoName = false;
     $("lw-landing-project-hint").textContent = e.target.value || "Optional";
     persist();
+  });
+
+  modelSelect?.addEventListener("change", () => {
+    setModelChoice(modelSelect.value);
+    sync();
   });
 
   for (const id of ["lw-landing-login", "lw-landing-get-started"])
@@ -2534,6 +2583,7 @@ export function mountLanding({
       siteName: $("lw-landing-site-name").value.trim(),
       selectedTemplate,
       ...(libraryFeatures.length ? { libraryFeatures: [...libraryFeatures] } : {}),
+      model: modelChoice(),
       references: committedRefs(),
       inspireRefs: committedRefs(),
       signedIn,

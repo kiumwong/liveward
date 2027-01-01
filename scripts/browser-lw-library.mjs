@@ -69,6 +69,52 @@ try {
       home = "#lw-route-create";
     await page.fill("#lw-landing-brief", "Café");
     assert.ok(await page.isDisabled("#lw-route-editor"));
+    // The AI model choice: a default, every option fits the page, and it is saved with the idea.
+    await click("details:has(#lw-landing-model) summary");
+    assert.deepEqual(
+      await page.$$eval("#lw-landing-model option", (all) => all.map((o) => o.value)),
+      ["auto", "gemma", "qwen", "glm", "gpt"],
+    );
+    assert.equal(await page.inputValue("#lw-landing-model"), "auto");
+    await page.selectOption("#lw-landing-model", "gpt");
+    assert.equal(await page.evaluate(() => globalThis.landing.getState().model), "gpt");
+    assert.ok(
+      await page.evaluate(() =>
+        Object.values(globalThis.sessionStorage).some((v) => v.includes('"model":"gpt"')),
+      ),
+    );
+    // Testing models appear only once the signed-in account is offered them.
+    await page.evaluate(() =>
+      globalThis.landing.setComposition({
+        auth: { signedIn: true },
+        createController: {
+          identityKey: () => "k",
+          testingModels: async () => [
+            { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", recommended: true },
+          ],
+        },
+      }),
+    );
+    await page.locator('#lw-landing-model option[value="gemini-3.6-flash"]').waitFor({
+      state: "attached",
+    });
+    assert.equal(await page.inputValue("#lw-landing-model"), "gpt");
+    await page.selectOption("#lw-landing-model", "gemini-3.6-flash");
+    assert.match(await page.innerText("#lw-landing-model-hint"), /people may read it/);
+    if (process.env.LW_LIBRARY_SHOTS)
+      await page.screenshot({ path: process.env.LW_LIBRARY_SHOTS + "/model-" + width + ".png" });
+    await page.evaluate(() => globalThis.landing.setSignedIn(false));
+    assert.equal(await page.inputValue("#lw-landing-model"), "auto");
+    await page.evaluate(() => {
+      globalThis.localStorage.clear();
+      globalThis.sessionStorage.clear();
+    });
+    await page.goto("https://studio.test/");
+    await page.evaluate(async () => {
+      await import("/app.js");
+    });
+    await mount();
+    await page.fill("#lw-landing-brief", "Café");
     assert.ok(await page.isDisabled("#lw-route-publish"));
     // The real shared footer and V8 hero must work on both phone and laptop,
     // including short screens with the approved noncompact V8 spacing.
