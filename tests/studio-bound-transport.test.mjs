@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { createStudioSaveClient } from "../src/workspace/studio-save-client.mjs";
+import { PRODUCTION_STUDIO_MODE } from "../src/workspace/studio-client-mode.mjs";
 import { captureBoundStudioTransport } from "../src/workspace/studio-bound-transport.mjs";
 
 const project = "/api/projects/11111111-1111-4111-8111-111111111111";
@@ -633,4 +634,42 @@ test("dashboard representation forwards only the exact read-only list Accept", a
   await captured.transport("/api/projects", { headers: { Accept: "text/html" } });
   assert.equal(calls.at(-1).headers.get("Accept"), null);
   captured.close();
+});
+
+test("reviewed production mode permits only exact version preview/restore paths", async () => {
+  const f = fixture();
+  await f.controller.refresh();
+  const calls = [];
+  const transport = async (path, init) => {
+    calls.push({ path, method: init.method, ref: init.headers.get("X-Liveward-Account-Ref") });
+    return Response.json({ ok: true });
+  };
+  const c = captureBoundStudioTransport({
+    mode: PRODUCTION_STUDIO_MODE,
+    controller: f.controller,
+    transport,
+  });
+  const source = project + "/history/22222222-2222-4222-8222-222222222222";
+  assert.equal((await c.transport(source, { method: "GET" })).status, 200);
+  assert.equal(
+    (await c.transport(source + "/restore", { method: "POST", body: "{}" })).status,
+    200,
+  );
+  assert.equal((await c.transport(source + "/restore", { method: "GET" })).status, 400);
+  assert.equal(
+    (await c.transport(source + "/restore?other=1", { method: "POST", body: "{}" })).status,
+    400,
+  );
+  assert.deepEqual(
+    calls.map((x) => [x.method, x.ref]),
+    [
+      ["GET", ref("A")],
+      ["POST", ref("A")],
+    ],
+  );
+  assert.equal(
+    captureBoundStudioTransport({ mode: "public", controller: f.controller, transport }),
+    null,
+  );
+  c.close();
 });
