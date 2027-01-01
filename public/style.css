@@ -3459,3 +3459,20 @@ html[data-workspace-mount="on"] .lw-photo-colors i {
 html[data-workspace-mount="on"] #lw-photo button {
   min-height: 44px;
 }
+html[data-workspace-mount="on"] #lw-photo-file::file-selector-button {
+  min-height: 36px;
+  margin-right: 12px;
+  padding: 6px 14px;
+  border: 1px solid var(--lw-line);
+  border-radius: 10px;
+  background: white;
+  color: #214d41;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+html[data-workspace-mount="on"] #lw-photo a {
+  color: #214d41;
+  font-weight: 650;
+}

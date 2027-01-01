@@ -760,7 +760,14 @@ export function mountLanding({
     for (const url of photoImages.keys())
       if (!everyRef().some((r) => r.url === url)) photoImages.delete(url);
     if ($("lw-photo")) {
-      $("lw-photo").hidden = createController?.photoInspirationSupported !== true;
+      const photos = createController?.photoInspirationSupported === true;
+      $("lw-photo").hidden = !photos;
+      // The photo choice sits below the website form, so the top of the page names it too.
+      if (photos) {
+        $("lw-route-analyze").textContent = "Website or photo";
+        $("lw-inspiration-intro").textContent =
+          "Analyze a website or a photo, or pick layouts from the feature library.";
+      }
       $("lw-photo-sign-in").hidden = signedIn;
       $("lw-photo-form").hidden = !signedIn;
       $("lw-photo-analyze").disabled = !canAnalyze();

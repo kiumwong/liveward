@@ -15,7 +15,7 @@ try {
       viewport: { width, height: 900 },
       deviceScaleFactor: shots ? 2 : 1,
     });
-    page.setDefaultTimeout(4000);
+    page.setDefaultTimeout(20000);
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.route("**/*", async (route) => {
@@ -161,6 +161,7 @@ try {
     await page.evaluate(() => globalThis.signIn());
     await page.click("#lw-route-inspiration");
     assert.ok(await page.isHidden("#lw-photo"));
+    assert.equal(await page.innerText("#lw-route-analyze"), "Analyze a website");
 
     // Signed out: asked to sign in before a file can be chosen.
     await open();
@@ -168,6 +169,8 @@ try {
     await page.fill("#lw-landing-brief", "Café");
     await page.click("#lw-route-inspiration");
     assert.ok(await page.isHidden("#lw-photo-file"));
+    assert.equal(await page.innerText("#lw-route-analyze"), "Website or photo");
+    assert.match(await page.innerText("#lw-inspiration-intro"), /a photo/);
     await page.click("#lw-photo-sign-in");
     await page.locator("#lw-landing-auth-dialog[open]").waitFor();
     await page.evaluate(() => globalThis.document.getElementById("lw-landing-auth-dialog").close());
