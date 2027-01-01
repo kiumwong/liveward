@@ -569,7 +569,12 @@ try {
       sql("UPDATE generation_quota SET count=9965 WHERE day=?", "!neurons:" + time.day),
       sql("DELETE FROM generation_quota WHERE day>='!photo:' AND day<'!photo;'"),
     ]);
-    const photo = () => reservePhotoCheck(round % 2 ? a : b, name).catch(() => false);
+    const photo = () =>
+      reservePhotoCheck(round % 2 ? a : b, name).catch((error) => {
+        // Losing the shared SQLite file lock is the only failure expected here.
+        assert.match(String(error?.message), /locked|busy/i);
+        return false;
+      });
     const generation = () =>
       reserve(round % 2 ? b : a, req(racer, name, "photo-race-" + round, "generation"));
     const [first, second] = await Promise.all(
