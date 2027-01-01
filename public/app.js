@@ -2700,18 +2700,21 @@ function mobile(on) {
   $("desktop").setAttribute("aria-pressed", String(!on));
   $("viewportLabel").textContent = on ? "Viewing mobile preview" : "Viewing desktop preview";
 }
-// #281 unified V8 inspector: the founder-approved #300 full-width
-// Design/Sections/Refine/Photos toolbar stays visible in both modes.
-// Workspace-on its controls open/focus the matching stacked disclosure
-// group (see selectTab); workspace-off keeps legacy tab behaviour.
-// Panel IDs and host mounts are unchanged. JS unhide is required:
-// hosts gate on panel.hidden.
+// #281 Direct V8 editor shell: the full-width contextual toolbar is
+// Sections / Design / Refine / Media in both modes (the Media control
+// keeps its legacy tabPhotos/photosPanel IDs so photo hosts are
+// unchanged). Workspace-on exactly one tool group is open at a time,
+// matching the selected toolbar control; switching tools only opens
+// and closes disclosure groups, so draft, scroll, preview, typed
+// refine text and staged photo state are preserved. Workspace-off
+// keeps legacy tab behaviour. JS unhide is required: hosts gate on
+// panel.hidden.
 function syncEditorPanels() {
   const on = document.documentElement?.dataset?.workspaceMount === "on";
   const tabs = $("editorTabs");
   if (tabs) tabs.hidden = false;
-  const last = tabs?.dataset?.lastTab || "Design";
-  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  const last = tabs?.dataset?.lastTab || "Sections";
+  for (const tabName of ["Sections", "Design", "Refine", "Photos"]) {
     const panel = $(tabName.toLowerCase() + "Panel");
     if (!panel) continue;
     panel.hidden = on ? false : tabName !== last;
@@ -2720,16 +2723,24 @@ function syncEditorPanels() {
     panel.setAttribute("role", on ? "region" : "tabpanel");
     panel.setAttribute("aria-labelledby", on ? tabName.toLowerCase() + "Heading" : "tab" + tabName);
   }
-  // V8 hierarchy: compact disclosure groups workspace-on (Page sections
-  // open, palette/Photos/Refine collapsed by default, then whatever
-  // the user last chose); workspace-off every group is forced open so
-  // legacy tabs alone control panel visibility. User choice is recorded
-  // on summary click only: a toggle listener would also fire for these
-  // programmatic open changes and mark every group as user-touched.
+  // Direct V8 is context-aware: workspace-on the selected tool is the
+  // one open group (Sections by default); workspace-off every group is
+  // forced open so legacy tabs alone control panel visibility.
+  const activeGroup = {
+    Sections: "sections",
+    Design: "design",
+    Refine: "refine",
+    Photos: "components",
+  }[last];
   for (const group of document.querySelectorAll?.(".inspector-group") || []) {
-    if (!on) group.open = true;
-    else if (group.dataset?.userOpen) group.open = group.dataset.userOpen === "1";
-    else group.open = group.dataset?.inspectorGroup === "sections";
+    group.open = !on || group.dataset?.inspectorGroup === activeGroup;
+    if (group.dataset) group.dataset.userOpen = group.open ? "1" : "0";
+  }
+  for (const tabName of ["Sections", "Design", "Refine", "Photos"]) {
+    const tabEl = $("tab" + tabName);
+    if (!tabEl) continue;
+    tabEl.setAttribute("aria-selected", String(tabName === last));
+    tabEl.tabIndex = tabName === last ? 0 : -1;
   }
   if (on) renderSectionsOutline();
 }
@@ -2740,11 +2751,22 @@ if (typeof MutationObserver === "function" && document.documentElement) {
     attributeFilter: ["data-workspace-mount"],
   });
 }
+// Inspector summary handlers (#281): workspace-on a summary click
+// selects its contextual tool; the browser layout harness slices
+// from this marker, so keep it unique.
 for (const group of document.querySelectorAll?.(".inspector-group") || [])
-  group.querySelector?.("summary")?.addEventListener?.("click", () => {
-    // Click fires before the details default toggle, so the state the
-    // user is choosing is the opposite of the current open state.
-    if (group.dataset) group.dataset.userOpen = group.open ? "0" : "1";
+  group.querySelector?.("summary")?.addEventListener?.("click", (event) => {
+    if (document.documentElement?.dataset?.workspaceMount !== "on") return;
+    // One contextual tool stays open workspace-on: choosing a summary
+    // selects that tool instead of toggling every group independently.
+    event.preventDefault?.();
+    const tool = {
+      sections: "Sections",
+      design: "Design",
+      refine: "Refine",
+      components: "Photos",
+    }[group.dataset?.inspectorGroup];
+    if (tool) selectTab(tool);
   });
 $("addSection") &&
   ($("addSection").onclick = () => {
@@ -2762,22 +2784,21 @@ $("addSection") &&
   });
 function selectTab(name) {
   const on = document.documentElement?.dataset?.workspaceMount === "on";
-  for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+  for (const tabName of ["Sections", "Design", "Refine", "Photos"]) {
     $("tab" + tabName).setAttribute("aria-selected", String(tabName === name));
     $("tab" + tabName).tabIndex = tabName === name ? 0 : -1;
-    // Workspace-on every panel stays stacked/visible; the toolbar is
-    // navigation to a disclosure group, not a panel switcher, so draft,
-    // scroll and preview state are untouched.
+    // Workspace-on panels stay mounted; only the selected tool group
+    // opens, so draft, scroll and preview state are untouched.
     $(tabName.toLowerCase() + "Panel").hidden = on ? false : tabName !== name;
   }
   const tabs = $("editorTabs");
   if (tabs?.dataset) tabs.dataset.lastTab = name;
   if (name === "Sections") renderSectionsOutline();
   if (on) {
-    // Photos is its own disclosure group (V8 overview), like the toolbar tab.
+    // Media keeps the legacy components/photos host IDs.
     const groupName = {
-      Design: "design",
       Sections: "sections",
+      Design: "design",
       Refine: "refine",
       Photos: "components",
     }[name];
@@ -3197,9 +3218,9 @@ $("clarificationDismiss").onclick = () => {
   $("clarification").hidden = true;
   $("prompt").focus();
 };
-for (const tabName of ["Design", "Sections", "Refine", "Photos"]) {
+for (const tabName of ["Sections", "Design", "Refine", "Photos"]) {
   $("tab" + tabName).addEventListener("keydown", (event) => {
-    const names = ["Design", "Sections", "Refine", "Photos"];
+    const names = ["Sections", "Design", "Refine", "Photos"];
     const i = names.indexOf(tabName);
     let next = null;
     if (event.key === "ArrowRight") next = names[(i + 1) % names.length];
