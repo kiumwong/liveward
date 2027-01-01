@@ -86,7 +86,9 @@ export async function captureBoundWorkspaceClient({
   return Object.freeze({
     client,
     journal,
-    ...(mode === "test" ? { restoreTransport: captured.transport } : {}),
+    // The verified runtime transport still restricts all paths/methods and
+    // stamps the captured identity. The server reauthorizes every restore.
+    restoreTransport: captured.transport,
     contextIsCurrent,
     close() {
       closed = true;

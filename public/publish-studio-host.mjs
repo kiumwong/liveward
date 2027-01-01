@@ -236,6 +236,14 @@ export function createPublishStudioHost({
     open,
   });
   paintSave();
+  // Registered only by the capability-gated host. The dashboard supplies
+  // an exact selected project/revision; we check again before review.
+  mount.setDashboardPublicationLauncher?.((expected) => {
+    const at = head();
+    return at?.projectId === expected.projectId && at.revisionId === expected.revisionId
+      ? open()
+      : false;
+  });
 
   return {
     open,
@@ -257,6 +265,7 @@ export function createPublishStudioHost({
       note.remove();
       publishButton?.classList.add("primary");
       for (const el of legacy) el.hidden = false;
+      mount.setDashboardPublicationLauncher?.(null);
       seam.setPublishHost(null);
     },
   };

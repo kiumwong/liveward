@@ -2367,8 +2367,17 @@ export function mountLanding({
         // drive association side effects — no progress screen, no
         // lastCompletedResult, no continuation clear, no editor
         // handoff. A newer pending continuation/editor state wins.
-        if (!progressResult.accepted || !sameIdentity(identityKeyNow(), dispatchedIdentityKey))
+        if (!progressResult.accepted || !sameIdentity(identityKeyNow(), dispatchedIdentityKey)) {
+          // Never leave "Creating your website" up after the attempt ended: a failure replaces
+          // the waiting screen that is still showing, and nothing else runs.
+          if (
+            progressResult.accepted &&
+            progress.status === "failed" &&
+            $("lw-landing-progress")?.hidden === false
+          )
+            showProgress();
           return;
+        }
         showProgress();
         if (mapped.classification === "completed" || r?.handoff?.projectId || r?.projectId) {
           // Project created/associated: consume the home draft only

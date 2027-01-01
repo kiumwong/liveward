@@ -688,6 +688,11 @@ async function dashboard(browser, width) {
   await page.locator("#editor").waitFor();
   assert.equal(await page.locator("#workspaceProjectList").isVisible(), false);
   assert.ok(net.paths.includes("GET /api/projects/" + a.id));
+  await page.locator("#lw-landing-my-websites").click();
+  await page.getByRole("button", { name: "Review & publish: Alpha private", exact: true }).click();
+  await page.locator("#reviewStage").waitFor({ state: "visible" });
+  assert.equal(net.changes.length, 0, "dashboard review never publishes");
+  assert.ok(net.paths.includes("GET /api/projects/" + a.id + "/publication"));
   assert.deepEqual([net.errors, net.outside], [[], []]);
   await ui.context.close();
   console.log("PASS V8 My Websites dashboard at " + width + "px");

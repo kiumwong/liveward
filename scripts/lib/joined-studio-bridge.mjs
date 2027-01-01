@@ -1258,7 +1258,9 @@ export async function runJoinedStudioBridge({
               // than launching a hidden editor button directly after reload.
               await lp.locator("#lw-landing-my-websites").click();
               await reopen.waitFor({ state: "visible", timeout: 15000 });
-              const savedCard = reopen.locator("..");
+              // The contextual action cluster adds an intermediate parent;
+              // Preview remains a sibling under the actual project card.
+              const savedCard = reopen.locator("xpath=ancestor::li[1]");
               // Hold the selected document read while a routine same-owner
               // list refresh completes. It must preserve the pending exact
               // Preview action, rather than replacing the card with a fresh
@@ -1272,13 +1274,14 @@ export async function runJoinedStudioBridge({
                 return route.continue();
               };
               await lp.route(previewPattern, holdPreview);
+              const previewButton = savedCard.getByRole("button", {
+                name: /^Preview saved website:/,
+              });
+              await previewButton.waitFor({ state: "visible", timeout: 15000 });
               const previewStarted = lp.waitForRequest(
                 (request) =>
                   request.method() === "GET" && new URL(request.url()).pathname === previewPath,
               );
-              const previewButton = savedCard.getByRole("button", {
-                name: /^Preview saved website:/,
-              });
               try {
                 await previewButton.click();
                 await previewStarted;
