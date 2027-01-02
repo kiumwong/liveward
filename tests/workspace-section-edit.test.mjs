@@ -7,6 +7,9 @@ import { publicCallbackSchema } from "../src/auth/public-oauth-callback-store.mj
 import { digestToken } from "../src/auth/session.mjs";
 import { createBoundWorkspaceHttp } from "../src/workspace/bound-http.mjs";
 import { createRevisionStore } from "../src/workspace/revisions.mjs";
+import { createProjectRevisionRestore } from "../src/workspace/project-revision-restore.mjs";
+import { ORIGINAL_THEME } from "../public/section-theme.mjs";
+import { PALETTE_PRESETS } from "../public/join/palette-studio.mjs";
 import { workspaceSchema } from "./fixtures/workspace-d1-schema.mjs";
 import { sectionRevisionSchema } from "./fixtures/section-revisions-schema.mjs";
 
@@ -312,6 +315,137 @@ test("hero example: preview writes nothing, apply once, replay, lost ack, stale,
   assert.equal(reopened.project.draftVersion, 3);
 });
 
+test("colours (#68): preview, one Apply, replay, stale, text edit, Undo, Redo, restore, Reset", async (t) => {
+  const f = await seeded(t);
+  const B = f.base;
+  const theme = { ...PALETTE_PRESETS.find((p) => p.name === "Ocean").palette };
+  const original = (await f.call("/revisions/" + B, "GET")).body.html;
+  const head = async () => (await f.call("", "GET")).body.project;
+  const html = async (r) => (await f.call("/revisions/" + r, "GET")).body.html;
+
+  // Preview, and so Cancel, writes nothing.
+  const preview = await f.call("/draft/theme-preview", "POST", { baseRevisionId: B, theme });
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.body.revision, { ...base(), id: "rev-candidate", theme });
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.pointer(), { revision_id: B, draft_version: 1 });
+
+  // Apply writes one immutable draft that reopens as exactly what was previewed.
+  const apply = { operationId: uid(), baseRevisionId: B, draftVersion: 1, theme };
+  const applied = await f.call("/draft/theme", "POST", apply);
+  assert.deepEqual([applied.status, applied.body.draftVersion], [200, 2]);
+  const N = applied.body.revisionId;
+  assert.equal(f.count(), 2);
+  assert.deepEqual((await head()).revision, { ...base(), id: "rev-" + N, theme });
+  assert.equal(await html(N), preview.body.html);
+  assert.equal(await html(B), original, "the earlier version still renders as it did");
+
+  // Same receipt on replay and Check; a stale tab, a reused ID and an
+  // unchanged palette write nothing.
+  assert.deepEqual(await f.call("/draft/theme", "POST", apply), applied);
+  assert.deepEqual((await f.call("/draft/operations/" + apply.operationId, "GET")).body, {
+    status: "recorded",
+    ...applied.body,
+  });
+  const midnight = { ...PALETTE_PRESETS.find((p) => p.name === "Midnight").palette };
+  for (const body of [
+    { ...apply, operationId: uid() },
+    { ...apply, theme: midnight },
+  ])
+    assert.deepEqual((await f.call("/draft/theme", "POST", body)).body, { error: "conflict" });
+  const same = { operationId: uid(), baseRevisionId: N, draftVersion: 2, theme };
+  assert.deepEqual((await f.call("/draft/theme", "POST", same)).body, {
+    error: "invalid_edit",
+    code: "empty_edit",
+  });
+  assert.equal(f.count(), 2);
+
+  // A text edit keeps the colours; Undo and Redo move through both.
+  const text = await f.call("/draft/section", "POST", {
+    operationId: uid(),
+    baseRevisionId: N,
+    draftVersion: 2,
+    sectionId: "hero",
+    changes: { title: "New heading" },
+  });
+  assert.equal(text.status, 200);
+  assert.deepEqual((await head()).revision.theme, theme);
+  const undo = (revisionId, draftVersion) =>
+    f.call("/draft/undo", "POST", { operationId: uid(), revisionId, draftVersion });
+  assert.equal((await undo(text.body.revisionId, 3)).body.revisionId, N);
+  assert.equal((await undo(N, 4)).body.revisionId, B);
+  assert.equal(Object.hasOwn((await head()).revision, "theme"), false);
+  const redone = await f.call("/draft/redo", "POST", {
+    operationId: uid(),
+    revisionId: B,
+    draftVersion: 5,
+    targetRevisionId: N,
+  });
+  assert.equal(redone.status, 200);
+  assert.equal(await html(redone.body.revisionId), preview.body.html);
+
+  // Reset previews and stores the original page, byte for byte.
+  const resetPreview = await f.call("/draft/theme-preview", "POST", {
+    baseRevisionId: redone.body.revisionId,
+    theme: { ...ORIGINAL_THEME },
+  });
+  assert.equal(resetPreview.body.html, original);
+  const reset = await f.call("/draft/theme", "POST", {
+    operationId: uid(),
+    baseRevisionId: redone.body.revisionId,
+    draftVersion: 6,
+    theme: { ...ORIGINAL_THEME },
+  });
+  assert.equal(reset.status, 200);
+  assert.equal(await html(reset.body.revisionId), original);
+
+  // Restoring the coloured version from history brings the colours back.
+  const restored = await createProjectRevisionRestore(f.db, {
+    revisions: createRevisionStore(f.db, { expectedAccountId: f.a }),
+    expectedAccountId: f.a,
+  }).restore({
+    sessionDigest: f.digests[1],
+    now: f.now,
+    operationId: uid(),
+    projectId: f.projectId,
+    sourceRevisionId: N,
+    baseRevisionId: reset.body.revisionId,
+    draftVersion: 7,
+  });
+  assert.equal(restored.status, "ok");
+  assert.equal(await html(restored.revisionId), preview.body.html);
+});
+
+test("colours (#68): bad themes, other accounts and HTML sites are refused with no write", async (t) => {
+  const f = await seeded(t);
+  const theme = { ...PALETTE_PRESETS[0].palette };
+  const at = { baseRevisionId: f.base, draftVersion: 1 };
+  const post = (body, ...who) =>
+    f.call("/draft/theme", "POST", { operationId: uid(), ...at, ...body }, ...who);
+  for (const bad of [
+    null,
+    {},
+    { ...theme, "--bg": "red;}body{display:none" },
+    { ...theme, x: 1 },
+  ]) {
+    const res = await post({ theme: bad });
+    assert.deepEqual(
+      [res.status, res.body],
+      [400, { error: "invalid_edit", code: "invalid_theme" }],
+    );
+  }
+  assert.equal((await post({ theme, extra: 1 })).body.error, "invalid_request");
+  assert.equal((await post({ theme }, 2, f.refB)).status, 404);
+  assert.equal((await post({ theme }, 1, f.refB)).body.error, "session_changed");
+  assert.equal(f.count(), 1);
+
+  const saved = await f.call("/draft", "POST", { operationId: uid(), ...at, document });
+  assert.equal(saved.status, 200);
+  const html = await post({ baseRevisionId: saved.body.revisionId, draftVersion: 2, theme });
+  assert.deepEqual([html.status, html.body], [409, { error: "not_structured" }]);
+  assert.equal(f.count(), 2);
+});
+
 test("invalid section edits are refused with fixed codes and write nothing", async (t) => {
   const f = await seeded(t);
   const cases = [
@@ -460,6 +594,17 @@ test("section routes don't exist unless section editing is switched on", async (
         },
       ],
       ["/draft/undo", "POST", { operationId: uid(), revisionId: f.base, draftVersion: 1 }],
+      ["/draft/theme-preview", "POST", { baseRevisionId: f.base, theme: { ...ORIGINAL_THEME } }],
+      [
+        "/draft/theme",
+        "POST",
+        {
+          operationId: uid(),
+          baseRevisionId: f.base,
+          draftVersion: 1,
+          theme: { ...PALETTE_PRESETS[0].palette },
+        },
+      ],
     ]) {
       const res = await off(
         new Request(origin + f.path + route, {
