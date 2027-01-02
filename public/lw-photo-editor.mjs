@@ -2112,7 +2112,9 @@ export function mountPhotoEditor(host) {
         sayError(
           out.reason === "does_not_fit"
             ? "That photo doesn't fit within the page limit of 160,000 characters. Choose a simpler photo, or remove something from the page first."
-            : "That photo couldn't be added there. Choose a different place for it.",
+            : out.reason === "unsupported_parent"
+              ? "That photo sits inside a responsive picture or a link, so a new photo can't be added right after it safely yet. Choose the top or end of the page instead."
+              : "That photo couldn't be added there. Choose a different place for it.",
         );
         return;
       }

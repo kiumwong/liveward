@@ -232,13 +232,30 @@ test("new caption never wraps a figure inside picture or link", () => {
   const altOnly = applySlotEdit(figPic, "a", { alt: "A2", caption: "Old" });
   assert.match(altOnly.html, /<figcaption>Old<\/figcaption>/);
   assert.match(altOnly.html, /<source srcset="a\.webp">/);
-  // Inserting after a picture-wrapped photo lands after the picture.
-  const inserted = insertPhotoSlot(pic, {
+  // Inserting after a picture- or link-wrapped photo fails closed: the
+  // first closing tag is not the outer boundary, so a linked picture
+  // would otherwise put the new photo inside the old link.
+  for (const anchorHtml of [
+    pic,
+    page(`<a href="/x"><picture><source srcset="a.webp">${img("a", "A")}</picture></a>`),
+  ])
+    assert.deepEqual(
+      insertPhotoSlot(anchorHtml, {
+        src: "data:image/webp;base64,BBBB",
+        alt: "Mine",
+        placement: "after-selected",
+        anchorId: "a",
+      }),
+      { ok: false, reason: "unsupported_parent" },
+    );
+  // Inserting after a captioned figure lands after the whole figure.
+  const captioned = page(`<figure>${img("a", "A")}<figcaption>Cap</figcaption></figure>`);
+  const inserted = insertPhotoSlot(captioned, {
     src: "data:image/webp;base64,BBBB",
     alt: "Mine",
     placement: "after-selected",
     anchorId: "a",
   });
   assert.equal(inserted.ok, true);
-  assert.ok(inserted.html.indexOf("</picture>") < inserted.html.indexOf("<figure"));
+  assert.ok(inserted.html.indexOf("</figure>") < inserted.html.lastIndexOf("<figure"));
 });

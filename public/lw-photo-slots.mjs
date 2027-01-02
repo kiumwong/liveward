@@ -410,18 +410,15 @@ export function insertPhotoSlot(
   if (placement === "after-selected") {
     const anchor = listPhotoSlots(doc).find((x) => x.id === anchorId);
     if (!anchor) return { ok: false, reason: "no_anchor" };
-    // Land after the anchor's wrapping </figure> when it directly follows,
-    // so the new photo is a sibling, not nested inside the old figure.
-    at = anchor.index + anchor.tag.length;
-    if (anchor.unsupportedParent) {
-      // Land after the responsive picture or link, never inside it: a
-      // figure nested in <picture> breaks its direct <img> fallback.
-      const close = doc.slice(at).match(/<\/(?:picture|a)\s*>/i);
-      if (!close) return { ok: false, reason: "unsupported_parent" };
-      at += close.index + close[0].length;
-    }
-    const tail = doc.slice(at).match(/^\s*<\/figure>/i);
-    if (tail) at += tail[0].length;
+    // Fail closed inside a responsive picture or link: the first closing
+    // tag is not necessarily the outer boundary (a linked picture would
+    // put the new photo inside the old link), so after-selected cannot
+    // prove a safe sibling position there. Top/end remain available.
+    if (anchor.unsupportedParent) return { ok: false, reason: "unsupported_parent" };
+    // Land after the anchor's whole wrapping figure, caption included, so
+    // the new photo is a sibling, not nested inside the old figure.
+    const bounds = figureBounds(doc, anchor.index);
+    at = bounds ? bounds.end : anchor.index + anchor.tag.length;
   } else if (placement === "top") {
     const m = doc.match(/<body\b[^>]*>/i);
     if (!m) return { ok: false, reason: "no_body" };
