@@ -179,12 +179,12 @@ export function mountLanding({
     }
     modelSelect.value = wantedModel;
     modelHint.textContent = option?.dataset.testing
-      ? "Free from Google. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so we’ll ask you first each time." +
+      ? "Free from Google, which may use your idea to train its AI. We’ll ask you first each time." +
         (option.dataset.counted
-          ? " Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time."
+          ? " Counts are Liveward’s own and restart at midnight Pacific time."
           : "") +
         (wantedModel.startsWith("antigravity-")
-          ? " Antigravity can take up to five minutes. Google stores the request and a temporary workspace with no internet access. Liveward asks Google to delete both afterwards, but Google may keep a copy for a while."
+          ? " Antigravity can take up to five minutes, and Google may keep a copy for a while."
           : "")
       : usualModelHint;
   };
