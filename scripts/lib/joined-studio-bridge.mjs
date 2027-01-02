@@ -42,6 +42,7 @@ export async function runJoinedStudioBridge({
   manifestSha256,
   native = false,
   rollingOnly = false,
+  metadataOnly = false,
   landingOnly = process.env.LW_LANDING_ONLY === "1" || process.argv.includes("--landing-only"),
   // With --landing-only: the inspiration journey alone, in its own run, because the shared
   // fixture pool has no room for it beside the landing and reload journeys.
@@ -107,7 +108,12 @@ export async function runJoinedStudioBridge({
           const input = new URL(req.url, listenerOrigin);
           if (
             input.origin !== listenerOrigin ||
-            !["GET", "POST", "DELETE", "PUT"].includes(req.method)
+            (!["GET", "POST", "DELETE", "PUT"].includes(req.method) &&
+              !(
+                metadataOnly &&
+                req.method === "PATCH" &&
+                /^\/api\/projects\/[a-f0-9-]{36}\/metadata$/.test(input.pathname)
+              ))
           ) {
             res.statusCode = 403;
             res.end();
@@ -138,6 +144,7 @@ export async function runJoinedStudioBridge({
                 "x-fixture-default",
                 "x-fixture-rollback",
                 "x-fixture-rolling",
+                "x-fixture-metadata",
               ].includes(k)
             )
               headers.set(k, v);
@@ -168,6 +175,7 @@ export async function runJoinedStudioBridge({
             if (sectionsOnly || geminiOnly) headers.set("X-Fixture-Sections", "on");
             if (geminiOnly) headers.set("X-Fixture-Gemini", "founder");
             if (rollingOnly) headers.set("X-Fixture-Rolling", "on");
+            if (metadataOnly) headers.set("X-Fixture-Metadata", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
             response = await mf.dispatchFetch(sameFixture, init);
@@ -303,6 +311,22 @@ export async function runJoinedStudioBridge({
       headless: true,
       executablePath: process.env.CHROME_BIN ?? "google-chrome",
     });
+    if (metadataOnly) {
+      const { runMetadataJourney } = await import("./metadata-journey.mjs");
+      for (const width of [1440, 390])
+        await runMetadataJourney({
+          browser,
+          width,
+          listenerOrigin,
+          get,
+          account,
+          accountRef,
+          projectId,
+          counts,
+          db,
+        });
+      return;
+    }
     if (rollingOnly) {
       for (const width of [1440, 390]) {
         const context = await browser.newContext({

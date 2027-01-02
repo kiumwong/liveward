@@ -624,11 +624,14 @@ try {
   const priorDay = (await one(source, "SELECT date('now','-1 day') AS day")).day;
   await execute(
     source,
-    "INSERT INTO generation_quota(day,count) VALUES (?,?),(?,?)",
+    "INSERT INTO generation_quota(day,count) VALUES (?,?),(?,?),(?,?)",
     priorDay,
     2,
     "!neurons:" + priorDay,
     45,
+    // A per-model request count (src/model-usage.mjs) is outside the ledger.
+    "!model:" + priorDay + ":gemini-3.6-flash",
+    1,
   );
   const beforeShared = await shared(source);
   const beforeOps = await allOps(source);

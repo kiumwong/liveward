@@ -71,6 +71,26 @@ export async function captureBoundWorkspaceClient({
   }
   let closed = false;
   const contextIsCurrent = () => !closed && captured.contextIsCurrent();
+  let metadataCapture;
+  function captureMetadataJournal() {
+    if (!contextIsCurrent()) return Promise.resolve(null);
+    return (metadataCapture ??= captureBoundWorkspaceJournal({
+      mode,
+      controller,
+      indexedDB: storage,
+      name: name + "-meta",
+      storageDeadlineMs,
+      recordKind: "metadata",
+    })
+      .then(async (j) => {
+        if (!contextIsCurrent()) {
+          await j?.close();
+          return null;
+        }
+        return j;
+      })
+      .catch(() => null));
+  }
   const client = createStudioSaveClient({
     mode,
     ...captured,
@@ -89,11 +109,12 @@ export async function captureBoundWorkspaceClient({
     // The verified runtime transport still restricts all paths/methods and
     // stamps the captured identity. The server reauthorizes every restore.
     restoreTransport: captured.transport,
+    captureMetadataJournal,
     contextIsCurrent,
     close() {
       closed = true;
       captured.close();
-      return journal.close();
+      return Promise.all([journal.close(), metadataCapture?.then((j) => j?.close())]);
     },
   });
 }

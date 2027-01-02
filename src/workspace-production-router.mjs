@@ -18,7 +18,7 @@ import { publishingPorts } from "./publication-release.mjs";
 // before any workspace route is served. Workspace stays disabled by default.
 export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   assetPath: "/workspace-runtime/manifest.json",
-  manifestSha256: "54bea0ac5cc7231bf5530d28ee502012b48fb17b0d469c5ffe56544ecf801aaf",
+  manifestSha256: "5d8c2d9017e548a05b82a02a71fa48e34ac9aa23fdeaa4a77629c55f950e41a7",
   schemaSha256: "0520aa266bc97b275e636c11c878851148d8d33fd5e29da83e90fba10313dc41",
   // The same schema plus migrations/0013_publication.sql (#62).
   publishingSchemaSha256: "b3d265e15337449905f4b3a171f9b93efceb4b10a5821a90f945986d0b142afe",
@@ -27,6 +27,16 @@ export const RELEASE_WORKSPACE_ASSETS = Object.freeze({
   // automatic writes; those remain separate founder-authorized steps.
   rollingSchemaSha256: "61b5485be4bceea9bec929660354d7e7b929d0b25f55f7985ab74b2cafcfb234",
   rollingPublishingSchemaSha256: "2c221ac6d22df6715844e3576c2c3bf6ecace55cb6578ca6fbbef81b8ebf67e0",
+  // Compatible private-name DDL variants, derived from exact synthetic
+  // predecessors and rehearsed through operator close/erase/frozen replay.
+  // The serving old schema remains valid; these pins do NOT apply a migration
+  // or enable writes (verified metadata schema + separate flag required).
+  metadataSchemaPins: Object.freeze({
+    base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+    publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+    rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+    rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
+  }),
   receiptSchemaSha256: "aa80c9d5ba0b2e5748b61a9dedc886c7cb6fec74feb86bcd2313392d3d1a3afc",
   sourceId: "ef4a8eb7-fec6-4846-a189-a1c307f9f2c7",
   incarnation: "8b058b4d-f6a3-452b-a29e-c217ed2cde9d",

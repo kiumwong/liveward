@@ -284,3 +284,33 @@ test("production bound journal retains rolling promotion metadata only under exp
   await f.switchTo("A");
   assert.deepEqual(await (await f.capture({ rollingAutosave: true })).read(projectId), rolling);
 });
+
+test("metadata journal stores no name and uses separate stable owner namespace", async () => {
+  const f = fixture();
+  await f.switchTo("A");
+  const settings = await f.capture({ name: "lw-test-pending-meta", recordKind: "metadata" });
+  const rename = {
+    projectId,
+    operationId,
+    expectedMetadataVersion: 1,
+    contentHash: "b".repeat(64),
+  };
+  assert.equal(await settings.reserve({ ...rename, title: "Never stored" }), true);
+  assert.deepEqual(await settings.read(projectId), rename);
+  assert.equal(await (await f.capture()).read(projectId), null);
+  await f.switchTo("B");
+  assert.equal(
+    await (
+      await f.capture({ name: "lw-test-pending-meta", recordKind: "metadata" })
+    ).read(projectId),
+    null,
+  );
+  await f.switchTo("A");
+  assert.deepEqual(
+    await (
+      await f.capture({ name: "lw-test-pending-meta", recordKind: "metadata" })
+    ).read(projectId),
+    rename,
+  );
+  assert.equal(JSON.stringify(f.calls).includes("Never stored"), false);
+});

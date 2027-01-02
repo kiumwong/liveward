@@ -74,7 +74,7 @@ export async function runGeminiJourney({
         { timeout: 30000 },
       );
     const chooseGemini = async () => {
-      await p.waitForSelector('#lw-landing-model option[value="gemini-3.6-flash"]', {
+      await p.waitForSelector('#lw-landing-model option[value="gemini-3.6-flash"]:enabled', {
         state: "attached",
         timeout: 20000,
       });
@@ -101,7 +101,9 @@ export async function runGeminiJourney({
     // The choice survives a reload with the unfinished idea, and a focus recheck of the account.
     await p.reload();
     await p.waitForFunction(
-      () => globalThis.document.getElementById("lw-landing-model")?.value === "gemini-3.6-flash",
+      () =>
+        globalThis.document.querySelector("#lw-landing-model option:checked:enabled")?.value ===
+        "gemini-3.6-flash",
       {},
       { timeout: 20000 },
     );
@@ -167,6 +169,43 @@ export async function runGeminiJourney({
     assert.equal(sent[0].html, undefined, label + "no existing page sent");
     assert.deepEqual(await operations(founder), ["finished"]);
 
+    // 1b. Each choice shows today's requests by every account; the two other kinds of
+    // AI Studio model answer through their own calls, and count too.
+    const option = (id) => p.locator(`#lw-landing-model option[value="${id}"]`).textContent();
+    const ask = (model) =>
+      p.evaluate(async (chosen) => {
+        const ref = (await (await fetch("/api/workspace/account-binding")).json()).accountRef;
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Liveward-Mutation": "1",
+            "X-Liveward-Operation": crypto.randomUUID(),
+            "X-Liveward-Account-Ref": ref,
+          },
+          body: JSON.stringify({ prompt: "A corner cafe", structured: true, model: chosen }),
+        });
+        return [res.status, (await res.json()).status];
+      }, model);
+    const used = async (id) =>
+      Number(/([\d,]+) of [\d,]+ used$/.exec(await option(id))[1].replace(",", ""));
+    await p.waitForFunction(
+      () =>
+        /· Recommended · \d+ of 20 used$/.test(
+          globalThis.document.querySelector('#lw-landing-model option[value="gemini-3.6-flash"]')
+            .textContent,
+        ),
+      {},
+      { timeout: 10000 },
+    );
+    const flash = await used("gemini-3.6-flash");
+    assert.ok(flash > 0, label + "the finished Create is already counted");
+    assert.match(await option("gemma"), /^Gemma 4 26B · \d+ used today$/);
+    assert.match(await option("auto"), /^Default · Qwen 2.5 Coder · \d+ used today$/);
+    const others = ["gemma-4-31b-it", "antigravity-preview-09-2026"];
+    const before = [await used(others[0]), await used(others[1])];
+    for (const id of others) assert.deepEqual(await ask(id), [200, "completed"], label + id);
+
     // 2. Save, then reopen the exact saved page.
     await p.click("#workspaceSave");
     await p.waitForFunction(
@@ -178,6 +217,27 @@ export async function runGeminiJourney({
     const id = await p.evaluate(() => globalThis.__LW_JOIN_SEAM__?.getCurrentProjectId?.());
     const saved = await html();
     await openCreate();
+    await p.waitForFunction(
+      (want) =>
+        want.every(([id, n]) =>
+          globalThis.document
+            .querySelector(`#lw-landing-model option[value="${id}"]`)
+            ?.textContent.includes(`· ${n} of `),
+        ),
+      others.map((id, i) => [id, (before[i] + 1).toLocaleString("en-US")]),
+      { timeout: 15000 },
+    );
+    if (process.env.MODEL_SHOT) {
+      await p.evaluate(() => {
+        const select = globalThis.document.getElementById("lw-landing-model");
+        select.closest("details").open = true;
+        select.scrollIntoView({ block: "center" });
+      });
+      await p.selectOption("#lw-landing-model", others[0]);
+      await p.screenshot({ path: `${process.env.MODEL_SHOT}-${width}.png` });
+      console.log(await p.locator("#lw-landing-model option").allTextContents());
+      await p.selectOption("#lw-landing-model", "auto");
+    }
     await p.click("#lw-landing-my-websites");
     await p.locator(`#workspaceProjectList button[data-project-id='${id}']`).first().click();
     await waitHtml();
@@ -216,6 +276,28 @@ export async function runGeminiJourney({
       cloudflare++; // Refine runs on the default Cloudflare model
     }
 
+    // 2c. The allowance can't be read at confirmation: Continue stays off, and no other model
+    // is swapped in for the chosen one.
+    await openCreate();
+    await p.fill("#lw-landing-brief", "An unchecked corner cafe");
+    await chooseGemini();
+    const unchecked = sent.length;
+    await p.route("**/api/workspace/models", (route) => route.fulfill({ status: 503, body: "" }));
+    await p.click("#lw-landing-create");
+    await p.check("#lw-landing-consent-check");
+    await p
+      .locator("#lw-landing-consent-quota", { hasText: "couldn't check this model's allowance" })
+      .waitFor({ timeout: 15000 });
+    assert.equal(await go.isDisabled(), true, label + "Continue is off");
+    await p.click("#lw-landing-consent-cancel");
+    const chosen = p.locator("#lw-landing-model option:checked");
+    assert.match(await chosen.textContent(), /isn’t available right now/);
+    await p.click("#lw-landing-create");
+    assert.equal(await p.locator("#lw-landing-consent-dialog[open]").count(), 0);
+    assert.equal(await p.inputValue("#lw-landing-brief"), "An unchecked corner cafe");
+    assert.equal(sent.length, unchecked, label + "nothing was sent");
+    await p.unroute("**/api/workspace/models");
+
     // 3. Google refuses: one call, no other model steps in, and Create is usable again.
     await openCreate();
     await p.fill("#lw-landing-brief", "A second corner cafe");
@@ -232,12 +314,12 @@ export async function runGeminiJourney({
       /too busy right now.*counted against your allowance/,
       label + "the screen says why",
     );
-    assert.equal((await googleCalls()).length, google + 2, label + "no retry");
+    assert.equal((await googleCalls()).length, google + 4, label + "no retry");
     assert.equal(await cloudflareCalls(), cloudflare, label + "no silent fallback");
-    assert.deepEqual(
-      (await operations(founder)).sort(),
-      width > 720 ? ["failed_counted", "finished"] : ["failed_counted", "finished", "finished"],
-    );
+    assert.deepEqual((await operations(founder)).sort(), [
+      "failed_counted",
+      ...Array(width > 720 ? 3 : 4).fill("finished"),
+    ]);
 
     // 3b. The page is left (not just hidden) mid-answer: the result is withheld, and the waiting
     // screen ends with a message instead of staying up.
@@ -268,7 +350,7 @@ export async function runGeminiJourney({
     await openCreate();
     assert.deepEqual((await (await answered).json()).models, []);
     const choices = await offered();
-    assert.ok(choices.includes("glm") && !choices.some((id) => id.startsWith("gemini")));
+    assert.ok(choices.includes("glm") && choices.length === 4);
     assert.equal(await p.inputValue("#lw-landing-model"), "auto");
     const refused = await p.evaluate(async () => {
       const ref = (await (await fetch("/api/workspace/account-binding")).json()).accountRef;
@@ -289,7 +371,7 @@ export async function runGeminiJourney({
     });
     assert.deepEqual(refused, [403, "forbidden"]);
     assert.deepEqual(await operations(customer), [], label + "nothing reserved");
-    assert.equal((await googleCalls()).length, google + 3);
+    assert.equal((await googleCalls()).length, google + 5);
     // 5. Hidden during Create, and something changes before the person comes back. Nothing of the
     // first account shows, in any frame, and nothing is sent again.
     const binding = "**/api/workspace/account-binding";

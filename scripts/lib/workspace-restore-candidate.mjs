@@ -1,5 +1,6 @@
 // Frozen restore replay for a disposable local candidate only. This module
 // never writes the independent ledger and never enables restored traffic.
+import { reviewedMetadataSchema } from "./workspace-metadata-schema.mjs";
 import { matchesVerifiedWorkspaceBackup } from "./workspace-backup-artifact.mjs";
 import { sourceIdValid } from "../../src/auth/closure-source-identity.mjs";
 import {
@@ -98,7 +99,7 @@ const replay = `
  AND (?7 IS NULL OR NOT EXISTS(SELECT 1 FROM account_operations WHERE account_id=?1
    AND state IN ('reserved','dispatched','unknown')))
  ON CONFLICT(account_id) DO NOTHING RETURNING account_id`;
-const readReply = `
+const readReply = (metadata) => `
  SELECT CASE WHEN ?7 IS NULL THEN
    EXISTS(SELECT 1 FROM auth_accounts WHERE id=?1 AND active=0
       AND issuer='https://accounts.google.com' AND subject<>?11)
@@ -120,6 +121,7 @@ const readReply = `
    AND NOT EXISTS(SELECT 1 FROM workspace_projects WHERE owner=?1)
    AND NOT EXISTS(SELECT 1 FROM workspace_revisions WHERE owner=?1)
    AND NOT EXISTS(SELECT 1 FROM workspace_operations WHERE owner=?1)
+   ${metadata ? "AND NOT EXISTS(SELECT 1 FROM workspace_metadata_operations WHERE owner=?1)" : ""}
    AND NOT EXISTS(SELECT 1 FROM workspace_draft_operations WHERE owner=?1)
    AND NOT EXISTS(SELECT 1 FROM workspace_revision_usage WHERE scope='account' AND scope_id=?1)
    AND NOT EXISTS(SELECT 1 FROM account_operations WHERE account_id=?1)
@@ -194,7 +196,10 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
     if (next !== (receipts.length === limit ? prev : null)) return refused();
     const manifest = encodeWorkspaceLifecycleSchema(reviewedSchema);
     if (!manifest) return refused();
-    const definitions = new Set(JSON.parse(manifest).map((row) => row.sql));
+    const rows = JSON.parse(manifest);
+    const metadata = reviewedMetadataSchema(rows);
+    if (metadata === null) return refused();
+    const definitions = new Set(rows.map((row) => row.sql));
     if (
       ![...workspaceErasureCandidateSchema, ...workspaceRestoreCandidateSchema].every((sql) =>
         definitions.has(sql),
@@ -275,7 +280,7 @@ export async function replayFrozenWorkspacePage(source, ledger, plan) {
       if (
         (
           await source
-            .prepare(readReply)
+            .prepare(readReply(metadata))
             .bind(...args)
             .first()
         )?.matched !== 1
@@ -380,7 +385,10 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
       return noSweep("input");
     const manifest = encodeWorkspaceLifecycleSchema(reviewedSchema);
     if (!manifest) return noSweep("schema");
-    const definitions = new Set(JSON.parse(manifest).map((row) => row.sql));
+    const rows = JSON.parse(manifest);
+    const metadata = reviewedMetadataSchema(rows);
+    if (metadata === null) return noSweep("schema");
+    const definitions = new Set(rows.map((row) => row.sql));
     if (
       ![...workspaceErasureCandidateSchema, ...workspaceRestoreCandidateSchema].every((sql) =>
         definitions.has(sql),
@@ -492,7 +500,7 @@ export async function verifyFrozenWorkspaceSweep(source, ledger, plan) {
     const verifyRows = async (page) => {
       if (!page.length) return true;
       const observed = await source.batch(
-        page.map((row) => source.prepare(readReply).bind(...argsFor(row))),
+        page.map((row) => source.prepare(readReply(metadata)).bind(...argsFor(row))),
       );
       return (
         observed?.length === page.length &&

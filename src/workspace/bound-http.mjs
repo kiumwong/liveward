@@ -3,12 +3,14 @@
 import {
   workspaceSourceFence,
   workspaceRollingCapability,
+  workspaceMetadataCapability,
 } from "../workspace-production-policy.mjs";
 import { createWorkspaceAccountBinding } from "./account-binding.mjs";
 import { createD1WorkspaceStore } from "./d1.mjs";
 import { createWorkspaceHttp } from "./http.mjs";
 import { createRevisionStore } from "./revisions.mjs";
 import { createRollingAutosaveStore } from "./rolling-autosave.mjs";
+import { createProjectMetadataStore } from "./project-metadata.mjs";
 import { createProjectRevisionRestore } from "./project-revision-restore.mjs";
 import { digestToken, readSessionCookie } from "../auth/session.mjs";
 import { createAccountGenerationDelivery } from "../account-generation-delivery.mjs";
@@ -39,6 +41,7 @@ export async function createBoundWorkspaceHttp({
           writeAllowed: rollingAutosave === true && rollingWritesAllowed === true,
         }
       : workspaceRollingCapability(mode);
+  const metadataCapability = workspaceMetadataCapability(mode);
   const sourceFence = workspaceSourceFence(mode);
   const accountBinding = await createWorkspaceAccountBinding({ mode, db, key, clock });
   const verifyDelivery = createAccountGenerationDelivery({ db, clock, sourceFence });
@@ -80,6 +83,9 @@ export async function createBoundWorkspaceHttp({
             dashboardPublication,
           }),
           revisions,
+          metadata: metadataCapability.available
+            ? createProjectMetadataStore(db, { expectedAccountId, sourceFence })
+            : null,
           rolling: capability.available
             ? createRollingAutosaveStore(db, { mode, expectedAccountId, sourceFence })
             : null,

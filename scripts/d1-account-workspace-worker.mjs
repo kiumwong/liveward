@@ -29,6 +29,7 @@ import { createStudioBindingReader } from "../src/workspace/studio-binding-reade
 import { createStudioBindingController } from "../src/workspace/studio-binding-controller.mjs";
 import { createCanonicalAdapter } from "../public/canonical-adapter.mjs";
 import { workspaceSchema } from "../tests/fixtures/workspace-d1-schema.mjs";
+import { projectMetadataSchema } from "../tests/fixtures/project-metadata-schema.mjs";
 import { rollingAutosaveSchema } from "../tests/fixtures/rolling-autosave-schema.mjs";
 import {
   productionSchemaDigest,
@@ -128,6 +129,13 @@ function splitSql(schemaSql) {
   return result;
 }
 const canonicalSchema = splitSql(schemaSql);
+const metadataNative = process.argv.includes("--metadata-native");
+const metadataPins = {
+  base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+  publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+  rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+  rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
+};
 const rollingNative = process.argv.includes("--rolling-native");
 const rollingProduction = rollingNative || process.argv.includes("--rolling-production");
 const rollingPins = {
@@ -251,10 +259,15 @@ const googleCalls=[];
 const ordinaryFetch=globalThis.fetch;
 globalThis.fetch=async(url,init)=>{
   if(typeof url!=="string"||new URL(url).hostname!=="generativelanguage.googleapis.com")return ordinaryFetch(url,init);
+  if(!init.body)return new Response("");
   const body=JSON.parse(init.body);
-  googleCalls.push({model:body.model,messages:JSON.stringify(body.messages)});
+  const gemma=/models\\/(.+):generateContent$/.exec(new URL(url).pathname)?.[1];
+  googleCalls.push({model:body.model??body.agent??gemma,messages:JSON.stringify(body.messages??body.input??body.contents)});
   if(mockFailure==="throw")return new Response("overloaded",{status:503});
-  return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}});
+  const content=JSON.stringify(${JSON.stringify(SECTION_FIXTURE)});
+  if(gemma)return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:content}]}}]});
+  if(body.agent)return Response.json({id:"run-1",status:"completed",steps:[{type:"model_output",content:[{type:"text",text:content}]}]});
+  return Response.json({choices:[{finish_reason:"stop",message:{content}}],usage:{prompt_tokens:100,completion_tokens:100}});
 };
 const candidate=createAccountWorkspaceCandidateWorker({
   mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
@@ -276,7 +289,8 @@ export default {async fetch(req,env,ctx){
     if(geminiMode)req=new Request(req,{cf:{country:"US"}});
     const rollingOn=${JSON.stringify(rollingProduction)}&&req.headers.get("X-Fixture-Rolling")==="on";
 
-    const productionEnv={...env,...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
+    const metadataOn=${JSON.stringify(metadataNative)}&&req.headers.get("X-Fixture-Metadata")==="on";
+    const productionEnv={...env,...(metadataOn?{WORKSPACE_PROJECT_METADATA:"on"}:{}),...(rollingOn?{WORKSPACE_ROLLING_AUTOSAVE:"on"}:{}),...(sectionsOn?{WORKSPACE_SECTION_EDITING:"on",ASSETS_PHOTOS_ENABLED:"true"}:{}),FOUNDER_ALLOWANCE_ACCOUNT_ID:req.headers.get("X-Fixture-Founder-Account"),DB:measure.wrap(env.DB,"source"),WORKSPACE_CLOSURE_LEDGER:measure.wrap(env.WORKSPACE_CLOSURE_LEDGER,"receipt"),WORKSPACE_RELEASE_READY:"true",WORKSPACE_ACCOUNT_REF_KEY:"0123456789abcdef".repeat(4),
       ASSETS:{fetch:async(request)=>{
         const path=new URL(request.url).pathname;
         if(path===WORKSPACE_MANIFEST_PATH)return new Response(manifest,{headers:{"Content-Type":"application/json"}});
@@ -287,11 +301,11 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
+      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode,GEMINI_ADDED_MODELS:"gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026"}:{}),
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
-      : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction)}?${JSON.stringify(rollingPins)}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
+      : await productionWorkspaceRoute(req,productionEnv,{release:{...(${JSON.stringify(rollingProduction || metadataNative)}?${JSON.stringify(rollingPins)}:{}),...(${JSON.stringify(metadataNative)}?{metadataSchemaPins:${JSON.stringify(metadataPins)}}:{}),manifestSha256,assetPath:WORKSPACE_MANIFEST_PATH,schemaSha256:${JSON.stringify(schemaProof.schemaSha256)},receiptSchemaSha256:${JSON.stringify(schemaProof.receiptSchemaSha256)},sourceId:${JSON.stringify(sourceId)},incarnation:${JSON.stringify(incarnation)}}});
     const headers=new Headers(result.headers);
     headers.set("X-Fixture-D1-Meter",JSON.stringify(measure.counts));
     return new Response(result.body,{status:result.status,headers});
@@ -716,8 +730,11 @@ try {
       { owner: A.accountId, kind: "refine", state: "finished" },
     ],
   );
-  const shared = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
-    .results;
+  const shared = (
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
+  ).results;
   assert.deepEqual(
     shared.map((x) => x.count),
     [counts.reduce((sum, row) => sum + row.units, 0), 2],
@@ -746,7 +763,9 @@ try {
     await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
   ).results;
   const frozenShared = (
-    await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
   ).results;
   const unknownQuota = await quota(B, bRef);
   assert.equal(unknownQuota.status, 503);
@@ -757,7 +776,13 @@ try {
     frozenUsage,
   );
   assert.deepEqual(
-    (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+    (
+      await db
+        .prepare(
+          "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+        )
+        .all()
+    ).results,
     frozenShared,
   );
   await db.batch(shared.map((row) => replaceShared(row, row.count)));
@@ -770,7 +795,11 @@ try {
       await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
     ).results;
     const beforeShared = (
-      await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+      await db
+        .prepare(
+          "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+        )
+        .all()
     ).results;
     const got = await draft(who, ref, stream);
     assert.equal(got.status, status);
@@ -781,7 +810,13 @@ try {
       beforeOps,
     );
     assert.deepEqual(
-      (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+      (
+        await db
+          .prepare(
+            "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+          )
+          .all()
+      ).results,
       beforeShared,
     );
   };
@@ -792,8 +827,11 @@ try {
   assert.equal((await draft(A, aRef, true, {}, "gemma")).status, 200);
   await blocked(A, aRef, true, 429, { status: "limit", reason: "personal_refine" });
 
-  const healthy = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
-    .results;
+  const healthy = (
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
+  ).results;
   const day = healthy.find((row) => !row.day.startsWith("!neurons:"));
   const compute = healthy.find((row) => row.day.startsWith("!neurons:"));
   // Corrupt restored values are not a confirmed limit or authorization.
@@ -2452,6 +2490,25 @@ try {
         rollingOnly: true,
       });
     }
+  }
+  if (metadataNative) {
+    await db.batch((await projectMetadataSchema()).map((q) => db.prepare(q)));
+    assert.equal(
+      await productionSchemaDigest((await db.prepare(productionSchemaQuery).all()).results),
+      metadataPins.base,
+    );
+    const { runJoinedStudioBridge } = await import("./lib/joined-studio-bridge.mjs");
+    await runJoinedStudioBridge({
+      mf,
+      fixtureOrigin: origin,
+      account: G,
+      accountRef: prodGRef,
+      projectId: prodProject.id,
+      manifestSha256: createHashForFixture(releaseManifest),
+      db,
+      native: true,
+      metadataOnly: true,
+    });
   }
   const beforeRollback = await replaySnapshot();
   for (const [path, method] of [

@@ -2,6 +2,7 @@
 // This module is only wired to local synthetic candidate fixtures for now.
 import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 import { DAILY_ATTEMPT_LIMIT, DAILY_NEURON_LIMIT } from "./generation.mjs";
+import { TESTING_UNITS } from "./gemini-testing.mjs";
 
 const SQL = `
 WITH clock AS MATERIALIZED (
@@ -15,7 +16,8 @@ WITH clock AS MATERIALIZED (
  WHERE s.digest=?1 AND a.id=?2 AND a.issuer='https://accounts.google.com'
  AND s.revoked=0 AND s.expires_at>clock.now AND a.active=1
 ), canonical_day AS MATERIALIZED (
- SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons
+ SELECT COUNT(*) AS attempts, COALESCE(SUM(o.units), 0) AS neurons,
+ COALESCE(SUM(o.account_id IS ?3 AND o.units=${TESTING_UNITS}), 0) AS testing
  FROM clock JOIN account_operations o ON o.day=clock.day
 )
 SELECT actor.*, (actor.account_id IS ?3) AS personal_unlimited,
@@ -29,7 +31,8 @@ SELECT actor.*, (actor.account_id IS ?3) AS personal_unlimited,
  (SELECT count FROM generation_quota WHERE day='!neurons:'||actor.day) AS neurons,
  COALESCE((SELECT count FROM generation_quota WHERE day='!photo:'||actor.day),0) AS photo
  ,canonical_day.attempts AS canonical_attempts,
- canonical_day.neurons AS canonical_neurons
+ canonical_day.neurons AS canonical_neurons,
+ canonical_day.testing
 FROM actor CROSS JOIN canonical_day
 `;
 export async function readFreeQuota(db, ctx, founderAccount = null) {
@@ -54,6 +57,7 @@ export async function readFreeQuota(db, ctx, founderAccount = null) {
       !counted(r.used_refine) ||
       !counted(r.canonical_attempts) ||
       !counted(r.canonical_neurons) ||
+      !counted(r.testing) ||
       ![0, 1].includes(r.in_flight) ||
       ![0, 1].includes(r.personal_unlimited) ||
       !counted(attempts) ||
@@ -68,7 +72,7 @@ export async function readFreeQuota(db, ctx, founderAccount = null) {
       return { status: "unknown" };
     const next = new Date((Math.floor(r.now / 86400000) + 1) * 86400000).toISOString();
     if (new Date(r.now).toISOString().slice(0, 10) !== r.day) return { status: "unknown" };
-    const shared = Math.max(0, DAILY_ATTEMPT_LIMIT - attempts);
+    const shared = Math.max(0, DAILY_ATTEMPT_LIMIT - (attempts - r.testing));
     const unlimited = r.personal_unlimited === 1;
     return {
       ...ctx,

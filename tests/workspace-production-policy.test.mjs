@@ -13,6 +13,7 @@ import {
   verifyProductionWorkspace,
   workspaceModeAllowed,
   workspaceRollingCapability,
+  workspaceMetadataCapability,
 } from "../src/workspace-production-policy.mjs";
 const origin = "https://studio.example.invalid";
 const manifest = JSON.stringify({
@@ -614,4 +615,91 @@ test("optional independently pinned rolling schemas allow compatible old/new pro
     (row) => row.name !== "workspace_rolling_draft_usage_delete",
   );
   assert.equal(await verify(), null, "changed trigger must fail exact schema pin");
+});
+
+test("metadata compatibility rehearsal pins every exact old/new variant without flag-only admission", async (t) => {
+  const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+  const rolling = await read(
+    "../local-production-review/migration-draft/workspace-rolling-autosave.proposed.sql",
+  );
+  const publishing = await read("../migrations/0013_publication.sql");
+  const metadata = await read(
+    "../local-production-review/migration-draft/workspace-project-metadata.proposed.sql",
+  );
+  const { productionSchemaDigest, productionSchemaQuery } = await import(
+    "../src/workspace/schema-attestation.mjs"
+  );
+  // Independently constructed synthetic descriptors only; not serving constants.
+  const pins = {
+    base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+    publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+    rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+    rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
+  };
+  const previous = {
+    ...release,
+    publishingSchemaSha256: RELEASE_WORKSPACE_ASSETS.publishingSchemaSha256,
+    rollingSchemaSha256: RELEASE_WORKSPACE_ASSETS.rollingSchemaSha256,
+    rollingPublishingSchemaSha256: RELEASE_WORKSPACE_ASSETS.rollingPublishingSchemaSha256,
+  };
+  const compatible = { ...previous, metadataSchemaPins: pins };
+  const { env } = envFixture();
+  env.WORKSPACE_PROJECT_METADATA = "on";
+  env.WORKSPACE_ROLLING_AUTOSAVE = "on";
+  const verify = (desc = compatible) =>
+    verifyProductionWorkspace({ env, release: desc, request: req("/api/studio/config") });
+  assert.deepEqual(workspaceMetadataCapability({ available: true, writeAllowed: true }), {
+    available: false,
+    writeAllowed: false,
+  });
+  for (const [variant, r, p, pin] of [
+    ["base", false, false, previous.schemaSha256],
+    ["publishing", false, true, previous.publishingSchemaSha256],
+    ["rolling", true, false, previous.rollingSchemaSha256],
+    ["rollingPublishing", true, true, previous.rollingPublishingSchemaSha256],
+  ]) {
+    const sql = new DatabaseSync(":memory:");
+    t.after(() => sql.close());
+    for (const type of ["table", "index", "view", "trigger"])
+      for (const row of schemaProof.rows.filter((row) => row.type === type)) sql.exec(row.sql);
+    if (r) sql.exec(rolling);
+    if (p) sql.exec(publishing);
+    env.fixtureSchema = sql.prepare(productionSchemaQuery).all();
+    assert.equal(await productionSchemaDigest(env.fixtureSchema), pin);
+    const before = await verify();
+    assert.ok(before, variant + " old");
+    assert.equal(before.publishingSchema, p);
+    assert.deepEqual(workspaceRollingCapability(before.mode), { available: r, writeAllowed: r });
+    assert.deepEqual(workspaceMetadataCapability(before.mode), {
+      available: false,
+      writeAllowed: false,
+    });
+    sql.exec(metadata);
+    env.fixtureSchema = sql.prepare(productionSchemaQuery).all();
+    assert.equal(await productionSchemaDigest(env.fixtureSchema), pins[variant]);
+    assert.equal(await verify(previous), null, "old descriptor refuses a changed source");
+    assert.equal(await verify({ ...compatible, metadataSchemaPins: { base: pins.base } }), null);
+    assert.equal(
+      await verify({ ...compatible, metadataSchemaPins: { ...pins, base: previous.schemaSha256 } }),
+      null,
+    );
+    const after = await verify();
+    assert.ok(after, variant + " upgraded");
+    assert.equal(after.publishingSchema, p);
+    assert.deepEqual(workspaceRollingCapability(after.mode), { available: r, writeAllowed: r });
+    assert.deepEqual(workspaceMetadataCapability(after.mode), {
+      available: true,
+      writeAllowed: true,
+    });
+    env.WORKSPACE_PROJECT_METADATA = "off";
+    assert.deepEqual(workspaceMetadataCapability((await verify()).mode), {
+      available: true,
+      writeAllowed: false,
+    });
+    env.WORKSPACE_PROJECT_METADATA = "on";
+    env.fixtureSchema = env.fixtureSchema.filter(
+      (row) => row.name !== "workspace_metadata_erasure_guard",
+    );
+    assert.equal(await verify(), null, "removed guard refuses exact pin");
+  }
 });

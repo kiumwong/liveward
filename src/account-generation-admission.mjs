@@ -222,6 +222,7 @@ export async function runAccountGeneration({
         !(
           reason === "shared_attempts" ||
           reason === "shared_compute" ||
+          reason === "testing_attempts" ||
           (reason === "personal_generate" && input.kind === "generate") ||
           (reason === "personal_refine" && input.kind === "refine")
         )
