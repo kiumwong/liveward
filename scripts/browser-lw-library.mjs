@@ -100,7 +100,7 @@ try {
     });
     assert.equal(await page.inputValue("#lw-landing-model"), "gpt");
     await page.selectOption("#lw-landing-model", "gemini-3.6-flash");
-    assert.match(await page.innerText("#lw-landing-model-hint"), /people may read it/);
+    assert.match(await page.innerText("#lw-landing-model-hint"), /people may read them/);
     if (process.env.LW_LIBRARY_SHOTS)
       await page.screenshot({ path: process.env.LW_LIBRARY_SHOTS + "/model-" + width + ".png" });
     await page.evaluate(() => globalThis.landing.setSignedIn(false));

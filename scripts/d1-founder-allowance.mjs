@@ -8,6 +8,7 @@ import {
   reserveFreeOperation,
   settleFreeDispatch,
 } from "../src/free-usage-reservation.mjs";
+import { DAILY_TESTING_LIMIT } from "../src/gemini-testing.mjs";
 import { Miniflare } from "miniflare";
 function statements(sql) {
   const out = [];
@@ -216,8 +217,64 @@ try {
   assertRace(race);
   assert.equal((await snapshot())[1].find((x) => x.day === time.day).count, 25);
   assert.equal((await snapshot())[1].find((x) => x.day === "!neurons:" + time.day).count, 10000);
+  // AI Studio testing (1 unit each) has its own cap: the 25 shared attempts don't
+  // stop it, and it takes nothing from the shared day.
+  const testing = (n) => req(second, account, "testing-" + n, "generation", 1);
+  await finish(
+    race[0].status === "reserved"
+      ? req(second, account, "founder-final", "generation")
+      : req(normal, other, "customer-final", "refine"),
+  );
+  assert.equal(
+    (await reserveFreeOperation(b, req(second, account, "shared-full", "refine"), account)).reason,
+    "shared_attempts",
+  );
+  assert.equal((await reserveFreeOperation(b, testing("first"), null)).status, "not_admitted");
+  assert.equal(
+    (await reserveFreeOperation(b, req(normal, other, "customer-unit", "refine", 1), account))
+      .reason,
+    "shared_attempts",
+  );
+  // The shared compute ceiling still holds: the day is exactly full.
+  assert.equal(
+    (await reserveFreeOperation(b, testing("compute-full"), account)).reason,
+    "shared_compute",
+  );
+  await a.batch([
+    sql("UPDATE generation_quota SET count=9999 WHERE day=?", "!neurons:" + time.day),
+  ]);
+  assert.equal((await reserveFreeOperation(b, testing("first"), account)).status, "reserved");
+  await finish(testing("first"));
+  await a.batch([
+    sql("UPDATE generation_quota SET count=11 WHERE day=?", time.day),
+    sql("UPDATE generation_quota SET count=9000 WHERE day=?", "!neurons:" + time.day),
+  ]);
+  const left = await readFreeQuota(b, { sessionDigest: second, accountId: account }, account);
+  assert.equal(left.sharedAttemptsRemaining, 15, "11 attempts, 1 of them testing");
+  await a.batch([
+    sql(
+      `INSERT INTO account_operations
+         (account_id,op_key,receipt,kind,day,fingerprint,units,plan,state,created_at,updated_at)
+       WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<${DAILY_TESTING_LIMIT})
+       SELECT ?1,'testing-operation-'||i,'testing-receipt-'||i,'generation',?2,?3,1,'free','finished',?4,?4 FROM n`,
+      account,
+      time.day,
+      "f".repeat(64),
+      time.now,
+    ),
+  ]);
+  assert.equal(
+    (await reserveFreeOperation(b, testing("last"), account)).reason,
+    "testing_attempts",
+    "the testing cap",
+  );
+  assert.equal(
+    (await reserveFreeOperation(b, req(normal, other, "customer-next", "refine"), account)).status,
+    "reserved",
+    "customers keep their shared day",
+  );
   console.log(
-    "PASS founder-only personal exemption: 3 Generate/4 Refine, fail-closed private binding, revocation, replay, active, shared compute and two-runtime final-slot race",
+    "PASS founder-only personal exemption: 3 Generate/4 Refine, fail-closed private binding, revocation, replay, active, shared compute, two-runtime final-slot race and the separate AI Studio testing cap",
   );
 } finally {
   await Promise.allSettled([m1.dispose(), m2?.dispose()]);

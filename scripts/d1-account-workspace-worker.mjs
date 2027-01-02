@@ -251,10 +251,15 @@ const googleCalls=[];
 const ordinaryFetch=globalThis.fetch;
 globalThis.fetch=async(url,init)=>{
   if(typeof url!=="string"||new URL(url).hostname!=="generativelanguage.googleapis.com")return ordinaryFetch(url,init);
+  if(!init.body)return new Response("");
   const body=JSON.parse(init.body);
-  googleCalls.push({model:body.model,messages:JSON.stringify(body.messages)});
+  const gemma=/models\\/(.+):generateContent$/.exec(new URL(url).pathname)?.[1];
+  googleCalls.push({model:body.model??body.agent??gemma,messages:JSON.stringify(body.messages??body.input??body.contents)});
   if(mockFailure==="throw")return new Response("overloaded",{status:503});
-  return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}});
+  const content=JSON.stringify(${JSON.stringify(SECTION_FIXTURE)});
+  if(gemma)return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:content}]}}]});
+  if(body.agent)return Response.json({id:"run-1",status:"completed",steps:[{type:"model_output",content:[{type:"text",text:content}]}]});
+  return Response.json({choices:[{finish_reason:"stop",message:{content}}],usage:{prompt_tokens:100,completion_tokens:100}});
 };
 const candidate=createAccountWorkspaceCandidateWorker({
   mode:"test",studioOrigin:${JSON.stringify(origin)},key:new Uint8Array(32).fill(9),
@@ -287,7 +292,7 @@ export default {async fetch(req,env,ctx){
         return path.startsWith("/workspace-runtime/")&&Object.hasOwn(assets,name)
           ?new Response(assets[name],{headers:{"Content-Type":"text/javascript"}}):new Response(null,{status:404});
       }},
-      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode}:{}),
+      ...(geminiMode?{GEMINI_API_KEY:"fixture-gemini-key",GEMINI_IN_CREATE:geminiMode,GEMINI_ADDED_MODELS:"gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026"}:{}),
       AI:{run(_id,options){mockCalls++;lastProviderInput=JSON.stringify(options?.messages??"");if(lastProviderInput.includes("image_url"))return {choices:[{finish_reason:"stop",message:{content:'{"colors":["#a1b2c3"],"mood":["cozy"],"layouts":["gallery-masonry"]}'}}],usage:{prompt_tokens:100,completion_tokens:30}};if(sectionsOn&&lastProviderInput.includes("Return only one JSON object"))return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(${JSON.stringify(SECTION_FIXTURE)})}}],usage:{prompt_tokens:100,completion_tokens:100}};return {choices:[{finish_reason:"stop",message:{content:JSON.stringify(options?.messages??"").includes(${JSON.stringify(ESCAPE_FIXTURE_MARKER)})?${JSON.stringify(escapedHtml)}:${JSON.stringify(html)}}}],usage:{prompt_tokens:100,completion_tokens:100}};}}};
     const result=new URL(req.url).pathname==="/api/health" && req.method==="GET"
       ? await worker.fetch(req,{...productionEnv,PILOT_TOKEN:undefined},ctx)
@@ -716,8 +721,11 @@ try {
       { owner: A.accountId, kind: "refine", state: "finished" },
     ],
   );
-  const shared = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
-    .results;
+  const shared = (
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
+  ).results;
   assert.deepEqual(
     shared.map((x) => x.count),
     [counts.reduce((sum, row) => sum + row.units, 0), 2],
@@ -746,7 +754,9 @@ try {
     await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
   ).results;
   const frozenShared = (
-    await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
   ).results;
   const unknownQuota = await quota(B, bRef);
   assert.equal(unknownQuota.status, 503);
@@ -757,7 +767,13 @@ try {
     frozenUsage,
   );
   assert.deepEqual(
-    (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+    (
+      await db
+        .prepare(
+          "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+        )
+        .all()
+    ).results,
     frozenShared,
   );
   await db.batch(shared.map((row) => replaceShared(row, row.count)));
@@ -770,7 +786,11 @@ try {
       await db.prepare("SELECT * FROM account_operations ORDER BY account_id,op_key").all()
     ).results;
     const beforeShared = (
-      await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()
+      await db
+        .prepare(
+          "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+        )
+        .all()
     ).results;
     const got = await draft(who, ref, stream);
     assert.equal(got.status, status);
@@ -781,7 +801,13 @@ try {
       beforeOps,
     );
     assert.deepEqual(
-      (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all()).results,
+      (
+        await db
+          .prepare(
+            "SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day",
+          )
+          .all()
+      ).results,
       beforeShared,
     );
   };
@@ -792,8 +818,11 @@ try {
   assert.equal((await draft(A, aRef, true, {}, "gemma")).status, 200);
   await blocked(A, aRef, true, 429, { status: "limit", reason: "personal_refine" });
 
-  const healthy = (await db.prepare("SELECT day,count FROM generation_quota ORDER BY day").all())
-    .results;
+  const healthy = (
+    await db
+      .prepare("SELECT day,count FROM generation_quota WHERE day NOT LIKE '!model:%' ORDER BY day")
+      .all()
+  ).results;
   const day = healthy.find((row) => !row.day.startsWith("!neurons:"));
   const compute = healthy.find((row) => row.day.startsWith("!neurons:"));
   // Corrupt restored values are not a confirmed limit or authorization.
