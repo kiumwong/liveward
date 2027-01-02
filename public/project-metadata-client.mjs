@@ -109,6 +109,27 @@ export function createProjectMetadataClient({
   }
   async function settleReceipt(result, j, record) {
     if (result.status !== 200) return state(statusFor(result));
+    const cancelled = result.value?.cancelled;
+    if (exact(result.value, ["cancelled"])) {
+      if (
+        !exact(cancelled, ["projectId", "operationId", "expectedMetadataVersion", "contentHash"]) ||
+        cancelled.projectId !== projectId ||
+        cancelled.operationId !== record.operationId ||
+        cancelled.expectedMetadataVersion !== record.expectedMetadataVersion ||
+        cancelled.contentHash !== record.contentHash ||
+        !current()
+      )
+        return state("unknown");
+      try {
+        if (!(await j.clear(projectId, record.operationId))) return state("unknown");
+      } catch {
+        return state("unknown");
+      }
+      if (!current()) return state("session_changed");
+      const latest = await read();
+      if (latest.status !== "ok") return state("cancelled_refresh_required");
+      return { status: "cancelled", current: latest };
+    }
     const r = result.value?.receipt;
     if (
       !exact(result.value, ["receipt"]) ||
@@ -208,11 +229,36 @@ export function createProjectMetadataClient({
       busy = false;
     }
   }
+  async function cancel() {
+    if (!current()) return state("session_changed");
+    if (busy) return state("busy");
+    busy = true;
+    try {
+      const j = await journal(),
+        record = await j.read(projectId);
+      if (!record) return state("no_pending");
+      if (!current()) return state("session_changed");
+      return await settleReceipt(
+        await request(path + "/cancel", "POST", {
+          operationId: record.operationId,
+          expectedMetadataVersion: record.expectedMetadataVersion,
+          contentHash: record.contentHash,
+        }),
+        j,
+        record,
+      );
+    } catch {
+      return state(current() ? "storage_unavailable" : "session_changed");
+    } finally {
+      busy = false;
+    }
+  }
   return Object.freeze({
     read,
     pending,
     save: (title, base) => perform(title, base),
     retry: (title, base) => perform(title, base, { retry: true }),
     check,
+    cancel,
   });
 }

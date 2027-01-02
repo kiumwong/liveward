@@ -59,7 +59,7 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
         .prepare(
           `WITH ${scope.actor(9)}
         SELECT CASE WHEN a.id IS NULL THEN 'session_ended'
-          WHEN o.operation_id IS NOT NULL THEN CASE WHEN o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
+          WHEN o.operation_id IS NOT NULL THEN CASE WHEN o.kind='rename' AND o.fingerprint=?4 THEN 'ok' ELSE 'conflict' END
           WHEN p.id IS NULL THEN 'not_found'
           WHEN p.metadata_version<>?6 THEN 'conflict'
           WHEN (SELECT COUNT(*) FROM workspace_metadata_operations m WHERE m.owner=a.id)>=?8 THEN 'capacity'
@@ -154,7 +154,7 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
         const result = await db
           .prepare(
             `WITH ${scope.actor(5)}
-          SELECT p.id, o.title, o.base_version, o.committed_version, o.fingerprint
+          SELECT p.id, o.kind, o.title, o.base_version, o.committed_version, o.fingerprint
           FROM actor a LEFT JOIN workspace_projects p ON p.owner=a.id AND p.id=?3
           LEFT JOIN workspace_metadata_operations o ON o.owner=a.id AND o.project_id=p.id AND o.operation_id=?4`,
           )
@@ -166,7 +166,24 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
         const row = result.results[0];
         if (row.id === null) return { status: "not_found" };
         if (
+          row.id === input.projectId &&
+          row.kind === "cancel" &&
+          row.title === null &&
+          version(row.base_version) &&
+          row.committed_version === row.base_version &&
+          /^[0-9a-f]{64}$/.test(row.fingerprint)
+        ) {
+          return {
+            status: "cancelled",
+            projectId: input.projectId,
+            operationId: input.operationId,
+            expectedMetadataVersion: row.base_version,
+            contentHash: row.fingerprint,
+          };
+        }
+        if (
           row.id !== input.projectId ||
+          row.kind !== "rename" ||
           !validTitle(row.title) ||
           !version(row.base_version) ||
           row.committed_version !== row.base_version + 1 ||
@@ -182,6 +199,55 @@ export function createProjectMetadataStore(db, { expectedAccountId, sourceFence 
             metadataVersion: row.committed_version,
           },
         };
+      } catch {
+        return unknown();
+      }
+    },
+    async cancel(input) {
+      if (!validContext(input)) return ended();
+      const {
+        sessionDigest,
+        now,
+        projectId,
+        operationId,
+        expectedMetadataVersion: base,
+        contentHash,
+      } = input;
+      if (
+        !id(projectId) ||
+        !id(operationId) ||
+        !version(base) ||
+        base >= Number.MAX_SAFE_INTEGER ||
+        !/^[0-9a-f]{64}$/.test(contentHash ?? "")
+      )
+        return { status: "invalid" };
+      try {
+        const args = scope.args(
+          sessionDigest,
+          now,
+          operationId,
+          contentHash,
+          projectId,
+          base,
+          maxReceipts,
+        );
+        const insert = await db
+          .prepare(
+            `WITH ${scope.actor(8)}
+          INSERT INTO workspace_metadata_operations
+            (owner,operation_id,fingerprint,project_id,kind,title,base_version,committed_version,written_at)
+          SELECT a.id,?3,?4,p.id,'cancel',NULL,?6,?6,?2
+          FROM actor a JOIN workspace_projects p ON p.owner=a.id AND p.id=?5
+          WHERE p.metadata_version>=?6 AND
+            (SELECT COUNT(*) FROM workspace_metadata_operations m WHERE m.owner=a.id)<?7
+          ON CONFLICT(owner,operation_id) DO NOTHING`,
+          )
+          .bind(...args)
+          .run();
+        if (insert?.success !== true) return unknown();
+        // No absent-receipt inference: only the immutable marker or an
+        // already committed exact rename may resolve this operation.
+        return await this.receipt(input);
       } catch {
         return unknown();
       }

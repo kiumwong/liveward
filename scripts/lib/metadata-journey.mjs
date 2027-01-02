@@ -145,6 +145,45 @@ export async function runMetadataJourney({
       .waitFor({ state: "visible", timeout: 20000 });
     assert.equal(checks.length, 1);
     assert.equal(patches.length, 2, "Check does not resend PATCH");
+    // Before-dispatch loss leaves a hash-only pending intent. After reload,
+    // resolve it without remembering the requested title. Lose the cancel
+    // response after commitment, then use only the original receipt GET.
+    await openSettings(second);
+    const forgotten = "Forgotten name " + width;
+    await p.locator("#lw-v8-website-name").fill(forgotten);
+    const beforeDispatch = async (r) =>
+      r.request().method() === "PATCH" ? r.abort() : r.continue();
+    await p.route("**" + metadataPath, beforeDispatch);
+    await p.getByRole("button", { name: "Save settings", exact: true }).click();
+    await p
+      .getByRole("button", { name: "Check name change", exact: true })
+      .waitFor({ state: "visible", timeout: 20000 });
+    await p.unroute("**" + metadataPath, beforeDispatch);
+    assert.equal((await read(metadataPath)).title, second);
+    assert.equal(patches.length, 3);
+    await p.reload();
+    await openDesk();
+    await openSettings(second);
+    assert.equal(await p.locator("#lw-v8-website-name").inputValue(), "");
+    const loseCancel = async (r) => {
+      assert.equal(r.request().method(), "POST");
+      const response = await r.fetch();
+      assert.equal(response.status(), 200);
+      await r.abort();
+    };
+    await p.route("**" + metadataPath + "/cancel", loseCancel);
+    await p.getByRole("button", { name: "Resolve pending name change", exact: true }).click();
+    await p
+      .getByRole("button", { name: "Check name change", exact: true })
+      .waitFor({ state: "visible", timeout: 20000 });
+    await p.unroute("**" + metadataPath + "/cancel", loseCancel);
+    await p.reload();
+    await openDesk();
+    await openSettings(second);
+    await p.getByRole("button", { name: "Check name change", exact: true }).click();
+    await p.locator("dialog[open]").waitFor({ state: "hidden", timeout: 20000 });
+    assert.equal(patches.length, 3, "explicit cancellation never retries the PATCH");
+    assert.equal(checks.length, 2);
     const latest = await read(metadataPath);
     assert.equal(latest.metadataVersion, initial.metadataVersion + 2);
     assert.equal(latest.title, second);
@@ -155,11 +194,24 @@ export async function runMetadataJourney({
     assert.equal(
       (
         await db
-          .prepare("SELECT COUNT(*) AS total FROM workspace_metadata_operations WHERE project_id=?")
+          .prepare(
+            "SELECT COUNT(*) AS total FROM workspace_metadata_operations WHERE project_id=? AND kind='rename'",
+          )
           .bind(projectId)
           .first()
       ).total,
       latest.metadataVersion - 1,
+    );
+    assert.equal(
+      (
+        await db
+          .prepare(
+            "SELECT COUNT(*) AS total FROM workspace_metadata_operations WHERE project_id=? AND kind='cancel' AND operation_id=?",
+          )
+          .bind(projectId, patches[2].operationId)
+          .first()
+      ).total,
+      1,
     );
     assert.equal(
       await p.evaluate(
@@ -172,7 +224,7 @@ export async function runMetadataJourney({
     console.log(
       "PASS native private Website name",
       width,
-      "first Save, lost response, reload, read-only Check, exact revision and brief preserved",
+      "first Save, lost rename and cancel replies, reload, exact read-only Check and forgotten-name resolution, exact revision and brief preserved",
     );
   } finally {
     await context.close();

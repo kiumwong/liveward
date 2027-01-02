@@ -15,7 +15,10 @@ function fixture() {
     latest = { projectId, title: "Original", metadataVersion: 1, writeAllowed: true },
     receipt = null,
     lose = false,
-    held = null;
+    held = null,
+    beforeDispatchLoss = false,
+    loseCancel = false,
+    cancelled = null;
   const calls = [];
   const j = {
     read: async () => record,
@@ -36,6 +39,10 @@ function fixture() {
     if (url === path && init.method === "GET") return Response.json(latest);
     if (url === path && init.method === "PATCH") {
       const b = JSON.parse(init.body);
+      if (beforeDispatchLoss)
+        return Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
+      if (cancelled?.operationId === b.operationId)
+        return Response.json({ error: "conflict" }, { status: 409 });
       if (receipt?.operationId === b.operationId) return Response.json({ receipt });
       if (b.expectedMetadataVersion !== latest.metadataVersion)
         return Response.json({ error: "conflict" }, { status: 409 });
@@ -49,10 +56,19 @@ function fixture() {
       if (lose) return Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
       return Response.json({ receipt });
     }
+    if (url === path + "/cancel" && init.method === "POST") {
+      const body = JSON.parse(init.body);
+      if (receipt) return Response.json({ receipt });
+      cancelled = { projectId, ...body };
+      if (loseCancel) return Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
+      return Response.json({ cancelled });
+    }
     if (url === path + "/operations/" + op)
-      return receipt
-        ? Response.json({ receipt })
-        : Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
+      return cancelled
+        ? Response.json({ cancelled })
+        : receipt
+          ? Response.json({ receipt })
+          : Response.json({ error: "outcome_unconfirmed" }, { status: 503 });
     throw Error("unexpected call");
   };
   const client = () =>
@@ -68,6 +84,8 @@ function fixture() {
     calls,
     pending: () => record,
     lose: () => (lose = true),
+    loseBefore: () => (beforeDispatchLoss = true),
+    loseCancel: () => (loseCancel = true),
     fence: () => (current = false),
     hold: () => (held = deferred()),
     advance: () => (latest = { ...latest, title: "Later owner edit", metadataVersion: 3 }),
@@ -128,4 +146,32 @@ test("invalid name or unavailable durable storage dispatches nothing", async () 
   });
   assert.equal((await c.save("Valid", 1)).status, "storage_unavailable");
   assert.equal(f.calls.length, 0);
+});
+
+test("explicit cancellation resolves a forgotten pre-dispatch intent, including lost cancel response", async () => {
+  const f = fixture();
+  f.loseBefore();
+  assert.equal((await f.client().save("Forgotten", 1)).status, "unknown");
+  assert.equal((await f.client().check()).status, "unknown");
+  const pending = f.pending();
+  f.loseCancel();
+  assert.equal((await f.client().cancel()).status, "unknown");
+  assert.deepEqual(f.pending(), pending);
+  const checked = await f.client().check();
+  assert.equal(checked.status, "cancelled");
+  assert.equal(checked.current.title, "Original");
+  assert.equal(checked.current.metadataVersion, 1);
+  assert.equal(f.pending(), null);
+  assert.equal(f.calls.filter((c) => c[1] === "PATCH").length, 1);
+  assert.equal(f.calls.filter((c) => c[0] === path + "/cancel").length, 1);
+  assert.ok(!f.calls.find((c) => c[0] === path + "/cancel")[2].includes("Forgotten"));
+});
+test("cancel after an already committed rename keeps that authoritative name", async () => {
+  const f = fixture();
+  f.lose();
+  assert.equal((await f.client().save("New", 1)).status, "unknown");
+  const result = await f.client().cancel();
+  assert.equal(result.status, "saved");
+  assert.equal(result.current.title, "New");
+  assert.equal(f.pending(), null);
 });

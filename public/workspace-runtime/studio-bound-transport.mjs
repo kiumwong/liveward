@@ -27,7 +27,7 @@ const rollingRoute = new RegExp(
   "^/api/projects/" + uuid + "/rolling-draft(?:/(promote|discard))?$",
 );
 const metadataRoute = new RegExp(
-  "^/api/projects/" + uuid + "/metadata(?:/(check)|/operations/(" + uuid + "))?$",
+  "^/api/projects/" + uuid + "/metadata(?:/(check|cancel)|/operations/(" + uuid + "))?$",
 );
 function permitted(path, method, mode, rollingAutosave) {
   const metadata = typeof path === "string" && metadataRoute.exec(path);

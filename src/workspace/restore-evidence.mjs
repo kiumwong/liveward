@@ -112,7 +112,7 @@ async function metadataReceipts(db, owner, projects, digest) {
   for (;;) {
     const page = await db
       .prepare(
-        "SELECT owner,operation_id,fingerprint,project_id,title,base_version,committed_version,written_at FROM workspace_metadata_operations WHERE owner=? AND operation_id>? ORDER BY operation_id LIMIT ?",
+        "SELECT owner,operation_id,fingerprint,project_id,kind,title,base_version,committed_version,written_at FROM workspace_metadata_operations WHERE owner=? AND operation_id>? ORDER BY operation_id LIMIT ?",
       )
       .bind(owner, cursor, PAGE)
       .all();
@@ -128,24 +128,31 @@ async function metadataReceipts(db, owner, projects, digest) {
         row.operation_id <= cursor ||
         !project ||
         !hex.test(row.fingerprint) ||
-        !metadataTitle(row.title) ||
+        !["rename", "cancel"].includes(row.kind) ||
         !Number.isSafeInteger(row.base_version) ||
         row.base_version < 1 ||
-        row.base_version >= project.version ||
-        row.committed_version !== row.base_version + 1 ||
-        project.seen.has(row.base_version) ||
+        row.base_version > project.version ||
+        (row.kind === "rename" &&
+          (!metadataTitle(row.title) ||
+            row.base_version >= project.version ||
+            row.committed_version !== row.base_version + 1 ||
+            project.seen.has(row.base_version))) ||
+        (row.kind === "cancel" &&
+          (row.title !== null || row.committed_version !== row.base_version)) ||
         !Number.isSafeInteger(row.written_at) ||
         row.written_at < 0
       )
         return { status: "frozen" };
-      if (
-        row.fingerprint !==
-        (await sha256(JSON.stringify(["rename", row.project_id, row.title, row.base_version])))
-      )
-        return { status: "frozen" };
-      if (row.committed_version === project.version && row.title !== project.title)
-        return { status: "frozen" };
-      project.seen.add(row.base_version);
+      if (row.kind === "rename") {
+        if (
+          row.fingerprint !==
+          (await sha256(JSON.stringify(["rename", row.project_id, row.title, row.base_version])))
+        )
+          return { status: "frozen" };
+        if (row.committed_version === project.version && row.title !== project.title)
+          return { status: "frozen" };
+        project.seen.add(row.base_version);
+      }
       digest = await sha256(
         JSON.stringify([
           digest,
@@ -153,6 +160,7 @@ async function metadataReceipts(db, owner, projects, digest) {
           row.operation_id,
           row.project_id,
           row.fingerprint,
+          row.kind,
           row.title,
           row.base_version,
           row.committed_version,

@@ -166,6 +166,8 @@ export function mountDashboardHistoryMenu({
     confirmed_refresh_required:
       "The name change was confirmed. Refresh My websites to see the current name.",
     no_pending: "No pending name change was found.",
+    cancelled_refresh_required:
+      "The pending change was stopped. Refresh My websites to see the current name.",
   };
   async function settings(message = null) {
     if (!current() || !metadataClient || busy()) return;
@@ -225,6 +227,14 @@ export function mountDashboardHistoryMenu({
         input.addEventListener("input", () => {
           retry.disabled = !input.value.trim();
         });
+        text(
+          "small",
+          "Forgot the requested name? Stop the pending change. If it already saved, the saved name will be kept.",
+        );
+        action(
+          "Resolve pending name change",
+          () => void settleMetadata(() => metadataClient.cancel(), valid),
+        );
       } else input.disabled = true;
     } else if (site.writeAllowed) {
       const save = action(
@@ -259,7 +269,7 @@ export function mountDashboardHistoryMenu({
     }
     metadataBusy = false;
     if (!valid()) return;
-    if (result.status === "saved") {
+    if (result.status === "saved" || result.status === "cancelled") {
       const latest = result.current;
       destroy();
       await onRenamed(latest);

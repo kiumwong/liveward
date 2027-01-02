@@ -631,10 +631,10 @@ test("metadata compatibility rehearsal pins every exact old/new variant without 
   );
   // Independently constructed synthetic descriptors only; not serving constants.
   const pins = {
-    base: "d356fb8fead8c44cdd2d11814243f38e69ebcd723969b2158c7c5f07f6546b9a",
-    publishing: "2a4bf6c732a506c6fdaca3bb2545fedf0c79c0fcbd7bf451b9f169fbcab4e7a3",
-    rolling: "90339cf083cd32ec32c13d62dfb7e9d7f966fc71084da465e9ab084e7f3e50c2",
-    rollingPublishing: "d169f0a966139cc46eab9f32b712c8497f6800b458ff90c6d2eb69810bae5f3a",
+    base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+    publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+    rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+    rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
   };
   const previous = {
     ...release,

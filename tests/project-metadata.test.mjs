@@ -325,6 +325,85 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
   );
   assert.equal((await handle(request(route + "/operations/" + uid(), 2, refB))).status, 503);
   assert.equal(countB(), 1);
+  // Lost request before dispatch: cancel the exact original intent without
+  // knowing its plaintext. Late original PATCH is permanently refused.
+  const lost = { operationId: uid(), expectedMetadataVersion: 2, title: "Forgotten" };
+  const hash = createHash("sha256")
+    .update(JSON.stringify(["rename", q, lost.title, 2]))
+    .digest("hex");
+  const cancel = { operationId: lost.operationId, expectedMetadataVersion: 2, contentHash: hash };
+  assert.equal((await handle(request(route + "/cancel", 1, refA, "POST", cancel))).status, 404);
+  assert.equal(
+    (
+      await handle(
+        request(route + "/cancel", 2, refB, "POST", cancel, { Origin: "https://other.invalid" }),
+      )
+    ).status,
+    403,
+  );
+  const cancelled = { cancelled: { projectId: q, ...cancel } };
+  assert.deepEqual(
+    await (await handle(request(route + "/cancel", 2, refB, "POST", cancel))).json(),
+    cancelled,
+  );
+  assert.deepEqual(
+    await (await handle(request(route + "/operations/" + lost.operationId, 2, refB))).json(),
+    cancelled,
+  );
+  assert.equal((await handle(request(route, 2, refB, "PATCH", lost))).status, 409);
+  assert.equal(
+    (
+      await handle(
+        request(route + "/cancel", 2, refB, "POST", { ...cancel, contentHash: "e".repeat(64) }),
+      )
+    ).status,
+    503,
+  );
+  assert.deepEqual(
+    await (await handle(request(route + "/cancel", 2, refB, "POST", cancel))).json(),
+    cancelled,
+  );
+  const committedHash = createHash("sha256")
+    .update(JSON.stringify(["rename", q, intent.title, 1]))
+    .digest("hex");
+  const already = await handle(
+    request(route + "/cancel", 2, refB, "POST", {
+      operationId: intent.operationId,
+      expectedMetadataVersion: 1,
+      contentHash: committedHash,
+    }),
+  );
+  assert.deepEqual(await already.json(), {
+    receipt: {
+      projectId: q,
+      operationId: intent.operationId,
+      title: "Private B",
+      metadataVersion: 2,
+    },
+  });
+  assert.equal(countB(), 2);
+  assert.deepEqual(await (await handle(request(route, 2, refB))).json(), {
+    projectId: q,
+    title: "Private B",
+    metadataVersion: 2,
+    writeAllowed: true,
+  });
+  const cancelEvidence = await captureRevisionEvidence(db, {
+    mode: "test",
+    owner: b,
+    includeMetadata: true,
+  });
+  assert.equal(cancelEvidence.status, "captured");
+  assert.equal(cancelEvidence.metadataCount, 2);
+  assert.deepEqual(
+    await verifyRevisionEvidence(db, {
+      mode: "test",
+      owner: b,
+      includeMetadata: true,
+      expected: cancelEvidence,
+    }),
+    { status: "consistent" },
+  );
   // The old proof format must refuse a database with metadata receipts.
   const options = { mode: "test", owner: a, includeMetadata: true };
   assert.deepEqual(await captureRevisionEvidence(db, { mode: "test", owner: a }), {
@@ -429,7 +508,9 @@ test("unmounted metadata store on synthetic production schema: bound rename and 
     await verifyRevisionEvidence(db, { ...options, expected: { ...evidence, version: 2 } }),
     { status: "unavailable" },
   );
-  const fill = sql.prepare("INSERT INTO workspace_metadata_operations VALUES (?,?,?,?,?,?,?,?)");
+  const fill = sql.prepare(
+    "INSERT INTO workspace_metadata_operations (owner,operation_id,fingerprint,project_id,title,base_version,committed_version,written_at) VALUES (?,?,?,?,?,?,?,?)",
+  );
   sql.exec("BEGIN");
   for (let base = 3; base < 5001; base++)
     fill.run(a, uid(), "f".repeat(64), p, "Newest", base, base + 1, now);

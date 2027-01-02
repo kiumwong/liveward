@@ -55,8 +55,8 @@ const withPublication = process.argv.includes("--publication");
 const withMetadata = process.argv.includes("--metadata");
 const fixtureSchemaPin = withMetadata
   ? withPublication
-    ? "330bb6af2e22795a23291a536d81fcf87362f1579a1510f82f4e322476709aa2"
-    : "518d0dc9e616b38b40dae8d6629634c9c2ecc88021441c37b86374bde7d29e21"
+    ? "0e8c08a79fb28eed3db12fbfe8b786ab32dfb82de167a737dc904d6403768480"
+    : "e83c42e6fe4b32dc5f2c1118c905e710a03eb5c6292bda22a6257f18bd7ffd9c"
   : withPublication
     ? "ed8ca143269949a7e40dab6ecaa5693f4984672c6ee4eb7e08bcf7f930addb3e"
     : "f32422f7c3537d91d12969fc03cd67553688f0b322f9cb9f4145a97aa105d41a";
@@ -155,8 +155,8 @@ try {
     assert.equal(
       await productionSchemaDigest((await source.prepare(productionSchemaQuery).all()).results),
       withPublication
-        ? "d169f0a966139cc46eab9f32b712c8497f6800b458ff90c6d2eb69810bae5f3a"
-        : "90339cf083cd32ec32c13d62dfb7e9d7f966fc71084da465e9ab084e7f3e50c2",
+        ? "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646"
+        : "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
     );
   }
   const reviewed = await checkPinnedWorkspaceSchema(source, fixtureSchemaPin, mode);
@@ -274,10 +274,10 @@ try {
       incarnation,
       manifestSha256: createHash("sha256").update(assetManifest).digest("hex"),
       metadataSchemaPins: {
-        base: "d356fb8fead8c44cdd2d11814243f38e69ebcd723969b2158c7c5f07f6546b9a",
-        publishing: "2a4bf6c732a506c6fdaca3bb2545fedf0c79c0fcbd7bf451b9f169fbcab4e7a3",
-        rolling: "90339cf083cd32ec32c13d62dfb7e9d7f966fc71084da465e9ab084e7f3e50c2",
-        rollingPublishing: "d169f0a966139cc46eab9f32b712c8497f6800b458ff90c6d2eb69810bae5f3a",
+        base: "702a716ba048592f467576965dcd02ee80f5dd491941400f26239935008573e2",
+        publishing: "9e930f0a9902a841416f3259bab3c9e52693f598baaf880b0042646bfbb5e863",
+        rolling: "7ab4462d4fbca76ae680c8b9133f0b11f92f47e250f479ae5f4b62eb45fd508e",
+        rollingPublishing: "ed4fd9053980fb12037dec42a3252902a789103bfb4136f854937b061b33a646",
       },
     };
     const env = {
@@ -369,6 +369,35 @@ try {
       const result = { status: "ok", ...(await response.json()) };
       assert.equal(result.status, "ok");
       assert.deepEqual(await store.checkRename(first), result);
+      // A cancellation marker is retained and included in restore evidence,
+      // but does not change the name or its metadata version.
+      const cancelId = uid();
+      const cancelledHash = createHash("sha256")
+        .update(JSON.stringify(["rename", account.projectId, "Unsent", 2]))
+        .digest("hex");
+      const cancel = {
+        operationId: cancelId,
+        expectedMetadataVersion: 2,
+        contentHash: cancelledHash,
+      };
+      const marker = await handle(request(number, ref, path + "/cancel", "POST", cancel));
+      assert.equal(marker.status, 200);
+      assert.deepEqual(await marker.json(), {
+        cancelled: { projectId: account.projectId, ...cancel },
+      });
+      assert.equal(
+        (
+          await handle(
+            request(number, ref, path, "PATCH", {
+              operationId: cancelId,
+              expectedMetadataVersion: 2,
+              title: "Unsent",
+            }),
+          )
+        ).status,
+        409,
+      );
+      assert.equal((await store.read(first)).metadataVersion, 2);
       if (account === B) {
         oldB = result;
         env.WORKSPACE_PROJECT_METADATA = "off";
@@ -423,7 +452,7 @@ try {
     includeMetadata: withMetadata,
   });
   assert.equal(expectedB.version, withMetadata ? 6 : 4);
-  if (withMetadata) assert.equal(expectedB.metadataCount, 2);
+  if (withMetadata) assert.equal(expectedB.metadataCount, 3);
   assert.equal(expectedB.rollingCount, 1);
   assert.equal(expectedBudget.writes, 2);
   const protectedSubject = B.subject;
@@ -507,7 +536,7 @@ try {
           B.accountId,
         )
       ).count,
-      2,
+      3,
     );
   }
   assert.deepEqual(await captureRollingBudgetEvidence(source, mode), expectedBudget);
@@ -631,7 +660,7 @@ try {
           B.accountId,
         )
       ).count,
-      2,
+      3,
     );
   }
   const bundle = {
@@ -650,7 +679,7 @@ try {
     projectsChecked: 1,
     revisionsChecked: 1,
     rollingChecked: 1,
-    ...(withMetadata ? { metadataChecked: 2 } : {}),
+    ...(withMetadata ? { metadataChecked: 3 } : {}),
     receiptsChecked: 1,
   });
   assert.equal(
@@ -691,7 +720,7 @@ try {
   }
   console.log(
     withMetadata
-      ? "PASS actual D1 operator close + erase + stopped artifact replay: erased metadata receipts gone; survivor v6 exact receipt chain and working slot; tampered version refused; source frozen"
+      ? "PASS actual D1 operator close + erase + stopped artifact replay: erased metadata receipts and cancel markers gone; survivor v6 exact receipt chain, cancel marker and working slot; tampered version refused; source frozen"
       : "PASS actual D1 operator close + erase + stopped artifact replay: erased owner's working slot gone, survivor exact, v4 bundle and global counter verified while source frozen",
   );
 } finally {

@@ -230,7 +230,9 @@ export function createWorkspaceHttp({
       url.pathname,
     );
     const metadataMatch =
-      /^\/api\/projects\/([^/]+)\/metadata(?:\/(check)|\/operations\/([^/]+))?$/.exec(url.pathname);
+      /^\/api\/projects\/([^/]+)\/metadata(?:\/(check|cancel)|\/operations\/([^/]+))?$/.exec(
+        url.pathname,
+      );
     if (!match && !bindingRoute && !rollingMatch && !capabilityRoute && !metadataMatch) return null;
     if (metadataMatch && (!metadataCapability.available || !bindStores))
       return error("not_found", 404);
@@ -269,7 +271,9 @@ export function createWorkspaceHttp({
             : null
           : metadataMatch[2]
             ? method === "POST"
-              ? "metadataCheck"
+              ? metadataMatch[2] === "cancel"
+                ? "metadataCancel"
+                : "metadataCheck"
               : null
             : method === "GET"
               ? "metadataRead"
@@ -442,7 +446,10 @@ export function createWorkspaceHttp({
         return json({ available: capability.available, writeAllowed: capability.writeAllowed });
       if (metadataMatch) {
         if (!metadata) return error("outcome_unconfirmed", 503);
-        if (action === "metadataRename" && !metadataCapability.writeAllowed)
+        if (
+          ["metadataRename", "metadataCancel"].includes(action) &&
+          !metadataCapability.writeAllowed
+        )
           return error("metadata_paused", 409);
         const projectId = metadataMatch[1];
         const input = { ...context, projectId };
@@ -463,14 +470,47 @@ export function createWorkspaceHttp({
               writeAllowed: metadataCapability.writeAllowed,
             });
           }
-        } else if (action === "metadataReceipt") {
-          result = await metadata.receipt({ ...input, operationId: metadataMatch[3] });
+        } else if (["metadataReceipt", "metadataCancel"].includes(action)) {
+          if (action === "metadataCancel") {
+            if (
+              !exactKeys(body, ["operationId", "expectedMetadataVersion", "contentHash"]) ||
+              !isRevisionUuid(body.operationId) ||
+              !validDraftVersion(body.expectedMetadataVersion) ||
+              body.expectedMetadataVersion < 1 ||
+              !/^[0-9a-f]{64}$/.test(body.contentHash ?? "")
+            )
+              return error("invalid_request", 400);
+            result = await metadata.cancel({ ...input, ...body });
+          } else result = await metadata.receipt({ ...input, operationId: metadataMatch[3] });
+          const expectedOperation =
+            action === "metadataCancel" ? body.operationId : metadataMatch[3];
+          if (result?.status === "cancelled") {
+            if (
+              result.projectId !== projectId ||
+              result.operationId !== expectedOperation ||
+              !validDraftVersion(result.expectedMetadataVersion) ||
+              result.expectedMetadataVersion < 1 ||
+              !/^[0-9a-f]{64}$/.test(result.contentHash ?? "") ||
+              (action === "metadataCancel" &&
+                (result.expectedMetadataVersion !== body.expectedMetadataVersion ||
+                  result.contentHash !== body.contentHash))
+            )
+              return error("outcome_unconfirmed", 503);
+            return json({
+              cancelled: {
+                projectId,
+                operationId: expectedOperation,
+                expectedMetadataVersion: result.expectedMetadataVersion,
+                contentHash: result.contentHash,
+              },
+            });
+          }
           if (result?.status === "ok") {
             const receipt = result.receipt;
             if (
               !exactKeys(receipt, ["projectId", "operationId", "title", "metadataVersion"]) ||
               receipt.projectId !== projectId ||
-              receipt.operationId !== metadataMatch[3] ||
+              receipt.operationId !== expectedOperation ||
               !validTitle(receipt.title) ||
               receipt.title.length > 65 ||
               !validDraftVersion(receipt.metadataVersion) ||
