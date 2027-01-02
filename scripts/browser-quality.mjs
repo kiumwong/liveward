@@ -224,6 +224,7 @@ for (const name of [
   "studio-host-bridge.mjs",
   "studio-section-config-client.mjs",
   "section-generated.mjs",
+  "section-library.mjs",
   "form-request.mjs",
   "lw-landing.mjs",
   "lw-landing-data.mjs",

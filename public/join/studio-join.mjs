@@ -26,6 +26,7 @@ import { loadWorkspaceMountFlag } from "../studio-config-client.mjs";
 import { createSectionStudioHost } from "../section-studio-host.mjs";
 import { loadSectionEditingFlag } from "../studio-section-config-client.mjs";
 import { rememberGeneratedSections } from "../section-generated.mjs";
+import { librarySectionable } from "../section-library.mjs";
 import { asksForForm } from "../form-request.mjs";
 import { createPaletteStudio, mountPalettePanel } from "./palette-studio.mjs";
 import { createPaletteClientBridge } from "./palette-client-bridge.mjs";
@@ -1067,7 +1068,7 @@ export function createMountedBoundGeneration({
       let structured = false;
       if (
         kind === "generate" &&
-        !libraryFeatures.length &&
+        librarySectionable(libraryFeatures) &&
         typeof structuredGeneration === "function"
       ) {
         try {

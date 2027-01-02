@@ -2,6 +2,7 @@
 // No global bootstrap, bearer token, guest path, autosave, or provider retry.
 // The editor owns the identity/project/document epoch and any application of HTML.
 import { captureBinding, ACCOUNT_REF_HEADER } from "./bound-request.mjs";
+import { librarySectionable } from "./section-library.mjs";
 
 const ENDPOINT = "/api/generate";
 const NDJSON = "application/x-ndjson";
@@ -97,7 +98,9 @@ function prepare(input) {
       (libraryFeatures !== undefined && !Array.isArray(libraryFeatures)) ||
       // Section-based Create (#69): Generate only, never with feature picks.
       (structured !== undefined &&
-        (structured !== true || kind !== "generate" || libraryFeatures?.length > 0))
+        (structured !== true ||
+          kind !== "generate" ||
+          (libraryFeatures !== undefined && !librarySectionable(libraryFeatures))))
     )
       return null;
     // JSON serialization happens before the first await and the server still

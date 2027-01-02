@@ -199,6 +199,8 @@ test("refine, catalog picks and non-boolean opt-ins are refused, not silently ch
   for (const data of [
     { ...structuredBody, html },
     { ...structuredBody, libraryFeatures: [{ id: "x" }] },
+    { ...structuredBody, libraryFeatures: ["contact-form-form"] },
+    { ...structuredBody, libraryFeatures: ["menu-list", "newsletter-signup"] },
     { ...structuredBody, structured: false },
     { ...structuredBody, structured: "true" },
     { ...structuredBody, structured: 1 },
@@ -261,4 +263,23 @@ test("renderer marker text that repair would splice fails closed as a counted fa
   assert.equal(result.data.status, "failed_counted");
   assert.deepEqual(names(f), ["reserve", "claim", "provider", "finish"]);
   assert.equal(result.data.html, undefined);
+});
+
+// #69: Inspiration picks that map to sections keep section-based Create.
+test("structured Create with sectionable catalog picks names each as a section", async () => {
+  const f = fixture({ reply: sectionReply, structuredGeneration: true });
+  const result = await terminal(
+    await f.handle(
+      request({
+        data: { ...structuredBody, libraryFeatures: ["reviews-quotes", "hours-map-hours"] },
+      }),
+    ),
+  );
+  assert.equal(result.data.status, "completed");
+  assert.ok(result.data.revision);
+  const system = f.calls[2][1].options.messages[0].content;
+  assert.match(system, /Return only one JSON object/);
+  assert.match(system, /picked features from Liveward's catalog/);
+  assert.match(system, /customer reviews/);
+  assert.match(system, /opening hours/);
 });

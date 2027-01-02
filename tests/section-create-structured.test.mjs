@@ -68,15 +68,28 @@ test("signal off, failing or absent: Create is the ordinary HTML request", async
   }
 });
 
-test("feature picks keep the HTML request; a structured reply without its revision is refused", async () => {
+test("form picks keep the HTML request; other picks stay section-based; a structured reply without its revision is refused", async () => {
   clearGeneratedSections();
-  const picks = fixture({
+  // A contact form or newsletter needs a whole page, where a form can be written.
+  for (const form of ["contact-form-form", "newsletter-signup"]) {
+    const picks = fixture({
+      structured: async () => true,
+      libraryFeatures: [form],
+      reply: { status: "completed", html: page },
+    });
+    await picks.gen.submit("generate", { libraryFeatures: ["menu-list", form] });
+    assert.equal(Object.hasOwn(picks.bodies[0], "structured"), false, form);
+  }
+  // Inspiration picks that map to sections keep section editing (#69).
+  const sectionable = fixture({
     structured: async () => true,
-    libraryFeatures: ["menu"],
-    reply: { status: "completed", html: page },
+    libraryFeatures: ["menu-list"],
+    reply: { status: "completed", html: page, revision },
   });
-  await picks.gen.submit("generate", { libraryFeatures: ["menu"] });
-  assert.equal(Object.hasOwn(picks.bodies[0], "structured"), false);
+  await sectionable.gen.submit("generate", { libraryFeatures: ["menu-list", "reviews-quotes"] });
+  assert.equal(sectionable.bodies[0].structured, true);
+  assert.deepEqual(sectionable.bodies[0].libraryFeatures, ["menu-list", "reviews-quotes"]);
+  clearGeneratedSections();
   const bare = fixture({
     structured: async () => true,
     reply: { status: "completed", html: page },
