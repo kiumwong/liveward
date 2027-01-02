@@ -16,8 +16,8 @@ const metadataModes = new WeakMap();
 // automatic writes must keep existing private recovery/promotion possible.
 export const workspaceRollingCapability = (mode) =>
   rollingModes.get(mode) ?? Object.freeze({ available: false, writeAllowed: false });
-// #227 compatibility rehearsal. No descriptor currently pins metadata
-// variants and no serving route consumes this capability yet.
+// #227 compatibility stage: exact release descriptors may pin metadata schemas.
+// Routes consume the attested capability; writes still require separate activation.
 export const workspaceMetadataCapability = (mode) =>
   metadataModes.get(mode) ?? Object.freeze({ available: false, writeAllowed: false });
 export const workspaceSourceFence = (mode) => modes.get(mode);

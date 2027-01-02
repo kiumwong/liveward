@@ -34,6 +34,7 @@ for (const name of [
   "feature-labels.js",
   "curated-photos.js",
   "curated-detection.js",
+  "refine-presentation.mjs",
   "curated-credits.js",
   "photo-swap.js",
   "curated-photos-data.js",

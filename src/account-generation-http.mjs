@@ -1,6 +1,6 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
-import { geminiFailure, geminiModel } from "./gemini-testing.mjs";
+import { geminiFailure, geminiModel, TESTING_UNITS } from "./gemini-testing.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -31,6 +31,8 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+
+const offeredModel = (gemini, id) => gemini?.models.find((model) => model.id === id) ?? null;
 
 async function readBody(request) {
   if (!request.body) return null;
@@ -107,7 +109,7 @@ function prepare(
   )
     return { status: "invalid_input" };
   // Founder testing models never see an existing page, only a new idea.
-  const external = gemini && body.html == null ? geminiModel(body.model) : null;
+  const external = gemini && body.html == null ? offeredModel(gemini, body.model) : null;
   const model = external ?? chooseModel(body.model, configuredModel);
   if (!model)
     return {
@@ -143,7 +145,7 @@ function prepare(
         messages,
         completionParam: model.completionParam ?? "max_tokens",
         maxTokens: model.max,
-        neurons: external ? 1 : dispatchBound(model, messages),
+        neurons: external ? TESTING_UNITS : dispatchBound(model, messages),
       },
     };
   } catch (error) {
@@ -179,9 +181,9 @@ function response(result) {
 // can be classified as failed_counted. A thrown provider call remains unknown,
 // except for a free external model: an unknown result blocks the account's next
 // Create to prevent an overlapping charge, and these have none.
-function dispatchOnce(provider, photoOptions = null, gemini = null) {
+function dispatchOnce(provider, photoOptions = null, gemini = null, countRequest = null) {
   return async (input) => {
-    const external = gemini ? geminiModel(input.modelId) : null;
+    const external = offeredModel(gemini, input.modelId);
     const model = external ?? chooseModel(undefined, input.modelId);
     if (
       !model ||
@@ -196,6 +198,8 @@ function dispatchOnce(provider, photoOptions = null, gemini = null) {
       async run(id, options) {
         if (invoked) throw Error("Duplicate provider invocation refused");
         invoked = true;
+        // Only a number on the founder's screen, so a failed count never stops the page.
+        await countRequest?.(id).catch(() => console.warn("Liveward model count failed"));
         try {
           const result = await (external ? gemini.provider : provider).run(id, options);
           received = true;
@@ -242,6 +246,7 @@ export function createAccountGenerationHttp({
   photos = false, // whether a checked photo may be used as inspiration (#176)
   forms = false, // whether a website can have a working form
   gemini = null, // founder testing models (gemini-testing.mjs)
+  countRequest = null, // today's requests per model (model-usage.mjs)
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -277,7 +282,7 @@ export function createAccountGenerationHttp({
         accountBinding,
         prepared: prepared.input,
         expectedIngress: ingress,
-        dispatch: dispatchOnce(provider, photoOptions, gemini),
+        dispatch: dispatchOnce(provider, photoOptions, gemini, countRequest),
         admitAccount: geminiModel(prepared.input.modelId) ? gemini.allows : null,
         verifyDelivery,
       });
