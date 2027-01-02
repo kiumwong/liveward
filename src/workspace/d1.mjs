@@ -276,15 +276,16 @@ export function createD1WorkspaceStore(
         if (new TextEncoder().encode(content).byteLength > MAX_MANIFEST_BYTES) return unknown();
         if (
           !parsed ||
-          Object.keys(parsed).length !== 2 ||
           !Object.hasOwn(parsed, "sectionContractVersion") ||
-          !Object.hasOwn(parsed, "sections")
+          !Object.hasOwn(parsed, "sections") ||
+          Object.keys(parsed).length !== (Object.hasOwn(parsed, "theme") ? 3 : 2)
         )
           return unknown();
         const revision = {
           id: "rev-" + revisionId,
           sectionContractVersion: parsed.sectionContractVersion,
           sections: parsed.sections,
+          ...(Object.hasOwn(parsed, "theme") ? { theme: parsed.theme } : {}),
         };
         validateManifest(revision);
         return {

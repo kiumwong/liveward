@@ -38,6 +38,7 @@ before(async () => {
     "src/section-render.mjs",
     "src/section-photo-lift.mjs",
     "public/lw-photo-slots.mjs",
+    "public/section-theme.mjs",
     "src/pixabay-catalog-adapter.mjs",
     "src/photo-resolver.mjs",
     "public/pixabay-photos.js",

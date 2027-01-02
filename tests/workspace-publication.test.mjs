@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
+import { PALETTE_PRESETS } from "../public/join/palette-studio.mjs";
 import { googleAccountSchema } from "../src/auth/google-account-store.mjs";
 import {
   accountSitesRemoved,
@@ -161,11 +162,13 @@ test("a session publishes its own account's saved version; everyone else is refu
   const sections = {
     sectionContractVersion: 1,
     sections: [{ id: "hero", kind: "hero", fields: { title: "Tea 'n' cake", body: "Daily" } }],
+    theme: { ...PALETTE_PRESETS[0].palette },
   };
   const drafted = crypto.randomUUID();
   await revision(drafted, "cafe", A, sections);
   const shown = await publisher.review(session("a"), { projectId: "cafe", revisionId: drafted });
   assert.equal(shown.html, build(revisionHtml({ ...sections, id: "rev-" + drafted })));
+  assert.match(shown.html, /--bg: #f6f0e4;/, "the saved colours are published (#68)");
   assert.equal((await store.first("SELECT COUNT(*) n FROM publications")).n, 0);
 
   const out = await publisher.change(session("a"), request);
