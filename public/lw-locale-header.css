@@ -1,0 +1,86 @@
+/* #275 slice 24 — compact globe trigger (local, NOT live).
+   Scoped to the new control only: no existing header spacing, padding, gap
+   or font rule is changed (spacing #271 stays rolled back; this is not a
+   density change). Desktop: globe + current-language label. Narrow
+   (<=700px): 44x44 globe-only trigger, label visually hidden but the
+   accessible name still carries the current language. The host is
+   position:relative so the menu overlays instead of adding a header row. */
+#lw-locale-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+#lw-locale-host .lw-locale-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: transparent;
+  color: #496257;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#lw-locale-host .lw-locale-trigger:hover {
+  border-color: var(--focus);
+}
+#lw-locale-host .lw-locale-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 6px;
+  border: 1px solid var(--line, #d8e2dc);
+  border-radius: 12px;
+  background: var(--panel, #fff);
+  box-shadow: 0 12px 32px rgba(20, 40, 32, 0.16);
+}
+#lw-locale-host .lw-locale-menu[hidden] {
+  display: none;
+}
+#lw-locale-host .lw-locale-item {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+#lw-locale-host .lw-locale-item:hover,
+#lw-locale-host .lw-locale-item:focus-visible {
+  background: rgba(73, 98, 87, 0.1);
+}
+#lw-locale-host .lw-locale-item[aria-checked="true"]::after {
+  content: "✓";
+  margin-left: auto;
+  padding-left: 16px;
+  font-weight: 700;
+}
+@media (max-width: 700px) {
+  #lw-locale-host .lw-locale-trigger {
+    width: 44px;
+    padding: 8px;
+    justify-content: center;
+  }
+  #lw-locale-host .lw-locale-current {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
