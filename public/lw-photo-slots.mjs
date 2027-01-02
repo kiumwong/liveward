@@ -70,6 +70,83 @@ export function photoAltState({ alt = "", hasAlt = true, decorative = false } = 
 }
 export const missingAltSlots = (html) =>
   listPhotoSlots(html).filter((s) => s.altState === "missing");
+// Caption (Media editor, #165): the visible <figcaption> inside the
+// photo's wrapping <figure>, plain text only. A caption describes the
+// photo it sits with, so replacement clears it in the editor draft and
+// the curated swap already drops it (photo-swap.js withoutStaleCaption).
+const captionText = (inner) => unesc(String(inner ?? "").replace(/<[^>]*>/g, "")).trim();
+export function figureBounds(html, index) {
+  const doc = String(html ?? "");
+  // HTML tag names are case-insensitive: imported/generated pages may use
+  // <FIGURE> or mixed case. Match case-insensitively but keep the original
+  // offsets, so callers slice and preserve the authored bytes exactly.
+  const lastBefore = (re) => {
+    let at = -1;
+    for (const m of doc.slice(0, index).matchAll(re)) at = m.index;
+    return at;
+  };
+  const open = lastBefore(/<figure(?=[\s>])/gi);
+  if (open < 0) return null;
+  const closeBefore = lastBefore(/<\/figure(?=[\s>])/gi);
+  if (closeBefore > open) return null;
+  const close = doc.slice(index).match(/<\/figure\s*>/i);
+  if (!close) return null;
+  const closeAt = index + close.index;
+  return { open, closeAt, end: closeAt + close[0].length };
+}
+// A figcaption belongs to one photo only when its figure holds exactly
+// that photo. A multi-image figure's caption is shared group markup:
+// never attribute it to, rewrite it from, or reorder it with one slot.
+export const figureImageCount = (html, b) =>
+  b
+    ? (
+        String(html)
+          .slice(b.open, b.end)
+          .match(/<img\b/gi) ?? []
+      ).length
+    : 0;
+export function slotCaption(html, slot) {
+  if (!slot) return "";
+  const b = figureBounds(html, slot.index);
+  if (!b || figureImageCount(html, b) !== 1) return "";
+  const m = String(html)
+    .slice(b.open, b.end)
+    .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption\s*>/i);
+  return m ? captionText(m[1]) : "";
+}
+// Ancestor tag names (lowercase) for the element starting at index.
+// Used to fail closed on moves that would break responsive <picture>
+// or link structure: swapping only the <img>/figure unit out of such a
+// parent strands <source> elements or puts a photo under the wrong link.
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+export function ancestorTags(html, index) {
+  const stack = [];
+  for (const m of String(html ?? "")
+    .slice(0, index)
+    .matchAll(/<\/?([a-z][\w-]*)\b[^>]*>/gi)) {
+    const name = m[1].toLowerCase();
+    if (m[0].startsWith("</")) {
+      const at = stack.lastIndexOf(name);
+      if (at >= 0) stack.length = at;
+    } else if (!VOID_TAGS.has(name) && !m[0].endsWith("/>")) stack.push(name);
+  }
+  return stack;
+}
 export function listPhotoSlots(html) {
   const out = [],
     seen = new Map();
@@ -104,6 +181,17 @@ export function listPhotoSlots(html) {
         (src.startsWith("data:") ? "embedded" : "external"),
       frameDesktop: parseFrame(attr(tag, "data-lw-frame-desktop")),
       framePhone: parseFrame(attr(tag, "data-lw-frame-phone")),
+      caption: slotCaption(String(html ?? ""), { index: m.index }),
+      sharedFigure:
+        figureImageCount(String(html ?? ""), figureBounds(String(html ?? ""), m.index)) > 1,
+      unsupportedParent: ancestorTags(html, m.index).some((t) => t === "picture" || t === "a"),
+      // A new caption needs a wrapping <figure>; creating one inside a
+      // standalone <picture> would break its direct <img> fallback (and
+      // inside a link would make the caption link text). A photo already
+      // in a figure, picture included, keeps its editable figcaption.
+      captionBlocked:
+        ancestorTags(html, m.index).some((t) => t === "picture" || t === "a") &&
+        !figureBounds(String(html ?? ""), m.index),
     });
   }
   return out;
@@ -204,9 +292,46 @@ export function applySlotEdit(html, id, edit) {
   tag = setAttr(tag, "data-lw-frame-desktop", formatFrame(fd));
   tag = setAttr(tag, "data-lw-frame-phone", formatFrame(fp));
   tag = frameStyle(tag, fd);
-  const next = emitPhoneFrameCss(
-    html.slice(0, slot.index) + tag + html.slice(slot.index + slot.tag.length),
-  );
+  let next = html.slice(0, slot.index) + tag + html.slice(slot.index + slot.tag.length);
+  // The editor sends the caption on every Apply, so an unchanged caption
+  // must not mutate authored markup: rich <figcaption> classes/inline
+  // markup and captions longer than the editor's 160-char input are
+  // preserved byte-for-byte on alt/frame-only edits. Only an explicitly
+  // changed caption (including replacement clearing it to "") rewrites it.
+  if (edit.caption !== undefined && String(edit.caption ?? "").trim() !== slot.caption) {
+    const caption = String(edit.caption ?? "")
+      .trim()
+      .slice(0, 160);
+    const placed = listPhotoSlots(next).find((s) => s.id === (edit.id ?? id));
+    const b = placed ? figureBounds(next, placed.index) : null;
+    const fig = caption ? `<figcaption>${esc(caption)}</figcaption>` : "";
+    if (b && figureImageCount(next, b) !== 1) {
+      // Shared group caption: leave the figure exactly as authored; the
+      // rest of this slot edit still applies.
+    } else if (b) {
+      const figure = next.slice(b.open, b.end);
+      const cleaned = /<figcaption\b[\s\S]*?<\/figcaption\s*>/i.test(figure)
+        ? figure.replace(/(<figcaption\b[^>]*>)[\s\S]*?(<\/figcaption\s*>)/i, (_m, open, close) =>
+            caption ? open + esc(caption) + close : "",
+          )
+        : figure.replace(/<\/figure\s*>$/i, (close) => fig + close);
+      next = next.slice(0, b.open) + cleaned + next.slice(b.end);
+    } else if (caption && placed && placed.captionBlocked) {
+      // Inside a standalone <picture> or link with no wrapping figure:
+      // never create the figure there. The editor disables the caption
+      // field for these photos; the rest of this slot edit still applies
+      // and the authored picture/link markup is left exactly as it was.
+    } else if (caption && placed) {
+      // No wrapping figure yet: add a marginless one so the caption has a
+      // real, saved home instead of a Studio-only note. Undo restores the
+      // exact prior HTML, wrapper included.
+      next =
+        next.slice(0, placed.index) +
+        `<figure style="margin:0">${placed.tag}${fig}</figure>` +
+        next.slice(placed.index + placed.tag.length);
+    }
+  }
+  next = emitPhoneFrameCss(next);
   if (next.length > 160000) return { ok: false, reason: "does_not_fit" };
   const done = listPhotoSlots(next).find((s) => s.id === (edit.id ?? id));
   return {
@@ -257,6 +382,7 @@ export function insertPhotoSlot(
     framePhone,
     placement = "end",
     anchorId = null,
+    caption = "",
   } = {},
 ) {
   const doc = String(html ?? "");
@@ -276,16 +402,23 @@ export function insertPhotoSlot(
     (decorative ? ` data-lw-photo-decorative="true" role="presentation"` : "") +
     ` src="${esc(src)}"` +
     ` style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover;object-position:${Math.round(fd.x)}% ${Math.round(fd.y)}%;transform:scale(${Number(fd.zoom).toFixed(2)})">` +
+    (String(caption ?? "").trim()
+      ? `<figcaption>${esc(String(caption).trim().slice(0, 160))}</figcaption>`
+      : "") +
     `</figure>`;
   let at = -1;
   if (placement === "after-selected") {
     const anchor = listPhotoSlots(doc).find((x) => x.id === anchorId);
     if (!anchor) return { ok: false, reason: "no_anchor" };
-    // Land after the anchor's wrapping </figure> when it directly follows,
-    // so the new photo is a sibling, not nested inside the old figure.
-    at = anchor.index + anchor.tag.length;
-    const tail = doc.slice(at).match(/^\s*<\/figure>/i);
-    if (tail) at += tail[0].length;
+    // Fail closed inside a responsive picture or link: the first closing
+    // tag is not necessarily the outer boundary (a linked picture would
+    // put the new photo inside the old link), so after-selected cannot
+    // prove a safe sibling position there. Top/end remain available.
+    if (anchor.unsupportedParent) return { ok: false, reason: "unsupported_parent" };
+    // Land after the anchor's whole wrapping figure, caption included, so
+    // the new photo is a sibling, not nested inside the old figure.
+    const bounds = figureBounds(doc, anchor.index);
+    at = bounds ? bounds.end : anchor.index + anchor.tag.length;
   } else if (placement === "top") {
     const m = doc.match(/<body\b[^>]*>/i);
     if (!m) return { ok: false, reason: "no_body" };
@@ -300,6 +433,51 @@ export function insertPhotoSlot(
   return { ok: true, html: next, id };
 }
 
+// Reorder placed photos (Media Website tab, #165): swap this photo's
+// <img> tag with its neighbour's, so alt, caption figure, framing and
+// source travel with the photo. Captions stay with their figure: when
+// both photos are captioned figures the whole figures swap, otherwise
+// only the tags swap and a caption never lands under the wrong photo
+// (a lone caption figure keeps its caption with the departing photo by
+// moving the figure as one unit). Returns {ok,html} or
+// {ok:false,reason:"no_photo"|"at_edge"}; the editor commits it as one
+// draft change with Undo, exactly like Remove.
+export function movePhotoSlot(html, id, direction) {
+  const doc = String(html ?? "");
+  const list = listPhotoSlots(doc);
+  const at = list.findIndex((s) => s.id === id);
+  const other = list[at + (direction < 0 ? -1 : 1)];
+  if (at < 0) return { ok: false, reason: "no_photo" };
+  if (!other) return { ok: false, reason: "at_edge" };
+  // Never pull one photo out of (or into) a multi-image figure: the
+  // shared caption and group structure would be silently stranded.
+  if (list[at].sharedFigure || other.sharedFigure) return { ok: false, reason: "shared_figure" };
+  // Fail closed when either photo sits inside a responsive <picture> or a
+  // link: moving only this unit would strand <source> elements inside the
+  // picture or place a photo under the other photo's link.
+  if (list[at].unsupportedParent || other.unsupportedParent)
+    return { ok: false, reason: "unsupported_parent" };
+  const unit = (s) => {
+    const b = figureBounds(doc, s.index);
+    // Move the figure as one unit only when it holds exactly this photo.
+    if (b && (doc.slice(b.open, b.end).match(/<img\b/gi) ?? []).length === 1)
+      return { start: b.open, end: b.end, text: doc.slice(b.open, b.end) };
+    return { start: s.index, end: s.index + s.tag.length, text: s.tag };
+  };
+  const a = unit(list[at]);
+  const b = unit(other);
+  const [first, second] = a.start < b.start ? [a, b] : [b, a];
+  if (first.end > second.start) return { ok: false, reason: "at_edge" };
+  const next = emitPhoneFrameCss(
+    doc.slice(0, first.start) +
+      second.text +
+      doc.slice(first.end, second.start) +
+      first.text +
+      doc.slice(second.end),
+  );
+  if (next.length > 160000) return { ok: false, reason: "does_not_fit" };
+  return { ok: true, html: next };
+}
 export const slotManifest = (html) =>
   listPhotoSlots(html).map(
     ({ id, source, alt, altState, decorative, frameDesktop, framePhone }) => ({

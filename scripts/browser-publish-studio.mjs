@@ -691,8 +691,26 @@ async function dashboard(browser, width) {
   await page.locator("#lw-landing-my-websites").click();
   await page.getByRole("button", { name: "Review & publish: Alpha private", exact: true }).click();
   await page.locator("#reviewStage").waitFor({ state: "visible" });
+  // The review stage becomes visible before the publish screen mounts and
+  // issues its publication-status read, and that read is recorded by the
+  // route handler in this process, so stage visibility alone does not
+  // prove the read happened yet. Wait for the exact read, and for the
+  // settled status it produces, then assert both: the read must still
+  // happen, within the same bound as the other waits in this journey.
+  const publicationRead = "GET /api/projects/" + a.id + "/publication";
+  const readDeadline = Date.now() + 8000;
+  while (!net.paths.includes(publicationRead) && Date.now() < readDeadline)
+    await new Promise((done) => setTimeout(done, 25));
+  assert.ok(
+    net.paths.includes(publicationRead),
+    "dashboard review reads publication status: " + net.paths.join(", "),
+  );
+  await page
+    .locator(".lwp")
+    .getByText("Private draft", { exact: true })
+    .first()
+    .waitFor({ timeout: 8000 });
   assert.equal(net.changes.length, 0, "dashboard review never publishes");
-  assert.ok(net.paths.includes("GET /api/projects/" + a.id + "/publication"));
   assert.deepEqual([net.errors, net.outside], [[], []]);
   await ui.context.close();
   console.log("PASS V8 My Websites dashboard at " + width + "px");
