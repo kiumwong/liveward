@@ -170,7 +170,7 @@ test("#68 unsupported legacy site: honest gate, zero saves", async () => {
   const studio = createPaletteStudio({ client: h.client, projectId });
   const v = await studio.open();
   assert.equal(v.state, "unsupported");
-  assert.match(v.message, /isn't available for this site yet/);
+  assert.match(v.message, /available for this site yet/);
   assert.equal((await studio.apply()).state, "unsupported");
   assert.equal(h.posts.length, 0);
 });
@@ -271,4 +271,77 @@ test("#68 a throwing save client locks as outcome-unknown, check resolves, undo 
   assert.equal((await studio.undoPrevious()).state, "applied");
   assert.equal(studio.view().canUndoPrevious, false);
   assert.equal(parsePalette(h.head().html).palette["--bg"], "#f6f0e4");
+});
+
+test("#68 closed/unsupported/failed-load render message only, no blank controls (Dot HOLD #347)", async () => {
+  const closed = renderPalettePanel({
+    state: "closed",
+    candidate: null,
+    warnings: [],
+    message: "",
+    announcement: "",
+    announcementSeq: 0,
+    canApply: false,
+    canCancel: false,
+    canReset: false,
+    canUndoPrevious: false,
+    locked: false,
+    recovery: null,
+  });
+  assert.match(closed, /Loading your site's colours/);
+  assert.doesNotMatch(closed, /data-palette-token|data-palette-preset/);
+
+  const failing = createPaletteStudio({
+    client: {
+      reopen: async () => ({ status: "save_in_flight" }),
+      save: async () => ({}),
+      check: async () => ({}),
+    },
+    projectId,
+  });
+  const failed = await failing.open();
+  assert.equal(failed.state, "failed");
+  const failedHtml = renderPalettePanel(failed);
+  assert.match(failedHtml, /could not be loaded/);
+  assert.doesNotMatch(failedHtml, /data-palette-token|data-palette-preset/);
+
+  const structured = createPaletteStudio({
+    client: {
+      reopen: async () => ({ status: "unsupported_revision" }),
+      save: async () => ({}),
+      check: async () => ({}),
+    },
+    projectId,
+  });
+  const unsupportedHtml = renderPalettePanel(await structured.open());
+  assert.match(unsupportedHtml, /available for this site yet/);
+  assert.doesNotMatch(unsupportedHtml, /data-palette-token|data-palette-preset/);
+});
+
+test("#347 journal-pending on reopen surfaces Check, resolves without second Apply", async () => {
+  const h = harness(doc());
+  let pending = true;
+  let saves = 0;
+  const studio = createPaletteStudio({
+    client: {
+      reopen: async () => h.client.reopen(projectId),
+      save: async () => {
+        saves++;
+        return { status: "confirmed" };
+      },
+      check: async () => {
+        pending = false;
+        return { status: "no_pending_operation" };
+      },
+      pending: async () => ({ pending }),
+    },
+    projectId,
+  });
+  const opened = await studio.open();
+  assert.equal(opened.state, "unknown");
+  assert.equal(opened.locked, true);
+  assert.equal(opened.recovery.action, "check");
+  const checked = await studio.checkSave();
+  assert.equal(checked.state, "current");
+  assert.equal(saves, 0);
 });

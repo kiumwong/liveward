@@ -299,6 +299,7 @@ export function createStudioMount({
   let canonicalEditVersion = 0;
   let canonicalSavedVersion = 0;
   let canonicalAttempt = null;
+  let paletteSaveAttempt = null; // exact Apply candidate bytes, see savePaletteCandidate
   let canonicalConflict = false;
   let canonicalCapacity = false;
   let creating = false;
@@ -1117,6 +1118,7 @@ export function createStudioMount({
       canonicalOwner = null;
       canonicalBusy = false;
       canonicalAttempt = null;
+      paletteSaveAttempt = null;
       canonicalConflict = false;
       canonicalCapacity = false;
       listRevisionMismatch = false;
@@ -2265,6 +2267,31 @@ export function createStudioMount({
     return r;
   }
 
+  // Verified confirmed canonical Save settlement, shared by the
+  // direct Save path and the lost-acknowledgement Check path so both
+  // emit exactly the same detail exactly once. Callers set this only
+  // on a confirmed saved result for the still-current
+  // selection/identity/head, never on unknown or error outcomes.
+  function emitCanonicalSaved(savedHead, { firstSave, accountRef }) {
+    try {
+      const Event = doc?.defaultView?.CustomEvent ?? globalThis.CustomEvent;
+      doc?.dispatchEvent?.(
+        new Event("liveward:canonical-saved", {
+          detail: Object.freeze({
+            confirmed: true,
+            firstSave: firstSave === true,
+            projectId: savedHead.projectId,
+            revisionId: savedHead.revisionId,
+            draftVersion: savedHead.draftVersion,
+            accountRef: accountRef ?? null,
+          }),
+        }),
+      );
+    } catch {
+      /* a listener failure never changes the Save result */
+    }
+  }
+
   async function saveCanonical() {
     if (
       !canonicalHead ||
@@ -2454,12 +2481,10 @@ export function createStudioMount({
           )
             rollingController.queue(getDraftHtml());
         });
-      try {
-        const Event = doc?.defaultView?.CustomEvent ?? globalThis.CustomEvent;
-        doc?.dispatchEvent?.(new Event("liveward:canonical-saved"));
-      } catch {
-        /* a listener failure never changes the Save result */
-      }
+      emitCanonicalSaved(savedHead, {
+        firstSave: head.revisionId === null && head.draftVersion === 0,
+        accountRef: canonicalOwner?.accountRef ?? binding.accountRef ?? null,
+      });
     }
     return result;
   }
@@ -3177,7 +3202,25 @@ export function createStudioMount({
       const selection = canonicalSelection;
       if (!head || canonicalBusy || restorePending())
         return { stale: true, reason: "no_project_or_busy" };
-      const result = await canonicalAdapter.history(head.projectId);
+      // Adapter-level in-flight work (rolling bind read, Check, Save)
+      // is not reflected in canonicalBusy, so History can be enabled
+      // while the adapter refuses save_in_flight and the click is
+      // silently lost (hosted 390 History timeout, Dot HOLD #347).
+      // Bounded fenced retry, mirroring the palette reopen wait;
+      // any head/selection/identity move cancels it.
+      let result = await canonicalAdapter.history(head.projectId);
+      for (let attempt = 0; result?.reason === "save_in_flight" && attempt < 30; attempt++) {
+        await new Promise((resolve) => setT(resolve, 100));
+        if (
+          selection !== canonicalSelection ||
+          canonicalHead !== head ||
+          !identityMatches(binding) ||
+          canonicalBusy ||
+          restorePending()
+        )
+          return { stale: true, reason: "stale_selection" };
+        result = await canonicalAdapter.history(head.projectId);
+      }
       if (
         selection !== canonicalSelection ||
         canonicalHead !== head ||
@@ -3346,6 +3389,16 @@ export function createStudioMount({
         editorBuffer.edit({ html: getDraftHtml() });
         externalSaveLabel = editorBuffer.resolveUnknown({ outcome: "saved" }).saveState;
         canonicalAttempt = null;
+        // Lost-acknowledgement first Save confirmed by read-only
+        // Check: emit the same verified settlement as the direct
+        // Save path, exactly once (canonicalAttempt is now clear, so
+        // a repeat Check cannot re-emit), so generation protection
+        // clears and the palette mounts without a reopen. Unknown
+        // and not_saved outcomes never reach here.
+        emitCanonicalSaved(canonicalHead, {
+          firstSave: head.revisionId === null && head.draftVersion === 0,
+          accountRef: canonicalOwner?.accountRef ?? binding.accountRef ?? null,
+        });
       } else if (result.kind === "newer_revision" || result.kind === "conflict") {
         canonicalAttempt = null;
         canonicalConflict = true;
@@ -4086,8 +4139,7 @@ export function createStudioMount({
         !canonicalHead ||
         !canonicalOwner ||
         !canonicalBusy ||
-        !canonicalAttempt ||
-        canonicalAttempt.html !== html ||
+        (canonicalAttempt?.html !== html && paletteSaveAttempt?.html !== html) ||
         typeof html !== "string"
       )
         return false;
@@ -4140,6 +4192,166 @@ export function createStudioMount({
     // adapter's own save already landed (see paletteOwnSave above).
     advanceCanonicalHeadFromPaletteReceipt: (receipt) =>
       advanceCanonicalHeadFromSectionReceipt(receipt, { paletteOwnSave: true }),
+    // #68 palette Apply intent (Dot native HOLD #347): explicit Apply
+    // must not call the shared adapter directly, because the bound
+    // client's transfer authorization only accepts bytes an explicit
+    // mount-owned Save intent declared. This narrow port verifies the
+    // current owner/project/head and a clean editor, declares exactly
+    // the candidate bytes for transfer authorization, and dispatches
+    // one adapter save; the receipt head advance and rolling bind
+    // stay with advanceCanonicalHeadFromPaletteReceipt. Preview never
+    // reaches here and writes nothing.
+    async savePaletteCandidate({ projectId, accountRef, baseRevisionId, draftVersion, html } = {}) {
+      const blocked = (reason) => Object.freeze({ action: "blocked", reason });
+      const owner = fencedCanonicalOwner();
+      if (!canonicalAdapter.enabled || !owner || owner.accountRef !== accountRef)
+        return blocked("no_verified_head");
+      if (Number.isFinite(owner.expiresAt) && owner.expiresAt <= now())
+        return blocked("owner_mismatch");
+      if (
+        !canonicalHead ||
+        canonicalHead.projectId !== projectId ||
+        canonicalHead.revisionId !== baseRevisionId ||
+        canonicalHead.draftVersion !== draftVersion ||
+        typeof html !== "string" ||
+        !html
+      )
+        return blocked("stale_or_mismatched_receipt");
+      if (canonicalBusy || creating) return blocked("save_in_flight");
+      if (saveUnknown || unresolvedReceipt) return blocked("unknown_receipt_pending");
+      if (canonicalConflict) return blocked("reopen_first");
+      if (restorePending()) return blocked("restore_pending");
+      if (
+        editorBuffer.view().dirty ||
+        canonicalEditVersion !== canonicalSavedVersion ||
+        getDraftHtml() !== editorBuffer.view().html
+      )
+        return blocked("unsaved_whole_draft_edits");
+      const selection = canonicalSelection;
+      const head = canonicalHead;
+      paletteSaveAttempt = { projectId, baseRevisionId, draftVersion, html };
+      canonicalBusy = true;
+      syncHistoryButton();
+      let result;
+      try {
+        result = await canonicalAdapter.save(projectId, html, { baseRevisionId, draftVersion });
+      } finally {
+        if (selection === canonicalSelection) {
+          canonicalBusy = false;
+          syncHistoryButton();
+        }
+      }
+      if (
+        selection !== canonicalSelection ||
+        canonicalHead !== head ||
+        fencedCanonicalOwner() !== owner
+      ) {
+        paletteSaveAttempt = null;
+        return blocked("identity_changed");
+      }
+      if (result?.kind === "saved") paletteSaveAttempt = null;
+      else if (result?.unknown === true || result?.kind === "still_unknown") saveUnknown = true;
+      else paletteSaveAttempt = null;
+      render();
+      return result;
+    },
+    // Read-only Check for a palette Apply whose acknowledgement was
+    // lost: settles only the declared palette attempt, clearing the
+    // unknown latch on a confirmed or conclusively-not-saved receipt
+    // so the palette receipt port can advance the head. Unknown
+    // stays latched; nothing is redispatched.
+    // Durable pending probe for palette reopen after reload: the
+    // in-memory attempt is gone, but the account-bound journal may
+    // still hold the lost Apply. Owner/project/head fenced; read-only.
+    async readPalettePending(projectId) {
+      const owner = fencedCanonicalOwner();
+      if (
+        !canonicalAdapter.enabled ||
+        !owner ||
+        !canonicalHead ||
+        canonicalHead.projectId !== projectId ||
+        typeof canonicalAdapter.pendingOperation !== "function"
+      )
+        return Object.freeze({ pending: false, reason: "no_verified_head" });
+      if (paletteSaveAttempt?.projectId === projectId || saveUnknown)
+        return Object.freeze({ pending: true, reason: "unknown_latched" });
+      const selection = canonicalSelection;
+      const head = canonicalHead;
+      const result = await canonicalAdapter.pendingOperation(projectId);
+      if (
+        selection !== canonicalSelection ||
+        canonicalHead !== head ||
+        fencedCanonicalOwner() !== owner
+      )
+        return Object.freeze({ pending: true, reason: "identity_changed" });
+      if (result?.pending === true) {
+        // Latch the ordinary unknown state too, so Save stays blocked
+        // and the Check remedy is visible outside the palette panel.
+        saveUnknown = true;
+        externalSaveLabel = "Check save status";
+        render();
+      }
+      return Object.freeze({ pending: result?.pending === true, reason: result?.reason ?? null });
+    },
+    async checkPaletteCandidate(projectId) {
+      const attempt = paletteSaveAttempt;
+      const owner = fencedCanonicalOwner();
+      if (!canonicalAdapter.enabled || !owner)
+        return Object.freeze({ action: "blocked", reason: "no_pending_operation" });
+      if (!attempt || attempt.projectId !== projectId) {
+        // Reload recovery: no in-memory attempt, so settle the
+        // durable journal operation read-only through the adapter.
+        // Nothing is redispatched; a confirmed receipt must match
+        // the reopened head or advance it by exactly one version.
+        if (!canonicalHead || canonicalHead.projectId !== projectId)
+          return Object.freeze({ action: "blocked", reason: "no_pending_operation" });
+        const selection = canonicalSelection;
+        const head = canonicalHead;
+        const result = await canonicalAdapter.check(projectId);
+        if (
+          selection !== canonicalSelection ||
+          canonicalHead !== head ||
+          fencedCanonicalOwner() !== owner
+        )
+          return Object.freeze({ action: "discard", reason: "stale_selection" });
+        if (
+          result?.kind === "saved" &&
+          typeof result.revisionId === "string" &&
+          result.revisionId &&
+          (result.draftVersion === head.draftVersion ||
+            result.draftVersion === head.draftVersion + 1)
+        )
+          saveUnknown = false;
+        else if (
+          result?.kind === "not_saved" ||
+          result?.kind === "no_pending_operation" ||
+          result?.kind === "newer_revision" ||
+          result?.kind === "conflict"
+        )
+          saveUnknown = false;
+        render();
+        return result;
+      }
+      const selection = canonicalSelection;
+      const result = await canonicalAdapter.check(projectId);
+      if (selection !== canonicalSelection || paletteSaveAttempt !== attempt)
+        return Object.freeze({ action: "discard", reason: "stale_selection" });
+      if (
+        result?.kind === "saved" &&
+        result.draftVersion === attempt.draftVersion + 1 &&
+        typeof result.revisionId === "string" &&
+        result.revisionId &&
+        result.revisionId !== attempt.baseRevisionId
+      ) {
+        paletteSaveAttempt = null;
+        saveUnknown = false;
+      } else if (result?.kind === "not_saved") {
+        paletteSaveAttempt = null;
+        saveUnknown = false;
+      }
+      render();
+      return result;
+    },
     // #68 palette dirty guard: fail closed without a verified owner.
     readCanonicalDirty: () =>
       !fencedCanonicalOwner() ||

@@ -84,7 +84,7 @@ async function fireClick(root, panelRoot, target) {
   return event;
 }
 
-function makeHarness({ dirty = false, storage = true } = {}) {
+function makeHarness({ dirty = false, storage = true, timers = null } = {}) {
   const doc = { createElement: (tag) => new FakeElement(tag, doc) };
   const root = new FakeElement("div", doc);
   root.hidden = true;
@@ -217,6 +217,7 @@ function makeHarness({ dirty = false, storage = true } = {}) {
     storageBackend: backend,
     onPalettePreviewStarted: () => calls.palettePreviewStarted++,
     onError: (error, context) => calls.errors.push([String(error), context]),
+    ...(timers ? { setTimer: timers.setTimer, clearTimer: timers.clearTimer } : {}),
   });
   return { host, root, hint, client, calls, backend, state, studios };
 }
@@ -470,4 +471,31 @@ test("folded markup + allowlists carry the exact fold contract", () => {
     ])
       assert.ok(allowlist.includes(entry), `${script} ${entry}`);
   }
+});
+
+test("dirty banner from the rolling-bind settle clears itself (Dot HOLD #347)", async () => {
+  const scheduled = [];
+  const timers = {
+    setTimer: (fn, ms) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    clearTimer: () => {},
+  };
+  const h = makeHarness({ dirty: true, timers });
+  await h.host.mount({ gateOn: true, projectId: "p1", sessionKey: "s1" });
+  const dirtyHint = h.root.children[0];
+  assert.equal(dirtyHint.hidden, false);
+  assert.match(dirtyHint.textContent, /Save or discard/);
+  assert.equal(scheduled.length, 1);
+  // Rolling bind settles clean with no palette event; the bounded
+  // re-check must clear the stale banner.
+  h.state.dirty = false;
+  scheduled[0].fn();
+  assert.equal(dirtyHint.hidden, true);
+  assert.equal(h.root.classList.contains("palette-host--dirty"), false);
+  // Real dirty state keeps the banner and the Apply guard.
+  h.state.dirty = true;
+  assert.equal(h.host.refreshDirty(), true);
+  assert.equal(dirtyHint.hidden, false);
 });

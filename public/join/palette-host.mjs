@@ -80,6 +80,11 @@ export function createPaletteHost(deps = {}) {
     storageBackend = null,
     onPalettePreviewStarted = null,
     onError = null,
+    // Injectable for tests; production timers re-check a dirty banner
+    // that may only be the rolling working-draft bind settling after
+    // the first Save (Dot native QA HOLD on #347, 2027-01-01).
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (id) => clearTimeout(id),
   } = deps;
   if (typeof createPaletteStudio !== "function" || typeof mountPalettePanel !== "function")
     throw new TypeError("palette-host: inject { createPaletteStudio, mountPalettePanel }");
@@ -95,6 +100,8 @@ export function createPaletteHost(deps = {}) {
   let palettePreviewActive = false;
   let sectionPreviewActive = false;
   let pendingRefresh = false;
+  let dirtyRecheckTimer = null;
+  let dirtyRechecks = 0;
 
   const report = (error, context) => {
     try {
@@ -112,6 +119,12 @@ export function createPaletteHost(deps = {}) {
     }
   };
 
+  function stopDirtyRecheck() {
+    if (dirtyRecheckTimer !== null) clearTimer(dirtyRecheckTimer);
+    dirtyRecheckTimer = null;
+    dirtyRechecks = 0;
+  }
+
   function refreshDirty() {
     if (!current) return false;
     const dirty = dirtyNow();
@@ -119,6 +132,20 @@ export function createPaletteHost(deps = {}) {
     if (current.dirtyHint) {
       current.dirtyHint.hidden = !dirty;
       if (dirty) current.dirtyHint.textContent = DIRTY_APPLY_MESSAGE;
+    }
+    // The dirty signal includes the rolling controller phase, which is
+    // still "checking" when the palette mounts on the first Save and
+    // settles without any palette event. Re-check on a bounded timer
+    // so a stale "save or discard" banner clears itself; the Apply
+    // capture guard still reads the live signal at click time, so
+    // this never weakens the fail-closed block on real edits.
+    if (!dirty) stopDirtyRecheck();
+    else if (dirtyRecheckTimer === null && dirtyRechecks < 40) {
+      dirtyRecheckTimer = setTimer(() => {
+        dirtyRecheckTimer = null;
+        dirtyRechecks++;
+        refreshDirty();
+      }, 250);
     }
     return dirty;
   }
@@ -154,6 +181,7 @@ export function createPaletteHost(deps = {}) {
     }
     const leaving = current;
     current = null;
+    stopDirtyRecheck();
     generation++; // stale onPreview/onApplied from `leaving` are ignored
     pendingRefresh = false;
     root.removeEventListener?.("click", onCaptureClick, true);

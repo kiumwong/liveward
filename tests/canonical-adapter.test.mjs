@@ -575,3 +575,73 @@ test("local rolling adapter fences slot by selected project and does not advance
   finishRead({ status: "ok", rolling: { html: "private stale contents" } });
   assert.deepEqual(await pending, { status: "session_changed" });
 });
+
+test("#347 palette probe of open section site keeps selection for Redo receipt", async () => {
+  let structured = false;
+  const a = adapter(
+    okClient({
+      reopen: async () =>
+        structured
+          ? {
+              status: "unsupported_revision",
+              project: {
+                id: P,
+                title: "Cafe",
+                draftVersion: 1,
+                revisionId: R1,
+                revision: { id: "rev-" + R1 },
+              },
+            }
+          : {
+              status: "ok",
+              project: {
+                id: P,
+                title: "Cafe",
+                draftVersion: 1,
+                revisionId: R1,
+                revision: { id: "rev-" + R1, documentContractVersion: 1, html: "<h1>x</h1>" },
+              },
+            },
+    }),
+  );
+  assert.equal((await a.open(P)).action, "accept");
+  structured = true;
+  const probe = await a.open(P, { paint: false });
+  assert.equal(probe.reason, "unsupported_revision");
+  const receipt = a.advanceHeadFromSectionReceipt({
+    projectId: P,
+    baseRevisionId: R1,
+    baseDraftVersion: 1,
+    revisionId: R2,
+    draftVersion: 2,
+  });
+  assert.equal(receipt.action, "accept");
+});
+
+test("#347 pendingOperation reads durable journal without settling it", async () => {
+  const record = {
+    projectId: P,
+    operationId: R2,
+    baseRevisionId: R1,
+    draftVersion: 1,
+    contentHash: "a".repeat(64),
+  };
+  let reads = 0;
+  const a = createCanonicalAdapter({
+    flags: ON,
+    captureClient: async () => ({
+      ...fakeLease(okClient()),
+      journal: {
+        read: async () => {
+          reads++;
+          return record;
+        },
+      },
+    }),
+  });
+  assert.equal((await a.open(P)).action, "accept");
+  const pending = await a.pendingOperation(P);
+  assert.equal(pending.pending, true);
+  assert.equal(pending.baseRevisionId, R1);
+  assert.equal(reads, 1);
+});

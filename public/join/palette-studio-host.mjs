@@ -202,6 +202,16 @@ export function createPaletteStudioHost({
         loadedKey = `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`;
       return result;
     },
+    // Section Apply/Undo/Redo receipt moved the head; adopt its key
+    // without reopening the palette (section sites are unsupported
+    // for colour editing, and a reopen would churn the shared
+    // adapter selection mid-edit, Dot HOLD #347).
+    adoptHeadKey() {
+      const accountRef = getAccountRef();
+      const head = getHead();
+      if (accountRef && head && head.accountRef === accountRef)
+        loadedKey = `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`;
+    },
     refreshDirty: () => host?.refreshDirty() ?? false,
     dispose() {
       disposed = true;

@@ -729,6 +729,25 @@ export function createCanonicalAdapter({
       }
     },
     head: (projectId) => heads.get(projectId) ?? null,
+    // Selection-bound reopen fence (Dot HOLD #347, second round): a
+    // caller that must wait and retry a read-only reopen captures this
+    // token first and passes it back to open(); if the user moved to
+    // another project, signed out, or the head moved meanwhile, the
+    // retry is discarded before it can reselect the stale project.
+    selectionToken: (projectId) => {
+      const head = heads.get(projectId) ?? null;
+      return Object.freeze({
+        selection,
+        selectedProject,
+        identityGen,
+        leaseGen,
+        fenced,
+        closed,
+        projectId,
+        revisionId: head?.revisionId ?? null,
+        draftVersion: head?.draftVersion ?? null,
+      });
+    },
     isUnknown: (projectId) => unknown.has(projectId),
     // #69 head-update port: a validated section Apply/Undo receipt
     // (section-api-adapter already proved draftVersion = base + 1)
@@ -807,15 +826,44 @@ export function createCanonicalAdapter({
         return { ...mapStatus("stale_history"), projects: null };
       return adapted;
     },
-    async open(projectId, { paint = true } = {}) {
+    async open(projectId, { paint = true, selectionToken = null } = {}) {
       if (!isId(projectId)) return { action: "blocked", reason: "invalid", project: null };
+      if (selectionToken !== null) {
+        const head = heads.get(projectId) ?? null;
+        if (
+          typeof selectionToken !== "object" ||
+          selectionToken.selection !== selection ||
+          selectionToken.selectedProject !== selectedProject ||
+          selectionToken.identityGen !== identityGen ||
+          selectionToken.leaseGen !== leaseGen ||
+          selectionToken.fenced !== fenced ||
+          selectionToken.closed !== closed ||
+          selectionToken.projectId !== projectId ||
+          selectionToken.revisionId !== (head?.revisionId ?? null) ||
+          selectionToken.draftVersion !== (head?.draftVersion ?? null)
+        )
+          return { action: "discard", reason: "stale_selection", project: null };
+      }
       if (inFlight.has(projectId))
         return { action: "blocked", reason: "save_in_flight", project: null };
+      const priorSelected = selectedProject;
       const opening = ++selection;
       selectedProject = null;
       const l = await ensureLease();
       if (!l) return { ...off(), project: null };
       const gen = leaseGen;
+      // A paint:false probe of the already-open project (the palette
+      // reopening a section-based site, which answers
+      // unsupported_revision) must not deselect it: the next section
+      // Undo/Redo receipt would be refused wrong_editor and its paint
+      // reverted (Dot native HOLD #347, Redo timeout). Restore the
+      // selection on any non-accept outcome that is still this
+      // opening under the same lease; a moved selection or session
+      // never restores.
+      const restoreSelection = () => {
+        if (opening === selection && priorSelected === projectId && leaseStill(l, gen))
+          selectedProject = projectId;
+      };
       let result;
       try {
         result = await settleIdentity(l, gen, await l.client.reopen(projectId));
@@ -832,6 +880,8 @@ export function createCanonicalAdapter({
           result?.status !== "session_ended"
         )
           return { ...mapStatus("session_changed"), project: null };
+        if (result?.status !== "session_changed" && result?.status !== "session_ended")
+          restoreSelection();
         return adapted;
       }
       if (!leaseStill(l, gen)) return { ...mapStatus("session_changed"), project: null };
@@ -841,14 +891,17 @@ export function createCanonicalAdapter({
         (adapted.project.draftVersion < knownHead.draftVersion ||
           (adapted.project.draftVersion === knownHead.draftVersion &&
             adapted.project.revisionId !== knownHead.revisionId))
-      )
+      ) {
+        restoreSelection();
         return { ...mapStatus("stale_history"), project: null };
+      }
       // Paint first: a throwing render seam must not clear conflict
       // or advance the head for content the user never saw.
       if (paint && typeof setDraftHtml === "function") {
         try {
           setDraftHtml(adapted.project.html, adapted.project);
         } catch {
+          restoreSelection();
           return { action: "blocked", reason: "paint_failed", project: null };
         }
       }
@@ -1065,6 +1118,48 @@ export function createCanonicalAdapter({
       } finally {
         inFlight.delete(projectId);
       }
+    },
+    // Read-only durable-journal probe (Dot HOLD #347): after a reload
+    // the in-memory unknown latch is gone, but the account-bound
+    // journal still holds a lost-acknowledgement operation. Surface
+    // its existence and captured base without settling it; only an
+    // explicit Check resolves it. A journal read failure fails
+    // closed as pending-unknown rather than presenting clean state.
+    async pendingOperation(projectId) {
+      if (!isId(projectId)) return { pending: false, reason: "invalid" };
+      if (unknown.has(projectId)) return { pending: true, reason: "unknown_latched" };
+      if (selectedProject !== projectId || inFlight.has(projectId))
+        return { pending: true, reason: "not_selected_or_busy" };
+      const l = await ensureLease();
+      if (!l || !l.journal || typeof l.journal.read !== "function")
+        return { pending: true, reason: "journal_unavailable" };
+      const gen = leaseGen;
+      let record;
+      try {
+        record = await l.journal.read(projectId);
+      } catch {
+        return { pending: true, reason: "journal_unreadable" };
+      }
+      if (!leaseStill(l, gen)) return { pending: true, reason: "session_changed" };
+      if (!record) return { pending: false, reason: "no_pending_operation" };
+      if (
+        record.projectId !== projectId ||
+        !isId(record.operationId) ||
+        !isVersion(record.draftVersion) ||
+        (record.draftVersion === 0
+          ? record.baseRevisionId !== null
+          : !isId(record.baseRevisionId)) ||
+        typeof record.contentHash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(record.contentHash)
+      )
+        return { pending: true, reason: "journal_malformed" };
+      return {
+        pending: true,
+        reason: "pending_operation",
+        baseRevisionId: record.baseRevisionId,
+        draftVersion: record.draftVersion,
+        rolling: record.rollingToken !== undefined,
+      };
     },
     async check(projectId) {
       if (!isId(projectId))

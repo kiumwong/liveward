@@ -308,6 +308,36 @@ export async function fetchIdentity(fetchFn, now = Date.now()) {
 // Canonical clients fence on identity-epoch shape {status:"active",
 // epoch>=1, accountRef, expiresAt}; epoch 0 is the signed-out sentinel.
 // The holder mints a new epoch only when the displayed binding changes.
+// Dot HOLD #347 (second round): generation protection
+// (unsavedDraftProject) is cleared only by a verified confirmed
+// canonical first Save for the same current account/project/head.
+// Unknown, error, unverified, stale, or detail-less events never
+// clear it; genuinely newer edits stay guarded by
+// readCanonicalDirty in the palette isDirty signal.
+export function confirmedFirstSaveClearsDraftProtection({
+  detail,
+  unsavedDraftProject,
+  currentProjectId,
+  accountRef,
+  head,
+} = {}) {
+  return (
+    detail?.confirmed === true &&
+    detail.firstSave === true &&
+    typeof detail.projectId === "string" &&
+    detail.projectId !== "" &&
+    unsavedDraftProject === detail.projectId &&
+    currentProjectId === detail.projectId &&
+    typeof detail.accountRef === "string" &&
+    detail.accountRef !== "" &&
+    accountRef === detail.accountRef &&
+    head?.projectId === detail.projectId &&
+    head.revisionId === detail.revisionId &&
+    head.draftVersion === detail.draftVersion &&
+    head.accountRef === detail.accountRef
+  );
+}
+
 export function createIdentityHolder(initial = null) {
   let epoch = 0;
   let current = null;
@@ -2394,7 +2424,9 @@ async function bootstrapStudioJoinInner({
       // Section receipts exist only for section-based sites, where colour
       // editing is unsupported. A palette reopen here would reselect the
       // website in the shared adapter mid-edit and refuse the next Undo or
-      // Redo as wrong_editor (#69 P0), so the palette is not reopened.
+      // Redo as wrong_editor (#69 P0), so the palette is not reopened;
+      // it only adopts the new head key so stage sync stays quiet.
+      if (result?.action === "accept") paletteStudioHost?.adoptHeadKey?.();
       return result;
     },
     onSectionPreviewPaint: () => paletteStudioHost?.beforeSectionPreview(),
@@ -2443,6 +2475,28 @@ async function bootstrapStudioJoinInner({
       return false;
     }
   };
+  // The workspace Save bypasses the legacy saveClient.save wrapper
+  // that used to clear unsavedDraftProject, so clear it here on the
+  // verified confirmed first Save the mount reports; otherwise the
+  // palette dirty banner can never clear after a first Save.
+  doc.addEventListener?.("liveward:canonical-saved", (event) => {
+    let currentProjectId = null;
+    try {
+      currentProjectId = appSeam?.getCurrentProjectId?.() ?? null;
+    } catch {
+      currentProjectId = null;
+    }
+    if (
+      confirmedFirstSaveClearsDraftProtection({
+        detail: event?.detail,
+        unsavedDraftProject,
+        currentProjectId,
+        accountRef: identityHolder.get()?.accountRef ?? null,
+        head: mount.readCanonicalHead?.() ?? null,
+      })
+    )
+      unsavedDraftProject = null;
+  });
   const holdLifecycle = () => {
     lifecycleHolds += 1;
     let released = false;
@@ -2474,7 +2528,38 @@ async function bootstrapStudioJoinInner({
       getAccountRef: () => identityHolder.get()?.accountRef ?? null,
       createPaletteStudio,
       mountPalettePanel,
-      client: createPaletteClientBridge({ adapter: sharedAdapter }),
+      client: createPaletteClientBridge({
+        adapter: sharedAdapter,
+        // Owner/head fence for the bridge's save_in_flight retry: any
+        // project switch, account exit, or head move cancels it.
+        currentIdentity: (projectId) => {
+          const head = mount.readCanonicalHead?.() ?? null;
+          const accountRef = identityHolder.get()?.accountRef ?? null;
+          let currentProjectId = null;
+          try {
+            currentProjectId = appSeam?.getCurrentProjectId?.() ?? null;
+          } catch {
+            currentProjectId = null;
+          }
+          return head &&
+            accountRef &&
+            head.accountRef === accountRef &&
+            head.projectId === projectId &&
+            currentProjectId === projectId
+            ? `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`
+            : null;
+        },
+        saveCandidate: ({ projectId, baseRevisionId, draftVersion, html }) =>
+          mount.savePaletteCandidate({
+            projectId,
+            accountRef: identityHolder.get()?.accountRef ?? null,
+            baseRevisionId,
+            draftVersion,
+            html,
+          }),
+        checkCandidate: (projectId) => mount.checkPaletteCandidate(projectId),
+        pendingCandidate: (projectId) => mount.readPalettePending(projectId),
+      }),
       onPreviewFrame: (html) => {
         const frame = doc.getElementById?.("preview");
         if (frame) frame.srcdoc = html ?? appSeam?.getHtml?.() ?? "";
@@ -2503,6 +2588,18 @@ async function bootstrapStudioJoinInner({
     });
     doc.addEventListener?.("liveward:stage", () => {
       paletteStudioHost.sync().catch(() => {});
+    });
+    // #68 P0: the first Save gives a new website its first revision
+    // while the person stays in the editor; mount the palette then,
+    // without a reopen from My websites. Only when not already
+    // mounted: reopening a mounted palette on a later save would
+    // reselect the website in the shared adapter and refuse the
+    // next section Undo/Redo as wrong_editor (see onHeadAdvance).
+    doc.addEventListener?.("liveward:canonical-saved", () => {
+      // A mounted palette is never reopened here (wrong_editor guard
+      // above), but its dirty banner must clear once this Save lands.
+      if (paletteStudioHost.mounted) paletteStudioHost.refreshDirty();
+      else paletteStudioHost.sync().catch(() => {});
     });
     paletteStudioHost.sync().catch(() => {});
   }
