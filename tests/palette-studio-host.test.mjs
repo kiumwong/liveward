@@ -540,3 +540,57 @@ test("held rolling read A-to-B: palette retry never reselects A (Dot second HOLD
   const saved = await adapter.save(B, docHtml(), { baseRevisionId: RB, draftVersion: 1 });
   assert.equal(saved.kind, "saved");
 });
+
+test("bridge Apply routes through mount-owned intent, never direct adapter save", async () => {
+  let directSaves = 0;
+  const calls = [];
+  const bridge = createPaletteClientBridge({
+    adapter: {
+      selectionToken: (projectId) => ({ projectId }),
+      open: async () => ({ action: "blocked", reason: "unsupported_revision", project: null }),
+      save: async () => {
+        directSaves++;
+        return { reason: "local_only" };
+      },
+      check: async () => ({ kind: "still_unknown", unknown: true }),
+    },
+    saveCandidate: async (candidate) => {
+      calls.push(["save", candidate]);
+      return { kind: "saved", revisionId: "rev-2", draftVersion: 2 };
+    },
+    checkCandidate: async (projectId) => {
+      calls.push(["check", projectId]);
+      return { kind: "saved", revisionId: "rev-2", draftVersion: 2 };
+    },
+  });
+  assert.deepEqual(
+    await bridge.save({
+      projectId: PROJECT,
+      baseRevisionId: "rev-1",
+      draftVersion: 1,
+      html: "<p>x</p>",
+    }),
+    { status: "confirmed", revisionId: "rev-2", draftVersion: 2 },
+  );
+  assert.deepEqual(await bridge.check(PROJECT), {
+    status: "confirmed",
+    revisionId: "rev-2",
+    draftVersion: 2,
+  });
+  assert.equal(directSaves, 0);
+  assert.equal(calls.length, 2);
+  // Mount intent refusals map truthfully, never as success.
+  const refused = createPaletteClientBridge({
+    adapter: {
+      selectionToken: (projectId) => ({ projectId }),
+      open: async () => ({}),
+      save: async () => ({}),
+      check: async () => ({}),
+    },
+    saveCandidate: async () => ({ action: "blocked", reason: "unsaved_whole_draft_edits" }),
+  });
+  assert.deepEqual(
+    await refused.save({ projectId: PROJECT, baseRevisionId: "r", draftVersion: 1, html: "x" }),
+    { status: "conflict" },
+  );
+});

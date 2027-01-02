@@ -25,6 +25,12 @@ export function createPaletteClientBridge({
   // move (project switch, account exit, head advance) cancels the
   // retry. Returns a comparable string or null when unverified.
   currentIdentity = null,
+  // Mount-owned exact Apply intent and its read-only Check. In the
+  // joined Studio these are required for Apply: the bound client's
+  // transfer authorization only accepts candidate bytes the mount
+  // declared, so a direct adapter save is refused local_only.
+  saveCandidate = null,
+  checkCandidate = null,
 } = {}) {
   if (
     !adapter ||
@@ -112,14 +118,35 @@ export function createPaletteClientBridge({
     async save({ projectId, baseRevisionId, draftVersion, html } = {}) {
       // Adapter save CASes on its own write base (established by the
       // reopen above) and refuses a mismatched ctx head as stale —
-      // surface that as conflict, never dispatch around it.
-      const result = await adapter.save(projectId, html, { baseRevisionId, draftVersion });
-      if (result?.reason === "stale_head" || result?.reason === "wrong_editor")
+      // surface that as conflict, never dispatch around it. In the
+      // joined Studio the mount-owned intent declares the exact
+      // candidate bytes first (see saveCandidate above).
+      const result =
+        typeof saveCandidate === "function"
+          ? await saveCandidate({ projectId, baseRevisionId, draftVersion, html })
+          : await adapter.save(projectId, html, { baseRevisionId, draftVersion });
+      if (
+        [
+          "stale_head",
+          "wrong_editor",
+          "stale_or_mismatched_receipt",
+          "unsaved_whole_draft_edits",
+          "reopen_first",
+        ].includes(result?.reason)
+      )
         return { status: "conflict" };
+      if (["no_verified_head", "owner_mismatch", "identity_changed"].includes(result?.reason))
+        return { status: "session_ended" };
+      if (result?.reason === "save_in_flight") return { status: "busy" };
+      if (result?.reason === "unknown_receipt_pending") return { status: "outcome_unconfirmed" };
       return receiptStatus(result);
     },
     async check(projectId) {
-      return receiptStatus(await adapter.check(projectId));
+      return receiptStatus(
+        typeof checkCandidate === "function"
+          ? await checkCandidate(projectId)
+          : await adapter.check(projectId),
+      );
     },
   });
 }

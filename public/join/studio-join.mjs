@@ -2522,6 +2522,15 @@ async function bootstrapStudioJoinInner({
             ? `${accountRef}|${head.projectId}|${head.revisionId}|${head.draftVersion}`
             : null;
         },
+        saveCandidate: ({ projectId, baseRevisionId, draftVersion, html }) =>
+          mount.savePaletteCandidate({
+            projectId,
+            accountRef: identityHolder.get()?.accountRef ?? null,
+            baseRevisionId,
+            draftVersion,
+            html,
+          }),
+        checkCandidate: (projectId) => mount.checkPaletteCandidate(projectId),
       }),
       onPreviewFrame: (html) => {
         const frame = doc.getElementById?.("preview");

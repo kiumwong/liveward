@@ -98,3 +98,18 @@ test("generation protection clears only on verified confirmed first Save (Dot se
   );
   assert.equal(confirmedFirstSaveClearsDraftProtection({ ...base, head: null }), false);
 });
+
+test("lost-acknowledgement Check emits the same verified settlement once", () => {
+  const mount = read("public/workspace-mount.mjs");
+  // One shared emitter, called from direct Save and from the
+  // read-only Check promotion; unknown/not_saved never emit.
+  assert.match(mount, /function emitCanonicalSaved\(savedHead, \{ firstSave, accountRef \}\)/);
+  assert.equal((mount.match(/emitCanonicalSaved\(savedHead/g) ?? []).length, 2); // definition + direct Save call
+  assert.equal((mount.match(/emitCanonicalSaved\(canonicalHead/g) ?? []).length, 1);
+  assert.match(mount, /savePaletteCandidate/);
+  assert.match(mount, /checkPaletteCandidate/);
+  const join = read("public/join/studio-join.mjs");
+  assert.match(join, /saveCandidate:/);
+  assert.match(join, /mount\.savePaletteCandidate/);
+  assert.match(join, /mount\.checkPaletteCandidate/);
+});
