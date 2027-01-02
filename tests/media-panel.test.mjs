@@ -159,3 +159,50 @@ test("mixed bare and single-image figure reorder keeps caption with its photo", 
   // Exact undo is the editor restoring prior HTML; the move is one unit.
   assert.equal(movePhotoSlot(out.html, "b", 1).html, html);
 });
+
+test("unchanged caption preserves authored figcaption bytes exactly", () => {
+  const rich =
+    `<figure><img data-lw-photo-id="a" alt="Old" src="data:image/webp;base64,AAAA">` +
+    `<figcaption class="caption"><strong>Keep</strong> this</figcaption></figure>`;
+  const slot = listPhotoSlots(rich)[0];
+  assert.equal(slot.caption, "Keep this");
+  const out = applySlotEdit(rich, "a", { alt: "New", caption: slot.caption });
+  assert.equal(out.ok, true);
+  assert.match(out.html, /<figcaption class="caption"><strong>Keep<\/strong> this<\/figcaption>/);
+  // A caption longer than the editor input is not truncated when unchanged.
+  const long = "x".repeat(200);
+  const longHtml = page(`<figure>${img("a", "A")}<figcaption>${long}</figcaption></figure>`);
+  const kept = applySlotEdit(longHtml, "a", {
+    alt: "A2",
+    caption: listPhotoSlots(longHtml)[0].caption,
+  });
+  assert.match(kept.html, new RegExp(`<figcaption>${long}</figcaption>`));
+  // An explicitly changed caption keeps the authored figcaption attributes.
+  const changed = applySlotEdit(rich, "a", { caption: "Changed" });
+  assert.match(changed.html, /<figcaption class="caption">Changed<\/figcaption>/);
+  // Replacement clearing the caption still removes it.
+  const cleared = applySlotEdit(rich, "a", { caption: "" });
+  assert.doesNotMatch(cleared.html, /figcaption/);
+});
+
+test("reorder fails closed inside picture or link parents", () => {
+  const html =
+    `<picture><source srcset="a.webp">${img("a", "A")}</picture>` +
+    `<figure>${img("b", "B")}<figcaption>B</figcaption></figure>`;
+  assert.equal(listPhotoSlots(html)[0].unsupportedParent, true);
+  assert.deepEqual(movePhotoSlot(html, "b", -1), {
+    ok: false,
+    reason: "unsupported_parent",
+  });
+  assert.deepEqual(movePhotoSlot(html, "a", 1), {
+    ok: false,
+    reason: "unsupported_parent",
+  });
+  const linked = page(`<a href="/x">${img("a", "A")}</a>` + img("b", "B"));
+  assert.deepEqual(movePhotoSlot(linked, "b", -1), {
+    ok: false,
+    reason: "unsupported_parent",
+  });
+  // Ordinary siblings still move.
+  assert.equal(movePhotoSlot(page(img("a", "A") + img("b", "B")), "b", -1).ok, true);
+});

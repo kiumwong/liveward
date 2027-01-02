@@ -114,6 +114,39 @@ export function slotCaption(html, slot) {
     .match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption\s*>/i);
   return m ? captionText(m[1]) : "";
 }
+// Ancestor tag names (lowercase) for the element starting at index.
+// Used to fail closed on moves that would break responsive <picture>
+// or link structure: swapping only the <img>/figure unit out of such a
+// parent strands <source> elements or puts a photo under the wrong link.
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+export function ancestorTags(html, index) {
+  const stack = [];
+  for (const m of String(html ?? "")
+    .slice(0, index)
+    .matchAll(/<\/?([a-z][\w-]*)\b[^>]*>/gi)) {
+    const name = m[1].toLowerCase();
+    if (m[0].startsWith("</")) {
+      const at = stack.lastIndexOf(name);
+      if (at >= 0) stack.length = at;
+    } else if (!VOID_TAGS.has(name) && !m[0].endsWith("/>")) stack.push(name);
+  }
+  return stack;
+}
 export function listPhotoSlots(html) {
   const out = [],
     seen = new Map();
@@ -151,6 +184,7 @@ export function listPhotoSlots(html) {
       caption: slotCaption(String(html ?? ""), { index: m.index }),
       sharedFigure:
         figureImageCount(String(html ?? ""), figureBounds(String(html ?? ""), m.index)) > 1,
+      unsupportedParent: ancestorTags(html, m.index).some((t) => t === "picture" || t === "a"),
     });
   }
   return out;
@@ -252,7 +286,12 @@ export function applySlotEdit(html, id, edit) {
   tag = setAttr(tag, "data-lw-frame-phone", formatFrame(fp));
   tag = frameStyle(tag, fd);
   let next = html.slice(0, slot.index) + tag + html.slice(slot.index + slot.tag.length);
-  if (edit.caption !== undefined) {
+  // The editor sends the caption on every Apply, so an unchanged caption
+  // must not mutate authored markup: rich <figcaption> classes/inline
+  // markup and captions longer than the editor's 160-char input are
+  // preserved byte-for-byte on alt/frame-only edits. Only an explicitly
+  // changed caption (including replacement clearing it to "") rewrites it.
+  if (edit.caption !== undefined && String(edit.caption ?? "").trim() !== slot.caption) {
     const caption = String(edit.caption ?? "")
       .trim()
       .slice(0, 160);
@@ -265,7 +304,9 @@ export function applySlotEdit(html, id, edit) {
     } else if (b) {
       const figure = next.slice(b.open, b.end);
       const cleaned = /<figcaption\b[\s\S]*?<\/figcaption\s*>/i.test(figure)
-        ? figure.replace(/<figcaption\b[\s\S]*?<\/figcaption\s*>/i, () => fig)
+        ? figure.replace(/(<figcaption\b[^>]*>)[\s\S]*?(<\/figcaption\s*>)/i, (_m, open, close) =>
+            caption ? open + esc(caption) + close : "",
+          )
         : figure.replace(/<\/figure\s*>$/i, (close) => fig + close);
       next = next.slice(0, b.open) + cleaned + next.slice(b.end);
     } else if (caption && placed) {
@@ -395,6 +436,11 @@ export function movePhotoSlot(html, id, direction) {
   // Never pull one photo out of (or into) a multi-image figure: the
   // shared caption and group structure would be silently stranded.
   if (list[at].sharedFigure || other.sharedFigure) return { ok: false, reason: "shared_figure" };
+  // Fail closed when either photo sits inside a responsive <picture> or a
+  // link: moving only this unit would strand <source> elements inside the
+  // picture or place a photo under the other photo's link.
+  if (list[at].unsupportedParent || other.unsupportedParent)
+    return { ok: false, reason: "unsupported_parent" };
   const unit = (s) => {
     const b = figureBounds(doc, s.index);
     // Move the figure as one unit only when it holds exactly this photo.

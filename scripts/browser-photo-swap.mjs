@@ -355,6 +355,39 @@ try {
         tab + " panel wording",
       );
     }
+    // Panel-local feedback is visible in the panel (not only announced),
+    // tab switches keep focus on the chosen tab, and the rights check
+    // happens before the file picker opens.
+    await evaluate('document.querySelector("[data-media-tab=Brand]").click()');
+    assert.equal(
+      await evaluate("document.activeElement?.dataset?.mediaTab"),
+      "Brand",
+      "tab switch keeps focus on the chosen Media tab",
+    );
+    await evaluate('document.querySelector("[data-brand-tile=Logo]").click()');
+    assert.match(
+      await evaluate('document.querySelector("#lwMediaStatus").textContent'),
+      /Logo isn't available yet/,
+      "Brand feedback is visible in the Media panel",
+    );
+    assert.ok(
+      await evaluate('document.querySelector("#lwMediaStatus").getClientRects().length > 0'),
+      "Media status line is rendered visibly",
+    );
+    await evaluate('document.querySelector("[data-media-tab=Uploads]").click()');
+    await evaluate(
+      '(()=>{const b=[...document.querySelectorAll("#lwMediaBody button")].find(x=>x.textContent==="Upload image");b.click();})()',
+    );
+    assert.match(
+      await evaluate('document.querySelector("#lwMediaStatus").textContent'),
+      /Confirm you have the right/,
+      "rights refusal is visible before any file is picked",
+    );
+    assert.equal(
+      await evaluate("document.activeElement?.id"),
+      "lwMediaRights",
+      "rights refusal focuses the rights checkbox",
+    );
     await evaluate('document.querySelector("[data-media-tab=Website]").click()');
     // Reopen the editor for the journeys below.
     await evaluate(

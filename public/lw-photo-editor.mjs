@@ -354,14 +354,19 @@ export function mountPhotoEditor(host) {
   const mediaStyle = el(
     "style",
     {},
-    `#lwMediaPanel{display:grid;gap:11px;min-width:0}#lwMediaTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}#lwMediaTabs button{padding:4px 1px;font-size:12px;min-height:44px;border-radius:9px;box-sizing:border-box}#lwMediaTabs button[aria-pressed=true]{background:#194f40;color:#fff;border-color:#194f40}#lwMediaBody{display:grid;grid-template-columns:minmax(0,1fr);gap:11px;min-width:0;overflow-wrap:anywhere}#lwMediaBody strong{font-size:14px}.lwMediaGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.lwMediaGrid.wideMedia{grid-template-columns:minmax(0,1fr)}#lwMediaBody .lwMediaTile{display:block;width:100%;max-width:100%;padding:0;text-align:left;overflow:hidden;background:#fff;border:1px solid #dce6df;border-radius:11px;cursor:pointer;font:inherit}#lwMediaBody .lwMediaTile:hover{border-color:#194f40}.lwMediaCrop{height:82px;display:grid;place-items:center;background:#eaf1e9;overflow:hidden;color:#194f40;font-size:24px}.lwMediaCrop img{display:block;width:100%;height:82px;object-fit:cover}.wideMedia .lwMediaCrop,.wideMedia .lwMediaCrop img{height:112px}.lwMediaTile .lwMediaCaption{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px;font-size:12px}#lwMediaBody select,#lwMediaBody input[type=search]{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;border:1px solid #cdd9cc;border-radius:10px;padding:10px;background:#fff;color:inherit;min-height:44px}#lwMediaBody button{min-height:44px;box-sizing:border-box}#lwMediaBody .lwMediaPrimary{background:#194f40;color:#fff;border-color:#194f40}.lwMediaUnit{display:grid;gap:4px;align-content:start}.lwMiniBrowser{background:#eff3ed;padding:12px;border-radius:10px;display:flex;align-items:center;gap:8px}`,
+    `#lwMediaPanel{display:grid;gap:11px;min-width:0}#lwMediaTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}#lwMediaTabs button{padding:4px 1px;font-size:12px;min-height:44px;border-radius:9px;box-sizing:border-box}#lwMediaTabs button[aria-pressed=true]{background:#194f40;color:#fff;border-color:#194f40}#lwMediaBody{display:grid;grid-template-columns:minmax(0,1fr);gap:11px;min-width:0;overflow-wrap:anywhere}#lwMediaBody strong{font-size:14px}#lwMediaStatus{margin:0;font-size:13px}#lwMediaStatus:empty{display:none}#lwMediaStatus[data-error=true]{color:#9b2c2c;font-weight:600}.lwMediaGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.lwMediaGrid.wideMedia{grid-template-columns:minmax(0,1fr)}#lwMediaBody .lwMediaTile{display:block;width:100%;max-width:100%;padding:0;text-align:left;overflow:hidden;background:#fff;border:1px solid #dce6df;border-radius:11px;cursor:pointer;font:inherit}#lwMediaBody .lwMediaTile:hover{border-color:#194f40}.lwMediaCrop{height:82px;display:grid;place-items:center;background:#eaf1e9;overflow:hidden;color:#194f40;font-size:24px}.lwMediaCrop img{display:block;width:100%;height:82px;object-fit:cover}.wideMedia .lwMediaCrop,.wideMedia .lwMediaCrop img{height:112px}.lwMediaTile .lwMediaCaption{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px;font-size:12px}#lwMediaBody select,#lwMediaBody input[type=search]{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;border:1px solid #cdd9cc;border-radius:10px;padding:10px;background:#fff;color:inherit;min-height:44px}#lwMediaBody button{min-height:44px;box-sizing:border-box}#lwMediaBody .lwMediaPrimary{background:#194f40;color:#fff;border-color:#194f40}.lwMediaUnit{display:grid;gap:4px;align-content:start}.lwMiniBrowser{background:#eff3ed;padding:12px;border-radius:10px;display:flex;align-items:center;gap:8px}`,
   );
   const mediaWrap = el("section", { id: "lwMediaPanel" });
   mediaWrap.setAttribute("aria-label", "Media");
   const mediaTabs = el("div", { id: "lwMediaTabs", role: "group" });
   mediaTabs.setAttribute("aria-label", "Media category");
   const mediaBody = el("div", { id: "lwMediaBody" });
-  mediaWrap.append(mediaStyle, mediaTabs, mediaBody);
+  // Visible mirror of the polite live region: panel actions (Brand,
+  // rights, upload outcomes, Move, Hide) happen outside the dialog, so
+  // their feedback must be seen in the panel itself, not only announced.
+  const mediaStatus = el("p", { id: "lwMediaStatus" });
+  mediaStatus.setAttribute("aria-hidden", "true");
+  mediaWrap.append(mediaStyle, mediaTabs, mediaStatus, mediaBody);
   const dialogOpenBtn = el("button", { id: "lwPhotoDialogOpen", type: "button" }, "Edit photo");
   const dialog = el("dialog", { id: "lwPhotoDialog" });
   dialog.setAttribute("aria-labelledby", "lwPhotoTitle");
@@ -715,11 +720,14 @@ export function mountPhotoEditor(host) {
     lastSaid = m;
     delete live.dataset.error;
     live.style.cssText = "";
+    mediaStatus.textContent = m;
+    delete mediaStatus.dataset.error;
   }
   // Errors must be seen where the person is: styled + scrolled to.
   function sayError(m) {
     say(m);
     live.dataset.error = "true";
+    mediaStatus.dataset.error = "true";
     live.style.cssText = "color:#9b2c2c;font-weight:600";
     live.scrollIntoView({ block: "nearest" });
   }
@@ -816,6 +824,9 @@ export function mountPhotoEditor(host) {
     ownCommit = null;
     lastHtml = null;
     live.textContent = "";
+    mediaStatus.textContent = "";
+    delete mediaStatus.dataset.error;
+    mediaWrap.removeAttribute("aria-busy");
     lastSaid = "";
     delete live.dataset.error;
     live.style.cssText = "";
@@ -926,6 +937,7 @@ export function mountPhotoEditor(host) {
           mediaTarget = null;
           mediaSig = "";
           renderMedia();
+          mediaTabs.querySelector(`[data-media-tab="${name}"]`)?.focus({ preventScroll: true });
         };
         return b;
       }),
@@ -969,6 +981,7 @@ export function mountPhotoEditor(host) {
         mediaTarget = null;
         mediaSig = "";
         renderMedia();
+        mediaTabs.querySelector(`[data-media-tab="${mediaTab}"]`)?.focus({ preventScroll: true });
       });
       back.focus({ preventScroll: true });
       box("strong", mediaTarget.title);
@@ -1073,7 +1086,11 @@ export function mountPhotoEditor(host) {
           ["Move later", 1],
         ]) {
           const b = el("button", { type: "button" }, label);
-          b.disabled = dir < 0 ? i === 0 : i === list.length - 1;
+          const neighbour = list[i + dir];
+          b.disabled =
+            (dir < 0 ? i === 0 : i === list.length - 1) ||
+            !!s.unsupportedParent ||
+            !!neighbour?.unsupportedParent;
           b.setAttribute("aria-label", `${label}: ${photoName(s)}`);
           b.onclick = () => {
             fenceProject();
@@ -1082,7 +1099,9 @@ export function mountPhotoEditor(host) {
               say(
                 out.reason === "shared_figure"
                   ? "That photo shares a group caption with other photos, so it can't be moved on its own."
-                  : "That photo can't move there.",
+                  : out.reason === "unsupported_parent"
+                    ? "That photo sits inside a responsive picture or a link, so it can't be moved safely yet."
+                    : "That photo can't move there.",
               );
               return;
             }
@@ -1098,10 +1117,21 @@ export function mountPhotoEditor(host) {
             );
             mediaSig = "";
             sync();
+            [...mediaBody.querySelectorAll("button")]
+              .find((x) => x.getAttribute("aria-label") === `${label}: ${photoName(s)}`)
+              ?.focus({ preventScroll: true });
           };
           row.append(b);
         }
         unit.append(row);
+        if (s.unsupportedParent)
+          unit.append(
+            el(
+              "small",
+              {},
+              "Inside a responsive picture or link — moving isn't available for this photo yet.",
+            ),
+          );
       });
       action("＋ Add a photo", () => {
         addBtn.onclick();
@@ -1172,10 +1202,17 @@ export function mountPhotoEditor(host) {
         // in project A and delivered after A→B (or A→B→A) must not start
         // decoding under the new project and populate its uploads.
         let pickerFence = null;
-        action(
+        const uploadBtn = action(
           "Upload image",
           () => {
             fenceProject();
+            if (!rights.checked) {
+              sayError(
+                "Confirm you have the right to use photos you upload, then choose Upload image again.",
+              );
+              mediaRights.focus();
+              return;
+            }
             pickerFence = { epoch: projectEpoch, project: parseProjectKey(), input: file };
             file.click();
           },
@@ -1206,25 +1243,43 @@ export function mountPhotoEditor(host) {
             return;
           }
           const epochAtStart = projectEpoch;
-          let added = 0;
-          for (const f of files) {
-            if (!isSupportedUpload(f)) continue;
-            const out = await downscaleUpload(f, {
-              budgetChars: uploadBudgetChars(getHtml().length, 0),
-            });
-            if (fenceProject() || epochAtStart !== projectEpoch) return;
-            if (out.ok && !sessionUploads.some((u) => u.src === out.src)) {
-              sessionUploads.push({ src: out.src, title: f.name || "My photo", hidden: false });
-              added++;
+          let added = 0,
+            skipped = 0;
+          uploadBtn.disabled = true;
+          uploadBtn.textContent = "Uploading…";
+          mediaWrap.setAttribute("aria-busy", "true");
+          say("Uploading your photo…");
+          try {
+            for (const f of files) {
+              if (!isSupportedUpload(f)) {
+                skipped++;
+                continue;
+              }
+              const out = await downscaleUpload(f, {
+                budgetChars: uploadBudgetChars(getHtml().length, 0),
+              });
+              if (fenceProject() || epochAtStart !== projectEpoch) return;
+              if (out.ok && !sessionUploads.some((u) => u.src === out.src)) {
+                sessionUploads.push({ src: out.src, title: f.name || "My photo", hidden: false });
+                added++;
+              } else skipped++;
             }
+          } finally {
+            mediaWrap.removeAttribute("aria-busy");
           }
           mediaSig = "";
           renderMedia();
           say(
-            added
+            (added
               ? `${added} image${added === 1 ? "" : "s"} added to uploads. Choose one to place it on your page.`
-              : "Those images couldn't be added. Choose JPEG, PNG, WebP or iPhone HEIC photos.",
+              : "Those images couldn't be added. Choose JPEG, PNG, WebP or iPhone HEIC photos.") +
+              (added && skipped
+                ? ` ${skipped} file${skipped === 1 ? " was" : "s were"} skipped (unsupported, duplicate, or too large).`
+                : ""),
           );
+          [...mediaBody.querySelectorAll("button")]
+            .find((x) => x.textContent === "Upload image")
+            ?.focus({ preventScroll: true });
         };
       }
       box(
@@ -1246,7 +1301,14 @@ export function mountPhotoEditor(host) {
           shown++;
           const eligible = curated
             .filter((c) => c.alternatives.some((a) => a.id === asset.id))
-            .map((c) => list[c.documentPosition]?.id)
+            .map(
+              (c) =>
+                list.find(
+                  (s) =>
+                    (c.documentPosition !== undefined && s.position === c.documentPosition) ||
+                    s.src === c.src,
+                )?.id,
+            )
             .filter(Boolean);
           const onPage = curated.some((c) => c.id === asset.id);
           const thumb = photoDataUri(
@@ -1267,6 +1329,7 @@ export function mountPhotoEditor(host) {
         for (const u of [...sessionUploads, ...derived]) {
           const isUsed = placedSrcs.has(u.src);
           if (unused && (isUsed || u.hidden || u.derived)) continue;
+          if (!unused && u.hidden) continue;
           if (!matches(u.title)) continue;
           shown++;
           const unit = el("div", { className: "lwMediaUnit" });
@@ -1287,6 +1350,13 @@ export function mountPhotoEditor(host) {
               u.hidden = true;
               mediaSig = "";
               renderMedia();
+              say(
+                u.title +
+                  " hidden. It no longer shows in Uploads or Unused; use Restore hidden uploads to bring it back.",
+              );
+              [...mediaBody.querySelectorAll("button")]
+                .find((x) => x.textContent === "Restore hidden uploads")
+                ?.focus({ preventScroll: true });
             };
             unit.append(hide);
           }
@@ -1306,9 +1376,18 @@ export function mountPhotoEditor(host) {
         ).style.gridColumn = "1/-1";
       if (unused)
         action("Restore hidden uploads", () => {
+          const n = sessionUploads.filter((u) => u.hidden).length;
           for (const u of sessionUploads) u.hidden = false;
           mediaSig = "";
           renderMedia();
+          say(
+            n
+              ? `${n} hidden upload${n === 1 ? "" : "s"} restored.`
+              : "No hidden uploads to restore.",
+          );
+          [...mediaBody.querySelectorAll("button")]
+            .find((x) => x.textContent === "Restore hidden uploads")
+            ?.focus({ preventScroll: true });
         });
     }
   }
