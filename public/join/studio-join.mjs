@@ -1035,7 +1035,7 @@ export function createMountedBoundGeneration({
   return freeze({
     stopWaiting: () => client.stopWaiting(),
     // references: checked inspiration evidence for this one generation (#229).
-    async submit(kind, { references = [], libraryFeatures = [] } = {}) {
+    async submit(kind, { references = [], libraryFeatures = [], googleConsent = false } = {}) {
       if (active) return freeze({ status: "local_busy" });
       if (!["generate", "refine"].includes(kind))
         return freeze({ status: "blocked", reason: "invalid_kind" });
@@ -1088,6 +1088,7 @@ export function createMountedBoundGeneration({
               ...(references.length ? { references } : {}),
               ...(kind === "generate" && libraryFeatures.length ? { libraryFeatures } : {}),
               ...(structured ? { structured: true } : {}),
+              ...(kind === "generate" && googleConsent === true ? { googleConsent: true } : {}),
             })
           : null;
       } catch {
@@ -3198,7 +3199,7 @@ export function createCreationContract({
       referenceClient = client;
       photos = options.photos === true && typeof client.resolvePhoto === "function";
     },
-    // Founder testing models (gemini-testing.mjs). They join the page's own model
+    // Free Google models (gemini-testing.mjs). They join the page's own model
     // list, which the canonical flow reads, only while the server offers them.
     enableTestingModels(load) {
       if (typeof load === "function") loadTestingModels = load;
@@ -3275,6 +3276,7 @@ export function createCreationContract({
         const r = await submit("generate", {
           references: selectedReferences,
           ...(input.libraryFeatures?.length ? { libraryFeatures: [...input.libraryFeatures] } : {}),
+          ...(input.googleConsent === true ? { googleConsent: true } : {}),
         });
         if (r.status !== "ok") return r;
         const projectId = appSeam?.getCurrentProjectId?.() ?? null;

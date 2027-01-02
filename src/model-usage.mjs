@@ -1,8 +1,9 @@
 // How many requests Liveward has sent to each AI model today, by every account
 // (founder request, Jan 1, 2027). A request is counted just before it is sent,
-// so failed ones count too. Shown to the founder only. It is a record, not Google's
-// own count: it limits nothing, a write that fails is missed, and it can't see
-// requests made outside Liveward, such as in AI Studio itself.
+// so failed ones count too. The founder sees the counts; for everyone else they
+// decide which free Google models are still offered. It is a record, not Google's
+// own count: a write that fails is missed, and it can't see requests made outside
+// Liveward, such as in AI Studio itself. Google enforces the real limit.
 // Rows are "!model:<day>:<model id>" in generation_quota (no migration). They hold
 // only a count, and sort before the calendar-day rows, as "!photo:" rows do.
 import { MODELS } from "./generation.mjs";

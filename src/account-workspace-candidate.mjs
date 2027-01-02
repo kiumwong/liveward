@@ -184,6 +184,7 @@ export function createAccountWorkspaceCandidateRouter({
           gemini: geminiTesting(env),
           countRequest: (id) =>
             countModelRequest(env.DB, id, { sourceFence: workspaceSourceFence(mode) }),
+          readRequests: () => readModelRequests(env.DB.withSession("first-primary")),
           waitUntil: ctx?.waitUntil ? (work) => ctx.waitUntil(work) : undefined,
         })(request);
       }

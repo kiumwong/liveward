@@ -363,7 +363,7 @@ export function createLandingCreateController({
     get photoInspirationSupported() {
       return contract?.photoInspirationSupported === true;
     },
-    async create({ consent = false } = {}) {
+    async create({ consent = false, googleConsent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
@@ -377,7 +377,10 @@ export function createLandingCreateController({
       if (contract && (state.selectedTemplate ?? -1) >= 0 && !templateSupported)
         return Object.freeze({ status: "template_unsupported" });
       // The server's default model is asked for by leaving the model out.
-      const model = state.model && state.model !== "auto" ? { model: state.model } : {};
+      const model = {
+        ...(state.model && state.model !== "auto" ? { model: state.model } : {}),
+        ...(googleConsent === true ? { googleConsent: true } : {}),
+      };
       const identityBefore = identityKey();
       if (contract && typeof getIdentity === "function" && identityBefore === null)
         return Object.freeze({ status: "sign_in_required" });

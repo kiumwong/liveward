@@ -151,13 +151,18 @@ export function mountLanding({
   // already produced a draft, so the fresh composer cannot silently
   // re-dispatch the same brief as a second generation.
   let createdFingerprint = null;
-  // The AI model for the first draft; "auto" is the server's default. A saved
-  // choice this page does not offer (yet) is remembered but not used.
+  // The AI model for the first draft; "auto" is the server's default, and "best"
+  // is the best Google model with requests left, where Google's models are offered.
+  // A saved choice this page does not offer (yet) is shown as unavailable.
   const modelSelect = $("lw-landing-model");
   const modelHint = $("lw-landing-model-hint");
+  // Agreement to send this one idea to Google, asked only for a Google model.
+  const googleBox = $("lw-landing-google");
+  const googleCheck = $("lw-landing-google-check");
   const usualModelHint = modelHint?.textContent ?? "";
   let wantedModel = "auto";
-  const modelChoice = () => modelSelect?.value || "auto";
+  const modelChoice = () =>
+    modelSelect?.selectedOptions?.[0]?.dataset?.model || modelSelect?.value || "auto";
   const setModelChoice = (value) => {
     wantedModel = typeof value === "string" ? value : "auto";
     if (!modelSelect) return;
@@ -174,13 +179,17 @@ export function mountLanding({
     }
     modelSelect.value = wantedModel;
     modelHint.textContent = option?.dataset.testing
-      ? "For your testing only, on Google’s free tier. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time." +
+      ? "Free from Google. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so we’ll ask you first each time." +
+        (option.dataset.counted
+          ? " Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time."
+          : "") +
         (wantedModel.startsWith("antigravity-")
           ? " Antigravity can take up to five minutes. Google stores the request and a temporary workspace with no internet access. Liveward asks Google to delete both afterwards, but Google may keep a copy for a while."
           : "")
       : usualModelHint;
   };
-  // Models only this account may use. Asked again at every account check; the same
+  const usesGoogle = () => !!modelSelect?.selectedOptions?.[0]?.dataset.testing;
+  // Google's free models, where this account may use them. Asked again at every account check; the same
   // person keeps the current list, and their choice, until the answer arrives.
   let modelRequest = 0;
   async function refreshTestingModels(samePerson) {
@@ -191,13 +200,27 @@ export function mountLanding({
         if (o.dataset.testing) o.remove();
         else if (o.dataset.label) o.textContent = o.dataset.label;
       }
+      const best = models.find((m) => m.best);
+      if (best) {
+        const o = doc.createElement("option");
+        o.value = "best";
+        o.textContent = "Best available from Google · " + best.label;
+        o.dataset.testing = "true";
+        o.dataset.model = best.id;
+        o.dataset.name = best.label;
+        if (best.left !== undefined) o.dataset.left = best.left ?? "";
+        modelSelect.append(o);
+      }
       for (const { id, label, recommended, builtIn, used, perDay, left } of models) {
         const number = (n) => n.toLocaleString("en-US");
-        const count = !Number.isInteger(used)
-          ? " · count unavailable"
-          : Number.isInteger(perDay)
-            ? ` · ${number(used)} of ${number(perDay)} used`
-            : ` · ${number(used)} used today`;
+        const count =
+          used === undefined
+            ? ""
+            : !Number.isInteger(used)
+              ? " · count unavailable"
+              : Number.isInteger(perDay)
+                ? ` · ${number(used)} of ${number(perDay)} used`
+                : ` · ${number(used)} used today`;
         if (builtIn) {
           const own = [...modelSelect.options].find(
             (o) => o.value === id || (o.dataset.label ?? o.textContent) === "Default · " + label,
@@ -210,9 +233,12 @@ export function mountLanding({
         }
         const o = doc.createElement("option");
         o.value = id;
+        o.dataset.name = label;
         o.textContent = label + (recommended ? " · Recommended" : "") + count;
         o.dataset.testing = "true";
-        if (Number.isInteger(left)) o.dataset.left = left;
+        if (used !== undefined) o.dataset.counted = "true";
+        // Only the founder has a testing cap of their own; "" means it is unknown.
+        if (left !== undefined) o.dataset.left = left ?? "";
         modelSelect.append(o);
       }
       setModelChoice(wantedModel);
@@ -234,11 +260,22 @@ export function mountLanding({
       selectedTemplate,
       libraryFeatures,
       featureInstructions: featureText(),
-      model: modelChoice(),
+      model: wantedModel, // the choice itself: "best" may come to mean another model
       refs: committedRefs().map((r) => [r.url, r.trait ?? "", r.borrow ?? []]),
     });
   // The idea as it was when consent was asked for.
   let consentFingerprint = null;
+  let consentModel = null;
+  // Who will write it, and a fresh answer to Google's box whenever that changes.
+  const showGoogleConsent = () => {
+    consentFingerprint = briefFingerprint();
+    if (!googleBox) return;
+    if (consentModel !== modelChoice()) googleCheck.checked = false;
+    consentModel = modelChoice();
+    googleBox.hidden = !usesGoogle();
+    $("lw-landing-google-name").textContent =
+      modelSelect?.selectedOptions?.[0]?.dataset?.name ?? "";
+  };
   let checkingInspiration = false;
   let lastFocus = null;
   const inspireRefs = [];
@@ -2232,7 +2269,8 @@ export function mountLanding({
     $("lw-landing-consent-check").checked = false;
     $("lw-landing-consent-continue").disabled = true;
     consentQuotaState = "checking";
-    consentFingerprint = briefFingerprint();
+    consentModel = null;
+    showGoogleConsent();
     consentIdentityKey = createController?.identityKey?.() ?? null;
     // #230: checking shows no counts/reset claim; visible text only,
     // announcement set once when the known view arrives (no duplicate).
@@ -2254,10 +2292,12 @@ export function mountLanding({
       // must never overwrite the reopened dialog's checking state.
       const request = ++consentQuotaRequest;
       let view;
-      const external = Boolean(modelSelect?.selectedOptions?.[0]?.dataset.testing);
+      const external = usesGoogle();
       if (external) {
+        // Requests are shared by everyone, so ask again what is left.
         await refreshTestingModels(true);
-        if (request !== consentQuotaRequest) return;
+        if (request !== consentQuotaRequest || !$("lw-landing-consent-dialog").open) return;
+        showGoogleConsent();
       }
       try {
         ({ view } = await createController.quota());
@@ -2268,11 +2308,12 @@ export function mountLanding({
           copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
         };
       }
-      // Founder testing models have their own attempt cap. The shared compute limit
-      // still holds, and an unknown answer stays unknown.
+      // The founder's testing has its own attempt cap. The shared compute limit still
+      // holds, and an unknown answer stays unknown.
       const option = modelSelect?.selectedOptions?.[0];
-      if (view?.known && external) {
-        const left = Number(option.dataset.left ?? NaN);
+      if (view?.known && external && !usesGoogle()) view = null;
+      if (view?.known && external && option.dataset.left !== undefined) {
+        const left = option.dataset.left === "" ? NaN : Number(option.dataset.left);
         view = !Number.isInteger(left)
           ? { known: false, state: "unavailable" }
           : {
@@ -2347,10 +2388,19 @@ export function mountLanding({
   // authoritative, so consent alone can proceed then.
   const quotaStops = () => ["checking", "exhausted", "blocked"].includes(consentQuotaState);
   function syncConsentContinue() {
-    const checked = $("lw-landing-consent-check").checked;
+    const checked =
+      $("lw-landing-consent-check").checked && (!usesGoogle() || googleCheck?.checked === true);
     $("lw-landing-consent-continue").disabled = !checked || quotaStops();
   }
   $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
+  googleCheck?.addEventListener("change", syncConsentContinue);
+  // Not with Google: the same idea goes to Liveward's usual model instead.
+  $("lw-landing-google-decline")?.addEventListener("click", () => {
+    setModelChoice("auto");
+    persist();
+    closeDlg($("lw-landing-consent-dialog"));
+    void start.onclick();
+  });
   $("lw-landing-consent-cancel").onclick = () => {
     closeDlg($("lw-landing-consent-dialog"));
     if (pendingRetry) {
@@ -2364,6 +2414,8 @@ export function mountLanding({
     if (quotaStops()) return;
     if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
+    const googleConsent = usesGoogle() && googleCheck?.checked === true;
+    if (usesGoogle() && !googleConsent) return;
     if (createController?.settleAccount) {
       closeDlg($("lw-landing-consent-dialog"));
       if (!(await accountReady(consentIdentityKey))) return;
@@ -2371,7 +2423,11 @@ export function mountLanding({
     }
     const unchecked =
       !!createController?.resolveInspiration && inspireRefs.some((r) => r.state !== "ready");
-    if (briefFingerprint() !== consentFingerprint || unchecked) {
+    if (
+      briefFingerprint() !== consentFingerprint ||
+      (consentModel !== null && modelChoice() !== consentModel) ||
+      unchecked
+    ) {
       if ($("lw-landing-consent-dialog").open) closeDlg($("lw-landing-consent-dialog"));
       announce("Your idea changed before it was sent, so nothing was created. Create again.");
       if (unchecked) focusInspiration();
@@ -2431,7 +2487,9 @@ export function mountLanding({
       );
       const dispatchedIdentityKey = identityKeyNow();
       try {
-        const r = await createController.create({ consent });
+        const r = await createController.create(
+          googleConsent ? { consent, googleConsent } : { consent },
+        );
         const mapped = mapCreateOutcome(r, { attemptId });
         const progressResult = applyProgress(mapped.event);
         // Dot 8260472171: a rejected (late/duplicate/stale) result,

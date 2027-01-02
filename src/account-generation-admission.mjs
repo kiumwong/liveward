@@ -189,7 +189,10 @@ export async function runAccountGeneration({
     )
       return unknown();
     const accountId = binding.accountId;
-    if (admitAccount && admitAccount(accountId) !== true) return refused("forbidden");
+    const admitted = admitAccount ? await admitAccount(accountId) : "admitted";
+    // Nothing is reserved or sent: the chosen model has no free requests left today.
+    if (admitted === "used_up") return { status: "limit", reason: "shared_compute" };
+    if (admitted !== "admitted") return refused("forbidden");
     const checked = await inspectAccountGenerationRequest({ mode, request, studioOrigin });
     if (
       checked.status !== "valid" ||
