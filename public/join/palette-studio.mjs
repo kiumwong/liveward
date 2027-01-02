@@ -339,6 +339,29 @@ export function createPaletteStudio({ client, projectId, onPreview, onApplied, s
         candidate: restored,
         message: "A colour change may already have saved. Check save status before editing.",
       });
+    // Reload recovery from the durable journal (Dot HOLD #347): the
+    // persisted candidate can be cleared by a project switch or
+    // teardown, but the account-bound journal still holds a lost
+    // Apply. Probe it read-only and surface Check instead of normal
+    // controls; only the explicit Check settles it, never a second
+    // Apply. The candidate colours are unknown here, so the current
+    // head palette stands in and Check reopens exactly.
+    if (typeof client.pending === "function") {
+      let pending = null;
+      try {
+        pending = await client.pending(projectId);
+      } catch {
+        pending = { pending: true };
+      }
+      if (pending?.pending === true)
+        return set({
+          name: "unknown",
+          locked: true,
+          candidate: head.palette,
+          journalPending: true,
+          message: "A colour change may already have saved. Check save status before editing.",
+        });
+    }
     return set({ name: "current", message: "" });
   }
 
@@ -545,7 +568,22 @@ export function createPaletteStudio({ client, projectId, onPreview, onApplied, s
       }
       if (res?.status === "confirmed")
         return verifyApplied(res, candidate, priorPalette, priorHtml);
-      if (res?.status === "no_pending_operation" || res?.status === "newer_revision") {
+      if (
+        res?.status === "no_pending_operation" ||
+        res?.status === "not_saved" ||
+        res?.status === "newer_revision" ||
+        res?.status === "conflict"
+      ) {
+        if (state.journalPending && res?.status !== "newer_revision") {
+          // Journal-derived recovery with no known candidate: the
+          // lost operation conclusively did not land (or none was
+          // recorded), so reload clean without claiming an Apply.
+          await persistPending(null);
+          const opened = await open();
+          if (opened.state !== "current") return opened;
+          onPreview?.(null);
+          return set({ name: "current", message: "" });
+        }
         await persistPending(null);
         const opened = await open();
         if (opened.state !== "current") return opened;

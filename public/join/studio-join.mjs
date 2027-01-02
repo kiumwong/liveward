@@ -2424,7 +2424,9 @@ async function bootstrapStudioJoinInner({
       // Section receipts exist only for section-based sites, where colour
       // editing is unsupported. A palette reopen here would reselect the
       // website in the shared adapter mid-edit and refuse the next Undo or
-      // Redo as wrong_editor (#69 P0), so the palette is not reopened.
+      // Redo as wrong_editor (#69 P0), so the palette is not reopened;
+      // it only adopts the new head key so stage sync stays quiet.
+      if (result?.action === "accept") paletteStudioHost?.adoptHeadKey?.();
       return result;
     },
     onSectionPreviewPaint: () => paletteStudioHost?.beforeSectionPreview(),
@@ -2556,6 +2558,7 @@ async function bootstrapStudioJoinInner({
             html,
           }),
         checkCandidate: (projectId) => mount.checkPaletteCandidate(projectId),
+        pendingCandidate: (projectId) => mount.readPalettePending(projectId),
       }),
       onPreviewFrame: (html) => {
         const frame = doc.getElementById?.("preview");

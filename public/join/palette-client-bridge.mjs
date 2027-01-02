@@ -31,6 +31,9 @@ export function createPaletteClientBridge({
   // declared, so a direct adapter save is refused local_only.
   saveCandidate = null,
   checkCandidate = null,
+  // Durable-journal pending probe for reload recovery; mount-owned
+  // and owner/head fenced in the joined Studio.
+  pendingCandidate = null,
 } = {}) {
   if (
     !adapter ||
@@ -147,6 +150,17 @@ export function createPaletteClientBridge({
           ? await checkCandidate(projectId)
           : await adapter.check(projectId),
       );
+    },
+    async pending(projectId) {
+      if (typeof pendingCandidate === "function") {
+        const result = await pendingCandidate(projectId);
+        return { pending: result?.pending === true };
+      }
+      if (typeof adapter.pendingOperation === "function") {
+        const result = await adapter.pendingOperation(projectId);
+        return { pending: result?.pending === true };
+      }
+      return { pending: false };
     },
   });
 }

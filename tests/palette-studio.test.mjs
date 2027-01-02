@@ -317,3 +317,31 @@ test("#68 closed/unsupported/failed-load render message only, no blank controls 
   assert.match(unsupportedHtml, /available for this site yet/);
   assert.doesNotMatch(unsupportedHtml, /data-palette-token|data-palette-preset/);
 });
+
+test("#347 journal-pending on reopen surfaces Check, resolves without second Apply", async () => {
+  const h = harness(doc());
+  let pending = true;
+  let saves = 0;
+  const studio = createPaletteStudio({
+    client: {
+      reopen: async () => h.client.reopen(projectId),
+      save: async () => {
+        saves++;
+        return { status: "confirmed" };
+      },
+      check: async () => {
+        pending = false;
+        return { status: "no_pending_operation" };
+      },
+      pending: async () => ({ pending }),
+    },
+    projectId,
+  });
+  const opened = await studio.open();
+  assert.equal(opened.state, "unknown");
+  assert.equal(opened.locked, true);
+  assert.equal(opened.recovery.action, "check");
+  const checked = await studio.checkSave();
+  assert.equal(checked.state, "current");
+  assert.equal(saves, 0);
+});
