@@ -217,7 +217,7 @@ try {
   assertRace(race);
   assert.equal((await snapshot())[1].find((x) => x.day === time.day).count, 25);
   assert.equal((await snapshot())[1].find((x) => x.day === "!neurons:" + time.day).count, 10000);
-  // AI Studio testing (1 unit each) has its own cap: the full shared day doesn't
+  // AI Studio testing (1 unit each) has its own cap: the 25 shared attempts don't
   // stop it, and it takes nothing from the shared day.
   const testing = (n) => req(second, account, "testing-" + n, "generation", 1);
   await finish(
@@ -235,6 +235,14 @@ try {
       .reason,
     "shared_attempts",
   );
+  // The shared compute ceiling still holds: the day is exactly full.
+  assert.equal(
+    (await reserveFreeOperation(b, testing("compute-full"), account)).reason,
+    "shared_compute",
+  );
+  await a.batch([
+    sql("UPDATE generation_quota SET count=9999 WHERE day=?", "!neurons:" + time.day),
+  ]);
   assert.equal((await reserveFreeOperation(b, testing("first"), account)).status, "reserved");
   await finish(testing("first"));
   await a.batch([

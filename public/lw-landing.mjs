@@ -164,7 +164,7 @@ export function mountLanding({
     const option = [...modelSelect.options].find((o) => o.value === wantedModel);
     modelSelect.value = option ? wantedModel : "auto";
     modelHint.textContent = option?.dataset.testing
-      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details. Counts include every request Liveward sent today and restart at midnight Pacific time."
+      ? "For your testing only, on Google’s free tier. Google may use what you send to improve its products, and people may read it, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time."
       : usualModelHint;
   };
   // Models only this account may use. Asked again at every account check; the same
@@ -178,12 +178,13 @@ export function mountLanding({
         if (o.dataset.testing) o.remove();
         else if (o.dataset.label) o.textContent = o.dataset.label;
       }
-      for (const { id, label, recommended, builtIn, used, perDay } of models) {
+      for (const { id, label, recommended, builtIn, used, perDay, left } of models) {
+        const number = (n) => n.toLocaleString("en-US");
         const count = !Number.isInteger(used)
-          ? ""
+          ? " · count unavailable"
           : Number.isInteger(perDay)
-            ? ` · ${Math.max(0, perDay - used).toLocaleString("en-US")} of ${perDay.toLocaleString("en-US")} left`
-            : ` · ${used.toLocaleString("en-US")} used today`;
+            ? ` · ${number(used)} of ${number(perDay)} used`
+            : ` · ${number(used)} used today`;
         if (builtIn) {
           const own = [...modelSelect.options].find(
             (o) => o.value === id || (o.dataset.label ?? o.textContent) === "Default · " + label,
@@ -198,6 +199,7 @@ export function mountLanding({
         o.value = id;
         o.textContent = label + (recommended ? " · Recommended" : "") + count;
         o.dataset.testing = "true";
+        if (Number.isInteger(left)) o.dataset.left = left;
         modelSelect.append(o);
       }
       setModelChoice(wantedModel);
@@ -2234,6 +2236,10 @@ export function mountLanding({
       // must never overwrite the reopened dialog's checking state.
       const request = ++consentQuotaRequest;
       let view;
+      if (modelSelect?.selectedOptions?.[0]?.dataset.testing) {
+        await refreshTestingModels(true);
+        if (request !== consentQuotaRequest) return;
+      }
       try {
         ({ view } = await createController.quota());
       } catch {
@@ -2243,13 +2249,23 @@ export function mountLanding({
           copy: "We couldn't check your remaining allowance. Creating will confirm it first.",
         };
       }
-      // Founder testing models have their own daily cap, which the server checks.
-      if (view?.known && modelSelect?.selectedOptions?.[0]?.dataset.testing)
-        view = {
-          known: true,
-          canGenerate: true,
-          copy: "This model uses your AI Studio testing allowance, not today’s shared one.",
-        };
+      // Founder testing models have their own attempt cap. The shared compute limit
+      // still holds, and an unknown answer stays unknown.
+      const option = modelSelect?.selectedOptions?.[0];
+      if (view?.known && option?.dataset.testing) {
+        const left = Number(option.dataset.left ?? NaN);
+        view = !Number.isInteger(left)
+          ? { known: false, state: "unavailable" }
+          : {
+              ...view,
+              canGenerate: left > 0 && !view.computeExhausted,
+              copy: view.computeExhausted
+                ? `Creating is unavailable — today's shared allowance is used up. ${view.resetCopy}`
+                : left === 0
+                  ? `No AI Studio testing attempts left today. ${view.resetCopy}`
+                  : `${left} AI Studio testing attempts left today`,
+            };
+      }
       if (!view || typeof view.copy !== "string" || !view.copy)
         view = {
           known: false,

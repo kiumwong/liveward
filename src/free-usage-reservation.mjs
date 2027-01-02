@@ -100,9 +100,10 @@ WITH clock AS MATERIALIZED (
        AND personal.kind=?5 AND personal.day=spent.day AND personal.state<>'released'
    ) >= CASE ?5 WHEN 'generation' THEN 2 WHEN 'refine' THEN 3 END
      THEN CASE ?5 WHEN 'generation' THEN 'personal_generate' ELSE 'personal_refine' END
-   WHEN spent.account_id IS ?9 AND ?7=${TESTING_UNITS} THEN
-     CASE WHEN spent.testing >= ${DAILY_TESTING_LIMIT} THEN 'shared_attempts' ELSE 'eligible' END
-   WHEN spent.attempts - spent.testing >= ${DAILY_ATTEMPT_LIMIT} THEN 'shared_attempts'
+   -- Only the attempt cap differs; the shared compute ceiling below holds for both.
+   WHEN CASE WHEN spent.account_id IS ?9 AND ?7=${TESTING_UNITS}
+     THEN spent.testing >= ${DAILY_TESTING_LIMIT}
+     ELSE spent.attempts - spent.testing >= ${DAILY_ATTEMPT_LIMIT} END THEN 'shared_attempts'
    WHEN COALESCE(spent.neurons,0) + spent.photo > ${DAILY_NEURON_LIMIT} - ?7 THEN 'shared_compute'
    ELSE 'eligible'
  END AS reason

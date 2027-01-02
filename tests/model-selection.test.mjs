@@ -183,7 +183,7 @@ function counterDb() {
 test("requests are counted per model for every account, and restart at each provider's midnight", async () => {
   const db = counterDb();
   let now = Date.parse("2027-01-02T03:00:00Z"); // 7 PM Jan 1, Pacific
-  const countRequest = (id) => countModelRequest(db, id, now);
+  const countRequest = (id) => countModelRequest(db, id, { now });
   await generation({ countRequest }).send({ model: "gemini-3.6-flash" });
   const busy = () => new Response("", { status: 503 });
   await generation({ countRequest, google: busy }).send({ model: "gemini-3.6-flash" });
@@ -216,6 +216,22 @@ test("requests are counted per model for every account, and restart at each prov
       "2027-01-02",
     ],
   );
+  // A damaged count is unknown, never 0.
+  db.sqlite.exec("UPDATE generation_quota SET count='x' WHERE day LIKE '!model:%helium'");
+  assert.equal((await readModelRequests(db, now)).get("gemini-helium"), null);
+  assert.equal(await readModelRequests({}, now), null);
+  // While the source is frozen or replaced, nothing is counted.
+  const sourceFence = { sourceId: founder, incarnation: customer };
+  db.sqlite.exec(`CREATE TABLE deployment_identity (singleton, restore_ready, id);
+    CREATE TABLE workspace_erasure_authority (singleton, source_id, incarnation);
+    INSERT INTO deployment_identity VALUES (1, 1, '${sourceFence.sourceId}');
+    INSERT INTO workspace_erasure_authority VALUES (1, '${sourceFence.sourceId}', '${sourceFence.incarnation}')`);
+  const lite = async () => (await readModelRequests(db, now)).get("gemini-3.5-flash-lite");
+  await countModelRequest(db, "gemini-3.5-flash-lite", { now, sourceFence });
+  assert.equal(await lite(), 1);
+  db.sqlite.exec("UPDATE deployment_identity SET restore_ready=0");
+  await countModelRequest(db, "gemini-3.5-flash-lite", { now, sourceFence });
+  assert.equal(await lite(), 1);
   // A count that can't be written never costs the person their page.
   const broken = generation({ countRequest: () => Promise.reject(Error("down")) });
   assert.equal((await broken.send({ model: "gemini-3.6-flash" })).status, "completed");
@@ -293,6 +309,7 @@ test("the extra models are listed for the founder only", async () => {
       accountBinding: binding(accountId),
       gemini: geminiTesting(settings),
       readRequests: async () => new Map([["gemini-3.6-flash", 3]]),
+      readLeft: async () => 197,
       builtIn: [{ id: "gemma", label: "Gemma 4 26B" }],
     });
     return createTestingModelsClient({
@@ -312,9 +329,10 @@ test("the extra models are listed for the founder only", async () => {
     label: "Gemini 3.6 Flash",
     perDay: 20,
     used: 3,
+    left: 197,
     recommended: true,
   });
-  assert.deepEqual(models.at(-1), { id: "gemma", label: "Gemma 4 26B", builtIn: true, used: 0 });
+  assert.deepEqual(models.at(-1), { id: "gemma", label: "Gemma 4 26B", builtIn: true, used: null });
   assert.deepEqual(await list(customer), []);
   assert.deepEqual(await list(founder, {}), []);
 });

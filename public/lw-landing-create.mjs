@@ -189,6 +189,7 @@ export function quotaViewModel(view, options = {}) {
         ? `${line}. Creating is unavailable until the reset. ${resetCopy} Your idea is kept.`
         : line,
     canGenerate: g > 0 && !sharedOut,
+    computeExhausted: view.sharedComputeExhausted === true,
     guestGenerationEnabled: view.guestGenerationEnabled === true,
   });
 }

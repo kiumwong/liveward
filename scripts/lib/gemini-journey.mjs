@@ -185,23 +185,23 @@ export async function runGeminiJourney({
         });
         return [res.status, (await res.json()).status];
       }, model);
-    const left = async (id) =>
-      Number(/([\d,]+) of [\d,]+ left/.exec(await option(id))[1].replace(",", ""));
+    const used = async (id) =>
+      Number(/([\d,]+) of [\d,]+ used$/.exec(await option(id))[1].replace(",", ""));
     await p.waitForFunction(
       () =>
-        /· Recommended · \d+ of 20 left$/.test(
+        /· Recommended · \d+ of 20 used$/.test(
           globalThis.document.querySelector('#lw-landing-model option[value="gemini-3.6-flash"]')
             .textContent,
         ),
       {},
       { timeout: 10000 },
     );
-    const flash = await left("gemini-3.6-flash");
-    assert.ok(flash < 20, label + "the finished Create is already counted");
+    const flash = await used("gemini-3.6-flash");
+    assert.ok(flash > 0, label + "the finished Create is already counted");
     assert.match(await option("gemma"), /^Gemma 4 26B · \d+ used today$/);
     assert.match(await option("auto"), /^Default · Qwen 2.5 Coder · \d+ used today$/);
     const others = ["gemma-4-31b-it", "antigravity-preview-09-2026"];
-    const before = [await left(others[0]), await left(others[1])];
+    const before = [await used(others[0]), await used(others[1])];
     for (const id of others) assert.deepEqual(await ask(id), [200, "completed"], label + id);
 
     // 2. Save, then reopen the exact saved page.
@@ -222,7 +222,7 @@ export async function runGeminiJourney({
             .querySelector(`#lw-landing-model option[value="${id}"]`)
             ?.textContent.includes(`· ${n} of `),
         ),
-      others.map((id, i) => [id, (before[i] - 1).toLocaleString("en-US")]),
+      others.map((id, i) => [id, (before[i] + 1).toLocaleString("en-US")]),
       { timeout: 15000 },
     );
     if (process.env.MODEL_SHOT) {

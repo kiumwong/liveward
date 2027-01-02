@@ -192,6 +192,7 @@ export function createTestingModelsHttp({
   accountBinding,
   gemini,
   readRequests = async () => null,
+  readLeft = async () => null, // attempts left under the founder's own daily cap
   builtIn = [], // Create's own choices, which only gain a count
 }) {
   return async function handle(request) {
@@ -213,19 +214,18 @@ export function createTestingModelsHttp({
     if (binding?.status !== "authenticated" || binding.accountRef !== ref)
       return respond(409, { status: "session_changed" });
     if (!gemini?.allows(binding.accountId)) return respond(200, { status: "known", models: [] });
-    const requests = await readRequests();
-    const used = (id) => (requests ? { used: requests.get(id) ?? 0 } : {});
+    const [requests, left] = await Promise.all([readRequests(), readLeft(binding.accountId)]);
+    const used = (id) => ({ used: requests?.get(id) ?? null });
     const models = [
       ...GEMINI_MODELS.map(({ id, label, perDay }) => ({
         id,
         label,
         perDay,
         ...used(id),
+        left,
         ...(id === RECOMMENDED_GEMINI ? { recommended: true } : {}),
       })),
-      ...(requests
-        ? builtIn.map(({ id, label }) => ({ id, label, builtIn: true, ...used(id) }))
-        : []),
+      ...builtIn.map(({ id, label }) => ({ id, label, builtIn: true, ...used(id) })),
     ];
     return respond(200, { status: "known", models });
   };
