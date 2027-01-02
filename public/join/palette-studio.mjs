@@ -583,7 +583,17 @@ const TOKEN_LABELS = {
 // Panel HTML for the Design tab. Exactly one aria-live region; the
 // visible message is that region, so nothing is announced twice.
 export function renderPalettePanel(v) {
-  if (v.state === "unsupported") return `<p class="hint">${esc(v.message)}</p>`;
+  // No generic controls without a loaded palette: Dot's native QA on
+  // #347 saw blank token fields and preset buttons beside a load
+  // failure, which reads as a broken editor rather than an honest
+  // state. Closed (first open in flight), unsupported, and failed
+  // render the message only.
+  if (v.state === "closed")
+    return `<p class="hint" aria-live="polite">Loading your site's colours…</p>`;
+  // A failed Apply keeps its candidate and Cancel; only a failed
+  // first load (no candidate) is message-only.
+  if (v.state === "unsupported" || (v.state === "failed" && !v.candidate))
+    return `<p class="hint" aria-live="polite">${esc(v.message)}</p>`;
   const candidate = v.candidate ?? {};
   const fields = PALETTE_TOKENS.map((token) => {
     const value = candidate[token] ?? "";

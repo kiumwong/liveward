@@ -393,3 +393,67 @@ test("project switched during mount/reopen: stale mount is torn down, next sync 
   assert.equal(next.mounted, true);
   assert.equal(h.root.hidden, false);
 });
+
+test("bridge reopen waits out the rolling-bind lock after first Save (Dot HOLD #347)", async () => {
+  // Structured site: first open is refused save_in_flight while the
+  // rolling working-draft read settles, then the truthful unsupported
+  // state must surface instead of a generic load failure.
+  let opens = 0;
+  const structured = {
+    open: async () => {
+      opens++;
+      return opens < 3
+        ? { action: "blocked", reason: "save_in_flight", project: null }
+        : { action: "blocked", reason: "unsupported_revision", project: null };
+    },
+    save: async () => ({}),
+    check: async () => ({}),
+  };
+  const bridge = createPaletteClientBridge({
+    adapter: structured,
+    sleep: async () => {},
+  });
+  assert.deepEqual(await bridge.reopen(PROJECT), { status: "unsupported_revision" });
+  assert.equal(opens, 3);
+
+  // Eligible token page behind the same transient lock loads its values.
+  let eligibleOpens = 0;
+  const eligible = {
+    open: async () => {
+      eligibleOpens++;
+      return eligibleOpens < 2
+        ? { action: "blocked", reason: "save_in_flight", project: null }
+        : {
+            action: "accept",
+            reason: "ok",
+            project: { revisionId: "r1", draftVersion: 1, html: docHtml() },
+          };
+    },
+    save: async () => ({}),
+    check: async () => ({}),
+  };
+  const loaded = await createPaletteClientBridge({
+    adapter: eligible,
+    sleep: async () => {},
+  }).reopen(PROJECT);
+  assert.equal(loaded.status, "ok");
+  assert.match(loaded.project.revision.html, /#f6f0e4/);
+
+  // A lock that never settles stays bounded and fail-closed.
+  let stuckOpens = 0;
+  const stuck = {
+    open: async () => {
+      stuckOpens++;
+      return { action: "blocked", reason: "save_in_flight", project: null };
+    },
+    save: async () => ({}),
+    check: async () => ({}),
+  };
+  const refused = await createPaletteClientBridge({
+    adapter: stuck,
+    reopenAttempts: 2,
+    sleep: async () => {},
+  }).reopen(PROJECT);
+  assert.deepEqual(refused, { status: "save_in_flight" });
+  assert.equal(stuckOpens, 3);
+});

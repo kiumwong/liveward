@@ -2486,7 +2486,10 @@ async function bootstrapStudioJoinInner({
     // reselect the website in the shared adapter and refuse the
     // next section Undo/Redo as wrong_editor (see onHeadAdvance).
     doc.addEventListener?.("liveward:canonical-saved", () => {
-      if (!paletteStudioHost.mounted) paletteStudioHost.sync().catch(() => {});
+      // A mounted palette is never reopened here (wrong_editor guard
+      // above), but its dirty banner must clear once this Save lands.
+      if (paletteStudioHost.mounted) paletteStudioHost.refreshDirty();
+      else paletteStudioHost.sync().catch(() => {});
     });
     paletteStudioHost.sync().catch(() => {});
   }

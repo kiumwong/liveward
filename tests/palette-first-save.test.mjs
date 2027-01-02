@@ -13,7 +13,7 @@ test("palette mounts on first in-editor Save without a reopen", () => {
   const paletteBlock = join.split("#68 palette host wiring")[1];
   assert.match(
     paletteBlock,
-    /addEventListener\?\.\("liveward:canonical-saved", \(\) => \{\s*if \(!paletteStudioHost\.mounted\) paletteStudioHost\.sync\(\)\.catch\(\(\) => \{\}\);\s*\}\);/,
+    /addEventListener\?\.\("liveward:canonical-saved", \(\) => \{[\s\S]*?if \(paletteStudioHost\.mounted\) paletteStudioHost\.refreshDirty\(\);\s*else paletteStudioHost\.sync\(\)\.catch\(\(\) => \{\}\);\s*\}\);/,
   );
 });
 
@@ -24,6 +24,9 @@ test("mounted palette is not reopened on later saves (wrong_editor guardrail)", 
   const listeners = join.match(/liveward:canonical-saved/g) ?? [];
   assert.equal(listeners.length, 2);
   assert.doesNotMatch(join, /canonical-saved", \(\) => \{\s*paletteStudioHost\.sync/);
+  // Mounted palette only refreshes its dirty banner on a later Save;
+  // it is never reopened there.
+  assert.match(join, /if \(paletteStudioHost\.mounted\) paletteStudioHost\.refreshDirty\(\);/);
 });
 
 test("Design hint is truthful about in-editor colour editing", () => {

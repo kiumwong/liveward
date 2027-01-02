@@ -12,7 +12,15 @@
 // establishes the write base palette Apply CASes against, and
 // structured (section-contract) revisions surface as
 // unsupported_revision so the panel gates honestly with zero saves.
-export function createPaletteClientBridge({ adapter } = {}) {
+export function createPaletteClientBridge({
+  adapter,
+  // Bounded wait for a transient adapter lock (see reopen). Injectable
+  // so tests never sleep; production defaults cover a rolling-draft
+  // read settling after the first Save.
+  reopenWaitMs = 100,
+  reopenAttempts = 30,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+} = {}) {
   if (
     !adapter ||
     typeof adapter.open !== "function" ||
@@ -50,7 +58,23 @@ export function createPaletteClientBridge({ adapter } = {}) {
 
   return Object.freeze({
     async reopen(projectId) {
-      const result = await adapter.open(projectId, { paint: false });
+      // Dot native QA HOLD on #347 (2027-01-01): the first Save starts
+      // the rolling working-draft bind, whose read holds the adapter
+      // lock, and canonical-saved fires before that read settles. The
+      // palette mount then hit save_in_flight and rendered a generic
+      // load failure with blank controls. adapter.open refuses before
+      // reselecting the project, so waiting and retrying the read-only
+      // reopen is side-effect free; it stays bounded and fail-closed,
+      // and a real save still surfaces its own result afterwards.
+      let result = await adapter.open(projectId, { paint: false });
+      for (
+        let attempt = 0;
+        result?.reason === "save_in_flight" && attempt < reopenAttempts;
+        attempt++
+      ) {
+        await sleep(reopenWaitMs);
+        result = await adapter.open(projectId, { paint: false });
+      }
       if (result?.action === "accept" && result.reason === "ok" && result.project)
         return {
           status: "ok",
