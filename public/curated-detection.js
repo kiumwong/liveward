@@ -304,10 +304,10 @@ export function stripAttributes(tag, names) {
 // Set the alt attribute on an img tag, replacing an existing alt or
 
 // Personal and embedded images never leave the browser during a whole-site
-// refinement (LW121 ChatGPT). Before the draft is sent, every <img> whose
-// src is a data: URI (an uploaded photo, inserted image or artwork) gets a
-// tiny numbered placeholder instead; the returned candidate has them put
-// back locally. The placeholder is itself a valid embedded SVG, so the
+// refinement (LW121 ChatGPT). Before the draft is sent, every embedded
+// data: image (img/source src, srcset, video poster, CSS url(data:…))
+// gets a tiny numbered placeholder instead; the returned candidate has
+// them put back locally. The placeholder is itself a valid embedded SVG, so the
 // Worker's repair keeps it, and if a model ever drops or garbles one the
 // worst case is a blank image, never a leaked or wrong photo.
 export function pictureSourceEdits(html, imgIndex) {
@@ -342,18 +342,42 @@ export const localImagePlaceholder = (n) =>
 export function holdLocalImages(input) {
   const held = [];
   if (typeof input !== "string" || !input) return { html: input, held };
-  const html = input.replace(/<img\b[^>]*>/gi, (tag) => {
-    const src = attrValue(tag, "src");
-    if (!/^\s*data:/i.test(src)) return tag;
-    held.push(src);
-    const bare = stripAttributes(tag, ["src"]);
-    const end = bare.endsWith("/>") ? bare.length - 2 : bare.length - 1;
-    return (
-      bare.slice(0, end).trimEnd() +
-      ` src="${localImagePlaceholder(held.length)}"` +
-      bare.slice(end)
-    );
+  const hold = (value) => {
+    held.push(value);
+    return localImagePlaceholder(held.length);
+  };
+  // Embedded images also ride in srcset, <source>/<video poster> and CSS
+  // url(data:…) (style elements and style attributes). Those bytes used
+  // to be sent as written: they could leak a personal photo and blow the
+  // 48,000-char refine cap into a silent invalid_input. Hold them too.
+  // A srcset containing any data: candidate is held as one whole value —
+  // srcset grammar cannot reliably split data URIs (they contain commas),
+  // and whole-value hold/restore is exact.
+  let html = input.replace(/<(?:img|source|video|input)\b[^>]*>/gi, (tag) => {
+    let out = tag;
+    for (const name of ["src", "poster", "srcset"]) {
+      const value = attrValue(out, name);
+      if (!value || !/data:/i.test(value)) continue;
+      if (name !== "srcset" && !/^\s*data:/i.test(value)) continue;
+      const placeholder = hold(value);
+      const bare = stripAttributes(out, [name]);
+      const end = bare.endsWith("/>") ? bare.length - 2 : bare.length - 1;
+      out = bare.slice(0, end).trimEnd() + ` ${name}="${placeholder}"` + bare.slice(end);
+    }
+    return out;
   });
+  // CSS url(data:…): quoted form may contain spaces/parentheses inside
+  // the quotes; unquoted data URIs end at whitespace or the closing paren
+  // (base64 never contains either). The placeholder is a valid data URI,
+  // so the candidate's CSS stays well-formed until restore.
+  html = html.replace(
+    /url\(\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s)]+))\s*\)/gi,
+    (match, doubleQuoted, singleQuoted, bare) => {
+      const value = doubleQuoted ?? singleQuoted ?? bare;
+      if (!value) return match;
+      return `url("${hold(value)}")`;
+    },
+  );
   return { html, held };
 }
 
