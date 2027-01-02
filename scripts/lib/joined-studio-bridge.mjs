@@ -50,6 +50,7 @@ export async function runJoinedStudioBridge({
   sectionsOnly = process.argv.includes("--sections-only"),
   // With --landing-only: a Gemini model chosen in Create, with Google stubbed.
   geminiOnly = process.argv.includes("--gemini-only"),
+  geminiMode = { value: "founder" },
 }) {
   const temp = await mkdtemp(join(tmpdir(), "lw-joined-studio-bridge-"));
   let server, agent, browser;
@@ -166,7 +167,7 @@ export async function runJoinedStudioBridge({
           ) {
             headers.set("X-Fixture-Production", "1");
             if (sectionsOnly || geminiOnly) headers.set("X-Fixture-Sections", "on");
-            if (geminiOnly) headers.set("X-Fixture-Gemini", "founder");
+            if (geminiOnly) headers.set("X-Fixture-Gemini", geminiMode.value);
             if (rollingOnly) headers.set("X-Fixture-Rolling", "on");
             counts.workspace++;
             if (path === "/api/generate") counts.generation++;
@@ -629,6 +630,7 @@ export async function runJoinedStudioBridge({
       if (geminiOnly) {
         const { runGeminiJourney } = await import("./gemini-journey.mjs");
         await runGeminiJourney({
+          mode: geminiMode,
           browser,
           width,
           listenerOrigin,

@@ -1,6 +1,6 @@
 // Signed-in account generation, mounted through the account workspace router.
 // No pilot bearer, legacy reserveGeneration, provider fallback or schema here.
-import { geminiFailure, geminiModel, TESTING_UNITS } from "./gemini-testing.mjs";
+import { geminiFailure, geminiModel, TESTING_UNITS, usedUp } from "./gemini-testing.mjs";
 import {
   completeDocument,
   inspectAccountGenerationRequest,
@@ -94,6 +94,7 @@ function prepare(
           "libraryFeatures",
           "allowExternalFallback",
           "structured",
+          "googleConsent",
         ].includes(key),
     ) ||
     (body.structured !== undefined &&
@@ -108,8 +109,12 @@ function prepare(
     (body.html != null && !completeDocument(body.html))
   )
     return { status: "invalid_input" };
-  // Founder testing models never see an existing page, only a new idea.
+  // A Google model never sees an existing page, only a new idea, and only with
+  // the person's agreement for this one request.
   const external = gemini && body.html == null ? offeredModel(gemini, body.model) : null;
+  if (body.googleConsent !== undefined && (body.googleConsent !== true || !external))
+    return { status: "invalid_input" };
+  if (external && body.googleConsent !== true) return { status: "forbidden" };
   const model = external ?? chooseModel(body.model, configuredModel);
   if (!model)
     return {
@@ -245,8 +250,9 @@ export function createAccountGenerationHttp({
   photoOptions = null,
   photos = false, // whether a checked photo may be used as inspiration (#176)
   forms = false, // whether a website can have a working form
-  gemini = null, // founder testing models (gemini-testing.mjs)
+  gemini = null, // free Google models (gemini-testing.mjs)
   countRequest = null, // today's requests per model (model-usage.mjs)
+  readRequests = async () => null,
   waitUntil,
 }) {
   const verifyDelivery = createAccountGenerationDelivery({
@@ -273,6 +279,7 @@ export function createAccountGenerationHttp({
       gemini,
     );
     if (prepared.status !== "prepared") return response({ status: prepared.status });
+    const chosen = geminiModel(prepared.input.modelId);
     const execute = () => {
       const work = runAccountGeneration({
         mode,
@@ -283,7 +290,14 @@ export function createAccountGenerationHttp({
         prepared: prepared.input,
         expectedIngress: ingress,
         dispatch: dispatchOnce(provider, photoOptions, gemini, countRequest),
-        admitAccount: geminiModel(prepared.input.modelId) ? gemini.allows : null,
+        admitAccount: chosen
+          ? async (accountId) =>
+              !gemini.allows(accountId, request, chosen)
+                ? "forbidden"
+                : !gemini.isFounder(accountId) && usedUp(chosen, await readRequests())
+                  ? "used_up"
+                  : "admitted"
+          : null,
         verifyDelivery,
       });
       // A disconnected browser may cancel this request's work. This buys an

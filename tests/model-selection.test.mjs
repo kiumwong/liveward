@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountGenerationHttp } from "../src/account-generation-http.mjs";
 import { DatabaseSync } from "node:sqlite";
-import { GEMINI_MODELS, createTestingModelsHttp, geminiTesting } from "../src/gemini-testing.mjs";
+import {
+  BEST_FIRST,
+  GEMINI_MODELS,
+  createTestingModelsHttp,
+  geminiModel,
+  geminiTesting,
+  usedUp,
+} from "../src/gemini-testing.mjs";
 import { countModelRequest, readModelRequests } from "../src/model-usage.mjs";
 import { createCreationContract } from "../public/join/studio-join.mjs";
 import { mapCreateOutcome, reasonCopy } from "../public/lw-create-progress.mjs";
@@ -34,6 +41,10 @@ const binding = (accountId) => ({
   }),
 });
 
+// Cloudflare adds the visitor's country; Node's Request has no such field.
+const from = (country, request) => Object.defineProperty(request, "cf", { value: { country } });
+const ask = (model = "gemini-3.6-flash") => ({ model, googleConsent: true });
+
 // Google's three reply shapes, each holding the same page.
 const googleSays = (url, content = html) => {
   if (url.endsWith(":generateContent"))
@@ -60,7 +71,14 @@ const googleSays = (url, content = html) => {
 };
 
 let clock = 0;
-function generation({ accountId = founder, settings = env, google, countRequest } = {}) {
+function generation({
+  accountId = founder,
+  settings = env,
+  google,
+  countRequest,
+  readRequests,
+  country = "US",
+} = {}) {
   const calls = { google: [], agent: [], cloudflare: [], reserved: [], finished: [] };
   const handle = createAccountGenerationHttp({
     mode: "test",
@@ -100,6 +118,7 @@ function generation({ accountId = founder, settings = env, google, countRequest 
       () => clock,
     ),
     countRequest,
+    readRequests,
     deliveryDb: {
       withSession: () => ({
         prepare: () => ({
@@ -116,19 +135,22 @@ function generation({ accountId = founder, settings = env, google, countRequest 
   const send = async (data) =>
     (
       await handle(
-        new Request(origin + "/api/generate", {
-          method: "POST",
-          headers: {
-            Origin: origin,
-            "Sec-Fetch-Site": "same-origin",
-            "Content-Type": "application/json",
-            "X-Liveward-Mutation": "1",
-            "X-Liveward-Operation": crypto.randomUUID(),
-            "X-Liveward-Account-Ref": accountRef,
-            Cookie: cookie,
-          },
-          body: JSON.stringify({ prompt: "A bakery", ...data }),
-        }),
+        from(
+          country,
+          new Request(origin + "/api/generate", {
+            method: "POST",
+            headers: {
+              Origin: origin,
+              "Sec-Fetch-Site": "same-origin",
+              "Content-Type": "application/json",
+              "X-Liveward-Mutation": "1",
+              "X-Liveward-Operation": crypto.randomUUID(),
+              "X-Liveward-Account-Ref": accountRef,
+              Cookie: cookie,
+            },
+            body: JSON.stringify({ prompt: "A bakery", ...data }),
+          }),
+        ),
       )
     ).json();
   return { calls, send };
@@ -136,8 +158,7 @@ function generation({ accountId = founder, settings = env, google, countRequest 
 
 test("the founder can generate with every listed Gemini model, outside the Cloudflare allowance", async () => {
   const g = generation();
-  for (const { id } of GEMINI_MODELS)
-    assert.equal((await g.send({ model: id })).status, "completed");
+  for (const { id } of GEMINI_MODELS) assert.equal((await g.send(ask(id))).status, "completed");
   assert.deepEqual(
     g.calls.google.map(
       (c) => c.body.model ?? c.body.agent ?? /models\/(.+):/.exec(new URL(c.url).pathname)[1],
@@ -181,7 +202,7 @@ test("an Antigravity run that takes too long is stopped, and deleted only once i
       if (call.endsWith("/cancel")) status = statusAfterCancel;
       return push(call);
     };
-    const result = await g.send({ model: "antigravity-preview-09-2026" });
+    const result = await g.send(ask("antigravity-preview-09-2026"));
     assert.deepEqual(result, { status: "failed_counted", reason: "ai_timeout" });
     assert.equal(g.calls.google.length, 1, "never sent twice");
     return g.calls.agent;
@@ -210,7 +231,7 @@ test("a Gemma or Antigravity reply that isn't a finished page says why", async (
     ["antigravity-preview-09-2026", { id: "../x", status: "completed" }, "ai_error"],
   ]) {
     const g = generation({ google: () => Response.json(data) });
-    assert.deepEqual(await g.send({ model }), { status: "failed_counted", reason });
+    assert.deepEqual(await g.send(ask(model)), { status: "failed_counted", reason });
   }
 });
 
@@ -234,12 +255,12 @@ test("requests are counted per model for every account, and restart at each prov
   const db = counterDb();
   let now = Date.parse("2027-01-02T03:00:00Z"); // 7 PM Jan 1, Pacific
   const countRequest = (id) => countModelRequest(db, id, { now });
-  await generation({ countRequest }).send({ model: "gemini-3.6-flash" });
+  await generation({ countRequest }).send(ask());
   const busy = () => new Response("", { status: 503 });
-  await generation({ countRequest, google: busy }).send({ model: "gemini-3.6-flash" });
+  await generation({ countRequest, google: busy }).send(ask());
   await generation({ countRequest, accountId: customer }).send({});
   await generation({ countRequest, accountId: customer }).send({ html }); // a refinement
-  await generation({ countRequest, accountId: customer }).send({ model: "gemini-3.6-flash" });
+  await generation({ countRequest, accountId: customer }).send(ask());
   let used = await readModelRequests(db, now);
   assert.deepEqual(
     [...used].filter(([, n]) => n),
@@ -284,12 +305,12 @@ test("requests are counted per model for every account, and restart at each prov
   assert.equal(await lite(), 1);
   // A count that can't be written never costs the person their page.
   const broken = generation({ countRequest: () => Promise.reject(Error("down")) });
-  assert.equal((await broken.send({ model: "gemini-3.6-flash" })).status, "completed");
+  assert.equal((await broken.send(ask())).status, "completed");
 });
 
 test("no other account, and no one without the key, reaches Google", async () => {
   const other = generation({ accountId: customer });
-  assert.equal((await other.send({ model: "gemini-3.6-flash" })).status, "forbidden");
+  assert.equal((await other.send(ask())).status, "forbidden");
   assert.deepEqual(other.calls.reserved, []);
   for (const settings of [
     { ...env, GEMINI_API_KEY: undefined },
@@ -298,19 +319,19 @@ test("no other account, and no one without the key, reaches Google", async () =>
     { ...env, GEMINI_IN_CREATE: undefined },
   ]) {
     const off = generation({ settings });
-    assert.equal((await off.send({ model: "gemini-3.6-flash" })).status, "invalid_input");
+    assert.equal((await off.send(ask())).status, "invalid_input");
   }
   // The ordinary models still work for everyone, and an existing page never goes to Google.
   assert.equal((await other.send({ model: "gpt" })).status, "completed");
   assert.deepEqual(other.calls.cloudflare, ["@cf/openai/gpt-oss-120b"]);
   const refine = generation();
-  assert.equal((await refine.send({ model: "gemini-3.6-flash", html })).status, "invalid_input");
+  assert.equal((await refine.send({ ...ask(), html })).status, "invalid_input");
   assert.deepEqual([...other.calls.google, ...refine.calls.google], []);
 });
 
 test("a refused or dropped Gemini call ends the attempt instead of blocking the next Create", async () => {
   const busy = generation({ google: () => new Response("secret prompt", { status: 503 }) });
-  assert.deepEqual(await busy.send({ model: "gemini-3.6-flash" }), {
+  assert.deepEqual(await busy.send(ask()), {
     status: "failed_counted",
     reason: "ai_busy",
   });
@@ -319,7 +340,7 @@ test("a refused or dropped Gemini call ends the attempt instead of blocking the 
       throw Error("network");
     },
   });
-  await dropped.send({ model: "gemini-3.6-flash" });
+  await dropped.send(ask());
   assert.deepEqual(
     [...busy.calls.finished, ...dropped.calls.finished],
     ["failed_counted", "failed_counted"],
@@ -340,7 +361,7 @@ test("a failed Gemini call says why, without the provider's words", async () => 
     ["ai_format", () => said("Here is your secret prompt")],
     ["ai_format", () => said(null)],
   ]) {
-    const result = await generation({ google }).send({ model: "gemini-helium" });
+    const result = await generation({ google }).send(ask("gemini-helium"));
     assert.deepEqual(result, { status: "failed_counted", reason });
     const view = mapCreateOutcome(result, { attemptId: "a" });
     assert.equal(view.counted, true);
@@ -353,12 +374,12 @@ test("a failed Gemini call says why, without the provider's words", async () => 
 });
 
 test("the extra models are listed for the founder only", async () => {
-  const list = async (accountId, settings = env) => {
+  const list = async (accountId, settings = env, country = "US", used = 3) => {
     const handle = createTestingModelsHttp({
       studioOrigin: origin,
       accountBinding: binding(accountId),
       gemini: geminiTesting(settings),
-      readRequests: async () => new Map([["gemini-3.6-flash", 3]]),
+      readRequests: async () => new Map([["gemini-3.6-flash", used]]),
       readLeft: async () => 197,
       builtIn: [{ id: "gemma", label: "Gemma 4 26B" }],
     });
@@ -369,11 +390,12 @@ test("the extra models are listed for the founder only", async () => {
         accountRef,
         expiresAt: Date.now() + 60000,
       }),
-      fetchFn: (path, init) => handle(new Request(origin + path, { headers: init.headers })),
+      fetchFn: (path, init) =>
+        handle(from(country, new Request(origin + path, { headers: init.headers }))),
     })();
   };
   const models = await list(founder);
-  assert.equal(models.length, 11);
+  assert.equal(models.length, 11); // one of Create's own, for its count
   assert.deepEqual(models[0], {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",
@@ -381,6 +403,7 @@ test("the extra models are listed for the founder only", async () => {
     used: 3,
     left: 197,
     recommended: true,
+    best: true,
   });
   assert.deepEqual(models.at(-1), { id: "gemma", label: "Gemma 4 26B", builtIn: true, used: null });
   assert.deepEqual(await list(customer), []);
@@ -389,9 +412,65 @@ test("the extra models are listed for the founder only", async () => {
   const settings = { ...env, GEMINI_ADDED_MODELS: undefined };
   assert.equal((await list(founder, settings)).length, 8);
   const off = generation({ settings });
-  assert.equal((await off.send({ model: "gemma-4-31b-it" })).status, "invalid_input");
-  assert.equal((await off.send({ model: "antigravity-preview-09-2026" })).status, "invalid_input");
+  assert.equal((await off.send(ask("gemma-4-31b-it"))).status, "invalid_input");
+  assert.equal((await off.send(ask("antigravity-preview-09-2026"))).status, "invalid_input");
   assert.deepEqual([...off.calls.google, ...off.calls.reserved], []);
+  // Opened to everyone: other accounts see no counts, and no model that is used up.
+  const open = { ...env, GEMINI_IN_CREATE: "everyone" };
+  assert.deepEqual((await list(customer, open))[0], {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6 Flash",
+    recommended: true,
+    best: true,
+  });
+  assert.equal((await list(customer, open)).length, 9);
+  // Antigravity stays with the founder.
+  assert.ok(!(await list(customer, open)).some((m) => m.id.startsWith("antigravity-")));
+  assert.equal((await list(customer, open, "US", 20)).length, 8);
+  assert.equal((await list(founder, open, "US", 20)).length, 11);
+  assert.deepEqual(await list(customer, open, "FR"), []);
+  // Gemma 4 26B is the last resort, so "best" stays while anything is left.
+  const only = new Map(GEMINI_MODELS.map((m) => [m.id, m.perDay]));
+  only.delete("gemma-4-26b-a4b-it");
+  const last = BEST_FIRST.find((id) => !usedUp(geminiModel(id), only));
+  assert.equal(last, "gemma-4-26b-a4b-it");
+  // The better models go first; when one runs out, the next takes its place.
+  const best = async (...args) => (await list(...args)).filter((m) => m.best).map((m) => m.id);
+  assert.deepEqual(await best(customer, open, "US", 20), ["gemini-3.8-flash"]);
+  assert.deepEqual(await best(founder, open, "US", 20), ["gemini-3.8-flash"]);
+});
+
+test("opened to everyone, Google needs agreement to each request, an allowed country and free requests", async () => {
+  const settings = { ...env, GEMINI_IN_CREATE: "everyone" };
+  const ok = generation({ accountId: customer, settings });
+  assert.equal((await ok.send(ask())).status, "completed");
+  assert.equal((await ok.send(ask("antigravity-preview-09-2026"))).status, "forbidden");
+  assert.equal((await ok.send({ model: "gemini-3.6-flash" })).status, "forbidden");
+  assert.equal((await ok.send({ ...ask(), googleConsent: "yes" })).status, "invalid_input");
+  assert.equal((await ok.send({ model: "gpt", googleConsent: true })).status, "invalid_input");
+  assert.equal(ok.calls.google.length, 1);
+  for (const country of ["DE", "GB", "CH", "NO", "RE", "CN", "XX", "T1", undefined])
+    for (const accountId of [customer, founder]) {
+      // null, not undefined: undefined would take the helper's default country.
+      const g = generation({ accountId, settings, country: country ?? null });
+      assert.equal((await g.send(ask())).status, "forbidden", String(country));
+      assert.deepEqual([...g.calls.google, ...g.calls.reserved], []);
+    }
+  const readRequests = async () => new Map([["gemini-3.6-flash", 20]]);
+  const full = generation({ accountId: customer, settings, readRequests });
+  const refused = await full.send(ask());
+  assert.deepEqual(refused, { status: "limit", reason: "model_used_up" });
+  // Only that model is out: no reset to wait for, and another one is offered.
+  const shown = mapCreateOutcome(refused, { attemptId: "a" });
+  assert.deepEqual(
+    [shown.reason, shown.counted, shown.retryAllowed],
+    ["model-used-up", false, false],
+  );
+  assert.match(landingCreateMessage(refused), /no free requests left today.*another AI model/);
+  assert.deepEqual([...full.calls.google, ...full.calls.reserved], []);
+  assert.equal((await full.send(ask("gemini-helium"))).status, "completed");
+  const unread = generation({ accountId: customer, settings, readRequests: async () => null });
+  assert.equal((await unread.send(ask())).status, "completed");
 });
 
 test("Create sends the chosen model once, then returns refinement to the default", async () => {

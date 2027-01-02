@@ -1,10 +1,12 @@
-// Google AI Studio's free models (Gemini, Gemma and the Antigravity agent), for the founder's own testing only
-// (founder request, Jan 1, 2027). Google may use what is sent to a free model
+// Google AI Studio's free models (Gemini, Gemma and the Antigravity agent), as a
+// choice in Create (founder requests, Jan 1, 2027; conditions in
+// docs/DECISIONS.md, Dec 10, 2026). Google may use what is sent to a free model
 // to improve its products and people may read it, and the free tier may not
-// serve users in the EEA, Switzerland or the UK. So no customer reaches these:
-// the server lists and runs them only for FOUNDER_ALLOWANCE_ACCOUNT_ID, and
-// only while GEMINI_API_KEY is set and GEMINI_IN_CREATE is "founder". Opening them to anyone else needs the
-// consent box, privacy policy and region check in docs/DECISIONS.md (Dec 10).
+// serve people in the EEA, Switzerland or the UK, or under 18. So a request
+// reaches Google only with the person's agreement for that one request, from an
+// allowed country. GEMINI_IN_CREATE decides who: "founder" (only
+// FOUNDER_ALLOWANCE_ACCOUNT_ID) or "everyone" (any signed-in account). Any other
+// value, or no GEMINI_API_KEY: nobody.
 import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
 
 export const MODELS_PATH = "/api/workspace/models";
@@ -23,6 +25,7 @@ const MAX_RESPONSE_CHARS = 1_048_576;
 // day. It is only shown; Google enforces the real limit.
 export const TESTING_UNITS = 1; // no Cloudflare model's bound is this small
 // The founder's own testing has this daily cap instead of the shared 25 attempts.
+// Everyone else's Google attempts are ordinary ones: their own 2 a day, and the shared 25.
 export const DAILY_TESTING_LIMIT = 200;
 const model = (id, label, perDay) =>
   Object.freeze({
@@ -48,6 +51,10 @@ export const GEMINI_MODELS = Object.freeze([
 ]);
 
 const ADDED = new Set(["gemma-4-31b-it", "gemma-4-26b-a4b-it", "antigravity-preview-09-2026"]);
+
+// Until a run that outlives its stop can be found again (#352), only the founder
+// gets the agent.
+const FOUNDER_ONLY = new Set(["antigravity-preview-09-2026"]);
 
 // Why a call failed, for the person's screen. Never the provider's own words.
 export function geminiFailure(error, httpStatus) {
@@ -177,18 +184,41 @@ const callFor = (id) =>
   id.startsWith("gemma-") ? gemma : id.startsWith("antigravity-") ? agent : chat;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Null unless switched on with both private settings present. One call per attempt, never retried.
+// Google's available regions (ai.google.dev/gemini-api/docs/available-regions,
+// Jan 1, 2027) without the EEA, its territories, Switzerland, the UK and its islands.
+const COUNTRIES = new Set(
+  (
+    "AL DZ AS AD AO AI AQ AG AR AM AW AU AZ BS BH BD BB BZ BJ BM BT BO BA BW BR IO VG BN BF BI CV " +
+    "KH CM CA BQ KY CF TD CL CX CC CO KM CK CR CI CW CD DJ DM DO EC EG SV GQ ER SZ ET FK FO FJ GA " +
+    "GM GE GH GL GD GU GT GN GW GY HT HM HN IN ID IQ IL JM JP JO KZ KE KI XK KW KG LA LB LS LR " +
+    "LY MG MW MY MV ML MH MR MU MX FM MD MC MN ME MS MA MZ NA NR NP NC NZ NI NE NG NU NF MK MP OM PK " +
+    "PW PS PA PG PY PE PH PN PR QA CG RW BL SH KN LC PM VC WS SM ST SA SN RS SC SL SG SX SB SO ZA GS " +
+    "KR SS LK SD SR TW TJ TZ TH TL TG TK TO TT TN TM TC TR TV UG UA AE US UM UY VI UZ VU VA VE VN WF " +
+    "EH YE ZM ZW"
+  ).split(" "),
+);
+// Cloudflare sets request.cf; a browser cannot. An unknown country is refused.
+export const googleCountryAllowed = (request) => COUNTRIES.has(request?.cf?.country);
+
+// Null while switched off. One call per attempt, never retried.
 export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause, now = Date.now) {
   const founder = founderAllowanceAccount(env?.FOUNDER_ALLOWANCE_ACCOUNT_ID);
   const key = env?.GEMINI_API_KEY;
-  if (env?.GEMINI_IN_CREATE !== "founder") return null;
-  if (!founder || typeof key !== "string" || !key) return null;
+  const everyone = env?.GEMINI_IN_CREATE === "everyone";
+  if (!everyone && !(env?.GEMINI_IN_CREATE === "founder" && founder)) return null;
+  if (typeof key !== "string" || !key) return null;
+  const isFounder = (accountId) => founder !== null && accountId === founder;
   // A model added after the first seven stays off until GEMINI_ADDED_MODELS names it.
   const added = String(env.GEMINI_ADDED_MODELS ?? "").split(",");
   const offered = GEMINI_MODELS.filter(({ id }) => !ADDED.has(id) || added.includes(id));
   return Object.freeze({
     models: Object.freeze(offered),
-    allows: (accountId) => accountId === founder,
+    isFounder,
+    // Whether this account may use this model from where it is.
+    allows: (accountId, request, { id }) =>
+      googleCountryAllowed(request) &&
+      typeof accountId === "string" &&
+      (isFounder(accountId) || (everyone && !FOUNDER_ONLY.has(id))),
     // The Workers AI binding's shape, so replies get the same checks and repair.
     provider: Object.freeze({
       async run(id, options) {
@@ -230,8 +260,29 @@ const headers = {
 };
 const respond = (status, body) => Response.json(body, { status, headers });
 
-// The extra models this signed-in account may choose, with today's requests for
-// every model (model-usage.mjs): nothing for everyone else.
+// What "Best available" uses, best first (founder direction, Jan 1, 2027): the
+// first with free requests left. This order is a starting guess until the models
+// are compared on Liveward sites. The Antigravity agent is slower, so it is only
+// ever chosen by hand.
+export const BEST_FIRST = Object.freeze([
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+  "gemini-4-hydrogen",
+  "gemini-helium",
+  "gemini-3-flash-preview",
+  "gemma-4-31b-it",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemma-4-26b-a4b-it",
+]);
+
+// A model whose free requests for the day are used up, by Liveward's own count.
+// An unreadable count is not "used up": Google still enforces the real limit.
+export const usedUp = ({ id, perDay }, requests) => (requests?.get(id) ?? 0) >= perDay;
+
+// The extra models this signed-in account may choose from where it is. The
+// founder also sees today's requests for every model (model-usage.mjs); everyone
+// else is offered only the models with free requests left.
 export function createTestingModelsHttp({
   studioOrigin,
   accountBinding,
@@ -258,19 +309,30 @@ export function createTestingModelsHttp({
     if (binding?.status === "anonymous") return respond(401, { status: "sign_in_required" });
     if (binding?.status !== "authenticated" || binding.accountRef !== ref)
       return respond(409, { status: "session_changed" });
-    if (!gemini?.allows(binding.accountId)) return respond(200, { status: "known", models: [] });
-    const [requests, left] = await Promise.all([readRequests(), readLeft(binding.accountId)]);
-    const used = (id) => ({ used: requests?.get(id) ?? null });
+    const isFounder = gemini?.isFounder(binding.accountId) === true;
+    const allowed = gemini
+      ? gemini.models.filter((model) => gemini.allows(binding.accountId, request, model))
+      : [];
+    if (!allowed.length) return respond(200, { status: "known", models: [] });
+    const [requests, left] = await Promise.all([
+      readRequests(),
+      isFounder ? readLeft(binding.accountId) : null,
+    ]);
+    const used = (id) => (isFounder ? { used: requests?.get(id) ?? null } : {});
+    const open = allowed.filter((model) => !usedUp(model, requests));
+    const best = BEST_FIRST.find((id) => open.some((model) => model.id === id));
     const models = [
-      ...gemini.models.map(({ id, label, perDay }) => ({
+      ...(isFounder ? allowed : open).map(({ id, label, perDay }) => ({
         id,
         label,
-        perDay,
+        ...(isFounder ? { perDay, left } : {}),
         ...used(id),
-        left,
         ...(id === RECOMMENDED_GEMINI ? { recommended: true } : {}),
+        ...(id === best ? { best: true } : {}),
       })),
-      ...builtIn.map(({ id, label }) => ({ id, label, builtIn: true, ...used(id) })),
+      ...(isFounder
+        ? builtIn.map(({ id, label }) => ({ id, label, builtIn: true, ...used(id) }))
+        : []),
     ];
     return respond(200, { status: "known", models });
   };

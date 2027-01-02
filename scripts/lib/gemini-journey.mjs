@@ -14,7 +14,9 @@ export async function runGeminiJourney({
   counts,
   founder,
   customer,
+  mode,
 }) {
+  mode.value = "founder";
   const label = `gemini ${width}px: `;
   const fixture = async (path) => (await mf.dispatchFetch(fixtureOrigin + path)).json();
   const googleCalls = () => fixture("/__fixture/google-calls");
@@ -89,6 +91,10 @@ export async function runGeminiJourney({
     const consent = async () => {
       await p.locator("#lw-landing-consent-dialog[open]").waitFor({ timeout: 15000 });
       await p.check("#lw-landing-consent-check");
+      assert.equal(await go.isDisabled(), true, label + "ordinary consent is not enough");
+      if (process.env.MODEL_SHOT)
+        await p.screenshot({ path: `${process.env.MODEL_SHOT}-consent-${width}.png` });
+      await p.check("#lw-landing-google-check");
       await go.click({ timeout: 10000 });
     };
 
@@ -166,6 +172,7 @@ export async function runGeminiJourney({
     assert.equal(await cloudflareCalls(), cloudflare, label + "no Cloudflare model ran");
     assert.equal(sent.length, 1);
     assert.equal(sent[0].model, "gemini-3.6-flash");
+    assert.equal(sent[0].googleConsent, true);
     assert.equal(sent[0].html, undefined, label + "no existing page sent");
     assert.deepEqual(await operations(founder), ["finished"]);
 
@@ -183,7 +190,12 @@ export async function runGeminiJourney({
             "X-Liveward-Operation": crypto.randomUUID(),
             "X-Liveward-Account-Ref": ref,
           },
-          body: JSON.stringify({ prompt: "A corner cafe", structured: true, model: chosen }),
+          body: JSON.stringify({
+            prompt: "A corner cafe",
+            structured: true,
+            model: chosen,
+            googleConsent: true,
+          }),
         });
         return [res.status, (await res.json()).status];
       }, model);
@@ -365,6 +377,7 @@ export async function runGeminiJourney({
         body: JSON.stringify({
           prompt: "A bakery",
           model: "gemini-3.6-flash",
+          googleConsent: true,
         }),
       });
       return [res.status, (await res.json()).status];
@@ -372,6 +385,101 @@ export async function runGeminiJourney({
     assert.deepEqual(refused, [403, "forbidden"]);
     assert.deepEqual(await operations(customer), [], label + "nothing reserved");
     assert.equal((await googleCalls()).length, google + 5);
+
+    // 4b. Opened to everyone: the usual default stays, and the best model with
+    // requests left is a choice, without counts.
+    // Saying no to Google uses Liveward's usual model; saying yes sends one request to Google.
+    {
+      mode.value = "everyone";
+      const shot = async (name) => {
+        if (process.env.MODEL_SHOT)
+          await p.screenshot({ path: `${process.env.MODEL_SHOT}-${name}-${width}.png` });
+      };
+      // The chosen model runs out between the check and the send.
+      await openCreate();
+      assert.equal(await p.inputValue("#lw-landing-model"), "auto", label + "default kept");
+      await chooseGemini();
+      await p.fill("#lw-landing-brief", "Corner cafe, used up");
+      await p.route(
+        "**/api/generate",
+        (route) =>
+          route.fulfill({
+            status: 429,
+            contentType: "application/json",
+            body: JSON.stringify({ status: "limit", reason: "model_used_up" }),
+          }),
+        { times: 1 },
+      );
+      await p.click("#lw-landing-create");
+      await consent();
+      const choose = p.locator('#lw-landing-progress-actions [data-action="choose-model"]');
+      await choose.waitFor({ state: "visible", timeout: 15000 });
+      await shot("used-up");
+      await choose.click();
+      await p.waitForFunction(
+        () => globalThis.document.activeElement?.id === "lw-landing-model",
+        {},
+        { timeout: 5000 },
+      );
+      assert.equal(await p.inputValue("#lw-landing-brief"), "Corner cafe, used up");
+      for (const agree of [false, true]) {
+        const calls = [(await googleCalls()).length, sent.length];
+        await openCreate();
+        await p
+          .locator('#lw-landing-model option[value="best"]')
+          .waitFor({ state: "attached", timeout: 20000 });
+        assert.equal(await option("gemini-helium"), "Gemini Helium", label + "no counts");
+        assert.ok(!(await offered()).some((id) => id.startsWith("antigravity-")));
+        assert.equal(await option("best"), "Best available from Google · Gemini 3.6 Flash");
+        await p.evaluate(() => {
+          const select = globalThis.document.getElementById("lw-landing-model");
+          select.closest("details").open = true;
+        });
+        await p.selectOption("#lw-landing-model", "best");
+        await p.fill("#lw-landing-brief", "Corner cafe, best " + agree);
+        await p.click("#lw-landing-create");
+        await p.locator("#lw-landing-google").waitFor({ state: "visible", timeout: 15000 });
+        await shot(agree ? "customer-agree" : "customer-decline");
+        if (agree) await consent();
+        else {
+          await p.click("#lw-landing-google-decline");
+          await p.locator("#lw-landing-google").waitFor({ state: "hidden", timeout: 15000 });
+          await p.locator("#lw-landing-consent-dialog[open]").waitFor({ timeout: 15000 });
+          await p.check("#lw-landing-consent-check");
+          if (width > 720) {
+            // The fixture's shared attempts are few: the phone run sends this one.
+            await p.locator("#lw-landing-consent-continue:enabled").waitFor({ timeout: 15000 });
+            assert.equal(await p.inputValue("#lw-landing-model"), "auto");
+            await shot("customer-declined");
+            await p.click("#lw-landing-consent-cancel");
+            assert.equal(sent.length, calls[1]);
+            continue;
+          }
+          await go.click({ timeout: 10000 });
+        }
+        await p.locator("#lw-landing-progress").waitFor({ state: "visible", timeout: 15000 });
+        // The fixture's shared attempts can be used up by now, so only what the declined
+        // Create asked for is checked.
+        if (agree)
+          await p.locator("#lw-landing-progress").waitFor({ state: "hidden", timeout: 30000 });
+        else
+          await p.waitForFunction(
+            () =>
+              globalThis.document.getElementById("lw-landing-progress").dataset.status !==
+              "pending",
+            {},
+            { timeout: 30000 },
+          );
+        assert.equal((await googleCalls()).length - calls[0], agree ? 1 : 0);
+        assert.equal(sent.length, calls[1] + 1);
+        assert.deepEqual(
+          [sent.at(-1).model, sent.at(-1).googleConsent],
+          agree ? ["gemini-3.6-flash", true] : ["auto", undefined],
+          label + "best, agree " + agree,
+        );
+      }
+      mode.value = "founder";
+    }
     // 5. Hidden during Create, and something changes before the person comes back. Nothing of the
     // first account shows, in any frame, and nothing is sent again.
     const binding = "**/api/workspace/account-binding";

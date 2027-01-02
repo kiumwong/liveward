@@ -13,6 +13,7 @@ const limits = new Set([
   "shared_attempts",
   "shared_compute",
   "testing_attempts",
+  "model_used_up",
 ]);
 const codes = Object.freeze({
   completed: 200,
@@ -80,11 +81,13 @@ function prepare(input) {
             "references",
             "libraryFeatures",
             "structured",
+            "googleConsent",
           ].includes(k),
       )
     )
       return null;
-    const { kind, prompt, html, model, references, libraryFeatures, structured } = input;
+    const { kind, prompt, html, model, references, libraryFeatures, structured, googleConsent } =
+      input;
     if (
       !["generate", "refine"].includes(kind) ||
       typeof prompt !== "string" ||
@@ -95,6 +98,7 @@ function prepare(input) {
       (model !== undefined && typeof model !== "string") ||
       (references !== undefined && !Array.isArray(references)) ||
       (libraryFeatures !== undefined && !Array.isArray(libraryFeatures)) ||
+      (googleConsent !== undefined && (googleConsent !== true || kind !== "generate")) ||
       // Section-based Create (#69): Generate only, never with feature picks.
       (structured !== undefined &&
         (structured !== true || kind !== "generate" || libraryFeatures?.length > 0))
@@ -109,6 +113,7 @@ function prepare(input) {
       ...(references === undefined ? {} : { references }),
       ...(libraryFeatures === undefined ? {} : { libraryFeatures }),
       ...(structured === true ? { structured: true } : {}),
+      ...(googleConsent === true ? { googleConsent: true } : {}),
       allowExternalFallback: false,
     });
     if (new globalThis.TextEncoder().encode(body).byteLength > 240000) return null;

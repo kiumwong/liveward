@@ -71,6 +71,8 @@ const MESSAGES = Object.freeze({
   completed: "Your website draft is ready in the editor.",
   limit_personal: "You've used today's free generations. Your idea is kept.",
   limit_shared: "Today's shared free allowance is used up. Your idea is kept.",
+  model_used_up:
+    "That Google model has no free requests left today, so nothing was sent or counted. Your idea is kept. Choose another AI model.",
   limit_model:
     "There isn't enough of today's shared free allowance left for this AI model. Your idea is kept. The default model needs less, so it may still work.",
   sign_in_required: "Sign in to create. Your idea is kept right here.",
@@ -118,6 +120,8 @@ export function landingCreateMessage(result, options = {}) {
   )
     return MESSAGES.editor_changed_after_generation;
   if (result.status === "limit") {
+    // Only this model is out, and on Google's day, so no reset time is given.
+    if (result.reason === "model_used_up") return MESSAGES.model_used_up;
     const base =
       result.reason === "personal_generate" || result.reason === "personal_refine"
         ? MESSAGES.limit_personal
@@ -363,7 +367,7 @@ export function createLandingCreateController({
     get photoInspirationSupported() {
       return contract?.photoInspirationSupported === true;
     },
-    async create({ consent = false } = {}) {
+    async create({ consent = false, googleConsent = false } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
@@ -377,7 +381,10 @@ export function createLandingCreateController({
       if (contract && (state.selectedTemplate ?? -1) >= 0 && !templateSupported)
         return Object.freeze({ status: "template_unsupported" });
       // The server's default model is asked for by leaving the model out.
-      const model = state.model && state.model !== "auto" ? { model: state.model } : {};
+      const model = {
+        ...(state.model && state.model !== "auto" ? { model: state.model } : {}),
+        ...(googleConsent === true ? { googleConsent: true } : {}),
+      };
       const identityBefore = identityKey();
       if (contract && typeof getIdentity === "function" && identityBefore === null)
         return Object.freeze({ status: "sign_in_required" });
