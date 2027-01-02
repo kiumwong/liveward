@@ -489,6 +489,70 @@ test("canonical mount list/open/save/history/check use shared client and real UU
   assert.equal($(c.doc, "workspaceSaveStatus").textContent, "Saved");
   assert.deepEqual(c.srv.calls, ["GET /api/workspace/account-binding"]);
 });
+test("canonical History is disabled during first reopen and a held Save, then becomes usable", async () => {
+  let openStarted, releaseOpen, saveStarted, releaseSave;
+  const opening = new Promise((resolve) => (openStarted = resolve));
+  const heldOpen = new Promise((resolve) => (releaseOpen = resolve));
+  const saving = new Promise((resolve) => (saveStarted = resolve));
+  const heldSave = new Promise((resolve) => (releaseSave = resolve));
+  let version = 1;
+  let reads = 0;
+  const c = canonicalFixture({
+    reopen: async () => {
+      openStarted();
+      return heldOpen;
+    },
+    save: async () => {
+      saveStarted();
+      const receipt = await heldSave;
+      version = 2;
+      return receipt;
+    },
+    history: async () => {
+      reads++;
+      const revisionId = version === 1 ? CR1 : CR2;
+      return {
+        status: "ok",
+        projectId: CP,
+        revisionId,
+        draftVersion: version,
+        revisions: [{ revisionId, createdAt: NOW }],
+      };
+    },
+  });
+  await c.m.refreshIdentity();
+  const button = $(c.doc, "workspaceHistory");
+  const pendingOpen = c.m.open({ projectId: CP });
+  await opening;
+  assert.equal(button.disabled, true, "no verified revision during open");
+  assert.equal((await c.m.history()).reason, "no_project_or_busy");
+  assert.equal(reads, 0);
+  releaseOpen({
+    status: "ok",
+    project: {
+      id: CP,
+      title: "Canonical site",
+      revisionId: CR1,
+      draftVersion: 1,
+      revision: { id: "rev-" + CR1, documentContractVersion: 1, html: "<h1>Exact R1</h1>" },
+    },
+  });
+  assert.equal((await pendingOpen).action, "opened");
+  assert.equal(button.disabled, false);
+  c.setHtml("<h1>New draft</h1>");
+  c.m.edit();
+  const pendingSave = c.m.save();
+  await saving;
+  assert.equal(button.disabled, true, "History must not drop an enabled click during Save");
+  assert.equal((await c.m.history()).reason, "no_project_or_busy");
+  assert.equal(reads, 0);
+  releaseSave({ status: "confirmed", revisionId: CR2, draftVersion: 2 });
+  assert.equal((await pendingSave).kind, "saved");
+  assert.equal(button.disabled, false);
+  assert.equal((await c.m.history()).stale, false);
+  assert.equal(reads, 1);
+  assert.match($(c.doc, "workspaceHistoryList").textContent, /Saved version/);
+});
 test("canonical mount refuses Save until exact reopen and preserves dirty edits instead of reopening", async () => {
   const c = canonicalFixture();
   await c.m.refreshIdentity();

@@ -35,7 +35,11 @@ function comparable(revision) {
   if (revision?.documentContractVersion === 1 && typeof revision.html === "string")
     return JSON.stringify([1, revision.html]);
   if (revision?.sectionContractVersion === 1 && Array.isArray(revision.sections))
-    return JSON.stringify(["structured", canonical(revision.sections)]);
+    return JSON.stringify([
+      "structured",
+      canonical(revision.sections),
+      canonical(revision.theme ?? null),
+    ]);
   return null;
 }
 

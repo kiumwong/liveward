@@ -1,4 +1,6 @@
 // Offline structured section contract. The caller supplies trusted revision data.
+import { exactTheme } from "../public/section-theme.mjs";
+
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 const FIELDS = Object.freeze({
   header: ["title", "ctaLabel", "ctaTarget"],
@@ -109,6 +111,15 @@ export function storedSections(sections) {
     return out;
   });
 }
+// The stored shape of a revision, without its id: the contract version, the
+// sections and, when the site has one, its theme (#68).
+export function storedRevision(revision) {
+  return {
+    sectionContractVersion: revision.sectionContractVersion,
+    sections: storedSections(revision.sections),
+    ...(Object.hasOwn(revision, "theme") ? { theme: exactTheme(revision.theme) } : {}),
+  };
+}
 export function exactSectionKeys(section) {
   const keys = Object.keys(section ?? {});
   return (
@@ -162,6 +173,7 @@ export function validateManifest(revision) {
     r.sections.length > 32
   )
     throw Error("Unsupported section contract");
+  if (Object.hasOwn(r, "theme") && !exactTheme(r.theme)) throw Error("Invalid theme");
   const ids = new Set();
   for (const section of r.sections) {
     const s = record(section);
