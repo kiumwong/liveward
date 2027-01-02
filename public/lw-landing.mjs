@@ -161,8 +161,18 @@ export function mountLanding({
   const setModelChoice = (value) => {
     wantedModel = typeof value === "string" ? value : "auto";
     if (!modelSelect) return;
+    modelSelect.querySelector("[data-missing]")?.remove();
     const option = [...modelSelect.options].find((o) => o.value === wantedModel);
-    modelSelect.value = option ? wantedModel : "auto";
+    if (!option) {
+      // Never swap in another model silently: the person picks again.
+      const missing = doc.createElement("option");
+      missing.value = wantedModel;
+      missing.textContent = "Your chosen model isn’t available right now";
+      missing.dataset.missing = "true";
+      missing.disabled = true;
+      modelSelect.append(missing);
+    }
+    modelSelect.value = wantedModel;
     modelHint.textContent = option?.dataset.testing
       ? "For your testing only, on Google’s free tier. Google gets your idea, feature notes and inspiration details. It may use them to improve its products, and people may read them, so leave out personal or confidential details. Counts are requests Liveward recorded today against Google’s published free limit; Google may count differently. They restart at midnight Pacific time." +
         (wantedModel.startsWith("antigravity-")
@@ -2209,6 +2219,11 @@ export function mountLanding({
       announce("Shorten your idea or feature notes before creating.", "error");
       return;
     }
+    if (modelSelect?.selectedOptions?.[0]?.dataset.missing) {
+      announce("The model you chose isn’t available right now. Choose another model.", "error");
+      modelSelect.focus();
+      return;
+    }
     const review = $("lw-note-review");
     review.hidden = !text;
     review.querySelector("p").textContent = text.trim();
@@ -2239,7 +2254,8 @@ export function mountLanding({
       // must never overwrite the reopened dialog's checking state.
       const request = ++consentQuotaRequest;
       let view;
-      if (modelSelect?.selectedOptions?.[0]?.dataset.testing) {
+      const external = Boolean(modelSelect?.selectedOptions?.[0]?.dataset.testing);
+      if (external) {
         await refreshTestingModels(true);
         if (request !== consentQuotaRequest) return;
       }
@@ -2255,7 +2271,7 @@ export function mountLanding({
       // Founder testing models have their own attempt cap. The shared compute limit
       // still holds, and an unknown answer stays unknown.
       const option = modelSelect?.selectedOptions?.[0];
-      if (view?.known && option?.dataset.testing) {
+      if (view?.known && external) {
         const left = Number(option.dataset.left ?? NaN);
         view = !Number.isInteger(left)
           ? { known: false, state: "unavailable" }
@@ -2269,6 +2285,13 @@ export function mountLanding({
                   : `${left} AI Studio testing attempts left today`,
             };
       }
+      // The built-in models can go on and let the server confirm; Google's can't.
+      if (external && !view?.known)
+        view = {
+          known: false,
+          state: "blocked",
+          copy: "We couldn't check this model's allowance. Cancel and try again, or choose another model.",
+        };
       if (!view || typeof view.copy !== "string" || !view.copy)
         view = {
           known: false,
@@ -2322,10 +2345,10 @@ export function mountLanding({
   // Continue holds while quota is checking or known-exhausted;
   // unavailable is differentiated and server admission stays
   // authoritative, so consent alone can proceed then.
+  const quotaStops = () => ["checking", "exhausted", "blocked"].includes(consentQuotaState);
   function syncConsentContinue() {
     const checked = $("lw-landing-consent-check").checked;
-    $("lw-landing-consent-continue").disabled =
-      !checked || consentQuotaState === "checking" || consentQuotaState === "exhausted";
+    $("lw-landing-consent-continue").disabled = !checked || quotaStops();
   }
   $("lw-landing-consent-check").addEventListener("change", syncConsentContinue);
   $("lw-landing-consent-cancel").onclick = () => {
@@ -2338,7 +2361,7 @@ export function mountLanding({
   $("lw-landing-consent-continue").onclick = async () => {
     if (creating || checkingAccount) return;
     // Defense in depth: disabled state is not the only gate.
-    if (consentQuotaState === "checking" || consentQuotaState === "exhausted") return;
+    if (quotaStops()) return;
     if (!$("lw-landing-consent-check").checked) return;
     const consent = $("lw-landing-consent-check").checked;
     if (createController?.settleAccount) {
