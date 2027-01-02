@@ -209,6 +209,21 @@ test("a stream cut short never becomes a page", async () => {
   const cut = await create({ liveModels: GEMMA, run: () => sse(pieces(html)) });
   assert.equal(cut.result.status, "unknown"); // as a dropped Workers AI call today
   assert.deepEqual(cut.finished, ["unknown"]);
+  const doneOnly = await create(
+    {
+      liveModels: "gemini-3.6-flash",
+      google: () =>
+        new Response(sse([...pieces(html), "[DONE]"]), {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    },
+    { model: "gemini-3.6-flash" },
+  );
+  assert.equal(doneOnly.result.status, "failed_counted");
+  assert.equal(
+    doneOnly.frames.some((f) => f.stage === "checking"),
+    false,
+  );
   const google = await create(
     {
       liveModels: "gemini-3.6-flash",
@@ -240,6 +255,22 @@ test("reading a stream: split characters, refusals and size", async () => {
     sse([{ choices: [{ delta: { refusal: "no" }, finish_reason: "stop" }] }]),
   );
   assert.equal(refused.choices[0].message.refusal, "no");
+  for (const end of [["[DONE]"], [usage, "[DONE]"], []])
+    await assert.rejects(readChatStream(sse([...pieces(html), ...end])), /ended early/);
+  for (const end of [[stop], [stop, "[DONE]"]])
+    assert.equal(
+      (await readChatStream(sse([...pieces(html), ...end]))).choices[0].finish_reason,
+      "stop",
+    );
+  const delta = (d) => ({ choices: [{ delta: d, finish_reason: null }] });
+  await assert.rejects(
+    readChatStream(sse([delta({ content: "x".repeat(300_000) }), stop], 1_000_000)),
+    /too large/, // a whole line in one chunk, not only an unfinished one
+  );
+  await assert.rejects(
+    readChatStream(sse([...Array(11).fill(delta({ refusal: "x".repeat(100_000) })), stop], 65536)),
+    /too large/,
+  );
   await assert.rejects(
     readChatStream(sse([...pieces("x".repeat(1_100_000), 100_000), stop], 65536)),
     /too large/,

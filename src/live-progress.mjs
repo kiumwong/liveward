@@ -30,6 +30,7 @@ export async function readChatStream(body, onText = () => {}) {
   let ended = false;
   let rest = "";
   const line = (text) => {
+    if (text.length > MAX_LINE_CHARS) throw Error("provider response too large");
     if (ended || !text.startsWith("data:")) return;
     const data = text.slice(5).trim();
     if (!data) return;
@@ -43,7 +44,12 @@ export async function readChatStream(body, onText = () => {}) {
     if (event.usage) usage = event.usage;
     const choice = event.choices?.[0];
     if (choice?.finish_reason) finish = choice.finish_reason;
-    if (choice?.delta?.refusal) refusal = (refusal ?? "") + choice.delta.refusal;
+    const refused = choice?.delta?.refusal;
+    if (typeof refused === "string" && refused) {
+      size += refused.length;
+      if (size > MAX_REPLY_CHARS) throw Error("provider response too large");
+      refusal = (refusal ?? "") + refused;
+    }
     const piece = choice?.delta?.content;
     if (typeof piece !== "string" || !piece) return;
     size += piece.length;
@@ -64,12 +70,13 @@ export async function readChatStream(body, onText = () => {}) {
   } finally {
     reader.cancel().catch(() => {});
   }
-  // A cut connection must never pass for a finished page.
-  if (!finish && !ended) throw Error("provider stream ended early");
+  // Only the model's own finish reason ends a reply. [DONE] alone, or a cut
+  // connection, must never pass for a finished page.
+  if (!finish) throw Error("provider stream ended early");
   return {
     choices: [
       {
-        ...(finish ? { finish_reason: finish } : {}),
+        finish_reason: finish,
         message: { content: pieces.join(""), ...(refusal ? { refusal } : {}) },
       },
     ],
