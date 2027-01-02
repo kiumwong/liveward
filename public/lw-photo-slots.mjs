@@ -185,6 +185,13 @@ export function listPhotoSlots(html) {
       sharedFigure:
         figureImageCount(String(html ?? ""), figureBounds(String(html ?? ""), m.index)) > 1,
       unsupportedParent: ancestorTags(html, m.index).some((t) => t === "picture" || t === "a"),
+      // A new caption needs a wrapping <figure>; creating one inside a
+      // standalone <picture> would break its direct <img> fallback (and
+      // inside a link would make the caption link text). A photo already
+      // in a figure, picture included, keeps its editable figcaption.
+      captionBlocked:
+        ancestorTags(html, m.index).some((t) => t === "picture" || t === "a") &&
+        !figureBounds(String(html ?? ""), m.index),
     });
   }
   return out;
@@ -309,6 +316,11 @@ export function applySlotEdit(html, id, edit) {
           )
         : figure.replace(/<\/figure\s*>$/i, (close) => fig + close);
       next = next.slice(0, b.open) + cleaned + next.slice(b.end);
+    } else if (caption && placed && placed.captionBlocked) {
+      // Inside a standalone <picture> or link with no wrapping figure:
+      // never create the figure there. The editor disables the caption
+      // field for these photos; the rest of this slot edit still applies
+      // and the authored picture/link markup is left exactly as it was.
     } else if (caption && placed) {
       // No wrapping figure yet: add a marginless one so the caption has a
       // real, saved home instead of a Studio-only note. Undo restores the
@@ -401,6 +413,13 @@ export function insertPhotoSlot(
     // Land after the anchor's wrapping </figure> when it directly follows,
     // so the new photo is a sibling, not nested inside the old figure.
     at = anchor.index + anchor.tag.length;
+    if (anchor.unsupportedParent) {
+      // Land after the responsive picture or link, never inside it: a
+      // figure nested in <picture> breaks its direct <img> fallback.
+      const close = doc.slice(at).match(/<\/(?:picture|a)\s*>/i);
+      if (!close) return { ok: false, reason: "unsupported_parent" };
+      at += close.index + close[0].length;
+    }
     const tail = doc.slice(at).match(/^\s*<\/figure>/i);
     if (tail) at += tail[0].length;
   } else if (placement === "top") {

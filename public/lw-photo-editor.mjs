@@ -1500,11 +1500,13 @@ export function mountPhotoEditor(host) {
       // field); never clobber text the person is actively typing.
       if (document.activeElement !== alt || alt.value === renderedAlt) alt.value = d.alt;
       if (document.activeElement !== caption) caption.value = d.caption ?? "";
-      caption.disabled = !adding && !!s.sharedFigure;
+      caption.disabled = !adding && (!!s.sharedFigure || !!s.captionBlocked);
       captionHint.textContent =
         !adding && s.sharedFigure
           ? "This photo shares a group caption with other photos, so its caption can't be edited on its own."
-          : "Optional visible text under this photo. Leave empty for no caption.";
+          : !adding && s.captionBlocked
+            ? "This photo sits inside a responsive picture or a link, so a caption can't be added safely yet. Its other settings can still be edited."
+            : "Optional visible text under this photo. Leave empty for no caption.";
       renderedAlt = d.alt;
       alt.disabled = d.decorative;
       decorative.checked = d.decorative;

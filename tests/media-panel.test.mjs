@@ -206,3 +206,39 @@ test("reorder fails closed inside picture or link parents", () => {
   // Ordinary siblings still move.
   assert.equal(movePhotoSlot(page(img("a", "A") + img("b", "B")), "b", -1).ok, true);
 });
+
+test("new caption never wraps a figure inside picture or link", () => {
+  const pic = page(`<picture><source srcset="a.webp">${img("a", "A")}</picture>`);
+  assert.equal(listPhotoSlots(pic)[0].captionBlocked, true);
+  const out = applySlotEdit(pic, "a", { alt: "A2", caption: "Nope" });
+  assert.equal(out.ok, true);
+  assert.doesNotMatch(out.html, /<figure/);
+  assert.doesNotMatch(out.html, /figcaption/);
+  assert.match(out.html, /<picture><source srcset="a\.webp"><img[^>]*alt="A2"/);
+  assert.equal(listPhotoSlots(out.html)[0].caption, "");
+  const linked = page(`<a href="/x">${img("a", "A")}</a>`);
+  const linkedOut = applySlotEdit(linked, "a", { caption: "Nope" });
+  assert.doesNotMatch(linkedOut.html, /<figure/);
+  // A figure that contains a picture keeps its editable caption, and the
+  // responsive source bytes are preserved exactly.
+  const figPic = page(
+    `<figure><picture><source srcset="a.webp">${img("a", "A")}</picture>` +
+      `<figcaption>Old</figcaption></figure>`,
+  );
+  assert.equal(listPhotoSlots(figPic)[0].captionBlocked, false);
+  const edited = applySlotEdit(figPic, "a", { caption: "New" });
+  assert.match(edited.html, /<source srcset="a\.webp">/);
+  assert.equal(listPhotoSlots(edited.html)[0].caption, "New");
+  const altOnly = applySlotEdit(figPic, "a", { alt: "A2", caption: "Old" });
+  assert.match(altOnly.html, /<figcaption>Old<\/figcaption>/);
+  assert.match(altOnly.html, /<source srcset="a\.webp">/);
+  // Inserting after a picture-wrapped photo lands after the picture.
+  const inserted = insertPhotoSlot(pic, {
+    src: "data:image/webp;base64,BBBB",
+    alt: "Mine",
+    placement: "after-selected",
+    anchorId: "a",
+  });
+  assert.equal(inserted.ok, true);
+  assert.ok(inserted.html.indexOf("</picture>") < inserted.html.indexOf("<figure"));
+});
