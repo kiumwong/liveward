@@ -968,6 +968,110 @@ html[data-workspace-mount="on"] .lw-landing-progress-recap {
   overflow: hidden;
   color: var(--lw-muted);
 }
+html[data-workspace-mount="on"] .lw-landing-progress-stage,
+html[data-workspace-mount="on"] .lw-landing-progress .lw-step-word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps {
+  list-style: none;
+  margin: 28px 0;
+  padding: 4px 24px;
+  background: #fff;
+  border: 1px solid var(--lw-line);
+  border-radius: 14px;
+  color: var(--lw-ink);
+  text-align: left;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps[hidden] {
+  display: none;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps > li {
+  display: flex;
+  gap: 14px;
+  padding: 16px 0;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps > li + li {
+  border-top: 1px solid var(--lw-line);
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps > li > div {
+  flex: 1;
+  min-width: 0;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps svg {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: #214d41;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps svg .dot,
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="done"] .ring {
+  fill: #214d41;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps svg .dot {
+  stroke: none;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps svg path {
+  stroke: #fff;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="waiting"] .ring {
+  stroke: #9fb0a5;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="failed"] .ring {
+  fill: #8c2f2f;
+  stroke: #8c2f2f;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="current"] svg {
+  animation: lw-step-pulse 1.6s ease-in-out infinite;
+}
+@keyframes lw-step-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps .lw-step-label {
+  margin: 0;
+  font-size: 17px;
+  line-height: 24px;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="current"] .lw-step-label {
+  font-weight: 650;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="waiting"] .lw-step-label {
+  color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="failed"] .lw-step-label {
+  color: #8c2f2f;
+  font-weight: 650;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps ul li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--lw-muted);
+}
+html[data-workspace-mount="on"] .lw-landing-progress-steps ul li[data-current] {
+  color: var(--lw-ink);
+  font-weight: 600;
+}
 html[data-workspace-mount="on"] .lw-landing-progress-indicator {
   height: 6px;
   border-radius: 999px;
@@ -997,6 +1101,9 @@ html[data-workspace-mount="on"] .lw-landing-progress-indicator[data-animation="n
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  html[data-workspace-mount="on"] .lw-landing-progress-steps [data-status="current"] svg {
+    animation: none;
+  }
   html[data-workspace-mount="on"] .lw-landing-progress-indicator::after {
     animation: none;
   }
@@ -1014,6 +1121,10 @@ html[data-workspace-mount="on"] .lw-landing-progress-actions button {
 @media (max-width: 719px) {
   html[data-workspace-mount="on"] .lw-landing-progress {
     padding: 16px;
+  }
+  html[data-workspace-mount="on"] .lw-landing-progress-steps {
+    margin: 20px 0;
+    padding: 4px 16px;
   }
   html[data-workspace-mount="on"] .lw-landing-progress-actions {
     flex-direction: column;
@@ -1223,6 +1334,16 @@ html[data-workspace-mount="on"] .lw-landing-create-status[data-state="error"] {
   border: 1px solid var(--lw-line);
   border-radius: 12px;
   padding: 12px 14px;
+}
+html[data-workspace-mount="on"]
+  .lw-landing-progress-steps:not([hidden])
+  ~ .lw-landing-create-status[data-state="pending"] {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--lw-muted);
+  font-size: 16px;
+  font-weight: 400;
 }
 html[data-workspace-mount="on"] .lw-landing-create-status[data-state="error"] {
   background: #fdf0ec;

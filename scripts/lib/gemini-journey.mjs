@@ -4,6 +4,18 @@
 // call, then another account. No inference, no spend.
 import assert from "node:assert/strict";
 
+// The fixture reply's own sections, in its order.
+const LIVE_STEPS = [
+  "Sending your idea",
+  "Waiting for the AI to start writing",
+  "Writing your page",
+  "Writing your opening banner",
+  "Writing your menu",
+  "Writing your contact section",
+  "Checking the page",
+  "Opening your editor",
+];
+
 export async function runGeminiJourney({
   browser,
   width,
@@ -85,6 +97,29 @@ export async function runGeminiJourney({
       await p.selectOption("#lw-landing-model", "gemini-3.6-flash");
       assert.match(await p.locator("#lw-landing-model-hint").innerText(), /Google/);
     };
+    // Every distinct list of steps the person saw, in order.
+    const watchSteps = () =>
+      p.evaluate(() => {
+        const list = globalThis.document.getElementById("lw-landing-progress-steps");
+        globalThis.__steps = [];
+        new globalThis.MutationObserver(() => {
+          if (list.hidden) return;
+          globalThis.__steps.push(
+            [...list.children].map((row) =>
+              [
+                row.dataset.status,
+                row.querySelector(".lw-step-label").lastChild.textContent,
+                ...[...row.querySelectorAll("ul li")].map((line) => line.textContent),
+              ].join(" | "),
+            ),
+          );
+        }).observe(list, { childList: true });
+      });
+    const steps = () => p.evaluate(() => globalThis.__steps);
+    const current = (seen) =>
+      seen
+        .map((rows) => rows.find((row) => row.startsWith("current"))?.split(" | ")[1])
+        .filter((label, i, all) => label && label !== all[i - 1]);
     const go = p.locator("#lw-landing-consent-continue");
     const consent = async () => {
       await p.locator("#lw-landing-consent-dialog[open]").waitFor({ timeout: 15000 });
@@ -129,6 +164,7 @@ export async function runGeminiJourney({
       },
       { times: 1 },
     );
+    await watchSteps();
     const answeredHidden = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/generate");
     await p.click("#lw-landing-create");
     await consent();
@@ -155,6 +191,15 @@ export async function runGeminiJourney({
       await p.evaluate(() => globalThis.document.activeElement?.id),
       "editorHeading",
       label + "focus is on the editor after coming back",
+    );
+    // The steps followed the real reply, section by section, and never went back.
+    const seen = await steps();
+    assert.deepEqual(current(seen), LIVE_STEPS, label + "live steps");
+    assert.ok(
+      seen.some((rows) =>
+        rows.some((row) => /Opening banner Written \| Menu Writing now/.test(row)),
+      ),
+      label + "written and current sections: " + JSON.stringify(seen),
     );
     const calls = (await googleCalls()).slice(google);
     assert.deepEqual(
@@ -302,17 +347,32 @@ export async function runGeminiJourney({
     await openCreate();
     await p.fill("#lw-landing-brief", "A second corner cafe");
     await chooseGemini();
-    await fail("throw");
+    // Wide: Google answers "busy". Narrow: the reply breaks off halfway.
+    await fail(width > 720 ? "throw" : "cut");
     await p.click("#lw-landing-create");
     await consent();
+    if (width <= 720) {
+      const writing = p.locator("#lw-landing-progress-steps [data-current]");
+      await writing.waitFor({ state: "visible", timeout: 15000 });
+      assert.equal(await writing.innerText(), "Opening banner\nWriting now");
+    }
     await p
       .locator('#lw-landing-progress-actions [data-action="retry"]')
       .waitFor({ state: "visible", timeout: 20000 });
     await fail("none");
     assert.match(
       await p.innerText("#lw-landing-progress-status"),
-      /too busy right now.*counted against your allowance/,
+      width > 720
+        ? /too busy right now.*counted against your allowance/
+        : /counted against your allowance/,
       label + "the screen says why",
+    );
+    assert.match(
+      await p.innerText("#lw-landing-progress-steps"),
+      width > 720
+        ? /Idea sent[\s\S]*The AI didn’t start writing/
+        : /Idea sent[\s\S]*The AI stopped before finishing/,
+      label + "the steps say where it stopped",
     );
     assert.equal((await googleCalls()).length, google + 4, label + "no retry");
     assert.equal(await cloudflareCalls(), cloudflare, label + "no silent fallback");
@@ -376,6 +436,9 @@ export async function runGeminiJourney({
     // first account shows, in any frame, and nothing is sent again.
     const binding = "**/api/workspace/account-binding";
     // The fixture's shared daily attempts run out, so the narrow run keeps the strictest case.
+    // The page that was left is still being written, and an account has one at a time.
+    while ((await operations(founder)).some((state) => !/^(finished|failed_counted)$/.test(state)))
+      await p.waitForTimeout(100);
     const moments =
       width > 720 ? ["before the answer", "after the answer", "navigation"] : ["after the answer"];
     for (const moment of moments) {

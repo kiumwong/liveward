@@ -1035,7 +1035,7 @@ export function createMountedBoundGeneration({
   return freeze({
     stopWaiting: () => client.stopWaiting(),
     // references: checked inspiration evidence for this one generation (#229).
-    async submit(kind, { references = [], libraryFeatures = [] } = {}) {
+    async submit(kind, { references = [], libraryFeatures = [], onProgress = null } = {}) {
       if (active) return freeze({ status: "local_busy" });
       if (!["generate", "refine"].includes(kind))
         return freeze({ status: "blocked", reason: "invalid_kind" });
@@ -1115,7 +1115,7 @@ export function createMountedBoundGeneration({
             return freeze({ status: "blocked", reason: "editor_changed" });
         }
         operationToken = onBegin();
-        result = await client.submit(captured);
+        result = await client.submit(captured, onProgress ? { onProgress } : {});
         if (result.status !== "completed") return result;
         // The wait can be minutes. Before applying, read the account binding again, uncached:
         // an unreadable, signed-out, different or expired session refuses. This is in addition
@@ -1924,6 +1924,7 @@ export const LIVE_REGION_KEEP_IDS = Object.freeze([
   "joinLiveRegion",
   "lw-landing-create-status",
   "lw-landing-progress-status",
+  "lw-landing-progress-stage",
   "lw-landing-clarify-error",
   "lw-landing-inspire-error",
   "lw-library-count",
@@ -3275,6 +3276,7 @@ export function createCreationContract({
         const r = await submit("generate", {
           references: selectedReferences,
           ...(input.libraryFeatures?.length ? { libraryFeatures: [...input.libraryFeatures] } : {}),
+          ...(typeof input.onProgress === "function" ? { onProgress: input.onProgress } : {}),
         });
         if (r.status !== "ok") return r;
         const projectId = appSeam?.getCurrentProjectId?.() ?? null;

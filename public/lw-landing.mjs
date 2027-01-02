@@ -2429,9 +2429,24 @@ export function mountLanding({
           if (applyProgress({ type: "TICK", at: Date.now() }).accepted) showProgress(false);
         }, ms),
       );
+      // Notices when a model that was writing goes quiet, so the words stay true.
+      progressTimers.push(
+        globalThis.setInterval?.(() => {
+          const before = progress;
+          if (applyProgress({ type: "TICK", at: Date.now() }).accepted && progress !== before)
+            renderCreateProgress(doc, progressView(), onProgressAction);
+        }, 5_000),
+      );
       const dispatchedIdentityKey = identityKeyNow();
       try {
-        const r = await createController.create({ consent });
+        const r = await createController.create({
+          consent,
+          onProgress: (frame) => {
+            if (!sameIdentity(identityKeyNow(), dispatchedIdentityKey)) return;
+            const moved = applyProgress({ type: "PROGRESS", attemptId, at: Date.now(), ...frame });
+            if (moved.accepted) renderCreateProgress(doc, progressView(), onProgressAction);
+          },
+        });
         const mapped = mapCreateOutcome(r, { attemptId });
         const progressResult = applyProgress(mapped.event);
         // Dot 8260472171: a rejected (late/duplicate/stale) result,

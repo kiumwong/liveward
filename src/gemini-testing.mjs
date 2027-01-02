@@ -6,6 +6,7 @@
 // only while GEMINI_API_KEY is set and GEMINI_IN_CREATE is "founder". Opening them to anyone else needs the
 // consent box, privacy policy and region check in docs/DECISIONS.md (Dec 10).
 import { founderAllowanceAccount } from "./founder-personal-allowance.mjs";
+import { readChatStream } from "./live-progress.mjs";
 
 export const MODELS_PATH = "/api/workspace/models";
 const API = "https://generativelanguage.googleapis.com/v1beta/";
@@ -189,12 +190,16 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause, n
   return Object.freeze({
     models: Object.freeze(offered),
     allows: (accountId) => accountId === founder,
+    // Only the chat endpoint is read as it writes; Gemma and the agent reply at once.
+    streams: (id) => callFor(id) === chat,
     // The Workers AI binding's shape, so replies get the same checks and repair.
     provider: Object.freeze({
-      async run(id, options) {
+      // onText asks for the reply as it is written; the result is the same either way.
+      async run(id, options, onText = null) {
         if (!offered.some((m) => m.id === id)) throw Error("Model not allowlisted for provider");
         const call = callFor(id);
         const { url, body } = call.request(id, options);
+        if (onText && call === chat) body.stream = true;
         const send = async (method, target, payload) => {
           const res = await fetchImpl(target, {
             method,
@@ -212,6 +217,12 @@ export function geminiTesting(env, fetchImpl = globalThis.fetch, wait = pause, n
             res.body?.cancel().catch(() => {});
             throw Object.assign(Error("provider status " + res.status), { status: res.status });
           }
+          if (
+            body.stream &&
+            res.body &&
+            /^text\/event-stream/i.test(res.headers.get("Content-Type") ?? "")
+          )
+            return readChatStream(res.body, onText);
           const raw = await res.text();
           if (raw.length > MAX_RESPONSE_CHARS) throw Error("provider response too large");
           return raw ? JSON.parse(raw) : null;

@@ -30,6 +30,9 @@
     "GEMINI_IN_CREATE": "founder",
     // Newer models switched on for that founder testing; others stay off.
     "GEMINI_ADDED_MODELS": "gemma-4-31b-it,gemma-4-26b-a4b-it,antigravity-preview-09-2026",
+    // Models whose progress shows while they write (src/live-progress.mjs),
+    // by exact id, comma separated. "" turns it off; Create works the same.
+    "LIVE_PROGRESS_MODELS": "gemini-3.6-flash,gemini-3.5-flash-lite",
   },
   "d1_databases": [
     {

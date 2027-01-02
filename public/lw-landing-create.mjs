@@ -363,7 +363,7 @@ export function createLandingCreateController({
     get photoInspirationSupported() {
       return contract?.photoInspirationSupported === true;
     },
-    async create({ consent = false } = {}) {
+    async create({ consent = false, onProgress = null } = {}) {
       const state = getLandingState();
       if (!consent) return Object.freeze({ status: "consent_required" });
       if (!state?.brief?.trim()) return Object.freeze({ status: "invalid_input" });
@@ -416,16 +416,20 @@ export function createLandingCreateController({
               ...(refs.some((ref) => ref.borrow?.length)
                 ? { borrowBySource: refs.map((ref) => ref.borrow ?? []) }
                 : {}),
+              ...(onProgress ? { onProgress } : {}),
             })
-          : await generation.submit({
-              kind: "generate",
-              prompt,
-              ...model,
-              ...(state.libraryFeatures?.length
-                ? { libraryFeatures: [...state.libraryFeatures] }
-                : {}),
-              ...(resolved.length ? { references: resolved } : {}),
-            });
+          : await generation.submit(
+              {
+                kind: "generate",
+                prompt,
+                ...model,
+                ...(state.libraryFeatures?.length
+                  ? { libraryFeatures: [...state.libraryFeatures] }
+                  : {}),
+                ...(resolved.length ? { references: resolved } : {}),
+              },
+              onProgress ? { onProgress } : {},
+            );
         if (result.status !== "completed")
           return result.status === "limit"
             ? Object.freeze({

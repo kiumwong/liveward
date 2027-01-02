@@ -130,6 +130,12 @@ Founder request (Dave, project thread): a list of AI models in Create, with Gemm
 - Gemini is behind `GEMINI_IN_CREATE`, set to `"founder"` after the founder (Dave, decision card, January 1, 2027) confirmed that the Google AI Studio project behind `GEMINI_API_KEY` has billing off. Google then refuses calls beyond the free limits instead of charging. The code cannot check this. Any value other than `"founder"` is off. Set it to `"off"` before billing is ever added to that project.
 - Each request calls Google once, with no retry and no switch to another model. The 1 unit it records is the ledger's minimum, not Cloudflare usage. A failed call is settled as `failed_counted` and counts toward the daily generations, as a counted failure does for the other models today. Issue #326 would make failures free for every model.
 
+## Live progress while a website is created (#245, January 2, 2027)
+
+Requested by Dave in the project thread: show what is happening while the AI writes. The waiting screen lists real steps, and a step moves only when the server reports it. There is no percentage and no estimate. The founder's approval of the design and of the release is still needed.
+
+Section names appear only for models in `LIVE_PROGRESS_MODELS`, today the two Gemini models in the founder's test list. Everyone else sees the steps without them until a small real test of each Workers AI model. See [the contract](V0.5.9-account-generation-dispatch.md#live-progress-245-january-2-2027).
+
 ## Colours on section-based sites (#68, January 1, 2027)
 
 Design decision (ChatGPT, #68): edit colours natively in the structured revision, not by converting the site to HTML. The [theme contract](V0.6-section-contract.md#theme-colours-of-a-structured-site-68) stores the seven V8 colours as an optional part of the revision. Sites without one are unchanged, and no migration is needed. A Worker from before this change cannot open a draft that has a theme, so once anyone has applied colours, roll back the editor but keep the contract.

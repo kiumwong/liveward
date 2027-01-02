@@ -208,7 +208,11 @@ export async function runJoinedStudioBridge({
             )
               res.setHeader(k, v);
           }
-          res.end(Buffer.from(await response.arrayBuffer()));
+          // Piece by piece, as production sends it: the live steps depend on it.
+          if (path === "/api/generate" && response.body)
+            for await (const piece of response.body) res.write(Buffer.from(piece));
+          else res.write(Buffer.from(await response.arrayBuffer()));
+          res.end();
         } catch {
           res.statusCode = 503;
           res.end("fixture unavailable");
