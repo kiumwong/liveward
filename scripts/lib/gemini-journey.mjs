@@ -287,7 +287,9 @@ export async function runGeminiJourney({
     );
     assert.match(
       await p.innerText("#lw-landing-progress-steps"),
-      /Idea sent[\s\S]*The AI stopped before finishing/,
+      width > 720
+        ? /Idea sent[\s\S]*The AI didn’t start writing/
+        : /Idea sent[\s\S]*The AI stopped before finishing/,
       label + "the steps say where it stopped",
     );
     assert.equal((await googleCalls()).length, google + 2, label + "no retry");

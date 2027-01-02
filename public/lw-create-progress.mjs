@@ -19,6 +19,11 @@ const SLOW_COPY = "This is taking a little longer. Please keep this page open.";
 const VERY_SLOW_COPY = "We’re still waiting for a result. Please keep this page open.";
 // With live steps on screen (src/live-progress.mjs).
 const STEPS_COPY = "This can take a minute or two. Please keep this page open.";
+// A stage that changes after the slow words is told by these words alone; before
+// that the words stay the same and the hidden stage line is the one that speaks.
+const SLOW_WRITING_COPY =
+  "Your page is still being written. This can take a minute or two. Please keep this page open.";
+const SLOW_CHECKING_COPY = "Your page is written and is being checked. Please keep this page open.";
 const STILL_WRITING_COPY =
   "This is taking longer than usual. It’s still writing, so please keep this page open.";
 // The server repeats itself every 10 seconds while text arrives.
@@ -511,7 +516,7 @@ export function layoutContract(width) {
 // The steps on screen: done, current, waiting or failed. Empty when nothing was
 // reported, or when the outcome is better told by the words alone.
 function progressSteps(state) {
-  const { stage, live, sections } = state.progress;
+  const { stage, live, sections, quiet } = state.progress;
   const at = STAGES.indexOf(stage);
   const pending = state.status === "pending" && !state.resumed;
   const opening = state.status === "completed" && !state.handoffFailed && stage !== null;
@@ -529,12 +534,25 @@ function progressSteps(state) {
     const cut = failed && !written && i === sections.length - 1;
     return {
       label: SECTION_NAMES[kind][0],
-      note: writing ? "Writing now" : cut ? "Not finished" : "Written",
+      note: writing ? (quiet ? "Started" : "Writing now") : cut ? "Not finished" : "Written",
       current: writing,
     };
   });
   if (written) steps.push(step("done", "Page written", items));
-  else if (failed) return [...steps, step("failed", "The AI stopped before finishing", items)];
+  else if (failed)
+    // Say only what was reached: writing is claimed only once text arrived.
+    return [
+      ...steps,
+      step(
+        "failed",
+        stage === "writing"
+          ? "The AI stopped before finishing"
+          : live
+            ? "The AI didn’t start writing"
+            : "The AI didn’t return a page",
+        items,
+      ),
+    ];
   else if (stage === null) steps.push(step("waiting", "Write your page"));
   else if (stage === "sent")
     steps.push(
@@ -547,7 +565,11 @@ function progressSteps(state) {
     steps.push(
       step(
         "current",
-        sections.length ? SECTION_NAMES[sections.at(-1)][1] : "Writing your page",
+        quiet
+          ? "Waiting for the AI to continue"
+          : sections.length
+            ? SECTION_NAMES[sections.at(-1)][1]
+            : "Writing your page",
         items,
       ),
     );
@@ -643,10 +665,15 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
   const body = pending
     ? state.resumed
       ? RESUMED_COPY + (state.checkNote ? ` ${state.checkNote}` : "")
-      : state.progress.live && !state.progress.quiet && state.progress.stage !== "sent"
-        ? state.verySlow && state.progress.stage === "writing"
-          ? STILL_WRITING_COPY
-          : STEPS_COPY
+      : state.progress.live &&
+          (!state.slow || (!state.progress.quiet && state.progress.stage !== "sent"))
+        ? !state.slow
+          ? STEPS_COPY
+          : state.progress.stage === "checking"
+            ? SLOW_CHECKING_COPY
+            : state.verySlow
+              ? STILL_WRITING_COPY
+              : SLOW_WRITING_COPY
         : state.verySlow
           ? VERY_SLOW_COPY
           : state.slow
@@ -684,7 +711,11 @@ export function deriveView(state, { width = 1440, reducedMotion = false } = {}) 
       animation: pending && !reducedMotion ? "indeterminate" : "none",
     }),
     steps: Object.freeze(progressSteps(state)),
-    stageAnnouncement: (pending && STAGE_ANNOUNCEMENTS[state.progress.stage]) || "",
+    stageAnnouncement:
+      (pending &&
+        !(state.slow && state.progress.live) &&
+        STAGE_ANNOUNCEMENTS[state.progress.stage]) ||
+      "",
     actions: Object.freeze(actions.map((a) => Object.freeze(a))),
     submitEnabled: state.status === "idle" && !state.unreconciled,
     retryBlockedUnreconciled: state.unreconciled,

@@ -337,6 +337,8 @@ test("the screen moves only forward, for its own attempt, and stays truthful whe
   assert.match(deriveView(state).body, /still writing/);
   go({ type: "TICK", at: 106_000 });
   assert.match(deriveView(state).body, /still waiting/);
+  assert.equal(now(), "Waiting for the AI to continue");
+  assert.equal(deriveView(state).steps[1].items.at(-1).note, "Started");
   go({ type: "PROGRESS", stage: "checking", at: 107_000 });
   assert.equal(go({ type: "PROGRESS", stage: "writing", at: 108_000 }).accepted, false);
   assert.equal(now(), "Checking the page");
@@ -350,4 +352,43 @@ test("the screen moves only forward, for its own attempt, and stays truthful whe
   assert.equal(failed("charged-unsaved", true), undefined);
   go({ type: "RESOLVE_COMPLETED", draftId: "p" });
   assert.equal(now(), "Opening your editor");
+});
+
+test("a failure names only the stage that was reached", () => {
+  const last = (...frames) => {
+    let state = dispatch(createProgress(), { type: "SUBMIT", attemptId: "a", at: 0 }).state;
+    for (const frame of frames)
+      state = dispatch(state, { type: "PROGRESS", attemptId: "a", at: 1, ...frame }).state;
+    return deriveView(
+      dispatch(state, { type: "RESOLVE_FAILED", attemptId: "a", counted: true, reason: "ai_busy" })
+        .state,
+    ).steps.at(-1).label;
+  };
+  const live = { stage: "sent", live: true };
+  assert.equal(last(live), "The AI didn’t start writing");
+  assert.equal(last({ stage: "sent", live: false }), "The AI didn’t return a page");
+  assert.equal(last(live, { stage: "writing" }), "The AI stopped before finishing");
+  assert.equal(
+    last(live, { stage: "writing" }, { stage: "checking" }),
+    "The page couldn’t be used",
+  );
+});
+
+test("one change of stage is spoken once, by the stage line or by the words", () => {
+  for (const startsAt of [5_000, 40_000, 120_000])
+    for (const live of [true, false]) {
+      let state = dispatch(createProgress(), { type: "SUBMIT", attemptId: "a", at: 0 }).state;
+      const go = (event) => (state = dispatch(state, { attemptId: "a", ...event }).state);
+      go({ type: "PROGRESS", stage: "sent", live, at: 100 });
+      for (let at = 5_000; at <= startsAt; at += 5_000) go({ type: "TICK", at });
+      for (const stage of live ? ["writing", "checking"] : ["checking"]) {
+        const before = deriveView(state);
+        go({ type: "PROGRESS", stage, at: startsAt + 1 });
+        const after = deriveView(state);
+        const spoken =
+          Number(after.body !== before.body) +
+          Number(after.stageAnnouncement && after.stageAnnouncement !== before.stageAnnouncement);
+        assert.equal(spoken, 1, `${stage} at ${startsAt}, live ${live}`);
+      }
+    }
 });
